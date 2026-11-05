@@ -118,7 +118,8 @@ verify_manifest_pin() {
   fi
 }
 
-install_osv_scanner() {
+install_osv_scanner() (
+  scan_tools_install_lock osv-scanner
   mkdir -p "$TOOL_DIR"
   echo "vuln-scan: installing osv-scanner ${OSV_SCANNER_VERSION} (${ASSET}) into $TOOL_DIR"
   scan_tools_download vuln-scan "$RELEASE_BASE/$ASSET" "$BIN"
@@ -131,7 +132,7 @@ install_osv_scanner() {
   scan_tools_verify_sha256 vuln-scan "$BIN" "$SUMS" "$ASSET"
   chmod +x "$BIN"
   scan_tools_prune vuln-scan osv-scanner "$BIN"
-}
+)
 
 # Installed = binary AND its manifest are both cached; a binary without the
 # manifest beside it (the pre-#193 layout kept one shared SHA256SUMS) cannot be

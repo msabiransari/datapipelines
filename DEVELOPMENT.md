@@ -1591,8 +1591,8 @@ stage; exit 200 warns and does NOT fail the gate (the scan is meaningless
 without osv.dev — the skip is printed with the script's own WARNING lines,
 never silent); exits 1 and 2 fail it.
 
-**Where the scanners live (#193).** All three scanner binaries (osv-scanner,
-gitleaks, trivy) install through `scan_tools_dir` in `scripts/lib/scan-tools.sh`:
+**Where the scanners live (#193).** All five tools (osv-scanner,
+gitleaks, trivy, helm, kubeconform) install through `scan_tools_dir` in `scripts/lib/scan-tools.sh`:
 
 - `SCAN_TOOLS_DIR` (env), when set — an absolute path, or a path relative to
   the repo root. `SCAN_TOOLS_DIR=./.tools` is the pre-#193 per-checkout layout
@@ -1602,6 +1602,10 @@ gitleaks, trivy) install through `scan_tools_dir` in `scripts/lib/scan-tools.sh`
   worktree no longer starts cold, so a GitHub outage cannot turn a green build
   into a red gate once the machine has downloaded the pinned version once.
   CI sets nothing and caches under the runner's `$HOME`.
+
+Installs use atomic temp-and-rename downloads under a per-tool lock (120-second
+wait; timeout exits `2`, no verdict), preventing partial downloads during concurrent
+pre-gates on a cold cache (#836).
 
 osv-scanner's release manifest is cached beside the binary
 (`osv-scanner-<version>-<os>-<arch>.SHA256SUMS`) and the binary is
@@ -1664,7 +1668,7 @@ the script. A schema that cannot be fetched exits `2` (tooling), never a chart
 verdict.
 
 The shared install helpers in `scripts/lib/scan-tools.sh` (download, SHA256
-verify) exit `2` on failure for **all three** scanner scripts —
+verify) exit `2` on failure for **all five** tools —
 secret-scan (`1` = leaks found) and container-scan (`1` = trivy finding)
 publish the same distinction between a findings verdict and a tooling
 failure, so an install-side breakage can never masquerade as a scan result

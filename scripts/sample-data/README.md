@@ -32,8 +32,8 @@ operators in [deployment.md Appendix B](../../docs/deployment.md).
 - **~4 GB of free disk** and a fast link: the pinned sources are ~1.2 GB.
 
 The DuckDB CLI is *not* a prerequisite — it is downloaded and SHA-256-verified
-into `.tools/` on first use, exactly like the scanner binaries
-(DEVELOPMENT.md §10.2).
+on install into `.tools/duckdb/` per checkout, not before every use.
+The scanners described in DEVELOPMENT.md §10.2 have their own verification policy.
 
 ## Build
 

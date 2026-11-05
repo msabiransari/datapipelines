@@ -74,7 +74,8 @@ esac
 asset="trivy_${TRIVY_VERSION}_${os_token}-${arch}.tar.gz"
 BIN="$TOOL_DIR/trivy-${TRIVY_VERSION}-${os}-$(uname -m)"
 
-install_trivy() {
+install_trivy() (
+  scan_tools_install_lock trivy
   mkdir -p "$TOOL_DIR"
   local base="https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}"
   echo "container-scan: installing trivy ${TRIVY_VERSION} (${asset})"
@@ -86,7 +87,7 @@ install_trivy() {
   chmod +x "$BIN"
   rm -f "$TOOL_DIR/$asset"
   scan_tools_prune container-scan trivy "$BIN"
-}
+)
 
 [ -x "$BIN" ] || install_trivy
 

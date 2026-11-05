@@ -125,10 +125,34 @@ scan_tools_arch() {
 # hook reads as a silent commit failure and trains people toward --no-verify.
 scan_tools_download() {
   local script="$1" url="$2" dest="$3"
-  if ! curl -sfL "$url" -o "$dest"; then
+  local part="$dest.part.$BASHPID"
+  if ! curl -sfL "$url" -o "$part"; then
+    rm -f "$part"
     echo "$script: FAILED to download:" >&2
     echo "  $url" >&2
     echo "  (network unreachable, or no release asset for this platform — see scan_tools_arch)" >&2
+    exit "$SCAN_EXIT_BROKEN"
+  fi
+  if ! mv -f "$part" "$dest"; then
+    rm -f "$part"
+    echo "$script: no verdict — cannot publish $dest" >&2
+    exit "$SCAN_EXIT_BROKEN"
+  fi
+}
+
+# Call inside an installer subshell: its exit closes the descriptor on every path.
+# Keep the inode: unlinking a lock would let another installer bypass its holder.
+scan_tools_install_lock() {
+  local dir
+  dir=$(scan_tools_dir "$1")
+  mkdir -p "$dir" || exit "$SCAN_EXIT_BROKEN"
+  if ! command -v flock >/dev/null; then
+    echo "$1: no verdict — flock (util-linux) is required for installs" >&2
+    exit "$SCAN_EXIT_BROKEN"
+  fi
+  exec {scan_install_fd}>"$dir/.install.lock" || exit "$SCAN_EXIT_BROKEN"
+  if ! flock -w 120 "$scan_install_fd"; then
+    echo "$1: no verdict — install lock timed out after 120s: $dir/.install.lock" >&2
     exit "$SCAN_EXIT_BROKEN"
   fi
 }
@@ -235,3 +259,93 @@ scan_tools_verify_sha256() {
     exit "$SCAN_EXIT_BROKEN"
   fi
 }
+
+# Fixture-only server and cache; no installer URL or verification pin is overridden.
+scan_tools::self_test() (
+  set -euo pipefail
+  local scratch server_pid trial first second rc1 rc2
+  scratch=$(mktemp -d)
+  server_pid=
+  trap 'if [ -n "$server_pid" ]; then kill "$server_pid" 2>/dev/null || true; wait "$server_pid" 2>/dev/null || true; fi; rm -rf "$scratch"' EXIT
+  export SCAN_TOOLS_DIR="$scratch/cache"
+  python3 - "$scratch" <<'PY' &
+import hashlib
+import http.server
+import pathlib
+import sys
+import time
+
+root = pathlib.Path(sys.argv[1])
+payload = b'#!/bin/sh\necho fixture-ok\nexit 0\n' + b'# fixture\n' * 210000
+(root / 'expected').write_text(hashlib.sha256(payload).hexdigest())
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self) -> None:
+        if self.path == '/sums':
+            body = (hashlib.sha256(payload).hexdigest() + '  fixture\n').encode()
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        key = self.path.strip('/')
+        marker = root / ('started-' + key)
+        second = marker.exists()
+        marker.touch()
+        self.send_response(200)
+        self.send_header('Content-Length', str(len(payload)))
+        self.end_headers()
+        for offset in range(0, len(payload), 65536):
+            self.wfile.write(payload[offset:offset + 65536])
+            self.wfile.flush()
+            time.sleep(0.02 if second else 0.001)
+        (root / ('ready-' + key)).touch()
+
+    def log_message(self, format: str, *args: object) -> None:
+        pass
+
+with http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler) as server:
+    (root / 'port').write_text(str(server.server_port))
+    server.serve_forever()
+PY
+  server_pid=$!
+  local attempt
+  for attempt in {1..500}; do
+    [ ! -f "$scratch/port" ] || break
+    kill -0 "$server_pid" || exit 1
+    sleep 0.01
+  done
+  [ -f "$scratch/port" ] || { echo 'scan-tools self-test: server startup timed out'; exit 1; }
+  local url="http://127.0.0.1:$(cat "$scratch/port")" bin
+  bin="$(scan_tools_dir fixture)/fixture-1.0-linux-amd64"
+  fixture_install() (
+    set -euo pipefail
+    scan_tools_install_lock fixture
+    scan_tools_download self-test "$url/binary-$trial" "$bin"
+    scan_tools_download self-test "$url/sums" "$bin.sums"
+    sleep 0.15
+    scan_tools_verify_sha256 self-test "$bin" "$bin.sums" fixture
+    chmod +x "$bin"
+    scan_tools_prune self-test fixture "$bin"
+    [ "$("$bin")" = fixture-ok ]
+  )
+  for trial in {1..5}; do
+    mkdir -p "$(scan_tools_dir fixture)"
+    fixture_install >"$scratch/first.log" 2>&1 & first=$!
+    for attempt in {1..500}; do
+      [ ! -f "$scratch/ready-binary-$trial" ] || break
+      sleep 0.01
+    done
+    [ -f "$scratch/ready-binary-$trial" ] || { wait "$first" || true; cat "$scratch/first.log"; exit 1; }
+    fixture_install >"$scratch/second.log" 2>&1 & second=$!
+    rc1=0; wait "$first" || rc1=$?
+    rc2=0; wait "$second" || rc2=$?
+    if [ "$rc1" -ne 0 ] || [ "$rc2" -ne 0 ]; then
+      echo "scan-tools self-test: trial $trial FAIL ($rc1, $rc2)"
+      cat "$scratch/first.log" "$scratch/second.log"
+      exit 1
+    fi
+    [ "$(shasum -a 256 "$bin" | awk '{print $1}')" = "$(cat "$scratch/expected")" ]
+    echo "scan-tools self-test: trial $trial PASS (both installs verified and ran)"
+  done
+  echo 'scan-tools self-test: 5/5 PASS'
+)

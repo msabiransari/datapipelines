@@ -39,7 +39,8 @@ if [ "$selftest" -eq 1 ]; then
   (pg2b::self_test); s_sel=$?
   (pgres::self_test); s_res=$?
   bash "$ROOT/scripts/pregate-safety-test.sh"; s_safe=$?
-  [ "$s_sel" -eq 0 ] && [ "$s_res" -eq 0 ] && [ "$s_safe" -eq 0 ]; exit $?
+  (scan_tools::self_test); s_scan=$?
+  [ "$s_scan" -eq 0 ] && [ "$s_sel" -eq 0 ] && [ "$s_res" -eq 0 ] && [ "$s_safe" -eq 0 ]; exit $?
 fi
 [ "$preview" -eq 0 ] || [ "$diagnostic" -eq 0 ] || { usage >&2; exit 2; }
 # Lanes are cut from the LOCAL main, which runs ahead of origin/main while a landed batch

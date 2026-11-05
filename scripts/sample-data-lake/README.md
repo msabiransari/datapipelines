@@ -45,7 +45,8 @@ yellow-taxi trips to lake rideshare trips through one borough lookup.
 
 The DuckDB CLI and the pyiceberg environment are *not* prerequisites — both are
 pinned and installed into `.tools/` on first use (`sources.lock`'s `tool` lines and
-`requirements-pyiceberg.txt`), exactly as the mobility family installs DuckDB.
+`requirements-pyiceberg.txt`). DuckDB is SHA-256-verified on install per checkout
+in `.tools/duckdb/`, not before every use, as in the mobility family.
 
 ## Build
 

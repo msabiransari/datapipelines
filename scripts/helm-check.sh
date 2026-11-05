@@ -213,7 +213,8 @@ verify_manifest_pin() {  # <manifest> <in-repo pin> <manifest label> — helm's 
   fi
 }
 
-install_helm() {
+install_helm() (
+  scan_tools_install_lock helm
   mkdir -p "$TOOL_DIR"
   echo "helm-check: installing helm ${HELM_VERSION} (${ASSET}) into $TOOL_DIR"
   echo "helm-check:   tarball:  $RELEASE_BASE/$ASSET"
@@ -227,7 +228,7 @@ install_helm() {
   # tarball the prune would otherwise leave as the fallback.
   scan_tools_verify_sha256 helm-check "$TARBALL" "$SUMS" "$ASSET"
   scan_tools_prune helm-check helm "$TARBALL"
-}
+)
 
 # Cached = tarball AND its manifest; a tarball without the manifest beside it
 # cannot be re-verified, so it is reinstalled rather than trusted.
@@ -237,7 +238,8 @@ helm_cached() {
 
 # kubeconform — the same discipline as helm, against its one multi-platform
 # CHECKSUMS manifest: pin first, then the tarball's line, then the prune.
-install_kubeconform() {
+install_kubeconform() (
+  scan_tools_install_lock kubeconform
   mkdir -p "$KC_TOOL_DIR"
   echo "helm-check: installing kubeconform ${KUBECONFORM_VERSION} (${KC_ASSET}) into $KC_TOOL_DIR"
   echo "helm-check:   tarball:  $KC_RELEASE_BASE/$KC_ASSET"
@@ -247,7 +249,7 @@ install_kubeconform() {
   verify_manifest_pin "$KC_SUMS" "$KUBECONFORM_SUMS_SHA256" "kubeconform ${KUBECONFORM_VERSION} CHECKSUMS"
   scan_tools_verify_sha256 helm-check "$KC_TARBALL" "$KC_SUMS" "$KC_ASSET"
   scan_tools_prune helm-check kubeconform "$KC_TARBALL"
-}
+)
 
 kubeconform_cached() {
   [ -f "$KC_TARBALL" ] && [ -f "$KC_SUMS" ]

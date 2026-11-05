@@ -54,7 +54,8 @@ os=$(uname -s | tr '[:upper:]' '[:lower:]')    # darwin | linux
 arch=$(trap - ERR; scan_tools_arch x64) || { echo "secret-scan: unsupported architecture $(uname -m)" >&2; exit 2; }
 BIN="$TOOL_DIR/gitleaks-${GITLEAKS_VERSION}-${os}-${arch}"
 
-install_gitleaks() {
+install_gitleaks() (
+  scan_tools_install_lock gitleaks
   mkdir -p "$TOOL_DIR"
   local base="https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}"
   local asset="gitleaks_${GITLEAKS_VERSION}_${os}_${arch}.tar.gz"
@@ -67,7 +68,7 @@ install_gitleaks() {
   chmod +x "$BIN"
   rm -f "$TOOL_DIR/$asset"
   scan_tools_prune secret-scan gitleaks "$BIN"
-}
+)
 
 [ -x "$BIN" ] || install_gitleaks
 
