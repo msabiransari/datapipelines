@@ -1632,9 +1632,22 @@ gitleaks, trivy, helm, kubeconform) install through `scan_tools_dir` in `scripts
   into a red gate once the machine has downloaded the pinned version once.
   CI sets nothing and caches under the runner's `$HOME`.
 
-Installs use atomic temp-and-rename downloads under a per-tool lock (120-second
-wait; timeout exits `2`, no verdict), preventing partial downloads during concurrent
-pre-gates on a cold cache (#836).
+Installs are serialized and reader-safe (828b): every install runs under a
+per-tool lock (120-second wait; timeout exits `2`, no verdict), so concurrent
+pre-gates on a cold cache cannot download over each other (#836); an installer
+that waited for the lock RE-CHECKS its cache predicate under it and skips the
+redundant reinstall when a concurrent installer already published the tool; a
+binary is runnable the moment it is published — the exec bit is set on the
+download's temp file before the rename, and tar-extracted binaries are chmod
+0755 and renamed into place by `scan_tools_publish_binary` together with a
+per-binary `.sha256` sidecar; and the per-run verification — osv-scanner:
+pin + manifest (below); gitleaks and trivy: the per-binary sidecar, a check
+they did not have before 828b; helm/kubeconform: pin + tarball manifest —
+runs INSIDE the install hold via `scan_tools_ready`, never against a cache a
+lock-holding installer is mutating. `scripts/lib/scan-tools.sh`'s self-test
+(four named cases, invoked bare by `scripts/pregate.sh`) pins each behavior
+with forced fixture-server interleavings — parked and substituted manifest
+requests, not timing races.
 
 osv-scanner's release manifest is cached beside the binary
 (`osv-scanner-<version>-<os>-<arch>.SHA256SUMS`) and the binary is
