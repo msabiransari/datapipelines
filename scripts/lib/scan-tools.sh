@@ -260,10 +260,24 @@ scan_tools_verify_sha256() {
   fi
 }
 
-# Fixture-only server and cache; no installer URL or verification pin is overridden.
+# Fixture-only server and cache; no installer URL or verification pin is
+# overridden. Four NAMED cases (828b), each forcing its interleaving through
+# server-side holds (never by hoping for a race):
+#   concurrent-installs  — the retained two-caller race (#828): both callers
+#                          install through the lock, both exit 0, the published
+#                          binary is byte-identical to the fixture.
+#   reader-outside-lock  — while a second installer holds the lock mid-install,
+#                          the first caller's reader phase (per-run verify and
+#                          exec) must still see a runnable binary.
+#   publish-is-runnable  — from the moment the binary exists under its final
+#                          name until the install completes, a concurrent reader
+#                          must never observe it non-executable.
+#   verify-under-lock    — a lock-holding installer whose verify FAILS must not
+#                          destroy cache state that another caller's per-run
+#                          verify then trips over.
 scan_tools::self_test() (
   set -euo pipefail
-  local scratch server_pid trial first second rc1 rc2
+  local scratch server_pid url bin attempt i trial first second rc1 rc2 mode m
   scratch=$(mktemp -d)
   server_pid=
   trap 'if [ -n "$server_pid" ]; then kill "$server_pid" 2>/dev/null || true; wait "$server_pid" 2>/dev/null || true; fi; rm -rf "$scratch"' EXIT
@@ -276,18 +290,49 @@ import sys
 import time
 
 root = pathlib.Path(sys.argv[1])
-payload = b'#!/bin/sh\necho fixture-ok\nexit 0\n' + b'# fixture\n' * 210000
+payload = b'#!/bin/sh\necho fixture-ok\n' + b'# fixture\n' * 210000
 (root / 'expected').write_text(hashlib.sha256(payload).hexdigest())
+good_sums = (hashlib.sha256(payload).hexdigest() + '  fixture\n').encode()
+bad_sums = ('0' * 64 + '  fixture\n').encode()
+
+
+def count(kind, key):
+    with open(root / 'counts', 'a') as f:
+        f.write(f'{kind} {key}\n')
+
+
+def sums_seen():
+    try:
+        with open(root / 'counts') as f:
+            return sum(1 for line in f if line.startswith('sums '))
+    except OSError:
+        return 0
+
 
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         if self.path == '/sums':
-            body = (hashlib.sha256(payload).hexdigest() + '  fixture\n').encode()
+            n = sums_seen() + 1
+            count('sums', str(n))
+            if self.arm_fires('sums-hold-at', n):
+                # Park the installer mid-download (it holds the lock): the
+                # request does not complete until the case touches 'release'
+                # (or a 15s deadline passes, so a stuck case fails loudly
+                # instead of hanging).
+                (root / 'manifest-held').touch()
+                deadline = time.monotonic() + 15
+                while not (root / 'release').exists() and time.monotonic() < deadline:
+                    time.sleep(0.01)
+            body = good_sums
+            if self.arm_fires('sums-bad-at', n):
+                (root / 'bad-served').touch()
+                body = bad_sums
             self.send_response(200)
             self.end_headers()
             self.wfile.write(body)
             return
         key = self.path.strip('/')
+        count('binary', key)
         marker = root / ('started-' + key)
         second = marker.exists()
         marker.touch()
@@ -300,6 +345,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
             time.sleep(0.02 if second else 0.001)
         (root / ('ready-' + key)).touch()
 
+    def arm_fires(self, name, n):
+        try:
+            return n >= int((root / name).read_text().strip())
+        except OSError:
+            return False
+
     def log_message(self, format: str, *args: object) -> None:
         pass
 
@@ -308,19 +359,60 @@ with http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler) as server:
     server.serve_forever()
 PY
   server_pid=$!
-  local attempt
   for attempt in {1..500}; do
-    [ ! -f "$scratch/port" ] || break
+    if [ -f "$scratch/port" ]; then break; fi
     kill -0 "$server_pid" || exit 1
     sleep 0.01
   done
   [ -f "$scratch/port" ] || { echo 'scan-tools self-test: server startup timed out'; exit 1; }
-  local url="http://127.0.0.1:$(cat "$scratch/port")" bin
-  bin="$(scan_tools_dir fixture)/fixture-1.0-linux-amd64"
+  url="http://127.0.0.1:$(cat "$scratch/port")"
+
+  sums_seen_bash() {
+    local n=0
+    if [ -f "$scratch/counts" ]; then
+      n=$(grep -c '^sums ' "$scratch/counts") || n=0
+    fi
+    echo "$n"
+  }
+  # Arms are ORDINAL thresholds over the shared manifest-request count, so a
+  # case always arms "its own Nth manifest request" no matter what earlier
+  # cases already fetched.
+  arm_sums_hold() { echo "$(( $(sums_seen_bash) + $1 ))" > "$scratch/sums-hold-at"; }
+  arm_sums_bad() { echo "$(( $(sums_seen_bash) + $1 ))" > "$scratch/sums-bad-at"; }
+  disarm_arms() {
+    rm -f "$scratch/sums-hold-at" "$scratch/sums-bad-at" "$scratch/manifest-held" \
+      "$scratch/bad-served" "$scratch/release"
+  }
+  fresh_case() {
+    export SCAN_TOOLS_DIR="$scratch/cache/$1"
+    bin="$(scan_tools_dir fixture)/fixture-1.0-linux-amd64"
+    disarm_arms
+    rm -f "$scratch/started-binary" "$scratch/ready-binary"
+  }
+  wait_marker() {
+    local f="$1" i
+    for i in {1..1500}; do
+      if [ -f "$f" ]; then return 0; fi
+      sleep 0.01
+    done
+    echo "scan-tools self-test: timed out waiting for $f" >&2
+    return 1
+  }
+  fail_case() {
+    echo "scan-tools self-test: case $1 FAIL — $2" >&2
+    exit 1
+  }
+
+  # The install shape the callers use at this tip: lock, download binary,
+  # download manifest, verify, THEN chmod (publish precedes the exec bit —
+  # the shape this round's cases take apart), prune, exec-check. The optional
+  # argument is the served binary key; concurrent-installs uses per-trial
+  # keys so each trial's second download is paced slow.
   fixture_install() (
     set -euo pipefail
+    local key="${1:-binary}"
     scan_tools_install_lock fixture
-    scan_tools_download self-test "$url/binary-$trial" "$bin"
+    scan_tools_download self-test "$url/$key" "$bin"
     scan_tools_download self-test "$url/sums" "$bin.sums"
     sleep 0.15
     scan_tools_verify_sha256 self-test "$bin" "$bin.sums" fixture
@@ -328,24 +420,159 @@ PY
     scan_tools_prune self-test fixture "$bin"
     [ "$("$bin")" = fixture-ok ]
   )
-  for trial in {1..5}; do
-    mkdir -p "$(scan_tools_dir fixture)"
-    fixture_install >"$scratch/first.log" 2>&1 & first=$!
-    for attempt in {1..500}; do
-      [ ! -f "$scratch/ready-binary-$trial" ] || break
+  fixture_ready() {
+    [ -x "$bin" ] && [ -f "$bin.sums" ]
+  }
+
+  # Named case: concurrent-installs (#828, retained).
+  case_concurrent_installs() {
+    fresh_case concurrent-installs
+    for trial in {1..5}; do
+      mkdir -p "$(scan_tools_dir fixture)"
+      fixture_install "binary-$trial" >"$scratch/first.log" 2>&1 & first=$!
+      for attempt in {1..500}; do
+        if [ -f "$scratch/ready-binary-$trial" ]; then break; fi
+        sleep 0.01
+      done
+      if [ ! -f "$scratch/ready-binary-$trial" ]; then
+        wait "$first" || true
+        cat "$scratch/first.log"
+        fail_case concurrent-installs "trial $trial: the first install never finished its download"
+      fi
+      fixture_install "binary-$trial" >"$scratch/second.log" 2>&1 & second=$!
+      rc1=0; wait "$first" || rc1=$?
+      rc2=0; wait "$second" || rc2=$?
+      if [ "$rc1" -ne 0 ] || [ "$rc2" -ne 0 ]; then
+        echo "scan-tools self-test: case concurrent-installs trial $trial FAIL ($rc1, $rc2)"
+        cat "$scratch/first.log" "$scratch/second.log"
+        exit 1
+      fi
+      [ "$(shasum -a 256 "$bin" | awk '{print $1}')" = "$(cat "$scratch/expected")" ]
+      echo "scan-tools self-test: case concurrent-installs trial $trial PASS (both installs verified and ran)"
+    done
+  }
+
+  # Named case: reader-outside-lock (828b B.2). The second caller observed
+  # the cache cold before the first publish, so it committed to a full
+  # reinstall under the lock; the manifest hold parks it mid-download with a
+  # freshly republished binary. The first caller's reader phase (per-run
+  # verify + exec, outside any lock here) must still find a runnable binary.
+  case_reader_outside_lock() {
+    fresh_case reader-outside-lock
+    arm_sums_hold 2
+    local first_rc=0 second_rc=0 exec_rc=0
+    fixture_install >"$scratch/rol-first.log" 2>&1 & first=$!
+    rc1=0; wait "$first" || rc1=$?
+    if [ "$rc1" -ne 0 ]; then
+      cat "$scratch/rol-first.log"
+      fail_case reader-outside-lock "the first install failed ($rc1)"
+    fi
+    scan_tools_verify_sha256 self-test "$bin" "$bin.sums" fixture
+    fixture_install >"$scratch/rol-second.log" 2>&1 & second=$!
+    if ! wait_marker "$scratch/manifest-held"; then
+      touch "$scratch/release"
+      wait "$second" || true
+      cat "$scratch/rol-second.log"
+      fail_case reader-outside-lock "the second install never parked on the held manifest"
+    fi
+    mode=$(stat -c %a "$bin")
+    "$bin" >"$scratch/rol-exec.out" 2>&1 || exec_rc=$?
+    touch "$scratch/release"
+    rc2=0; wait "$second" || rc2=$?
+    disarm_arms
+    if [ "$rc2" -ne 0 ]; then
+      cat "$scratch/rol-second.log"
+      fail_case reader-outside-lock "the second install failed ($rc2)"
+    fi
+    if [ "$exec_rc" -ne 0 ]; then
+      fail_case reader-outside-lock "the reader's exec failed with $exec_rc while the second install held the lock (observed published mode $mode)"
+    fi
+    echo "scan-tools self-test: case reader-outside-lock PASS (reader exec rc 0; published mode $mode while the installer held the lock)"
+  }
+
+  # Named case: publish-is-runnable (828b B.3). The install parks on the held
+  # manifest AFTER the binary is published under its final name; a concurrent
+  # reader samples the published mode every 10ms for the whole park and must
+  # never see it non-executable.
+  case_publish_is_runnable() {
+    fresh_case publish-is-runnable
+    arm_sums_hold 1
+    : > "$scratch/modes"
+    fixture_install >"$scratch/pir-install.log" 2>&1 & first=$!
+    if ! wait_marker "$scratch/manifest-held"; then
+      touch "$scratch/release"
+      wait "$first" || true
+      cat "$scratch/pir-install.log"
+      fail_case publish-is-runnable "the install never parked on the held manifest"
+    fi
+    for i in {1..30}; do
+      if m=$(stat -c %a "$bin" 2>/dev/null); then
+        echo "$m" >> "$scratch/modes"
+      else
+        echo absent >> "$scratch/modes"
+      fi
       sleep 0.01
     done
-    [ -f "$scratch/ready-binary-$trial" ] || { wait "$first" || true; cat "$scratch/first.log"; exit 1; }
-    fixture_install >"$scratch/second.log" 2>&1 & second=$!
+    touch "$scratch/release"
     rc1=0; wait "$first" || rc1=$?
-    rc2=0; wait "$second" || rc2=$?
-    if [ "$rc1" -ne 0 ] || [ "$rc2" -ne 0 ]; then
-      echo "scan-tools self-test: trial $trial FAIL ($rc1, $rc2)"
-      cat "$scratch/first.log" "$scratch/second.log"
-      exit 1
+    disarm_arms
+    if [ "$rc1" -ne 0 ]; then
+      cat "$scratch/pir-install.log"
+      fail_case publish-is-runnable "the install failed ($rc1)"
     fi
-    [ "$(shasum -a 256 "$bin" | awk '{print $1}')" = "$(cat "$scratch/expected")" ]
-    echo "scan-tools self-test: trial $trial PASS (both installs verified and ran)"
-  done
-  echo 'scan-tools self-test: 5/5 PASS'
+    if grep -qx 664 "$scratch/modes"; then
+      fail_case publish-is-runnable "a reader observed the published binary non-executable mid-install (modes seen: $(sort -u "$scratch/modes" | tr '\n' ' '))"
+    fi
+    echo "scan-tools self-test: case publish-is-runnable PASS (modes seen by the concurrent reader: $(sort -u "$scratch/modes" | tr '\n' ' '))"
+  }
+
+  # Named case: verify-under-lock (828b B.4). The second install is served a
+  # substituted manifest; its verify fails and deletes cache state. The first
+  # caller's per-run verify — outside any lock at this tip — then reads the
+  # mutated cache and must NOT be killed by it (a good binary must survive).
+  case_verify_under_lock() {
+    fresh_case verify-under-lock
+    arm_sums_bad 2
+    local first_rc=0 second_rc=0 verify_rc=0
+    fixture_install >"$scratch/vul-first.log" 2>&1 & first=$!
+    rc1=0; wait "$first" || rc1=$?
+    if [ "$rc1" -ne 0 ]; then
+      cat "$scratch/vul-first.log"
+      fail_case verify-under-lock "the first install failed ($rc1)"
+    fi
+    fixture_install >"$scratch/vul-second.log" 2>&1 & second=$!
+    if ! wait_marker "$scratch/bad-served"; then
+      wait "$second" || true
+      cat "$scratch/vul-second.log"
+      fail_case verify-under-lock "the second install never received the substituted manifest"
+    fi
+    rc2=0; wait "$second" || rc2=$?
+    if [ "$rc2" -ne "$SCAN_EXIT_BROKEN" ]; then
+      cat "$scratch/vul-second.log"
+      fail_case verify-under-lock "the second install exited $rc2 (expected $SCAN_EXIT_BROKEN — its verify must fail on the substituted manifest)"
+    fi
+    # The delivered main-flow shape: the per-run verify runs OUTSIDE any hold.
+    # Subshell: the helper's exit-2 (its sourced-helper contract) must be
+    # catchable here so the case can assert on it instead of dying.
+    ( scan_tools_verify_sha256 self-test "$bin" "$bin.sums" fixture ) || verify_rc=$?
+    disarm_arms
+    if [ "$verify_rc" -ne 0 ] || [ ! -x "$bin" ]; then
+      fail_case verify-under-lock "the unlocked per-run verify exited $verify_rc with the binary still present: $([ -e "$bin" ] && echo yes || echo no) — a lock-holding installer's failed verify destroyed cache state the reader depends on"
+    fi
+    echo "scan-tools self-test: case verify-under-lock PASS (the per-run verify survived the second install's failure)"
+  }
+
+  # Bare invocation (pregate) runs all four cases; named arguments run just
+  # those cases — the red/green evidence runs cite one case at a time.
+  if [ "$#" -gt 0 ]; then
+    for name in "$@"; do
+      "case_${name//-/_}"
+    done
+  else
+    case_concurrent_installs
+    case_reader_outside_lock
+    case_publish_is_runnable
+    case_verify_under_lock
+  fi
+  echo 'scan-tools self-test: 4/4 cases PASS'
 )
