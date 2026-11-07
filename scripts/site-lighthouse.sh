@@ -4,10 +4,10 @@
 # What it measures: Lighthouse's performance, accessibility, best-practices and
 # SEO categories, on every page in PAGES below, of the exported static site:
 #   /  /how-it-works  /demo-data  /faq  /tableau  /published-api  /for/saas-teams  /pricing
-#   /semantic-layer  /use-cases  /explore  /pipeline-scheduling  /sql-dashboards
+#   /services  /semantic-layer  /use-cases  /explore  /pipeline-scheduling  /sql-dashboards
 #   /reusable-parameter-sets
 # (115 §C added /how-it-works; 116 added /demo-data; 119 added /pricing and /semantic-layer;
-# 145 added /use-cases and /explore; #699 added the three capability pages.)
+# 145 added /use-cases and /explore; #699 added the three capability pages; #855 added /services.)
 #
 # The floor is 95 in every audited category on every page. Any score below the
 # floor names the page, the category and the score, and the script exits 1.
@@ -35,7 +35,7 @@ FLOOR=95
 EXPORT_DIR="modules/web/build/website-export"
 # Trailing slashes: the export is a directory tree, and python's http.server answers a
 # slash-less directory path with a redirect — one wasted round trip on the critical chain.
-PAGES=("/" "/how-it-works/" "/demo-data/" "/faq/" "/tableau/" "/published-api/" "/for/saas-teams/" "/pricing/" "/semantic-layer/" "/use-cases/" "/explore/"
+PAGES=("/" "/how-it-works/" "/demo-data/" "/faq/" "/tableau/" "/published-api/" "/for/saas-teams/" "/pricing/" "/services/" "/semantic-layer/" "/use-cases/" "/explore/"
   "/pipeline-scheduling/" "/sql-dashboards/" "/reusable-parameter-sets/")
 CATEGORIES=("performance" "accessibility" "best-practices" "seo")
 

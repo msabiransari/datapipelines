@@ -104,6 +104,8 @@ class SiteRouteFloorTest {
                     SitePages.PIPELINE_SCHEDULING.path,
                     SitePages.SQL_DASHBOARDS.path,
                     SitePages.REUSABLE_PARAMETER_SETS.path,
+                    // #855: the services intent page (the fixture row carries its reason).
+                    SitePages.SERVICES.path,
                 )
         }
         withClue("every addition names its reason") {

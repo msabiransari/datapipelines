@@ -146,7 +146,7 @@ class SiteProductNavigationTest {
         const val TEN = 10
 
         /** The primary pages and the docs, in the header's order (145 §2), then the application entry. */
-        val PRIMARY_PATHS = listOf("/how-it-works", "/use-cases", "/pricing", "/explore", "/docs")
+        val PRIMARY_PATHS = listOf("/how-it-works", "/use-cases", "/pricing", "/services", "/explore", "/docs")
         const val LOGIN = "/login"
 
         val HEADER = "<header" to "</header>"

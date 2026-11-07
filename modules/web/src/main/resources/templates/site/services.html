@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org"
+      th:replace="~{site/_layout :: page(~{::content})}">
+<th:block th:fragment="content">
+
+  <nav class="breadcrumbs" aria-label="Breadcrumb">
+    <ol>
+      <li><a th:href="@{/}">Home</a></li>
+      <li aria-current="page">Services</li>
+    </ol>
+  </nav>
+
+  <!--/* #855: the /services intent page. The software stays free; this page sells the owner's
+       time around it: three fixed-scope offers, how an engagement runs in writing, who asks for
+       this, and one contact address answered by the founder. It sits beside the software's $0
+       price on /pricing, not instead of it. The FAQ renders from SiteFaqs.SERVICES through the
+       layout's existing FAQ fragment (PublicPage.render(faq = ...)). */-->
+  <!-- claim: docs/deployment.md §10 (AGPL-3.0; the software has no licence fee) -->
+
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "Article",
+    "headline": "Services: professional help from the founder",
+    "datePublished": "2026-11-07",
+    "dateModified": "2026-11-07",
+    "author": { "@type": "Organization", "name": "datapipelines.co" },
+    "publisher": { "@type": "Organization", "name": "datapipelines.co" },
+    "mainEntityOfPage": "https://datapipelines.co/services"
+  }
+  </script>
+
+  <section class="section page-hero" aria-labelledby="services-title">
+    <div class="container">
+      <p class="eyebrow">Professional help</p>
+      <h1 id="services-title" class="ds-display">The software is free. The help is here when you want it.</h1>
+      <!-- claim: docs/deployment.md §10 (AGPL-3.0; the software has no licence fee) -->
+      <p class="lede">datapipelines is open source and costs nothing to run. If you would rather not set it up, connect it and build the first pipelines yourself, the person who builds the product will do it with you, for a fixed price, on your own infrastructure. You keep everything.</p>
+      <div class="btn-row">
+        <a class="btn btn-primary" th:href="'mailto:' + ${contactEmail}">Email the founder</a>
+        <a class="btn btn-secondary" th:href="@{/pricing}">What the software costs</a>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" id="offers" aria-labelledby="offers-title">
+    <div class="container">
+      <h2 id="offers-title" class="ds-headline">Three ways to get help</h2>
+      <div class="pricing-grid">
+        <article class="price-card featured">
+          <span class="tag live">Most chosen</span>
+          <h3>Setup and your first data product</h3>
+          <div class="price">from $3,000 <small>fixed price, one week</small></div>
+          <!-- claim: docs/deployment.md §1 (self-hosted install), docs/datasources.md §3 (a person registers the datasources), docs/mcp-server.md §6.2.4 (the agent drafts, runs and stops for review), docs/versioning.md §3 (a person releases), docs/rest-api.md §19, docs/dashboards.md §1 (served as an API or a dashboard) -->
+          <p>Install on your servers, connect your databases, and build the first pipeline with your AI agent against your real data. We review and release it together and publish it as an API or a dashboard your team can use on day one.</p>
+          <ul class="plain-list">
+            <li>Install and configuration on your infrastructure</li>
+            <li>Datasource registration and read-only access</li>
+            <li>Your first pipeline, reviewed and released</li>
+            <li>An API endpoint or a dashboard, documented</li>
+            <li>A recorded handover for your team</li>
+          </ul>
+        </article>
+        <article class="price-card">
+          <h3>Monthly care</h3>
+          <div class="price">from $500 <small>per month</small></div>
+          <!-- claim: docs/scheduler.md §1 (scheduled runs), docs/versioning.md §3 (changes are new drafts, released by a person), docs/deployment.md §8 (the upgrade runbook) -->
+          <p>Someone watches the scheduled runs, answers the next questions as new pipelines, reviews what your agents draft, and upgrades the server when a release ships. Cancel any month.</p>
+          <ul class="plain-list">
+            <li>Run monitoring and fixes</li>
+            <li>New questions turned into released pipelines</li>
+            <li>Review of agent-drafted changes</li>
+            <li>Upgrades and backups checked</li>
+          </ul>
+        </article>
+        <article class="price-card">
+          <h3>Agent-safe access to your data</h3>
+          <div class="price">from $2,000 <small>fixed price</small></div>
+          <!-- claim: docs/auth.md §5.6 (workspaces), docs/datasources.md §3 (credentials never travel through an agent), docs/versioning.md §3 (nothing is live until a person releases it) -->
+          <p>Give your team's AI tools a way to answer questions from company data without pasting credentials into a chat window: one server, scoped workspaces, read-only connections, and a release step a person owns.</p>
+          <ul class="plain-list">
+            <li>Workspaces and keys per team</li>
+            <li>Read-only datasource connections</li>
+            <li>The release gate explained to your reviewers</li>
+            <li>A written access policy</li>
+          </ul>
+        </article>
+      </div>
+      <p class="caption">A day of hands-on help without a fixed scope is $1,200. Every price is quoted in writing before any work starts, and the software stays free whatever you buy.</p>
+    </div>
+  </section>
+
+  <section class="section border" aria-labelledby="how-title">
+    <div class="container">
+      <p class="kicker">How it works</p>
+      <h2 id="how-title" class="ds-headline">Four steps, in writing</h2>
+      <!-- claim: docs/deployment.md §1 (self-hosted on your infrastructure), docs/deployment.md §10 (AGPL-3.0) -->
+      <ol class="steps">
+        <li><strong>You email.</strong> Say what you want to answer and which databases hold the data. No form, no call to book first.</li>
+        <li><strong>We talk for thirty minutes.</strong> You get a fixed-price proposal in writing within two business days.</li>
+        <li><strong>The work happens on your infrastructure.</strong> Your servers, your databases, your keys. Nothing is copied out.</li>
+        <li><strong>You keep everything.</strong> The server, the pipelines, the dashboards and the recording of the handover are yours. The licence is AGPL-3.0, so there is nothing to renew.</li>
+      </ol>
+    </div>
+  </section>
+
+  <section class="section" aria-labelledby="who-title">
+    <div class="container">
+      <h2 id="who-title" class="ds-headline">Who asks for this</h2>
+      <ul class="proof-list">
+        <li><b>Agencies</b>Client reporting that is rebuilt by hand every month becomes a released pipeline and a dashboard per client.</li>
+        <li><b>Small software teams</b>A customer-facing analytics API over the production database, without a warehouse project.</li>
+        <li><b>Tableau and Power BI shops</b>One governed dataset the whole team reads, released by a person, instead of ten extracts.</li>
+        <li><b>Teams with AI tools</b>Engineers who want their coding agents to query company data safely, with a reviewer in the loop.</li>
+      </ul>
+      <!-- claim: docs/rest-api.md §19 (published endpoints), docs/dashboards.md §1 (dashboards over released pipelines), docs/versioning.md §3 (release by a person) -->
+    </div>
+  </section>
+
+  <section class="section" aria-labelledby="contact-title">
+    <div class="container">
+      <div class="dark-band">
+        <div class="dark-grid">
+          <div>
+            <p class="eyebrow">Contact</p>
+            <h2 id="contact-title">Write to the person who builds it.</h2>
+            <p class="lede">One address, answered by the founder. Say what you want to answer and where the data lives. On site in New Jersey and New York City; remote everywhere.</p>
+            <a class="btn btn-light" th:href="'mailto:' + ${contactEmail}">Email the founder <span aria-hidden="true">&rarr;</span></a>
+          </div>
+          <ul class="proof-list">
+            <li><b>Free help</b>Questions about running it yourself go to <a th:href="${discussionsUrl}">GitHub Discussions</a>.</li>
+            <li><b>Source and specs</b>Everything the work rests on is public: the <a th:href="${repoUrl}">source</a> and the specs under <a th:href="@{/docs}">/docs</a>.</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="section border" id="faq" aria-labelledby="faq-title">
+    <div class="container">
+      <p class="kicker">Before you hire</p>
+      <div th:replace="~{site/_layout :: faq(${faqEntries}, false, 'Clear expectations from the start')}"></div>
+      <p class="features-pointer">More on the <a th:href="@{/faq}">full FAQ</a> and on <a th:href="@{/pricing}">what the software costs</a>.</p>
+    </div>
+  </section>
+
+</th:block>
+</html>

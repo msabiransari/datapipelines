@@ -103,6 +103,7 @@ class PublicRouteWalkerTest {
                 "SiteV2Batch2Controller#forSaasTeams",
                 "SiteV2Batch2Controller#pricing",
                 "SiteV2Batch2Controller#semanticLayer",
+                "SiteV2Batch2Controller#services",
                 "SiteV2Batch2Controller#tableauPrep",
                 "SiteV2Batch2Controller#tableauRoadmap",
                 // 145: the website transition's two hub pages — /use-cases and the generated

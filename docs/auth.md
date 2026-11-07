@@ -1270,6 +1270,7 @@ Two things are deliberately **not** rows in this table:
 | `/how-it-works` | Site v2 intent page: GET-only constant content, no datastore and no principal on the request. | 115 |
 | `/demo-data` | Demo-data page: GET-only, renders the vendored manifests parsed at startup; no datastore, no principal. | 116 |
 | `/pricing` | Site v2 intent page: GET-only constant content, no datastore and no principal on the request. | 119 |
+| `/services` | Site v2 intent page: GET-only constant content, no datastore and no principal on the request. | 855 |
 | `/semantic-layer` | Site v2 intent page: GET-only constant content, no datastore and no principal on the request. | 119 |
 | `/use-cases` | Site v3 hub page: GET-only constant content, no datastore and no principal on the request. | 145 |
 | `/explore` | Site v3 directory, generated from the page registry and the packaged docs catalog; no datastore, no principal. | 145 |
@@ -1422,6 +1423,7 @@ Handler methods are not listed here: §7.6 is their reviewed table (B3 — one t
 | `/how-it-works` | Site v2 intent page: GET-only constant content, no datastore and no principal on the request. | `GET /how-it-works SitePagesController#howItWorks` | `/how-it-works` | 200 | no principal · no write · constant | refused |
 | `/demo-data` | Demo-data page: GET-only, renders the vendored manifests parsed at startup; no datastore, no principal. | `GET /demo-data SitePagesController#demoData` | `/demo-data` | 200 | no principal · no write · vendored manifests read at startup | refused |
 | `/pricing` | Site v2 intent page: GET-only constant content, no datastore and no principal on the request. | `GET /pricing SiteV2Batch2Controller#pricing` | `/pricing` | 200 | no principal · no write · constant | refused |
+| `/services` | Site v2 intent page: GET-only constant content, no datastore and no principal on the request. | `GET /services SiteV2Batch2Controller#services` | `/services` | 200 | no principal · no write · constant | refused |
 | `/semantic-layer` | Site v2 intent page: GET-only constant content, no datastore and no principal on the request. | `GET /semantic-layer SiteV2Batch2Controller#semanticLayer` | `/semantic-layer` | 200 | no principal · no write · constant | refused |
 | `/use-cases` | Site v3 hub page: GET-only constant content, no datastore and no principal on the request. | `GET /use-cases SiteHubController#useCases` | `/use-cases` | 200 | no principal · no write · constant | refused |
 | `/explore` | Site v3 directory, generated from the page registry and the packaged docs catalog; no datastore, no principal. | `GET /explore SiteHubController#explore` | `/explore` | 200 | no principal · no write · generated from the page registry and the docs catalog | refused |
@@ -1926,6 +1928,7 @@ All auth tables accessed via `JdbcTemplate` + `RowMapper`. No JPA. See [Metadata
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-11-07 | v3.70 | #855 the services page | §8.3 and §8.6.2 add the `/services` intent-page row (`GET /services SiteV2Batch2Controller#services`, anonymous 200, constant content). No action, tool, permission or role change. |
 | 2026-11-07 | v3.69 | #561 + #559 refused-body bounds | §8.2 includes the pre-auth filter; §8.6 bounds both refused-body drains by bytes, 10 s plus connector timeout, and eight shared permits (70 s per drain / 560 thread-seconds with the default 60 s timeout). The fixed context-wide swallowAbortedUploads=false customizer makes every 413 close without reading the remainder, throwing or dispatching /error. No action or role changes. |
 | 2026-11-06 | v3.68 | 818e (#818) | §8.6.1: the reader keeper is an internal scheduled job on `dp-reader-lease`; no route, tool, permission or role change. |
 | 2026-11-05 | v3.67 | 818c (#818) managed reader lifetime | **§8.6.1**, the `DatasourcePoolReaperScheduler#reap` row: its pass first retires managed lake generations past their age bound, statement-free and at most one per managed datasource. No new route, tool, permission or role. |

@@ -3514,6 +3514,7 @@
   "/compare/dagster-vs-airflow": "173 §B: the Dagster vs Airflow editorial comparison (dagster vs airflow 390/mo, prefect vs airflow 210, airflow vs dagster 140, dagster alternative 70), added before indexing.",
   "/pipeline-scheduling": "#699 design record §5: the scheduler capability page (cron, time zone, missed-run policy, date bindings, current limits), added after the scheduler shipped on main.",
   "/sql-dashboards": "#699 design record §5: the dashboards capability page (visualizations, refresh, review, backend-proxy embedding, current limits), added after dashboards shipped on main.",
-  "/reusable-parameter-sets": "#699 design record §5: the parameter sets capability page (INPUT/SELECT, SQL-fed options, cascades, lifecycle, current limits), added after parameter sets shipped on main."
+  "/reusable-parameter-sets": "#699 design record §5: the parameter sets capability page (INPUT/SELECT, SQL-fed options, cascades, lifecycle, current limits), added after parameter sets shipped on main.",
+  "/services": "#855: the services intent page (the owner's fixed-price help beside the software's $0 price), added after the owner requested plain-words services copy."
  }
 }
