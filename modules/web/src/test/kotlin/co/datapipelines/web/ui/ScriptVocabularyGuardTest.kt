@@ -218,6 +218,7 @@ class ScriptVocabularyGuardTest {
             listOf(
                 Regex("transform-nodes"), // the design record's immutable path/name, cited everywhere
                 Regex("transformation", setOf(IGNORE_CASE)), // English noun + the JCE cipher's TRANSFORMATION
+                Regex("no-transform"), // the HTTP Cache-Control response directive (RFC 9111): a hop must not transform an answer
                 Regex("transformed|transforming", setOf(IGNORE_CASE)), // English verb forms
                 Regex("transformer", setOf(IGNORE_CASE)), // WebDashboardTransformer, the calculators, panelTransform writers
                 Regex("TRANSFORM→SCRIPT"), // the rename's own name, in docs and refusals

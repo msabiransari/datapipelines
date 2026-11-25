@@ -21,7 +21,7 @@ object StreamAnswerHeaders {
     /** The cache header's name. */
     const val CACHE_CONTROL_HEADER: String = "Cache-Control"
 
-    /** D9's value: no shared or private cache may keep a stream, and no hop may transform it. */
+    /** D9's value: no shared or private cache may keep a stream, and no hop may compress or rewrite it. */
     const val CACHE_CONTROL_VALUE: String = "no-store, no-transform"
 
     /** The buffering header's name (nginx's own). */
