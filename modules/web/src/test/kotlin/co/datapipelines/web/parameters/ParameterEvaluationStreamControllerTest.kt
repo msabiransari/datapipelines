@@ -46,6 +46,7 @@ import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Test
 import org.slf4j.LoggerFactory
 import org.springframework.http.HttpStatus
+import org.springframework.mock.web.MockHttpServletResponse
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken
 import org.springframework.security.core.context.SecurityContextHolder
 import java.time.Instant
@@ -130,6 +131,8 @@ class ParameterEvaluationStreamControllerTest {
         evaluation: String = "\"$evaluationId\"",
     ) = """{"version":$version,"selections":$selections,"evaluation_id":$evaluation,"instance_id":"$instanceId"}"""
 
+    private fun response() = MockHttpServletResponse()
+
     /** Nothing opened, nothing started — the assertion every refusal below ends with. */
     private fun nothingStarted() {
         registry.activeStreams shouldBe 0
@@ -141,7 +144,7 @@ class ParameterEvaluationStreamControllerTest {
         authenticate()
         val oversized = """{"selections":{"x":"${"y".repeat(ParameterSetsControllerTestBound.BYTES)}"}}"""
 
-        val error = shouldThrow<ApiException> { controller.evaluations(setId, oversized) }
+        val error = shouldThrow<ApiException> { controller.evaluations(setId, oversized, response()) }
 
         error.code shouldBe "request.body_too_large"
         ApiErrorCatalog.statusFor(error.code) shouldBe HttpStatus.PAYLOAD_TOO_LARGE
@@ -159,7 +162,7 @@ class ParameterEvaluationStreamControllerTest {
             body(selections = "[]") to ("selections" to "wrong_type"),
             body(evaluation = "\"c232ab00-9414-11ec-b3c8-9f6bdeced846\"") to ("evaluation_id" to "malformed"),
         ).forEach { (request, expected) ->
-            val error = shouldThrow<ApiException> { controller.evaluations(UUID.randomUUID(), request) }
+            val error = shouldThrow<ApiException> { controller.evaluations(UUID.randomUUID(), request, response()) }
             error.code shouldBe "parameter.validation.body_invalid"
             (error.details["path"] to error.details["reason"]) shouldBe expected
         }
@@ -174,7 +177,7 @@ class ParameterEvaluationStreamControllerTest {
         val ordinary =
             ParameterSetsController(sets, mockk<ParameterSetRepository>(), evaluator, mockk(), ParametersConfig(), EVERYTHING_LENS, mockk())
 
-        val observed = shouldThrow<ApiException> { controller.evaluations(setId, body()) }
+        val observed = shouldThrow<ApiException> { controller.evaluations(setId, body(), response()) }
         val plain = shouldThrow<ApiException> { ordinary.evaluate(setId, """{"version":4,"selections":{"country":"USA"}}""") }
 
         observed.code shouldBe "parameter.not_found"
@@ -191,7 +194,9 @@ class ParameterEvaluationStreamControllerTest {
             ParameterSetsController(sets, mockk<ParameterSetRepository>(), real, mockk(), ParametersConfig(), EVERYTHING_LENS, mockk())
 
         val observed =
-            shouldThrow<DatapipelinesException> { controller.evaluations(setId, body(selections = """{"country":"USA","nope":1}""")) }
+            shouldThrow<DatapipelinesException> {
+                controller.evaluations(setId, body(selections = """{"country":"USA","nope":1}"""), response())
+            }
         val plain =
             shouldThrow<DatapipelinesException> { ordinary.evaluate(setId, """{"version":4,"selections":{"country":"USA","nope":1}}""") }
 
@@ -207,7 +212,7 @@ class ParameterEvaluationStreamControllerTest {
         every { sets.findVersion(workspaceId, any(), setId, 4) } returns set
         registry.open(UUID.fromString(evaluationId), setId, 4, principal(), authority)
 
-        val error = shouldThrow<ApiException> { controller.evaluations(setId, body()) }
+        val error = shouldThrow<ApiException> { controller.evaluations(setId, body(), response()) }
 
         error.code shouldBe "parameter.validation.body_invalid"
         error.details shouldBe mapOf("path" to "evaluation_id", "reason" to "reused")
@@ -221,7 +226,7 @@ class ParameterEvaluationStreamControllerTest {
         every { sets.findVersion(workspaceId, any(), setId, 4) } returns set
         recorded += workspaceId to UUID.fromString(evaluationId)
 
-        val error = shouldThrow<ApiException> { controller.evaluations(setId, body()) }
+        val error = shouldThrow<ApiException> { controller.evaluations(setId, body(), response()) }
 
         error.code shouldBe "parameter.validation.body_invalid"
         ApiErrorCatalog.statusFor(error.code) shouldBe HttpStatus.BAD_REQUEST
@@ -238,7 +243,7 @@ class ParameterEvaluationStreamControllerTest {
         others.set(2)
         recorded += workspaceId to UUID.fromString(evaluationId)
 
-        val error = shouldThrow<ApiException> { controller.evaluations(setId, body()) }
+        val error = shouldThrow<ApiException> { controller.evaluations(setId, body(), response()) }
 
         error.code shouldBe "parameter.validation.body_invalid"
         error.details shouldBe mapOf("path" to "evaluation_id", "reason" to "reused")
@@ -256,7 +261,7 @@ class ParameterEvaluationStreamControllerTest {
             EvaluateResponse(setId, set.record.name, 4, OrgEcho(null, null), emptyList())
         }
 
-        val emitter = controller.evaluations(setId, body())
+        val emitter = controller.evaluations(setId, body(), response())
 
         verify(exactly = 1) { history.exists(workspaceId, UUID.fromString(evaluationId)) }
         emitter shouldBeSameInstanceAs (registry.find(UUID.fromString(evaluationId)) as ParameterEvaluationStream).emitter
@@ -269,7 +274,7 @@ class ParameterEvaluationStreamControllerTest {
         every { sets.findVersion(workspaceId, any(), setId, 4) } returns set
         others.set(2)
 
-        val error = shouldThrow<ApiException> { controller.evaluations(setId, body()) }
+        val error = shouldThrow<ApiException> { controller.evaluations(setId, body(), response()) }
 
         error.code shouldBe "rate_limit.exceeded"
         ApiErrorCatalog.statusFor(error.code) shouldBe HttpStatus.TOO_MANY_REQUESTS
@@ -290,7 +295,7 @@ class ParameterEvaluationStreamControllerTest {
             EvaluateResponse(setId, set.record.name, 4, OrgEcho(null, null), emptyList())
         }
 
-        val emitter = controller.evaluations(setId, body())
+        val emitter = controller.evaluations(setId, body(), response())
 
         val stream = registry.find(UUID.fromString(evaluationId)) as ParameterEvaluationStream
         emitter shouldBeSameInstanceAs stream.emitter
@@ -314,7 +319,7 @@ class ParameterEvaluationStreamControllerTest {
         logger.level = Level.DEBUG
         logger.addAppender(appender)
         try {
-            controller.evaluations(setId, body())
+            controller.evaluations(setId, body(), response())
             val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
             while (!causeLogged() && System.nanoTime() < deadline) Thread.sleep(10)
             causeLogged() shouldBe true

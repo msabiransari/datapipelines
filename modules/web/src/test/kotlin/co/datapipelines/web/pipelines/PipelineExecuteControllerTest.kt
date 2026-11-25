@@ -21,6 +21,7 @@ import io.mockk.verify
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Test
 import org.springframework.mock.web.MockHttpServletRequest
+import org.springframework.mock.web.MockHttpServletResponse
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken
 import org.springframework.security.core.context.SecurityContextHolder
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter
@@ -49,6 +50,8 @@ class PipelineExecuteControllerTest {
 
     @AfterEach
     fun clearContext() = SecurityContextHolder.clearContext()
+
+    private fun response() = MockHttpServletResponse()
 
     private fun authenticate(
         role: co.datapipelines.auth.WorkspaceRole = co.datapipelines.auth.WorkspaceRole.VIEWER,
@@ -82,7 +85,7 @@ class PipelineExecuteControllerTest {
         authenticate()
         every { pipelines.findById(any(), pipelineId) } returns null
 
-        shouldThrow<ApiException> { controller.execute(pipelineId, "{}", request()) }
+        shouldThrow<ApiException> { controller.execute(pipelineId, "{}", request(), response()) }
             .code shouldBe "pipeline.execution.not_found"
         verify(exactly = 0) { launcher.launch(any()) }
     }
@@ -97,7 +100,7 @@ class PipelineExecuteControllerTest {
         val launch = slot<ExecuteLaunch>()
         every { launcher.launch(capture(launch)) } returns SseEmitter(0L)
 
-        controller.execute(pipelineId, "{}", request(ttl = "900", idem = "k-1"))
+        controller.execute(pipelineId, "{}", request(ttl = "900", idem = "k-1"), response())
 
         launch.captured.pipelineVersion shouldBe 5
         launch.captured.resultTtlSeconds shouldBe 900L
@@ -117,7 +120,7 @@ class PipelineExecuteControllerTest {
         val launch = slot<ExecuteLaunch>()
         every { launcher.launch(capture(launch)) } returns SseEmitter(0L)
 
-        controller.execute(pipelineId, "{}", request())
+        controller.execute(pipelineId, "{}", request(), response())
         launch.captured.pipelineVersion shouldBe 6
 
         every { pipelines.findById(any(), pipelineId) } returns record.copy(currentVersion = null)
@@ -125,7 +128,7 @@ class PipelineExecuteControllerTest {
         every { pipelines.findExecutionSnapshot(any(), pipelineId, 1) } returns
             snapshot(co.datapipelines.pipeline.PipelineVersionStatus.DRAFT)
 
-        controller.execute(pipelineId, "{}", request())
+        controller.execute(pipelineId, "{}", request(), response())
         launch.captured.pipelineVersion shouldBe 1
     }
 
@@ -137,7 +140,7 @@ class PipelineExecuteControllerTest {
         every { pipelines.findById(any(), pipelineId) } returns record.copy(currentVersion = null)
         every { pipelines.findDraftDetail(any(), pipelineId) } returns null
 
-        shouldThrow<ApiException> { controller.execute(pipelineId, "{}", request()) }
+        shouldThrow<ApiException> { controller.execute(pipelineId, "{}", request(), response()) }
             .code shouldBe "pipeline.execution.not_found"
         verify(exactly = 0) { launcher.launch(any()) }
     }
@@ -165,7 +168,7 @@ class PipelineExecuteControllerTest {
         every { launcher.launch(any()) } returns SseEmitter(0L)
         val refusal =
             shouldThrow<co.datapipelines.typesystem.DatapipelinesException> {
-                subject.execute(pipelineId, """{"version":5,"lake_append_grant":{"granted_by":"$userId"}}""", request())
+                subject.execute(pipelineId, """{"version":5,"lake_append_grant":{"granted_by":"$userId"}}""", request(), response())
             }
         refusal.code shouldBe co.datapipelines.pipeline.PipelineErrorCodes.Lake.APPEND_FORBIDDEN
         verify(exactly = 0) { launcher.launch(any()) }
@@ -177,7 +180,7 @@ class PipelineExecuteControllerTest {
         val subject = PipelineExecuteController(managedBackend(), launcher)
         val captured = slot<ExecuteLaunch>()
         every { launcher.launch(capture(captured)) } returns SseEmitter(0L)
-        subject.execute(pipelineId, """{"version":5,"lake_append_grant":{"granted_by":"${UUID.randomUUID()}"}}""", request())
+        subject.execute(pipelineId, """{"version":5,"lake_append_grant":{"granted_by":"${UUID.randomUUID()}"}}""", request(), response())
         val grant = requireNotNull(captured.captured.lakeAppendGrant)
         grant.grantedBy shouldBe userId
         grant.principalKind shouldBe "session"
@@ -206,11 +209,11 @@ class PipelineExecuteControllerTest {
         val launch = slot<ExecuteLaunch>()
         every { launcher.launch(capture(launch)) } returns SseEmitter(0L)
 
-        controller.execute(pipelineId, """{"version":2,"parameters":{"start_date":"2026-01-01"}}""", request())
+        controller.execute(pipelineId, """{"version":2,"parameters":{"start_date":"2026-01-01"}}""", request(), response())
         launch.captured.pipelineVersion shouldBe 2
         launch.captured.parameters.keys shouldBe setOf("start_date")
 
-        shouldThrow<ApiException> { controller.execute(pipelineId, """{"version":0}""", request()) }
+        shouldThrow<ApiException> { controller.execute(pipelineId, """{"version":0}""", request(), response()) }
             .code shouldBe "pipeline.execution.invalid_parameter_type"
     }
 
@@ -220,7 +223,7 @@ class PipelineExecuteControllerTest {
         every { pipelines.findById(any(), pipelineId) } returns record
         every { pipelines.findExecutionSnapshot(any(), pipelineId, 9) } returns null
 
-        shouldThrow<ApiException> { controller.execute(pipelineId, """{"version":9}""", request()) }
+        shouldThrow<ApiException> { controller.execute(pipelineId, """{"version":9}""", request(), response()) }
             .code shouldBe "pipeline.execution.not_found"
     }
 
@@ -229,9 +232,9 @@ class PipelineExecuteControllerTest {
         authenticate()
         every { pipelines.findById(any(), pipelineId) } returns record
 
-        shouldThrow<ApiException> { controller.execute(pipelineId, "[1,2]", request()) }
+        shouldThrow<ApiException> { controller.execute(pipelineId, "[1,2]", request(), response()) }
             .code shouldBe "pipeline.execution.invalid_parameter_type"
-        shouldThrow<ApiException> { controller.execute(pipelineId, """{"parameters":"nope"}""", request()) }
+        shouldThrow<ApiException> { controller.execute(pipelineId, """{"parameters":"nope"}""", request(), response()) }
             .code shouldBe "pipeline.execution.invalid_parameter_type"
         verify(exactly = 0) { launcher.launch(any()) }
     }
@@ -244,7 +247,7 @@ class PipelineExecuteControllerTest {
         every { pipelines.findById(any(), pipelineId) } returns record
         val refusal =
             shouldThrow<ApiException> {
-                controller.execute(pipelineId, """{"parameters":{"ok":1.5,"start":1e10000}}""", request())
+                controller.execute(pipelineId, """{"parameters":{"ok":1.5,"start":1e10000}}""", request(), response())
             }
         refusal.code shouldBe "pipeline.execution.invalid_parameter_type"
         refusal.details["parameter"] shouldBe "start"
@@ -258,7 +261,7 @@ class PipelineExecuteControllerTest {
         every { pipelines.findById(any(), pipelineId) } returns record
         val deep = "{\"parameters\":{\"x\":" + "[".repeat(99) + "]".repeat(99) + "}}"
         listOf(deep, "{\"parameters\": ").forEach { body ->
-            val refusal = shouldThrow<ApiException> { controller.execute(pipelineId, body, request()) }
+            val refusal = shouldThrow<ApiException> { controller.execute(pipelineId, body, request(), response()) }
             refusal.code shouldBe "pipeline.execution.invalid_parameter_type"
             refusal.details["reason"] shouldBe "malformed_json"
         }
@@ -275,7 +278,7 @@ class PipelineExecuteControllerTest {
         val unbounded =
             shouldThrow<JsonProcessingException> { RequestLimits.requestMapper(ExecutorJson.mapper).readTree(body) }
         unbounded.originalMessage.length shouldBeGreaterThan MAX_READ_ERROR_CHARS
-        val refusal = shouldThrow<ApiException> { controller.execute(pipelineId, body, request()) }
+        val refusal = shouldThrow<ApiException> { controller.execute(pipelineId, body, request(), response()) }
         refusal.message.shouldNotBeNull().length shouldBeLessThanOrEqual
             "The execute request body could not be read: ".length + MAX_READ_ERROR_CHARS
         refusal.code shouldBe "pipeline.execution.invalid_parameter_type"
@@ -286,7 +289,7 @@ class PipelineExecuteControllerTest {
     @Test
     fun `the body is read before the pipeline is looked up - a malformed one costs no query (#291)`() {
         authenticate()
-        shouldThrow<ApiException> { controller.execute(UUID.randomUUID(), "{", request()) }
+        shouldThrow<ApiException> { controller.execute(UUID.randomUUID(), "{", request(), response()) }
             .details["reason"] shouldBe "malformed_json"
         verify(exactly = 0) { pipelines.findById(any(), any()) }
     }

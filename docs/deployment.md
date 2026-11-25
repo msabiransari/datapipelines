@@ -400,7 +400,7 @@ in `AuthHttpBoundaryTest`, `ApplicationSmokeTest`). What it sends:
 | `Referrer-Policy` | `strict-origin-when-cross-origin` | |
 | `Permissions-Policy` | `camera=(), microphone=(), geolocation=()` | The product uses none of these. |
 | `X-XSS-Protection` | `0` | The legacy filter off, as every current guide recommends; the CSP is the control. |
-| `Cache-Control` | `no-cache, no-store, max-age=0, must-revalidate` on authenticated responses; the public site and docs set their own public windows; font files under `/vendor/fonts/`: `max-age=31536000, public, immutable` (kept a year, never re-checked inside it); every other file under `/css/`, `/js/` and `/vendor/`: `no-cache` with an `ETag` that is the SHA-256 of the file's bytes (kept, re-checked on every use, answered `304` when unchanged) | #1023. **A font upgrade gets a new file name**: a browser that holds a font never asks for it again within the year, so new bytes under an old name would not reach it. Add the new file's line to `modules/web/src/test/resources/fonts/font-path-ledger.txt` and never edit or delete a line; `FontPathLedgerTest` fails otherwise, and it needs the repository's git history to do so (a shallow checkout fails it, so CI's `gate` job checks out with `fetch-depth: 0`). **The security chain's own cache headers are not written on a font file** (`SecurityHeaders.cacheControlWriter`): everywhere else, the other static files included, it still writes `no-cache, no-store, max-age=0, must-revalidate` (or the answer's own rule replaces it) with `Pragma: no-cache` and `Expires: 0`, but Chromium reads that `Pragma` as `no-cache` and re-checked every font on every page load, so a font file answers with its one-year `Cache-Control` alone. An error the application answers under `/vendor/fonts/` (a missing name or a family directory: `404`; a `Range` a font file cannot satisfy: `416`; a dot-segment path the security firewall refuses: `400`) is not storable all the same: it carries `no-cache, no-store, max-age=0, must-revalidate`, `Pragma: no-cache` and `Expires: 0`, never the font rule (`FontErrorCacheFilter`). |
+| `Cache-Control` | `no-cache, no-store, max-age=0, must-revalidate` on authenticated responses; the public site and docs set their own public windows; font files under `/vendor/fonts/`: `max-age=31536000, public, immutable` (kept a year, never re-checked inside it); every other file under `/css/`, `/js/` and `/vendor/`: `no-cache` with an `ETag` that is the SHA-256 of the file's bytes (kept, re-checked on every use, answered `304` when unchanged) | #1023. **A font upgrade gets a new file name**: a browser that holds a font never asks for it again within the year, so new bytes under an old name would not reach it. Add the new file's line to `modules/web/src/test/resources/fonts/font-path-ledger.txt` and never edit or delete a line; `FontPathLedgerTest` fails otherwise, and it needs the repository's git history to do so (a shallow checkout fails it, so CI's `gate` job checks out with `fetch-depth: 0`). **The security chain's own cache headers are not written on a font file** (`SecurityHeaders.cacheControlWriter`): everywhere else, the other static files included, it still writes `no-cache, no-store, max-age=0, must-revalidate` (or the answer's own rule replaces it) with `Pragma: no-cache` and `Expires: 0`, but Chromium reads that `Pragma` as `no-cache` and re-checked every font on every page load, so a font file answers with its one-year `Cache-Control` alone. An error the application answers under `/vendor/fonts/` (a missing name or a family directory: `404`; a `Range` a font file cannot satisfy: `416`; a dot-segment path the security firewall refuses: `400`) is not storable all the same: it carries `no-cache, no-store, max-age=0, must-revalidate`, `Pragma: no-cache` and `Expires: 0`, never the font rule (`FontErrorCacheFilter`). **Stream answers** — every `text/event-stream` route — carry `Cache-Control: no-store, no-transform` and add `X-Accel-Buffering: no` (the framework's `Pragma: no-cache` and `Expires: 0` still ride along); see §6.2B. |
 | `Access-Control-Allow-Origin` | `*` on a successful answer (200, 206, 304) of a font file under `/vendor/fonts/` only, beside its year-long `Cache-Control`; never on an answer of 400 or above, never with `Access-Control-Allow-Credentials` | Since #1064: a page of another origin that loads the client library's stylesheet (`/css/datapipelines.css`) fetches its fonts in CORS mode, and without this header the browser refuses every face. The bytes are public and identical for every visitor and any cache keeps the answer a year, so the star is right and an echoed origin would be wrong for the next site. The API's CORS rule is unchanged. An edge must pass the header through and must not add one elsewhere. |
 
 **The app deliberately sends no `Strict-Transport-Security`.** It cannot know it is
@@ -456,8 +456,8 @@ section is the contract it implements, not its configuration.
 | Shared Redis | All instances connect to the same Redis (results, idempotency keys, cancellation flags, event log, datasource pool invalidation) with `maxmemory-policy noeviction` — §4.2.1. A per-instance Redis breaks cross-instance cancel, result reads and pool invalidation. |
 | Identical image | Same Docker image on every instance — design system CSS, JS, templates baked in. |
 | DB migrations | Flyway uses Postgres advisory locks — concurrent startup is safe (one runs, others wait). |
-| SSE heartbeat | Server sends `: heartbeat` comments every 15s to prevent LB idle-timeout kills. See [REST API §6.6](rest-api.md#66-heartbeat-keepalive). |
-| LB idle timeout | Configure to ≥ 120s (or rely on heartbeat). |
+| SSE heartbeat | Server sends `: heartbeat` comments every 15s to prevent LB idle-timeout kills. See [REST API §6.6](rest-api.md#66-heartbeat-keepalive) and this section's §6.2B for the hop's own settings. |
+| LB idle timeout | Silence limit 60 s or more (the heartbeat is every 15 s), and the total request limit above the longest refresh; see §6.2B. |
 | Health checks | `/health` and `/ready` work independently per instance. |
 | Size per-instance limits by replica count | The execution-slot ceiling `datapipelines.executor.max-concurrent-executions-per-instance` (default 100) is **per instance** (050/R2): N replicas admit **N × the setting** in total against the source databases, and the tempdb heap multiplier of [Configuration §3.2](configuration.md#32-executor) applies per box the same way. Raise replicas with that multiplication in mind, not just the per-instance number. |
 
@@ -476,6 +476,104 @@ licence inventory and full texts served at `/vendor/THIRD-PARTY-NOTICES.txt` and
 The vendored set is the design system, Cytoscape with its two extensions and dagre, the Lucide icon sprite, htmx,
 Alpine.js and four font families — one manifest block each. No chart library is vendored: the dashboards draw their
 charts with the product's own engine (`modules/js-rendered`), first-party code built from this repository (#988).
+
+### 6.2B Streams through a reverse proxy or load balancer
+
+Dashboard refreshes, pipeline executions and the two execution replays are **Server-Sent Events**: one HTTP
+answer, produced over seconds or minutes, that a person watches as it happens. Every hop between the application
+and the browser can break that — hold the frames to compress them, or cut the connection at a fixed time. The
+application cannot see those hops. This section is what each of them must be set to; a host that puts its own
+relay in front has one more hop to set the same way.
+
+#### The two headers every stream answer carries
+
+The first byte of every stream answer of the application — `POST /api/v1/pipelines/{id}/execute`, the dashboard
+runtime's refresh (`POST /api/v1/dashboards/{id}/runtime/visualizations`), the observed parameter-set evaluation
+(`POST /api/v1/parameter-sets/{id}/evaluations`) and the replay (`GET /api/v1/executions/{id}/events`) — carries:
+
+| Header | Value | What it asks a hop to do |
+|---|---|---|
+| `Cache-Control` | `no-store, no-transform` | `no-store`: no shared or private cache may keep a stream. `no-transform`: no hop may compress or otherwise rewrite it. |
+| `X-Accel-Buffering` | `no` | nginx's own signal: flush each frame as it arrives, do not buffer the answer. nginx consumes it; it never reaches the browser. |
+
+The headers are sent on every stream answer, not only on the live ones, and they are not configurable: a stream a
+hop holds is broken for every deployment, so a switch to turn them off could only break it. A **pre-stream refusal**
+(a 429 before the refresh opens, a 404, a malformed body) is an ordinary JSON envelope on the same route and keeps
+the framework's cache headers instead; it carries neither of the two above.
+
+#### What every hop must be set to
+
+| # | Rule | Why |
+|---|---|---|
+| H1 | No hop may hold the stream answer to pass it on in larger pieces. | A held stream shows nothing until the refresh is over. |
+| H2 | No hop may compress the stream. `no-transform` asks for that; a hop that ignores it must be set by hand. | Compression fills its window before it emits anything. |
+| H3 | Every hop's limit on **silence** must be 60 s or more, in both directions. | The application sends a heartbeat every 15 s ([REST API §6.6](rest-api.md#66-heartbeat-keepalive)); a shorter limit cuts every quiet refresh. |
+| H4 | Every hop's limit on the **whole request** must be above the dashboard's refresh limit (600 s by default, 900 s at most), or the dashboard's `timeouts.refresh_seconds` must be set below the hop's limit. | A platform that ends every request at 30, 60 or 300 s cuts long refreshes at that mark. |
+| H5 | The browser must reach the relay (or the application) over HTTP/2 or HTTP/3. | Over HTTP/1.1 a browser opens six connections to one origin; each running refresh holds one. |
+| H6 | A platform that cannot pass an answer on as it is produced, or cannot meet H3 or H4, cannot host streams. | The classes are named below. |
+| H7 | H1 to H4 hold on the hop from a relay to the application too. | The same failures, one hop further in. |
+
+#### Measured on 2026-11-23
+
+Measured against a stub upstream that writes 2 KiB first and then one small frame every 200 ms — a shape that
+exercises a compression hop's buffer, which a stream with a tiny first write does not. Caddy 2.10.2 and nginx
+1.30.7, both run on a workstation; nothing here ran against a cloud load balancer, a content delivery network, an
+API gateway or HTTP/2 to the browser, so nothing is claimed about them.
+
+| Hop in front | The answer carries | Decoded response bytes arrive promptly? |
+|---|---|---|
+| Caddy 2.10.2, `encode gzip`, with or without `flush_interval -1` | nothing | yes, compressed; bytes arrived throughout |
+| the same | `Cache-Control: no-transform` | yes, not compressed |
+| nginx 1.30.7 defaults, `gzip on; gzip_types text/event-stream` | nothing | **no decoded bytes in 4 s** |
+| the same | `X-Accel-Buffering: no` | yes |
+| nginx 1.30.7 defaults, no compression | nothing | yes |
+
+Both proxies closed their upstream request when the client left (6 of 6 runs each).
+
+#### What a held stream looks like in the product
+
+- **No progress, then everything at once.** The cards stay empty while the refresh runs and fill only when it
+  ends — the classic shape of a compression hop filling its window.
+- **A cut at a round number of seconds.** The stream dies at 30, 60 or 300 s and the cards go stale; that is a
+  hop's whole-request limit (H4) or its silence limit (H3), not the application's deadline.
+
+Either symptom points at a hop in front, not at the application.
+
+#### Check the hop in front in ten seconds
+
+This bounded observation reads a stream answer and prints only elapsed seconds and the count of **complete frames**
+(a frame ends at a blank line). It never prints a header, a credential or a payload. It reads a completed
+execution's replay (a GET, so no CSRF token is needed); start a small two-row pipeline first and take its
+`execution_id`, and copy the session cookie from the stream request in your browser's network panel.
+
+```bash
+DP=https://your-datapipelines.example
+EXEC=<execution-id-from-a-small-test-run>
+COOKIE='dp_session=…'   # the Cookie of the stream request in the network panel; a GET needs no CSRF token
+
+timeout 10 curl -sS --no-buffer -N \
+  -H 'Accept: text/event-stream' \
+  -H "Cookie: $COOKIE" \
+  "$DP/api/v1/executions/$EXEC/events" \
+| python3 -c '
+import sys, time
+start = time.time(); buffered = ""; frames = 0
+for line in sys.stdin:
+    if line.strip() == "":
+        if buffered:
+            frames += 1
+            print(f"{time.time() - start:6.2f}s  frame {frames}")
+            buffered = ""
+    else:
+        buffered += line
+'
+```
+
+A hop that delivers frames as they are produced prints them throughout the ten seconds. A hop that holds the
+answer prints nothing until the buffer fills, or nothing at all inside the window. The count is of **complete
+frames**: a line read on its own does not establish latency, because a held answer can trickle bytes that never end
+a frame — so this waits for each frame's terminating blank line. What it does not do is separate the hop's buffering
+from the network between that client and the deployment; a browser and a second host are still the final word.
 
 ### 6.3 Docker Compose (dev / evaluation)
 
@@ -1711,6 +1809,7 @@ operator.
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-11-25 | v1.83 | 1122 (#1122, dashboard-embedding relay) | **New §6.2B "Streams through a reverse proxy or load balancer":** the two headers every stream answer now carries (`Cache-Control: no-store, no-transform`, `X-Accel-Buffering: no`) and what each asks for, the seven rules (H1–H7) each hop in front must hold, the measured Caddy 2.10.2 / nginx 1.30.7 table of 2026-11-23, what a held stream looks like, and a bounded ten-second check a person runs. The `Cache-Control` row notes the stream value; the LB idle-timeout row becomes "silence 60 s or more, total request above the longest refresh" and points at §6.2B. |
 | 2026-11-22 | v1.82 | 1064 (#1064, js-rendered T13) — renumbered at final sync after #1039's v1.81 | **What the edge sets (§6.2's table):** a row for `Access-Control-Allow-Origin: *` on a font file's successful answer under `/vendor/fonts/` only (never on an error answer, never with a credentials header), so a page of another origin that loads the client library's stylesheet can use its fonts. |
 | 2026-11-21 | v1.81 | 1039 (#1039) | **§8 rollback:** V67 needs no barrier — an older image refuses mutations by itself; drain with `mutations-enabled=false` (which now withholds fresh mutations only, so retries and polling of admitted runs still answer). New note: the replay digests derive from `DATAPIPELINES_JWT_SECRET`, so rotating it during the replay window turns retries into new requests — rotate with mutations drained. |
 | 2026-11-21 | v1.80 | 1036 r2 (#1036) | **§8.3 step 5:** the report runs before the migrations, so it reads the previous release's schema — a route stored before V65 is reported as a `GET` route (held by `LocalWriteCompatibilityPackagedIntegrationTest`: the packaged command on V64, then on the current schema). |

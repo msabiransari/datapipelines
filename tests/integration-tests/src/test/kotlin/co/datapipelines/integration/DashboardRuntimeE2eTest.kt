@@ -135,7 +135,9 @@ class DashboardRuntimeE2eTest {
         config.jsonPath().getInt("data.budgets.max_bytes_per_source") shouldBe SOURCE_CAP
 
         val refreshId = uuid()
-        val frames = refresh(GOLDEN, VIEWER, refreshBody(cid, refreshId))
+        val live = openRefresh(GOLDEN, VIEWER, refreshBody(cid, refreshId))
+        live.done(STREAM_WAIT_SECONDS)
+        val frames = live.frames()
         assertGoldenFrames(frames)
         val started =
             frames
@@ -152,6 +154,8 @@ class DashboardRuntimeE2eTest {
         refused(delete("/api/v1/executions/$started", VIEWER), 404) shouldBe "result.execution_not_found"
 
         goldenRefreshId = refreshId
+        // D9 — asserted LAST so a missing stream header fails this ONE test, not the walk's later ordered cases.
+        assertStreamAnswerHeaders(live)
     }
 
     private fun assertGoldenFrames(frames: List<Frame>) {
@@ -530,6 +534,14 @@ class DashboardRuntimeE2eTest {
             refreshBody(configurationId(GOLDEN, ADMIN), uuid()),
         ).of("refresh_completed").single().data["status"].asText() shouldBe
             "COMPLETED"
+
+        // D9, asserted LAST so a planted early header write fails this ONE case, not the walk's later ordered ones:
+        // a refusal decided before the stream opens keeps the framework's ordinary JSON cache policy and carries
+        // NEITHER stream header.
+        withClue("a refusal before the stream keeps the ordinary JSON cache policy and carries neither stream header") {
+            answer.header("Cache-Control") shouldBe "no-cache, no-store, max-age=0, must-revalidate"
+            answer.header("X-Accel-Buffering") shouldBe null
+        }
     }
 
     @Test
@@ -981,6 +993,8 @@ class DashboardRuntimeE2eTest {
 
         fun frames(): List<Frame> = seen.toList()
 
+        fun header(name: String): String? = response.headers().firstValue(name).orElse(null)
+
         fun comments(): List<String> = seenComments.toList()
 
         fun await(event: String) {
@@ -1058,6 +1072,28 @@ class DashboardRuntimeE2eTest {
                 it.last().event shouldBe
                     "refresh_completed"
             }
+        }
+    }
+
+    /**
+     * D9 of the dashboard-embedding record: the refresh stream answer carries the two headers D9 names, keeps
+     * `text/event-stream`, carries no `Content-Length`, and its CSP is byte-equal to the value A.0 observed.
+     */
+    private fun assertStreamAnswerHeaders(live: LiveRefresh) {
+        withClue("the refresh stream answer's Cache-Control") {
+            live.header("Cache-Control") shouldBe "no-store, no-transform"
+        }
+        withClue("the refresh stream answer's X-Accel-Buffering") {
+            live.header("X-Accel-Buffering") shouldBe "no"
+        }
+        withClue("the refresh stream answer's Content-Type") {
+            live.header("Content-Type").orEmpty().startsWith("text/event-stream") shouldBe true
+        }
+        withClue("the refresh stream answer must carry no Content-Length") {
+            live.header("Content-Length") shouldBe null
+        }
+        withClue("the refresh stream answer's CSP is unchanged") {
+            live.header("Content-Security-Policy") shouldBe CSP_POLICY
         }
     }
 
@@ -1546,6 +1582,13 @@ class DashboardRuntimeE2eTest {
     )
 
     private companion object {
+        /** The CSP every policed answer carries, byte-for-byte as A.0 observed it; D9 must not change it. */
+        const val CSP_POLICY =
+            "default-src 'self'; script-src 'self'; " +
+                "style-src 'self' 'sha256-pgvDUBa4IjFA2yuSJ2cqcyxmNYJMborsd0ORcRv9vw8='; " +
+                "img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-ancestors 'self'; " +
+                "base-uri 'self'; form-action 'self'; object-src 'none'"
+
         const val EXCERPT = 600
         const val STREAM_WAIT_SECONDS = 60L
         const val EXECUTION_END_SECONDS = 30L

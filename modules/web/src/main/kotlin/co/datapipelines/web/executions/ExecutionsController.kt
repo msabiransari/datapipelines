@@ -21,6 +21,8 @@ import co.datapipelines.web.api.visibleTo
 import co.datapipelines.web.sse.LoggedSseEvent
 import co.datapipelines.web.sse.ReplayRead
 import co.datapipelines.web.sse.SseLogStreamer
+import co.datapipelines.web.sse.StreamAnswerHeaders
+import jakarta.servlet.http.HttpServletResponse
 import org.springframework.http.HttpStatus
 import org.springframework.http.MediaType
 import org.springframework.http.ResponseEntity
@@ -174,6 +176,7 @@ class ExecutionsController(
     @RequiredScope(Permission.EXECUTION_READ)
     fun events(
         @PathVariable id: UUID,
+        response: HttpServletResponse,
     ): SseEmitter {
         val principal = currentPrincipal()
         val workspaceId = principal.requireWorkspace().id
@@ -184,7 +187,9 @@ class ExecutionsController(
         val events = replayableOrRefused(streamer.load(record.executionId), id)
         // #230 (P4): the replay carries its subscriber — every chunk it serves is re-judged
         // against the subscriber's CURRENT authority, not the open-time check above.
-        return streamer.replay(record.executionId, events, principal)
+        val emitter = streamer.replay(record.executionId, events, principal)
+        StreamAnswerHeaders.applyTo(response)
+        return emitter
     }
 
     /**

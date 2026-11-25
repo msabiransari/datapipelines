@@ -15,6 +15,7 @@ import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldNotContain
 import io.restassured.RestAssured.given
 import io.restassured.http.ContentType
+import io.restassured.response.Response
 import org.junit.jupiter.api.MethodOrderer
 import org.junit.jupiter.api.Order
 import org.junit.jupiter.api.Test
@@ -119,7 +120,9 @@ class ParameterEvaluationStreamE2eTest {
         val id = uuid()
         val body = """{"version":1,"selections":{"country":"US","state":"NJ"},"evaluation_id":"$id","instance_id":"${uuid()}"}"""
 
-        val stream = post("/api/v1/parameter-sets/$cascadeSetId/evaluations", body, ADMIN, accept = "text/event-stream")
+        val response = postWithResponse("/api/v1/parameter-sets/$cascadeSetId/evaluations", body, ADMIN, accept = "text/event-stream")
+        assertStreamAnswerHeaders(response)
+        val stream = response.statusCode to response.asString()
 
         withClue(stream.second.take(EXCERPT)) { stream.first shouldBe 200 }
         val frames = E2eSse.parseEvents(stream.second, mapper)
@@ -342,6 +345,44 @@ class ParameterEvaluationStreamE2eTest {
                 .body(body)
                 .post(path)
         return response.statusCode to response.asString()
+    }
+
+    /** The same POST as [post], returning the REST Assured [Response] so the stream answer's headers are readable. */
+    private fun postWithResponse(
+        path: String,
+        body: String,
+        session: String,
+        accept: String = "application/json",
+    ): Response =
+        given()
+            .port(port)
+            .asSession(session)
+            .contentType(ContentType.JSON)
+            .accept(accept)
+            .body(body)
+            .post(path)
+
+    /**
+     * D9 of the dashboard-embedding record: the observed-evaluation stream answer carries `Cache-Control: no-store,
+     * no-transform` and `X-Accel-Buffering: no`, keeps `text/event-stream`, carries no `Content-Length`, and its CSP
+     * is byte-equal to the value A.0 observed.
+     */
+    private fun assertStreamAnswerHeaders(response: Response) {
+        withClue("the observed-evaluation stream answer's Cache-Control") {
+            response.header("Cache-Control") shouldBe "no-store, no-transform"
+        }
+        withClue("the observed-evaluation stream answer's X-Accel-Buffering") {
+            response.header("X-Accel-Buffering") shouldBe "no"
+        }
+        withClue("the observed-evaluation stream answer's Content-Type") {
+            response.header("Content-Type").orEmpty().startsWith("text/event-stream") shouldBe true
+        }
+        withClue("the observed-evaluation stream answer must carry no Content-Length") {
+            response.header("Content-Length") shouldBe null
+        }
+        withClue("the observed-evaluation stream answer's CSP is unchanged") {
+            response.header("Content-Security-Policy") shouldBe CSP_POLICY
+        }
     }
 
     /** A raw HTTP/1.1 POST whose socket the test closes itself — the honest model of a browser tab going away. */
@@ -617,6 +658,13 @@ class ParameterEvaluationStreamE2eTest {
     }
 
     companion object {
+        /** The CSP every policed answer carries, byte-for-byte as A.0 observed it; D9 must not change it. */
+        private const val CSP_POLICY =
+            "default-src 'self'; script-src 'self'; " +
+                "style-src 'self' 'sha256-pgvDUBa4IjFA2yuSJ2cqcyxmNYJMborsd0ORcRv9vw8='; " +
+                "img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-ancestors 'self'; " +
+                "base-uri 'self'; form-action 'self'; object-src 'none'"
+
         private const val EXCERPT = 600
         private const val WAIT_MS = 30_000L
         private const val POLL_MS = 50L

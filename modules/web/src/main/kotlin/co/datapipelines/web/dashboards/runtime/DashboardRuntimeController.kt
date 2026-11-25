@@ -9,6 +9,7 @@ import co.datapipelines.web.api.ApiException
 import co.datapipelines.web.api.ApiResponse
 import co.datapipelines.web.api.PagedData
 import co.datapipelines.web.api.currentPrincipal
+import co.datapipelines.web.sse.StreamAnswerHeaders
 import com.fasterxml.jackson.databind.node.ObjectNode
 import jakarta.servlet.http.HttpServletResponse
 import org.springframework.http.HttpHeaders
@@ -89,16 +90,19 @@ class DashboardRuntimeController(
         response: HttpServletResponse,
     ): SseEmitter {
         val request = RuntimeRequests.refresh(body)
-        try {
-            return runtime.startRefresh(currentPrincipal(), id, request, positiveVersion(version))
-        } catch (e: DatapipelinesException) {
-            if (e.code ==
-                DashboardErrorCodes.REFRESH_SATURATED
-            ) {
-                response.setHeader(HttpHeaders.RETRY_AFTER, runtime.retryAfterSeconds().toString())
+        val emitter =
+            try {
+                runtime.startRefresh(currentPrincipal(), id, request, positiveVersion(version))
+            } catch (e: DatapipelinesException) {
+                if (e.code ==
+                    DashboardErrorCodes.REFRESH_SATURATED
+                ) {
+                    response.setHeader(HttpHeaders.RETRY_AFTER, runtime.retryAfterSeconds().toString())
+                }
+                throw e
             }
-            throw e
-        }
+        StreamAnswerHeaders.applyTo(response)
+        return emitter
     }
 
     /** §8.4 — abort a RUNNING refresh; answers 202 without waiting. */

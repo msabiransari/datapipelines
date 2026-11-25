@@ -1045,7 +1045,7 @@ For parallel nodes, events are emitted in real-time as they occur (interleaved).
 
 ### 6.6 Heartbeat (keepalive)
 
-To prevent load balancer / proxy idle-timeout kills (AWS ALB default 60s, nginx default 65s), the server sends SSE comment lines every 15 seconds when no events have been emitted:
+To prevent load balancer or proxy idle-timeout kills — a hop whose limit on silence is shorter than the heartbeat — the server sends SSE comment lines every 15 seconds when no events have been emitted:
 
 ```
 : heartbeat
@@ -1054,6 +1054,14 @@ To prevent load balancer / proxy idle-timeout kills (AWS ALB default 60s, nginx 
 These are SSE comments — ignored by the `EventSource` parser and by our `fetch`-based consumer. They exist solely to keep the TCP connection alive during periods of no event flow (e.g., a slow source query taking 30+ seconds).
 
 The heartbeat interval is configurable via `datapipelines.sse.heartbeat-interval-seconds` (default: 15).
+
+**Every stream answer asks the hops in front not to hold or compress it.** Each stream route on this page —
+`POST /pipelines/{id}/execute`, the dashboard runtime's refresh, the observed parameter-set evaluation and the
+`GET /executions/{id}/events` replay — carries `Cache-Control: no-store, no-transform` and `X-Accel-Buffering: no`.
+The first keeps a cache from holding the stream and asks a hop not to compress or rewrite it; the second asks nginx
+to flush each frame as it arrives. The application sends them, but a hop can ignore them:
+[Deployment §6.2B](deployment.md#62b-streams-through-a-reverse-proxy-or-load-balancer) states the settings every hop
+must hold, the measured failure when one does not, and a bounded check to run in front of a deployment.
 
 ### 6.7 Event idempotency
 

@@ -29,6 +29,7 @@ import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Test
 import org.springframework.dao.QueryTimeoutException
 import org.springframework.http.HttpStatus
+import org.springframework.mock.web.MockHttpServletResponse
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken
 import org.springframework.security.core.context.SecurityContextHolder
 import java.time.Instant
@@ -393,7 +394,7 @@ class ExecutionsControllerTest {
                 ),
             )
 
-        replayController.events(executionId)
+        replayController.events(executionId, MockHttpServletResponse())
 
         replayEmitter.completed.await(5, TimeUnit.SECONDS) shouldBe true
         replayEmitter.eventNames() shouldBe listOf("execution_started", "pipeline_completed")
@@ -408,7 +409,7 @@ class ExecutionsControllerTest {
         every { executions.findById(any(), executionId) } returns record(ExecutionStatus.SUCCESS)
         every { eventLog.replay(executionId) } returns ReplayRead.Absent
 
-        val refused = shouldThrow<ApiException> { replayController.events(executionId) }
+        val refused = shouldThrow<ApiException> { replayController.events(executionId, MockHttpServletResponse()) }
 
         refused.code shouldBe "result.expired"
         ApiErrorCatalog.statusFor(refused.code) shouldBe HttpStatus.GONE
@@ -423,7 +424,7 @@ class ExecutionsControllerTest {
         val timeout = QueryTimeoutException("Redis command timed out")
         every { eventLog.replay(executionId) } returns ReplayRead.Unavailable(timeout)
 
-        val refused = shouldThrow<ApiException> { replayController.events(executionId) }
+        val refused = shouldThrow<ApiException> { replayController.events(executionId, MockHttpServletResponse()) }
 
         refused.code shouldBe "result.storage_unavailable"
         ApiErrorCatalog.statusFor(refused.code) shouldBe HttpStatus.SERVICE_UNAVAILABLE
@@ -438,7 +439,9 @@ class ExecutionsControllerTest {
         authenticate(UUID.randomUUID())
         every { executions.findById(any(), executionId) } returns record(ExecutionStatus.SUCCESS)
 
-        shouldThrow<ApiException> { replayController.events(executionId) }.code shouldBe "result.execution_not_found"
+        shouldThrow<ApiException> {
+            replayController.events(executionId, MockHttpServletResponse())
+        }.code shouldBe "result.execution_not_found"
         verify(exactly = 0) { eventLog.replay(any()) }
     }
 

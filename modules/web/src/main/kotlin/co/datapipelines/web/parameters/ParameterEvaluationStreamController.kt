@@ -17,6 +17,8 @@ import co.datapipelines.web.config.WebSurfaceConfiguration.ExecutionCoroutineSco
 import co.datapipelines.web.parameters.stream.ParameterEvaluationRequests
 import co.datapipelines.web.parameters.stream.ParameterEvaluationStreamAuthority
 import co.datapipelines.web.parameters.stream.ParameterEvaluationStreamRegistry
+import co.datapipelines.web.sse.StreamAnswerHeaders
+import jakarta.servlet.http.HttpServletResponse
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.launch
@@ -80,6 +82,7 @@ class ParameterEvaluationStreamController(
     fun evaluations(
         @PathVariable id: UUID,
         @RequestBody body: String,
+        response: HttpServletResponse,
     ): SseEmitter {
         val request = ParameterEvaluationRequests.read(body)
         val principal = currentPrincipal()
@@ -125,6 +128,7 @@ class ParameterEvaluationStreamController(
             }
         streams.attach(request.evaluationId, job)
         job.start()
+        StreamAnswerHeaders.applyTo(response)
         return stream.emitter
     }
 }

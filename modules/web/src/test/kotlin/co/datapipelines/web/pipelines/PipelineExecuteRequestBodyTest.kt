@@ -22,6 +22,7 @@ import io.mockk.verify
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Test
 import org.springframework.mock.web.MockHttpServletRequest
+import org.springframework.mock.web.MockHttpServletResponse
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken
 import org.springframework.security.core.context.SecurityContextHolder
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter
@@ -79,7 +80,12 @@ class PipelineExecuteRequestBodyTest {
             )
         val launch = slot<ExecuteLaunch>()
         every { launcher.launch(capture(launch)) } returns SseEmitter(0L)
-        controller.execute(pipelineId, body, MockHttpServletRequest("POST", "/api/v1/pipelines/$pipelineId/execute"))
+        controller.execute(
+            pipelineId,
+            body,
+            MockHttpServletRequest("POST", "/api/v1/pipelines/$pipelineId/execute"),
+            MockHttpServletResponse(),
+        )
         return launch.captured
     }
 
@@ -118,7 +124,10 @@ class PipelineExecuteRequestBodyTest {
             )
         cases.forEach { (body, reason) ->
             withClue(body.take(60)) {
-                val refused = shouldThrow<DatapipelinesException> { controller.execute(pipelineId, body, MockHttpServletRequest()) }
+                val refused =
+                    shouldThrow<DatapipelinesException> {
+                        controller.execute(pipelineId, body, MockHttpServletRequest(), MockHttpServletResponse())
+                    }
                 refused.code shouldBe PipelineErrorCodes.Execution.REQUEST_BODY_INVALID
                 refused.details["reason"] shouldBe reason
                 refused.message.orEmpty() shouldNotContain "secret"
