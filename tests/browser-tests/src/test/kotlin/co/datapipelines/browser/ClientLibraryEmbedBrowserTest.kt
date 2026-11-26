@@ -193,7 +193,9 @@ class ClientLibraryEmbedBrowserTest : DashboardBrowserSuite() {
             withClue("the relay saw the host's requestHeaders marker on the POSTs") {
                 posts.any { (_, headers) -> headers.any { (k, v) -> k.lowercase() == "x-host-marker" && v == "present" } } shouldBe true
             }
-            // D13 — leaving the page for good posts the abort with keepalive.
+            // D13 — leaving the page for good posts the abort with keepalive. Start a refresh first so
+            // one is running when the page goes.
+            page.evaluate("() => { window.__instance.refresh({ scope: 'all' }); }")
             page.navigate("about:blank")
             named(page, "the pagehide abort") {
                 page.waitForCondition { host.relayRequests.any { (label) -> label.contains("/abort") } }

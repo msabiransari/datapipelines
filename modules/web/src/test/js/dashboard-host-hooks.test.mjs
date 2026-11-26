@@ -639,3 +639,56 @@ test("D12: the watchdog - a comment keeps a stream alive, three heartbeats of si
     Date.now = realNow;
   }
 });
+
+test("D13: the dispose abort carries keepalive, and pagehide posts an abort only when not persisted", async () => {
+  // A window that records its pagehide listener, and whose document is the container's ownerDocument.
+  const listeners = {};
+  const win = { addEventListener: (t, fn) => ((listeners[t] ||= []).push(fn)), removeEventListener: () => {} };
+  const doc = installDom();
+  doc.defaultView = win;
+  const container = doc.createElement("div");
+  const fetchImpl = fakeFetch();
+  globalThis.fetch = fetchImpl;
+  fetchImpl.otherwise("/runtime/visualizations", () => fetchImpl.stream([]));
+  fetchImpl.otherwise("/abort", () => fetchImpl.envelope({ status: "abort_requested" }));
+  fetchImpl.otherwise("/runtime/config", () => fetchImpl.envelope(configPayload()));
+  const runtime = require(runtimePath);
+  if (!runtime._internal.renderers().stub) {
+    runtime.registerRenderer({ kind: "stub", version: "1", create: () => ({ renderData: () => Promise.resolve("rendered") }) });
+  }
+  const instance = runtime.init({
+    server: { baseUrl: "", credentials: "session" },
+    dashboard: { id: "d1", version: "released" },
+    container,
+    adapter: scriptedAdapter(),
+    options: { renderTimeoutMs: 200 },
+  });
+  await instance.ready;
+  const refreshId = await instance.refresh({ scope: "all" });
+  assert.ok(listeners.pagehide && listeners.pagehide.length === 1, "one pagehide listener per instance");
+  const aborts = () => fetchImpl.calls.filter((c) => c.url.includes("/abort"));
+
+  // pagehide with persisted=true (kept for return) posts nothing.
+  const before = aborts().length;
+  listeners.pagehide[0]({ persisted: true });
+  await Promise.resolve();
+  assert.equal(aborts().length, before, "a bfcache pagehide posts no abort");
+
+  // pagehide with persisted=false posts the running refresh's abort with keepalive.
+  listeners.pagehide[0]({ persisted: false });
+  await Promise.resolve();
+  await Promise.resolve();
+  const posted = aborts().at(-1);
+  assert.ok(posted, "the pagehide posted the abort");
+  assert.equal(posted.init.keepalive, true, "the pagehide abort is sent with keepalive");
+
+  // dispose posts the abort with keepalive too.
+  const fresh = await instance.refresh({ scope: "targets", targets: ["chart"] });
+  const beforeDispose = aborts().length;
+  instance.dispose();
+  await Promise.resolve();
+  await Promise.resolve();
+  const disposeAbort = aborts().at(-1);
+  assert.ok(disposeAbort && disposeAbort.init.keepalive === true, "the dispose abort carries keepalive");
+  uninstallDom();
+});
