@@ -65,6 +65,12 @@ class ClientLibraryEmbedBrowserTest : DashboardBrowserSuite() {
         styleSource: String = libraryOrigin,
     ): String = "script-src $pageOrigin $libraryOrigin; style-src $styleSource; font-src $libraryOrigin; connect-src $pageOrigin"
 
+    /** One of the four runtime routes the reference relay passes through. */
+    private fun isRuntimeRoute(
+        method: String,
+        path: String,
+    ): Boolean = RUNTIME_ROUTES.any { (m, pattern) -> m == method && pattern.matches(path) }
+
     @Test
     fun `the example draws every tile on another origin under its enforced policy, with the library's fonts`() {
         val root = ready("cl1064")
@@ -372,14 +378,7 @@ class ClientLibraryEmbedBrowserTest : DashboardBrowserSuite() {
 
         private fun fromLibrary(url: String): Boolean = URI(url).origin() == libraryOrigin
 
-        /** One of the four runtime routes the reference relay passes through. */
-        private fun isRuntimeRoute(
-            method: String,
-            path: String,
-        ): Boolean = RUNTIME_ROUTES.any { (m, pattern) -> m == method && pattern.matches(path) }
-
-        /** The reference relay's rule: the four runtime routes only, three request headers through, the key added. */
-        private fun relay(
+        /** The reference relay's rule: the four runtime routes only, three request headers through, the key added. */        private fun relay(
             route: Route,
             path: String,
             query: String?,
