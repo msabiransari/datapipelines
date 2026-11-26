@@ -226,8 +226,12 @@ class ClientLibraryEmbedBrowserTest : DashboardBrowserSuite() {
             withClue("the abort carried keepalive (observed in the real fetch init)") {
                 page.evaluate("() => window.__keepalive >= 1") shouldBe true
             }
-            // Dispose removes the listener: a further pagehide posts nothing new.
+            // Dispose removes the listener. Its own keepalive abort (for the still-running refresh)
+            // also arrives; wait for it, then a further pagehide posts nothing new.
             page.evaluate("() => { window.__instance.dispose(); }")
+            named(page, "the dispose abort") {
+                page.waitForCondition { host.relayRequests.count { (label) -> label.contains("/abort") } >= abortsBeforePersisted + 2 }
+            }
             val abortsBeforeRemoval = host.relayRequests.count { (label) -> label.contains("/abort") }
             page.evaluate("() => { window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: false })); }")
             page.waitForTimeout(300.0)
@@ -305,6 +309,9 @@ class ClientLibraryEmbedBrowserTest : DashboardBrowserSuite() {
         private val httpClient = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build()
 
         init {
+            // A held stream blocks its handler thread; a cached pool lets the abort and every other
+            // request reach the relay while one stream is held.
+            server.executor = java.util.concurrent.Executors.newCachedThreadPool()
             server.createContext("/") { exchange ->
                 try {
                     answer(exchange)
