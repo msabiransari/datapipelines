@@ -356,11 +356,13 @@ class ClientLibraryEmbedBrowserTest : DashboardBrowserSuite() {
                 holdVisualizationStream(exchange)
                 return
             }
-            if (board == null || key == null || !isRuntimeRoute(method, path)) {
+            val boardId = board
+            val keyId = key
+            if (boardId == null || keyId == null || !isRuntimeRoute(method, path)) {
                 answerNotRelayed(exchange)
                 return
             }
-            forward(exchange, method, path, query)
+            forward(exchange, method, path, query, boardId, keyId)
         }
 
         private fun answerNotRelayed(exchange: HttpExchange) {
@@ -375,11 +377,13 @@ class ClientLibraryEmbedBrowserTest : DashboardBrowserSuite() {
             method: String,
             path: String,
             query: String?,
+            boardId: String,
+            keyId: String,
         ) {
-            val upstream = baseUrl + path.replace(PLACEHOLDER_ID, board) + (query?.let { "?$it" } ?: "")
+            val upstream = baseUrl + path.replace(PLACEHOLDER_ID, boardId) + (query?.let { "?$it" } ?: "")
             val builder = HttpRequest.newBuilder(URI(upstream)).timeout(Duration.ofSeconds(120))
             exchange.requestHeaders.filterKeys { it.lowercase() in FORWARDED_HEADERS }.forEach { (k, v) -> builder.header(k, v.first()) }
-            builder.header("DP-API-Key", key)
+            builder.header("DP-API-Key", keyId)
             if (method == "POST") {
                 val bytes = exchange.requestBody.readBytes()
                 builder.header("Content-Type", exchange.requestHeaders.getFirst("Content-Type") ?: "application/json")
