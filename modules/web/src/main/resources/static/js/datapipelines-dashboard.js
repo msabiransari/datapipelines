@@ -224,7 +224,15 @@
   ];
 
   function hostSeam(host, container) {
-    var hostObj = isPlainObject(host) ? host : {};
+    // R4 — the members are READ ONCE, here, at construction: a host that mutates its object after
+    // `init` returns changes nothing the client already captured. The snapshot is a plain copy, so
+    // every member below reads the value that was validated at init, never a later one.
+    var hostObj = {};
+    if (isPlainObject(host)) {
+      for (var key in host) {
+        if (Object.prototype.hasOwnProperty.call(host, key)) hostObj[key] = host[key];
+      }
+    }
     var ownerDoc =
       container && container.ownerDocument
         ? container.ownerDocument
@@ -315,7 +323,13 @@
 
     function defaultFormatDate(value, spec) {
       var style = spec && spec.style;
-      if (style === "datetime") return new Date(value).toLocaleString(locale);
+      if (style === "datetime") {
+        // R3 — an INSTANT is formatted in the host's time zone (an absent time zone is the
+        // browser's own, exactly today's text). A calendar date below is its own day in UTC, never moved.
+        return timeZone
+          ? new Date(value).toLocaleString(locale, { timeZone: timeZone })
+          : new Date(value).toLocaleString(locale);
+      }
       var only = dateOnlyDay(value);
       if (only) return only.toLocaleDateString(locale, { timeZone: "UTC" });
       if (timeZone) return new Date(value).toLocaleDateString(locale, { timeZone: timeZone });
@@ -457,7 +471,11 @@
       return callHook("fetch", function () {
         return hostObj.fetch(url, init);
       }).then(function (resolved) {
+        // R4 — a host-provided fetch is validated at the boundary: an answer that is not an object
+        // with a readable `text` (every route reads `text()`), or a stream without a readable body,
+        // fails the request with host.hook_failed naming `fetch` — never a downstream TypeError.
         if (!resolved || typeof resolved !== "object") throw makeHookFailed("fetch");
+        if (typeof resolved.text !== "function") throw makeHookFailed("fetch");
         if (stream && (!resolved.body || typeof resolved.body.getReader !== "function")) throw makeHookFailed("fetch");
         return resolved;
       });
@@ -685,10 +703,40 @@
     this._callbacks = { edit: [], commit: [], action: [] };
     this._suspended = false;
     this._retrying = null;
+    // D9 — the stable `ready`: one deferred, created once, so the reference a caller takes
+    // immediately after init is the promise the retry resolves and the disposal rejects.
+    this._ready = null;
+    this._readyResolve = null;
+    this._readyReject = null;
+    // D9 — whether the layout (step 2) is already mounted, so a recovery re-bootstrap never mounts it twice.
+    this._layoutMounted = false;
     this._pagehideHandler = null;
     this._pagehideTarget = null;
     this._registerPagehide();
   }
+
+  /** D9 — the one deferred `ready`; resolved by a completed bootstrap, rejected by disposal. */
+  DashboardInstance.prototype._ensureReady = function () {
+    if (this._ready) return this._ready;
+    var self = this;
+    this._ready = new Promise(function (resolve, reject) {
+      self._readyResolve = resolve;
+      self._readyReject = reject;
+    });
+    // `ready` is the instance's own lifecycle signal; a caller that never awaits it must not trip an
+    // unhandled rejection, so the lifecycle rejection is marked handled here (an awaiting caller still
+    // receives it — a `.catch` here returns a NEW promise, it does not settle the original).
+    this._ready.catch(function () {});
+    return this._ready;
+  };
+
+  DashboardInstance.prototype._resolveReady = function () {
+    if (this._readyResolve) this._readyResolve(undefined);
+  };
+
+  DashboardInstance.prototype._rejectReady = function (error) {
+    if (this._readyReject) this._readyReject(error);
+  };
 
   /** D13 — one `pagehide` listener per instance, on the container's own window. */
   DashboardInstance.prototype._registerPagehide = function () {
@@ -709,6 +757,9 @@
   /** D13 — the page is leaving for good: abort every running refresh with `keepalive`, never dispose. */
   DashboardInstance.prototype._pagehideAbort = function () {
     var self = this;
+    // D9 — no sends while the session is suspended: its streams are already closed and its refreshes
+    // are dead, so nothing is aborted.
+    if (this._suspended) return;
     var refreshIds = Object.keys(this._refreshes);
     for (var i = 0; i < refreshIds.length; i++) {
       var refresh = this._refreshes[refreshIds[i]];
@@ -808,6 +859,22 @@
     this._suspended = true;
     var streamIds = Object.keys(this._streams);
     for (var i = 0; i < streamIds.length; i++) this._streams[streamIds[i]].close();
+    // D9 — every running refresh is dead: its stream is closed and its abort must never be sent.
+    var refreshIds = Object.keys(this._refreshes);
+    for (var r = 0; r < refreshIds.length; r++) {
+      var refresh = this._refreshes[refreshIds[r]];
+      if (!refresh.ended) refresh.ended = true;
+    }
+    // D9 — invalidate the outstanding parameter attempt: a response held across the 401 must never
+    // mount, render or commit (the lock is released and the attempt finished here, so its late
+    // success passes no admission point).
+    if (this._lock) {
+      var lock = this._lock;
+      lock.finished = true;
+      this._clearLockTimer(lock);
+      this._closeParameterStream(lock, "suspended");
+      this._setGate({ _lock: null }, false);
+    }
     var names = Object.keys(this._occurrences);
     for (var n = 0; n < names.length; n++) {
       var occurrence = this._occurrences[names[n]];
@@ -816,20 +883,22 @@
         this._renderOccurrenceStatus(names[n], { state: occurrence.status, stale: true, reason: null, refreshId: null });
       }
     }
+    // The action gate is CLOSED while suspended: refresh, reset and every action refuse to send.
+    this._setGate({}, true);
     var info = { status: 401, code: error && error.code, kind: kind || null };
-    var handled = this._seam ? this._seam.sessionEnded(info) : false;
-    if (!handled) {
-      this._publishNotification({
-        scope: "session",
-        severity: "error",
-        code: "host.session_ended",
-        message: "the session ended; sign in again and retry",
-        retryable: false,
-        recover: null,
-        sessionEnded: true,
-        dedupe: "host.session_ended",
-      });
-    }
+    // D9 — one session-ended callback AND one deduplicated expiry notification; a custom
+    // onSessionEnded adds its own side effect, it never replaces the notification.
+    if (this._seam) this._seam.sessionEnded(info);
+    this._publishNotification({
+      scope: "session",
+      severity: "error",
+      code: "host.session_ended",
+      message: "the session ended; sign in again and retry",
+      retryable: false,
+      recover: null,
+      sessionEnded: true,
+      dedupe: "host.session_ended",
+    });
   };
 
   /** D9 — the explicit retry after the session ended: reload the configuration and start again. */
@@ -934,7 +1003,23 @@
         error.configurationStale = true;
       }
       if (response.status === 401) self._suspendSession(error, kind);
+      // D11 — the host's diagnostic: the technical text AND the person's text, both, once, to host.log.
+      // A display sink gets the projection; the log keeps the two texts apart for the host.
+      self._logDiagnostic(error);
       throw error;
+    });
+  };
+
+  /** D11 — one diagnostic record per HTTP failure: `{ level, code, message, userMessage, retryAfterSeconds }`. */
+  DashboardInstance.prototype._logDiagnostic = function (error) {
+    var code = isDashboardError(error) ? error.code : "transport.failed";
+    var retryAfter = error && error.details ? error.details.retryAfterSeconds : null;
+    this._seam.log({
+      level: "error",
+      code: code,
+      message: error && typeof error.message === "string" ? error.message : code,
+      userMessage: error && typeof error.userMessage === "string" ? error.userMessage : null,
+      retryAfterSeconds: typeof retryAfter === "number" ? retryAfter : null,
     });
   };
 
@@ -1175,108 +1260,117 @@
 
   /**
    * R22's barrier, each step awaited and recorded. Resolves `ready`; rejects with the failing step's
-   * error — before anything executes (the initial actions are the last step).
+   * error — before anything executes (the initial actions are the last step). D9: a session that ends
+   * during the barrier leaves `ready` PENDING (the retry completes it; disposal rejects it).
    */
   DashboardInstance.prototype._bootstrap = function () {
     var self = this;
     var steps = [];
     this._readySteps = steps;
+    this._ensureReady();
 
-    this._ready = (async function () {
-      // Step 0 — the adapter was validated synchronously in init (§10.3).
-      steps.push("adapter_validated");
+    // The ATTEMPT settles whatever the outcome (success, a recoverable session-end, or a fatal
+    // failure); `ready` (the deferred) settles only on success or disposal. The recovery awaits this
+    // attempt, so a re-suspension does not strand the retry on a still-pending `ready`.
+    var attempt = (async function () {
+      try {
+        // Step 0 — the adapter was validated synchronously in init (§10.3).
+        steps.push("adapter_validated");
 
-      // Step 1 — the configuration; every occurrence's renderer is checked BEFORE any execution.
-      self._config = await self._call(self._configPath());
-      steps.push("config_fetched");
-      self._checkRenderers();
+        // Step 1 — the configuration; every occurrence's renderer is checked BEFORE any execution.
+        self._config = await self._call(self._configPath());
+        steps.push("config_fetched");
+        self._checkRenderers();
 
-      // Step 2 — the layout, awaited.
-      await withDeadline(
-        Promise.resolve(self._adapter.mountLayout(self._config.layout || {})),
-        self._renderTimeoutMs(),
-        function () {
-          return self._fail("render.layout_timeout", "the host did not mount the layout in time");
-        },
-      );
-      steps.push("layout_mounted");
+        // Step 2 — the layout, awaited (once: a recovery re-bootstrap must not mount it twice).
+        if (!self._layoutMounted) {
+          await withDeadline(
+            Promise.resolve(self._adapter.mountLayout(self._config.layout || {})),
+            self._renderTimeoutMs(),
+            function () {
+              return self._fail("render.layout_timeout", "the host did not mount the layout in time");
+            },
+          );
+          self._layoutMounted = true;
+        }
+        steps.push("layout_mounted");
 
-      // #543 — optional for existing hosts; explicit controls exist even without a parameter set.
-      if (typeof self._adapter.renderActionControls === "function") {
-        var controls = [];
-        (self._config.action_controls || []).forEach(function (control) {
-          if (!control || control.parameter !== undefined) return;
-          var action = (self._config.actions || []).find(function (candidate) {
-            return candidate && candidate.name === control.action && candidate.type === "refresh";
-          });
-          if (!action) {
-            self._publishNotification({
-              scope: "actions", severity: "warning", code: "actions.unknown",
-              message: "no such action", retryable: false, recover: null,
+        // #543 — optional for existing hosts; explicit controls exist even without a parameter set.
+        if (typeof self._adapter.renderActionControls === "function") {
+          var controls = [];
+          (self._config.action_controls || []).forEach(function (control) {
+            if (!control || control.parameter !== undefined) return;
+            var action = (self._config.actions || []).find(function (candidate) {
+              return candidate && candidate.name === control.action && candidate.type === "refresh";
             });
-            return;
-          }
-          controls.push({
-            name: control.name, label: control.label, action: action.name,
-            scope: action.scope === "targets" ? "targets" : "all",
-            targets: action.scope === "targets" ? action.targets || [] : [],
+            if (!action) {
+              self._publishNotification({
+                scope: "actions", severity: "warning", code: "actions.unknown",
+                message: "no such action", retryable: false, recover: null,
+              });
+              return;
+            }
+            controls.push({
+              name: control.name, label: control.label, action: action.name,
+              scope: action.scope === "targets" ? "targets" : "all",
+              targets: action.scope === "targets" ? action.targets || [] : [],
+            });
           });
+          self._adapter.renderActionControls(controls);
+        }
+        // #548 — the buttons begin unavailable (`actions.not_ready`); every later gate write republishes.
+        self._syncGate();
+
+        // Step 3 — the parameter state (an explicit no-op without a parameter set), awaited.
+        var parameterSet = self._config.parameter_set;
+        if (parameterSet && parameterSet.name) {
+          var evaluated = await self._evaluateParameters("bootstrap");
+          steps.push("parameters_rendered");
+          self._setGate({ _parameters: evaluated });
+          self._baseline = { selections: self._snapshotSelections(evaluated), revision: evaluated.parameter_revision };
+        } else {
+          steps.push("parameters_rendered");
+        }
+
+        // The visualizations' placeholders — the adapter mounts each occurrence's renderer.
+        await self._mountOccurrences();
+        steps.push("visualizations_mounted");
+
+        // Step 4 — the initial actions, once and only once everything above held.
+        self._setGate({ _bootstrapped: true });
+        var initial = (self._config.actions || []).filter(function (action) {
+          return action && action.initial === true;
         });
-        self._adapter.renderActionControls(controls);
+        for (var i = 0; i < initial.length; i++) {
+          self._invokeAction(initial[i].name, { via: "initial" });
+        }
+        steps.push("initial_actions_invoked");
+        self._resolveReady();
+      } catch (error) {
+        if (self._disposed) return;
+        // D9 — a session ended during bootstrap stays PENDING: no half-mounted board, but no
+        // disposal either; the explicit retry completes the bootstrap (and resolves the SAME ready).
+        if (self._suspended) return;
+        // The bootstrap's failure is PUBLISHED (record §5.4: a blocking error stays discoverable, with
+        // its recovery) and then disposes the instance: no half-mounted board. The host also reads the
+        // rejection from `ready`; a retry is a NEW init on a clean container.
+        var stale = isDashboardError(error) && error.configurationStale === true;
+        self._rejectReady(error);
+        self._publishNotification({
+          scope: "bootstrap",
+          severity: "error",
+          code: isDashboardError(error) ? error.code : "bootstrap.failed",
+          error: error,
+          message: "the dashboard could not be mounted",
+          retryable: !!(isDashboardError(error) && error.retryable),
+          recover: stale ? "reload" : isDashboardError(error) && error.retryable ? "retry" : null,
+          configurationStale: stale,
+        });
+        if (!stale) self._dispose("bootstrap_failed"); // the stale notification disposes on publish
       }
-      // #548 — the buttons begin unavailable (`actions.not_ready`); every later gate write republishes.
-      self._syncGate();
-
-      // Step 3 — the parameter state (an explicit no-op without a parameter set), awaited.
-      var parameterSet = self._config.parameter_set;
-      if (parameterSet && parameterSet.name) {
-        var evaluated = await self._evaluateParameters("bootstrap");
-        steps.push("parameters_rendered");
-        self._setGate({ _parameters: evaluated });
-        self._baseline = { selections: self._snapshotSelections(evaluated), revision: evaluated.parameter_revision };
-      } else {
-        steps.push("parameters_rendered");
-      }
-
-      // The visualizations' placeholders — the adapter mounts each occurrence's renderer.
-      await self._mountOccurrences();
-      steps.push("visualizations_mounted");
-
-      // Step 4 — the initial actions, once and only once everything above held.
-      self._setGate({ _bootstrapped: true });
-      var initial = (self._config.actions || []).filter(function (action) {
-        return action && action.initial === true;
-      });
-      for (var i = 0; i < initial.length; i++) {
-        self._invokeAction(initial[i].name, { via: "initial" });
-      }
-      steps.push("initial_actions_invoked");
-      return undefined;
     })();
 
-    this._ready.catch(function (error) {
-      // D9 — a session ended during bootstrap stays PENDING: no half-mounted board, but no disposal
-      // either; the explicit retry completes the bootstrap.
-      if (self._suspended) {
-        self._ready = new Promise(function () {});
-        return;
-      }
-      // The bootstrap's failure is PUBLISHED (record §5.4: a blocking error stays discoverable, with
-      // its recovery) and then disposes the instance: no half-mounted board. The host also reads the
-      // rejection from `ready`; a retry is a NEW init on a clean container.
-      var stale = isDashboardError(error) && error.configurationStale === true;
-      self._publishNotification({
-        scope: "bootstrap",
-        severity: "error",
-        code: isDashboardError(error) ? error.code : "bootstrap.failed",
-        message: self._displayText(error, "the dashboard could not be mounted"),
-        retryable: !!(isDashboardError(error) && error.retryable),
-        recover: stale ? "reload" : isDashboardError(error) && error.retryable ? "retry" : null,
-        configurationStale: stale,
-      });
-      if (!stale) self._dispose("bootstrap_failed"); // the stale notification disposes on publish
-    });
-    return this._ready;
+    return attempt;
   };
 
   /**
@@ -1298,37 +1392,43 @@
       visualizations: [],
       actions: [],
     };
-    this._ready = (async function () {
-      steps.push("adapter_validated");
-      await withDeadline(Promise.resolve(self._adapter.mountLayout({})), self._renderTimeoutMs(), function () {
-        return self._fail("render.layout_timeout", "the host did not mount the layout in time");
-      });
-      steps.push("layout_mounted");
-      var evaluated = await self._evaluateParameters("bootstrap");
-      steps.push("parameters_rendered");
-      self._setGate({ _parameters: evaluated });
-      self._baseline = { selections: self._snapshotSelections(evaluated), revision: evaluated.parameter_revision };
-      self._setGate({ _bootstrapped: true });
-      return undefined;
-    })();
-    this._ready.catch(function (error) {
-      if (self._suspended) {
+    this._ensureReady();
+
+    var attempt = (async function () {
+      try {
+        steps.push("adapter_validated");
+        if (!self._layoutMounted) {
+          await withDeadline(Promise.resolve(self._adapter.mountLayout({})), self._renderTimeoutMs(), function () {
+            return self._fail("render.layout_timeout", "the host did not mount the layout in time");
+          });
+          self._layoutMounted = true;
+        }
+        steps.push("layout_mounted");
+        var evaluated = await self._evaluateParameters("bootstrap");
+        steps.push("parameters_rendered");
+        self._setGate({ _parameters: evaluated });
+        self._baseline = { selections: self._snapshotSelections(evaluated), revision: evaluated.parameter_revision };
+        self._setGate({ _bootstrapped: true });
+        self._resolveReady();
+      } catch (error) {
+        if (self._disposed) return;
         // D9 — the session ended during bootstrap: `ready` stays pending until an explicit retry
-        // completes the bootstrap, or disposal rejects it.
-        self._ready = new Promise(function () {});
-        return;
+        // completes the bootstrap (the SAME promise), or disposal rejects it.
+        if (self._suspended) return;
+        self._rejectReady(error);
+        self._publishNotification({
+          scope: "bootstrap",
+          severity: "error",
+          code: isDashboardError(error) ? error.code : "bootstrap.failed",
+          error: error,
+          message: "the parameter set could not be evaluated",
+          retryable: !!(isDashboardError(error) && error.retryable),
+          recover: isDashboardError(error) && error.retryable ? "retry" : null,
+        });
+        self._dispose("bootstrap_failed");
       }
-      self._publishNotification({
-        scope: "bootstrap",
-        severity: "error",
-        code: isDashboardError(error) ? error.code : "bootstrap.failed",
-        message: isDashboardError(error) && error.message ? error.message : "the parameter set could not be evaluated",
-        retryable: !!(isDashboardError(error) && error.retryable),
-        recover: isDashboardError(error) && error.retryable ? "retry" : null,
-      });
-      self._dispose("bootstrap_failed");
-    });
-    return this._ready;
+    })();
+    return attempt;
   };
 
   /** Adapter validation (§10.3): a missing function is refused at registration — synchronously, in init. */
@@ -1779,6 +1879,7 @@
     "actions.locked": "an action is refused while a parameter evaluation is pending",
     "actions.not_ready": "the instance is not ready",
     "parameters.invalid": "the parameter state is invalid; submission stays blocked until it is valid again",
+    "session.ended": "the session ended; recover before sending",
   };
 
   /**
@@ -1788,6 +1889,7 @@
    */
   DashboardInstance.prototype._gateRefusal = function () {
     if (this._disposed) return "dashboard.disposed";
+    if (this._suspended) return "session.ended";
     if (this._lock) return "actions.locked";
     if (!this._bootstrapped) return "actions.not_ready";
     if (this._parameters && this._parameters.valid === false) return "parameters.invalid";
@@ -2385,7 +2487,7 @@
       );
       return;
     }
-    this._interrupt(refreshId, error && error.code ? error.code : "transport.network", "the refresh stream failed");
+    this._interrupt(refreshId, error && error.code ? error.code : "transport.network", "the refresh stream failed", undefined, error);
   };
 
   /**
@@ -2393,9 +2495,10 @@
    * offer Retry. Completed targets stay completed; nothing restarts or replays automatically.
    * `outcome` is optional (#771): absent, or `{retryable: true}`, the interruption keeps the
    * Retry offer; only a refusal that cannot succeed on retry passes `{retryable: false,
-   * recover: null}` — no other caller does.
+   * recover: null}` — no other caller does. `error` (D11) carries the person's text and the
+   * Retry-After delay into the notification and projects the DISPLAY text.
    */
-  DashboardInstance.prototype._interrupt = function (refreshId, code, message, outcome) {
+  DashboardInstance.prototype._interrupt = function (refreshId, code, message, outcome, error) {
     var refresh = this._refreshes[refreshId];
     if (!refresh || refresh.ended) return;
     refresh.ended = true;
@@ -2423,6 +2526,7 @@
       severity: "error",
       code: code,
       message: message,
+      error: error,
       retryable: !outcome || outcome.retryable !== false,
       recover: !outcome || outcome.recover === undefined ? "retry" : outcome.recover,
       refreshId: refreshId,
@@ -2579,12 +2683,15 @@
         await self._evaluateParameters(intent || "parent_change");
       } catch (error) {
         if (isDashboardError(error) && (error.code === "parameters.superseded" || error.code === "parameters.locked")) return;
+        // D9 — a 401 here already published the session-ended notification; no second signal.
+        if (self._suspended) return;
         self._publishNotification({
           scope: "parameters",
           severity: "error",
           code: error && error.code ? error.code : "parameters.failed",
-          // #374 — the form shows the SERVER's code and message as received; the dashboard's generic sentence stays.
-          message: self._parametersOnly && error && error.message ? error.message : "the parameter evaluation failed",
+          // D11 — the display projection (relay: the person's text; session: the server's message).
+          error: error,
+          message: "the parameter evaluation failed",
           retryable: !!(error && error.retryable),
           recover: "retry",
           configurationStale: !!(error && error.configurationStale),
@@ -2700,12 +2807,30 @@
    */
   DashboardInstance.prototype._publishNotification = function (notification) {
     if (this._disposed) return;
+    // D11 — a notification built from an error projects the DISPLAY text (relay: the person's text or
+    // the fixed sentence, never the technical text; session: the technical text as today) and keeps the
+    // person's text and the Retry-After delay beside it, whatever the caller's fixed `message` was.
+    var error = notification.error;
+    var message = notification.message;
+    var userMessage = notification.userMessage;
+    var retryAfterSeconds = notification.retryAfterSeconds;
+    if (error !== undefined && error !== null) {
+      message = this._displayText(error, message);
+      if (userMessage === undefined && error.userMessage !== undefined) userMessage = error.userMessage;
+      if (
+        retryAfterSeconds === undefined &&
+        error.details &&
+        typeof error.details.retryAfterSeconds === "number"
+      ) {
+        retryAfterSeconds = error.details.retryAfterSeconds;
+      }
+    }
     var enriched = {
       instanceId: this._instanceId,
       scope: notification.scope,
       severity: notification.severity,
       code: notification.code,
-      message: notification.message,
+      message: message,
       retryable: notification.retryable === true,
       recover: notification.recover || null,
       refreshId: notification.refreshId || null,
@@ -2713,7 +2838,8 @@
       name: typeof notification.name === "string" ? notification.name : null,
       pending: notification.pending || null,
       configurationStale: notification.configurationStale === true,
-      retryAfterSeconds: typeof notification.retryAfterSeconds === "number" ? notification.retryAfterSeconds : null,
+      retryAfterSeconds: typeof retryAfterSeconds === "number" ? retryAfterSeconds : null,
+      userMessage: typeof userMessage === "string" ? userMessage : null,
       sessionEnded: notification.sessionEnded === true,
       at: this._env.now(),
     };
@@ -2765,7 +2891,9 @@
   DashboardInstance.prototype.recover = function (intent) {
     if (this._disposed) return Promise.reject(this._fail("dashboard.disposed", "the instance is disposed"));
     if (intent === "retry") {
-      if (this._suspended) return this._recoverSession();
+      // D9 — an in-flight recovery (or a suspended instance) coalesces onto the one retry, so
+      // overlapping calls never start two refreshes.
+      if (this._suspended || this._retrying) return this._recoverSession();
       return this.refresh({ scope: "all", targets: [] });
     }
     if (intent === "reload") {
@@ -2865,9 +2993,12 @@
       var refresh = this._refreshes[refreshIds[i]];
       if (!refresh.ended) {
         refresh.ended = true;
-        // Best-effort server cancellation, never awaited (§5.6: cleanup never waits). D13: keepalive
-        // so the browser completes it after the page is gone.
-        this._callEvenDisposed(this._abortPath(refresh.id), { instance_id: this._instanceId }, undefined, true).catch(function () {});
+        // D9 — no sends while the session is suspended: its streams are already closed and nothing
+        // is running, so no abort is posted. Otherwise best-effort server cancellation, never awaited
+        // (§5.6: cleanup never waits). D13: keepalive so the browser completes it after the page is gone.
+        if (!this._suspended) {
+          this._callEvenDisposed(this._abortPath(refresh.id), { instance_id: this._instanceId }, undefined, true).catch(function () {});
+        }
       }
     }
     var streamIds = Object.keys(this._streams);
@@ -2902,7 +3033,10 @@
     }
     this._occurrences = {};
     this._callbacks = { edit: [], commit: [], action: [] };
-    if (!this._ready) this._ready = Promise.reject(this._fail("dashboard.disposed", "disposed during bootstrap"));
+    // D9 — disposal is terminal: a pending (suspended) `ready` rejects here, so the caller's
+    // reference never hangs. A settled `ready` (mounted) is untouched by the rejected call.
+    if (this._readyReject) this._readyReject(this._fail("dashboard.disposed", "disposed during bootstrap"));
+    else if (!this._ready) this._ready = Promise.reject(this._fail("dashboard.disposed", "disposed during bootstrap"));
   };
 
   DashboardInstance.prototype._closeStream = function (refreshId) {
@@ -2920,6 +3054,8 @@
     var self = this;
     var visualizations = (this._config && this._config.visualizations) || [];
     var mounts = visualizations.map(function (occurrence) {
+      // D9 — idempotent: a recovery re-bootstrap mounts only the occurrences a prior run did not.
+      if (self._occurrences[occurrence.name]) return Promise.resolve(undefined);
       return Promise.resolve(
         self._adapter.mountVisualization(occurrence, occurrence.renderer, {
           number: self._seam.formatNumber,

@@ -165,13 +165,16 @@ class ClientLibraryEmbedBrowserTest : DashboardBrowserSuite() {
     private val drainedSoFar = CopyOnWriteArrayList<String>()
 
     /**
-     * #1123 D8/D13 — a host that boots with a `host` object reaches the relay with the host's own
-     * sign-in: the default `same-origin` sends the page's cookie and `requestHeaders` adds the host's
-     * header to every request; the pagehide abort is sent with `keepalive`. Each assertion names its
-     * decision and detects its broken behaviour on its own.
+     * #1123 D8/D13 — a host that boots with a `host` object (with NO `credentials` member) reaches the
+     * relay with the host's own sign-in: the DEFAULT `same-origin` sends the page's cookie and
+     * `requestHeaders` adds the host's header to every request. A running refresh is held by the relay,
+     * so the pagehide transition is deterministic: `persisted=true` posts no abort and leaves the
+     * instance usable, `persisted=false` posts that refresh's abort with `keepalive=true`, and the
+     * dispose removes the listener so a later pagehide posts nothing. Each assertion names its decision
+     * and detects its broken behaviour on its own.
      */
     @Test
-    fun `the host hooks - the relay sees the page's own cookie and the host's header, and pagehide aborts with keepalive`() {
+    fun `the host hooks - the default same-origin cookie, the host's header, and the pagehide abort with keepalive`() {
         val root = ready("cl1123")
         val board = seedEmbedBoard(root)
         val key = mintDashboardKey("$root/boards")
@@ -184,8 +187,9 @@ class ClientLibraryEmbedBrowserTest : DashboardBrowserSuite() {
             assertTilesDrawn(page)
             println("1123|host|relay-requests=${host.relayRequests}")
             println("1123|host|relay-cookies=${host.relayCookies}")
-            // D8 — the page's own origin's cookie reached the relay (same-origin by default, not omit).
-            withClue("the relay saw the page's own cookie on the POSTs (D8)") {
+            // D8 — the page's own origin's cookie reached the relay (same-origin by DEFAULT: the host
+            // object carries no credentials member, so reverting only the default to omit breaks this).
+            withClue("the relay saw the page's own cookie on the POSTs (D8, the default credentials)") {
                 host.relayCookies.any { it.contains("host_cookie=yes") } shouldBe true
             }
             // D4 — requestHeaders added the host's header to every request.
@@ -193,15 +197,79 @@ class ClientLibraryEmbedBrowserTest : DashboardBrowserSuite() {
             withClue("the relay saw the host's requestHeaders marker on the POSTs") {
                 posts.any { (_, headers) -> headers.any { (k, v) -> k.lowercase() == "x-host-marker" && v == "present" } } shouldBe true
             }
-            // D13 — leaving the page for good posts the abort with keepalive. Start a refresh first so
-            // one is running when the page goes.
+
+            // D13 — hold the refresh so one is deterministically running, then drive the pagehide
+            // transition on the container's own window.
+            host.holdStream = true
             page.evaluate("() => { window.__instance.refresh({ scope: 'all' }); }")
-            page.navigate("about:blank")
+            named(page, "a running refresh") {
+                page.waitForCondition { page.evaluate("() => Object.keys(window.__instance._refreshes).length >= 1") == true }
+            }
+            // persisted=true (bfcache keep) posts NO abort and leaves the instance usable.
+            val abortsBeforePersisted = host.relayRequests.count { (label) -> label.contains("/abort") }
+            page.evaluate("() => { window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true })); }")
+            page.waitForTimeout(300.0)
+            withClue("a persisted pagehide posts no abort") {
+                host.relayRequests.count { (label) -> label.contains("/abort") } shouldBe abortsBeforePersisted
+            }
+            withClue("the instance stays usable after a persisted pagehide") {
+                page.evaluate("() => !window.__instance._disposed") shouldBe true
+            }
+            // persisted=false posts that refresh's abort with keepalive.
+            page.evaluate("() => { window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: false })); }")
             named(page, "the pagehide abort") {
-                page.waitForCondition { host.relayRequests.any { (label) -> label.contains("/abort") } }
+                page.waitForCondition { host.relayRequests.count { (label) -> label.contains("/abort") } > abortsBeforePersisted }
             }
             withClue("leaving the page posted the abort") {
-                host.relayRequests.any { (label) -> label.contains("/abort") } shouldBe true
+                host.relayRequests.count { (label) -> label.contains("/abort") } shouldBeGreaterThanOrEqual abortsBeforePersisted + 1
+            }
+            withClue("the abort carried keepalive (observed in the real fetch init)") {
+                page.evaluate("() => window.__keepalive >= 1") shouldBe true
+            }
+            // Dispose removes the listener: a further pagehide posts nothing new.
+            page.evaluate("() => { window.__instance.dispose(); }")
+            val abortsBeforeRemoval = host.relayRequests.count { (label) -> label.contains("/abort") }
+            page.evaluate("() => { window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: false })); }")
+            page.waitForTimeout(300.0)
+            withClue("the disposed instance's listener is removed, so a later pagehide posts nothing") {
+                host.relayRequests.count { (label) -> label.contains("/abort") } shouldBe abortsBeforeRemoval
+            }
+        } finally {
+            host.holdStream = false
+            context.close()
+            host.close()
+        }
+    }
+
+    /**
+     * #1123 D14 — the library is loaded in the TOP document but the dashboard mounts in a same-origin
+     * iframe's distinct document: every card element is created from the container's own document, so
+     * the iframe's document holds the board and the loading page's document holds none of it. Mutating
+     * the dependency back to the loading page (a container in the top document) would move the cards
+     * there — the assertion is that they live in the iframe's document only.
+     */
+    @Test
+    fun `the host hooks - the client mounts in a same-origin iframe's own document`() {
+        val root = ready("cl1123d14")
+        val board = seedEmbedBoard(root)
+        val key = mintDashboardKey("$root/boards")
+        val host = PageHost(cookie = "host_cookie=yes; Path=/", board = board, key = key)
+        host.policy = policy(host.origin)
+        val context = newBrowserContext()
+        try {
+            val page = context.newPage()
+            named(page, "the iframe host's page at ${host.origin}$HOST_IFRAME_PAGE_PATH") { page.navigate("${host.origin}$HOST_IFRAME_PAGE_PATH") }
+            // The cards render inside the iframe's document, not the loading page's.
+            val iframeCards = page.frameLocator("iframe").locator("article.dp-dashboard-card")
+            named(page, "the cards in the iframe's own document") {
+                page.waitForCondition { iframeCards.count() >= 1 }
+            }
+            println("1123|d14|cards|iframe=${iframeCards.count()} top=${page.locator("article.dp-dashboard-card").count()}")
+            withClue("every card was created from the container's own document (the iframe's)") {
+                iframeCards.count() shouldBeGreaterThanOrEqual 1
+            }
+            withClue("the loading page's document holds none of the client's cards (D14: distinct documents)") {
+                page.locator("article.dp-dashboard-card").count() shouldBe 0
             }
         } finally {
             context.close()
@@ -227,6 +295,11 @@ class ClientLibraryEmbedBrowserTest : DashboardBrowserSuite() {
         @Volatile
         var policy: String? = null
 
+        /** D13 — when true, the relay HOLDS every visualization stream (SSE heartbeats, never completes),
+         * so a refresh is deterministically running while the test drives pagehide. */
+        @Volatile
+        var holdStream: Boolean = false
+
         private val httpClient = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build()
 
         init {
@@ -249,12 +322,14 @@ class ClientLibraryEmbedBrowserTest : DashboardBrowserSuite() {
                 when (exchange.requestURI.rawPath) {
                     PAGE_PATH -> examplePage(origin) to "text/html; charset=utf-8"
                     SCRIPT_PATH -> exampleFile("embed.js") to "text/javascript; charset=utf-8"
-                    HOST_PAGE_PATH -> hostPage().toByteArray(Charsets.UTF_8) to "text/html; charset=utf-8"
+                    HOST_PAGE_PATH -> hostPage() to "text/html; charset=utf-8"
                     HOST_SCRIPT_PATH -> hostScript().toByteArray(Charsets.UTF_8) to "text/javascript; charset=utf-8"
+                    HOST_IFRAME_PAGE_PATH -> hostIframePage() to "text/html; charset=utf-8"
+                    HOST_IFRAME_SCRIPT_PATH -> hostIframeScript().toByteArray(Charsets.UTF_8) to "text/javascript; charset=utf-8"
                     else -> null to "text/plain; charset=utf-8"
                 }
             exchange.responseHeaders.set("Content-Type", contentType)
-            if (exchange.requestURI.rawPath == PAGE_PATH || exchange.requestURI.rawPath == HOST_PAGE_PATH) {
+            if (exchange.requestURI.rawPath == PAGE_PATH || exchange.requestURI.rawPath == HOST_PAGE_PATH || exchange.requestURI.rawPath == HOST_IFRAME_PAGE_PATH) {
                 policy?.let { exchange.responseHeaders.set("Content-Security-Policy", it) }
                 cookie?.let { exchange.responseHeaders.set("Set-Cookie", it) }
             }
@@ -270,6 +345,23 @@ class ClientLibraryEmbedBrowserTest : DashboardBrowserSuite() {
             val method = exchange.requestMethod
             exchange.requestHeaders.getFirst("cookie")?.let { relayCookies += it }
             relayRequests += "$method $path" to exchange.requestHeaders.mapValues { (_, v) -> v.firstOrNull() ?: "" }
+            if (holdStream && method == "POST" && path.endsWith("/runtime/visualizations")) {
+                // D13 — a deterministically running refresh: SSE headers, a heartbeat every second,
+                // never completed. The client's stream stays open, so its refresh stays running.
+                exchange.responseHeaders.set("Content-Type", "text/event-stream")
+                exchange.sendResponseHeaders(OK, 0)
+                val out = exchange.responseBody
+                while (holdStream) {
+                    try {
+                        out.write(": heartbeat\n\n".toByteArray())
+                        out.flush()
+                        Thread.sleep(1000)
+                    } catch (gone: Exception) {
+                        break
+                    }
+                }
+                return
+            }
             if (board == null || key == null || !isRuntimeRoute(method, path)) {
                 val bytes = NOT_RELAYED.toByteArray()
                 exchange.responseHeaders.set("Content-Type", "application/json")
@@ -294,7 +386,9 @@ class ClientLibraryEmbedBrowserTest : DashboardBrowserSuite() {
             response.body().use { it.copyTo(exchange.responseBody) }
         }
 
-        /** #1123 — a page that boots with a `host` object: `same-origin` (the default) and a request header. */
+        /** #1123 D8/D13 — a page that boots with a `host` object: `same-origin` (the DEFAULT — no
+         * `credentials` member), a request header, and a fetch wrapper that records the `keepalive`
+         * flag the dispose/pagehide abort sets. */
         private fun hostPage(): String =
             """<!doctype html><html><head>
             <link rel="stylesheet" href="$libraryOrigin/css/datapipelines.css">
@@ -302,16 +396,50 @@ class ClientLibraryEmbedBrowserTest : DashboardBrowserSuite() {
             </head><body><div id="dashboard"></div><script src="$origin$HOST_SCRIPT_PATH"></script></body></html>"""
 
         private fun hostScript(): String =
-            """var container = document.getElementById("dashboard");
+            """window.__keepalive = 0;
+            var container = document.getElementById("dashboard");
             var adapter = DatapipelinesDashboard.adapters(container);
             var instance = DatapipelinesDashboard.init({
               server: { credentials: { proxyBaseUrl: "$origin$RELAY_PATH" } },
               dashboard: { id: "$PLACEHOLDER_ID", version: "released" },
               container: container,
               adapter: adapter,
-              host: { credentials: "same-origin", requestHeaders: function () { return { "X-Host-Marker": "present" }; } },
+              host: {
+                requestHeaders: function () { return { "X-Host-Marker": "present" }; },
+                fetch: function (url, init) {
+                  if (init && init.keepalive === true) window.__keepalive += 1;
+                  return fetch(url, init);
+                },
+              },
             });
             window.__instance = instance;"""
+
+        /** #1123 D14 — the library loads in the TOP document but mounts in a same-origin iframe's
+         * distinct document, so element creation and frame/observer scheduling must use the container's
+         * own document and window, never the loading page's globals. */
+        private fun hostIframePage(): String =
+            """<!doctype html><html><head>
+            <link rel="stylesheet" href="$libraryOrigin/css/datapipelines.css">
+            <script src="$libraryOrigin/js/datapipelines.js"></script>
+            </head><body><script src="$origin$HOST_IFRAME_SCRIPT_PATH"></script></body></html>"""
+
+        private fun hostIframeScript(): String =
+            """var iframe = document.createElement("iframe");
+            iframe.style.cssText = "width:100%;height:640px;border:0;";
+            document.body.appendChild(iframe);
+            var idoc = iframe.contentDocument;
+            var container = idoc.createElement("div");
+            idoc.body.appendChild(container);
+            var adapter = DatapipelinesDashboard.adapters(container);
+            var instance = DatapipelinesDashboard.init({
+              server: { credentials: { proxyBaseUrl: "$origin$RELAY_PATH" } },
+              dashboard: { id: "$PLACEHOLDER_ID", version: "released" },
+              container: container,
+              adapter: adapter,
+              host: { requestHeaders: function () { return { "X-Host-Marker": "present" }; } },
+            });
+            window.__instance = instance;
+            window.__iframe = iframe;"""
 
         override fun close() = server.stop(0)
     }
@@ -581,6 +709,8 @@ class ClientLibraryEmbedBrowserTest : DashboardBrowserSuite() {
         const val SCRIPT_PATH = "/embed/embed.js"
         const val HOST_PAGE_PATH = "/embed/host.html"
         const val HOST_SCRIPT_PATH = "/embed/host.js"
+        const val HOST_IFRAME_PAGE_PATH = "/embed/host-iframe.html"
+        const val HOST_IFRAME_SCRIPT_PATH = "/embed/host-iframe.js"
         const val OK = 200
         const val NOT_FOUND = 404
         const val FONT_PREFIX = "/vendor/fonts/"

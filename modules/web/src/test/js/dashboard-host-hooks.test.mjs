@@ -371,8 +371,8 @@ test("D9: a 401 on each of the four routes suspends the instance; recover(retry)
   const fetchImpl = fakeFetch();
   fetchImpl.otherwise("/runtime/config", () => fetchImpl.error("auth.session_expired", 401));
   const { instance, adapter } = await boot({ fetch: fetchImpl, skipReady: true });
-  await instance.ready.catch(() => {});
-  // The config 401 suspended the instance and published one host.session_ended.
+  await settle();
+  // The config 401 suspended the instance and published one host.session_ended; ready stays pending.
   assert.equal(instance._suspended, true, "the 401 suspended the instance");
   assert.ok(adapter.log.includes("notify:host.session_ended"), adapter.log.join("|"));
   const callsBefore = fetchImpl.calls.length;
@@ -690,5 +690,262 @@ test("D13: the dispose abort carries keepalive, and pagehide posts an abort only
   await Promise.resolve();
   const disposeAbort = aborts().at(-1);
   assert.ok(disposeAbort && disposeAbort.init.keepalive === true, "the dispose abort carries keepalive");
+  uninstallDom();
+});
+
+// ------------------------------------------------------------------ R1 — D9 as a lifecycle transition
+
+test("D9/R1: ready taken immediately stays pending across a config 401, resolves on retry, rejects on dispose", async () => {
+  const fetchImpl = fakeFetch();
+  fetchImpl.otherwise("/runtime/config", () => fetchImpl.error("auth.session_expired", 401));
+  const { instance } = await boot({ fetch: fetchImpl, skipReady: true });
+  const initial = instance.ready;
+  await settle();
+  let state = await Promise.race([initial.then(() => "resolved", () => "rejected"), settle().then(() => "pending")]);
+  assert.equal(state, "pending", "ready stays pending after the config 401");
+  fetchImpl.on("/runtime/config", () => fetchImpl.envelope(configPayload()));
+  await instance.recover("retry");
+  await settle();
+  state = await Promise.race([initial.then(() => "resolved", () => "rejected"), settle().then(() => "pending")]);
+  assert.equal(state, "resolved", "the SAME ready resolves after a successful retry");
+  instance.dispose();
+  uninstallDom();
+
+  const f2 = fakeFetch();
+  f2.otherwise("/runtime/config", () => f2.error("auth.session_expired", 401));
+  const { instance: inst2 } = await boot({ fetch: f2, skipReady: true });
+  const ref = inst2.ready;
+  await settle();
+  inst2.dispose();
+  await settle();
+  const disposed = await Promise.race([ref.then(() => "resolved", (e) => "rejected:" + e.code), settle().then(() => "pending")]);
+  assert.equal(disposed, "rejected:dashboard.disposed", "dispose rejects the pending ready");
+  uninstallDom();
+});
+
+test("D9/R1: a custom onSessionEnded does not bypass the expiry notification", async () => {
+  const fetchImpl = fakeFetch();
+  fetchImpl.otherwise("/runtime/config", () => fetchImpl.error("auth.session_expired", 401));
+  const ended = [];
+  const notes = [];
+  const { instance } = await boot({
+    fetch: fetchImpl,
+    skipReady: true,
+    host: { onSessionEnded: (info) => ended.push(info) },
+    initOptions: { onNotification: (n) => notes.push(n) },
+  });
+  await settle();
+  assert.equal(ended.length, 1, "the custom onSessionEnded was called once");
+  assert.equal(notes.filter((n) => n.code === "host.session_ended").length, 1, "the expiry notification was still published");
+  instance.dispose();
+  uninstallDom();
+});
+
+test("D9/R1: no sends while suspended — refresh, action, pagehide and dispose stay silent", async () => {
+  const fetchImpl = fakeFetch();
+  const held = () => ({ ok: true, status: 200, text: async () => "", body: { getReader: () => ({ read: () => new Promise(() => {}), cancel: async () => {} }) } });
+  fetchImpl.otherwise("/runtime/visualizations", held);
+  const { instance } = await boot({ fetch: fetchImpl });
+  await instance.refresh({ scope: "all" });
+  await settle();
+  await instance._consume(fetchImpl.error("auth.session_expired", 401), 0, "abort").catch(() => {});
+  assert.equal(instance._suspended, true, "the abort-route 401 suspended the instance");
+  assert.equal(instance._gateRefusal(), "session.ended", "the action gate is closed while suspended");
+  const before = fetchImpl.calls.length;
+  await instance.refresh({ scope: "all" }).catch(() => {});
+  assert.equal(fetchImpl.calls.length, before, "no refresh send while suspended");
+  instance._pagehideAbort();
+  await settle();
+  assert.equal(fetchImpl.calls.length, before, "no pagehide abort while suspended");
+  instance.dispose();
+  await settle();
+  assert.equal(fetchImpl.calls.length, before, "no dispose abort while suspended");
+  uninstallDom();
+});
+
+test("D9/R1: a parameter success held across a 401 cannot commit", async () => {
+  const fetchImpl = fakeFetch();
+  const { instance } = await boot({ fetch: fetchImpl, config: configPayload({ parameter_set: { name: "s" } }) });
+  let reply;
+  fetchImpl.on("/runtime/parameters", () => new Promise((resolve) => { reply = resolve; }));
+  const evaluating = instance._evaluateParameters("commit");
+  await settle();
+  await instance._consume(fetchImpl.error("auth.session_expired", 401), 0, "abort").catch(() => {});
+  const revision = instance._parameters.parameter_revision;
+  reply(fetchImpl.envelope(evaluatedState({ parameter_revision: 99 })));
+  await evaluating.catch(() => {});
+  await settle();
+  assert.equal(instance._parameters.parameter_revision, revision, "the late success did not commit revision 99 over " + revision);
+  instance.dispose();
+  uninstallDom();
+});
+
+test("D9/R1: a 401 on the parameters route suspends a mounted board; retry reloads config and starts one refresh", async () => {
+  const fetchImpl = fakeFetch();
+  let param401 = true;
+  const { instance } = await boot({
+    fetch: fetchImpl,
+    config: configPayload({
+      parameter_set: { name: "s" },
+      actions: [{ name: "refresh_all", type: "refresh", scope: "all", initial: true }],
+    }),
+  });
+  // Now make the next parameter evaluation 401.
+  fetchImpl.on("/runtime/parameters", () => (param401 ? fetchImpl.error("auth.session_expired", 401) : fetchImpl.envelope(evaluatedState())));
+  const evaluating = instance._evaluateParameters("commit");
+  const handled = evaluating.catch(() => {});
+  await settle();
+  param401 = false;
+  await handled;
+  assert.equal(instance._suspended, true, "the parameters-route 401 suspended the instance");
+  const visualizationsBefore = fetchImpl.calls.filter((c) => c.url.includes("/runtime/visualizations")).length;
+  await instance.recover("retry");
+  await settle();
+  assert.ok(fetchImpl.calls.some((c) => c.url.includes("/runtime/config")), "the retry reloaded the config");
+  assert.equal(
+    fetchImpl.calls.filter((c) => c.url.includes("/runtime/visualizations")).length,
+    visualizationsBefore + 1,
+    "the retry started exactly one refresh",
+  );
+  instance.dispose();
+  uninstallDom();
+});
+
+test("D9/R1: initParameters suspends on a 401 and recovers; repeated retry coalesces", async () => {
+  const fetchImpl = fakeFetch();
+  fetchImpl.otherwise("/evaluations", () => fetchImpl.error("auth.session_expired", 401));
+  const doc = installDom();
+  globalThis.fetch = fetchImpl;
+  const runtime = require(runtimePath);
+  const adapter = scriptedAdapter();
+  const container = doc.createElement("div");
+  const instance = runtime.initParameters({
+    server: { baseUrl: "", credentials: "session" },
+    parameterSet: { id: "s1", version: 1 },
+    container,
+    adapter,
+    options: { renderTimeoutMs: 200 },
+  });
+  await settle();
+  assert.equal(instance._suspended, true, "the parameters-only 401 suspended the instance");
+  assert.equal(instance._gateRefusal(), "session.ended", "the gate is closed");
+  fetchImpl.on("/evaluations", () => fetchImpl.envelope(evaluatedState()));
+  const first = instance.recover("retry");
+  const second = instance.recover("retry");
+  assert.equal(first, second, "overlapping retries coalesce onto one promise");
+  await first;
+  await settle();
+  assert.equal(instance._suspended, false, "the retry recovered the parameters-only lifecycle");
+  instance.dispose();
+  uninstallDom();
+});
+
+// ------------------------------------------------------------------ R2 — D10/D11 metadata to every sink
+
+test("D11/R2: every sink carries the projection, retryAfterSeconds and userMessage; the host diagnostic keeps both texts", async () => {
+  const envelope = { error: { code: "busy", message: "TECHNICAL-MARKER", user_message: "PERSON-MARKER", details: {} } };
+  for (const viaHost of [false, true]) {
+    const fetchImpl = fakeFetch();
+    fetchImpl.otherwise("/runtime/config", () => ({ ok: false, status: 429, headers: { get: (n) => (n === "Retry-After" ? "7" : null) }, text: async () => JSON.stringify(envelope) }));
+    const adapterNotes = [];
+    const hookNotes = [];
+    const logs = [];
+    const { instance, adapter } = await boot({
+      fetch: fetchImpl,
+      skipReady: true,
+      server: { baseUrl: "", credentials: { proxyBaseUrl: "https://r" } },
+      initOptions: viaHost ? undefined : { onNotification: (n) => hookNotes.push(n) },
+      host: viaHost ? { onNotification: (n) => hookNotes.push(n), log: (entry) => logs.push(entry) } : { log: (entry) => logs.push(entry) },
+    });
+    adapter.notify = (n) => adapterNotes.push(n);
+    await instance.ready.catch(() => {});
+    await settle();
+    const hook = viaHost ? "host.onNotification" : "options.onNotification";
+    for (const [name, notes] of [["adapter", adapterNotes], [hook, hookNotes]]) {
+      const note = notes.find((n) => n.scope === "bootstrap");
+      assert.ok(note, `${name} saw the bootstrap notification`);
+      assert.equal(note.message, "PERSON-MARKER", `${name}: the display text is the person's, never the technical`);
+      assert.equal(note.retryAfterSeconds, 7, `${name}: the retry delay rides along`);
+      assert.equal(note.userMessage, "PERSON-MARKER", `${name}: the person's text is preserved separately`);
+    }
+    const diagnostic = logs.find((e) => e.code === "busy");
+    assert.ok(diagnostic, "the host diagnostic log saw the failure");
+    assert.equal(diagnostic.message, "TECHNICAL-MARKER", "the diagnostic keeps the technical text");
+    assert.equal(diagnostic.userMessage, "PERSON-MARKER", "the diagnostic keeps the person's text");
+    instance.dispose();
+    uninstallDom();
+  }
+});
+
+test("D11/R2: a stream failure projects the person's text and keeps the technical text off every display sink", async () => {
+  const envelope = { error: { code: "boom", message: "STREAM-TECHNICAL", user_message: "STREAM-PERSON", details: {} } };
+  const fetchImpl = fakeFetch();
+  fetchImpl.otherwise("/runtime/visualizations", () => ({ ok: false, status: 503, headers: { get: () => new Date(Date.now() + 3000).toUTCString() }, text: async () => JSON.stringify(envelope) }));
+  const notes = [];
+  const logs = [];
+  const { instance } = await boot({
+    fetch: fetchImpl,
+    server: { baseUrl: "", credentials: { proxyBaseUrl: "https://r" } },
+    initOptions: { onNotification: (n) => notes.push(n) },
+    host: { log: (e) => logs.push(e) },
+  });
+  await instance.refresh({ scope: "all" }).catch(() => {});
+  await settle();
+  await settle();
+  const refreshNote = notes.find((n) => n.scope === "refresh");
+  assert.ok(refreshNote, "the stream failure published a refresh notification");
+  assert.equal(refreshNote.message, "STREAM-PERSON", "the display sink got the person's text, not the technical");
+  assert.ok(refreshNote.retryAfterSeconds >= 2 && refreshNote.retryAfterSeconds <= 4, "an HTTP date became seconds-from-now");
+  assert.ok(logs.some((e) => e.code === "boom" && e.message === "STREAM-TECHNICAL" && e.userMessage === "STREAM-PERSON"), "the diagnostic keeps both texts");
+  instance.dispose();
+  uninstallDom();
+});
+
+// ------------------------------------------------------------------ R3 — formatter parity through the renderers
+
+test("D6/R3: datetime changes by timeZone through the seam, and a calendar date's day never moves", () => {
+  const runtime = require(runtimePath);
+  const instant = "2026-01-01T01:00:00Z";
+  const utc = runtime._internal.hostSeam({ locale: "en-US", timeZone: "UTC" }, null).formatDate(instant, { style: "datetime" });
+  const la = runtime._internal.hostSeam({ locale: "en-US", timeZone: "America/Los_Angeles" }, null).formatDate(instant, { style: "datetime" });
+  const auckland = runtime._internal.hostSeam({ locale: "en-US", timeZone: "Pacific/Auckland" }, null).formatDate(instant, { style: "datetime" });
+  assert.notEqual(utc, la, "the same instant renders differently across UTC and Los Angeles");
+  assert.notEqual(utc, auckland, "and differently again across Auckland");
+  const date = "2026-09-01";
+  const dateUtc = runtime._internal.hostSeam({ locale: "en-US", timeZone: "UTC" }, null).formatDate(date, { style: "date" });
+  const dateLa = runtime._internal.hostSeam({ locale: "en-US", timeZone: "America/Los_Angeles" }, null).formatDate(date, { style: "date" });
+  assert.equal(dateUtc, dateLa, "a calendar date keeps its own day in every time zone");
+});
+
+test("D6/R3: the table and KPI renderers format through the seam under de-DE and en-IN", () => {
+  const runtime = require(runtimePath);
+  const de = runtime._internal.hostSeam({ locale: "de-DE" }, null);
+  const enIn = runtime._internal.hostSeam({ locale: "en-IN" }, null);
+  assert.equal(de.formatNumber(1234567.89, { style: "number" }), "1.234.567,89");
+  assert.notEqual(de.formatNumber(1234567.89, { style: "number" }), enIn.formatNumber(1234567.89, { style: "number" }));
+  // The integer/percent/currency/date styles all route through the same seam the renderers call.
+  assert.equal(de.formatNumber(1234, { style: "integer" }), "1.234");
+  assert.equal(de.formatNumber(0.5, { style: "percent" }), "50%");
+  assert.ok(de.formatNumber(42, { style: "currency", currency: "USD" }).includes("42"));
+});
+
+// ------------------------------------------------------------------ R4 — host snapshot + transport validation
+
+test("D2/R4: host members are read once at init — mutating the object later changes nothing", () => {
+  const runtime = require(runtimePath);
+  const host = { credentials: "include" };
+  const seam = runtime._internal.hostSeam(host, null);
+  host.credentials = "omit";
+  assert.equal(seam._proxyCredentials(), "include", "the captured credentials survive the caller's mutation");
+});
+
+test("D5/R4: a host.fetch returning a bodyless object fails with host.hook_failed naming fetch, not a TypeError", async () => {
+  const fetchImpl = fakeFetch();
+  const { instance } = await boot({ fetch: fetchImpl, skipReady: true, host: { fetch: () => ({}) } });
+  let error = null;
+  await instance.ready.catch((e) => { error = e; });
+  assert.equal(error && error.code, "host.hook_failed", "the invalid return is host.hook_failed, not a TypeError");
+  assert.equal(error && error.details && error.details.hook, "fetch", "it names the fetch hook");
+  instance.dispose();
   uninstallDom();
 });

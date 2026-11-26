@@ -1198,10 +1198,13 @@ retryable, `recover: "retry"`), `transport.bad_answer` (an error answer that is 
 value), `host.header_refused` (a header name or value the client will not send), and
 `host.session_ended` (a 401; not retryable). A notification carries `retryAfterSeconds` when a 429 or
 503 answered with `Retry-After` (whole seconds, or an HTTP date turned into seconds from now, never
-negative, capped at 3600 — the client does not retry by itself), and `sessionEnded: true` on the
-session-ended notification. In proxy (relay) mode a notification's `message` is the error's
+negative, capped at 3600 — the client does not retry by itself), `sessionEnded: true` on the
+session-ended notification, and `userMessage` — the error's `user_message`, preserved as its own
+member (null when absent). In proxy (relay) mode a notification's `message` is the error's
 `user_message` when it is a non-empty string, else the runtime's fixed sentence — never the technical
-text; in session mode the technical text is shown as today.
+text; in session mode the technical text is shown as today. Every HTTP failure also writes one
+`host.log` diagnostic carrying the technical `message` and the `userMessage` side by side, whatever the
+displayed text was.
 
 A 401 on config, parameters, refresh or abort suspends the instance: it invalidates every outstanding
 response, cancels locally, marks every card stale, and sends nothing further until `recover("retry")`
@@ -1430,7 +1433,7 @@ change (#426). The templates workspace adopts the helper after #398's rework lan
 
 | Date | Version | Author | Change |
 |---|---|---|---|
-| 2026-11-26 | v0.86 | 1123 (#1123, the client's host hooks) | **§5.3:** the served `timeouts` carries `heartbeat_seconds` for the stall watchdog. **§6.1:** the `host` option and its member table; `options.onStreamEvent` and `options.parameterLockSeconds` documented as not hooks. **§6.5:** relay mode's default `credentials` is `same-origin` (`host.credentials` may choose `include`/`omit`), with the forged-request note. **§6.6:** the codes `transport.stalled`, `transport.bad_answer`, `host.hook_failed`, `host.header_refused`, `host.session_ended` and the members `retryAfterSeconds`, `sessionEnded`; a 401 suspends; dispose/pagehide aborts use `keepalive`; the chart engine's text does not follow the hooks. No route, tool or permission row. |
+| 2026-11-26 | v0.86 | 1123 (#1123, the client's host hooks) | **§5.3:** the served `timeouts` carries `heartbeat_seconds` for the stall watchdog. **§6.1:** the `host` option and its member table; `options.onStreamEvent` and `options.parameterLockSeconds` documented as not hooks. **§6.5:** relay mode's default `credentials` is `same-origin` (`host.credentials` may choose `include`/`omit`), with the forged-request note. **§6.6:** the codes `transport.stalled`, `transport.bad_answer`, `host.hook_failed`, `host.header_refused`, `host.session_ended` and the members `retryAfterSeconds`, `sessionEnded`, `userMessage`; a 401 suspends; dispose/pagehide aborts use `keepalive`; the chart engine's text does not follow the hooks. No route, tool or permission row. |
 | 2026-11-26 | v0.85 | 1119 (#1119, the reference relay) | **§6.5:** the reference proxy follows the relay document's rules (R1–R25 and, for the client's files, S1–S6): its own `proxy.*` envelopes for a bad path, a missing sign-in, an over-limit body and a failed or late upstream; the stream and no-store answer headers; a bounded body and memory; the upstream closed when the browser leaves; and the client's public files served behind `RELAY_CLIENT_FILES=on` with no key. No route, tool or permission row. |
 | 2026-11-22 | v0.84 | 1062 (#1062, js-rendered T1) | **§2.1.2:** the scatter family (its schema file served beside the others): one point per row over two continuous positions, `y` quantitative only; `color` a series or a shade; `size` the bubble's diameter, its area following the value, from `range` (default `[6, 40]`); the rows not drawn and their three warnings; a row outside an authored domain drawn at the axis's end; log on both axes, `zero` false by default; the value axis refits on a switch, x does not; at most 1,000 rows drawn. The skeleton's `size` is used. **§6.3:** the scatter's card on hover (the nearest point within 24 px, a ring in its colour). No route, tool or permission row. |
 | 2026-11-22 | v0.83 | 1064 (#1064, js-rendered T13) | **§6:** an embedding host loads the runtime inside the client library. **§6.4:** the client library — `/js/datapipelines.js` (the engine's files in load order, then the manifest's five runtime files) and `/css/datapipelines.css` (the six sheets, the light theme among them), each source followed by one newline, joined by the application once per process and served under every script's rule; another theme loaded after it; the font files allow any origin. Decided by the js-rendered charts record (§4.11, O-10, §8 A6/A12) and the owner's ruling of 2026-11-21 (the light theme in the stylesheet). |
