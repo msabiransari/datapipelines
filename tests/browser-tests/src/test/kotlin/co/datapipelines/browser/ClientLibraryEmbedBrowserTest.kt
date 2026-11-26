@@ -19,6 +19,10 @@ import org.junit.jupiter.api.Test
 import java.io.File
 import java.net.InetSocketAddress
 import java.net.URI
+import java.net.http.HttpClient
+import java.net.http.HttpRequest
+import java.net.http.HttpResponse
+import java.time.Duration
 import java.util.concurrent.CopyOnWriteArrayList
 
 /**
@@ -165,35 +169,34 @@ class ClientLibraryEmbedBrowserTest : DashboardBrowserSuite() {
         val root = ready("cl1123")
         val board = seedEmbedBoard(root)
         val key = mintDashboardKey("$root/boards")
-        val host = PageHost(cookie = "host_cookie=yes")
-        val visit = Visit(host = host, policy = policy(host.origin), board = board, key = key, hostPage = true)
+        val host = PageHost(cookie = "host_cookie=yes", board = board, key = key)
+        host.policy = policy(host.origin)
         val context = newBrowserContext()
         try {
-            val page = visit.open(context)
+            val page = context.newPage()
+            named(page, "the host's page at ${host.origin}$HOST_PAGE_PATH") { page.navigate("${host.origin}$HOST_PAGE_PATH") }
             assertTilesDrawn(page)
-            println("1123|host|relayed=${visit.relayed}")
-            println("1123|host|request-headers=${visit.relayRequestHeaders}")
+            println("1123|host|relay-requests=${host.relayRequests}")
+            println("1123|host|relay-cookies=${host.relayCookies}")
             // D8 — the page's own origin's cookie reached the relay (same-origin by default, not omit).
-            val posts = visit.relayRequestHeaders.filter { (method) -> method == "POST" }
             withClue("the relay saw the page's own cookie on the POSTs (D8)") {
-                posts.any { (_, headers) -> headers["cookie"]?.contains("host_cookie=yes") == true } shouldBe true
+                host.relayCookies.any { it.contains("host_cookie=yes") } shouldBe true
             }
             // D4 — requestHeaders added the host's header to every request.
+            val posts = host.relayRequests.filter { (label) -> label.startsWith("POST") }
             withClue("the relay saw the host's requestHeaders marker on the POSTs") {
                 posts.any { (_, headers) -> headers["x-host-marker"] == "present" } shouldBe true
             }
             // D13 — leaving the page for good posts the abort with keepalive.
             page.navigate("about:blank")
             named(page, "the pagehide abort") {
-                page.waitForCondition {
-                    visit.relayed.any { it.contains("refreshes/") && it.contains("/abort") }
-                }
+                page.waitForCondition { host.relayRequests.any { (label) -> label.contains("/abort") } }
             }
             withClue("leaving the page posted the abort") {
-                visit.relayed.any { it.contains("refreshes/") && it.contains("/abort") } shouldBe true
+                host.relayRequests.any { (label) -> label.contains("/abort") } shouldBe true
             }
         } finally {
-            visit.close(context)
+            context.close()
             host.close()
         }
     }
@@ -204,13 +207,19 @@ class ClientLibraryEmbedBrowserTest : DashboardBrowserSuite() {
      */
     private inner class PageHost(
         private val cookie: String? = null,
+        private val board: String? = null,
+        private val key: String? = null,
     ) : AutoCloseable {
         private val server: HttpServer = HttpServer.create(InetSocketAddress(LOOPBACK, 0), 0)
         val origin: String = "http://$LOOPBACK:${server.address.port}"
         val pageUrl: String = "$origin$PAGE_PATH"
+        val relayCookies = CopyOnWriteArrayList<String>()
+        val relayRequests = CopyOnWriteArrayList<Pair<String, Map<String, String>>>()
 
         @Volatile
         var policy: String? = null
+
+        private val httpClient = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build()
 
         init {
             server.createContext("/") { exchange ->
@@ -224,6 +233,10 @@ class ClientLibraryEmbedBrowserTest : DashboardBrowserSuite() {
         }
 
         private fun answer(exchange: HttpExchange) {
+            if (exchange.requestURI.rawPath.startsWith(RELAY_PATH)) {
+                relay(exchange)
+                return
+            }
             val (body, contentType) =
                 when (exchange.requestURI.rawPath) {
                     PAGE_PATH -> examplePage(origin) to "text/html; charset=utf-8"
@@ -240,6 +253,37 @@ class ClientLibraryEmbedBrowserTest : DashboardBrowserSuite() {
             val bytes = body ?: "not part of the example".toByteArray()
             exchange.sendResponseHeaders(if (body == null) NOT_FOUND else OK, bytes.size.toLong())
             exchange.responseBody.write(bytes)
+        }
+
+        /** The host-hooks relay: a REAL server, so the browser's `same-origin` cookie is observable on the exchange. */
+        private fun relay(exchange: HttpExchange) {
+            val path = exchange.requestURI.rawPath.removePrefix(RELAY_PATH)
+            val query = exchange.requestURI.rawQuery
+            val method = exchange.requestMethod
+            exchange.requestHeaders.getFirst("cookie")?.let { relayCookies += it }
+            relayRequests += "$method $path" to exchange.requestHeaders.mapValues { (_, v) -> v.firstOrNull() ?: "" }
+            if (board == null || key == null || !isRuntimeRoute(method, path)) {
+                val bytes = NOT_RELAYED.toByteArray()
+                exchange.responseHeaders.set("Content-Type", "application/json")
+                exchange.sendResponseHeaders(NOT_FOUND, bytes.size.toLong())
+                exchange.responseBody.write(bytes)
+                return
+            }
+            val upstream = baseUrl + path.replace(PLACEHOLDER_ID, board) + (query?.let { "?$it" } ?: "")
+            val builder = HttpRequest.newBuilder(URI(upstream)).timeout(Duration.ofSeconds(120))
+            exchange.requestHeaders.filterKeys { it.lowercase() in FORWARDED_HEADERS }.forEach { (k, v) -> builder.header(k, v.first()) }
+            builder.header("DP-API-Key", key)
+            if (method == "POST") {
+                val bytes = exchange.requestBody.readBytes()
+                builder.header("Content-Type", exchange.requestHeaders.getFirst("Content-Type") ?: "application/json")
+                builder.POST(HttpRequest.BodyPublishers.ofByteArray(bytes))
+            } else {
+                builder.GET()
+            }
+            val response = httpClient.send(builder.build(), HttpResponse.BodyHandlers.ofInputStream())
+            response.headers().firstValue("Content-Type").ifPresent { exchange.responseHeaders.set("Content-Type", it) }
+            exchange.sendResponseHeaders(response.statusCode(), 0)
+            response.body().use { it.copyTo(exchange.responseBody) }
         }
 
         /** #1123 — a page that boots with a `host` object: `same-origin` (the default) and a request header. */
