@@ -672,11 +672,18 @@
    * applies to proxy mode only (D3).
    */
   function validateHost(host, sessionMode) {
-    if (host === undefined || host === null) return;
+    if (host === undefined || host === null) return {};
     if (!isPlainObject(host)) throw DashboardError("init.invalid", "host must be an object", { member: "host" });
-    for (var key in host) {
-      if (Object.prototype.hasOwnProperty.call(host, key) && HOST_MEMBERS.indexOf(key) === -1) {
-        throw DashboardError("init.invalid", "unknown host option '" + key + "'", { member: key });
+    // Capture once BEFORE validation: accessors must not supply one value to validation and another
+    // to the seam. Both public entry points use this validated snapshot, including the alias check.
+    var supplied = host;
+    host = {};
+    for (var key in supplied) {
+      if (Object.prototype.hasOwnProperty.call(supplied, key)) {
+        if (HOST_MEMBERS.indexOf(key) === -1) {
+          throw DashboardError("init.invalid", "unknown host option '" + key + "'", { member: key });
+        }
+        host[key] = supplied[key];
       }
     }
     var value = host.credentials;
@@ -711,6 +718,7 @@
     if (host.timeZone !== undefined && typeof host.timeZone !== "string") {
       throw DashboardError("init.invalid", "host.timeZone must be a string", { member: "timeZone" });
     }
+    return host;
   }
 
   /** Settles with `promise` inside `ms`, else rejects with `errorFactory()` — the deadline never extends. */
@@ -3397,16 +3405,15 @@
     if (options.charts !== undefined) {
       throw DashboardError("init.invalid", "charts is no longer an option: charts are drawn by the datapipelines client library");
     }
-    validateHost(options.host, credentials === "session");
+    var host = validateHost(options.host, credentials === "session");
     if (
-      options.host &&
-      typeof options.host.onNotification === "function" &&
+      typeof host.onNotification === "function" &&
       options.options &&
       typeof options.options.onNotification === "function"
     ) {
       throw DashboardError("init.invalid", "host.onNotification and options.onNotification are the same hook; give one");
     }
-    var seam = hostSeam(options.host, options.container);
+    var seam = hostSeam(host, options.container);
 
     var env = {
       uuid: randomUuid,
@@ -3470,16 +3477,15 @@
       throw DashboardError("init.invalid", 'initParameters takes credentials: "session" and no fixtures');
     }
     validateAdapter(options.adapter);
-    validateHost(options.host, true);
+    var host = validateHost(options.host, true);
     if (
-      options.host &&
-      typeof options.host.onNotification === "function" &&
+      typeof host.onNotification === "function" &&
       options.options &&
       typeof options.options.onNotification === "function"
     ) {
       throw DashboardError("init.invalid", "host.onNotification and options.onNotification are the same hook; give one");
     }
-    var seam = hostSeam(options.host, options.container);
+    var seam = hostSeam(host, options.container);
     var env = {
       uuid: randomUuid,
       now: nowMillis,

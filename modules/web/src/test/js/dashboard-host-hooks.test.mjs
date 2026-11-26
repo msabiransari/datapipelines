@@ -2579,6 +2579,59 @@ test("R4: host values are captured at init — a later mutation changes neither 
   uninstallDom();
 });
 
+test("R4: both public entry points read each host accessor once and use the validated values", async () => {
+  for (const entry of ["init", "initParameters"]) {
+    const f = fakeFetch();
+    f.on("/evaluations", evaluationStream(f, 1));
+    const reads = {};
+    const values = {
+      requestHeaders: () => ({ "X-Host": "captured" }),
+      fetch: f,
+      onNotification: () => {},
+      locale: "en-US",
+      timeZone: "UTC",
+    };
+    if (entry === "init") values.credentials = "include";
+    const host = {};
+    for (const [name, value] of Object.entries(values)) {
+      Object.defineProperty(host, name, {
+        enumerable: true,
+        get() {
+          reads[name] = (reads[name] || 0) + 1;
+          return name === "credentials" && reads[name] > 1 ? "INVALID" : value;
+        },
+      });
+    }
+    let instance;
+    try {
+      if (entry === "init") {
+        ({ instance } = await boot({ fetch: f, host, skipReady: true,
+          server: { baseUrl: "", credentials: { proxyBaseUrl: "https://r" } } }));
+      } else {
+        const doc = installDom();
+        globalThis.fetch = f;
+        instance = require(runtimePath).initParameters({
+          server: { baseUrl: "", credentials: "session" }, parameterSet: { id: "s", version: 1 },
+          container: doc.createElement("div"), adapter: scriptedAdapter(), host,
+        });
+      }
+      await instance.ready;
+      if (entry === "init") await instance.refresh({ scope: "all" });
+      await settle();
+      assert.deepEqual(reads, Object.fromEntries(Object.keys(values).map((name) => [name, 1])), entry + ": one read per member");
+      assert.ok(f.calls.length >= (entry === "init" ? 2 : 1), entry + ": the transport actually ran");
+      for (const call of f.calls) {
+        assert.equal(call.init.headers["X-Host"], "captured", entry + ": the captured header hook was used");
+        assert.equal(call.init.credentials, entry === "init" ? "include" : "same-origin", entry + ": the validated credentials were used");
+      }
+    } finally {
+      if (instance) instance.dispose();
+      await settle();
+      uninstallDom();
+    }
+  }
+});
+
 // ------------------------------------------------------------------- round 4: C3 and C7, each its own case
 
 test("C3: document.cookie is read in session mode only (the anti-forgery header), never in relay mode", async () => {
