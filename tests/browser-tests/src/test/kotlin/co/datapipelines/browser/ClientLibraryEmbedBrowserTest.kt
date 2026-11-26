@@ -389,7 +389,10 @@ class ClientLibraryEmbedBrowserTest : DashboardBrowserSuite() {
             }
             page.waitForTimeout(RESIZE_SETTLE_MS)
             withClue("every card element was created from the container's own document (the iframe's)") {
-                page.evaluate("() => window.__obs.created.filter((e) => e.tag === 'article').every((e) => e.owned)") shouldBe true
+                page.evaluate(
+                    "() => { var cards = window.__obs.created.filter((e) => e.tag === 'article'); " +
+                        "return cards.length >= 1 && cards.every((e) => e.owned); }",
+                ) shouldBe true
             }
             withClue("the loading page's document created no card (only the iframe element itself)") {
                 page.evaluate("() => !window.__obs.topCreated.includes('article')") shouldBe true
