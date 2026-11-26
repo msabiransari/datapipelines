@@ -927,6 +927,23 @@ test("start: a missing required setting, or a malformed value, ends the start wi
   await acceptsValue({ ...good, PORT: "65535" });
 });
 
+test("start: the start line is byte-for-byte, and the no-sign-in warning follows it", async () => {
+  const inst = await startProxy({});
+  try {
+    // The warning follows the start line synchronously but may arrive in a later chunk.
+    for (let i = 0; i < 100 && !inst.output.text.includes("RELAY_SIGN_IN=none"); i++) await new Promise((r) => setTimeout(r, 20));
+    const lines = inst.output.text.split("\n");
+    assert.equal(
+      lines[0],
+      `dashboard-proxy listening on :${inst.port} -> ${UPSTREAM_BASE} (four runtime routes, key in env)`,
+      "the start line is exact",
+    );
+    assert.ok(lines[1].includes("RELAY_SIGN_IN=none"), "the no-sign-in warning follows the start line");
+  } finally {
+    await stopProxy(inst);
+  }
+});
+
 // --------------------------------------------------------------------------------- T17 – T21 (D11)
 
 function clientFilesEnv(on = "on") {
