@@ -201,53 +201,66 @@ class ClientLibraryEmbedBrowserTest : DashboardBrowserSuite() {
             assertPagehideContract(page, host)
         } finally {
             host.holdStream = false
+            host.releaseHeld = true
             context.close()
             host.close()
         }
     }
 
     /**
-     * D13, in a real browser: a held, IDENTIFIED refresh, then the pagehide transition on the container's own
-     * window — `persisted=true` posts no abort for that refresh and leaves the instance usable, `persisted=false`
-     * posts THAT refresh's abort with `keepalive=true` (observed in the fetch init), and dispose removes the
-     * listener (observed directly on the window's listener count), so a later pagehide posts nothing.
+     * D13, in a real browser, every refresh identified by the id the RELAY received in the stream POST's body:
+     * a held refresh, then `persisted=true` posts no abort for it, and the instance stays usable — shown by a
+     * REAL second refresh that the relay forwards and whose own `refresh_completed` frame is applied. A third,
+     * held refresh, then `persisted=false` posts THAT refresh's abort, and the host's fetch record for that
+     * abort's own URL carries `keepalive=true`. dispose removes the listener (observed on the window's count),
+     * so a later pagehide posts nothing.
      */
     private fun assertPagehideContract(
         page: Page,
         host: PageHost,
     ) {
-        host.holdStream = true
-        // Identify the ONE held refresh: capture its id, wait until it is running (minted and not ended).
-        val refreshId = page.evaluate("() => window.__instance.refresh({ scope: 'all' })") as String
-        named(page, "the held refresh $refreshId") {
-            page.waitForCondition {
-                page.evaluate("(id) => { var r = window.__instance._refreshes[id]; return !!r && !r.ended; }", refreshId) == true
-            }
-        }
         withClue("exactly one pagehide listener is registered on the container's window") {
             page.evaluate("() => window.__pagehideListeners") shouldBe 1
         }
-        val abortFragment = "/refreshes/$refreshId/abort"
-        val abortsForThis = { host.relayRequests.filter { (label) -> label.contains(abortFragment) } }
+        val held = heldRefresh(page, host)
+        val abortsOf = { id: String -> host.relayRequests.filter { (label) -> label.contains("/refreshes/$id/abort") } }
 
-        // persisted=true (kept for return) posts nothing for the held refresh.
+        // persisted=true (kept for return) posts nothing for the held refresh ...
         page.evaluate("() => { window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true })); }")
         page.waitForTimeout(300.0)
-        withClue("a persisted pagehide posts no abort for the held refresh") { abortsForThis().shouldBeEmpty() }
-        withClue("the instance stays usable after a persisted pagehide") {
-            page.evaluate("() => !window.__instance._disposed") shouldBe true
+        withClue("a persisted pagehide posts no abort for the held refresh $held") { abortsOf(held).shouldBeEmpty() }
+        // ... and the instance stays usable: a real refresh after it reaches the relay and completes.
+        host.holdStream = false
+        val next = page.evaluate("() => window.__instance.refresh({ scope: 'all' })") as String
+        val deadline = System.currentTimeMillis() + AFTER_PERSISTED_MS
+        while (!completedApplied(page, next) && System.currentTimeMillis() < deadline) page.waitForTimeout(POLL_MS)
+        println(
+            "1123|pagehide|after-persisted next=$next streamed=${host.streamedRefreshIds} held=${host.heldRefreshIds} " +
+                "frames=${framesOf(page, next)} upstream=${host.upstreamStatuses}",
+        )
+        withClue("the relay received the stream of the refresh issued after the persisted pagehide") {
+            host.streamedRefreshIds.contains(next) shouldBe true
+        }
+        withClue("that refresh's own refresh_completed frame was applied (the instance is usable, not merely undisposed)") {
+            completedApplied(page, next) shouldBe true
+        }
+        withClue("that refresh drew its cards (a visualization_rendered fact carries its id)") {
+            page.evaluate("(id) => window.__frames.some((f) => f.refresh_id === id && f.event === 'visualization_rendered')", next) shouldBe true
         }
 
-        // persisted=false posts the held refresh's abort, with keepalive observed in the real fetch init.
+        // persisted=false posts the held refresh's abort; keepalive is read off THAT abort's own fetch record.
+        val leaving = heldRefresh(page, host)
         page.evaluate("() => { window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: false })); }")
-        named(page, "the pagehide abort of $refreshId") {
-            page.waitForCondition { abortsForThis().size >= 1 }
+        named(page, "the pagehide abort of $leaving") {
+            page.waitForCondition { abortsOf(leaving).isNotEmpty() }
         }
-        withClue("leaving the page posted the held refresh's abort, not some other refresh's") {
-            abortsForThis().size shouldBeGreaterThanOrEqual 1
+        val leavingFetches = abortFetches(page, leaving)
+        println("1123|pagehide|abort-fetches id=$leaving records=$leavingFetches")
+        withClue("the host's fetch saw the abort of $leaving (url and init recorded together)") {
+            leavingFetches.size shouldBeGreaterThanOrEqual 1
         }
-        withClue("the abort carried keepalive (observed in the real fetch init)") {
-            page.evaluate("() => window.__keepalive >= 1") shouldBe true
+        withClue("the abort of $leaving was sent with keepalive=true in its own init") {
+            leavingFetches.all { it == "POST|true" } shouldBe true
         }
 
         // dispose removes the listener (observed directly on the window's count) and posts its own keepalive
@@ -256,16 +269,56 @@ class ClientLibraryEmbedBrowserTest : DashboardBrowserSuite() {
         named(page, "the disposed instance's listener removal") {
             page.waitForCondition { page.evaluate("() => window.__pagehideListeners === 0") == true }
         }
-        named(page, "the dispose abort of $refreshId") {
-            page.waitForCondition { abortsForThis().size >= 2 }
+        named(page, "the dispose abort of $leaving") {
+            page.waitForCondition { abortsOf(leaving).size >= 2 }
         }
-        val abortsAfterDispose = abortsForThis().size
+        val abortsAfterDispose = abortsOf(leaving).size
         page.evaluate("() => { window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: false })); }")
         page.waitForTimeout(300.0)
         withClue("the removed pagehide listener posts nothing") {
-            abortsForThis().size shouldBe abortsAfterDispose
+            abortsOf(leaving).size shouldBe abortsAfterDispose
         }
     }
+
+    /** Starts a refresh under the relay's hold and returns its id once the RELAY has received that id's stream POST. */
+    private fun heldRefresh(
+        page: Page,
+        host: PageHost,
+    ): String {
+        host.holdStream = true
+        val id = page.evaluate("() => window.__instance.refresh({ scope: 'all' })") as String
+        named(page, "the relay holding the stream of refresh $id") {
+            page.waitForCondition { host.heldRefreshIds.contains(id) }
+        }
+        return id
+    }
+
+    /** True when the page's stream witness recorded `refresh_completed` for [id], applied to a live refresh. */
+    private fun completedApplied(
+        page: Page,
+        id: String,
+    ): Boolean =
+        page.evaluate(
+            "(id) => window.__frames.some((f) => f.refresh_id === id && f.event === 'refresh_completed' && f.applied === true)",
+            id,
+        ) == true
+
+    private fun framesOf(
+        page: Page,
+        id: String,
+    ): Any? = page.evaluate("(id) => window.__frames.filter((f) => f.refresh_id === id).map((f) => f.event + ':' + f.applied)", id)
+
+    /** The host fetch records (method and keepalive, recorded with the URL) whose URL is [id]'s abort. */
+    @Suppress("UNCHECKED_CAST")
+    private fun abortFetches(
+        page: Page,
+        id: String,
+    ): List<String> =
+        page.evaluate(
+            "(id) => window.__fetches.filter((f) => f.url.indexOf('/refreshes/' + id + '/abort') >= 0)" +
+                ".map((f) => f.method + '|' + f.keepalive)",
+            id,
+        ) as List<String>
 
     /**
      * #1123 D13 (real navigation) — a held refresh, then a REAL cross-document navigation: the browser's own
@@ -284,13 +337,7 @@ class ClientLibraryEmbedBrowserTest : DashboardBrowserSuite() {
             val page = context.newPage()
             named(page, "the host's page at ${host.origin}$HOST_PAGE_PATH") { page.navigate("${host.origin}$HOST_PAGE_PATH") }
             assertTilesDrawn(page)
-            host.holdStream = true
-            val refreshId = page.evaluate("() => window.__instance.refresh({ scope: 'all' })") as String
-            named(page, "the held refresh $refreshId") {
-                page.waitForCondition {
-                    page.evaluate("(id) => { var r = window.__instance._refreshes[id]; return !!r && !r.ended; }", refreshId) == true
-                }
-            }
+            val refreshId = heldRefresh(page, host)
             val abortFragment = "/refreshes/$refreshId/abort"
             page.navigate("about:blank")
             val deadline = System.currentTimeMillis() + 10_000
@@ -303,6 +350,7 @@ class ClientLibraryEmbedBrowserTest : DashboardBrowserSuite() {
             }
         } finally {
             host.holdStream = false
+            host.releaseHeld = true
             context.close()
             host.close()
         }
@@ -385,6 +433,19 @@ class ClientLibraryEmbedBrowserTest : DashboardBrowserSuite() {
         @Volatile
         var holdStream: Boolean = false
 
+        /** Ends every held stream (set by the test's cleanup; a held stream otherwise outlives a released hold). */
+        @Volatile
+        var releaseHeld: Boolean = false
+
+        /** The `refresh_id` of every visualization stream POST the relay HELD, read from the request body. */
+        val heldRefreshIds = CopyOnWriteArrayList<String>()
+
+        /** The `refresh_id` of every visualization stream POST the relay FORWARDED, read from the request body. */
+        val streamedRefreshIds = CopyOnWriteArrayList<String>()
+
+        /** Each forwarded request's upstream status, `METHOD path status`. */
+        val upstreamStatuses = CopyOnWriteArrayList<String>()
+
         private val httpClient = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build()
 
         init {
@@ -438,7 +499,11 @@ class ClientLibraryEmbedBrowserTest : DashboardBrowserSuite() {
             val method = exchange.requestMethod
             exchange.requestHeaders.getFirst("cookie")?.let { relayCookies += it }
             relayRequests += "$method $path" to exchange.requestHeaders.mapValues { (_, v) -> v.firstOrNull() ?: "" }
-            if (holdStream && method == "POST" && path.endsWith("/runtime/visualizations")) {
+            val stream = method == "POST" && path.endsWith("/runtime/visualizations")
+            val body = if (method == "POST") exchange.requestBody.readBytes() else ByteArray(0)
+            val refreshId = if (stream) REFRESH_ID.find(String(body, Charsets.UTF_8))?.groupValues?.get(1) else null
+            if (stream && holdStream) {
+                refreshId?.let { heldRefreshIds += it }
                 holdVisualizationStream(exchange)
                 return
             }
@@ -448,8 +513,17 @@ class ClientLibraryEmbedBrowserTest : DashboardBrowserSuite() {
                 answerNotRelayed(exchange)
                 return
             }
-            forward(exchange, method, path, query, boardId, keyId)
+            refreshId?.let { streamedRefreshIds += it }
+            forward(exchange, Forwarded(method, path, query, body), boardId, keyId)
         }
+
+        /** One relayed request: its method, path, query and the body already read off the exchange. */
+        private inner class Forwarded(
+            val method: String,
+            val path: String,
+            val query: String?,
+            val body: ByteArray,
+        )
 
         private fun answerNotRelayed(exchange: HttpExchange) {
             val bytes = NOT_RELAYED.toByteArray()
@@ -460,24 +534,22 @@ class ClientLibraryEmbedBrowserTest : DashboardBrowserSuite() {
 
         private fun forward(
             exchange: HttpExchange,
-            method: String,
-            path: String,
-            query: String?,
+            request: Forwarded,
             boardId: String,
             keyId: String,
         ) {
-            val upstream = baseUrl + path.replace(PLACEHOLDER_ID, boardId) + (query?.let { "?$it" } ?: "")
+            val upstream = baseUrl + request.path.replace(PLACEHOLDER_ID, boardId) + (request.query?.let { "?$it" } ?: "")
             val builder = HttpRequest.newBuilder(URI(upstream)).timeout(Duration.ofSeconds(120))
             exchange.requestHeaders.filterKeys { it.lowercase() in FORWARDED_HEADERS }.forEach { (k, v) -> builder.header(k, v.first()) }
             builder.header("DP-API-Key", keyId)
-            if (method == "POST") {
-                val bytes = exchange.requestBody.readBytes()
+            if (request.method == "POST") {
                 builder.header("Content-Type", exchange.requestHeaders.getFirst("Content-Type") ?: "application/json")
-                builder.POST(HttpRequest.BodyPublishers.ofByteArray(bytes))
+                builder.POST(HttpRequest.BodyPublishers.ofByteArray(request.body))
             } else {
                 builder.GET()
             }
             val response = httpClient.send(builder.build(), HttpResponse.BodyHandlers.ofInputStream())
+            upstreamStatuses += "${request.method} ${request.path} ${response.statusCode()}"
             response.headers().firstValue("Content-Type").ifPresent { exchange.responseHeaders.set("Content-Type", it) }
             exchange.sendResponseHeaders(response.statusCode(), 0)
             response.body().use { it.copyTo(exchange.responseBody) }
@@ -489,7 +561,7 @@ class ClientLibraryEmbedBrowserTest : DashboardBrowserSuite() {
             exchange.responseHeaders.set("Content-Type", "text/event-stream")
             exchange.sendResponseHeaders(OK, 0)
             val out = exchange.responseBody
-            while (holdStream) {
+            while (!releaseHeld) {
                 try {
                     out.write(": heartbeat\n\n".toByteArray())
                     out.flush()
@@ -501,8 +573,9 @@ class ClientLibraryEmbedBrowserTest : DashboardBrowserSuite() {
         }
 
         /** #1123 D8/D13 — a page that boots with a `host` object: `same-origin` (the DEFAULT — no
-         * `credentials` member), a request header, and a fetch wrapper that records the `keepalive`
-         * flag the dispose/pagehide abort sets. */
+         * `credentials` member), a request header, a fetch wrapper that records each request's URL
+         * together with its init's method and `keepalive` flag, and a stream witness recording every refresh
+         * frame's id, event and `applied`. */
         private fun hostPage(): String =
             """<!doctype html><html><head>
             <link rel="stylesheet" href="$libraryOrigin/css/datapipelines.css">
@@ -510,7 +583,8 @@ class ClientLibraryEmbedBrowserTest : DashboardBrowserSuite() {
             </head><body><div id="dashboard"></div><script src="$origin$HOST_SCRIPT_PATH"></script></body></html>"""
 
         private fun hostScript(): String =
-            """window.__keepalive = 0;
+            """window.__fetches = [];
+            window.__frames = [];
             window.__pagehideListeners = 0;
             var _add = window.addEventListener.bind(window);
             var _remove = window.removeEventListener.bind(window);
@@ -526,8 +600,17 @@ class ClientLibraryEmbedBrowserTest : DashboardBrowserSuite() {
               host: {
                 requestHeaders: function () { return { "X-Host-Marker": "present" }; },
                 fetch: function (url, init) {
-                  if (init && init.keepalive === true) window.__keepalive += 1;
+                  window.__fetches.push({
+                    url: String(url),
+                    method: (init && init.method) || "GET",
+                    keepalive: !!(init && init.keepalive === true),
+                  });
                   return fetch(url, init);
+                },
+              },
+              options: {
+                onStreamEvent: function (info) {
+                  if (info && info.refresh_id) window.__frames.push({ refresh_id: info.refresh_id, event: info.event, applied: info.applied });
                 },
               },
             });
@@ -862,7 +945,12 @@ class ClientLibraryEmbedBrowserTest : DashboardBrowserSuite() {
         const val CHART_H = 4
         const val NOT_RELAYED = """{"error":{"code":"proxy.not_found","message":"not relayed","details":{}}}"""
         const val NOT_PART_OF_THE_EXAMPLE = "not part of the example"
+        const val AFTER_PERSISTED_MS = 30_000L
+        const val POLL_MS = 100.0
         val WIRES_LINE = Regex("""var WIRES = \[([^\]]*)\]""")
+
+        /** The `refresh_id` member of a visualization stream POST's JSON body (the relay's identification of a refresh). */
+        val REFRESH_ID = Regex(""""refresh_id"\s*:\s*"([^"]+)"""")
 
         /** `examples/dashboard-proxy/proxy.mjs`'s relayed routes and forwarded headers. */
         val RUNTIME_ROUTES =
