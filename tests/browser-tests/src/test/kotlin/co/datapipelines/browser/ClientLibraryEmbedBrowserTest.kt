@@ -341,7 +341,12 @@ class ClientLibraryEmbedBrowserTest : DashboardBrowserSuite() {
             withClue("the composite took ResizeObserver from the container's own window") {
                 page.evaluate("() => window.__obs.resizeObserver >= 1") shouldBe true
             }
-            println("1123|d14|created=${page.evaluate("() => window.__obs.created.map((e) => e.tag)")} topCreated=${page.evaluate("() => window.__obs.topCreated")} rAF=${page.evaluate("() => window.__obs.rAF")} resizeObserver=${page.evaluate("() => window.__obs.resizeObserver")}")
+            println(
+                "1123|d14|created=${page.evaluate("() => window.__obs.created.map((e) => e.tag)")} " +
+                    "topCreated=${page.evaluate("() => window.__obs.topCreated")} " +
+                    "rAF=${page.evaluate("() => window.__obs.rAF")} " +
+                    "resizeObserver=${page.evaluate("() => window.__obs.resizeObserver")}",
+            )
             withClue("every card was created from the container's own document (the iframe's)") {
                 iframeCards.count() shouldBeGreaterThanOrEqual 1
             }
