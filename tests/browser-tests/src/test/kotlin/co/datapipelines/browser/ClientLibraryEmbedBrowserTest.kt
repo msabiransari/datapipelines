@@ -380,6 +380,14 @@ class ClientLibraryEmbedBrowserTest : DashboardBrowserSuite() {
             named(page, "the cards in the iframe's own document") {
                 page.waitForCondition { iframeCards.count() >= 1 }
             }
+            // A width change makes the composite's observer fire and schedule its frame; the counts are read after it.
+            page.evaluate("() => { window.__iframe.style.width = '60%'; }")
+            named(page, "the composite's observer and frame after the width change") {
+                page.waitForCondition {
+                    page.evaluate("() => window.__obs.resizeObserver + window.__obs.topResizeObserver >= 1") == true
+                }
+            }
+            page.waitForTimeout(RESIZE_SETTLE_MS)
             withClue("every card element was created from the container's own document (the iframe's)") {
                 page.evaluate("() => window.__obs.created.filter((e) => e.tag === 'article').every((e) => e.owned)") shouldBe true
             }
@@ -392,11 +400,19 @@ class ClientLibraryEmbedBrowserTest : DashboardBrowserSuite() {
             withClue("the composite took requestAnimationFrame from the container's own window") {
                 page.evaluate("() => window.__obs.rAF >= 1") shouldBe true
             }
+            withClue("the loading page's window constructed no ResizeObserver for the client") {
+                page.evaluate("() => window.__obs.topResizeObserver") shouldBe 0
+            }
+            withClue("the loading page's window scheduled no animation frame for the client") {
+                page.evaluate("() => window.__obs.topRAF") shouldBe 0
+            }
             println(
                 "1123|d14|created=${page.evaluate("() => window.__obs.created.map((e) => e.tag)")} " +
                     "topCreated=${page.evaluate("() => window.__obs.topCreated")} " +
                     "rAF=${page.evaluate("() => window.__obs.rAF")} " +
-                    "resizeObserver=${page.evaluate("() => window.__obs.resizeObserver")}",
+                    "resizeObserver=${page.evaluate("() => window.__obs.resizeObserver")} " +
+                    "topRAF=${page.evaluate("() => window.__obs.topRAF")} " +
+                    "topResizeObserver=${page.evaluate("() => window.__obs.topResizeObserver")}",
             )
             withClue("every card was created from the container's own document (the iframe's)") {
                 iframeCards.count() shouldBeGreaterThanOrEqual 1
@@ -626,10 +642,16 @@ class ClientLibraryEmbedBrowserTest : DashboardBrowserSuite() {
             </head><body><script src="$origin$HOST_IFRAME_SCRIPT_PATH"></script></body></html>"""
 
         private fun hostIframeScript(): String =
-            """window.__obs = { created: [], topCreated: [], rAF: 0, resizeObserver: 0 };
+            """window.__obs = { created: [], topCreated: [], rAF: 0, resizeObserver: 0, topRAF: 0, topResizeObserver: 0 };
             // The TOP document's createElement — the board must never create a card through it.
             var topCreate = document.createElement.bind(document);
             document.createElement = function (tag) { window.__obs.topCreated.push(tag); return topCreate(tag); };
+            // The TOP window's rAF and ResizeObserver — the client must never schedule or observe through them
+            // (the charts also take frames from the container's window, so only a top-window count is specific).
+            var topRaf = window.requestAnimationFrame.bind(window);
+            window.requestAnimationFrame = function (cb) { window.__obs.topRAF += 1; return topRaf(cb); };
+            var TopRO = window.ResizeObserver;
+            window.ResizeObserver = function (cb) { window.__obs.topResizeObserver += 1; return new TopRO(cb); };
             var iframe = document.createElement("iframe");
             iframe.style.cssText = "width:100%;height:640px;border:0;";
             document.body.appendChild(iframe);
@@ -947,6 +969,7 @@ class ClientLibraryEmbedBrowserTest : DashboardBrowserSuite() {
         const val NOT_PART_OF_THE_EXAMPLE = "not part of the example"
         const val AFTER_PERSISTED_MS = 30_000L
         const val POLL_MS = 100.0
+        const val RESIZE_SETTLE_MS = 500.0
         val WIRES_LINE = Regex("""var WIRES = \[([^\]]*)\]""")
 
         /** The `refresh_id` member of a visualization stream POST's JSON body (the relay's identification of a refresh). */
