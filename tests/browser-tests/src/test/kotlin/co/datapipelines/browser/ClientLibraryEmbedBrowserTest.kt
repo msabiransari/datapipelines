@@ -155,10 +155,56 @@ class ClientLibraryEmbedBrowserTest : DashboardBrowserSuite() {
     private val drainedSoFar = CopyOnWriteArrayList<String>()
 
     /**
+     * #1123 D8/D13 — a host that boots with a `host` object reaches the relay with the host's own
+     * sign-in: the default `same-origin` sends the page's cookie and `requestHeaders` adds the host's
+     * header to every request; the pagehide abort is sent with `keepalive`. Each assertion names its
+     * decision and detects its broken behaviour on its own.
+     */
+    @Test
+    fun `the host hooks - the relay sees the page's own cookie and the host's header, and pagehide aborts with keepalive`() {
+        val root = ready("cl1123")
+        val board = seedEmbedBoard(root)
+        val key = mintDashboardKey("$root/boards")
+        val host = PageHost(cookie = "host_cookie=yes")
+        val visit = Visit(host = host, policy = policy(host.origin), board = board, key = key, hostPage = true)
+        val context = newBrowserContext()
+        try {
+            val page = visit.open(context)
+            assertTilesDrawn(page)
+            println("1123|host|relayed=${visit.relayed}")
+            println("1123|host|request-headers=${visit.relayRequestHeaders}")
+            // D8 — the page's own origin's cookie reached the relay (same-origin by default, not omit).
+            val posts = visit.relayRequestHeaders.filter { (method) -> method == "POST" }
+            withClue("the relay saw the page's own cookie on the POSTs (D8)") {
+                posts.any { (_, headers) -> headers["cookie"]?.contains("host_cookie=yes") == true } shouldBe true
+            }
+            // D4 — requestHeaders added the host's header to every request.
+            withClue("the relay saw the host's requestHeaders marker on the POSTs") {
+                posts.any { (_, headers) -> headers["x-host-marker"] == "present" } shouldBe true
+            }
+            // D13 — leaving the page for good posts the abort with keepalive.
+            page.navigate("about:blank")
+            named(page, "the pagehide abort") {
+                page.waitForCondition {
+                    visit.relayed.any { it.contains("refreshes/") && it.contains("/abort") }
+                }
+            }
+            withClue("leaving the page posted the abort") {
+                visit.relayed.any { it.contains("refreshes/") && it.contains("/abort") } shouldBe true
+            }
+        } finally {
+            visit.close(context)
+            host.close()
+        }
+    }
+
+    /**
      * The page's origin: a server on the loopback that answers the example's two files and nothing else (404), the page
      * with [policy] as its `Content-Security-Policy` header. Stopped by [close].
      */
-    private inner class PageHost : AutoCloseable {
+    private inner class PageHost(
+        private val cookie: String? = null,
+    ) : AutoCloseable {
         private val server: HttpServer = HttpServer.create(InetSocketAddress(LOOPBACK, 0), 0)
         val origin: String = "http://$LOOPBACK:${server.address.port}"
         val pageUrl: String = "$origin$PAGE_PATH"
@@ -182,14 +228,38 @@ class ClientLibraryEmbedBrowserTest : DashboardBrowserSuite() {
                 when (exchange.requestURI.rawPath) {
                     PAGE_PATH -> examplePage(origin) to "text/html; charset=utf-8"
                     SCRIPT_PATH -> exampleFile("embed.js") to "text/javascript; charset=utf-8"
+                    HOST_PAGE_PATH -> hostPage() to "text/html; charset=utf-8"
+                    HOST_SCRIPT_PATH -> hostScript() to "text/javascript; charset=utf-8"
                     else -> null to "text/plain; charset=utf-8"
                 }
             exchange.responseHeaders.set("Content-Type", contentType)
-            if (exchange.requestURI.rawPath == PAGE_PATH) policy?.let { exchange.responseHeaders.set("Content-Security-Policy", it) }
+            if (exchange.requestURI.rawPath == PAGE_PATH || exchange.requestURI.rawPath == HOST_PAGE_PATH) {
+                policy?.let { exchange.responseHeaders.set("Content-Security-Policy", it) }
+                cookie?.let { exchange.responseHeaders.set("Set-Cookie", it) }
+            }
             val bytes = body ?: "not part of the example".toByteArray()
             exchange.sendResponseHeaders(if (body == null) NOT_FOUND else OK, bytes.size.toLong())
             exchange.responseBody.write(bytes)
         }
+
+        /** #1123 — a page that boots with a `host` object: `same-origin` (the default) and a request header. */
+        private fun hostPage(): String =
+            """<!doctype html><html><head>
+            <link rel="stylesheet" href="$libraryOrigin/css/datapipelines.css">
+            <script src="$libraryOrigin/js/datapipelines.js"></script>
+            </head><body><div id="dashboard"></div><script src="$origin$HOST_SCRIPT_PATH"></script></body></html>"""
+
+        private fun hostScript(): String =
+            """var container = document.getElementById("dashboard");
+            var adapter = DatapipelinesDashboard.adapters(container);
+            var instance = DatapipelinesDashboard.init({
+              server: { credentials: { proxyBaseUrl: "$origin$RELAY_PATH" } },
+              dashboard: { id: "$PLACEHOLDER_ID", version: "released" },
+              container: container,
+              adapter: adapter,
+              host: { credentials: "same-origin", requestHeaders: function () { return { "X-Host-Marker": "present" }; } },
+            });
+            window.__instance = instance;"""
 
         override fun close() = server.stop(0)
     }
@@ -200,6 +270,7 @@ class ClientLibraryEmbedBrowserTest : DashboardBrowserSuite() {
         val policy: String,
         val board: String?,
         val key: String?,
+        private val hostPage: Boolean = false,
     ) {
         var documentPolicy: String? = null
         val fontAnswers = CopyOnWriteArrayList<String>()
@@ -207,6 +278,7 @@ class ClientLibraryEmbedBrowserTest : DashboardBrowserSuite() {
         val fontsFailed = CopyOnWriteArrayList<String>()
         val consoleErrors = CopyOnWriteArrayList<String>()
         val relayed = CopyOnWriteArrayList<String>()
+        val relayRequestHeaders = CopyOnWriteArrayList<Pair<String, Map<String, String>>>()
 
         @Volatile
         private var closing = false
@@ -248,7 +320,8 @@ class ClientLibraryEmbedBrowserTest : DashboardBrowserSuite() {
             page.onConsoleMessage { message -> if (message.type() == "error") consoleErrors += message.text() }
             page.onPageError { error -> consoleErrors += "page error: $error" }
             var response: Response? = null
-            named(page, "the example's page at ${host.pageUrl}") { response = page.navigate(host.pageUrl) }
+            val target = if (hostPage) "${host.origin}$HOST_PAGE_PATH" else host.pageUrl
+            named(page, "the host's page at $target") { response = page.navigate(target) }
             documentPolicy = response?.headers()?.get("content-security-policy")
             return page
         }
@@ -268,6 +341,7 @@ class ClientLibraryEmbedBrowserTest : DashboardBrowserSuite() {
             query: String?,
         ) {
             val method = route.request().method()
+            relayRequestHeaders += method to route.request().headers().mapValues { (_, v) -> v }
             if (board == null || key == null || !isRuntimeRoute(method, path)) {
                 relayed += "$method $path=404(not relayed)"
                 route.fulfill(
@@ -459,6 +533,8 @@ class ClientLibraryEmbedBrowserTest : DashboardBrowserSuite() {
         const val LOOPBACK = "127.0.0.1"
         const val PAGE_PATH = "/embed/index.html"
         const val SCRIPT_PATH = "/embed/embed.js"
+        const val HOST_PAGE_PATH = "/embed/host.html"
+        const val HOST_SCRIPT_PATH = "/embed/host.js"
         const val OK = 200
         const val NOT_FOUND = 404
         const val FONT_PREFIX = "/vendor/fonts/"

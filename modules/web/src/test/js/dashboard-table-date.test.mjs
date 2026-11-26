@@ -13,8 +13,15 @@ import path from "node:path";
 
 const require = createRequire(import.meta.url);
 const here = path.dirname(fileURLToPath(import.meta.url));
-const table = require(path.resolve(here, "../../main/resources/static/js/datapipelines-dashboard-table.js"));
-const format = table._internal.format;
+// D6 — the date-only rule lives in the runtime's seam now, not the table file: the host-less seam is
+// the default formatter, so the zone-by-zone pins keep testing exactly what the card shows.
+const runtime = require(path.resolve(here, "../../main/resources/static/js/datapipelines-dashboard.js"));
+const seam = runtime._internal.hostSeam(null, null);
+// The card's own guard (the table's `format` short-circuits null/undefined/"" before the seam).
+const format = (value, kind) => {
+  if (value === null || value === undefined || value === "") return "";
+  return seam.formatDate(value, { style: kind });
+};
 
 const ZONES = ["UTC", "America/New_York", "America/Sao_Paulo", "Asia/Karachi", "Pacific/Kiritimati"];
 const WEST = new Set(["America/New_York", "America/Sao_Paulo"]);

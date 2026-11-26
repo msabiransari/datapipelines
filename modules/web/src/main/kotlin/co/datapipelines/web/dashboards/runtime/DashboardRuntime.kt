@@ -97,7 +97,10 @@ class DashboardRuntime internal constructor(
         principal: AuthenticatedPrincipal,
         id: UUID,
         version: Int? = null,
-    ): ObjectNode = resolve(principal, id, version).let { RuntimeViews.config(it, config, resolver.chartColumns(it)) }
+    ): ObjectNode =
+        resolve(principal, id, version).let {
+            RuntimeViews.config(it, config, resolver.chartColumns(it), streams.heartbeatIntervalSeconds)
+        }
 
     // ---- POST /runtime/parameters -------------------------------------------------------------------------
 

@@ -675,13 +675,13 @@ test("a rejecting renderer logs one bounded diagnostic with its occurrence, code
   await instance.refresh({ scope: "targets", targets: ["chart"] });
   await untilRuntime(() => adapter.log.includes("status:chart:error"));
   assert.equal(calls.mock.callCount(), 1);
-  const [prefix, name, code, message, stack] = calls.mock.calls[0].arguments;
-  assert.equal(prefix, "[Datapipelines dashboard] renderer failure");
-  assert.equal(name, "chart");
-  assert.equal(code, "render.failed");
-  assert.equal(message, failure.message);
-  assert.ok(stack.includes("dashboard-runtime.test.mjs"));
-  assert.ok(stack.split("\n").length <= 4);
+  // D2b — the diagnostic is one `log` entry, `{ level, code, message }`, written through the seam's default console.
+  const entry = calls.mock.calls[0].arguments[0];
+  assert.equal(entry.level, "error");
+  assert.equal(entry.code, "render.failed");
+  assert.ok(entry.message.includes("renderer could not draw"));
+  assert.ok(entry.message.includes("dashboard-runtime.test.mjs"));
+  assert.ok(entry.message.split("\n").length <= 4);
   assert.ok(adapter.log.includes("notify:render.failed"));
   instance.dispose();
 });
@@ -1223,7 +1223,7 @@ test("proxy mode aborts under the proxy base ONCE, without cookie or csrf header
   assert.ok(abortCall, "the abort POST happened");
   assert.equal(abortCall.url, "https://proxy.example/pipeline/api/v1/dashboards/d1/runtime/refreshes/" + refreshId + "/abort");
   assert.equal(abortCall.url.split("https://proxy.example/pipeline").length - 1, 1, "the proxy prefix is added exactly once");
-  assert.equal(abortCall.init.credentials, "omit", "no cookie to the proxy");
+  assert.equal(abortCall.init.credentials, "same-origin", "D8: the relay's own origin gets its cookies");
   assert.equal(abortCall.init.headers["DP-CSRF-Token"], undefined, "no csrf header in proxy mode");
   assert.equal(JSON.parse(abortCall.init.body).instance_id, instance._instanceId);
 });
@@ -1453,7 +1453,7 @@ test("session mode sends the csrf header on POSTs; proxy mode omits cookie and h
   await proxy.refresh({ scope: "all" });
   for (const call of proxyFetch.calls) {
     assert.ok(call.url.startsWith("https://proxy.example/pipeline/api/v1/dashboards/"), call.url);
-    assert.equal(call.init.credentials, "omit", "no cookie to the proxy");
+    assert.equal(call.init.credentials, "same-origin", "D8: the relay's own origin gets its cookies");
     assert.equal(call.init.headers["DP-CSRF-Token"], undefined, "no csrf header in proxy mode");
   }
   uninstallDom();

@@ -32,8 +32,9 @@ person releases the dashboard and holds the key.
   runtime routes — the configuration read, the parameter evaluation, the refresh stream, the abort —
   with the key attached server-side, streams the SSE body as a stream, strips cookies and the CSRF
   header, passes error envelopes verbatim, and refuses every other path with its own 404. Copy it
-  behind your own authentication; the runtime in proxy mode sends no cookies and no CSRF header of
-  its own. One key is one budget: the SSE stream cap and the rate limit are shared by every visitor
+  behind your own authentication; the runtime in proxy mode sends `credentials: "same-origin"` and no
+  CSRF header of its own, so it sends your relay's own origin's cookies and nothing else. One key is
+  one budget: the SSE stream cap and the rate limit are shared by every visitor
   behind it, so one key per host application, sized for that traffic.
 
 ## Theme and stylesheet
@@ -93,6 +94,11 @@ Read this before you write the host page.
     dashboard: { id: DASHBOARD_ID, version: "released" },
     container: container,
     adapter: adapter,
+    host: {
+      requestHeaders: () => ({ "X-Your-Anti-Forgery": token }),  // the host's own sign-in, one request at a time
+      locale: "en-GB",
+      onSessionEnded: () => signInAgain(),
+    },
   });
   await instance.ready;
   ```
@@ -124,6 +130,30 @@ Read this before you write the host page.
   and `font-src`, and your proxy's origin in `connect-src`; nothing else. The library writes no
   inline style and no markup string, so no `'unsafe-inline'` is needed.
 
+## Host hooks
+
+`init` takes one optional `host` object; every member is optional. Each is read once at init; a wrong
+type, an unknown member, or an invalid `locale`/`timeZone` is `init.invalid` naming the member.
+
+- **How the client reaches the relay with the person's sign-in.** `requestHeaders(request)` is called
+  before every request with `{ kind, method, url }` and returns the extra headers (or a promise of
+  them); `fetch(url, init)` replaces the browser's fetch. A returned name starting with `dp-`, or
+  `Accept`/`Content-Type`, or a non-string value, refuses that request with `host.header_refused`; a
+  hook that throws or rejects fails it with `host.hook_failed`. `credentials` is the relay-mode
+  `credentials` (`"same-origin"` by default; `"include"` or `"omit"` are the choices), refused in
+  session mode.
+- **Language and time zone.** `locale` and `timeZone` drive every number and date the table, the KPI
+  card and the parameter controls write; `formatNumber(value, spec)` and `formatDate(value, spec)`
+  replace the formatter itself. A calendar date is never shifted by `timeZone`.
+- **What happens when the sign-in ends.** `onSessionEnded({ status, code, kind })` is called once when
+  any route answers 401; the cards go stale and nothing is sent until `recover("retry")` reloads the
+  configuration. Without the hook the client publishes a `host.session_ended` notification.
+- **Reload.** `reload()` runs where the client reloads today; the default is `location.reload()`.
+- **Everything else.** `onNotification(notification)` receives every notification (`options.onNotification`
+  is the same hook — give one); `log({ level, code, message })` receives the client's diagnostic lines
+  (default: the console); `openLink(url, info)` runs for every link the client would follow (none
+  today). The chart engine's own text does not follow the hooks in this version.
+
 ## What goes wrong
 
 - `init.version_unsupported` — the version is neither `"released"` nor a positive integer.
@@ -146,6 +176,14 @@ Read this before you write the host page.
   unbound dashboard is served to no key.
 - Streams failing under load — the shared budget: every visitor behind one key shares its stream
   cap.
+- `host.session_ended` — a route answered 401; the sign-in ended. Sign the person in again and call
+  `instance.recover("retry")`.
+- `transport.stalled` — a stream delivered nothing for three heartbeats; a hop between the page and
+  Datapipelines is holding or cutting the stream.
+- `host.hook_failed` / `host.header_refused` — a host hook threw or returned a header the client will
+  not send; fix the hook.
+- `transport.bad_answer` — a non-2xx answer that is not an error envelope; a hop in front is
+  rewriting the body.
 
 ## Who does what
 

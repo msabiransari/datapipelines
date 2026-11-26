@@ -133,6 +133,8 @@ class DashboardRuntimeE2eTest {
         config.jsonPath().getString("data.dashboard.status") shouldBe "RELEASED"
         config.jsonPath().getString("data.visualizations[0].bindings.'cells.x'") shouldBe "x"
         config.jsonPath().getInt("data.budgets.max_bytes_per_source") shouldBe SOURCE_CAP
+        // D12 (#1123) — the served timeouts carry the configured heartbeat interval (1 s here) for the stall watchdog.
+        config.jsonPath().getLong("data.timeouts.heartbeat_seconds") shouldBe 1L
 
         val refreshId = uuid()
         val live = openRefresh(GOLDEN, VIEWER, refreshBody(cid, refreshId))

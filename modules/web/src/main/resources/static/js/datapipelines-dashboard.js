@@ -178,18 +178,6 @@
     };
   }
 
-  function readCookie(name, cookieString) {
-    var source =
-      typeof cookieString === "string" ? cookieString : typeof document !== "undefined" ? document.cookie : "";
-    var match = source.match(new RegExp("(?:^|;\\s*)" + name + "=([^;]*)"));
-    if (!match) return "";
-    try {
-      return decodeURIComponent(match[1]);
-    } catch (e) {
-      return match[1];
-    }
-  }
-
   /**
    * The runtime's one error type. `code` is a stable reason code (a `dashboard.*` wire code where one
    * exists); `retryable` says whether a Retry control makes sense; `details` carries paths — never
@@ -206,6 +194,400 @@
 
   function isDashboardError(value) {
     return !!value && value.name === "DashboardError";
+  }
+
+  // host-seam:begin
+  /**
+   * The client's ONE seam to the outside world (D1–D16): every request, reload, number/date format,
+   * diagnostic line, link, frame and resize observer goes through here, so a host may provide its own
+   * for each. The guard (`dashboard-host-seam-guard.test.mjs`) fails on a direct use of any of those
+   * globals OUTSIDE this section. `host` is the init option (a plain object); `container` supplies the
+   * element's own document and window (D14: the client works inside a frame it was not loaded in).
+   *
+   * The members are REC §4.3: `credentials`, `requestHeaders(request)`, `fetch(url, init)`,
+   * `onSessionEnded(info)`, `reload()`, `locale`, `timeZone`, `formatNumber(value, spec)`,
+   * `formatDate(value, spec)`, `onNotification(notification)`, `log(entry)`, `openLink(url, info)`.
+   */
+  var HOST_MEMBERS = [
+    "credentials",
+    "requestHeaders",
+    "fetch",
+    "onSessionEnded",
+    "reload",
+    "locale",
+    "timeZone",
+    "formatNumber",
+    "formatDate",
+    "onNotification",
+    "log",
+    "openLink",
+  ];
+
+  function hostSeam(host, container) {
+    var hostObj = isPlainObject(host) ? host : {};
+    var ownerDoc =
+      container && container.ownerDocument
+        ? container.ownerDocument
+        : typeof document !== "undefined"
+          ? document
+          : null;
+    var ownerWindow = (ownerDoc && ownerDoc.defaultView) || (typeof window !== "undefined" ? window : null);
+
+    // The locale and time zone. Absent, they stay undefined so `toLocale*` falls back to the browser's
+    // own language and time zone — exactly the text today's files write (D2a).
+    var locale = hostObj && typeof hostObj.locale === "string" && hostObj.locale !== "" ? hostObj.locale : undefined;
+    var timeZone = hostObj && typeof hostObj.timeZone === "string" && hostObj.timeZone !== "" ? hostObj.timeZone : undefined;
+
+    // D7 — a locale or time zone the browser refuses is init.invalid naming the member.
+    if (locale) {
+      try {
+        new Intl.DateTimeFormat(locale);
+      } catch (e) {
+        throw DashboardError("init.invalid", "host.locale is not a language this browser reads", { member: "locale" });
+      }
+    }
+    if (timeZone) {
+      try {
+        new Intl.DateTimeFormat(undefined, { timeZone: timeZone });
+      } catch (e) {
+        throw DashboardError("init.invalid", "host.timeZone is not a time zone this browser reads", { member: "timeZone" });
+      }
+    }
+
+    // ---- log (D2b): where the client writes a diagnostic line today ----
+    function log(entry) {
+      if (typeof hostObj.log === "function") {
+        try {
+          hostObj.log(entry);
+          return;
+        } catch (e) {
+          /* the host's log failing must not throw into the runtime */
+        }
+      }
+      var level = entry && entry.level;
+      var fn = level === "warn" ? "warn" : level === "error" ? "error" : "log";
+      if (typeof console !== "undefined" && console && typeof console[fn] === "function") {
+        try {
+          console[fn](entry);
+        } catch (e) {
+          /* isolated */
+        }
+      }
+    }
+
+    var failedHooks = {};
+    /** C1 — one `host.hook_failed` warning per hook per instance, written to the DEFAULT console. */
+    function warnHookFailed(name) {
+      if (failedHooks[name]) return;
+      failedHooks[name] = true;
+      if (typeof console !== "undefined" && console && typeof console.warn === "function") {
+        try {
+          console.warn({ level: "warn", code: "host.hook_failed", message: "the host hook '" + name + "' failed" });
+        } catch (e) {
+          /* isolated */
+        }
+      }
+    }
+
+    // ---- the default number/date formatters (host absent): exactly today's text ----
+    function defaultFormatNumber(value, spec) {
+      var style = spec && spec.style;
+      if (style === "integer") return Math.round(Number(value)).toLocaleString(locale);
+      if (style === "percent") return (Number(value) * 100).toLocaleString(locale) + "%";
+      if (style === "currency") {
+        return Number(value).toLocaleString(locale, { style: "currency", currency: (spec && spec.currency) || "USD" });
+      }
+      return Number(value).toLocaleString(locale);
+    }
+
+    var DATE_ONLY = /^(\d{4})-(\d{2})-(\d{2})$/;
+    function dateOnlyDay(value) {
+      var match = typeof value === "string" ? DATE_ONLY.exec(value) : null;
+      if (!match) return null;
+      var year = Number(match[1]);
+      var month = Number(match[2]) - 1;
+      var day = Number(match[3]);
+      var date = new Date(0);
+      date.setUTCFullYear(year, month, day);
+      if (date.getUTCFullYear() !== year || date.getUTCMonth() !== month || date.getUTCDate() !== day) return null;
+      return date;
+    }
+
+    function defaultFormatDate(value, spec) {
+      var style = spec && spec.style;
+      if (style === "datetime") return new Date(value).toLocaleString(locale);
+      var only = dateOnlyDay(value);
+      if (only) return only.toLocaleDateString(locale, { timeZone: "UTC" });
+      if (timeZone) return new Date(value).toLocaleDateString(locale, { timeZone: timeZone });
+      return new Date(value).toLocaleDateString(locale);
+    }
+
+    function formatNumber(value, spec) {
+      if (typeof hostObj.formatNumber === "function") {
+        var text;
+        try {
+          text = hostObj.formatNumber(value, spec);
+        } catch (e) {
+          text = null;
+        }
+        if (typeof text === "string") return text;
+        warnHookFailed("formatNumber");
+      }
+      return defaultFormatNumber(value, spec);
+    }
+
+    function formatDate(value, spec) {
+      if (typeof hostObj.formatDate === "function") {
+        var text;
+        try {
+          text = hostObj.formatDate(value, spec);
+        } catch (e) {
+          text = null;
+        }
+        if (typeof text === "string") return text;
+        warnHookFailed("formatDate");
+      }
+      return defaultFormatDate(value, spec);
+    }
+
+    // ---- reload ----
+    function reload() {
+      if (typeof hostObj.reload === "function") {
+        try {
+          hostObj.reload();
+          return;
+        } catch (e) {
+          warnHookFailed("reload");
+        }
+      }
+      if (typeof location !== "undefined" && location && typeof location.reload === "function") location.reload();
+    }
+
+    // ---- openLink (D15): the client draws no link today; the hook exists so the first one cannot bypass the host ----
+    function openLink(url, info) {
+      if (typeof hostObj.openLink === "function") {
+        try {
+          hostObj.openLink(url, info);
+          return;
+        } catch (e) {
+          warnHookFailed("openLink");
+        }
+      }
+      var win = ownerWindow;
+      var newTab = info && info.newTab === true;
+      if (newTab && win && typeof win.open === "function") {
+        win.open(url, "_blank", "noopener");
+        return;
+      }
+      if (typeof location !== "undefined" && location && typeof location.assign === "function") location.assign(url);
+    }
+
+    // ---- notify (D16): `host.onNotification` and `options.onNotification` are one hook; both given is init.invalid ----
+    function notify(notification) {
+      if (typeof hostObj.onNotification === "function") {
+        try {
+          hostObj.onNotification(notification);
+        } catch (e) {
+          /* the host's handler failing is the host's business */
+        }
+      }
+    }
+
+    // ---- frames and resize observers (D14), from the container's own window ----
+    function frame(callback) {
+      if (ownerWindow && typeof ownerWindow.requestAnimationFrame === "function") {
+        ownerWindow.requestAnimationFrame(callback);
+        return;
+      }
+      setTimeout(callback, 0);
+    }
+
+    function observeResize(target, callback) {
+      var ResizeObserverType = ownerWindow && ownerWindow.ResizeObserver;
+      if (typeof ResizeObserverType === "function") return new ResizeObserverType(callback);
+      return null;
+    }
+
+    // ---- send: the one request path (D3–D5) ----
+    function makeHeaderRefused(name) {
+      return DashboardError("host.header_refused", "the host asked to set a header the client will not send", {
+        header: name,
+      });
+    }
+
+    function makeHookFailed(name) {
+      return DashboardError("host.hook_failed", "the host hook '" + name + "' failed", { hook: name });
+    }
+
+    function readCsrfCookie() {
+      if (typeof document === "undefined" || !document) return "";
+      var source = document.cookie || "";
+      var match = source.match(/(?:^|;\s*)dp_csrf=([^;]*)/);
+      if (!match) return "";
+      try {
+        return decodeURIComponent(match[1]);
+      } catch (e) {
+        return match[1];
+      }
+    }
+
+    /** Calls [fn]; a throw or a rejection becomes `host.hook_failed` naming [name]. */
+    function callHook(name, fn) {
+      var result;
+      try {
+        result = fn();
+      } catch (e) {
+        return Promise.reject(makeHookFailed(name));
+      }
+      return Promise.resolve(result).then(
+        function (value) {
+          return value;
+        },
+        function () {
+          throw makeHookFailed(name);
+        },
+      );
+    }
+
+    function callFetch(url, init, stream) {
+      if (typeof hostObj.fetch !== "function") {
+        if (typeof fetch === "function") return fetch(url, init);
+        return Promise.reject(DashboardError("transport.network", "no fetch is available to this page"));
+      }
+      return callHook("fetch", function () {
+        return hostObj.fetch(url, init);
+      }).then(function (resolved) {
+        if (!resolved || typeof resolved !== "object") throw makeHookFailed("fetch");
+        if (stream && (!resolved.body || typeof resolved.body.getReader !== "function")) throw makeHookFailed("fetch");
+        return resolved;
+      });
+    }
+
+    /**
+     * Builds and sends ONE request. `baseInit` carries the client's own headers, body, signal and
+     * keepalive; the seam adds credentials (session: the CSRF cookie; relay: [relayCredentials]),
+     * merges `requestHeaders`'s result (a `dp-`/`Accept`/`Content-Type` name, or a non-string value,
+     * refuses the request with `host.header_refused` — nothing is sent), then calls `host.fetch` or the
+     * browser's fetch. `kind` is `config`, `parameters`, `refresh` or `abort`.
+     */
+    function send(kind, url, baseInit, opts) {
+      var headers = {};
+      var base = (baseInit && baseInit.headers) || {};
+      for (var k in base) {
+        if (Object.prototype.hasOwnProperty.call(base, k)) headers[k] = base[k];
+      }
+      var credentials;
+      if (opts && opts.session) {
+        credentials = "same-origin";
+        if (baseInit && (baseInit.method === "POST" || baseInit.method === "PUT")) headers["DP-CSRF-Token"] = readCsrfCookie();
+      } else {
+        credentials = typeof hostObj.credentials === "string" ? hostObj.credentials : "same-origin";
+      }
+      var init = { method: baseInit && baseInit.method, headers: headers, credentials: credentials };
+      if (baseInit && baseInit.body !== undefined) init.body = baseInit.body;
+      if (baseInit && baseInit.signal !== undefined) init.signal = baseInit.signal;
+      if (baseInit && baseInit.keepalive !== undefined) init.keepalive = baseInit.keepalive;
+
+      var requestInfo = { kind: kind, method: init.method, url: url };
+      if (typeof hostObj.requestHeaders !== "function") return callFetch(url, init, opts && opts.stream === true);
+      return callHook("requestHeaders", function () {
+        return hostObj.requestHeaders(requestInfo);
+      }).then(function (extra) {
+        if (extra === undefined || extra === null) extra = null;
+        if (extra !== null && (typeof extra !== "object" || Array.isArray(extra))) throw makeHookFailed("requestHeaders");
+        if (extra) {
+          for (var name in extra) {
+            if (!Object.prototype.hasOwnProperty.call(extra, name)) continue;
+            var lower = String(name).toLowerCase();
+            var value = extra[name];
+            if (lower.indexOf("dp-") === 0 || lower === "accept" || lower === "content-type") {
+              throw makeHeaderRefused(name);
+            }
+            if (typeof value !== "string") throw makeHeaderRefused(name);
+            headers[name] = value;
+          }
+        }
+        return callFetch(url, init, opts && opts.stream === true);
+      });
+    }
+
+    /** D9 — the sign-in ended: the host's hook if present; else the runtime publishes the default. */
+    function sessionEnded(info) {
+      if (typeof hostObj.onSessionEnded === "function") {
+        try {
+          hostObj.onSessionEnded(info);
+          return true;
+        } catch (e) {
+          warnHookFailed("onSessionEnded");
+        }
+      }
+      return false;
+    }
+
+    return {
+      send: send,
+      sessionEnded: sessionEnded,
+      reload: reload,
+      formatNumber: formatNumber,
+      formatDate: formatDate,
+      notify: notify,
+      openLink: openLink,
+      log: log,
+      frame: frame,
+      observeResize: observeResize,
+      _proxyCredentials: function () {
+        return typeof hostObj.credentials === "string" ? hostObj.credentials : "same-origin";
+      },
+      _hasHostNotification: typeof hostObj.onNotification === "function",
+    };
+  }
+  // host-seam:end
+
+  /**
+   * D2 — the `host` option's shape, read once at init. An unknown member is refused with `init.invalid`
+   * naming it (a misspelt hook must not be silently ignored), and so is a wrong type. `credentials`
+   * applies to proxy mode only (D3).
+   */
+  function validateHost(host, sessionMode) {
+    if (host === undefined || host === null) return;
+    if (!isPlainObject(host)) throw DashboardError("init.invalid", "host must be an object", { member: "host" });
+    for (var key in host) {
+      if (Object.prototype.hasOwnProperty.call(host, key) && HOST_MEMBERS.indexOf(key) === -1) {
+        throw DashboardError("init.invalid", "unknown host option '" + key + "'", { member: key });
+      }
+    }
+    var value = host.credentials;
+    if (value !== undefined) {
+      if (sessionMode) {
+        throw DashboardError("init.invalid", "host.credentials applies to proxy mode only", { member: "credentials" });
+      }
+      if (value !== "same-origin" && value !== "include" && value !== "omit") {
+        throw DashboardError("init.invalid", "host.credentials is 'same-origin', 'include' or 'omit'", { member: "credentials" });
+      }
+    }
+    var fnMembers = [
+      "requestHeaders",
+      "fetch",
+      "onSessionEnded",
+      "reload",
+      "formatNumber",
+      "formatDate",
+      "onNotification",
+      "log",
+      "openLink",
+    ];
+    for (var i = 0; i < fnMembers.length; i++) {
+      var name = fnMembers[i];
+      if (host[name] !== undefined && typeof host[name] !== "function") {
+        throw DashboardError("init.invalid", "host." + name + " must be a function", { member: name });
+      }
+    }
+    if (host.locale !== undefined && typeof host.locale !== "string") {
+      throw DashboardError("init.invalid", "host.locale must be a string", { member: "locale" });
+    }
+    if (host.timeZone !== undefined && typeof host.timeZone !== "string") {
+      throw DashboardError("init.invalid", "host.timeZone must be a string", { member: "timeZone" });
+    }
   }
 
   /** Settles with `promise` inside `ms`, else rejects with `errorFactory()` — the deadline never extends. */
@@ -275,6 +657,7 @@
   function DashboardInstance(initOptions, env) {
     this._init = initOptions;
     this._env = env;
+    this._seam = env.seam;
     this._disposed = false;
     this._bootstrapped = false;
     this._instanceId = env.uuid();
@@ -300,7 +683,48 @@
     this._occurrences = {};
     this._notifications = {};
     this._callbacks = { edit: [], commit: [], action: [] };
+    this._suspended = false;
+    this._retrying = null;
+    this._pagehideHandler = null;
+    this._pagehideTarget = null;
+    this._registerPagehide();
   }
+
+  /** D13 — one `pagehide` listener per instance, on the container's own window. */
+  DashboardInstance.prototype._registerPagehide = function () {
+    var container = this._init.container;
+    var doc = container && container.ownerDocument ? container.ownerDocument : null;
+    var win = (doc && doc.defaultView) || null;
+    if (!win || typeof win.addEventListener !== "function") return;
+    var self = this;
+    var handler = function (event) {
+      if (event && event.persisted === true) return; // kept for return (bfcache): no abort
+      self._pagehideAbort();
+    };
+    this._pagehideHandler = handler;
+    this._pagehideTarget = win;
+    win.addEventListener("pagehide", handler);
+  };
+
+  /** D13 — the page is leaving for good: abort every running refresh with `keepalive`, never dispose. */
+  DashboardInstance.prototype._pagehideAbort = function () {
+    var self = this;
+    var refreshIds = Object.keys(this._refreshes);
+    for (var i = 0; i < refreshIds.length; i++) {
+      var refresh = this._refreshes[refreshIds[i]];
+      if (!refresh.ended) {
+        self._callEvenDisposed(self._abortPath(refresh.id), { instance_id: self._instanceId }, undefined, true).catch(function () {});
+      }
+    }
+  };
+
+  DashboardInstance.prototype._unregisterPagehide = function () {
+    if (this._pagehideTarget && this._pagehideHandler && typeof this._pagehideTarget.removeEventListener === "function") {
+      this._pagehideTarget.removeEventListener("pagehide", this._pagehideHandler);
+    }
+    this._pagehideHandler = null;
+    this._pagehideTarget = null;
+  };
 
   DashboardInstance.prototype._fail = function (code, message, details) {
     return DashboardError(code, message, details);
@@ -374,36 +798,80 @@
   /** The one fetch the runtime issues (§5.1: fetch POST; GET for the config). */
   DashboardInstance.prototype._call = function (path, body, accept) {
     if (this._disposed) return Promise.reject(this._fail("dashboard.disposed", "the instance is disposed"));
+    if (this._suspended) return Promise.reject(this._fail("session.ended", "the session ended; recover before sending"));
     return this._callEvenDisposed(path, body, accept);
   };
 
+  /** D9 — a 401 on config, parameters, refresh or abort suspends the instance exactly once. */
+  DashboardInstance.prototype._suspendSession = function (error, kind) {
+    if (this._disposed || this._suspended) return;
+    this._suspended = true;
+    var streamIds = Object.keys(this._streams);
+    for (var i = 0; i < streamIds.length; i++) this._streams[streamIds[i]].close();
+    var names = Object.keys(this._occurrences);
+    for (var n = 0; n < names.length; n++) {
+      var occurrence = this._occurrences[names[n]];
+      if (occurrence && carriesStaleMark(occurrence.status)) {
+        occurrence.stale = true;
+        this._renderOccurrenceStatus(names[n], { state: occurrence.status, stale: true, reason: null, refreshId: null });
+      }
+    }
+    var info = { status: 401, code: error && error.code, kind: kind || null };
+    var handled = this._seam ? this._seam.sessionEnded(info) : false;
+    if (!handled) {
+      this._publishNotification({
+        scope: "session",
+        severity: "error",
+        code: "host.session_ended",
+        message: "the session ended; sign in again and retry",
+        retryable: false,
+        recover: null,
+        sessionEnded: true,
+        dedupe: "host.session_ended",
+      });
+    }
+  };
+
+  /** D9 — the explicit retry after the session ended: reload the configuration and start again. */
+  DashboardInstance.prototype._recoverSession = function () {
+    var self = this;
+    if (this._retrying) return this._retrying;
+    this._suspended = false;
+    this._retrying = (async function () {
+      try {
+        if (self._parametersOnly) await self._bootstrapParameters();
+        else await self._bootstrap();
+      } finally {
+        self._retrying = null;
+      }
+    })();
+    return this._retrying;
+  };
+
   /** The dispose path's best-effort abort: the disposed check cannot veto it (it must not be awaited). */
-  DashboardInstance.prototype._callEvenDisposed = function (path, body, accept) {
+  DashboardInstance.prototype._callEvenDisposed = function (path, body, accept, keepalive) {
     if (this._fixtures) return this._fixtureCall(path);
     var self = this;
     var url = this._baseUrl() + path;
     var headers = { Accept: accept || "application/json" };
     var init = { method: body === undefined ? "GET" : "POST", headers: headers };
-    if (this._proxyMode()) {
-      init.credentials = "omit"; // the proxy holds the key: no cookie, no csrf header
-    } else {
-      init.credentials = "same-origin";
-      if (body !== undefined) headers["DP-CSRF-Token"] = readCookie("dp_csrf");
-    }
     if (body !== undefined) {
       headers["Content-Type"] = "application/json";
       init.body = JSON.stringify(body);
     }
+    if (keepalive === true) init.keepalive = true;
+    var kind = this._abortPathKind(path);
     var started = this._env.now();
     return Promise.resolve()
       .then(function () {
-        return self._env.fetchImpl(url, init);
+        return self._seam.send(kind, url, init, { session: !self._proxyMode() });
       })
       .then(
         function (response) {
-          return self._consume(response, started);
+          return self._consume(response, started, kind);
         },
         function (reason) {
+          if (isDashboardError(reason) && reason.code && reason.code.indexOf("host.") === 0) throw reason;
           throw self._fail("transport.network", "the server could not be reached", {
             retryable: true,
             cause: String(reason),
@@ -412,8 +880,15 @@
       );
   };
 
-  /** Envelope handling: §4's shape on error, the payload on success; a 409 stale is marked. */
-  DashboardInstance.prototype._consume = function (response, started) {
+  /** The `kind` a request carries into the host's `requestHeaders` hook (D2). */
+  DashboardInstance.prototype._abortPathKind = function (path) {
+    if (/\/abort$/.test(path)) return "abort";
+    if (/\/parameters$/.test(path)) return "parameters";
+    return "config";
+  };
+
+  /** Envelope handling: §4's shape on error, the payload on success; a 409 stale is marked; a 401 suspends (D9). */
+  DashboardInstance.prototype._consume = function (response, started, kind) {
     var self = this;
     return Promise.resolve(response.text()).then(function (text) {
       var payload = null;
@@ -425,10 +900,30 @@
         }
       }
       if (response.ok) return payload && payload.data !== undefined ? payload.data : payload;
-      var code = payload && payload.error && payload.error.code ? payload.error.code : "transport.status_" + response.status;
+      // D11 — a non-envelope (or non-JSON) error answer is transport.bad_answer, never a guessed code.
+      if (
+        payload === null ||
+        typeof payload !== "object" ||
+        !payload.error ||
+        typeof payload.error !== "object" ||
+        typeof payload.error.code !== "string"
+      ) {
+        throw self._fail("transport.bad_answer", "the server answered with an unreadable error", {
+          status: response.status,
+          durationMs: self._env.now() - started,
+        });
+      }
+      var code = payload.error.code;
       var details = { status: response.status, durationMs: self._env.now() - started };
-      if (payload && payload.error && payload.error.details) details.server = payload.error.details;
-      var error = self._fail(code, payload && payload.error && payload.error.message ? payload.error.message : code, details);
+      if (payload.error.details) details.server = payload.error.details;
+      // D10 — Retry-After (whole seconds, or an HTTP date turned into seconds from now), never negative, capped at 3600.
+      if (response.status === 429 || response.status === 503) {
+        var retryAfter = readRetryAfter(response, self._env.now());
+        if (retryAfter !== null) details.retryAfterSeconds = retryAfter;
+      }
+      var error = self._fail(code, payload.error.message ? payload.error.message : code, details);
+      // D11 — the technical text and the person's text travel apart; the display projection picks later.
+      error.userMessage = typeof payload.error.user_message === "string" ? payload.error.user_message : null;
       // A 429 is retryable — except the never-admissible saturated refusal (#771): the server's
       // own details say retrying cannot succeed until an operator raises the named setting, so
       // the flag tells that truth to any consumer (the visible offer is decided downstream).
@@ -438,26 +933,52 @@
       if (response.status === 409 && code === "dashboard.runtime.configuration_stale") {
         error.configurationStale = true;
       }
+      if (response.status === 401) self._suspendSession(error, kind);
       throw error;
     });
+  };
+
+  /** D10 — the `Retry-After` header of a 429/503: whole seconds, or an HTTP date; null when absent. */
+  function readRetryAfter(response, now) {
+    var header = null;
+    try {
+      header = response && typeof response.headers === "object" && response.headers.get ? response.headers.get("Retry-After") : null;
+    } catch (e) {
+      header = null;
+    }
+    if (typeof header !== "string" || header === "") return null;
+    var trimmed = header.trim();
+    // Whole seconds (possibly negative): never negative, capped at 3600 (D10).
+    if (/^-?\d+$/.test(trimmed)) {
+      return Math.max(0, Math.min(3600, Math.floor(Number(trimmed))));
+    }
+    var date = Date.parse(header);
+    if (!isFinite(date)) return null;
+    var fromNow = Math.ceil((date - now) / 1000);
+    return Math.max(0, Math.min(3600, fromNow));
+  }
+
+  /** D11/D15 — the display projection of an error's text. Relay mode shows the person's text or the
+   * runtime's fixed sentence, never the technical text; session mode keeps the technical text as today. */
+  DashboardInstance.prototype._displayText = function (error, fallback) {
+    if (!this._proxyMode()) {
+      return isDashboardError(error) && typeof error.message === "string" && error.message ? error.message : fallback;
+    }
+    var userMessage = error && error.userMessage;
+    if (typeof userMessage === "string" && userMessage.trim() !== "") return userMessage;
+    return fallback;
   };
 
   /**
    * The stream call: POST, then read the body as SSE. `onFrame` sees every whole frame; the returned
    * handle closes the READ (the refresh runs on server-side) and never throws.
    */
-  DashboardInstance.prototype._openStream = function (body, handlers) {
+  DashboardInstance.prototype._openStream = function (body, handlers, kind) {
     if (this._fixtures) return this._fixtureStream(body, handlers);
     var self = this;
     var url = this._baseUrl() + this._streamPath();
     var headers = { "Content-Type": "application/json", Accept: "text/event-stream" };
     var init = { method: "POST", headers: headers };
-    if (this._proxyMode()) {
-      init.credentials = "omit"; // the proxy holds the key: no cookie, no csrf header
-    } else {
-      init.credentials = "same-origin";
-      headers["DP-CSRF-Token"] = readCookie("dp_csrf");
-    }
     init.body = JSON.stringify(body);
     var closed = false;
     var controller = typeof AbortController === "function" ? new AbortController() : null;
@@ -469,6 +990,7 @@
       },
       function (comment) {
         if (!closed && comment === "revoked") handlers.onRevoked();
+        else if (!closed) handlers.onComment && handlers.onComment(comment);
       },
     );
 
@@ -482,11 +1004,11 @@
 
     var settled = Promise.resolve()
       .then(function () {
-        return self._env.fetchImpl(url, init);
+        return self._seam.send(kind || "refresh", url, init, { session: !self._proxyMode(), stream: true });
       })
       .then(function (response) {
         if (!response.ok) {
-          return self._consume(response, self._env.now()).then(
+          return self._consume(response, self._env.now(), kind || "refresh").then(
             function () {
               throw self._fail("transport.stream", "the stream refused");
             },
@@ -522,10 +1044,13 @@
       })
       .catch(fail);
 
-    return {
+    var handle = {
+      closed: false,
+      lastByteAt: self._env.now(),
       close: function () {
         if (closed) return;
         closed = true;
+        handle.closed = true;
         if (controller) {
           try {
             controller.abort();
@@ -536,6 +1061,63 @@
       },
       settled: settled,
     };
+    return handle;
+  };
+
+  // ------------------------------------------------------------------------------------ stream watchdog (D12)
+
+  /** The served `timeouts.heartbeat_seconds`, else 15; never under 10 s (D12). */
+  DashboardInstance.prototype._heartbeatSeconds = function () {
+    var configured = this._config && this._config.timeouts ? this._config.timeouts.heartbeat_seconds : null;
+    var value = typeof configured === "number" && isFinite(configured) ? configured : 15;
+    return Math.max(10, value);
+  };
+
+  /** D12 — a frame OR a comment resets a stream's stall clock. */
+  DashboardInstance.prototype._touchStream = function (stream, now) {
+    if (stream && !stream.closed) stream.lastByteAt = now;
+  };
+
+  /** D12 — arms the stall watchdog for one open stream. Fixture mode opens no stream and arms nothing. */
+  DashboardInstance.prototype._armWatchdog = function (stream, kind, subject) {
+    if (this._fixtures) return;
+    var self = this;
+    var period = this._heartbeatSeconds() * 1000;
+    function tick() {
+      if (self._disposed || stream.closed) return;
+      if (self._env.now() - stream.lastByteAt >= 3 * period) {
+        self._onStall(stream, kind, subject);
+        return;
+      }
+      stream.watchdogTimer = self._env.setTimeout(tick, period);
+    }
+    stream.watchdogTimer = self._env.setTimeout(tick, period);
+  };
+
+  /**
+   * D12 — a stream that delivered no byte (frame or comment) for three heartbeats: close the read, post
+   * the abort (a refresh), mark the cards stale and publish `transport.stalled`.
+   */
+  DashboardInstance.prototype._onStall = function (stream, kind, subject) {
+    var seconds = 3 * this._heartbeatSeconds();
+    var message =
+      "No data arrived for " + seconds + " seconds. Something between this page and the dashboard service is holding or cutting the stream.";
+    stream.close();
+    if (kind === "refresh") {
+      var refresh = this._refreshes[subject];
+      if (!refresh || refresh.ended) return;
+      this._interrupt(subject, "transport.stalled", message, { retryable: true, recover: "retry" });
+      this._callEvenDisposed(this._abortPath(subject), { instance_id: this._instanceId }, undefined, true).catch(function () {});
+      return;
+    }
+    this._publishNotification({
+      scope: "parameters",
+      severity: "error",
+      code: "transport.stalled",
+      message: message,
+      retryable: true,
+      recover: "retry",
+    });
   };
 
   // ------------------------------------------------------------------------------ fixture transport
@@ -673,6 +1255,12 @@
     })();
 
     this._ready.catch(function (error) {
+      // D9 — a session ended during bootstrap stays PENDING: no half-mounted board, but no disposal
+      // either; the explicit retry completes the bootstrap.
+      if (self._suspended) {
+        self._ready = new Promise(function () {});
+        return;
+      }
       // The bootstrap's failure is PUBLISHED (record §5.4: a blocking error stays discoverable, with
       // its recovery) and then disposes the instance: no half-mounted board. The host also reads the
       // rejection from `ready`; a retry is a NEW init on a clean container.
@@ -681,7 +1269,7 @@
         scope: "bootstrap",
         severity: "error",
         code: isDashboardError(error) ? error.code : "bootstrap.failed",
-        message: isDashboardError(error) ? error.message : "the dashboard could not be mounted",
+        message: self._displayText(error, "the dashboard could not be mounted"),
         retryable: !!(isDashboardError(error) && error.retryable),
         recover: stale ? "reload" : isDashboardError(error) && error.retryable ? "retry" : null,
         configurationStale: stale,
@@ -724,6 +1312,12 @@
       return undefined;
     })();
     this._ready.catch(function (error) {
+      if (self._suspended) {
+        // D9 — the session ended during bootstrap: `ready` stays pending until an explicit retry
+        // completes the bootstrap, or disposal rejects it.
+        self._ready = new Promise(function () {});
+        return;
+      }
       self._publishNotification({
         scope: "bootstrap",
         severity: "error",
@@ -900,20 +1494,29 @@
     return new Promise(function (resolve, reject) {
       attempt.resolve = resolve;
       attempt.reject = reject;
-      attempt.stream = self._openStream(body, {
-        onFrame: function (event, payload) {
-          self._onParameterFrame(attempt, event, payload);
+      attempt.stream = self._openStream(
+        body,
+        {
+          onFrame: function (event, payload) {
+            self._touchStream(attempt.stream, self._env.now());
+            self._onParameterFrame(attempt, event, payload);
+          },
+          onComment: function () {
+            self._touchStream(attempt.stream, self._env.now());
+          },
+          onRevoked: function () {
+            self._onParameterStreamRevoked(attempt);
+          },
+          onEnd: function () {
+            self._onParameterStreamEnd(attempt);
+          },
+          onFailure: function (error) {
+            self._onParameterStreamFailure(attempt, error);
+          },
         },
-        onRevoked: function () {
-          self._onParameterStreamRevoked(attempt);
-        },
-        onEnd: function () {
-          self._onParameterStreamEnd(attempt);
-        },
-        onFailure: function (error) {
-          self._onParameterStreamFailure(attempt, error);
-        },
-      });
+        "parameters",
+      );
+      self._armWatchdog(attempt.stream, "parameters", attempt);
     });
   };
 
@@ -1288,20 +1891,29 @@
     };
 
     this._renderOccurrenceStatuses(names, { state: "in-progress", stale: false, reason: null, refreshId: refreshId });
-    this._streams[refreshId] = this._openStream(body, {
-      onFrame: function (event, payload) {
-        self._onFrame(event, payload);
+    this._streams[refreshId] = this._openStream(
+      body,
+      {
+        onFrame: function (event, payload) {
+          self._touchStream(self._streams[refreshId], self._env.now());
+          self._onFrame(event, payload);
+        },
+        onComment: function () {
+          self._touchStream(self._streams[refreshId], self._env.now());
+        },
+        onRevoked: function () {
+          self._onRevoked(refreshId);
+        },
+        onEnd: function () {
+          self._onStreamEnd(refreshId);
+        },
+        onFailure: function (error) {
+          self._onStreamFailure(refreshId, error);
+        },
       },
-      onRevoked: function () {
-        self._onRevoked(refreshId);
-      },
-      onEnd: function () {
-        self._onStreamEnd(refreshId);
-      },
-      onFailure: function (error) {
-        self._onStreamFailure(refreshId, error);
-      },
-    });
+      "refresh",
+    );
+    this._armWatchdog(this._streams[refreshId], "refresh", refreshId);
     return Promise.resolve(refreshId);
   };
 
@@ -1500,20 +2112,25 @@
         // Record 2026-11-14 §4.3: an engine refusal carries its code's fixed sentence; the card shows it as text and
         // the code reported stays render.failed. A refusal is the chart's answer, not a fault: no console line.
         var refusal = engineRefusal(error);
-        if (refusal === null && code === "render.failed" && typeof console !== "undefined" && typeof console.error === "function") {
+        if (refusal === null && code === "render.failed") {
           // Renderer messages can quote bound values. Bound the text and stack, and never log the
           // error object (which can retain a figure, bindings or row data).
-          console.error(
-            "[Datapipelines dashboard] renderer failure",
-            name,
-            code,
-            String(error && error.message ? error.message : "renderer rejected without a message").slice(0, 300),
-            String(error && error.stack ? error.stack : "")
-              .split("\n")
-              .slice(0, 4)
-              .map(function (line) { return line.slice(0, 300); })
-              .join("\n"),
-          );
+          self._seam.log({
+            level: "error",
+            code: code,
+            message: "[Datapipelines dashboard] renderer failure " +
+              name +
+              " " +
+              code +
+              " " +
+              String(error && error.message ? error.message : "renderer rejected without a message").slice(0, 300) +
+              " " +
+              String(error && error.stack ? error.stack : "")
+                .split("\n")
+                .slice(0, 4)
+                .map(function (line) { return line.slice(0, 300); })
+                .join("\n"),
+          });
         }
         self._renderOccurrenceStatus(name, {
           state: "error",
@@ -2096,6 +2713,8 @@
       name: typeof notification.name === "string" ? notification.name : null,
       pending: notification.pending || null,
       configurationStale: notification.configurationStale === true,
+      retryAfterSeconds: typeof notification.retryAfterSeconds === "number" ? notification.retryAfterSeconds : null,
+      sessionEnded: notification.sessionEnded === true,
       at: this._env.now(),
     };
     var key = notification.dedupe || notification.code + ":" + notification.scope;
@@ -2121,6 +2740,7 @@
         /* the host's handler failing is the host's business */
       }
     }
+    if (this._seam) this._seam.notify(enriched); // `host.onNotification` (D16: the same hook, other name)
     // #473 — the witness rides the SAME deduped, enriched record the other sinks get: failures,
     // connection losses, abort outcomes and recovery offers reach the dock exactly once. The
     // message is the runtime's own fixed sentence — never a raw error body.
@@ -2144,9 +2764,12 @@
   /** Recovery: the ONLY way a notification's Retry re-enters the runtime (§5.4). */
   DashboardInstance.prototype.recover = function (intent) {
     if (this._disposed) return Promise.reject(this._fail("dashboard.disposed", "the instance is disposed"));
-    if (intent === "retry") return this.refresh({ scope: "all", targets: [] });
+    if (intent === "retry") {
+      if (this._suspended) return this._recoverSession();
+      return this.refresh({ scope: "all", targets: [] });
+    }
     if (intent === "reload") {
-      if (typeof location !== "undefined" && location.reload) location.reload();
+      this._seam.reload();
       return Promise.resolve(undefined);
     }
     return Promise.reject(this._fail("recover.unknown_intent", "recovery intents are 'retry' and 'reload'"));
@@ -2236,13 +2859,15 @@
 
   DashboardInstance.prototype._dispose = function (reason) {
     if (this._disposed) return;
+    this._unregisterPagehide();
     var refreshIds = Object.keys(this._refreshes);
     for (var i = 0; i < refreshIds.length; i++) {
       var refresh = this._refreshes[refreshIds[i]];
       if (!refresh.ended) {
         refresh.ended = true;
-        // Best-effort server cancellation, never awaited (§5.6: cleanup never waits).
-        this._callEvenDisposed(this._abortPath(refresh.id), { instance_id: this._instanceId }).catch(function () {});
+        // Best-effort server cancellation, never awaited (§5.6: cleanup never waits). D13: keepalive
+        // so the browser completes it after the page is gone.
+        this._callEvenDisposed(this._abortPath(refresh.id), { instance_id: this._instanceId }, undefined, true).catch(function () {});
       }
     }
     var streamIds = Object.keys(this._streams);
@@ -2296,7 +2921,10 @@
     var visualizations = (this._config && this._config.visualizations) || [];
     var mounts = visualizations.map(function (occurrence) {
       return Promise.resolve(
-        self._adapter.mountVisualization(occurrence, occurrence.renderer),
+        self._adapter.mountVisualization(occurrence, occurrence.renderer, {
+          number: self._seam.formatNumber,
+          date: self._seam.formatDate,
+        }),
       ).then(function (handle) {
         if (!handle || typeof handle.renderData !== "function") {
           throw self._fail("adapter.mount_incomplete", "mountVisualization returned no renderer for '" + occurrence.name + "'", {
@@ -2364,18 +2992,21 @@
     if (options.charts !== undefined) {
       throw DashboardError("init.invalid", "charts is no longer an option: charts are drawn by the datapipelines client library");
     }
+    validateHost(options.host, credentials === "session");
+    if (
+      options.host &&
+      typeof options.host.onNotification === "function" &&
+      options.options &&
+      typeof options.options.onNotification === "function"
+    ) {
+      throw DashboardError("init.invalid", "host.onNotification and options.onNotification are the same hook; give one");
+    }
+    var seam = hostSeam(options.host, options.container);
 
     var env = {
       uuid: randomUuid,
       now: nowMillis,
-      // A wrapper, never an alias: calling a bare `fetch` reference throws Illegal invocation
-      // in the browser (the method needs its window receiver).
-      fetchImpl:
-        typeof fetch === "function"
-          ? function (url, init) {
-              return fetch(url, init);
-            }
-          : null,
+      seam: seam,
       setTimeout: function (fn, ms) {
         return setTimeout(fn, ms);
       },
@@ -2434,10 +3065,20 @@
       throw DashboardError("init.invalid", 'initParameters takes credentials: "session" and no fixtures');
     }
     validateAdapter(options.adapter);
+    validateHost(options.host, true);
+    if (
+      options.host &&
+      typeof options.host.onNotification === "function" &&
+      options.options &&
+      typeof options.options.onNotification === "function"
+    ) {
+      throw DashboardError("init.invalid", "host.onNotification and options.onNotification are the same hook; give one");
+    }
+    var seam = hostSeam(options.host, options.container);
     var env = {
       uuid: randomUuid,
       now: nowMillis,
-      fetchImpl: typeof fetch === "function" ? function (url, init) { return fetch(url, init); } : null,
+      seam: seam,
       setTimeout: function (fn, ms) { return setTimeout(fn, ms); },
       clearTimeout: function (id) { clearTimeout(id); },
       renderers: REGISTERED_RENDERERS,
@@ -2496,11 +3137,12 @@
 
   /**
    * Defers ResizeObserver work to a frame: changing the observed host's layout inside the callback
-   * can cause another observation. Hosts without requestAnimationFrame use a task instead.
+   * can cause another observation. Hosts without requestAnimationFrame use a task instead. D14: the
+   * frame is the CONTAINER's window's (the client may run inside a frame it was not loaded in).
    */
-  function scheduleResize(callback) {
-    if (typeof window !== "undefined" && window && typeof window.requestAnimationFrame === "function") {
-      window.requestAnimationFrame(callback);
+  function scheduleResize(callback, win) {
+    if (win && typeof win.requestAnimationFrame === "function") {
+      win.requestAnimationFrame(callback);
       return;
     }
     setTimeout(callback, 0);
@@ -2564,13 +3206,17 @@
     // #374 — `provenance: true` (the parameter-set workspace's form) adds each row's value ORIGIN and RESET marks;
     // absent, the board's rows render exactly as before.
     var provenance = !!(adapterOptions && adapterOptions.provenance === true);
+    // D14 — every element comes from the CONTAINER's own document, every frame/observer from its own
+    // window, so the client works inside a frame whose page it was not loaded in.
+    var ownerDoc = container && container.ownerDocument ? container.ownerDocument : typeof document !== "undefined" ? document : null;
+    var ownerWin = (ownerDoc && ownerDoc.defaultView) || (typeof window !== "undefined" ? window : null);
     // #473 — `parametersContainer` (optional) hosts the parameters pane OUTSIDE the layout container:
     // the board page keeps the filters in their own panel, so the grid container's measurements and
     // the parameters pane's position are independent. Absent, the pane mounts into `container` —
     // exactly the pre-#473 behaviour (first child, before the grid).
     var parametersContainer =
       adapterOptions && adapterOptions.parametersContainer ? adapterOptions.parametersContainer : null;
-    if (typeof document === "undefined") {
+    if (!ownerDoc || typeof ownerDoc.createElement !== "function") {
       throw DashboardError("adapter.no_dom", "the first-party adapter needs a DOM");
     }
     if (!container || typeof container.setAttribute !== "function") {
@@ -2750,7 +3396,7 @@
     function ensureParametersRoot(adapter) {
       var root = adapter.parametersRoot;
       if (!root) {
-        root = adapter.parametersRoot = document.createElement("div");
+        root = adapter.parametersRoot = ownerDoc.createElement("div");
         root.className = "dp-dashboard-parameters";
       }
       // The host's head controls (the drawer Close) stay first; otherwise precede the grid.
@@ -2806,10 +3452,10 @@
       actionsNote = null;
       actionsNoteId = null;
       if (!actionControls.length) return;
-      actionsRoot = document.createElement("div");
+      actionsRoot = ownerDoc.createElement("div");
       actionsRoot.className = "dp-dashboard-actions";
       actionControls.forEach(function (control) {
-        var button = document.createElement("button");
+        var button = ownerDoc.createElement("button");
         button.className = "ds-button ds-button-primary dp-dashboard-action-control";
         button.setAttribute("type", "button");
         button.setAttribute("data-dp-action-control", control.name);
@@ -2827,7 +3473,7 @@
         actionButtons.push(button);
         actionsRoot.appendChild(button);
       });
-      actionsNote = document.createElement("p");
+      actionsNote = ownerDoc.createElement("p");
       actionsNoteId = "dp-actions-note-" + radioGroupToken + "-" + ++actionsNoteCounter;
       actionsNote.setAttribute("id", actionsNoteId);
       actionsRoot.appendChild(actionsNote);
@@ -2844,7 +3490,7 @@
        * grid always holds; the observer is disconnected by `dispose`.
        */
       mountLayout: function (layout) {
-        this.root = document.createElement("div");
+        this.root = ownerDoc.createElement("div");
         this.root.className = "dp-dashboard";
         var columns = layout && layout.columns ? layout.columns : 12;
         this.root.style.display = "grid";
@@ -2855,7 +3501,7 @@
         var slots = [];
         for (var i = 0; i < items.length; i++) {
           var item = items[i];
-          var slot = document.createElement("div");
+          var slot = ownerDoc.createElement("div");
           slot.className = "dp-dashboard-slot";
           slot.setAttribute("data-dp-slot", item.name);
           this.root.appendChild(slot);
@@ -2863,14 +3509,14 @@
           slots.push(slot);
         }
         // Occurrences and controls without a grid entry flow into the default slot order.
-        var defaultSlot = document.createElement("div");
+        var defaultSlot = ownerDoc.createElement("div");
         defaultSlot.className = "dp-dashboard-slot";
         this.root.appendChild(defaultSlot);
         this.defaultSlot = defaultSlot;
         stopResizeObservation();
         this.container = container;
         container.appendChild(this.root);
-        var ResizeObserverType = typeof window !== "undefined" && window ? window.ResizeObserver : null;
+        var ResizeObserverType = ownerWin && ownerWin.ResizeObserver ? ownerWin.ResizeObserver : null;
         var breakpointPx = layoutBreakpointPx(layout);
         var initialWidth = Number(container.clientWidth) || 0;
         var collapsed = typeof ResizeObserverType === "function" && initialWidth > 0 && initialWidth < breakpointPx;
@@ -2908,14 +3554,14 @@
               placeGridSlots(items, slots, defaultSlot, columns, nextCollapsed);
               // Only a narrow/wide crossing changes slot widths; each renderer is told so through its `resize`.
               resizeMounted();
-            });
+            }, ownerWin);
           });
           observation.observer.observe(container);
           resizeObservation = observation;
         }
         return Promise.resolve(undefined);
       },
-      mountVisualization: function (occurrence, renderer) {
+      mountVisualization: function (occurrence, renderer, format) {
         try {
           var slot = this.grid && this.grid[occurrence.name] ? this.grid[occurrence.name] : this.defaultSlot;
           // #473 — every visualization renders INSIDE a card: a bordered shell with a heading (the
@@ -2926,31 +3572,31 @@
           // the renderer body to the card that now wraps it. #501 — the chip sits on the HEADING
           // line and the foot overlays the body's lower edge, so neither reserves a row: the body
           // keeps the slot's height less one heading line (a 2-row chart keeps #386's plot area).
-          var cardEl = document.createElement("article");
+          var cardEl = ownerDoc.createElement("article");
           cardEl.className = "dp-dashboard-card";
           cardEl.setAttribute("data-dp-viz", occurrence.name);
           var titleId = "dp-card-" + radioGroupToken + "-" + occurrence.name;
           cardEl.setAttribute("aria-labelledby", titleId);
-          var head = document.createElement("div");
+          var head = ownerDoc.createElement("div");
           head.className = "dp-dashboard-card-head";
-          var heading = document.createElement("h3");
+          var heading = ownerDoc.createElement("h3");
           heading.className = "dp-dashboard-card-title";
           heading.id = titleId;
           heading.textContent = cardHeading(occurrence);
-          var description = document.createElement("p");
+          var description = ownerDoc.createElement("p");
           description.className = "dp-dashboard-card-description";
           description.textContent = (occurrence.description || "").trim();
-          var chip = document.createElement("div");
+          var chip = ownerDoc.createElement("div");
           chip.className = "dp-dashboard-status";
           chip.setAttribute("role", "status");
           head.appendChild(heading);
           head.appendChild(chip);
           head.appendChild(description);
-          var body = document.createElement("div");
+          var body = ownerDoc.createElement("div");
           body.className = "dp-dashboard-viz";
-          var foot = document.createElement("div");
+          var foot = ownerDoc.createElement("div");
           foot.className = "dp-dashboard-card-foot";
-          var message = document.createElement("div");
+          var message = ownerDoc.createElement("div");
           message.className = "dp-dashboard-card-message";
           foot.appendChild(message);
           cardEl.appendChild(head);
@@ -2971,6 +3617,7 @@
           var context = {
             instanceId: null,
             host: body,
+            format: format || null,
             occurrence: occurrence,
             notify: this.notify,
             signal: function (name, payload) {
@@ -3027,16 +3674,16 @@
           // caption with a stable per-instance id (`dp-param-<token>-<name>`).
           let isGroup = isMulti || controlType === "checkboxes" || controlType === "radio";
           let controlId = "dp-param-" + radioGroupToken + "-" + parameter.name;
-          let row = document.createElement(isGroup ? "fieldset" : "div");
+          let row = ownerDoc.createElement(isGroup ? "fieldset" : "div");
           row.className = "dp-dashboard-parameter";
           row.setAttribute("data-dp-parameter", parameter.name);
           if (isGroup) {
-            let legend = document.createElement("legend");
+            let legend = ownerDoc.createElement("legend");
             legend.className = "dp-dashboard-parameter-label";
             legend.textContent = parameter.label || parameter.name || "";
             row.appendChild(legend);
           } else {
-            let label = document.createElement("label");
+            let label = ownerDoc.createElement("label");
             label.className = "dp-dashboard-parameter-label";
             label.setAttribute("for", controlId);
             label.textContent = parameter.label || parameter.name || "";
@@ -3068,11 +3715,11 @@
                 for (let c = 0; c < current.length; c++) pickedKeys[wireKey(current[c])] = true;
               }
               for (let b = 0; b < options.length; b++) {
-                let box = document.createElement("input");
+                let box = ownerDoc.createElement("input");
                 box.setAttribute("type", "checkbox");
                 box.checked = pickedKeys[wireKey(typedValues[b])] === true;
                 if (!enabled) box.disabled = true;
-                let boxText = document.createElement("label");
+                let boxText = ownerDoc.createElement("label");
                 boxText.className = "dp-dashboard-parameter-option-label";
                 boxText.setAttribute("for", controlId + "-" + b);
                 boxText.textContent = displayText(options[b]);
@@ -3091,12 +3738,12 @@
               let radios = [];
               let selected = indexOfValue(definitionState.value);
               for (let r = 0; r < options.length; r++) {
-                let input = document.createElement("input");
+                let input = ownerDoc.createElement("input");
                 input.setAttribute("type", "radio");
                 input.setAttribute("name", "dp-param-" + radioGroupToken + "-" + parameter.name);
                 input.checked = selected === r;
                 if (!enabled) input.disabled = true;
-                let radioText = document.createElement("label");
+                let radioText = ownerDoc.createElement("label");
                 radioText.className = "dp-dashboard-parameter-option-label";
                 radioText.setAttribute("for", controlId + "-" + r);
                 radioText.textContent = displayText(options[r]);
@@ -3113,15 +3760,15 @@
             } else {
               // dropdown/list (the derived default included): one <select>; its option value is
               // the INDEX into the wire values.
-              let selectControl = document.createElement("select");
+              let selectControl = ownerDoc.createElement("select");
               // #473 — the themed field appearance (the design system's control), never a bare UA select.
               selectControl.className = "ds-input";
               selectControl.id = controlId;
-              let placeholder = document.createElement("option");
+              let placeholder = ownerDoc.createElement("option");
               placeholder.setAttribute("value", "");
               selectControl.appendChild(placeholder);
               for (let s = 0; s < options.length; s++) {
-                let option = document.createElement("option");
+                let option = ownerDoc.createElement("option");
                 option.setAttribute("value", String(s));
                 option.textContent = displayText(options[s]);
                 selectControl.appendChild(option);
@@ -3141,18 +3788,18 @@
             // null, and reading one would turn it into false; here all three wire values survive
             // the round trip untouched. The `toggle`/`checkbox` hints are deliberately not
             // honoured yet (P23 lets a renderer ignore a hint): neither shows the third state.
-            let booleanSelect = document.createElement("select");
+            let booleanSelect = ownerDoc.createElement("select");
             booleanSelect.className = "ds-input";
             booleanSelect.id = controlId;
-            let unset = document.createElement("option");
+            let unset = ownerDoc.createElement("option");
             unset.setAttribute("value", "");
             unset.textContent = "— not given —";
             booleanSelect.appendChild(unset);
-            let yes = document.createElement("option");
+            let yes = ownerDoc.createElement("option");
             yes.setAttribute("value", "true");
             yes.textContent = "true";
             booleanSelect.appendChild(yes);
-            let no = document.createElement("option");
+            let no = ownerDoc.createElement("option");
             no.setAttribute("value", "false");
             no.textContent = "false";
             booleanSelect.appendChild(no);
@@ -3166,7 +3813,7 @@
             };
           } else {
             // INPUT: one free control; the read parses toward the wire type (typedInputRead).
-            let free = document.createElement("input");
+            let free = ownerDoc.createElement("input");
             free.setAttribute("type", "text");
             free.className = "ds-input";
             free.id = controlId;
@@ -3196,14 +3843,14 @@
             // #374 — where the shown value came from (P26) and whether the walk dropped the person's own value.
             // Both are the response's facts, rendered as text and a data attribute — never invented client-side.
             if (definitionState.origin) {
-              let origin = document.createElement("span");
+              let origin = ownerDoc.createElement("span");
               origin.className = "dp-dashboard-parameter-origin";
               origin.setAttribute("data-dp-origin", String(definitionState.origin));
               origin.textContent = ORIGIN_LABELS[definitionState.origin] || String(definitionState.origin);
               row.appendChild(origin);
             }
             if (definitionState.reset === true) {
-              let reset = document.createElement("span");
+              let reset = ownerDoc.createElement("span");
               reset.className = "dp-dashboard-parameter-reset";
               reset.setAttribute("data-dp-reset", "true");
               reset.setAttribute("role", "status");
@@ -3220,7 +3867,7 @@
             // createElement/textNode only — no server string ever reaches markup. While the row
             // is in error, its design-system controls wear the vendored .ds-input-error
             // (border + focus ring); the bare checkboxes/radios keep their native accent.
-            let problem = document.createElement("div");
+            let problem = ownerDoc.createElement("div");
             problem.className = "dp-dashboard-parameter-error";
             problem.setAttribute("role", "alert");
             let codes = [];
@@ -3228,9 +3875,9 @@
               let one = rowErrors[e] || {};
               let code = one.code || "parameter.error";
               codes.push(code);
-              if (e > 0) problem.appendChild(document.createTextNode(" "));
-              if (one.message) problem.appendChild(document.createTextNode(one.message));
-              let codeSpan = document.createElement("code");
+              if (e > 0) problem.appendChild(ownerDoc.createTextNode(" "));
+              if (one.message) problem.appendChild(ownerDoc.createTextNode(one.message));
+              let codeSpan = ownerDoc.createElement("code");
               codeSpan.textContent = code;
               problem.appendChild(codeSpan);
             }
@@ -3398,6 +4045,8 @@
       MOUNTED_ATTRIBUTE: MOUNTED_ATTRIBUTE,
       /** #383 — the one parser, exported for the unit tests only; the page never copies it. */
       SseParser: SseParser,
+      /** D1 — the seam builder, for the tests (a host-less seam is the default formatters). */
+      hostSeam: hostSeam,
     },
   };
 
