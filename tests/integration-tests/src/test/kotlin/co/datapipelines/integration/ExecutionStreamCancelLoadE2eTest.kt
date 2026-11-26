@@ -4,6 +4,7 @@ import co.datapipelines.DatapipelinesApplication
 import co.datapipelines.integration.E2eSession.asSession
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
+import io.kotest.assertions.withClue
 import io.kotest.matchers.shouldBe
 import io.restassured.RestAssured.given
 import io.restassured.http.ContentType
@@ -265,18 +266,19 @@ class ExecutionStreamCancelLoadE2eTest {
                     .header("Accept", "text/event-stream")
                     .POST(HttpRequest.BodyPublishers.ofString("""{"parameters": {}}"""))
                     .build()
+            val response = HttpClient.newHttpClient().send(request, HttpResponse.BodyHandlers.ofInputStream())
+            if (response.statusCode() != 200) {
+                val bodyText =
+                    response
+                        .body()
+                        .readAllBytes()
+                        .decodeToString()
+                        .take(300)
+                error("subject execute answered ${response.statusCode()}: $bodyText")
+            }
+            assertStreamAnswerHeaders(response)
             val thread =
                 Thread({
-                    val response = HttpClient.newHttpClient().send(request, HttpResponse.BodyHandlers.ofInputStream())
-                    if (response.statusCode() != 200) {
-                        val bodyText =
-                            response
-                                .body()
-                                .readAllBytes()
-                                .decodeToString()
-                                .take(300)
-                        error("subject execute answered ${response.statusCode()}: $bodyText")
-                    }
                     BufferedReader(InputStreamReader(response.body())).use { body ->
                         while (true) {
                             val line = body.readLine() ?: break
@@ -529,7 +531,42 @@ class ExecutionStreamCancelLoadE2eTest {
         val replayHasAbort: Boolean,
     )
 
+    /**
+     * D9 of the dashboard-embedding record: the live execute stream answer carries `Cache-Control: no-store,
+     * no-transform` and `X-Accel-Buffering: no`, keeps `text/event-stream`, carries no `Content-Length`, and its CSP
+     * is byte-equal to the value A.0 observed.
+     */
+    private fun assertStreamAnswerHeaders(response: HttpResponse<*>) {
+        fun header(name: String): String? =
+            response
+                .headers()
+                .firstValue(name)
+                .orElse(null)
+
+        withClue("the live execute stream answer's Cache-Control") {
+            header("Cache-Control") shouldBe "no-store, no-transform"
+        }
+        withClue("the live execute stream answer's X-Accel-Buffering") {
+            header("X-Accel-Buffering") shouldBe "no"
+        }
+        withClue("the live execute stream answer's Content-Type") {
+            header("Content-Type").orEmpty().startsWith("text/event-stream") shouldBe true
+        }
+        withClue("the live execute stream answer must carry no Content-Length") {
+            header("Content-Length") shouldBe null
+        }
+        withClue("the live execute stream answer's CSP is unchanged") {
+            header("Content-Security-Policy") shouldBe CSP_POLICY
+        }
+    }
+
     companion object {
+        private const val CSP_POLICY =
+            "default-src 'self'; script-src 'self'; " +
+                "style-src 'self' 'sha256-pgvDUBa4IjFA2yuSJ2cqcyxmNYJMborsd0ORcRv9vw8='; " +
+                "img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-ancestors 'self'; " +
+                "base-uri 'self'; form-action 'self'; object-src 'none'"
+
         private const val DEFAULT_TRIALS = 20
         private const val BRANCH_PIPELINE = "test/sse157_branch"
         private const val FAST_PIPELINE = "test/sse157_fast"

@@ -4,6 +4,7 @@ import co.datapipelines.DatapipelinesApplication
 import co.datapipelines.integration.E2eSession.asSession
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
+import io.kotest.assertions.withClue
 import io.kotest.matchers.booleans.shouldBeTrue
 import io.kotest.matchers.collections.shouldContainAll
 import io.kotest.matchers.ints.shouldBeGreaterThan
@@ -175,6 +176,7 @@ class NodeProgressE2eTest {
                 .build()
         val response = HttpClient.newHttpClient().send(request, HttpResponse.BodyHandlers.ofString())
         response.statusCode() shouldBe 200
+        assertStreamAnswerHeaders(response)
         return E2eSse.parseEvents(response.body(), mapper)
     }
 
@@ -351,7 +353,42 @@ class NodeProgressE2eTest {
         return response.jsonPath().getString("data.id")
     }
 
+    /**
+     * D9 of the dashboard-embedding record: the replay (GET events) stream answer carries `Cache-Control: no-store,
+     * no-transform` and `X-Accel-Buffering: no`, keeps `text/event-stream`, carries no `Content-Length`, and its CSP
+     * is byte-equal to the value A.0 observed.
+     */
+    private fun assertStreamAnswerHeaders(response: HttpResponse<*>) {
+        fun header(name: String): String? =
+            response
+                .headers()
+                .firstValue(name)
+                .orElse(null)
+
+        withClue("the replay stream answer's Cache-Control") {
+            header("Cache-Control") shouldBe "no-store, no-transform"
+        }
+        withClue("the replay stream answer's X-Accel-Buffering") {
+            header("X-Accel-Buffering") shouldBe "no"
+        }
+        withClue("the replay stream answer's Content-Type") {
+            header("Content-Type").orEmpty().startsWith("text/event-stream") shouldBe true
+        }
+        withClue("the replay stream answer must carry no Content-Length") {
+            header("Content-Length") shouldBe null
+        }
+        withClue("the replay stream answer's CSP is unchanged") {
+            header("Content-Security-Policy") shouldBe CSP_POLICY
+        }
+    }
+
     companion object {
+        private const val CSP_POLICY =
+            "default-src 'self'; script-src 'self'; " +
+                "style-src 'self' 'sha256-pgvDUBa4IjFA2yuSJ2cqcyxmNYJMborsd0ORcRv9vw8='; " +
+                "img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-ancestors 'self'; " +
+                "base-uri 'self'; form-action 'self'; object-src 'none'"
+
         private const val DATASOURCE = "pg-progress"
         private const val ADMIN_EMAIL = "e2e-progress-admin@datapipelines.test"
 

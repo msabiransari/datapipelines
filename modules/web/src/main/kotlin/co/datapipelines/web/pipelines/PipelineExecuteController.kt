@@ -19,10 +19,12 @@ import co.datapipelines.web.api.currentPrincipal
 import co.datapipelines.web.config.idempotencyKey
 import co.datapipelines.web.config.requestedResultPageRows
 import co.datapipelines.web.config.requestedResultTtlSeconds
+import co.datapipelines.web.sse.StreamAnswerHeaders
 import com.fasterxml.jackson.core.exc.StreamWriteException
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.node.ObjectNode
 import jakarta.servlet.http.HttpServletRequest
+import jakarta.servlet.http.HttpServletResponse
 import org.springframework.http.MediaType
 import org.springframework.web.bind.annotation.PathVariable
 import org.springframework.web.bind.annotation.PostMapping
@@ -69,6 +71,7 @@ class PipelineExecuteController(
         @PathVariable id: UUID,
         @RequestBody(required = false) body: String?,
         request: HttpServletRequest,
+        response: HttpServletResponse,
     ): SseEmitter {
         val principal = currentPrincipal()
         val workspaceId = principal.requireWorkspace().id
@@ -99,33 +102,36 @@ class PipelineExecuteController(
                 ?: throw ApiErrors.pipelineVersionNotFound(id.toString(), version)
         val parameters: Map<String, JsonNode> = parametersNode.properties().associate { it.key to it.value }
 
-        return launcher.launch(
-            ExecuteLaunch(
-                pipelineId = id,
-                pipelineVersion = version,
-                pipeline = executable.pipeline,
-                lakeExecutionMetadata =
-                    co.datapipelines.pipeline.LakeExecutionMetadata
-                        .from(executable),
-                lakeAppendGrant =
-                    co.datapipelines.application.LakeAppendAuthorization.grant(
-                        principal,
-                        executable.writesManagedLake,
-                        java.time.Instant.now(),
-                    ),
-                principal = principal,
-                parameters = parameters,
-                parametersJson = parametersJson,
-                correlationId = CorrelationId.currentUuid() ?: UUID.randomUUID(),
-                resultTtlSeconds = request.requestedResultTtlSeconds(),
-                // R-EP4: ONE contract for DP-Result-Page-Rows across this surface and a
-                // published endpoint. A client that learns the header on one must not find it
-                // ignored on the other.
-                resultPageRows = request.requestedResultPageRows(),
-                idempotencyKey = request.idempotencyKey(),
-                requestBody = requestBody,
-            ),
-        )
+        val emitter =
+            launcher.launch(
+                ExecuteLaunch(
+                    pipelineId = id,
+                    pipelineVersion = version,
+                    pipeline = executable.pipeline,
+                    lakeExecutionMetadata =
+                        co.datapipelines.pipeline.LakeExecutionMetadata
+                            .from(executable),
+                    lakeAppendGrant =
+                        co.datapipelines.application.LakeAppendAuthorization.grant(
+                            principal,
+                            executable.writesManagedLake,
+                            java.time.Instant.now(),
+                        ),
+                    principal = principal,
+                    parameters = parameters,
+                    parametersJson = parametersJson,
+                    correlationId = CorrelationId.currentUuid() ?: UUID.randomUUID(),
+                    resultTtlSeconds = request.requestedResultTtlSeconds(),
+                    // R-EP4: ONE contract for DP-Result-Page-Rows across this surface and a
+                    // published endpoint. A client that learns the header on one must not find it
+                    // ignored on the other.
+                    resultPageRows = request.requestedResultPageRows(),
+                    idempotencyKey = request.idempotencyKey(),
+                    requestBody = requestBody,
+                ),
+            )
+        StreamAnswerHeaders.applyTo(response)
+        return emitter
     }
 
     /**
