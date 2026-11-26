@@ -322,9 +322,9 @@ class ClientLibraryEmbedBrowserTest : DashboardBrowserSuite() {
                 when (exchange.requestURI.rawPath) {
                     PAGE_PATH -> examplePage(origin) to "text/html; charset=utf-8"
                     SCRIPT_PATH -> exampleFile("embed.js") to "text/javascript; charset=utf-8"
-                    HOST_PAGE_PATH -> hostPage() to "text/html; charset=utf-8"
+                    HOST_PAGE_PATH -> hostPage().toByteArray(Charsets.UTF_8) to "text/html; charset=utf-8"
                     HOST_SCRIPT_PATH -> hostScript().toByteArray(Charsets.UTF_8) to "text/javascript; charset=utf-8"
-                    HOST_IFRAME_PAGE_PATH -> hostIframePage() to "text/html; charset=utf-8"
+                    HOST_IFRAME_PAGE_PATH -> hostIframePage().toByteArray(Charsets.UTF_8) to "text/html; charset=utf-8"
                     HOST_IFRAME_SCRIPT_PATH -> hostIframeScript().toByteArray(Charsets.UTF_8) to "text/javascript; charset=utf-8"
                     else -> null to "text/plain; charset=utf-8"
                 }
