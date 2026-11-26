@@ -616,7 +616,7 @@ PIPELINE=<id-of-the-small-long-running-pipeline>
 COOKIE='dp_session=…; dp_csrf=…'   # the Cookie of the execute request in the network panel
 CSRF='…'                           # the DP-CSRF-Token of the same request
 
-timeout 10 curl -sS --no-buffer -N --compressed \
+curl -sS --max-time 10 --no-buffer -N --compressed \
   -w '%{stderr}status=%{http_code} content_type=%{content_type}\n' \
   -H 'Accept: text/event-stream' \
   -H "Cookie: $COOKIE" \
@@ -639,26 +639,37 @@ print(f"{time.time() - start:6.2f}s  {frames} complete frame(s)")
 '
 ```
 
-The `status=`/`content_type=` line goes to stderr; the frame lines go to stdout. Read the stderr line FIRST, then the
-frames:
+The `status=`/`content_type=` line goes to stderr; the frame lines go to stdout. `--max-time 10` is curl's own bound,
+not an external `timeout`, so curl writes the status line even when the stream is still open at the ten-second mark —
+the one case where a plain `timeout 10 curl` would kill curl before its write-out and lose the status line, while the
+pipeline still exits 0 on the Python side. A `curl: (28)` line on stderr ahead of the status line just means the stream
+was still open when the bound fired; a `curl: (7)` line means the connection never opened. Read the `status=` line
+FIRST, then the frames:
 
 - A hop that passes frames on as they are produced prints `status=200 content_type=text/event-stream` and frames
-  throughout the ten seconds, a batch around each node boundary.
-- A hop that holds the answer prints the same status and MIME but nothing until the buffer fills or the execution ends
-  — or nothing at all inside the window; the measured nginx-with-gzip shape prints no frame for the first seconds and
-  then every frame at once.
-- **Any other status or MIME is INCONCLUSIVE, not buffering.** `status=4xx content_type=application/json` is a refused
-  execution (a bad pipeline id, a malformed body, an anti-forgery refusal) — check the pipeline id and the two copied
-  headers, and read it as a refusal, never as a held stream. `status=000` is a transport failure: the request never got
-  an HTTP answer. A `status=200 content_type=text/event-stream` with zero complete frames is EITHER a held hop OR an
-  inactive fixture — a held hop hides the very frames that would prove the source is active, so zero frames does not by
-  itself name the hop.
+  throughout the ten seconds, a batch around each node boundary; a `(28)` line ahead of the status means the stream
+  outlived the ten-second bound, which is the healthy shape.
+- A hop that holds the answer shows one of two shapes. A buffering-only hop sends the status line immediately and
+  holds the body: `status=200` and nothing until the buffer fills or the execution ends, then every frame at once. A
+  compression hop — the measured nginx-with-gzip shape — holds even the status line: `status=000` (no HTTP answer at
+  all, a `(28)` line with zero bytes received) for the whole window, then `status=200` and every frame at once when
+  the execution ends and the buffer flushes.
+- **Anything else is INCONCLUSIVE, not buffering.** `status=4xx content_type=application/json` is a refused execution
+  (a bad pipeline id, a malformed body, an anti-forgery refusal) — check the pipeline id and the two copied headers,
+  and read it as a refusal, never as a held stream. `status=000` with a `(7)` line (connection refused) is a transport
+  failure, but `status=000` is also the compression hop's shape above — the probe below tells them apart. No `status=`
+  line at all is a command that was cut before curl could report (the old `timeout` shape) — fix the command, not the
+  hop. A `status=200 content_type=text/event-stream` with zero complete frames is EITHER a held body OR an inactive
+  fixture. A short burst of frames that ends with the stream closing on its own (a pipeline that finished in well
+  under a second, for example) is insufficient activity, not delivery: it never ran long enough to exercise a hop
+  that holds.
 
-To separate those last two, establish the source's activity with a bounded probe that does not go through the hop:
-run the SAME command with `$DP` pointed straight at the application's own listener (its host address, or
-`http://127.0.0.1:8080` on the box). Frames there prove the application is emitting and the hop is the one holding;
-no frames there either is an inactive fixture, and the hop test stays INCONCLUSIVE until the fixture really emits. The
-frame count is of **complete frames** for the same reason: a line read on its own does not establish latency, because a
+To separate a held hop from an inactive fixture, and a transport failure from a compression hop, establish the
+source's activity with a bounded probe that does not go through the hop: run the SAME command with `$DP` pointed
+straight at the application's own listener (its host address, or `http://127.0.0.1:8080` on the box). Frames there
+prove the application is emitting and the hop is the one holding; no frames there either is an inactive fixture or a
+transport failure, and the hop test stays INCONCLUSIVE until the source is proven active. The frame count is of
+**complete frames** for the same reason: a line read on its own does not establish latency, because a
 held answer can trickle bytes that never end a frame — so this waits for each frame's terminating blank line. What it
 does not do is separate the hop's buffering from the network between that client and the deployment; a browser and a
 second host are still the final word.
@@ -1897,7 +1908,7 @@ operator.
 
 | Date | Version | Author | Change |
 |---|---|---|---|
-| 2026-11-25 | v1.83 | 1122 (#1122, dashboard-embedding relay) | **New §6.2B "Streams through a reverse proxy or load balancer":** the two headers every stream answer now carries (`Cache-Control: no-store, no-transform`, `X-Accel-Buffering: no`) and what each asks for, the seven rules (H1–H7) each hop in front must hold, the measured Caddy 2.10.2 / nginx 1.30.7 table of 2026-11-23, the per-product settings ("What to set, hop by hop": nginx `proxy_buffering off` **and** `gzip off` — the two H1/H2 switches together — Caddy needs nothing, and the platform classes H6 names), what a held stream looks like (a round-number cut is a clue, not proof), and a bounded ten-second check over a live execution that prints status and MIME and classifies a refusal, a transport failure or an inactive fixture as INCONCLUSIVE rather than buffering. The `Cache-Control` row notes the stream value; the LB idle-timeout row becomes "silence 60 s or more, total request above the longest refresh" and points at §6.2B. |
+| 2026-11-25 | v1.83 | 1122 (#1122, dashboard-embedding relay) | **New §6.2B "Streams through a reverse proxy or load balancer":** the two headers every stream answer now carries (`Cache-Control: no-store, no-transform`, `X-Accel-Buffering: no`) and what each asks for, the seven rules (H1–H7) each hop in front must hold, the measured Caddy 2.10.2 / nginx 1.30.7 table of 2026-11-23, the per-product settings ("What to set, hop by hop": nginx `proxy_buffering off` **and** `gzip off` — the two H1/H2 switches together — Caddy needs nothing, and the platform classes H6 names), what a held stream looks like (a round-number cut is a clue, not proof), and a bounded ten-second check over a live execution whose `--max-time 10` bound is curl's own (not an external `timeout`), so the status and MIME survive a stream still open at the ten-second mark, and which classifies a refusal, a transport failure, a missing status line, a zero-frame answer or an immediate burst that then closes as INCONCLUSIVE rather than buffering. The `Cache-Control` row notes the stream value; the LB idle-timeout row becomes "silence 60 s or more, total request above the longest refresh" and points at §6.2B. |
 | 2026-11-22 | v1.82 | 1064 (#1064, js-rendered T13) — renumbered at final sync after #1039's v1.81 | **What the edge sets (§6.2's table):** a row for `Access-Control-Allow-Origin: *` on a font file's successful answer under `/vendor/fonts/` only (never on an error answer, never with a credentials header), so a page of another origin that loads the client library's stylesheet can use its fonts. |
 | 2026-11-21 | v1.81 | 1039 (#1039) | **§8 rollback:** V67 needs no barrier — an older image refuses mutations by itself; drain with `mutations-enabled=false` (which now withholds fresh mutations only, so retries and polling of admitted runs still answer). New note: the replay digests derive from `DATAPIPELINES_JWT_SECRET`, so rotating it during the replay window turns retries into new requests — rotate with mutations drained. |
 | 2026-11-21 | v1.80 | 1036 r2 (#1036) | **§8.3 step 5:** the report runs before the migrations, so it reads the previous release's schema — a route stored before V65 is reported as a `GET` route (held by `LocalWriteCompatibilityPackagedIntegrationTest`: the packaged command on V64, then on the current schema). |
