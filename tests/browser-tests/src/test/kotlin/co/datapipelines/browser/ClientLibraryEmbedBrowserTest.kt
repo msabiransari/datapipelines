@@ -250,12 +250,16 @@ class ClientLibraryEmbedBrowserTest : DashboardBrowserSuite() {
             page.evaluate("() => window.__keepalive >= 1") shouldBe true
         }
 
-        // dispose removes the listener (observed directly on the window's count), so a further pagehide posts nothing.
-        val abortsAfterDispose = abortsForThis().size
+        // dispose removes the listener (observed directly on the window's count) and posts its own keepalive
+        // abort; a further pagehide after removal posts nothing.
         page.evaluate("() => { window.__instance.dispose(); }")
         named(page, "the disposed instance's listener removal") {
             page.waitForCondition { page.evaluate("() => window.__pagehideListeners === 0") == true }
         }
+        named(page, "the dispose abort of $refreshId") {
+            page.waitForCondition { abortsForThis().size >= 2 }
+        }
+        val abortsAfterDispose = abortsForThis().size
         page.evaluate("() => { window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: false })); }")
         page.waitForTimeout(300.0)
         withClue("the removed pagehide listener posts nothing") {
