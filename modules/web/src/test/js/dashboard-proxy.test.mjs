@@ -192,6 +192,25 @@ function assertDeadline(actualMs, deadlineMs, label) {
 }
 
 /**
+ * C5: emit the ACTUAL origin and terminal timestamps and the derived elapsed delta for a
+ * full-duration timer observation, and save them to RELAY_EVIDENCE_DIR when set. The saved value
+ * is the measured event delta the check computed — never the Node test reporter's whole-test
+ * duration, which spans setup and teardown around the timed interval.
+ */
+function recordObservation(label, { origin, terminal, elapsed, deadlineMs }) {
+  const line = { kind: "observed", label, origin, terminal, elapsed, deadlineMs };
+  console.log(`OBSERVED ${JSON.stringify(line)}`);
+  const dir = process.env.RELAY_EVIDENCE_DIR;
+  if (dir) {
+    fs.mkdirSync(dir, { recursive: true });
+    fs.appendFileSync(
+      path.join(dir, "observed.jsonl"),
+      JSON.stringify({ ...line, cwd: process.cwd(), env: { RELAY_TEST_PROFILE: "full" } }) + "\n",
+    );
+  }
+}
+
+/**
  * The shortened subsecond clocks: a late allowance proportional to the deadline, never the full
  * second the production clocks get. A 300 ms clock that expired at 900 ms is a three-times-late
  * failure and must be rejected, which the 1000 ms allowance would silently admit. The in-process
@@ -1854,6 +1873,12 @@ function makeRelayHarness(sourceOverride) {
   const requests = [];
   const logs = [];
   const telemetry = [];
+  // C4: a timestamped trace of the DOWNSTREAM transport (the relay's `res`), recorded at fake-clock
+  // time. `write` is the relay handing bytes to the downstream (accepted or backpressured),
+  // `progress` is the downstream transport draining n bytes, and `cut` is the relay destroying it.
+  // This is the relay's own downstream write/progress — a different buffer from the upstream
+  // stub's writable, which is what the socket full-profile stall case can only observe by proxy.
+  const trace = [];
 
   const transport = {
     request(_url, _options, callback) {
@@ -1923,14 +1948,18 @@ function makeRelayHarness(sourceOverride) {
         // payload the downstream receives, independent of the accept/drain accounting, so an
         // ordered-payload assertion can catch corruption, duplication or reordering by the relay.
         this.chunks.push(chunk);
+        trace.push({ at: now, kind: "write", bytes: chunk.length, accepted: this.accepts });
         if (this.accepts) { this.bytesWritten += chunk.length; return true; }
         this.writableLength += chunk.length;
         return false;
       },
       end() { this.ends++; this.writableEnded = true; },
-      destroy() { this.destroyed = true; this.emit("close"); },
+      destroy() { this.destroyed = true; trace.push({ at: now, kind: "cut" }); this.emit("close"); },
       drain(n) {
         const taken = n === undefined ? this.writableLength : Math.min(n, this.writableLength);
+        if (taken > 0) {
+          trace.push({ at: now, kind: "progress", taken, remaining: this.writableLength - taken });
+        }
         this.writableLength -= taken;
         this.bytesWritten += taken;
         if (this.writableLength === 0) this.emit("drain");
@@ -1963,10 +1992,44 @@ function makeRelayHarness(sourceOverride) {
     return { res, req, done, connect };
   };
 
-  return { begin, advance, timers, logs, telemetry, api, requests };
+  return { begin, advance, timers, logs, telemetry, trace, api, requests };
 }
 
 const flushMicrotasks = () => new Promise((resolve) => setImmediate(resolve));
+
+// The harness's relay runs under these fixed settings; the stall-trace guard below asserts its
+// elapsed interval in terms of them (silenceMs is the stall deadline, progressPollMs the one-poll
+// sampling allowance the relay may observe progress late by).
+const HARNESS_SILENCE_MS = 60000;
+const HARNESS_PROGRESS_POLL_MS = 1000;
+
+/** Saves the recording transport's downstream event trace (C4/C5) when RELAY_EVIDENCE_DIR is set,
+ * so the evidence carries the actual write/progress/cut events — not the reporter's whole-test
+ * duration. No write happens in the ordinary run (the env var is unset there). */
+function saveEventTrace(h, observed) {
+  const dir = process.env.RELAY_EVIDENCE_DIR;
+  if (!dir) return;
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(
+    path.join(dir, "stall-trace.json"),
+    JSON.stringify(
+      {
+        argv: process.argv,
+        cwd: process.cwd(),
+        env: {
+          RELAY_SILENCE_MS: String(HARNESS_SILENCE_MS),
+          RELAY_TEST_PROFILE: process.env.RELAY_TEST_PROFILE ?? "ordinary",
+        },
+        silenceMs: HARNESS_SILENCE_MS,
+        progressPollMs: HARNESS_PROGRESS_POLL_MS,
+        trace: h.trace,
+        observed,
+      },
+      null,
+      2,
+    ) + "\n",
+  );
+}
 
 /** A fake upstream that answered (200, empty body) and ends at once — the healthy case. */
 function emptyResponse() {
@@ -2174,6 +2237,35 @@ test("R18,R10: repeated partial progress keeps the pending drain alive past 60 s
     assert.equal(h.api.slots(), 0, "the slot is released");
     assert.equal(h.logs.length, 1, "exactly one terminal log");
     assert.equal(h.timers.size, 0, "no live timers");
+
+    // C4: the deadline's origin is the relay's own downstream write-progress event, read from the
+    // recording transport's trace — never the upstream stub's first backpressure (a different,
+    // upstream buffer). The elapsed interval is the terminal cut minus the FINAL progress event,
+    // plus the one-poll sampling allowance (the relay observes progress up to progressPollMs late).
+    const writes = h.trace.filter((e) => e.kind === "write");
+    const progresses = h.trace.filter((e) => e.kind === "progress");
+    const cuts = h.trace.filter((e) => e.kind === "cut");
+    assert.ok(writes.length >= 1, "the trace records the first downstream write");
+    assert.equal(writes[0].accepted, false, "the first write is backpressured (the stall arm)");
+    assert.ok(progresses.length >= 2, "the trace records later downstream progress");
+    assert.ok(writes[0].at < progresses[0].at, "the first write is distinguishable from the later progress");
+    assert.ok(
+      progresses[0].at < progresses[progresses.length - 1].at,
+      "successive progress events are time-ordered and distinct",
+    );
+    assert.equal(cuts.length, 1, "the trace records exactly one terminal cut");
+    const finalProgressAt = progresses[progresses.length - 1].at;
+    const cutAt = cuts[0].at;
+    const elapsed = cutAt - finalProgressAt;
+    assert.ok(
+      elapsed >= HARNESS_SILENCE_MS,
+      `cut ${cutAt} minus final progress ${finalProgressAt} = ${elapsed} fired early (deadline ${HARNESS_SILENCE_MS})`,
+    );
+    assert.ok(
+      elapsed <= HARNESS_SILENCE_MS + HARNESS_PROGRESS_POLL_MS,
+      `cut ${cutAt} minus final progress ${finalProgressAt} = ${elapsed} exceeds the deadline plus the one-poll sampling allowance (${HARNESS_SILENCE_MS}+${HARNESS_PROGRESS_POLL_MS})`,
+    );
+    saveEventTrace(h, { finalProgressAt, cutAt, elapsed });
   } finally {
     first.res.destroy();
     await first.done;
@@ -2579,10 +2671,13 @@ if (FULL) {
     };
     try {
       const res = await fetch(base + `/api/v1/dashboards/${DASHBOARD}/runtime/config`);
+      const terminal = performance.now();
       assert.equal(res.status, 504);
       assert.equal((await res.json()).error.code, "proxy.upstream_timeout");
       assert.equal(upstreamConnections.length, 1, "the stub observed exactly one connection completion");
-      assertDeadline(performance.now() - upstreamConnections[0], 60000, "the full headers clock from connection completion");
+      const origin = upstreamConnections[0];
+      assertDeadline(terminal - origin, 60000, "the full headers clock from connection completion");
+      recordObservation("headers", { origin, terminal, elapsed: terminal - origin, deadlineMs: 60000 });
     } finally {
       await stopProxy(inst);
     }
@@ -2667,9 +2762,11 @@ if (FULL) {
         r.write("{}");
         r.end();
       });
+      const terminal = performance.now();
       assert.equal(endedNormally, false, "a silent stream is cut, never ended normally");
       assert.ok(lastByteAt !== null, "the stub recorded the last eligible byte");
-      assertDeadline(performance.now() - lastByteAt, 60000, "the full silence clock from the last eligible byte");
+      assertDeadline(terminal - lastByteAt, 60000, "the full silence clock from the last eligible byte");
+      recordObservation("silence", { origin: lastByteAt, terminal, elapsed: terminal - lastByteAt, deadlineMs: 60000 });
     } finally {
       await stopProxy(inst);
     }
@@ -2689,8 +2786,12 @@ if (FULL) {
         while (sent < 400) {
           sent++;
           if (!res.write(block)) {
-            // The relay has stopped reading: it is blocked on its downstream write, so the stall
-            // clock is armed. Recorded on the stub side as the last (no-)progress event.
+            // The STUB's writable buffer is full: the relay has stopped reading because ITS
+            // downstream write is stalled. This is the stub's FIRST backpressure — a stop-reading
+            // proxy for the relay's downstream stall, NOT the relay's last downstream write
+            // progress (a different buffer). The in-process stall-trace guard (above) pins the
+            // actual downstream write-progress origin; this socket case stays as complementary
+            // full-duration evidence of the cut landing at the production 60 s.
             if (stalledAt === null) stalledAt = performance.now();
             res.once("drain", push);
             return;
@@ -2714,8 +2815,18 @@ if (FULL) {
       for (let i = 0; i < 150 && stubClosedAt === null; i++) await new Promise((r) => setTimeout(r, 500));
       res.destroy();
       assert.ok(stubClosedAt !== null, "the stub saw its request close (the relay cut the stalled stream)");
-      assert.ok(stalledAt !== null, "the stub observed the relay stop reading (the stall arm)");
-      assertDeadline(stubClosedAt - stalledAt, 60000, "the full downstream-stall clock from the last write progress");
+      assert.ok(stalledAt !== null, "the stub observed the relay stop reading (first backpressure, a stop-reading proxy)");
+      assertDeadline(
+        stubClosedAt - stalledAt,
+        60000,
+        "the full downstream-stall clock from the stub's first backpressure (a stop-reading proxy)",
+      );
+      recordObservation("stall", {
+        origin: stalledAt,
+        terminal: stubClosedAt,
+        elapsed: stubClosedAt - stalledAt,
+        deadlineMs: 60000,
+      });
     } finally {
       await stopProxy(inst);
     }
