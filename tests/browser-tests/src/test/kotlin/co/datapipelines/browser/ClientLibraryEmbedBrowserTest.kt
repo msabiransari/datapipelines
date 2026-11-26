@@ -175,7 +175,7 @@ class ClientLibraryEmbedBrowserTest : DashboardBrowserSuite() {
         val root = ready("cl1123")
         val board = seedEmbedBoard(root)
         val key = mintDashboardKey("$root/boards")
-        val host = PageHost(cookie = "host_cookie=yes", board = board, key = key)
+        val host = PageHost(cookie = "host_cookie=yes; Path=/", board = board, key = key)
         host.policy = policy(host.origin)
         val context = newBrowserContext()
         try {
