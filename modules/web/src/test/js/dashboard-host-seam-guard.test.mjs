@@ -101,7 +101,7 @@ const ALLOW = {
       pattern: "window.",
       count: 2,
       reason: "the module export assignment and its api.register (A.2)",
-      anchors: [/window\.DatapipelinesDashboardTable\s*=\s*api/, /api\.register\(window\.DatapipelinesDashboard\)/],
+      anchors: [/window\.DatapipelinesDashboardTable\s*=\s*api/, /window\.DatapipelinesDashboard\s*\)/],
     },
   ],
   "datapipelines-dashboard-kpi.js": [
@@ -109,7 +109,7 @@ const ALLOW = {
       pattern: "window.",
       count: 2,
       reason: "the module export assignment and its api.register (A.2)",
-      anchors: [/window\.DatapipelinesDashboardKpi\s*=\s*api/, /api\.register\(window\.DatapipelinesDashboard\)/],
+      anchors: [/window\.DatapipelinesDashboardKpi\s*=\s*api/, /window\.DatapipelinesDashboard\s*\)/],
     },
   ],
   "datapipelines-chart-interactions.js": [
@@ -125,7 +125,7 @@ const ALLOW = {
       pattern: "window.",
       count: 2,
       reason: "outside lane 1123 (the export and its api.register)",
-      anchors: [/window\.DatapipelinesDashboardChart\s*=\s*api/, /api\.register\(window\.DatapipelinesDashboard\)/],
+      anchors: [/window\.DatapipelinesDashboardChart\s*=\s*api/, /window\.DatapipelinesDashboard\s*\)/],
     },
   ],
 };
@@ -174,51 +174,84 @@ function strip(text) {
   return out;
 }
 
-/** The seam section's line span; only the runtime's file is ever checked for it. */
-function seamLines(text) {
+/** The seam markers' 1-based line numbers; the runtime alone may hold exactly ONE begin/end pair, in order. */
+function seamMarkers(text) {
   const lines = text.split("\n");
-  let begin = -1;
-  let end = -1;
+  const begins = [];
+  const ends = [];
   for (let i = 0; i < lines.length; i++) {
-    if (lines[i].includes("// host-seam:begin")) begin = i;
-    if (lines[i].includes("// host-seam:end")) end = i;
+    if (lines[i].includes("// host-seam:begin")) begins.push(i + 1);
+    if (lines[i].includes("// host-seam:end")) ends.push(i + 1);
   }
-  return { begin, end };
+  return { begins, ends };
+}
+
+/** The 1-based line number of a character index in [text], via the precomputed line starts. */
+function lineIndex(text) {
+  const starts = [0];
+  for (let i = 0; i < text.length; i++) if (text[i] === "\n") starts.push(i + 1);
+  return (index) => {
+    let lo = 0;
+    let hi = starts.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (starts[mid] <= index) lo = mid;
+      else hi = mid - 1;
+    }
+    return lo + 1;
+  };
 }
 
 /**
- * The (pattern → [{line, text}]) hits in one file's code, outside the seam. Only the RUNTIME's marked
- * seam section is excluded; a forged `host-seam` marker in any other file grants nothing.
+ * The (pattern → [{line, start, text}]) accesses in one file's code, outside the seam. Every individual
+ * match is recorded (not one per line), and the code is scanned as ONE string so insignificant whitespace
+ * across a line break (`fetch (\n`, `window.\nfoo`) is still seen. Only the RUNTIME's marked seam section
+ * is excluded; a forged `host-seam` marker in any other file grants nothing.
  */
 function scan(name, text) {
-  const { begin, end } = name === RUNTIME_FILE ? seamLines(text) : { begin: -1, end: -1 };
-  const insideSeam = (i) => begin !== -1 && end !== -1 && i >= begin && i <= end;
-  const lines = strip(text).split("\n");
+  const { begins, ends } = name === RUNTIME_FILE ? seamMarkers(text) : { begins: [], ends: [] };
+  const begin = begins.length === 1 ? begins[0] : -1;
+  const end = ends.length === 1 ? ends[0] : -1;
+  const stripped = strip(text);
+  const lineAt = lineIndex(stripped);
+  const insideSeam = (line) => begin !== -1 && end !== -1 && line >= begin && line <= end;
   const hits = {};
-  for (let i = 0; i < lines.length; i++) {
-    if (insideSeam(i)) continue;
-    for (const pattern of PATTERNS) {
-      const re = patternRegex(pattern);
-      re.lastIndex = 0;
-      if (re.test(lines[i])) (hits[pattern] ||= []).push({ line: i + 1, text: lines[i] });
+  for (const pattern of PATTERNS) {
+    const re = patternRegex(pattern);
+    for (const m of stripped.matchAll(re)) {
+      const line = lineAt(m.index);
+      if (insideSeam(line)) continue;
+      (hits[pattern] ||= []).push({ line, start: m.index, text: m[0] });
     }
   }
   return hits;
 }
 
-/** The occurrences of [pattern] in [name] that match no approved anchor — the violations. */
-function anchorViolations(name, hits, entry) {
-  const occurrences = hits[entry.pattern] || [];
-  return occurrences.filter((occ) => !entry.anchors.some((anchor) => anchor.test(occ.text)));
+/**
+ * The occurrences of [pattern] in [name] that are not an approved expression. An occurrence is anchored
+ * by matching the anchor AT ITS OWN start position (a sticky match), so a whole line containing an allowed
+ * export PLUS a forbidden access on the same line fails: only the exact approved access is admitted.
+ */
+function anchorViolations(name, text, occurrences, entry) {
+  const stripped = strip(text);
+  return occurrences.filter((occ) => !entry.anchors.some((anchor) => anchoredAt(anchor, stripped, occ.start)));
 }
 
-test("the guard scans all 35 files and finds the seam section", () => {
+function anchoredAt(anchor, stripped, index) {
+  const sticky = new RegExp(anchor.source, "y");
+  sticky.lastIndex = index;
+  return sticky.test(stripped);
+}
+
+test("the guard scans all 35 files and finds exactly one ordered runtime seam section", () => {
   const { all } = files();
   assert.ok(all.length >= 35, `scanned ${all.length} files (floor 35)`);
   assert.equal(all.length, 35, "the library is the engine's 30 files plus the runtime's 5");
   const rt = readFileSync(resolve(STATIC_ROOT, "js/datapipelines-dashboard.js"), "utf8");
-  const { begin, end } = seamLines(rt);
-  assert.ok(begin !== -1 && end !== -1 && end > begin, "the runtime has a host-seam section");
+  const { begins, ends } = seamMarkers(rt);
+  assert.equal(begins.length, 1, "the runtime has exactly one host-seam:begin marker");
+  assert.equal(ends.length, 1, "the runtime has exactly one host-seam:end marker");
+  assert.ok(begins[0] < ends[0], "the seam begin precedes its end");
 });
 
 test("every forbidden use outside the seam is allow-listed, anchored to its exact expression, with its exact count", () => {
@@ -238,15 +271,15 @@ test("every forbidden use outside the seam is allow-listed, anchored to its exac
           entry.count,
           `${name}: ${pattern} — ${got} use(s), the allow-list says ${entry.count} (${entry.reason})`,
         );
-        // Each occurrence must match an approved anchor, and each anchor exactly one occurrence.
-        const violations = anchorViolations(name, hits, entry);
+        // Each occurrence must be an approved expression at its OWN position, and each anchor exactly one.
+        const violations = anchorViolations(name, text, hits[pattern] || [], entry);
         assert.deepEqual(
           violations.map((v) => v.line),
           [],
           `${name}: ${pattern} — an occurrence is not one of the approved expressions (${entry.reason})`,
         );
         for (const anchor of entry.anchors) {
-          const matching = (hits[pattern] || []).filter((occ) => anchor.test(occ.text));
+          const matching = (hits[pattern] || []).filter((occ) => anchoredAt(anchor, strip(text), occ.start));
           assert.equal(
             matching.length,
             1,
@@ -277,9 +310,23 @@ test("G2: a replacement of the table's export with another window access is a vi
   assert.notEqual(replaced, text, "the export was found and replaced exactly once");
   const hits = scan("datapipelines-dashboard-table.js", replaced);
   const entry = ALLOW["datapipelines-dashboard-table.js"].find((e) => e.pattern === "window.");
-  const violations = anchorViolations("datapipelines-dashboard-table.js", hits, entry);
+  const violations = anchorViolations("datapipelines-dashboard-table.js", replaced, hits["window."] || [], entry);
   assert.ok(violations.length >= 1, "the substituted export is flagged as an unapproved window access");
-  assert.ok(violations.some((v) => /requestAnimationFrame/.test(v.text)), "it names the substituted access");
+  assert.ok(violations.some((v) => strip(replaced).slice(v.start).startsWith("window.requestAnimationFrame")), "it names the substituted access");
+});
+
+test("G2: an added forbidden window access on the same line as an allowed export is a violation", () => {
+  const text = readFileSync(resolve(STATIC_ROOT, "js/datapipelines-dashboard-table.js"), "utf8");
+  const anchor = "window.DatapipelinesDashboardTable = api;";
+  const added = text.replace(anchor, `${anchor} window.requestAnimationFrame(function () {});`);
+  assert.notEqual(added, text, "the export was found and the access appended exactly once");
+  const hits = scan("datapipelines-dashboard-table.js", added);
+  const entry = ALLOW["datapipelines-dashboard-table.js"].find((e) => e.pattern === "window.");
+  // The allowed export AND the forbidden access both count: three window accesses, one of them unapproved.
+  assert.equal((hits["window."] || []).length, 3, "each individual access is counted, not one per line");
+  const violations = anchorViolations("datapipelines-dashboard-table.js", added, hits["window."] || [], entry);
+  assert.ok(violations.some((v) => strip(added).slice(v.start).startsWith("window.requestAnimationFrame")), "the same-line forbidden access is flagged");
+  assert.equal(violations.length, 1, "only the added access is a violation, the export is still approved");
 });
 
 test("G2: a spaced fetch call is a violation (whitespace-insensitive matching)", () => {
@@ -287,6 +334,13 @@ test("G2: a spaced fetch call is a violation (whitespace-insensitive matching)",
   const spaced = text.replace("api.register(window.DatapipelinesDashboard);", "api.register(window.DatapipelinesDashboard);\nfetch (\"x\");");
   const hits = scan("datapipelines-dashboard-kpi.js", spaced);
   assert.equal((hits["fetch("] || []).length, 1, "the spaced `fetch (` is recognized as a fetch access");
+});
+
+test("G2: a fetch call split across a line break is a violation", () => {
+  const text = readFileSync(resolve(STATIC_ROOT, "js/datapipelines-dashboard-kpi.js"), "utf8");
+  const split = text.replace("api.register(window.DatapipelinesDashboard);", "api.register(window.DatapipelinesDashboard);\nfetch\n(\"x\");");
+  const hits = scan("datapipelines-dashboard-kpi.js", split);
+  assert.equal((hits["fetch("] || []).length, 1, "a fetch split across a line break is recognized");
 });
 
 test("G2: forged host-seam markers in a non-runtime file grant no exemption", () => {

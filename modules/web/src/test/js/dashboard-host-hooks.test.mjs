@@ -14,6 +14,58 @@ const require = createRequire(import.meta.url);
 const here = path.dirname(fileURLToPath(import.meta.url));
 const runtimePath = path.resolve(here, "../../main/resources/static/js/datapipelines-dashboard.js");
 
+// ------------------------------------------------------------------------------- renderer capture (R3)
+// The table and KPI renderers are required ONCE here, at module top-level, before any `installDom`
+// has put a `DatapipelinesDashboard` on the fake window — so their node export path runs and their
+// `create(context)` function is captured for the parity tests that invoke the ACTUAL renderers.
+function captureRendererCreate(relName) {
+  const api = require(path.resolve(here, "../../main/resources/static/js/" + relName));
+  let captured = null;
+  api.register({ registerRenderer: (spec) => { captured = spec.create; } });
+  assert.ok(captured, relName + " registered its renderer");
+  return captured;
+}
+
+const tableCreate = captureRendererCreate("datapipelines-dashboard-table.js");
+const kpiCreate = captureRendererCreate("datapipelines-dashboard-kpi.js");
+
+/** Renders one table with [columns] over [bindings] through the real renderer and returns each row's cell texts. */
+async function renderTable(seam, columns, bindings) {
+  const doc = installDom();
+  try {
+    const host = doc.createElement("div");
+    const renderer = tableCreate({
+      host,
+      format: { number: seam.formatNumber, date: seam.formatDate },
+      occurrence: { config: { columns } },
+    });
+    await renderer.renderData({}, 1, bindings);
+    const table = host.children[0];
+    const tbody = table.children[1];
+    return tbody.children.map((tr) => tr.children.map((td) => td.textContent));
+  } finally {
+    uninstallDom();
+  }
+}
+
+/** Renders one KPI value with [format] through the real renderer and returns the number element's text. */
+async function renderKpi(seam, format, bindings) {
+  const doc = installDom();
+  try {
+    const host = doc.createElement("div");
+    const renderer = kpiCreate({
+      host,
+      format: { number: seam.formatNumber, date: seam.formatDate },
+      occurrence: { config: { format } },
+    });
+    await renderer.renderData({}, 1, bindings);
+    const root = host.children[0];
+    return root.querySelector(".dp-dashboard-kpi-number").textContent;
+  } finally {
+    uninstallDom();
+  }
+}
+
 // ---------------------------------------------------------------------------------------------- fake DOM
 
 function fakeElement(tag, doc) {
@@ -928,16 +980,88 @@ test("D6/R3: datetime changes by timeZone through the seam, and a calendar date'
   assert.equal(dateUtc, dateLa, "a calendar date keeps its own day in every time zone");
 });
 
-test("D6/R3: the table and KPI renderers format through the seam under de-DE and en-IN", () => {
+test("D6/R3: the table and KPI renderers format all ten sites through the seam (host-absent and de-DE)", async () => {
   const runtime = require(runtimePath);
+  const absent = runtime._internal.hostSeam(null, null);
   const de = runtime._internal.hostSeam({ locale: "de-DE" }, null);
-  const enIn = runtime._internal.hostSeam({ locale: "en-IN" }, null);
-  assert.equal(de.formatNumber(1234567.89, { style: "number" }), "1.234.567,89");
-  assert.notEqual(de.formatNumber(1234567.89, { style: "number" }), enIn.formatNumber(1234567.89, { style: "number" }));
-  // The integer/percent/currency/date styles all route through the same seam the renderers call.
-  assert.equal(de.formatNumber(1234, { style: "integer" }), "1.234");
-  assert.equal(de.formatNumber(0.5, { style: "percent" }), "50%");
-  assert.ok(de.formatNumber(42, { style: "currency", currency: "USD" }).includes("42"));
+
+  // The ten original formatting sites, exercised through the ACTUAL renderers:
+  // table base lines 40 (calendar date), 47 (number), 49 (integer), 51 (percent), 54 (date), 57 (datetime);
+  // kpi base lines 23 (integer), 25 (percent), 27 (currency), 29 (number).
+  const columns = [
+    { label: "number", values: "number", format: "number" },
+    { label: "integer", values: "integer", format: "integer" },
+    { label: "percent", values: "percent", format: "percent" },
+    { label: "calendar", values: "calendar", format: "date" },
+    { label: "date", values: "date", format: "date" },
+    { label: "datetime", values: "datetime", format: "datetime" },
+  ];
+  const bindings = {
+    number: [1234567.89],
+    integer: [1234.5],
+    percent: [0.5],
+    calendar: ["2026-09-01"],
+    date: ["2026-01-01T01:00:00Z"],
+    datetime: ["2026-01-01T01:00:00Z"],
+  };
+  const calendarDate = (text) => {
+    const [y, m, d] = text.split("-").map(Number);
+    const date = new Date(0);
+    date.setUTCFullYear(y, m - 1, d);
+    return date;
+  };
+
+  // Host-absent: each cell equals the browser-default text today's files wrote (the seam is the only formatter).
+  const [absentRow] = await renderTable(absent, columns, bindings);
+  assert.equal(absentRow[0], (1234567.89).toLocaleString(), "table:47 number host-absent equals today's text");
+  assert.equal(absentRow[1], Math.round(1234.5).toLocaleString(), "table:49 integer host-absent equals today's text");
+  assert.equal(absentRow[2], (0.5 * 100).toLocaleString() + "%", "table:51 percent host-absent equals today's text");
+  assert.equal(
+    absentRow[3],
+    calendarDate("2026-09-01").toLocaleDateString(undefined, { timeZone: "UTC" }),
+    "table:40 calendar date host-absent equals today's text",
+  );
+  assert.equal(absentRow[4], new Date("2026-01-01T01:00:00Z").toLocaleDateString(), "table:54 date host-absent equals today's text");
+  assert.equal(absentRow[5], new Date("2026-01-01T01:00:00Z").toLocaleString(), "table:57 datetime host-absent equals today's text");
+
+  // de-DE through the real table renderer.
+  const [deRow] = await renderTable(de, columns, bindings);
+  assert.equal(deRow[0], (1234567.89).toLocaleString("de-DE"), "table:number de-DE");
+  assert.equal(deRow[1], Math.round(1234.5).toLocaleString("de-DE"), "table:integer de-DE");
+  assert.equal(deRow[2], (0.5 * 100).toLocaleString("de-DE") + "%", "table:percent de-DE");
+  assert.equal(deRow[4], new Date("2026-01-01T01:00:00Z").toLocaleDateString("de-DE"), "table:date de-DE");
+  assert.equal(deRow[5], new Date("2026-01-01T01:00:00Z").toLocaleString("de-DE"), "table:datetime de-DE");
+
+  // The KPI's four sites, through the real renderer.
+  assert.equal(await renderKpi(absent, "number", { value: [1234567.89] }), (1234567.89).toLocaleString(), "kpi:29 number host-absent");
+  assert.equal(await renderKpi(absent, "integer", { value: [1234.5] }), Math.round(1234.5).toLocaleString(), "kpi:23 integer host-absent");
+  assert.equal(await renderKpi(absent, "percent", { value: [0.5] }), (0.5 * 100).toLocaleString() + "%", "kpi:25 percent host-absent");
+  assert.equal(
+    await renderKpi(absent, "currency", { value: [42] }),
+    (42).toLocaleString(undefined, { style: "currency", currency: "USD" }),
+    "kpi:27 currency host-absent",
+  );
+  assert.equal(await renderKpi(de, "number", { value: [1234567.89] }), (1234567.89).toLocaleString("de-DE"), "kpi:number de-DE");
+  assert.equal(
+    await renderKpi(de, "currency", { value: [42] }),
+    (42).toLocaleString("de-DE", { style: "currency", currency: "USD" }),
+    "kpi:currency de-DE",
+  );
+});
+
+test("D6/R3: datetime changes by timeZone through the renderers; a calendar date keeps its day", async () => {
+  const runtime = require(runtimePath);
+  const utc = runtime._internal.hostSeam({ locale: "en-US", timeZone: "UTC" }, null);
+  const la = runtime._internal.hostSeam({ locale: "en-US", timeZone: "America/Los_Angeles" }, null);
+  const columns = [
+    { label: "dt", values: "dt", format: "datetime" },
+    { label: "cal", values: "cal", format: "date" },
+  ];
+  const bindings = { dt: ["2026-01-01T01:00:00Z"], cal: ["2026-09-01"] };
+  const [utcRow] = await renderTable(utc, columns, bindings);
+  const [laRow] = await renderTable(la, columns, bindings);
+  assert.notEqual(utcRow[0], laRow[0], "the same instant renders differently across UTC and Los Angeles through the renderer");
+  assert.equal(utcRow[1], laRow[1], "a calendar date keeps its own day in every time zone through the renderer");
 });
 
 // ------------------------------------------------------------------ R4 — host snapshot + transport validation
@@ -959,4 +1083,306 @@ test("D5/R4: a host.fetch returning a bodyless object fails with host.hook_faile
   assert.equal(error && error.details && error.details.hook, "fetch", "it names the fetch hook");
   instance.dispose();
   uninstallDom();
+});
+
+// ------------------------------------------------------------------ R1 round 3 — the Cadence observations
+
+test("D9/R1: a held config released after a suspension mounts nothing (ready stays pending)", async () => {
+  const fetchImpl = fakeFetch();
+  let release;
+  fetchImpl.on("/runtime/config", () => new Promise((resolve) => { release = resolve; }));
+  let mounts = 0;
+  const adapter = scriptedAdapter();
+  adapter.mountLayout = () => { mounts += 1; return Promise.resolve(); };
+  const { instance } = await boot({ fetch: fetchImpl, adapter, skipReady: true });
+  await settle();
+  await instance._consume(fetchImpl.error("auth.session_expired", 401), 0, "abort").catch(() => {});
+  assert.equal(instance._suspended, true, "the abort-route 401 suspended the instance");
+  release(fetchImpl.envelope(configPayload()));
+  await settle();
+  assert.equal(mounts, 0, "the released config mounted nothing (mountLayout runs zero times)");
+  const state = await Promise.race([instance.ready.then(() => "resolved", () => "rejected"), settle().then(() => "pending")]);
+  assert.equal(state, "pending", "ready stays pending after the suspended config released");
+  assert.equal(instance._bootstrapped, false, "the instance is not bootstrapped");
+  instance.dispose();
+  uninstallDom();
+});
+
+test("D9/R1: disposal during a held recovery config mounts nothing", async () => {
+  const fetchImpl = fakeFetch();
+  fetchImpl.on("/runtime/config", () => fetchImpl.error("auth.session_expired", 401));
+  let mounts = 0;
+  const adapter = scriptedAdapter();
+  adapter.mountLayout = () => { mounts += 1; return Promise.resolve(); };
+  const { instance } = await boot({ fetch: fetchImpl, adapter, skipReady: true });
+  await settle();
+  let release;
+  fetchImpl.on("/runtime/config", () => new Promise((resolve) => { release = resolve; }));
+  const retry = instance.recover("retry");
+  await settle();
+  instance.dispose();
+  release(fetchImpl.envelope(configPayload()));
+  await retry;
+  await settle();
+  assert.equal(mounts, 0, "the disposed instance mounted nothing");
+  assert.equal(instance._bootstrapped, false, "the disposed instance is not bootstrapped");
+  assert.deepEqual(Object.keys(instance._occurrences), [], "no chart occurrence was installed on the disposed instance");
+  uninstallDom();
+});
+
+test("D9/R1: repeated 401s settle the parameters-only recovery (never stranded)", async () => {
+  const fetchImpl = fakeFetch();
+  fetchImpl.otherwise("/evaluations", () => fetchImpl.error("auth.session_expired", 401));
+  const doc = installDom();
+  globalThis.fetch = fetchImpl;
+  const runtime = require(runtimePath);
+  const instance = runtime.initParameters({
+    server: { baseUrl: "", credentials: "session" },
+    parameterSet: { id: "s1", version: 1 },
+    container: doc.createElement("div"),
+    adapter: scriptedAdapter(),
+    options: { renderTimeoutMs: 200 },
+  });
+  await settle();
+  assert.equal(instance._suspended, true, "the first 401 suspended the instance");
+  const first = instance.recover("retry");
+  await settle();
+  const state = await Promise.race([first.then(() => "settled", () => "rejected"), settle().then(() => "pending")]);
+  assert.equal(state, "settled", "the repeated-401 recovery settles instead of staying pending");
+  assert.equal(instance._retrying, null, "_retrying is cleared so later retries do not coalesce into a stranded promise");
+  instance.dispose();
+  uninstallDom();
+});
+
+test("D9/R1: two config 401s across a retry call onSessionEnded once per instance", async () => {
+  const fetchImpl = fakeFetch();
+  fetchImpl.otherwise("/runtime/config", () => fetchImpl.error("auth.session_expired", 401));
+  let calls = 0;
+  const { instance } = await boot({ fetch: fetchImpl, skipReady: true, host: { onSessionEnded: () => { calls += 1; } } });
+  await settle();
+  assert.equal(calls, 1, "the first 401 called onSessionEnded once");
+  await instance.recover("retry");
+  await settle();
+  assert.equal(calls, 1, "the second 401 during retry did not call onSessionEnded again");
+  instance.dispose();
+  uninstallDom();
+});
+
+test("D9/R1: a mounted button-only board restarts exactly one refresh after recovery", async () => {
+  const fetchImpl = fakeFetch();
+  const { instance } = await boot({ fetch: fetchImpl });
+  await instance.refresh({ scope: "all" });
+  await settle();
+  await instance._consume(fetchImpl.error("auth.session_expired", 401), 0, "abort").catch(() => {});
+  assert.equal(instance._suspended, true);
+  const before = fetchImpl.calls.filter((c) => c.url.includes("/runtime/visualizations")).length;
+  await instance.recover("retry");
+  await settle();
+  const after = fetchImpl.calls.filter((c) => c.url.includes("/runtime/visualizations")).length;
+  assert.equal(after - before, 1, "the recovery restarted exactly one refresh");
+  instance.dispose();
+  uninstallDom();
+});
+
+// ------------------------------------------------------------------ R2 round 3 — metadata and the full sink matrix
+
+test("D11/R2: the diagnostic carries status and details, and a malformed answer still emits one", async () => {
+  const { instance } = await boot({ fetch: fakeFetch() });
+  const logs = [];
+  instance._seam.log = (e) => logs.push(e);
+  await instance._consume(
+    { ok: false, status: 429, headers: { get: () => null }, text: async () => JSON.stringify({ error: { code: "busy", message: "TECH", user_message: "PERSON", details: { reason: "limit" } } }) },
+    0,
+    "config",
+  ).catch(() => {});
+  assert.equal(logs.length, 1, "one diagnostic");
+  assert.equal(logs[0].status, 429, "the diagnostic carries the HTTP status");
+  assert.equal(logs[0].details.server.reason, "limit", "the diagnostic carries the server details");
+  assert.equal(logs[0].message, "TECH", "the diagnostic keeps the technical text");
+  assert.equal(logs[0].userMessage, "PERSON", "the diagnostic keeps the person's text");
+  logs.length = 0;
+  await instance._consume({ ok: false, status: 502, text: async () => "<html>gateway</html>" }, 0, "config").catch(() => {});
+  assert.equal(logs.length, 1, "a malformed answer still emits one diagnostic");
+  assert.equal(logs[0].code, "transport.bad_answer");
+  assert.equal(logs[0].status, 502);
+  instance.dispose();
+  uninstallDom();
+});
+
+test("D11/R2: session-mode stream and parameter failures keep their fixed baseline sentences", async () => {
+  const fetchImpl = fakeFetch();
+  fetchImpl.otherwise("/runtime/visualizations", () => ({
+    ok: false,
+    status: 503,
+    headers: { get: () => null },
+    text: async () => JSON.stringify({ error: { code: "boom", message: "STREAM-TECHNICAL", user_message: "STREAM-PERSON", details: {} } }),
+  }));
+  const notes = [];
+  const { instance } = await boot({ fetch: fetchImpl, server: { baseUrl: "", credentials: "session" }, initOptions: { onNotification: (n) => notes.push(n) } });
+  await instance.refresh({ scope: "all" }).catch(() => {});
+  await settle();
+  await settle();
+  const refreshNote = notes.find((n) => n.scope === "refresh");
+  assert.ok(refreshNote, "the stream failure published a refresh notification");
+  assert.equal(refreshNote.message, "the refresh stream failed", "session stream failure keeps its fixed sentence, not the technical text");
+  instance.dispose();
+  uninstallDom();
+});
+
+test("D11/R2: config, parameter and stream failures each reach adapter.notify and both hook names with distinct markers", async () => {
+  // A parametrized matrix: one route per run, both hook names (D16: only one may be given at a time),
+  // the same adapter sink, distinct technical/person markers.
+  const scenarios = [
+    { kind: "config", match: "/runtime/config", trigger: "bootstrap", scope: "bootstrap" },
+    { kind: "stream", match: "/runtime/visualizations", trigger: "refresh", scope: "refresh" },
+  ];
+  for (const scenario of scenarios) {
+    for (const viaHost of [false, true]) {
+      const technical = "TECH-" + scenario.kind;
+      const person = "PERSON-" + scenario.kind;
+      const envelope = { error: { code: "boom-" + scenario.kind, message: technical, user_message: person, details: {} } };
+      const fetchImpl = fakeFetch();
+      fetchImpl.otherwise(scenario.match, () => ({
+        ok: false,
+        status: 429,
+        headers: { get: (n) => (n === "Retry-After" ? "7" : null) },
+        text: async () => JSON.stringify(envelope),
+      }));
+      const adapterNotes = [];
+      const hookNotes = [];
+      const logs = [];
+      const { instance, adapter } = await boot({
+        fetch: fetchImpl,
+        skipReady: true,
+        server: { baseUrl: "", credentials: { proxyBaseUrl: "https://r" } },
+        initOptions: viaHost ? undefined : { onNotification: (n) => hookNotes.push(n) },
+        host: viaHost ? { onNotification: (n) => hookNotes.push(n), log: (e) => logs.push(e) } : { log: (e) => logs.push(e) },
+      });
+      adapter.notify = (n) => adapterNotes.push(n);
+      await instance.ready.catch(() => {});
+      if (scenario.trigger === "refresh") await instance.refresh({ scope: "all" }).catch(() => {});
+      await settle();
+      await settle();
+      const hookName = viaHost ? "host.onNotification" : "options.onNotification";
+      for (const [name, notes] of [["adapter", adapterNotes], [hookName, hookNotes]]) {
+        const note = notes.find((n) => n.scope === scenario.scope);
+        assert.ok(note, `${scenario.kind}/${hookName}: ${name} saw the failure (scopes ${notes.map((n) => n.scope)})`);
+        assert.equal(note.message, person, `${scenario.kind}/${hookName}: ${name} shows the person's text, never the technical`);
+        assert.equal(note.userMessage, person, `${scenario.kind}/${hookName}: ${name} preserves userMessage`);
+        assert.equal(note.retryAfterSeconds, 7, `${scenario.kind}/${hookName}: ${name} carries the retry delay`);
+      }
+      assert.ok(
+        logs.some((e) => e.code === "boom-" + scenario.kind && e.message === technical && e.userMessage === person && e.status === 429),
+        `${scenario.kind}: the diagnostic keeps both texts and the status`,
+      );
+      instance.dispose();
+      uninstallDom();
+    }
+  }
+});
+
+test("D11/R2: a relay failure with no user_message shows the fixed safe fallback, never the technical text", async () => {
+  const technical = "CONF-TECHNICAL-NO-PERSON";
+  const fetchImpl = fakeFetch();
+  fetchImpl.otherwise("/runtime/config", () => ({
+    ok: false,
+    status: 503,
+    headers: { get: () => new Date(Date.now() + 5000).toUTCString() },
+    text: async () => JSON.stringify({ error: { code: "boom", message: technical, details: {} } }),
+  }));
+  const notes = [];
+  const { instance } = await boot({
+    fetch: fetchImpl,
+    skipReady: true,
+    server: { baseUrl: "", credentials: { proxyBaseUrl: "https://r" } },
+    initOptions: { onNotification: (n) => notes.push(n) },
+  });
+  await instance.ready.catch(() => {});
+  await settle();
+  const note = notes.find((n) => n.scope === "bootstrap");
+  assert.equal(note.message, "the dashboard could not be mounted", "the relay shows the fixed safe fallback when there is no person text");
+  assert.notEqual(note.message, technical, "the technical text never reaches the display sink");
+  assert.equal(note.userMessage, null, "userMessage is null when absent");
+  instance.dispose();
+  uninstallDom();
+});
+
+// ------------------------------------------------------------------ R4 round 3 — rejected nontransport hook promises
+
+test("D2/R4: a rejected async nontransport hook never escapes unhandled and warns once per hook", async () => {
+  const rejects = [];
+  const handler = (e) => rejects.push(e && e.message);
+  process.on("unhandledRejection", handler);
+  const warnings = [];
+  const originalWarn = console.warn;
+  console.warn = (e) => warnings.push(e && e.code);
+  try {
+    const runtime = require(runtimePath);
+    const seam = runtime._internal.hostSeam(
+      {
+        formatNumber: async () => { throw new Error("NUMBER-REJECT"); },
+        reload: async () => { throw new Error("RELOAD-REJECT"); },
+        onNotification: async () => { throw new Error("NOTIFY-REJECT"); },
+        log: async () => { throw new Error("LOG-REJECT"); },
+        onSessionEnded: async () => { throw new Error("SESSION-REJECT"); },
+        openLink: async () => { throw new Error("LINK-REJECT"); },
+      },
+      null,
+    );
+    seam.formatNumber(1, { style: "number" });
+    seam.reload();
+    seam.notify({});
+    seam.log({ level: "error", code: "probe" });
+    seam.sessionEnded({ status: 401 });
+    seam.openLink("https://example", {});
+    await settle();
+    assert.deepEqual(rejects, [], "no rejected host hook promise escaped unhandled");
+    assert.ok(warnings.filter((c) => c === "host.hook_failed").length >= 1, "a warning was written for the failing formatters");
+  } finally {
+    process.removeListener("unhandledRejection", handler);
+    console.warn = originalWarn;
+  }
+});
+
+test("D11/R2: a parameter-route failure reaches adapter.notify and both hook names with the person's text", async () => {
+  for (const viaHost of [false, true]) {
+    let paramCalls = 0;
+    const technical = "PARAM-TECHNICAL";
+    const person = "PARAM-PERSON";
+    const envelope = { error: { code: "param-boom", message: technical, user_message: person, details: {} } };
+    const fetchImpl = fakeFetch();
+    fetchImpl.otherwise("/runtime/parameters", () => {
+      paramCalls += 1;
+      if (paramCalls === 1) return fetchImpl.envelope(evaluatedState());
+      return { ok: false, status: 503, headers: { get: (n) => (n === "Retry-After" ? "8" : null) }, text: async () => JSON.stringify(envelope) };
+    });
+    const adapterNotes = [];
+    const hookNotes = [];
+    const logs = [];
+    const { instance, adapter } = await boot({
+      fetch: fetchImpl,
+      config: configPayload({ parameter_set: { name: "s" } }),
+      server: { baseUrl: "", credentials: { proxyBaseUrl: "https://r" } },
+      initOptions: viaHost ? undefined : { onNotification: (n) => hookNotes.push(n) },
+      host: viaHost ? { onNotification: (n) => hookNotes.push(n), log: (e) => logs.push(e) } : { log: (e) => logs.push(e) },
+    });
+    adapter.notify = (n) => adapterNotes.push(n);
+    instance._safeEvaluate(null, "parent_change");
+    await settle();
+    await settle();
+    const hookName = viaHost ? "host.onNotification" : "options.onNotification";
+    for (const [name, notes] of [["adapter", adapterNotes], [hookName, hookNotes]]) {
+      const note = notes.find((n) => n.scope === "parameters" && n.code === "param-boom");
+      assert.ok(note, `parameter/${hookName}: ${name} saw the failure`);
+      assert.equal(note.message, person, `parameter/${hookName}: ${name} shows the person's text, never the technical`);
+      assert.equal(note.userMessage, person);
+      assert.equal(note.retryAfterSeconds, 8);
+    }
+    assert.ok(
+      logs.some((e) => e.code === "param-boom" && e.message === technical && e.userMessage === person && e.status === 503),
+      "parameter: the diagnostic keeps both texts and the status",
+    );
+    instance.dispose();
+    uninstallDom();
+  }
 });

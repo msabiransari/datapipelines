@@ -207,56 +207,109 @@ class ClientLibraryEmbedBrowserTest : DashboardBrowserSuite() {
     }
 
     /**
-     * D13, in a real browser: a held refresh, then the pagehide transition on the container's own
-     * window — `persisted=true` posts no abort and leaves the instance usable, `persisted=false`
-     * posts that refresh's abort with `keepalive=true`, and dispose removes the listener.
+     * D13, in a real browser: a held, IDENTIFIED refresh, then the pagehide transition on the container's own
+     * window — `persisted=true` posts no abort for that refresh and leaves the instance usable, `persisted=false`
+     * posts THAT refresh's abort with `keepalive=true` (observed in the fetch init), and dispose removes the
+     * listener (observed directly on the window's listener count), so a later pagehide posts nothing.
      */
     private fun assertPagehideContract(
         page: Page,
         host: PageHost,
     ) {
         host.holdStream = true
-        page.evaluate("() => { window.__instance.refresh({ scope: 'all' }); }")
-        named(page, "a running refresh") {
-            page.waitForCondition { page.evaluate("() => Object.keys(window.__instance._refreshes).length >= 1") == true }
+        // Identify the ONE held refresh: capture its id, wait until it is running (minted and not ended).
+        val refreshId = page.evaluate("() => window.__instance.refresh({ scope: 'all' })") as String
+        named(page, "the held refresh $refreshId") {
+            page.waitForCondition {
+                page.evaluate("(id) => { var r = window.__instance._refreshes[id]; return !!r && !r.ended; }", refreshId) == true
+            }
         }
-        val abortsBeforePersisted = host.relayRequests.count { (label) -> label.contains("/abort") }
+        withClue("exactly one pagehide listener is registered on the container's window") {
+            page.evaluate("() => window.__pagehideListeners") shouldBe 1
+        }
+        val abortFragment = "/refreshes/$refreshId/abort"
+        val abortsForThis = { host.relayRequests.filter { (label) -> label.contains(abortFragment) } }
+
+        // persisted=true (kept for return) posts nothing for the held refresh.
         page.evaluate("() => { window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true })); }")
         page.waitForTimeout(300.0)
-        withClue("a persisted pagehide posts no abort") {
-            host.relayRequests.count { (label) -> label.contains("/abort") } shouldBe abortsBeforePersisted
-        }
+        withClue("a persisted pagehide posts no abort for the held refresh") { abortsForThis().shouldBeEmpty() }
         withClue("the instance stays usable after a persisted pagehide") {
             page.evaluate("() => !window.__instance._disposed") shouldBe true
         }
+
+        // persisted=false posts the held refresh's abort, with keepalive observed in the real fetch init.
         page.evaluate("() => { window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: false })); }")
-        named(page, "the pagehide abort") {
-            page.waitForCondition { host.relayRequests.count { (label) -> label.contains("/abort") } > abortsBeforePersisted }
+        named(page, "the pagehide abort of $refreshId") {
+            page.waitForCondition { abortsForThis().size >= 1 }
         }
-        withClue("leaving the page posted the abort") {
-            host.relayRequests.count { (label) -> label.contains("/abort") } shouldBeGreaterThanOrEqual abortsBeforePersisted + 1
+        withClue("leaving the page posted the held refresh's abort, not some other refresh's") {
+            abortsForThis().size shouldBeGreaterThanOrEqual 1
         }
         withClue("the abort carried keepalive (observed in the real fetch init)") {
             page.evaluate("() => window.__keepalive >= 1") shouldBe true
         }
+
+        // dispose removes the listener (observed directly on the window's count), so a further pagehide posts nothing.
+        val abortsAfterDispose = abortsForThis().size
         page.evaluate("() => { window.__instance.dispose(); }")
-        named(page, "the dispose abort") {
-            page.waitForCondition { host.relayRequests.count { (label) -> label.contains("/abort") } >= abortsBeforePersisted + 2 }
+        named(page, "the disposed instance's listener removal") {
+            page.waitForCondition { page.evaluate("() => window.__pagehideListeners === 0") == true }
         }
-        val abortsBeforeRemoval = host.relayRequests.count { (label) -> label.contains("/abort") }
         page.evaluate("() => { window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: false })); }")
         page.waitForTimeout(300.0)
-        withClue("the disposed instance's listener is removed, so a later pagehide posts nothing") {
-            host.relayRequests.count { (label) -> label.contains("/abort") } shouldBe abortsBeforeRemoval
+        withClue("the removed pagehide listener posts nothing") {
+            abortsForThis().size shouldBe abortsAfterDispose
         }
     }
 
     /**
-     * #1123 D14 — the library is loaded in the TOP document but the dashboard mounts in a same-origin
-     * iframe's distinct document: every card element is created from the container's own document, so
-     * the iframe's document holds the board and the loading page's document holds none of it. Mutating
-     * the dependency back to the loading page (a container in the top document) would move the cards
-     * there — the assertion is that they live in the iframe's document only.
+     * #1123 D13 (real navigation) — a held refresh, then a REAL cross-document navigation: the browser's own
+     * `pagehide` (persisted=false) fires and the keepalive abort of THAT refresh reaches the relay, observed by
+     * the abort's URL naming the held refresh id. No synthetic pagehide is dispatched here.
+     */
+    @Test
+    fun `the host hooks - a real navigation delivers the keepalive abort of the held refresh`() {
+        val root = ready("cl1123nav")
+        val board = seedEmbedBoard(root)
+        val key = mintDashboardKey("$root/boards")
+        val host = PageHost(cookie = "host_cookie=yes; Path=/", board = board, key = key)
+        host.policy = policy(host.origin)
+        val context = newBrowserContext()
+        try {
+            val page = context.newPage()
+            named(page, "the host's page at ${host.origin}$HOST_PAGE_PATH") { page.navigate("${host.origin}$HOST_PAGE_PATH") }
+            assertTilesDrawn(page)
+            host.holdStream = true
+            val refreshId = page.evaluate("() => window.__instance.refresh({ scope: 'all' })") as String
+            named(page, "the held refresh $refreshId") {
+                page.waitForCondition {
+                    page.evaluate("(id) => { var r = window.__instance._refreshes[id]; return !!r && !r.ended; }", refreshId) == true
+                }
+            }
+            val abortFragment = "/refreshes/$refreshId/abort"
+            page.navigate("about:blank")
+            val deadline = System.currentTimeMillis() + 10_000
+            while (host.relayRequests.none { (label) -> label.contains(abortFragment) } && System.currentTimeMillis() < deadline) {
+                Thread.sleep(100)
+            }
+            println("1123|nav|abort-delivered=${host.relayRequests.any { (label) -> label.contains(abortFragment) }}")
+            withClue("the held refresh's abort was delivered to the relay across a real navigation") {
+                host.relayRequests.any { (label) -> label.contains(abortFragment) } shouldBe true
+            }
+        } finally {
+            host.holdStream = false
+            context.close()
+            host.close()
+        }
+    }
+
+    /**
+     * D14, in a real browser: the library loads in the TOP document but mounts in a same-origin iframe's distinct
+     * document. Every card element is created from the container's OWN document (observed via the iframe document's
+     * createElement, and none via the top document's), and the composite takes requestAnimationFrame and ResizeObserver
+     * from the container's own window (observed via the iframe window's overridden members). The loading page's globals
+     * stay distinct: the top document creates only the iframe element itself.
      */
     @Test
     fun `the host hooks - the client mounts in a same-origin iframe's own document`() {
@@ -271,12 +324,20 @@ class ClientLibraryEmbedBrowserTest : DashboardBrowserSuite() {
             named(page, "the iframe host's page at ${host.origin}$HOST_IFRAME_PAGE_PATH") {
                 page.navigate("${host.origin}$HOST_IFRAME_PAGE_PATH")
             }
-            // The cards render inside the iframe's document, not the loading page's.
             val iframeCards = page.frameLocator("iframe").locator("article.dp-dashboard-card")
             named(page, "the cards in the iframe's own document") {
                 page.waitForCondition { iframeCards.count() >= 1 }
             }
-            println("1123|d14|cards|iframe=${iframeCards.count()} top=${page.locator("article.dp-dashboard-card").count()}")
+            withClue("every card element was created from the container's own document (the iframe's)") {
+                page.evaluate("() => window.__obs.created.filter((e) => e.tag === 'article').every((e) => e.owned)") shouldBe true
+            }
+            withClue("the loading page's document created no card (only the iframe element itself)") {
+                page.evaluate("() => !window.__obs.topCreated.includes('article')") shouldBe true
+            }
+            withClue("the composite took ResizeObserver from the container's own window") {
+                page.evaluate("() => window.__obs.resizeObserver >= 1") shouldBe true
+            }
+            println("1123|d14|created=${page.evaluate("() => window.__obs.created.map((e) => e.tag)")} topCreated=${page.evaluate("() => window.__obs.topCreated")} rAF=${page.evaluate("() => window.__obs.rAF")} resizeObserver=${page.evaluate("() => window.__obs.resizeObserver")}")
             withClue("every card was created from the container's own document (the iframe's)") {
                 iframeCards.count() shouldBeGreaterThanOrEqual 1
             }
@@ -438,6 +499,11 @@ class ClientLibraryEmbedBrowserTest : DashboardBrowserSuite() {
 
         private fun hostScript(): String =
             """window.__keepalive = 0;
+            window.__pagehideListeners = 0;
+            var _add = window.addEventListener.bind(window);
+            var _remove = window.removeEventListener.bind(window);
+            window.addEventListener = function (t, fn, opts) { if (t === 'pagehide') window.__pagehideListeners += 1; return _add(t, fn, opts); };
+            window.removeEventListener = function (t, fn, opts) { if (t === 'pagehide') window.__pagehideListeners -= 1; return _remove(t, fn, opts); };
             var container = document.getElementById("dashboard");
             var adapter = DatapipelinesDashboard.adapters(container);
             var instance = DatapipelinesDashboard.init({
@@ -465,10 +531,27 @@ class ClientLibraryEmbedBrowserTest : DashboardBrowserSuite() {
             </head><body><script src="$origin$HOST_IFRAME_SCRIPT_PATH"></script></body></html>"""
 
         private fun hostIframeScript(): String =
-            """var iframe = document.createElement("iframe");
+            """window.__obs = { created: [], topCreated: [], rAF: 0, resizeObserver: 0 };
+            // The TOP document's createElement — the board must never create a card through it.
+            var topCreate = document.createElement.bind(document);
+            document.createElement = function (tag) { window.__obs.topCreated.push(tag); return topCreate(tag); };
+            var iframe = document.createElement("iframe");
             iframe.style.cssText = "width:100%;height:640px;border:0;";
             document.body.appendChild(iframe);
             var idoc = iframe.contentDocument;
+            var iwin = iframe.contentWindow;
+            // The IFRAME's document.createElement — every board element must be created here, owned by idoc.
+            var iframeCreate = idoc.createElement.bind(idoc);
+            idoc.createElement = function (tag) {
+              var el = iframeCreate(tag);
+              window.__obs.created.push({ tag: tag, owned: el.ownerDocument === idoc });
+              return el;
+            };
+            // The IFRAME's window rAF and ResizeObserver — the composite must take both from the container's own window.
+            var iframeRaf = iwin.requestAnimationFrame.bind(iwin);
+            iwin.requestAnimationFrame = function (cb) { window.__obs.rAF += 1; return iframeRaf(cb); };
+            var iframeRO = iwin.ResizeObserver;
+            iwin.ResizeObserver = function (cb) { window.__obs.resizeObserver += 1; return new iframeRO(cb); };
             var container = idoc.createElement("div");
             idoc.body.appendChild(container);
             var adapter = DatapipelinesDashboard.adapters(container);
