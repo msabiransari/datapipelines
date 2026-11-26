@@ -61,7 +61,7 @@ const upstream = http.createServer((req, res) => {
 });
 
 /** Spawns the relay on `PORT=0` with the two required settings and any extra env; resolves {child, port, output}. */
-function startProxy(extraEnv = {}) {
+function startProxy(extraEnv = {}, scriptPath = PROXY_SCRIPT) {
   return new Promise((resolve, reject) => {
     const env = {
       ...process.env,
@@ -72,7 +72,7 @@ function startProxy(extraEnv = {}) {
       RELAY_ALLOWED_DASHBOARDS: "*",
       ...extraEnv,
     };
-    const child = spawn(process.execPath, [PROXY_SCRIPT], { env, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(process.execPath, [scriptPath], { env, stdio: ["ignore", "pipe", "pipe"] });
     const output = { text: "" };
     child.stderr.on("data", (d) => process.stderr.write(`[proxy] ${d}`));
     let settled = false;
@@ -173,7 +173,7 @@ function startProxyWithTelemetry(extraEnv = {}) {
   });
 }
 
-/** The relay's deadlines: elapsed time from the stated deadline to one second later, allowing 100 ms early (§4.5). */
+/** The relay's production deadlines: elapsed time from the stated deadline to one second later, allowing 100 ms early (§4.5). */
 function assertDeadline(actualMs, deadlineMs, label) {
   assert.ok(
     actualMs >= deadlineMs - 100,
@@ -182,6 +182,23 @@ function assertDeadline(actualMs, deadlineMs, label) {
   assert.ok(
     actualMs <= deadlineMs + 1000,
     `${label} fired too late at ${actualMs}ms (deadline ${deadlineMs}ms)`,
+  );
+}
+
+/**
+ * The shortened subsecond clocks: a late allowance proportional to the deadline, never the full
+ * second the production clocks get. A 300 ms clock that expired at 900 ms is a three-times-late
+ * failure and must be rejected, which the 1000 ms allowance would silently admit. The in-process
+ * fake-clock guards (below) carry no wall-clock tolerance at all; this is only for the socket cases.
+ */
+function assertShortDeadline(actualMs, deadlineMs, label, lateMs = 200) {
+  assert.ok(
+    actualMs >= deadlineMs - 100,
+    `${label} fired too early at ${actualMs}ms (deadline ${deadlineMs}ms)`,
+  );
+  assert.ok(
+    actualMs <= deadlineMs + lateMs,
+    `${label} fired too late at ${actualMs}ms (deadline ${deadlineMs}ms, allowance ${lateMs}ms)`,
   );
 }
 
@@ -203,6 +220,12 @@ function openStream(base, id = DASHBOARD) {
 const TRANSPORT_HEADERS = new Set(["connection", "date", "keep-alive", "transfer-encoding"]);
 function applicationHeaderNames(headers) {
   return Object.keys(headers).filter((h) => !TRANSPORT_HEADERS.has(h)).sort();
+}
+
+/** Request-side transport headers: host, connection, and a body framing header when a body is present. */
+const REQUEST_TRANSPORT_HEADERS = new Set(["host", "connection", "content-length", "transfer-encoding"]);
+function requestApplicationHeaderNames(headers) {
+  return Object.keys(headers).filter((h) => !REQUEST_TRANSPORT_HEADERS.has(h)).sort();
 }
 
 /**
@@ -745,7 +768,7 @@ test("R9: a redirect is not followed (502); headers that never arrive are a 504"
     const res = await fetch(base + `/api/v1/dashboards/${DASHBOARD}/runtime/config`);
     assert.equal(res.status, 504, "headers that never arrive are a 504");
     assert.equal((await res.json()).error.code, "proxy.upstream_timeout");
-    assertDeadline(performance.now() - started, 300, "the shortened headers clock");
+    assertShortDeadline(performance.now() - started, 300, "the shortened headers clock");
   } finally {
     await stopProxy(inst);
   }
@@ -766,7 +789,7 @@ test("R10: the whole-answer deadline for a non-stream route is its own clock, be
     const res = await fetch(preBase + `/api/v1/dashboards/${DASHBOARD}/runtime/config`);
     assert.equal(res.status, 504, "the answer deadline answers 504 before the headers arrive");
     assert.equal((await res.json()).error.code, "proxy.upstream_timeout");
-    assertDeadline(performance.now() - started, 300, "the pre-commit answer clock");
+    assertShortDeadline(performance.now() - started, 300, "the pre-commit answer clock");
   } finally {
     await stopProxy(pre);
   }
@@ -798,7 +821,7 @@ test("R10: the whole-answer deadline for a non-stream route is its own clock, be
     });
     const elapsed = performance.now() - started;
     assert.equal(endedNormally, false, "a trickling non-stream is cut, never ended normally");
-    assertDeadline(elapsed, 300, "the post-commit answer clock");
+    assertShortDeadline(elapsed, 300, "the post-commit answer clock");
   } finally {
     await stopProxy(post);
   }
@@ -968,12 +991,17 @@ test("R10,R17: idle silence and a downstream stall each cut the stream at the si
       const { endedNormally, cut } = await awaitStreamTermination(res);
       assert.equal(endedNormally, false, "a silent stream is cut, never ended normally");
       assert.equal(cut, true, "a silent stream is cut");
-      assertDeadline(performance.now() - started, 300, "the shortened silence clock");
+      assertShortDeadline(performance.now() - started, 300, "the shortened silence clock");
     }
 
-    // downstream stall: the upstream floods, the browser takes nothing → the stall clock cuts the
-    // stream at ~300 ms (the same RELAY_SILENCE_MS, since D3 has one clock for both §6 deadlines).
+    // downstream stall: the upstream floods, the browser takes NOTHING. A genuinely blocked
+    // downstream (no read at all, not even a discarded one) means the stall clock — not the silence
+    // clock, which is suspended while reads are paused — must cut the stream at ~300 ms. The cut is
+    // observed INDEPENDENTLY on the stub's side: the relay destroys the upstream request, so the
+    // stub sees its response close; the browser connection is never read from, so this cannot be
+    // satisfied by a reader that consumes the body (the old `awaitStreamTermination` helper did).
     reset();
+    let stallStubClosedAt = null;
     upstreamHandler = (req, res) => {
       res.writeHead(200, { "content-type": "text/event-stream" });
       const block = Buffer.alloc(1 << 20, 97);
@@ -988,15 +1016,25 @@ test("R10,R17: idle silence and a downstream stall each cut the stream at the si
         }
       };
       push();
-      res.on("close", () => {});
+      res.on("close", () => {
+        stallStubClosedAt = performance.now();
+      });
     };
     {
       const started = performance.now();
-      const { res } = await openStream(base);
-      const { endedNormally, cut } = await awaitStreamTermination(res, { timeoutMs: 3000 });
-      assert.equal(endedNormally, false, "a stalled reader is cut, never ended normally");
-      assert.equal(cut, true, "a stalled reader is cut");
-      assertDeadline(performance.now() - started, 300, "the shortened stall clock");
+      // Fire the stream and deliberately never read a byte: the response headers resolve, the body
+      // is left paused. The stall deadline is armed on the first write whose buffer is not drained.
+      const { req, res } = await openRawRequest(`${base}/api/v1/dashboards/${DASHBOARD}/runtime/visualizations`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: "{}",
+      });
+      assert.equal(res.statusCode, 200, "the stream started (headers arrived)");
+      // Poll the stub-side close: the relay's stall clock cuts the upstream at ~300 ms.
+      for (let i = 0; i < 150 && stallStubClosedAt === null; i++) await new Promise((r) => setTimeout(r, 20));
+      req.destroy();
+      assert.ok(stallStubClosedAt !== null, "the stub saw its request close (the relay cut the stalled stream)");
+      assertShortDeadline(stallStubClosedAt - started, 300, "the shortened stall clock");
     }
 
     // upstream breaks mid-stream: cut, no normal end.
@@ -1531,20 +1569,34 @@ test("S2,S3: GET and HEAD under empty and nonempty mounts, with the exact reques
         const body = await res.text();
         assert.equal(body, method === "HEAD" ? "" : "ok", `${method} body: HEAD has no body`);
       }
-      assert.equal(seen.length, 2, `${label} mount: exactly the GET and the HEAD`);
-      for (const entry of seen) {
-        // S3's exact set: Accept (as sent), Accept-Encoding: identity, and nothing else — no key,
-        // no cookie, no Content-Type on a GET/HEAD.
+      // A conditional request carries If-None-Match in addition, and nothing else.
+      await fetch(base + requestPath, { headers: { accept: "text/javascript", "if-none-match": '"v1"' } });
+      assert.equal(seen.length, 3, `${label} mount: GET, HEAD and one conditional request`);
+      for (const entry of seen.slice(0, 2)) {
+        // S3's EXACT application-header set, with transport framing (host, connection, any body
+        // length) accounted for explicitly: Accept-Encoding: identity and the Accept the browser
+        // sent — never the key, a cookie or a Content-Type on a GET/HEAD. A named-key check would
+        // miss an unexpected extra header.
+        assert.deepEqual(
+          requestApplicationHeaderNames(entry.headers),
+          ["accept", "accept-encoding"],
+          `${label}: the complete S3 request header set`,
+        );
         assert.equal(entry.headers["accept"], "text/javascript", "Accept travelled up as sent");
         assert.equal(entry.headers["accept-encoding"], "identity", "Accept-Encoding: identity is set");
         assert.equal(entry.headers["dp-api-key"], undefined, "no key on a file request");
         assert.equal(entry.headers["cookie"], undefined, "no cookie on a file request");
-        assert.equal(entry.headers["if-none-match"], undefined, "no If-None-Match unless the browser sent it");
         assert.equal(entry.headers["content-type"], undefined, "no Content-Type on a GET/HEAD");
       }
+      assert.equal(seen[2].headers["if-none-match"], '"v1"', "the conditional request carried If-None-Match");
+      assert.deepEqual(
+        requestApplicationHeaderNames(seen[2].headers),
+        ["accept", "accept-encoding", "if-none-match"],
+        "the conditional request's complete S3 set adds If-None-Match",
+      );
       assert.deepEqual(
         seen.map((s) => s.url),
-        ["/js/datapipelines.js", "/js/datapipelines.js"],
+        ["/js/datapipelines.js", "/js/datapipelines.js", "/js/datapipelines.js"],
         "the mount was stripped and the path kept",
       );
     } finally {
@@ -1552,6 +1604,42 @@ test("S2,S3: GET and HEAD under empty and nonempty mounts, with the exact reques
     }
   }
 });
+
+test("S3: an extra file-request header the relay adds fails the exact-set guard (negative control)", async () => {
+  // The exact-set guard above compares the COMPLETE application-header set, so an unexpected
+  // header the relay itself adds must break it. This spawns the mutated source (the header build
+  // lives in `handle`, so the in-process harness cannot reach it) and shows the upstream sees the
+  // extra header — the delivered guard's `deepEqual([...], ["accept", "accept-encoding"])` fails.
+  reset();
+  const original = fs.readFileSync(PROXY_SCRIPT, "utf8");
+  const planted = original.replace(
+    'const headers = { "accept-encoding": "identity" };',
+    'const headers = { "accept-encoding": "identity", "x-fixture-unexpected": "control" };',
+  );
+  assert.notEqual(planted, original, "the mutation changed the source");
+  const scriptPath = path.join(os.tmpdir(), `relay-s3-control-${crypto.randomUUID()}.mjs`);
+  fs.writeFileSync(scriptPath, planted);
+  const inst = await startProxy(clientFilesEnv(), scriptPath);
+  const base = `http://127.0.0.1:${inst.port}`;
+  try {
+    upstreamHandler = (req, res) => {
+      res.writeHead(200, { "content-type": "text/plain", "content-length": "2" });
+      res.end("ok");
+    };
+    await fetch(base + "/js/datapipelines.js", { headers: { accept: "text/javascript" } });
+    assert.equal(seen.length, 1, "the file request reached the upstream");
+    assert.equal(seen[0].headers["x-fixture-unexpected"], "control", "the extra header travelled upstream");
+    assert.notDeepEqual(
+      requestApplicationHeaderNames(seen[0].headers),
+      ["accept", "accept-encoding"],
+      "the complete-set guard fails against the extra header",
+    );
+  } finally {
+    await stopProxy(inst);
+    fs.rmSync(scriptPath, { force: true });
+  }
+});
+
 
 test("S2: the theme-name and font-segment boundaries are enforced at min, max and one past each", async () => {
   reset();
@@ -1697,7 +1785,7 @@ test("S5: a file whose upstream never answers is cut by the answer clock (R9/R10
     const res = await fetch(base + "/js/datapipelines.js");
     assert.equal(res.status, 504, "a file whose headers never arrive is a 504");
     assert.equal((await res.json()).error.code, "proxy.upstream_timeout");
-    assertDeadline(performance.now() - started, 300, "the file headers clock");
+    assertShortDeadline(performance.now() - started, 300, "the file headers clock");
   } finally {
     await stopProxy(inst);
   }
@@ -1820,10 +1908,14 @@ function makeRelayHarness(sourceOverride) {
     const res = new EventEmitter();
     Object.assign(res, {
       destroyed: false, headersSent: false, writableEnded: false, writableLength: 0,
-      heads: 0, ends: 0, status: null, bytesWritten: 0, accepts: true,
+      heads: 0, ends: 0, status: null, bytesWritten: 0, accepts: true, chunks: [],
       writeHead(status) { this.heads++; this.status = status; this.headersSent = true; },
       flushHeaders() {},
       write(chunk) {
+        // Record the actual bytes handed to the transport in write order: `chunks` is the ordered
+        // payload the downstream receives, independent of the accept/drain accounting, so an
+        // ordered-payload assertion can catch corruption, duplication or reordering by the relay.
+        this.chunks.push(chunk);
         if (this.accepts) { this.bytesWritten += chunk.length; return true; }
         this.writableLength += chunk.length;
         return false;
@@ -1897,9 +1989,13 @@ function heldResponse({ chunk = null } = {}) {
   };
 }
 
-/** A fake upstream flood: `totalBytes` in `chunkSize` chunks, counting reads, one chunk buffered. */
+/** A fake upstream flood: `totalBytes` in `chunkSize` chunks, counting reads, one chunk buffered.
+ * Each chunk is filled with its own distinct byte (the chunk index mod 256), so the downstream can
+ * be compared byte-for-byte in order — identical chunks would let corruption, duplication or
+ * reordering hide behind a byte-count check. */
 function floodResponse(totalBytes, chunkSize) {
   let pulled = 0;
+  let index = 0;
   return {
     statusCode: 200, headers: {}, destroyed: false, reads: 0, readableLength: 0,
     destroy() { this.destroyed = true; },
@@ -1909,10 +2005,24 @@ function floodResponse(totalBytes, chunkSize) {
         pulled += n;
         this.reads += 1;
         this.readableLength = n;
-        yield Buffer.alloc(n, 65);
+        yield Buffer.alloc(n, index++ & 0xff);
       }
     },
   };
+}
+
+/** The byte-exact payload `floodResponse` is expected to deliver: chunk i is all byte i (mod 256). */
+function expectedNumberedPayload(totalBytes, chunkSize) {
+  const out = Buffer.alloc(totalBytes);
+  let offset = 0;
+  let index = 0;
+  while (offset < totalBytes) {
+    const n = Math.min(chunkSize, totalBytes - offset);
+    out.fill(index & 0xff, offset, offset + n);
+    offset += n;
+    index += 1;
+  }
+  return out;
 }
 
 test("R9: a timeout finalizes once, discards a mocked late callback, and a healthy request follows (runtime and files)", async () => {
@@ -1945,35 +2055,39 @@ test("R9: a timeout finalizes once, discards a mocked late callback, and a healt
   }
 });
 
-for (const phase of ["connecting", "headers", "blocked-read", "drain"]) {
-  test(`R16: a disconnect during ${phase} releases the slot, cancels timers, and the same instance admits a replacement`, async () => {
-    const h = makeRelayHarness();
-    const first = h.begin({ stream: true, accepts: phase === "drain" ? false : true });
-    if (phase !== "connecting") first.connect();
-    if (phase === "blocked-read") {
-      first.req.callback(heldResponse());
+for (const kind of ["runtime", "file"]) {
+  for (const phase of ["connecting", "headers", "blocked-read", "drain"]) {
+    test(`R16: a ${kind} disconnect during ${phase} releases the slot, cancels timers, and the same instance admits a replacement`, async () => {
+      const h = makeRelayHarness();
+      const stream = kind === "runtime";
+      const route = stream ? "visualizations" : "file";
+      const first = h.begin({ stream, route, accepts: phase === "drain" ? false : true });
+      if (phase !== "connecting") first.connect();
+      if (phase === "blocked-read") {
+        first.req.callback(heldResponse());
+        await flushMicrotasks();
+      } else if (phase === "drain") {
+        first.req.callback(heldResponse({ chunk: Buffer.alloc(65536) }));
+        await flushMicrotasks();
+      }
+      first.res.destroy();
+      await first.done;
       await flushMicrotasks();
-    } else if (phase === "drain") {
-      first.req.callback(heldResponse({ chunk: Buffer.alloc(65536) }));
-      await flushMicrotasks();
-    }
-    first.res.destroy();
-    await first.done;
-    await flushMicrotasks();
-    assert.equal(first.req.destroyed, true, `${phase}: the upstream is destroyed`);
-    assert.equal(h.api.slots(), 0, `${phase}: the slot is released`);
-    assert.equal(h.logs.length, 1, `${phase}: exactly one terminal log`);
-    assert.equal(h.logs[0].left, true, `${phase}: the log records the browser left`);
-    assert.equal(h.timers.size, 0, `${phase}: no live timers`);
-    assert.equal(first.res.listenerCount("drain"), 0, `${phase}: no residual drain waiter`);
-    // Same instance: a replacement stream is admitted and ends cleanly.
-    const replacement = h.begin({ stream: true });
-    replacement.connect();
-    replacement.req.callback(emptyResponse());
-    await replacement.done;
-    assert.equal(replacement.res.status, 200, `${phase}: the replacement is admitted`);
-    assert.equal(h.api.slots(), 0, `${phase}: the replacement releases its slot`);
-  });
+      assert.equal(first.req.destroyed, true, `${kind}/${phase}: the upstream is destroyed`);
+      assert.equal(h.api.slots(), 0, `${kind}/${phase}: the slot is released`);
+      assert.equal(h.logs.length, 1, `${kind}/${phase}: exactly one terminal log`);
+      assert.equal(h.logs[0].left, true, `${kind}/${phase}: the log records the browser left`);
+      assert.equal(h.timers.size, 0, `${kind}/${phase}: no live timers`);
+      assert.equal(first.res.listenerCount("drain"), 0, `${kind}/${phase}: no residual drain waiter`);
+      // Same instance: a replacement is admitted and ends cleanly (a stream for runtime, a file request for files).
+      const replacement = h.begin({ stream, route });
+      replacement.connect();
+      replacement.req.callback(emptyResponse());
+      await replacement.done;
+      assert.equal(replacement.res.status, 200, `${kind}/${phase}: the replacement is admitted`);
+      assert.equal(h.api.slots(), 0, `${kind}/${phase}: the replacement releases its slot`);
+    });
+  }
 }
 
 test("R18,R10: downstream write progress restarts the stall deadline before a full drain", async () => {
@@ -2009,7 +2123,128 @@ test("R18,R10: a completely stalled downstream is cut at the stall deadline", as
   assert.equal(h.timers.size, 0, "no live timers");
 });
 
-test("R18: a bounded controlled fixture stops upstream reads at the budget and completes in order after resume", async () => {
+test("R18,R10: repeated partial progress keeps the pending drain alive past 60 s, then the deadline still cuts after the last progress", async () => {
+  const h = makeRelayHarness();
+  const first = h.begin({ stream: true, accepts: false });
+  first.connect();
+  first.req.callback(heldResponse({ chunk: Buffer.alloc(65536) }));
+  await flushMicrotasks();
+  try {
+    h.advance(50000);
+    first.res.drain(16384); // 16 KiB progress, the drain stays pending (48 KiB left)
+    h.advance(50000);
+    first.res.drain(16384); // further progress, the drain stays pending (32 KiB left)
+    h.advance(59999);
+    assert.equal(first.res.destroyed, false, "no cut before 60 s after the last progress");
+    h.advance(1001); // one polling observation allowance: the cut lands a poll after 60 s from progress
+    assert.equal(first.res.destroyed, true, "must cut 60 s after the last observed progress");
+    await first.done;
+    await flushMicrotasks();
+    assert.equal(h.api.slots(), 0, "the slot is released");
+    assert.equal(h.logs.length, 1, "exactly one terminal log");
+    assert.equal(h.timers.size, 0, "no live timers");
+  } finally {
+    first.res.destroy();
+    await first.done;
+    await flushMicrotasks();
+  }
+});
+
+test("R18,R10: a full drain resumes the upstream silence deadline (independent fake clock)", async () => {
+  const h = makeRelayHarness();
+  const first = h.begin({ stream: true, accepts: false });
+  first.connect();
+  first.req.callback(heldResponse({ chunk: Buffer.alloc(65536) }));
+  await flushMicrotasks();
+  try {
+    h.advance(50000);
+    first.res.drain(32768); // 32 KiB progress, drain still pending
+    h.advance(50000);
+    first.res.drain(); // full drain: the pump resumes the upstream read and re-arms silence
+    await flushMicrotasks();
+    h.advance(59999);
+    assert.equal(first.res.destroyed, false, "the resumed read has its own 60 s silence deadline");
+    h.advance(1);
+    assert.equal(first.res.destroyed, true, "resumed upstream silence cuts after 60 s");
+    await first.done;
+    await flushMicrotasks();
+    assert.equal(h.timers.size, 0, "no live timers");
+  } finally {
+    first.res.destroy();
+    await first.done;
+    await flushMicrotasks();
+  }
+});
+
+test("R18,R10: a permanently cancelled progress restart fails the final-expiry guard (negative control)", async () => {
+  // Plant: replace the progress restart in the drain sampler with clearing the stall timer, so
+  // progress no longer re-arms the deadline. The stream never expires after its first progress —
+  // the guard's "must cut 60 s after the last progress" assertion must catch this.
+  const planted = loadRelaySource().replace("              armStall();", "              clearTimeout(stallTimer);");
+  assert.notEqual(planted, loadRelaySource(), "the mutation changed the source");
+  const h = makeRelayHarness(planted);
+  const first = h.begin({ stream: true, accepts: false });
+  first.connect();
+  first.req.callback(heldResponse({ chunk: Buffer.alloc(65536) }));
+  await flushMicrotasks();
+  try {
+    h.advance(50000);
+    first.res.drain(16384);
+    h.advance(50000);
+    first.res.drain(16384);
+    h.advance(59999 + 1001); // past 60 s after the last progress
+    assert.equal(first.res.destroyed, false, "the cancelled restart never expires the stream");
+  } finally {
+    first.res.destroy();
+    await first.done;
+    await flushMicrotasks();
+  }
+});
+
+/** Runs the silence-clock scenario against `sourceOverride` and asserts the exact cut point. */
+async function silenceClockScenario(sourceOverride) {
+  const h = makeRelayHarness(sourceOverride);
+  const r = h.begin({ stream: true, accepts: true });
+  r.connect();
+  r.req.callback(heldResponse({ chunk: Buffer.from("x") }));
+  await flushMicrotasks();
+  try {
+    h.advance(59999);
+    assert.equal(r.res.destroyed, false, "no cut before 60 s of eligible silence");
+    h.advance(1);
+    assert.equal(r.res.destroyed, true, "cut at 60 s of eligible silence");
+    await r.done;
+    await flushMicrotasks();
+    assert.equal(h.timers.size, 0, "no live timers");
+  } finally {
+    r.res.destroy();
+    await r.done;
+    await flushMicrotasks();
+  }
+}
+
+test("R10: the stream silence clock cuts at 60 s of eligible idle from the last byte (independent fake clock)", () =>
+  silenceClockScenario());
+
+test("R10: an early silence-clock mutation fails the deadline guard (negative control)", async () => {
+  const planted = loadRelaySource().replace(
+    "      silenceTimer = setTimeout(() => cut(), silenceMs);",
+    "      silenceTimer = setTimeout(() => cut(), Math.floor(silenceMs / 4));",
+  );
+  assert.notEqual(planted, loadRelaySource(), "the mutation changed the source");
+  await assert.rejects(() => silenceClockScenario(planted), /no cut before 60 s of eligible silence/);
+});
+
+test("R10: a late silence-clock mutation fails the deadline guard (negative control)", async () => {
+  const planted = loadRelaySource().replace(
+    "      silenceTimer = setTimeout(() => cut(), silenceMs);",
+    "      silenceTimer = setTimeout(() => cut(), silenceMs * 3);",
+  );
+  assert.notEqual(planted, loadRelaySource(), "the mutation changed the source");
+  await assert.rejects(() => silenceClockScenario(planted), /cut at 60 s of eligible silence/);
+});
+
+test("R18: a bounded controlled fixture stops upstream reads at the budget and delivers the exact numbered payload after resume", async () => {
   const h = makeRelayHarness();
   const totalBytes = 8 * 1024 * 1024;
   const chunkSize = 64 * 1024;
@@ -2028,12 +2263,65 @@ test("R18: a bounded controlled fixture stops upstream reads at the budget and c
   assert.equal(flood.reads, totalBytes / chunkSize, "the relay pulled every chunk after resume");
   assert.equal(first.res.bytesWritten, totalBytes, "every byte reached the downstream, in order");
   assert.equal(first.res.ends, 1, "the stream ended normally");
+  // The ACTUAL ordered payload, not just its length: byte-for-byte the numbered sequence. This
+  // catches corruption (a wrong byte), duplication (extra bytes) and reordering (a byte out of
+  // place), none of which a read/write count can see.
+  const received = Buffer.concat(first.res.chunks);
+  assert.equal(received.length, totalBytes, "the received payload is the full length");
+  assert.ok(
+    received.equals(expectedNumberedPayload(totalBytes, chunkSize)),
+    "the received bytes are the exact numbered sequence, in order — no corruption, duplication or reordering",
+  );
   // The relay's own retained-buffer accounting, direct from its telemetry: <= 1 MiB.
   assert.equal(h.telemetry.length, 1, "one telemetry line for the stream");
   const line = h.telemetry[0];
   assert.ok(line.retained_hwm <= 1 * 1024 * 1024, `retained_hwm ${line.retained_hwm} > 1 MiB`);
   assert.ok(line.read_bytes === totalBytes, "the telemetry counts the full read");
   assert.ok(line.written_bytes === totalBytes, "the telemetry counts the full write");
+});
+
+test("R18: a relay that corrupts the payload fails the exact-sequence guard (negative control)", async () => {
+  // Plant: replace every forwarded chunk with equal-length different bytes. The byte-exact ordered
+  // comparison must fail, though the read/write counts (which the old guard checked) would not.
+  const planted = loadRelaySource().replace(
+    "if (res.write(chunk)) {",
+    "if (res.write(Buffer.alloc(chunk.length, 66))) {",
+  );
+  assert.notEqual(planted, loadRelaySource(), "the mutation changed the source");
+  const h = makeRelayHarness(planted);
+  const totalBytes = 8 * 1024 * 1024;
+  const chunkSize = 64 * 1024;
+  const flood = floodResponse(totalBytes, chunkSize);
+  const first = h.begin({ stream: true, accepts: false });
+  first.connect();
+  first.req.callback(flood);
+  await flushMicrotasks();
+  first.res.accepts = true;
+  first.res.drain();
+  await first.done;
+  // The byte count is unchanged (so a count-only check stays green), but the ordered payload is not.
+  assert.equal(first.res.bytesWritten, totalBytes, "the byte count is unchanged under corruption");
+  assert.ok(
+    !Buffer.concat(first.res.chunks).equals(expectedNumberedPayload(totalBytes, chunkSize)),
+    "the corrupt payload differs from the exact sequence (the guard catches it)",
+  );
+});
+
+test("R18: the exact-sequence comparison rejects duplication and reordering, not only corruption", async () => {
+  // The ordered-payload assertion is `Buffer.equals` against the numbered sequence. This shows the
+  // comparison itself is sensitive to all three failure modes: a duplicated chunk, a reordered
+  // chunk, and a corrupted chunk each differ from the expected sequence.
+  const chunkSize = 4;
+  const expected = expectedNumberedPayload(8, chunkSize); // bytes 0,0,0,0, 1,1,1,1
+  const c0 = Buffer.alloc(chunkSize, 0);
+  const c1 = Buffer.alloc(chunkSize, 1);
+  // Corruption: the first chunk's bytes are wrong.
+  assert.ok(!Buffer.concat([Buffer.alloc(chunkSize, 7), c1]).equals(expected), "corruption is caught");
+  // Duplication: chunk 0 twice — wrong length and wrong bytes at the tail.
+  assert.ok(!Buffer.concat([c0, c0]).equals(expected), "duplication is caught");
+  // Reordering: chunk 1 then chunk 0 — same length, bytes out of place.
+  assert.ok(!Buffer.concat([c1, c0]).equals(expected), "reordering is caught");
+  assert.ok(Buffer.concat([c0, c1]).equals(expected), "the in-order sequence matches");
 });
 
 test("R18: a relay that ignores backpressure keeps reading and fails the stopped-reads guard", async () => {
