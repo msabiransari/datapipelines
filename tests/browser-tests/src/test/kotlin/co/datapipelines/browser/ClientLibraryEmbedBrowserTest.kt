@@ -24,6 +24,7 @@ import java.net.http.HttpRequest
 import java.net.http.HttpResponse
 import java.time.Duration
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.Executors
 
 /**
  * **The embedding example draws on a page of ANOTHER origin with the client library** (#1064 A.5, D9; design record
@@ -197,51 +198,56 @@ class ClientLibraryEmbedBrowserTest : DashboardBrowserSuite() {
             withClue("the relay saw the host's requestHeaders marker on the POSTs") {
                 posts.any { (_, headers) -> headers.any { (k, v) -> k.lowercase() == "x-host-marker" && v == "present" } } shouldBe true
             }
-
-            // D13 — hold the refresh so one is deterministically running, then drive the pagehide
-            // transition on the container's own window.
-            host.holdStream = true
-            page.evaluate("() => { window.__instance.refresh({ scope: 'all' }); }")
-            named(page, "a running refresh") {
-                page.waitForCondition { page.evaluate("() => Object.keys(window.__instance._refreshes).length >= 1") == true }
-            }
-            // persisted=true (bfcache keep) posts NO abort and leaves the instance usable.
-            val abortsBeforePersisted = host.relayRequests.count { (label) -> label.contains("/abort") }
-            page.evaluate("() => { window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true })); }")
-            page.waitForTimeout(300.0)
-            withClue("a persisted pagehide posts no abort") {
-                host.relayRequests.count { (label) -> label.contains("/abort") } shouldBe abortsBeforePersisted
-            }
-            withClue("the instance stays usable after a persisted pagehide") {
-                page.evaluate("() => !window.__instance._disposed") shouldBe true
-            }
-            // persisted=false posts that refresh's abort with keepalive.
-            page.evaluate("() => { window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: false })); }")
-            named(page, "the pagehide abort") {
-                page.waitForCondition { host.relayRequests.count { (label) -> label.contains("/abort") } > abortsBeforePersisted }
-            }
-            withClue("leaving the page posted the abort") {
-                host.relayRequests.count { (label) -> label.contains("/abort") } shouldBeGreaterThanOrEqual abortsBeforePersisted + 1
-            }
-            withClue("the abort carried keepalive (observed in the real fetch init)") {
-                page.evaluate("() => window.__keepalive >= 1") shouldBe true
-            }
-            // Dispose removes the listener. Its own keepalive abort (for the still-running refresh)
-            // also arrives; wait for it, then a further pagehide posts nothing new.
-            page.evaluate("() => { window.__instance.dispose(); }")
-            named(page, "the dispose abort") {
-                page.waitForCondition { host.relayRequests.count { (label) -> label.contains("/abort") } >= abortsBeforePersisted + 2 }
-            }
-            val abortsBeforeRemoval = host.relayRequests.count { (label) -> label.contains("/abort") }
-            page.evaluate("() => { window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: false })); }")
-            page.waitForTimeout(300.0)
-            withClue("the disposed instance's listener is removed, so a later pagehide posts nothing") {
-                host.relayRequests.count { (label) -> label.contains("/abort") } shouldBe abortsBeforeRemoval
-            }
+            assertPagehideContract(page, host)
         } finally {
             host.holdStream = false
             context.close()
             host.close()
+        }
+    }
+
+    /**
+     * D13, in a real browser: a held refresh, then the pagehide transition on the container's own
+     * window — `persisted=true` posts no abort and leaves the instance usable, `persisted=false`
+     * posts that refresh's abort with `keepalive=true`, and dispose removes the listener.
+     */
+    private fun assertPagehideContract(
+        page: Page,
+        host: PageHost,
+    ) {
+        host.holdStream = true
+        page.evaluate("() => { window.__instance.refresh({ scope: 'all' }); }")
+        named(page, "a running refresh") {
+            page.waitForCondition { page.evaluate("() => Object.keys(window.__instance._refreshes).length >= 1") == true }
+        }
+        val abortsBeforePersisted = host.relayRequests.count { (label) -> label.contains("/abort") }
+        page.evaluate("() => { window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true })); }")
+        page.waitForTimeout(300.0)
+        withClue("a persisted pagehide posts no abort") {
+            host.relayRequests.count { (label) -> label.contains("/abort") } shouldBe abortsBeforePersisted
+        }
+        withClue("the instance stays usable after a persisted pagehide") {
+            page.evaluate("() => !window.__instance._disposed") shouldBe true
+        }
+        page.evaluate("() => { window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: false })); }")
+        named(page, "the pagehide abort") {
+            page.waitForCondition { host.relayRequests.count { (label) -> label.contains("/abort") } > abortsBeforePersisted }
+        }
+        withClue("leaving the page posted the abort") {
+            host.relayRequests.count { (label) -> label.contains("/abort") } shouldBeGreaterThanOrEqual abortsBeforePersisted + 1
+        }
+        withClue("the abort carried keepalive (observed in the real fetch init)") {
+            page.evaluate("() => window.__keepalive >= 1") shouldBe true
+        }
+        page.evaluate("() => { window.__instance.dispose(); }")
+        named(page, "the dispose abort") {
+            page.waitForCondition { host.relayRequests.count { (label) -> label.contains("/abort") } >= abortsBeforePersisted + 2 }
+        }
+        val abortsBeforeRemoval = host.relayRequests.count { (label) -> label.contains("/abort") }
+        page.evaluate("() => { window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: false })); }")
+        page.waitForTimeout(300.0)
+        withClue("the disposed instance's listener is removed, so a later pagehide posts nothing") {
+            host.relayRequests.count { (label) -> label.contains("/abort") } shouldBe abortsBeforeRemoval
         }
     }
 
@@ -311,7 +317,7 @@ class ClientLibraryEmbedBrowserTest : DashboardBrowserSuite() {
         init {
             // A held stream blocks its handler thread; a cached pool lets the abort and every other
             // request reach the relay while one stream is held.
-            server.executor = java.util.concurrent.Executors.newCachedThreadPool()
+            server.executor = Executors.newCachedThreadPool()
             server.createContext("/") { exchange ->
                 try {
                     answer(exchange)
