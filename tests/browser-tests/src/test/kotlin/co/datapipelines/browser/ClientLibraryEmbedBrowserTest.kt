@@ -258,7 +258,9 @@ class ClientLibraryEmbedBrowserTest : DashboardBrowserSuite() {
         val context = newBrowserContext()
         try {
             val page = context.newPage()
-            named(page, "the iframe host's page at ${host.origin}$HOST_IFRAME_PAGE_PATH") { page.navigate("${host.origin}$HOST_IFRAME_PAGE_PATH") }
+            named(page, "the iframe host's page at ${host.origin}$HOST_IFRAME_PAGE_PATH") {
+                page.navigate("${host.origin}$HOST_IFRAME_PAGE_PATH")
+            }
             // The cards render inside the iframe's document, not the loading page's.
             val iframeCards = page.frameLocator("iframe").locator("article.dp-dashboard-card")
             named(page, "the cards in the iframe's own document") {
@@ -318,25 +320,31 @@ class ClientLibraryEmbedBrowserTest : DashboardBrowserSuite() {
                 relay(exchange)
                 return
             }
-            val (body, contentType) =
-                when (exchange.requestURI.rawPath) {
-                    PAGE_PATH -> examplePage(origin) to "text/html; charset=utf-8"
-                    SCRIPT_PATH -> exampleFile("embed.js") to "text/javascript; charset=utf-8"
-                    HOST_PAGE_PATH -> hostPage().toByteArray(Charsets.UTF_8) to "text/html; charset=utf-8"
-                    HOST_SCRIPT_PATH -> hostScript().toByteArray(Charsets.UTF_8) to "text/javascript; charset=utf-8"
-                    HOST_IFRAME_PAGE_PATH -> hostIframePage().toByteArray(Charsets.UTF_8) to "text/html; charset=utf-8"
-                    HOST_IFRAME_SCRIPT_PATH -> hostIframeScript().toByteArray(Charsets.UTF_8) to "text/javascript; charset=utf-8"
-                    else -> null to "text/plain; charset=utf-8"
-                }
+            val path = exchange.requestURI.rawPath
+            val (body, contentType) = asset(path)
             exchange.responseHeaders.set("Content-Type", contentType)
-            if (exchange.requestURI.rawPath == PAGE_PATH || exchange.requestURI.rawPath == HOST_PAGE_PATH || exchange.requestURI.rawPath == HOST_IFRAME_PAGE_PATH) {
+            if (isHostPage(path)) {
                 policy?.let { exchange.responseHeaders.set("Content-Security-Policy", it) }
                 cookie?.let { exchange.responseHeaders.set("Set-Cookie", it) }
             }
-            val bytes = body ?: "not part of the example".toByteArray()
+            val bytes = body ?: NOT_PART_OF_THE_EXAMPLE.toByteArray()
             exchange.sendResponseHeaders(if (body == null) NOT_FOUND else OK, bytes.size.toLong())
             exchange.responseBody.write(bytes)
         }
+
+        private fun asset(path: String): Pair<ByteArray?, String> =
+            when (path) {
+                PAGE_PATH -> examplePage(origin) to "text/html; charset=utf-8"
+                SCRIPT_PATH -> exampleFile("embed.js") to "text/javascript; charset=utf-8"
+                HOST_PAGE_PATH -> hostPage().toByteArray(Charsets.UTF_8) to "text/html; charset=utf-8"
+                HOST_SCRIPT_PATH -> hostScript().toByteArray(Charsets.UTF_8) to "text/javascript; charset=utf-8"
+                HOST_IFRAME_PAGE_PATH -> hostIframePage().toByteArray(Charsets.UTF_8) to "text/html; charset=utf-8"
+                HOST_IFRAME_SCRIPT_PATH -> hostIframeScript().toByteArray(Charsets.UTF_8) to "text/javascript; charset=utf-8"
+                else -> null to "text/plain; charset=utf-8"
+            }
+
+        private fun isHostPage(path: String): Boolean =
+            path == PAGE_PATH || path == HOST_PAGE_PATH || path == HOST_IFRAME_PAGE_PATH
 
         /** The host-hooks relay: a REAL server, so the browser's `same-origin` cookie is observable on the exchange. */
         private fun relay(exchange: HttpExchange) {
@@ -346,29 +354,29 @@ class ClientLibraryEmbedBrowserTest : DashboardBrowserSuite() {
             exchange.requestHeaders.getFirst("cookie")?.let { relayCookies += it }
             relayRequests += "$method $path" to exchange.requestHeaders.mapValues { (_, v) -> v.firstOrNull() ?: "" }
             if (holdStream && method == "POST" && path.endsWith("/runtime/visualizations")) {
-                // D13 — a deterministically running refresh: SSE headers, a heartbeat every second,
-                // never completed. The client's stream stays open, so its refresh stays running.
-                exchange.responseHeaders.set("Content-Type", "text/event-stream")
-                exchange.sendResponseHeaders(OK, 0)
-                val out = exchange.responseBody
-                while (holdStream) {
-                    try {
-                        out.write(": heartbeat\n\n".toByteArray())
-                        out.flush()
-                        Thread.sleep(1000)
-                    } catch (gone: Exception) {
-                        break
-                    }
-                }
+                holdVisualizationStream(exchange)
                 return
             }
             if (board == null || key == null || !isRuntimeRoute(method, path)) {
-                val bytes = NOT_RELAYED.toByteArray()
-                exchange.responseHeaders.set("Content-Type", "application/json")
-                exchange.sendResponseHeaders(NOT_FOUND, bytes.size.toLong())
-                exchange.responseBody.write(bytes)
+                answerNotRelayed(exchange)
                 return
             }
+            forward(exchange, method, path, query)
+        }
+
+        private fun answerNotRelayed(exchange: HttpExchange) {
+            val bytes = NOT_RELAYED.toByteArray()
+            exchange.responseHeaders.set("Content-Type", "application/json")
+            exchange.sendResponseHeaders(NOT_FOUND, bytes.size.toLong())
+            exchange.responseBody.write(bytes)
+        }
+
+        private fun forward(
+            exchange: HttpExchange,
+            method: String,
+            path: String,
+            query: String?,
+        ) {
             val upstream = baseUrl + path.replace(PLACEHOLDER_ID, board) + (query?.let { "?$it" } ?: "")
             val builder = HttpRequest.newBuilder(URI(upstream)).timeout(Duration.ofSeconds(120))
             exchange.requestHeaders.filterKeys { it.lowercase() in FORWARDED_HEADERS }.forEach { (k, v) -> builder.header(k, v.first()) }
@@ -384,6 +392,23 @@ class ClientLibraryEmbedBrowserTest : DashboardBrowserSuite() {
             response.headers().firstValue("Content-Type").ifPresent { exchange.responseHeaders.set("Content-Type", it) }
             exchange.sendResponseHeaders(response.statusCode(), 0)
             response.body().use { it.copyTo(exchange.responseBody) }
+        }
+
+        /** D13 — a deterministically running refresh: SSE headers, a heartbeat every second, never completed. */
+        @Suppress("SwallowedException")
+        private fun holdVisualizationStream(exchange: HttpExchange) {
+            exchange.responseHeaders.set("Content-Type", "text/event-stream")
+            exchange.sendResponseHeaders(OK, 0)
+            val out = exchange.responseBody
+            while (holdStream) {
+                try {
+                    out.write(": heartbeat\n\n".toByteArray())
+                    out.flush()
+                    Thread.sleep(1000)
+                } catch (gone: Exception) {
+                    break // the client navigated away or disposed — the hold ends with the connection
+                }
+            }
         }
 
         /** #1123 D8/D13 — a page that boots with a `host` object: `same-origin` (the DEFAULT — no
@@ -725,6 +750,7 @@ class ClientLibraryEmbedBrowserTest : DashboardBrowserSuite() {
         const val HALF = 6
         const val CHART_H = 4
         const val NOT_RELAYED = """{"error":{"code":"proxy.not_found","message":"not relayed","details":{}}}"""
+        const val NOT_PART_OF_THE_EXAMPLE = "not part of the example"
         val WIRES_LINE = Regex("""var WIRES = \[([^\]]*)\]""")
 
         /** `examples/dashboard-proxy/proxy.mjs`'s relayed routes and forwarded headers. */
