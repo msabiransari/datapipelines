@@ -265,20 +265,23 @@
     // ---- log (D2b): where the client writes a diagnostic line today ----
     function log(entry) {
       if (typeof hostObj.log === "function") {
-        var result = runHost(
+        // C1 — a throwing or rejecting log falls back to the console for THAT entry, so the
+        // diagnostic is never lost, and warns once per instance.
+        runHostHook(
+          "log",
           function () {
             return hostObj.log(entry);
           },
           function () {
-            /* the host's log failing must not throw into the runtime */
+            defaultLog(entry);
           },
         );
-        if (result === HOOK_THREW) {
-          // fall through to the console fallback
-        } else {
-          return;
-        }
+        return;
       }
+      defaultLog(entry);
+    }
+
+    function defaultLog(entry) {
       var level = entry && entry.level;
       var fn = level === "warn" ? "warn" : level === "error" ? "error" : "log";
       if (typeof console !== "undefined" && console && typeof console[fn] === "function") {
@@ -306,22 +309,48 @@
 
     /** R4 — the marker a synchronously-throwing host callback returns, so a caller tells "threw" from "returned undefined". */
     var HOOK_THREW = {};
+
+    /** Runs a default ([fallback]) in isolation: a default that throws must not throw into the runtime. */
+    function runDefault(fallback) {
+      if (typeof fallback !== "function") return;
+      try {
+        fallback();
+      } catch (e) {
+        /* isolated */
+      }
+    }
+
     /**
-     * Runs a host callback [fn] once. A synchronous throw returns [HOOK_THREW]; a returned thenable's
-     * rejection is guarded by [onRejected] (warn or swallow) so NO rejected host promise escapes
-     * unhandled — the synchronous `try/catch` a hook is called inside cannot see an async rejection.
+     * C1 — runs the host callback [name] once. A synchronous throw, OR a returned thenable that
+     * rejects, warns once per hook per instance (`host.hook_failed`) and runs [fallback], the
+     * documented default, for THAT call (no fallback = the default is no action). A rejection is
+     * always handled here, so no rejected host promise escapes unhandled — the synchronous
+     * `try/catch` cannot see an async rejection. Returns the callback's value, or [HOOK_THREW].
      */
-    function runHost(fn, onRejected) {
+    function runHostHook(name, fn, fallback) {
       var result;
       try {
         result = fn();
       } catch (e) {
+        warnHookFailed(name);
+        runDefault(fallback);
         return HOOK_THREW;
       }
-      if (result && typeof result.then === "function") {
-        Promise.resolve(result).catch(function () {
-          onRejected();
-        });
+      if (result && (typeof result === "object" || typeof result === "function")) {
+        var then;
+        try {
+          then = result.then;
+        } catch (e) {
+          warnHookFailed(name);
+          runDefault(fallback);
+          return HOOK_THREW;
+        }
+        if (typeof then === "function") {
+          Promise.resolve(result).then(null, function () {
+            warnHookFailed(name);
+            runDefault(fallback);
+          });
+        }
       }
       return result;
     }
@@ -367,13 +396,15 @@
 
     function formatNumber(value, spec) {
       if (typeof hostObj.formatNumber === "function") {
-        var text = runHost(
+        // C1 — a throw, a non-string (a promise included: a format is synchronous) or a rejection
+        // uses the default for this call and warns once; the default is applied here, synchronously,
+        // so the rejection handler has no second default to run.
+        var text = runHostHook(
+          "formatNumber",
           function () {
             return hostObj.formatNumber(value, spec);
           },
-          function () {
-            warnHookFailed("formatNumber");
-          },
+          null,
         );
         if (text !== HOOK_THREW && typeof text === "string") return text;
         warnHookFailed("formatNumber");
@@ -383,13 +414,15 @@
 
     function formatDate(value, spec) {
       if (typeof hostObj.formatDate === "function") {
-        var text = runHost(
+        // C1 — a throw, a non-string (a promise included: a format is synchronous) or a rejection
+        // uses the default for this call and warns once; the default is applied here, synchronously,
+        // so the rejection handler has no second default to run.
+        var text = runHostHook(
+          "formatDate",
           function () {
             return hostObj.formatDate(value, spec);
           },
-          function () {
-            warnHookFailed("formatDate");
-          },
+          null,
         );
         if (text !== HOOK_THREW && typeof text === "string") return text;
         warnHookFailed("formatDate");
@@ -400,42 +433,43 @@
     // ---- reload ----
     function reload() {
       if (typeof hostObj.reload === "function") {
-        var result = runHost(
+        // C1 — a throw, or a rejection of the promise it returns, reloads the browser's way for
+        // this call (the documented default) and warns once.
+        runHostHook(
+          "reload",
           function () {
             return hostObj.reload();
           },
-          function () {
-            warnHookFailed("reload");
-          },
+          defaultReload,
         );
-        if (result === HOOK_THREW) {
-          warnHookFailed("reload");
-          // fall through to the browser's reload
-        } else {
-          return; // the host handled it (synchronously or as an async it owns)
-        }
+        return;
       }
+      defaultReload();
+    }
+
+    function defaultReload() {
       if (typeof location !== "undefined" && location && typeof location.reload === "function") location.reload();
     }
 
     // ---- openLink (D15): the client draws no link today; the hook exists so the first one cannot bypass the host ----
     function openLink(url, info) {
       if (typeof hostObj.openLink === "function") {
-        var result = runHost(
+        // C1 — a throw or a rejection follows the link the default way for this call and warns once.
+        runHostHook(
+          "openLink",
           function () {
             return hostObj.openLink(url, info);
           },
           function () {
-            warnHookFailed("openLink");
+            defaultOpenLink(url, info);
           },
         );
-        if (result === HOOK_THREW) {
-          warnHookFailed("openLink");
-          // fall through to the default
-        } else {
-          return;
-        }
+        return;
       }
+      defaultOpenLink(url, info);
+    }
+
+    function defaultOpenLink(url, info) {
       var win = ownerWindow;
       var newTab = info && info.newTab === true;
       if (newTab && win && typeof win.open === "function") {
@@ -446,17 +480,24 @@
     }
 
     // ---- notify (D16): `host.onNotification` and `options.onNotification` are one hook; both given is init.invalid ----
-    function notify(notification) {
-      if (typeof hostObj.onNotification === "function") {
-        runHost(
-          function () {
-            return hostObj.onNotification(notification);
-          },
-          function () {
-            /* the host's handler failing is the host's business */
-          },
-        );
-      }
+    // `legacy` is `options.onNotification`, the hook's second name: at most one of the two exists
+    // (init refuses both), and either fails the same way. C1 — the default is no action, so a throw
+    // or a rejection only warns, once per instance, under the hook's name `onNotification`.
+    function notify(notification, legacy) {
+      var hook =
+        typeof hostObj.onNotification === "function"
+          ? hostObj.onNotification
+          : typeof legacy === "function"
+            ? legacy
+            : null;
+      if (!hook) return;
+      runHostHook(
+        "onNotification",
+        function () {
+          return hook(notification);
+        },
+        null,
+      );
     }
 
     // ---- frames and resize observers (D14), from the container's own window ----
@@ -559,7 +600,16 @@
       if (baseInit && baseInit.keepalive !== undefined) init.keepalive = baseInit.keepalive;
 
       var requestInfo = { kind: kind, method: init.method, url: url };
-      if (typeof hostObj.requestHeaders !== "function") return callFetch(url, init, opts && opts.stream === true);
+      // R1 — the caller's admission, asked IMMEDIATELY before the sender is called: a request whose
+      // lifecycle attempt ended while it waited (on the header hook, or a microtask) is refused with
+      // the caller's error, and nothing is sent.
+      var admit = opts && typeof opts.admit === "function" ? opts.admit : null;
+      function admittedFetch() {
+        var refusal = admit ? admit() : null;
+        if (refusal) return Promise.reject(refusal);
+        return callFetch(url, init, opts && opts.stream === true);
+      }
+      if (typeof hostObj.requestHeaders !== "function") return admittedFetch();
       return callHook("requestHeaders", function () {
         return hostObj.requestHeaders(requestInfo);
       }).then(function (extra) {
@@ -577,26 +627,23 @@
             headers[name] = value;
           }
         }
-        return callFetch(url, init, opts && opts.stream === true);
+        return admittedFetch();
       });
     }
 
     /** D9 — the sign-in ended: the host's hook if present; else the runtime publishes the default. */
     function sessionEnded(info) {
+      // C1 — the default (the `host.session_ended` notification) is ALWAYS published by the
+      // runtime beside the hook, so a throw or a rejection only warns, once per instance.
       if (typeof hostObj.onSessionEnded === "function") {
-        var result = runHost(
+        var result = runHostHook(
+          "onSessionEnded",
           function () {
             return hostObj.onSessionEnded(info);
           },
-          function () {
-            warnHookFailed("onSessionEnded");
-          },
+          null,
         );
-        if (result === HOOK_THREW) {
-          warnHookFailed("onSessionEnded");
-          return false;
-        }
-        return true;
+        return result !== HOOK_THREW;
       }
       return false;
     }
@@ -762,6 +809,14 @@
     this._callbacks = { edit: [], commit: [], action: [] };
     this._suspended = false;
     this._retrying = null;
+    // R1 — the lifecycle EPOCH: every suspension and the disposal start a new one. A continuation
+    // (a held answer, a header hook, a renderer handle, a bootstrap step) records the epoch it began
+    // in and is admitted only while that epoch is current, so an attempt from before a retry can
+    // never resume work after it, whatever the booleans say by then.
+    this._epoch = 0;
+    // R1 — settles the in-flight recovery when a suspension or the disposal abandons it, without
+    // waiting for the transport it is held on.
+    this._cancelRecovery = null;
     // D9 — an explicit recovery re-bootstraps; the flag tells the bootstrap to restart one refresh
     // for a button-only board (no initial action) that a suspension interrupted.
     this._recovering = false;
@@ -918,10 +973,35 @@
     return this._callEvenDisposed(path, body, accept);
   };
 
+  /** R1 — whether a continuation that began in [epoch] may still act: not disposed, not suspended, same epoch. */
+  DashboardInstance.prototype._live = function (epoch) {
+    return !this._disposed && !this._suspended && this._epoch === epoch;
+  };
+
+  /** R1 — a new lifecycle epoch: every continuation of the previous one is obsolete from here. */
+  DashboardInstance.prototype._endEpoch = function () {
+    this._epoch++;
+    this._settleRecovery();
+  };
+
+  /**
+   * R1 — the in-flight recovery is abandoned (a suspension or the disposal): its promise settles NOW
+   * (fulfilled: the abandoned attempt is not a failure the caller must handle), its flags clear, and
+   * the bootstrap it started is left to discover the new epoch at its next admission point.
+   */
+  DashboardInstance.prototype._settleRecovery = function () {
+    var cancel = this._cancelRecovery;
+    this._cancelRecovery = null;
+    this._retrying = null;
+    this._recovering = false;
+    if (cancel) cancel();
+  };
+
   /** D9 — a 401 on config, parameters, refresh or abort suspends the instance exactly once. */
   DashboardInstance.prototype._suspendSession = function (error, kind) {
     if (this._disposed || this._suspended) return;
     this._suspended = true;
+    this._endEpoch();
     var streamIds = Object.keys(this._streams);
     for (var i = 0; i < streamIds.length; i++) this._streams[streamIds[i]].close();
     // D9 — every running refresh is dead: its stream is closed and its abort must never be sent.
@@ -980,16 +1060,35 @@
     if (this._retrying) return this._retrying;
     this._suspended = false;
     this._recovering = true;
-    this._retrying = (async function () {
-      try {
-        if (self._parametersOnly) await self._bootstrapParameters();
-        else await self._bootstrap();
-      } finally {
-        self._recovering = false;
-        self._retrying = null;
-      }
-    })();
-    return this._retrying;
+    var cancel;
+    var abandoned = new Promise(function (resolve) {
+      cancel = resolve;
+    });
+    this._cancelRecovery = cancel;
+    var attempt = this._parametersOnly ? this._bootstrapParameters() : this._bootstrap();
+    // R1 — the recovery settles when its bootstrap does OR when a suspension/disposal abandons it
+    // (`_settleRecovery`), never later: a transport that never answers cannot hold it. The abandoned
+    // bootstrap still runs to its next admission point, where the new epoch stops it.
+    var retrying = Promise.race([attempt, abandoned]).then(
+      function () {
+        if (self._retrying === retrying) {
+          self._recovering = false;
+          self._retrying = null;
+          self._cancelRecovery = null;
+        }
+        return undefined;
+      },
+      function (error) {
+        if (self._retrying === retrying) {
+          self._recovering = false;
+          self._retrying = null;
+          self._cancelRecovery = null;
+        }
+        throw error;
+      },
+    );
+    this._retrying = retrying;
+    return retrying;
   };
 
   /** The dispose path's best-effort abort: the disposed check cannot veto it (it must not be awaited). */
@@ -1006,22 +1105,42 @@
     if (keepalive === true) init.keepalive = true;
     var kind = this._abortPathKind(path);
     var started = this._env.now();
+    var epoch = this._epoch;
     return Promise.resolve()
       .then(function () {
-        return self._seam.send(kind, url, init, { session: !self._proxyMode() });
+        return self._seam.send(kind, url, init, { session: !self._proxyMode(), admit: self._admission(epoch) });
       })
       .then(
         function (response) {
-          return self._consume(response, started, kind);
+          return self._consume(response, started, kind, epoch);
         },
         function (reason) {
           if (isDashboardError(reason) && reason.code && reason.code.indexOf("host.") === 0) throw reason;
+          if (isDashboardError(reason) && reason.cancelled === true) throw reason;
           throw self._fail("transport.network", "the server could not be reached", {
             retryable: true,
             cause: String(reason),
           });
         },
       );
+  };
+
+  /**
+   * R1 — the seam's admission for a request issued in [epoch]: asked immediately before the sender
+   * is called. A later epoch (a suspension or the disposal happened while the request waited, e.g.
+   * on an asynchronous `requestHeaders`), or a suspended session, refuses it — nothing is sent. The
+   * disposal's own abort is issued AFTER its epoch began, so it is admitted.
+   */
+  DashboardInstance.prototype._admission = function (epoch) {
+    var self = this;
+    return function () {
+      if (self._epoch === epoch && !self._suspended) return null;
+      var refusal = self._disposed
+        ? self._fail("dashboard.disposed", "the instance is disposed")
+        : self._fail("session.ended", "the session ended; recover before sending");
+      refusal.cancelled = true;
+      return refusal;
+    };
   };
 
   /** The `kind` a request carries into the host's `requestHeaders` hook (D2). */
@@ -1032,7 +1151,7 @@
   };
 
   /** Envelope handling: §4's shape on error, the payload on success; a 409 stale is marked; a 401 suspends (D9). */
-  DashboardInstance.prototype._consume = function (response, started, kind) {
+  DashboardInstance.prototype._consume = function (response, started, kind, epoch) {
     var self = this;
     return Promise.resolve(response.text()).then(function (text) {
       var payload = null;
@@ -1080,7 +1199,9 @@
       if (response.status === 409 && code === "dashboard.runtime.configuration_stale") {
         error.configurationStale = true;
       }
-      if (response.status === 401) self._suspendSession(error, kind);
+      // R1 — a 401 answering a request of an OBSOLETE epoch (sent before a suspension the client
+      // has since recovered from) does not suspend the current lifecycle; it still fails its caller.
+      if (response.status === 401 && (epoch === undefined || epoch === self._epoch)) self._suspendSession(error, kind);
       // D11 — the host's diagnostic: the technical text AND the person's text, both, once, to host.log.
       // A display sink gets the projection; the log keeps the two texts apart for the host.
       self._logDiagnostic(error);
@@ -1170,13 +1291,18 @@
       }
     }
 
+    var epoch = this._epoch;
     var settled = Promise.resolve()
       .then(function () {
-        return self._seam.send(kind || "refresh", url, init, { session: !self._proxyMode(), stream: true });
+        return self._seam.send(kind || "refresh", url, init, {
+          session: !self._proxyMode(),
+          stream: true,
+          admit: self._admission(epoch),
+        });
       })
       .then(function (response) {
         if (!response.ok) {
-          return self._consume(response, self._env.now(), kind || "refresh").then(
+          return self._consume(response, self._env.now(), kind || "refresh", epoch).then(
             function () {
               throw self._fail("transport.stream", "the stream refused");
             },
@@ -1355,16 +1481,21 @@
     // The ATTEMPT settles whatever the outcome (success, a recoverable session-end, or a fatal
     // failure); `ready` (the deferred) settles only on success or disposal. The recovery awaits this
     // attempt, so a re-suspension does not strand the retry on a still-pending `ready`.
+    // R1 — the epoch this attempt belongs to; every admission point below asks `_live(epoch)`, so an
+    // attempt from before a suspension stops there even after a retry has cleared the suspension.
+    var epoch = this._epoch;
     var attempt = (async function () {
       try {
         // Step 0 — the adapter was validated synchronously in init (§10.3).
         steps.push("adapter_validated");
 
         // Step 1 — the configuration; every occurrence's renderer is checked BEFORE any execution.
-        self._config = await self._call(self._configPath());
-        // D9 — a held config answer that resolves AFTER the session ended or the instance was
-        // disposed mounts nothing: the attempt stops here, leaving ready pending.
-        if (self._disposed || self._suspended) return;
+        var config = await self._call(self._configPath());
+        // D9/R1 — a held config answer that resolves AFTER the session ended, the instance was
+        // disposed, or a retry began a newer attempt is DISCARDED before it is stored: it never
+        // replaces the current configuration and mounts nothing; ready stays as it is.
+        if (!self._live(epoch)) return;
+        self._config = config;
         steps.push("config_fetched");
         self._checkRenderers();
 
@@ -1377,7 +1508,7 @@
               return self._fail("render.layout_timeout", "the host did not mount the layout in time");
             },
           );
-          if (self._disposed || self._suspended) return;
+          if (!self._live(epoch)) return;
           self._layoutMounted = true;
         }
         steps.push("layout_mounted");
@@ -1412,7 +1543,7 @@
         var parameterSet = self._config.parameter_set;
         if (parameterSet && parameterSet.name) {
           var evaluated = await self._evaluateParameters("bootstrap");
-          if (self._disposed || self._suspended) return;
+          if (!self._live(epoch)) return;
           steps.push("parameters_rendered");
           self._setGate({ _parameters: evaluated });
           self._baseline = { selections: self._snapshotSelections(evaluated), revision: evaluated.parameter_revision };
@@ -1422,7 +1553,7 @@
 
         // The visualizations' placeholders — the adapter mounts each occurrence's renderer.
         await self._mountOccurrences();
-        if (self._disposed || self._suspended) return;
+        if (!self._live(epoch)) return;
         steps.push("visualizations_mounted");
 
         // Step 4 — the initial actions, once and only once everything above held.
@@ -1446,6 +1577,9 @@
         // D9 — a session ended during bootstrap stays PENDING: no half-mounted board, but no
         // disposal either; the explicit retry completes the bootstrap (and resolves the SAME ready).
         if (self._suspended) return;
+        // R1 — the failure of an OBSOLETE attempt (a newer one owns the instance) is not published
+        // and disposes nothing.
+        if (self._epoch !== epoch) return;
         // The bootstrap's failure is PUBLISHED (record §5.4: a blocking error stays discoverable, with
         // its recovery) and then disposes the instance: no half-mounted board. The host also reads the
         // rejection from `ready`; a retry is a NEW init on a clean container.
@@ -1493,6 +1627,7 @@
       actions: [],
     };
     this._ensureReady();
+    var epoch = this._epoch;
 
     var attempt = (async function () {
       try {
@@ -1501,12 +1636,12 @@
           await withDeadline(Promise.resolve(self._adapter.mountLayout({})), self._renderTimeoutMs(), function () {
             return self._fail("render.layout_timeout", "the host did not mount the layout in time");
           });
-          if (self._disposed || self._suspended) return;
+          if (!self._live(epoch)) return;
           self._layoutMounted = true;
         }
         steps.push("layout_mounted");
         var evaluated = await self._evaluateParameters("bootstrap");
-        if (self._disposed || self._suspended) return;
+        if (!self._live(epoch)) return;
         steps.push("parameters_rendered");
         self._setGate({ _parameters: evaluated });
         self._baseline = { selections: self._snapshotSelections(evaluated), revision: evaluated.parameter_revision };
@@ -1517,6 +1652,8 @@
         // D9 — the session ended during bootstrap: `ready` stays pending until an explicit retry
         // completes the bootstrap (the SAME promise), or disposal rejects it.
         if (self._suspended) return;
+        if (self._epoch !== epoch) return; // R1 — an obsolete attempt's failure changes nothing
+
         self._rejectReady(error);
         self._publishNotification({
           scope: "bootstrap",
@@ -2973,19 +3110,16 @@
     } catch (e) {
       // A throwing notify must not strand the lock or its siblings (record §5.4).
     }
-    if (typeof this._options.onNotification === "function") {
-      // R4 — the legacy options.onNotification hook is guarded: an async rejection never escapes.
-      var notificationResult;
-      try {
-        notificationResult = this._options.onNotification(enriched);
-      } catch (e) {
-        notificationResult = null;
-      }
-      if (notificationResult && typeof notificationResult.then === "function") {
-        Promise.resolve(notificationResult).catch(function () {});
-      }
-    }
-    if (this._seam) this._seam.notify(enriched); // `host.onNotification` (D16: the same hook, other name)
+    // D16/C1 — `host.onNotification` and its second name `options.onNotification` are ONE hook,
+    // called through the seam, which warns once per instance on a throw or a rejection.
+    var options = this._options;
+    var legacy =
+      typeof options.onNotification === "function"
+        ? function (n) {
+            return options.onNotification(n);
+          }
+        : null;
+    if (this._seam) this._seam.notify(enriched, legacy);
     // #473 — the witness rides the SAME deduped, enriched record the other sinks get: failures,
     // connection losses, abort outcomes and recovery offers reach the dock exactly once. The
     // message is the runtime's own fixed sentence — never a raw error body.
@@ -3106,6 +3240,9 @@
 
   DashboardInstance.prototype._dispose = function (reason) {
     if (this._disposed) return;
+    // R1 — disposal is a new, terminal epoch: every held continuation is obsolete and the in-flight
+    // recovery settles now. The aborts posted below are issued in this epoch, so they are admitted.
+    this._endEpoch();
     this._unregisterPagehide();
     var refreshIds = Object.keys(this._refreshes);
     for (var i = 0; i < refreshIds.length; i++) {
@@ -3171,6 +3308,7 @@
   /** The adapter mounts each occurrence's renderer (§10.3) and answers a per-occurrence handle. */
   DashboardInstance.prototype._mountOccurrences = function () {
     var self = this;
+    var epoch = this._epoch;
     var visualizations = (this._config && this._config.visualizations) || [];
     var mounts = visualizations.map(function (occurrence) {
       // D9 — idempotent: a recovery re-bootstrap mounts only the occurrences a prior run did not.
@@ -3181,6 +3319,18 @@
           date: self._seam.formatDate,
         }),
       ).then(function (handle) {
+        // R1 — a handle that resolves after a suspension or the disposal belongs to an obsolete
+        // attempt: it is RELEASED (its renderer disposed) and never installed; a recovery mounts its own.
+        if (!self._live(epoch)) {
+          if (handle && typeof handle.dispose === "function") {
+            try {
+              handle.dispose();
+            } catch (e) {
+              /* isolated */
+            }
+          }
+          return;
+        }
         if (!handle || typeof handle.renderData !== "function") {
           throw self._fail("adapter.mount_incomplete", "mountVisualization returned no renderer for '" + occurrence.name + "'", {
             name: occurrence.name,
