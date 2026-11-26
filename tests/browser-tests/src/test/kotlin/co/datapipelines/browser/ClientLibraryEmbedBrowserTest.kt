@@ -245,7 +245,10 @@ class ClientLibraryEmbedBrowserTest : DashboardBrowserSuite() {
             completedApplied(page, next) shouldBe true
         }
         withClue("that refresh drew its cards (a visualization_rendered fact carries its id)") {
-            page.evaluate("(id) => window.__frames.some((f) => f.refresh_id === id && f.event === 'visualization_rendered')", next) shouldBe true
+            page.evaluate(
+                "(id) => window.__frames.some((f) => f.refresh_id === id && f.event === 'visualization_rendered')",
+                next,
+            ) shouldBe true
         }
 
         // persisted=false posts the held refresh's abort; keepalive is read off THAT abort's own fetch record.
@@ -388,27 +391,7 @@ class ClientLibraryEmbedBrowserTest : DashboardBrowserSuite() {
                 }
             }
             page.waitForTimeout(RESIZE_SETTLE_MS)
-            withClue("every card element was created from the container's own document (the iframe's)") {
-                page.evaluate(
-                    "() => { var cards = window.__obs.created.filter((e) => e.tag === 'article'); " +
-                        "return cards.length >= 1 && cards.every((e) => e.owned); }",
-                ) shouldBe true
-            }
-            withClue("the loading page's document created no card (only the iframe element itself)") {
-                page.evaluate("() => !window.__obs.topCreated.includes('article')") shouldBe true
-            }
-            withClue("the composite took ResizeObserver from the container's own window") {
-                page.evaluate("() => window.__obs.resizeObserver >= 1") shouldBe true
-            }
-            withClue("the composite took requestAnimationFrame from the container's own window") {
-                page.evaluate("() => window.__obs.rAF >= 1") shouldBe true
-            }
-            withClue("the loading page's window constructed no ResizeObserver for the client") {
-                page.evaluate("() => window.__obs.topResizeObserver") shouldBe 0
-            }
-            withClue("the loading page's window scheduled no animation frame for the client") {
-                page.evaluate("() => window.__obs.topRAF") shouldBe 0
-            }
+            assertIframeOwnership(page)
             println(
                 "1123|d14|created=${page.evaluate("() => window.__obs.created.map((e) => e.tag)")} " +
                     "topCreated=${page.evaluate("() => window.__obs.topCreated")} " +
@@ -426,6 +409,35 @@ class ClientLibraryEmbedBrowserTest : DashboardBrowserSuite() {
         } finally {
             context.close()
             host.close()
+        }
+    }
+
+    /**
+     * D14's six ownership observations after the iframe's width change, each its own assertion: the cards come from
+     * the container's own document and none from the loading page's; ResizeObserver and requestAnimationFrame come
+     * from the container's own window, and the loading page's window supplied neither.
+     */
+    private fun assertIframeOwnership(page: Page) {
+        withClue("every card element was created from the container's own document (the iframe's)") {
+            page.evaluate(
+                "() => { var cards = window.__obs.created.filter((e) => e.tag === 'article'); " +
+                    "return cards.length >= 1 && cards.every((e) => e.owned); }",
+            ) shouldBe true
+        }
+        withClue("the loading page's document created no card (only the iframe element itself)") {
+            page.evaluate("() => !window.__obs.topCreated.includes('article')") shouldBe true
+        }
+        withClue("the composite took ResizeObserver from the container's own window") {
+            page.evaluate("() => window.__obs.resizeObserver >= 1") shouldBe true
+        }
+        withClue("the composite took requestAnimationFrame from the container's own window") {
+            page.evaluate("() => window.__obs.rAF >= 1") shouldBe true
+        }
+        withClue("the loading page's window constructed no ResizeObserver for the client") {
+            page.evaluate("() => window.__obs.topResizeObserver") shouldBe 0
+        }
+        withClue("the loading page's window scheduled no animation frame for the client") {
+            page.evaluate("() => window.__obs.topRAF") shouldBe 0
         }
     }
 
