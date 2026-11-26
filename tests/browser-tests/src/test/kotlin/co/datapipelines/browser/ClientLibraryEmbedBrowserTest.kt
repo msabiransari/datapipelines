@@ -378,7 +378,8 @@ class ClientLibraryEmbedBrowserTest : DashboardBrowserSuite() {
 
         private fun fromLibrary(url: String): Boolean = URI(url).origin() == libraryOrigin
 
-        /** The reference relay's rule: the four runtime routes only, three request headers through, the key added. */        private fun relay(
+        /** The reference relay's rule: the four runtime routes only, three request headers through, the key added. */
+        private fun relay(
             route: Route,
             path: String,
             query: String?,
