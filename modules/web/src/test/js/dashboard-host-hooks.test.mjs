@@ -2515,10 +2515,12 @@ test("R4: requestHeaders — a returned object is merged and sent once; throw, r
     },
     array: () => ["X-Host"],
     string: () => "X-Host: v",
+    null: () => null,
+    undefined: () => undefined,
     refusedName: () => ({ "Dp-Api-Key": "SECRET" }),
     refusedValue: () => ({ "X-Host": 5 }),
   };
-  const expectedCode = { throw: "host.hook_failed", reject: "host.hook_failed", array: "host.hook_failed", string: "host.hook_failed", refusedName: "host.header_refused", refusedValue: "host.header_refused" };
+  const expectedCode = { throw: "host.hook_failed", reject: "host.hook_failed", array: "host.hook_failed", string: "host.hook_failed", null: "host.hook_failed", undefined: "host.hook_failed", refusedName: "host.header_refused", refusedValue: "host.header_refused" };
   for (const [mode, hook] of Object.entries(cases)) {
     for (const route of ["config", "stream"]) {
       const label = route + "/" + mode;

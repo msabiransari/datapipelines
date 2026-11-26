@@ -613,8 +613,7 @@
       return callHook("requestHeaders", function () {
         return hostObj.requestHeaders(requestInfo);
       }).then(function (extra) {
-        if (extra === undefined || extra === null) extra = null;
-        if (extra !== null && (typeof extra !== "object" || Array.isArray(extra))) throw makeHookFailed("requestHeaders");
+        if (!extra || typeof extra !== "object" || Array.isArray(extra)) throw makeHookFailed("requestHeaders");
         if (extra) {
           for (var name in extra) {
             if (!Object.prototype.hasOwnProperty.call(extra, name)) continue;
