@@ -2576,3 +2576,81 @@ test("R4: host values are captured at init — a later mutation changes neither 
   instance.dispose();
   uninstallDom();
 });
+
+// ------------------------------------------------------------------- round 4: C3 and C7, each its own case
+
+test("C3: document.cookie is read in session mode only (the anti-forgery header), never in relay mode", async () => {
+  for (const [mode, server] of [
+    ["session", { baseUrl: "", credentials: "session" }],
+    ["relay", { baseUrl: "", credentials: { proxyBaseUrl: "https://relay.example" } }],
+  ]) {
+    const fetchImpl = fakeFetch();
+    const { instance, doc } = await boot({ fetch: fetchImpl, server, skipReady: true });
+    let reads = 0;
+    Object.defineProperty(doc, "cookie", {
+      configurable: true,
+      get() {
+        reads += 1;
+        return "dp_csrf=tok";
+      },
+    });
+    await instance.ready;
+    await instance.refresh({ scope: "all" });
+    await settle();
+    instance.dispose();
+    await settle();
+    const posts = fetchImpl.calls.filter((call) => call.init.method === "POST");
+    assert.ok(posts.length >= 1, `${mode}: the refresh posted (a case with no POST observes nothing)`);
+    if (mode === "session") {
+      assert.ok(reads >= posts.length, `session: the cookie was read for each POST (${reads} reads, ${posts.length} posts)`);
+      for (const post of posts) assert.equal(post.init.headers["DP-CSRF-Token"], "tok", "session: the POST carries the cookie's token");
+    } else {
+      assert.equal(reads, 0, "relay: document.cookie is never read");
+      for (const post of posts) assert.equal(post.init.headers["DP-CSRF-Token"], undefined, "relay: no anti-forgery header");
+    }
+    uninstallDom();
+  }
+});
+
+test("C7: an envelope with a replaced message and members the client does not know is read by code, details and status", async () => {
+  const envelope = {
+    error: { code: "dashboard.busy", message: "REPLACED-BY-RELAY", details: { reason: "queue" }, future_member: { a: 1 } },
+    trace: "a top-level member the client does not know",
+  };
+  for (const [mode, server] of [
+    ["session", { baseUrl: "", credentials: "session" }],
+    ["relay", { baseUrl: "", credentials: { proxyBaseUrl: "https://relay.example" } }],
+  ]) {
+    const fetchImpl = fakeFetch();
+    fetchImpl.on("/runtime/config", () => ({
+      ok: false,
+      status: 503,
+      headers: { get: (n) => (String(n).toLowerCase() === "retry-after" ? "5" : null) },
+      text: async () => JSON.stringify(envelope),
+    }));
+    const notes = [];
+    const logs = [];
+    const { instance, adapter } = await boot({ fetch: fetchImpl, server, skipReady: true, host: { log: (entry) => logs.push(entry) } });
+    adapter.notify = (n) => notes.push(n);
+    const failure = await instance.ready.then(() => null, (error) => error);
+    await settle();
+    assert.ok(failure, `${mode}: the bootstrap failed`);
+    assert.equal(failure.code, "dashboard.busy", `${mode}: the code is the envelope's, not transport.bad_answer`);
+    assert.equal(failure.details.status, 503, `${mode}: the status is read`);
+    assert.equal(failure.details.server.reason, "queue", `${mode}: the envelope's details are read`);
+    assert.equal(failure.details.retryAfterSeconds, 5, `${mode}: Retry-After rides along`);
+    const note = notes.find((n) => n.code === "dashboard.busy");
+    assert.ok(note, `${mode}: the display sink saw the envelope's code`);
+    const diagnostic = logs.find((entry) => entry.code === "dashboard.busy");
+    assert.ok(diagnostic, `${mode}: the host diagnostic saw the failure`);
+    assert.equal(diagnostic.message, "REPLACED-BY-RELAY", `${mode}: the diagnostic keeps the replaced technical text`);
+    if (mode === "session") {
+      assert.equal(note.message, "REPLACED-BY-RELAY", "session: a replaced message is shown as the server's text (tolerated)");
+    } else {
+      assert.notEqual(note.message, "REPLACED-BY-RELAY", "relay: the technical text, replaced or not, never reaches the display");
+    }
+    assert.ok(!notes.some((n) => n.code === "transport.bad_answer"), `${mode}: unknown members are not a bad answer`);
+    instance.dispose();
+    uninstallDom();
+  }
+});
