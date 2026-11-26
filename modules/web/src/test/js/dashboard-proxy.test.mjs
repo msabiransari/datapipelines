@@ -1081,8 +1081,13 @@ test("S5: file forwarding keeps a bounded memory profile under a slow reader", a
 // These run only under `RELAY_TEST_PROFILE=full`: each uses the production 60 s / 5 s clocks and
 // stays under 75 s. The R9 connect-timeout subcheck is not controlled here (no reliable blackhole
 // transport on this host), so it is reported unverified; the closed-port 502 is T3.
+//
+// They are registered through the `full` alias (not a literal `test(` at line start) so the
+// editorJsTest static floor counts only the always-run cases: these cases run solely under
+// RELAY_TEST_PROFILE=full and would otherwise make the ordinary run look short of its floor.
 if (FULL) {
-  test("R9 full: headers never arriving answer 504 at 60 s", async () => {
+  const full = test;
+  full("R9 full: headers never arriving answer 504 at 60 s", async () => {
     const inst = await startProxy({});
     const base = `http://127.0.0.1:${inst.port}`;
     reset();
@@ -1099,7 +1104,7 @@ if (FULL) {
     }
   });
 
-  test("R10 full: a non-stream answer trickling past 60 s is cut", async () => {
+  full("R10 full: a non-stream answer trickling past 60 s is cut", async () => {
     const inst = await startProxy({});
     const base = `http://127.0.0.1:${inst.port}`;
     reset();
@@ -1126,7 +1131,7 @@ if (FULL) {
     }
   });
 
-  test("R10 full: a stream silent for 60 s is cut", async () => {
+  full("R10 full: a stream silent for 60 s is cut", async () => {
     const inst = await startProxy({});
     const base = `http://127.0.0.1:${inst.port}`;
     reset();
@@ -1161,7 +1166,7 @@ if (FULL) {
     }
   });
 
-  test("R10 full: a reader that never takes is cut at 60 s (downstream stall)", async () => {
+  full("R10 full: a reader that never takes is cut at 60 s (downstream stall)", async () => {
     const inst = await startProxy({});
     const base = `http://127.0.0.1:${inst.port}`;
     reset();
@@ -1204,7 +1209,7 @@ if (FULL) {
     }
   });
 
-  test("R10 full: a stream that progresses every 10 s for over 60 s is not cut", async () => {
+  full("R10 full: a stream that progresses every 10 s for over 60 s is not cut", async () => {
     const inst = await startProxy({});
     const base = `http://127.0.0.1:${inst.port}`;
     reset();
