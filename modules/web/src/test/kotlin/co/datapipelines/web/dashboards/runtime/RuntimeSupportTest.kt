@@ -154,9 +154,8 @@ class RuntimeSupportTest {
                 sources = emptyMap(),
                 configurationId = "cfg-1",
             )
-        RuntimeViews
-            .config(withoutDescription, DashboardRuntimeConfig(), emptyMap(), 15L)["visualizations"][0]["description"].isNull shouldBe
-            true
+        val noDescription = RuntimeViews.config(withoutDescription, DashboardRuntimeConfig(), emptyMap(), 15L)
+        noDescription["visualizations"][0]["description"].isNull shouldBe true
     }
 
     @Test
