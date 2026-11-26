@@ -19,6 +19,8 @@ import path from "node:path";
 import fs from "node:fs";
 import os from "node:os";
 import crypto from "node:crypto";
+import vm from "node:vm";
+import { EventEmitter } from "node:events";
 
 const PROXY_SCRIPT =
   process.env.PROXY_UNDER_TEST ||
@@ -181,6 +183,58 @@ function assertDeadline(actualMs, deadlineMs, label) {
     actualMs <= deadlineMs + 1000,
     `${label} fired too late at ${actualMs}ms (deadline ${deadlineMs}ms)`,
   );
+}
+
+/** Opens a raw stream POST and resolves on the response headers, leaving the body to the caller. */
+function openStream(base, id = DASHBOARD) {
+  return new Promise((resolve, reject) => {
+    const req = http.request(
+      `${base}/api/v1/dashboards/${id}/runtime/visualizations`,
+      { method: "POST", headers: { "content-type": "application/json" } },
+      (res) => resolve({ req, res }),
+    );
+    req.on("error", reject);
+    req.write("{}");
+    req.end();
+  });
+}
+
+/** Headers the HTTP transport adds on its own; excluded from an application-header set comparison. */
+const TRANSPORT_HEADERS = new Set(["connection", "date", "keep-alive", "transfer-encoding"]);
+function applicationHeaderNames(headers) {
+  return Object.keys(headers).filter((h) => !TRANSPORT_HEADERS.has(h)).sort();
+}
+
+/**
+ * Waits for a stream response to reach a terminal state and reports HOW it ended: a normal `end`
+ * (the upstream closed the stream cleanly) or a cut (abort/error/close with no `end` — the relay
+ * destroyed the connection). A timeout guard keeps a regression that never terminates from
+ * hanging the run. Returns `{ endedNormally, cut }`.
+ */
+function awaitStreamTermination(res, { timeoutMs = 5000 } = {}) {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const done = (shape) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(shape);
+    };
+    const timer = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        reject(new Error("the stream never reached a terminal state"));
+      }
+    }, timeoutMs);
+    res.on("data", () => {});
+    res.on("end", () => done({ endedNormally: true, cut: false }));
+    res.on("aborted", () => done({ endedNormally: false, cut: true }));
+    res.on("error", () => done({ endedNormally: false, cut: true }));
+    res.on("close", () => {
+      // `end` precedes `close` on a clean finish; a `close` without `end` is a cut.
+      if (!settled) done({ endedNormally: false, cut: true });
+    });
+  });
 }
 
 before(async (t) => {
@@ -896,60 +950,69 @@ test("R6,R7,R24: the upstream sees exactly the relay's headers, and the key and 
   }
 });
 
-test("R10,R17: an upstream that goes silent, or breaks mid-stream, cuts the connection; a normal end ends normally", async () => {
+test("R10,R17: idle silence and a downstream stall each cut the stream at the silence clock; a break cuts; a normal end ends normally", async () => {
   const inst = await startProxy({ RELAY_SILENCE_MS: "300" });
   const base = `http://127.0.0.1:${inst.port}`;
   try {
-    // silence: one frame then nothing
+    // idle (silence): one frame then nothing → the silence clock cuts the stream at ~300 ms,
+    // never a normal end. The monotonic deadline with early/late tolerance is the oracle.
     reset();
     upstreamHandler = (req, res) => {
       res.writeHead(200, { "content-type": "text/event-stream" });
       res.write("event: started\ndata: {}\n\n");
       // never write again, never end
     };
-    await new Promise((resolve, reject) => {
-      const r = http.request(`${base}/api/v1/dashboards/${DASHBOARD}/runtime/visualizations`, { method: "POST", headers: { "content-type": "application/json" } }, (response) => {
-        let ended = false;
-        response.on("data", () => {});
-        response.on("end", () => {
-          ended = true;
-          resolve();
-        });
-        response.on("aborted", () => resolve());
-        response.on("error", () => resolve());
-        setTimeout(() => resolve(), 2000); // a normal end after silence is a failure, but resolve to assert below
-        response.on("close", () => {
-          if (!ended) resolve(); // connection cut
-        });
-      });
-      r.on("error", () => {});
-      r.write("{}");
-      r.end();
-    });
-    // If the relay cut the connection, we reached here without a clean "end" within 2s.
-    assert.ok(seen.length >= 1, "the stub saw the stream");
+    {
+      const started = performance.now();
+      const { res } = await openStream(base);
+      const { endedNormally, cut } = await awaitStreamTermination(res);
+      assert.equal(endedNormally, false, "a silent stream is cut, never ended normally");
+      assert.equal(cut, true, "a silent stream is cut");
+      assertDeadline(performance.now() - started, 300, "the shortened silence clock");
+    }
 
-    // upstream breaks mid-stream
+    // downstream stall: the upstream floods, the browser takes nothing → the stall clock cuts the
+    // stream at ~300 ms (the same RELAY_SILENCE_MS, since D3 has one clock for both §6 deadlines).
+    reset();
+    upstreamHandler = (req, res) => {
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      const block = Buffer.alloc(1 << 20, 97);
+      let sent = 0;
+      const push = () => {
+        while (sent < 64) {
+          sent++;
+          if (!res.write(block)) {
+            res.once("drain", push);
+            return;
+          }
+        }
+      };
+      push();
+      res.on("close", () => {});
+    };
+    {
+      const started = performance.now();
+      const { res } = await openStream(base);
+      const { endedNormally, cut } = await awaitStreamTermination(res, { timeoutMs: 3000 });
+      assert.equal(endedNormally, false, "a stalled reader is cut, never ended normally");
+      assert.equal(cut, true, "a stalled reader is cut");
+      assertDeadline(performance.now() - started, 300, "the shortened stall clock");
+    }
+
+    // upstream breaks mid-stream: cut, no normal end.
     reset();
     upstreamHandler = (req, res) => {
       res.writeHead(200, { "content-type": "text/event-stream" });
       res.write("event: started\ndata: {}\n\n");
       setTimeout(() => res.destroy(), 100);
     };
-    await new Promise((resolve) => {
-      const r = http.request(`${base}/api/v1/dashboards/${DASHBOARD}/runtime/visualizations`, { method: "POST", headers: { "content-type": "application/json" } }, (response) => {
-        response.on("data", () => {});
-        response.on("end", () => resolve());
-        response.on("aborted", () => resolve());
-        response.on("error", () => resolve());
-        response.on("close", () => resolve());
-      });
-      r.on("error", () => {});
-      r.write("{}");
-      r.end();
-    });
+    {
+      const { res } = await openStream(base);
+      const { endedNormally } = await awaitStreamTermination(res);
+      assert.equal(endedNormally, false, "an upstream that breaks is cut, never ended normally");
+    }
 
-    // normal end ends normally
+    // normal end ends normally.
     reset();
     upstreamHandler = (req, res) => {
       res.writeHead(200, { "content-type": "text/event-stream" });
@@ -1198,70 +1261,86 @@ test("start: a missing required setting, or a malformed value, ends the start wi
   await expectRefused({ ...good, RELAY_BASE_PATH: "/dp//relay" }, "RELAY_BASE_PATH");
   await expectRefused({ ...good, RELAY_ALLOWED_ORIGIN: "not-an-origin" }, "RELAY_ALLOWED_ORIGIN");
   await expectRefused({ ...good, RELAY_CLIENT_FILES: "maybe" }, "RELAY_CLIENT_FILES");
-  // Numeric settings: nonnumeric, decimal, negative, above max, zero (except PORT).
-  await expectRefused({ ...good, PORT: "abc" }, "PORT");
-  await expectRefused({ ...good, PORT: "65536" }, "PORT");
-  await expectRefused({ ...good, PORT: "1.5" }, "PORT");
-  await expectRefused({ ...good, RELAY_MAX_STREAMS: "0" }, "RELAY_MAX_STREAMS");
-  await expectRefused({ ...good, RELAY_MAX_STREAMS: "-1" }, "RELAY_MAX_STREAMS");
-  await expectRefused({ ...good, RELAY_MAX_BODY_BYTES: "262145" }, "RELAY_MAX_BODY_BYTES");
-  await expectRefused({ ...good, RELAY_CONNECT_MS: "1.5" }, "RELAY_CONNECT_MS");
-  await expectRefused({ ...good, RELAY_HEADERS_MS: "-5" }, "RELAY_HEADERS_MS");
-  await expectRefused({ ...good, RELAY_SILENCE_MS: "0" }, "RELAY_SILENCE_MS");
   // A secret value must not appear in the diagnostic even when a DIFFERENT setting is wrong.
   await expectRefused({ ...good, DASHBOARD_KEY: "dpk_SECRETMARKER", RELAY_SIGN_IN: "bad" }, "RELAY_SIGN_IN", "SECRETMARKER");
   await expectRefused({ ...good, DASHBOARD_KEY: "dpk_SECRETMARKER", RELAY_ALLOWED_ORIGIN: "x" }, "RELAY_ALLOWED_ORIGIN", "SECRETMARKER");
+  // Numeric settings, table-driven (C2): for EACH numeric setting reject a nonnumeric value, a
+  // decimal fraction, a negative, zero (except PORT), and an above-maximum/unsafe value; then
+  // accept its exact minimum and maximum. Bounds mirror proxy.mjs's `parseInteger` calls.
+  const NUMERIC_SETTINGS = [
+    { name: "PORT", min: "0", max: "65535", overMax: "65536", bindMayFail: true },
+    { name: "RELAY_MAX_STREAMS", min: "1", max: "9007199254740991", overMax: "9007199254740992" },
+    { name: "RELAY_MAX_BODY_BYTES", min: "1", max: "262144", overMax: "262145" },
+    { name: "RELAY_CONNECT_MS", min: "1", max: "2147483647", overMax: "2147483648" },
+    { name: "RELAY_HEADERS_MS", min: "1", max: "2147483647", overMax: "2147483648" },
+    { name: "RELAY_ANSWER_MS", min: "1", max: "2147483647", overMax: "2147483648" },
+    { name: "RELAY_SILENCE_MS", min: "1", max: "2147483647", overMax: "2147483648" },
+  ];
+  for (const { name, min, overMax } of NUMERIC_SETTINGS) {
+    await expectRefused({ ...good, [name]: "abc" }, name); // nonnumeric
+    await expectRefused({ ...good, [name]: "1.5" }, name); // decimal fraction
+    await expectRefused({ ...good, [name]: "-1" }, name); // negative
+    if (min !== "0") await expectRefused({ ...good, [name]: "0" }, name); // zero (PORT allows 0)
+    await expectRefused({ ...good, [name]: overMax }, name); // above max / unsafe
+  }
 
-  // Accepted starts: PORT=0 and the boundary values.
+  // Accepted starts: every numeric setting's minimum and exact maximum (PORT's 65535 is validated
+  // independently of OS bind availability). Awaited child exit on both accepted and refused starts.
   const acceptStart = (env) =>
     new Promise((resolve, reject) => {
       const child = spawn(process.execPath, [PROXY_SCRIPT], { env: { ...process.env, ...env }, stdio: ["ignore", "pipe", "pipe"] });
       let out = "";
-      child.stdout.on("data", (d) => (out += d));
-      child.once("exit", (code) => reject(new Error(`accepted start exited with ${code}; out=${out}`)));
-      const t = setTimeout(() => reject(new Error(`accepted start never listened; out=${out}`)), LISTENING_TIMEOUT_MS);
+      let listening = false;
       child.stdout.on("data", (d) => {
-        if (/listening on :(\d+)/.test(out)) {
-          clearTimeout(t);
+        out += d;
+        if (!listening && /listening on :(\d+)/.test(out)) {
+          listening = true;
           child.kill();
-          resolve();
         }
       });
+      const t = setTimeout(() => {
+        child.kill();
+        reject(new Error(`accepted start never listened; out=${out}`));
+      }, LISTENING_TIMEOUT_MS);
+      child.once("exit", (code) => {
+        clearTimeout(t);
+        if (listening) resolve();
+        else reject(new Error(`accepted start exited with ${code} before listening; out=${out}`));
+      });
     });
-  // A value accepted at validation but whose BIND may not be possible (the port-65535 boundary).
+  // A value accepted at validation but whose BIND may not be possible (the port-65535 boundary):
+  // exit 2 is a validation refusal (wrong); any other exit or a listen means the value passed.
   const acceptsValue = (env) =>
     new Promise((resolve, reject) => {
       const child = spawn(process.execPath, [PROXY_SCRIPT], { env: { ...process.env, ...env }, stdio: ["ignore", "pipe", "pipe"] });
       let out = "";
-      let settled = false;
-      const done = () => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(t);
-        child.kill();
-        resolve();
-      };
+      let accepted = false;
       child.stdout.on("data", (d) => {
         out += d;
-        if (/listening on :(\d+)/.test(out)) done();
-      });
-      child.once("exit", (code) => {
-        if (code === 2) {
-          clearTimeout(t);
-          reject(new Error(`validation refused: ${out}`));
-        } else {
-          done();
+        if (!accepted && /listening on :(\d+)/.test(out)) {
+          accepted = true;
+          child.kill();
         }
       });
-      const t = setTimeout(() => reject(new Error(`never settled; out=${out}`)), LISTENING_TIMEOUT_MS);
+      const t = setTimeout(() => {
+        child.kill();
+        reject(new Error(`never settled; out=${out}`));
+      }, LISTENING_TIMEOUT_MS);
+      child.once("exit", (code) => {
+        clearTimeout(t);
+        if (accepted) return resolve();
+        if (code === 2) return reject(new Error(`validation refused a valid value: ${out}`));
+        return resolve(); // exit 1 (bind failed): the value passed validation
+      });
     });
-  await acceptStart({ ...good, RELAY_MAX_BODY_BYTES: "262144" });
-  await acceptStart({ ...good, RELAY_MAX_STREAMS: "2147483647", RELAY_CONNECT_MS: "1", RELAY_HEADERS_MS: "2147483647" });
-  await acceptStart({ ...good, RELAY_SILENCE_MS: "1", RELAY_ANSWER_MS: "2147483647" });
+  for (const { name, min, max, bindMayFail } of NUMERIC_SETTINGS) {
+    await acceptStart({ ...good, [name]: min });
+    if (bindMayFail) await acceptsValue({ ...good, [name]: max });
+    else await acceptStart({ ...good, [name]: max });
+  }
   // Valid nonempty mount paths (empty is the default and every other test runs under it).
   await acceptStart({ ...good, RELAY_BASE_PATH: "/dp" });
   await acceptStart({ ...good, RELAY_BASE_PATH: "/dp/relay.v2" });
-  await acceptsValue({ ...good, PORT: "65535" });
 });
 
 test("start: the start line is byte-for-byte, and the no-sign-in warning follows it", async () => {
@@ -1428,36 +1507,49 @@ test("S5: file forwarding keeps a bounded memory profile under a slow reader", a
 
 test("S2,S3: GET and HEAD under empty and nonempty mounts, with the exact request header set", async () => {
   reset();
-  const inst = await startProxy({ ...clientFilesEnv(), RELAY_BASE_PATH: "/dp" });
-  const base = `http://127.0.0.1:${inst.port}`;
-  try {
-    upstreamHandler = (req, res) => {
-      res.writeHead(200, { "content-type": "text/plain", "content-length": "2" });
-      res.end("ok");
-    };
-    for (const method of ["GET", "HEAD"]) {
-      const res = await fetch(base + "/dp/js/datapipelines.js", {
-        method,
-        headers: { accept: "text/javascript", cookie: "dp_session=attacker", "dp-api-key": "forged" },
-      });
-      assert.equal(res.status, 200, `${method} under a mount`);
-      const body = await res.text();
-      assert.equal(body, method === "HEAD" ? "" : "ok", `${method} body: HEAD has no body`);
+  // Empty mount (the default) and a nonempty mount: the same file path is answered under both,
+  // with HEAD carrying no body and the same exact S3 request header set.
+  const mounts = [
+    { label: "empty", requestPath: "/js/datapipelines.js", env: {} },
+    { label: "/dp", requestPath: "/dp/js/datapipelines.js", env: { RELAY_BASE_PATH: "/dp" } },
+  ];
+  for (const { label, requestPath, env } of mounts) {
+    reset();
+    const inst = await startProxy({ ...clientFilesEnv(), ...env });
+    const base = `http://127.0.0.1:${inst.port}`;
+    try {
+      upstreamHandler = (req, res) => {
+        res.writeHead(200, { "content-type": "text/plain", "content-length": "2" });
+        res.end("ok");
+      };
+      for (const method of ["GET", "HEAD"]) {
+        const res = await fetch(base + requestPath, {
+          method,
+          headers: { accept: "text/javascript", cookie: "dp_session=attacker", "dp-api-key": "forged" },
+        });
+        assert.equal(res.status, 200, `${method} under the ${label} mount`);
+        const body = await res.text();
+        assert.equal(body, method === "HEAD" ? "" : "ok", `${method} body: HEAD has no body`);
+      }
+      assert.equal(seen.length, 2, `${label} mount: exactly the GET and the HEAD`);
+      for (const entry of seen) {
+        // S3's exact set: Accept (as sent), Accept-Encoding: identity, and nothing else — no key,
+        // no cookie, no Content-Type on a GET/HEAD.
+        assert.equal(entry.headers["accept"], "text/javascript", "Accept travelled up as sent");
+        assert.equal(entry.headers["accept-encoding"], "identity", "Accept-Encoding: identity is set");
+        assert.equal(entry.headers["dp-api-key"], undefined, "no key on a file request");
+        assert.equal(entry.headers["cookie"], undefined, "no cookie on a file request");
+        assert.equal(entry.headers["if-none-match"], undefined, "no If-None-Match unless the browser sent it");
+        assert.equal(entry.headers["content-type"], undefined, "no Content-Type on a GET/HEAD");
+      }
+      assert.deepEqual(
+        seen.map((s) => s.url),
+        ["/js/datapipelines.js", "/js/datapipelines.js"],
+        "the mount was stripped and the path kept",
+      );
+    } finally {
+      await stopProxy(inst);
     }
-    assert.equal(seen.length, 2);
-    for (const entry of seen) {
-      // S3's exact set: Accept (as sent), Accept-Encoding: identity, and nothing else — no key,
-      // no cookie, no Content-Type on a GET/HEAD.
-      assert.equal(entry.headers["accept"], "text/javascript", "Accept travelled up as sent");
-      assert.equal(entry.headers["accept-encoding"], "identity", "Accept-Encoding: identity is set");
-      assert.equal(entry.headers["dp-api-key"], undefined, "no key on a file request");
-      assert.equal(entry.headers["cookie"], undefined, "no cookie on a file request");
-      assert.equal(entry.headers["if-none-match"], undefined, "no If-None-Match unless the browser sent it");
-      assert.equal(entry.headers["content-type"], undefined, "no Content-Type on a GET/HEAD");
-    }
-    assert.deepEqual(seen.map((s) => s.url), ["/js/datapipelines.js", "/js/datapipelines.js"], "the mount was stripped and the path kept");
-  } finally {
-    await stopProxy(inst);
   }
 });
 
@@ -1474,6 +1566,7 @@ test("S2: the theme-name and font-segment boundaries are enforced at min, max an
       "/css/datapipelines-theme-a.css", // theme name: 1 letter (min)
       `/css/datapipelines-theme-${"a".repeat(40)}.css`, // theme name: 40 letters (max)
       "/vendor/fonts/a/b.woff2", // family 1 char, file 7 chars
+      "/vendor/fonts/a/b", // family 1 char, file 1 char (file min)
       `/vendor/fonts/${"f".repeat(100)}/${"g".repeat(100)}`, // both segments: 100 chars (max)
     ];
     for (const p of ok) {
@@ -1517,18 +1610,59 @@ test("S4: the file answer passes exactly its header set and nothing else (no run
       });
       res.end("ok");
     };
-    const res = await fetch(base + "/js/datapipelines.js");
-    assert.equal(res.status, 200);
-    assert.equal(res.headers.get("content-type"), "application/javascript");
-    assert.equal(res.headers.get("content-length"), "2");
-    assert.equal(res.headers.get("etag"), '"v2"');
-    assert.equal(res.headers.get("cache-control"), "public, max-age=31536000");
-    assert.equal(res.headers.get("x-content-type-options"), "nosniff");
-    assert.equal(res.headers.get("set-cookie"), null, "Set-Cookie does not pass");
-    assert.equal(res.headers.get("content-encoding"), null, "Content-Encoding does not pass");
-    assert.equal(res.headers.get("x-accel-buffering"), null, "the file answer does not set X-Accel-Buffering (distinct from the runtime answers)");
-    assert.equal(res.headers.get("cache-control"), "public, max-age=31536000", "the file answer keeps the upstream's Cache-Control, not no-store, no-transform");
-    assert.equal(res.headers.get("retry-after"), null, "Retry-After does not pass on a file answer");
+    const { res } = await openRawRequest(`${base}/js/datapipelines.js`);
+    assert.equal(res.statusCode, 200);
+    // The COMPLETE application header set, with the transport's own headers accounted for: exactly
+    // Content-Type, Content-Length, ETag, Cache-Control and the relay's nosniff — nothing else.
+    assert.deepEqual(
+      applicationHeaderNames(res.headers),
+      ["cache-control", "content-length", "content-type", "etag", "x-content-type-options"],
+      "the file answer's application headers are exactly S4's set",
+    );
+    assert.equal(res.headers["content-type"], "application/javascript");
+    assert.equal(res.headers["content-length"], "2");
+    assert.equal(res.headers["etag"], '"v2"');
+    assert.equal(res.headers["cache-control"], "public, max-age=31536000");
+    assert.equal(res.headers["x-content-type-options"], "nosniff");
+    assert.equal(res.headers["set-cookie"], undefined, "Set-Cookie does not pass");
+    assert.equal(res.headers["content-encoding"], undefined, "Content-Encoding does not pass");
+    assert.equal(res.headers["x-accel-buffering"], undefined, "the file answer does not set X-Accel-Buffering");
+    assert.equal(res.headers["retry-after"], undefined, "Retry-After does not pass on a file answer");
+    assert.equal(res.headers["cache-control"], "public, max-age=31536000", "the file answer keeps the upstream's Cache-Control, not no-store, no-transform");
+    const chunks = [];
+    await new Promise((resolve) => {
+      res.on("data", (c) => chunks.push(c));
+      res.on("end", resolve);
+    });
+    assert.equal(Buffer.concat(chunks).toString(), "ok", "the file body passes");
+  } finally {
+    await stopProxy(inst);
+  }
+});
+
+test("S4: an upstream file 404 passes through with its status and no body (200, 304 and 404 all forward)", async () => {
+  reset();
+  const inst = await startProxy(clientFilesEnv());
+  const base = `http://127.0.0.1:${inst.port}`;
+  try {
+    upstreamHandler = (req, res) => {
+      res.writeHead(404, { "content-type": "application/json", "content-length": "0", "cache-control": "no-cache" });
+      res.end();
+    };
+    const { res } = await openRawRequest(`${base}/js/datapipelines.js`);
+    assert.equal(res.statusCode, 404, "an upstream 404 passes through as 404");
+    assert.deepEqual(
+      applicationHeaderNames(res.headers),
+      ["cache-control", "content-length", "content-type", "x-content-type-options"],
+      "an upstream 404 keeps S4's header set",
+    );
+    assert.equal(res.headers["x-content-type-options"], "nosniff");
+    const chunks = [];
+    await new Promise((resolve) => {
+      res.on("data", (c) => chunks.push(c));
+      res.on("end", resolve);
+    });
+    assert.equal(chunks.length, 0, "an upstream 404 has no body");
   } finally {
     await stopProxy(inst);
   }
@@ -1569,7 +1703,7 @@ test("S5: a file whose upstream never answers is cut by the answer clock (R9/R10
   }
 });
 
-test("R24: a file request's log line names the file and never the key or a marker", async () => {
+test("R24: a file request's log line is exactly one, names the file, and never the key or a marker", async () => {
   reset();
   const inst = await startProxy(clientFilesEnv());
   const base = `http://127.0.0.1:${inst.port}`;
@@ -1578,20 +1712,343 @@ test("R24: a file request's log line names the file and never the key or a marke
       res.writeHead(200, { "content-type": "text/plain", "content-length": "2" });
       res.end("ok");
     };
-    const res = await fetch(base + "/js/datapipelines.js");
+    // The marker rides a header the relay DOES forward upstream (If-None-Match), so the relay
+    // processed it — it must nonetheless never appear in any line of the relay's own output.
+    const res = await fetch(base + "/js/datapipelines.js", { headers: { "if-none-match": `"${MARKER}"` } });
     assert.equal(res.status, 200);
+    assert.equal(seen.length, 1, "the file request reached the upstream");
+    assert.ok(seen[0].headers["if-none-match"].includes(MARKER), "the marker travelled upstream (the relay processed it)");
     assert.equal(inst.output.text.includes(KEY), false, "the key is in no output");
     assert.equal(inst.output.text.includes("dpk_"), false, "no key text in output");
-    for (const line of inst.output.text.split("\n")) {
-      if (line.startsWith('{"route":"file"')) {
-        const parsed = JSON.parse(line);
-        assert.equal(parsed.route, "file", "the log line names the file route");
-        assert.ok(parsed.bytes === 0 || typeof parsed.bytes === "number", "the file log line is well-formed");
-      }
-    }
+    assert.equal(inst.output.text.includes(MARKER), false, "the marker is in no output");
+    // The log line is written when the request finishes, in a separate process: wait for it, then
+    // assert a real terminal log count (exactly one) rather than a loop that may see zero lines.
+    for (let i = 0; i < 100 && !inst.output.text.includes('{"route":"file"'); i++) await new Promise((r) => setTimeout(r, 20));
+    const fileLines = inst.output.text.split("\n").filter((l) => l.startsWith('{"route":"file"'));
+    assert.equal(fileLines.length, 1, "exactly one file log line for the one request");
+    const parsed = JSON.parse(fileLines[0]);
+    assert.equal(parsed.route, "file", "the log line names the file route");
+    assert.equal(parsed.status, 200, "the file log line carries the status");
+    assert.equal(typeof parsed.bytes, "number", "the file log line is well-formed");
   } finally {
     await stopProxy(inst);
   }
+});
+
+// ----------------------------------------------- in-process relay harness (C1/C3/C4 regression guards)
+// The relay is loaded INTO THIS PROCESS with a fake clock and recording transports, so the
+// lifecycle guards — terminal completion, slot accounting, progress-before-drain, bounded reads —
+// are asserted deterministically: no child process, no real socket, no wall-clock wait. The
+// round-2 review's private in-process fixture established this model; this is the committed
+// regression guard it asked for. These all run in the ordinary profile and are fast.
+
+function loadRelaySource() {
+  const original = fs.readFileSync(PROXY_SCRIPT, "utf8");
+  const stripped = original
+    .replace(/^import .*;\n/gm, "")
+    .replace(/\nmain\(\);\s*$/, "\n");
+  assert.ok(stripped.includes("relayUpstream"), "the loaded source still has the relay body");
+  return stripped;
+}
+
+function makeRelayHarness(sourceOverride) {
+  const source = sourceOverride || loadRelaySource();
+  let now = 0;
+  let sequence = 0;
+  const timers = new Map();
+  const requests = [];
+  const logs = [];
+  const telemetry = [];
+
+  const transport = {
+    request(_url, _options, callback) {
+      const req = new EventEmitter();
+      Object.assign(req, {
+        destroyed: false, destroyCount: 0, callback,
+        write() {}, end() {},
+        destroy() { this.destroyed = true; this.destroyCount++; },
+      });
+      requests.push(req);
+      return req;
+    },
+  };
+
+  const context = vm.createContext({
+    http: transport, https: transport, crypto,
+    fs: { appendFileSync(_path, text) { telemetry.push(JSON.parse(text)); } },
+    process: {
+      env: {
+        DP_BASE_URL: "http://fixture.invalid", DASHBOARD_KEY: "fixture-key",
+        PORT: "0", RELAY_SIGN_IN: "none", RELAY_ALLOWED_DASHBOARDS: "*",
+        RELAY_CONNECT_MS: "5000", RELAY_HEADERS_MS: "2000", RELAY_ANSWER_MS: "80",
+        RELAY_SILENCE_MS: "60000", RELAY_BUFFER_TELEMETRY: "fixture-only",
+      },
+      exit(code) { throw new Error(`unexpected exit ${code}`); },
+    },
+    console: {
+      log(text) { logs.push(JSON.parse(text)); },
+      error(text) { throw new Error(text); },
+    },
+    Date: { now: () => now },
+    URL, Buffer,
+    setTimeout(fn, delay) { const id = ++sequence; timers.set(id, { at: now + delay, fn }); return id; },
+    clearTimeout(id) { timers.delete(id); },
+  });
+
+  vm.runInContext(source, context, { filename: PROXY_SCRIPT });
+  const api = vm.runInContext(
+    "({ relayUpstream, slots: () => openStreams, reserve: () => { openStreams += 1; } })",
+    context,
+  );
+
+  const advance = (delta) => {
+    const target = now + delta;
+    for (;;) {
+      let next = null;
+      for (const entry of timers.entries()) {
+        if (entry[1].at <= target && (next === null || entry[1].at < next[1].at)) next = entry;
+      }
+      if (next === null) break;
+      now = next[1].at;
+      timers.delete(next[0]);
+      next[1].fn();
+    }
+    now = target;
+  };
+
+  const makeDownstream = () => {
+    const res = new EventEmitter();
+    Object.assign(res, {
+      destroyed: false, headersSent: false, writableEnded: false, writableLength: 0,
+      heads: 0, ends: 0, status: null, bytesWritten: 0, accepts: true,
+      writeHead(status) { this.heads++; this.status = status; this.headersSent = true; },
+      flushHeaders() {},
+      write(chunk) {
+        if (this.accepts) { this.bytesWritten += chunk.length; return true; }
+        this.writableLength += chunk.length;
+        return false;
+      },
+      end() { this.ends++; this.writableEnded = true; },
+      destroy() { this.destroyed = true; this.emit("close"); },
+      drain(n) {
+        const taken = n === undefined ? this.writableLength : Math.min(n, this.writableLength);
+        this.writableLength -= taken;
+        this.bytesWritten += taken;
+        if (this.writableLength === 0) this.emit("drain");
+      },
+    });
+    return res;
+  };
+
+  const begin = ({ stream = true, route = "visualizations", accepts = true } = {}) => {
+    if (stream) api.reserve();
+    const res = makeDownstream();
+    res.accepts = accepts;
+    const done = api.relayUpstream(
+      { method: "GET", headers: {} },
+      res,
+      {
+        path: route === "file" ? "/js/datapipelines.js" : "/api/v1/dashboards/x/runtime/config",
+        headers: {}, passHeaders: [], setHeaders: {},
+        stream, cors: false,
+        meta: { start: now, route, bytes: 0, left: false },
+      },
+    );
+    const req = requests[requests.length - 1];
+    const connect = () => {
+      const socket = new EventEmitter();
+      socket.connecting = true;
+      req.emit("socket", socket);
+      socket.emit("connect");
+    };
+    return { res, req, done, connect };
+  };
+
+  return { begin, advance, timers, logs, telemetry, api, requests };
+}
+
+const flushMicrotasks = () => new Promise((resolve) => setImmediate(resolve));
+
+/** A fake upstream that answered (200, empty body) and ends at once — the healthy case. */
+function emptyResponse() {
+  return {
+    statusCode: 200, headers: {}, destroyed: false, readableLength: 0, reads: 0,
+    destroy() { this.destroyed = true; },
+    async *[Symbol.asyncIterator]() {},
+  };
+}
+
+/** A fake upstream that optionally yields one chunk and then holds the body open forever. */
+function heldResponse({ chunk = null } = {}) {
+  let release;
+  const pending = new Promise((resolve) => { release = resolve; });
+  return {
+    statusCode: 200, headers: {}, destroyed: false, readableLength: 0, reads: 0,
+    destroy() { this.destroyed = true; release(); },
+    async *[Symbol.asyncIterator]() {
+      if (chunk) {
+        this.readableLength = chunk.length;
+        this.reads += 1;
+        yield chunk;
+        this.readableLength = 0;
+      }
+      await pending; // held: the body never ends until the relay destroys it
+    },
+  };
+}
+
+/** A fake upstream flood: `totalBytes` in `chunkSize` chunks, counting reads, one chunk buffered. */
+function floodResponse(totalBytes, chunkSize) {
+  let pulled = 0;
+  return {
+    statusCode: 200, headers: {}, destroyed: false, reads: 0, readableLength: 0,
+    destroy() { this.destroyed = true; },
+    async *[Symbol.asyncIterator]() {
+      while (pulled < totalBytes) {
+        const n = Math.min(chunkSize, totalBytes - pulled);
+        pulled += n;
+        this.reads += 1;
+        this.readableLength = n;
+        yield Buffer.alloc(n, 65);
+      }
+    },
+  };
+}
+
+test("R9: a timeout finalizes once, discards a mocked late callback, and a healthy request follows (runtime and files)", async () => {
+  for (const label of ["runtime", "file"]) {
+    const h = makeRelayHarness();
+    const route = label === "file" ? "file" : "config";
+    const first = h.begin({ stream: false, route });
+    first.connect();
+    h.advance(80); // RELAY_ANSWER_MS=80: the whole-answer deadline answers 504 before headers
+    await first.done;
+    assert.equal(first.res.status, 504, label);
+    assert.equal(first.req.destroyed, true, `${label}: the upstream request is destroyed`);
+    // The late callback must be discarded, never written into the ended answer.
+    const late = emptyResponse();
+    first.req.callback(late);
+    assert.equal(late.destroyed, true, `${label}: the late response is discarded`);
+    assert.equal(first.res.heads, 1, `${label}: exactly one writeHead`);
+    assert.equal(first.res.ends, 1, `${label}: exactly one terminal write`);
+    assert.equal(h.logs.length, 1, `${label}: exactly one log line`);
+    assert.equal(h.timers.size, 0, `${label}: no live timers`);
+    // An independent healthy request on the same instance still answers.
+    const healthy = h.begin({ stream: false, route });
+    healthy.connect();
+    healthy.req.callback(emptyResponse());
+    await healthy.done;
+    assert.equal(healthy.res.status, 200, label);
+    assert.equal(healthy.res.ends, 1, label);
+    assert.equal(h.logs.length, 2, label);
+    assert.equal(h.timers.size, 0, label);
+  }
+});
+
+for (const phase of ["connecting", "headers", "blocked-read", "drain"]) {
+  test(`R16: a disconnect during ${phase} releases the slot, cancels timers, and the same instance admits a replacement`, async () => {
+    const h = makeRelayHarness();
+    const first = h.begin({ stream: true, accepts: phase === "drain" ? false : true });
+    if (phase !== "connecting") first.connect();
+    if (phase === "blocked-read") {
+      first.req.callback(heldResponse());
+      await flushMicrotasks();
+    } else if (phase === "drain") {
+      first.req.callback(heldResponse({ chunk: Buffer.alloc(65536) }));
+      await flushMicrotasks();
+    }
+    first.res.destroy();
+    await first.done;
+    await flushMicrotasks();
+    assert.equal(first.req.destroyed, true, `${phase}: the upstream is destroyed`);
+    assert.equal(h.api.slots(), 0, `${phase}: the slot is released`);
+    assert.equal(h.logs.length, 1, `${phase}: exactly one terminal log`);
+    assert.equal(h.logs[0].left, true, `${phase}: the log records the browser left`);
+    assert.equal(h.timers.size, 0, `${phase}: no live timers`);
+    assert.equal(first.res.listenerCount("drain"), 0, `${phase}: no residual drain waiter`);
+    // Same instance: a replacement stream is admitted and ends cleanly.
+    const replacement = h.begin({ stream: true });
+    replacement.connect();
+    replacement.req.callback(emptyResponse());
+    await replacement.done;
+    assert.equal(replacement.res.status, 200, `${phase}: the replacement is admitted`);
+    assert.equal(h.api.slots(), 0, `${phase}: the replacement releases its slot`);
+  });
+}
+
+test("R18,R10: downstream write progress restarts the stall deadline before a full drain", async () => {
+  const h = makeRelayHarness();
+  const first = h.begin({ stream: true, accepts: false });
+  first.connect();
+  first.req.callback(heldResponse({ chunk: Buffer.alloc(65536) }));
+  await flushMicrotasks();
+  try {
+    h.advance(50000);
+    // 32 KiB of the 64 KiB pending write reaches the transport: positive progress, no full drain.
+    first.res.drain(32768);
+    h.advance(10001); // 60 s + 1 ms since the stall was armed; the progress at 50 s must reset it
+    assert.equal(first.res.destroyed, false, "progress at 50 s postpones the 60 s stall cut");
+  } finally {
+    first.res.destroy();
+    await first.done;
+    await flushMicrotasks();
+  }
+});
+
+test("R18,R10: a completely stalled downstream is cut at the stall deadline", async () => {
+  const h = makeRelayHarness();
+  const first = h.begin({ stream: true, accepts: false });
+  first.connect();
+  first.req.callback(heldResponse({ chunk: Buffer.alloc(65536) }));
+  await flushMicrotasks();
+  h.advance(60000);
+  await first.done;
+  assert.equal(first.res.destroyed, true, "no progress for 60 s cuts the stalled stream");
+  assert.equal(h.logs.length, 1, "exactly one terminal log");
+  assert.equal(h.api.slots(), 0, "the slot is released");
+  assert.equal(h.timers.size, 0, "no live timers");
+});
+
+test("R18: a bounded controlled fixture stops upstream reads at the budget and completes in order after resume", async () => {
+  const h = makeRelayHarness();
+  const totalBytes = 8 * 1024 * 1024;
+  const chunkSize = 64 * 1024;
+  const flood = floodResponse(totalBytes, chunkSize);
+  const first = h.begin({ stream: true, accepts: false });
+  first.connect();
+  first.req.callback(flood);
+  await flushMicrotasks();
+  // After the first chunk back-pressures, the relay must STOP pulling further chunks.
+  assert.equal(flood.reads, 1, "the relay pulled exactly one chunk then paused");
+  assert.equal(first.res.destroyed, false, "the paused stream is still alive, not cut");
+  // Resume the downstream (now accepting writes): the relay drains the rest, in order, and ends normally.
+  first.res.accepts = true;
+  first.res.drain();
+  await first.done;
+  assert.equal(flood.reads, totalBytes / chunkSize, "the relay pulled every chunk after resume");
+  assert.equal(first.res.bytesWritten, totalBytes, "every byte reached the downstream, in order");
+  assert.equal(first.res.ends, 1, "the stream ended normally");
+  // The relay's own retained-buffer accounting, direct from its telemetry: <= 1 MiB.
+  assert.equal(h.telemetry.length, 1, "one telemetry line for the stream");
+  const line = h.telemetry[0];
+  assert.ok(line.retained_hwm <= 1 * 1024 * 1024, `retained_hwm ${line.retained_hwm} > 1 MiB`);
+  assert.ok(line.read_bytes === totalBytes, "the telemetry counts the full read");
+  assert.ok(line.written_bytes === totalBytes, "the telemetry counts the full write");
+});
+
+test("R18: a relay that ignores backpressure keeps reading and fails the stopped-reads guard", async () => {
+  // Plant: treat every write as accepted, so the pump never pauses and reads the whole flood.
+  const planted = loadRelaySource().replace("if (res.write(chunk)) {", "if (res.write(chunk) || true) {");
+  const h = makeRelayHarness(planted);
+  const totalBytes = 8 * 1024 * 1024;
+  const chunkSize = 64 * 1024;
+  const flood = floodResponse(totalBytes, chunkSize);
+  const first = h.begin({ stream: true, accepts: false });
+  first.connect();
+  first.req.callback(flood);
+  await flushMicrotasks();
+  // The guard asserts `reads === 1`; a relay that ignores backpressure reads everything.
+  assert.ok(flood.reads > 1, "the planted relay keeps reading past the budget (the guard would catch this)");
 });
 
 // ----------------------------------------------------------------------- full-duration timers (R9/R10)

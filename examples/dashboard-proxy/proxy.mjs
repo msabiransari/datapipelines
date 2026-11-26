@@ -166,6 +166,12 @@ if (answerMs === null) refuseStart("RELAY_ANSWER_MS");
 const silenceMs = parseInteger(RELAY_SILENCE_MS, 1, 2147483647);
 if (silenceMs === null) refuseStart("RELAY_SILENCE_MS");
 
+// The downstream stall deadline is sampled, not evented: Node has no "partial drain" event, so
+// while a slow browser is paused the relay polls `res.writableLength` and restarts the deadline on
+// any decrease (§6). The interval is a fraction of the silence deadline, clamped so a shortened
+// test timer still gets at least one sample before expiry.
+const progressPollMs = Math.max(25, Math.min(1000, Math.floor(silenceMs / 4)));
+
 // --------------------------------------------------------------------------------------- the routes
 
 const ROUTES = [
@@ -335,6 +341,8 @@ function relayUpstream(req, res, opts) {
     let readBytes = 0;
     let writtenBytes = 0;
     let retainedHwm = 0;
+    let upstreamHwm = 0;
+    let downstreamHwm = 0;
 
     const clearTimers = () => {
       if (silenceTimer) { clearTimeout(silenceTimer); silenceTimer = null; }
@@ -362,7 +370,14 @@ function relayUpstream(req, res, opts) {
         try {
           fs.appendFileSync(
             RELAY_BUFFER_TELEMETRY,
-            `${JSON.stringify({ route: meta.route || "file", retained_hwm: retainedHwm, read_bytes: readBytes, written_bytes: writtenBytes })}\n`,
+            `${JSON.stringify({
+              route: meta.route || "file",
+              retained_hwm: retainedHwm,
+              upstream_hwm: upstreamHwm,
+              downstream_hwm: downstreamHwm,
+              read_bytes: readBytes,
+              written_bytes: writtenBytes,
+            })}\n`,
           );
         } catch { /* test aid only; never affects the relay */ }
       }
@@ -406,6 +421,51 @@ function relayUpstream(req, res, opts) {
       if (stallTimer) clearTimeout(stallTimer);
       stallTimer = setTimeout(() => cut(), silenceMs);
     };
+
+    // The retained-application-buffer accounting (R18): bytes the relay itself holds, in the
+    // upstream's readable buffer or the downstream's writable buffer, never double-counted.
+    // `upstreamRes.readableLength` is what Node read from the socket but the pump has not pulled;
+    // `res.writableLength` is what the pump handed to `res.write` but the transport has not taken.
+    // The high-water marks are sampled after each write and during a drain wait.
+    const sampleRetained = () => {
+      const upstreamHeld =
+        upstreamRes && typeof upstreamRes.readableLength === "number" ? upstreamRes.readableLength : 0;
+      upstreamHwm = Math.max(upstreamHwm, upstreamHeld);
+      downstreamHwm = Math.max(downstreamHwm, res.writableLength);
+      retainedHwm = Math.max(retainedHwm, upstreamHeld + res.writableLength);
+    };
+
+    // Await the downstream drain. On a stream, while paused, poll the downstream's writable
+    // length: a decrease is write progress, which restarts the stall deadline (§6: cut only after
+    // `silenceMs` without progress). The upstream silence clock stays suspended throughout (it is
+    // cleared when the stall is armed, and re-armed only once the drain completes).
+    const waitForDrain = () =>
+      new Promise((resolveDrain) => {
+        let progressTimer = null;
+        let lastWritable = res.writableLength;
+        const onDrain = () => finish();
+        const onClose = () => finish();
+        const finish = () => {
+          if (progressTimer) clearTimeout(progressTimer);
+          res.off("drain", onDrain);
+          res.off("close", onClose);
+          resolveDrain();
+        };
+        if (stream) {
+          const sample = () => {
+            if (finished || finalized) return;
+            sampleRetained();
+            if (res.writableLength < lastWritable) {
+              lastWritable = res.writableLength;
+              armStall();
+            }
+            progressTimer = setTimeout(sample, progressPollMs);
+          };
+          progressTimer = setTimeout(sample, progressPollMs);
+        }
+        res.once("drain", onDrain);
+        res.once("close", onClose);
+      });
 
     // R16, attached BEFORE the upstream call: a browser that leaves during connecting, waiting
     // for headers, a blocked read or a drain wait closes the upstream at once, in every phase.
@@ -498,27 +558,18 @@ function relayUpstream(req, res, opts) {
           readBytes += chunk.length;
           if (res.write(chunk)) {
             writtenBytes += chunk.length;
+            sampleRetained();
             if (stream) armSilence();
           } else {
-            // R18: a slow browser pauses the read; the stall limit guards a fully stalled reader.
+            // R18: a slow browser pauses the read (backpressure); the stall limit guards a fully
+            // stalled reader and restarts on any write progress, sampled in `waitForDrain` (§6).
             writtenBytes += chunk.length;
-            retainedHwm = Math.max(retainedHwm, res.writableLength + (readBytes - writtenBytes));
+            sampleRetained();
             if (stream) armStall();
-            await new Promise((resolveDrain) => {
-              const onDrain = () => done();
-              const onClose = () => done();
-              const done = () => {
-                res.off("drain", onDrain);
-                res.off("close", onClose);
-                resolveDrain();
-              };
-              res.once("drain", onDrain);
-              res.once("close", onClose);
-            });
+            await waitForDrain();
             if (finished || finalized) return;
             if (stream) armSilence();
           }
-          retainedHwm = Math.max(retainedHwm, res.writableLength + (readBytes - writtenBytes));
         }
         // The upstream ended normally: end the answer normally (R17).
         if (!finished && !finalized) {
