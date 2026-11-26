@@ -343,8 +343,7 @@ class ClientLibraryEmbedBrowserTest : DashboardBrowserSuite() {
                 else -> null to "text/plain; charset=utf-8"
             }
 
-        private fun isHostPage(path: String): Boolean =
-            path == PAGE_PATH || path == HOST_PAGE_PATH || path == HOST_IFRAME_PAGE_PATH
+        private fun isHostPage(path: String): Boolean = path == PAGE_PATH || path == HOST_PAGE_PATH || path == HOST_IFRAME_PAGE_PATH
 
         /** The host-hooks relay: a REAL server, so the browser's `same-origin` cookie is observable on the exchange. */
         private fun relay(exchange: HttpExchange) {
