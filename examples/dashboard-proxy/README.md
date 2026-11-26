@@ -1,26 +1,77 @@
-# The dashboard reference proxy (L5)
+# The dashboard reference relay
 
-`proxy.mjs` implements `docs/dashboards.md` §6.5's wire contract, dependency-free (Node >= 18,
-`http` + `fetch` — the same toolchain the client runtime and the house Node test runner use; a
-second language would add a toolchain the product does not carry).
+`proxy.mjs` is the **reference relay** — the host-application backend that relays the four dashboard
+runtime routes, and (optionally) the client's public files, to Datapipelines behind a key the browser
+never sees. It is **an example, not a product**: a host copies it, sets its own environment, and
+replaces the two marked places below with its own sign-in and its own per-dashboard authorization.
+Dependency-free Node >= 18 (`node:http`, `node:https`, `node:crypto`).
+
+## First: who may call, and which dashboards
+
+The two places a host replaces for its own rules are both near the top of the file:
+
+- **`whoIsCalling(req)`** — the host's sign-in. The example has two modes (set `RELAY_SIGN_IN`):
+  `header` reads the caller from the `x-example-user` request header; `none` admits every caller and
+  prints a warning at start. A real host replaces this with its own session check (a cookie, a token,
+  a session store) and returns null when nobody is signed in.
+- **`isAllowedDashboard(caller, id)`** — whether this person may open this dashboard. The example
+  checks the `RELAY_ALLOWED_DASHBOARDS` list. A real host replaces this with its own lookup.
+
+## Settings
+
+All settings come from the environment. A missing required setting, or a value that is not valid,
+ends the start with exit 2 and one line naming the setting (never its value).
+
+| Setting | Required | Default | What it does |
+|---|---|---|---|
+| `DP_BASE_URL` | yes | — | The Datapipelines origin to serve from (an `http://` or `https://` origin). |
+| `DASHBOARD_KEY` | yes | — | The `dashboard`-kind API key (minted on the Keys page). Sent server-side only. |
+| `RELAY_SIGN_IN` | yes | — | `none` (every caller admitted) or `header` (read the caller from `x-example-user`). |
+| `RELAY_ALLOWED_DASHBOARDS` | yes | — | A comma-separated list of dashboard ids, or `*` for every dashboard the key covers. |
+| `PORT` | no | `8080` | The port to listen on; `0` lets the system pick one. |
+| `RELAY_BASE_PATH` | no | (empty) | The mount path `B` the relay is served under, e.g. `/dp`. |
+| `RELAY_ALLOWED_ORIGIN` | no | (unset) | One exact HTTP(S) origin for cross-origin pages; unset = no cross-origin answer at all. |
+| `RELAY_CLIENT_FILES` | no | `off` | `off` (the client's files stay the relay's 404) or `on` (serve them, below). |
+| `RELAY_MAX_STREAMS` | no | `100` | The most open streams at once; beyond it the relay answers 503. |
+| `RELAY_MAX_BODY_BYTES` | no | `262144` | A POST body above this is refused 413 before any upstream call. |
+| `RELAY_CONNECT_MS` | no | `5000` | How long the upstream may take to connect. |
+| `RELAY_HEADERS_MS` | no | `60000` | How long the upstream's answer may take to send its headers. |
+| `RELAY_ANSWER_MS` | no | `60000` | The whole-answer deadline for the three non-stream routes. |
+| `RELAY_SILENCE_MS` | no | `60000` | The stream's silence limit: this long without one upstream byte cuts the stream. |
+
+## What the relay answers by itself
+
+The relay's own answers use the product envelope (`{"error": {"code": …, "message": …, "details": …}}`)
+with these codes and no others:
+
+| Code | Status | When |
+|---|---|---|
+| `proxy.not_found` | 404 | a path or method outside the four routes, a non-UUID id, a query string, or a dashboard outside the allow-list |
+| `proxy.unauthenticated` | 401 | nobody is signed in |
+| `proxy.body_too_large` | 413 | a POST body above `RELAY_MAX_BODY_BYTES` |
+| `proxy.busy` | 503 | at the open-stream limit (with `Retry-After`) |
+| `proxy.upstream_unreachable` | 502 | Datapipelines cannot be reached, or its certificate did not verify |
+| `proxy.upstream_invalid` | 502 | Datapipelines answered a redirect (the relay never follows one) |
+| `proxy.upstream_timeout` | 504 | Datapipelines did not send its answer's headers in time |
+| `proxy.failed` | 500 | an unexpected relay failure |
+
+## Running it
 
 ```
-DP_BASE_URL=https://dp.example.co DASHBOARD_KEY=dpk_… PORT=8080 node proxy.mjs
+DP_BASE_URL=https://dp.example.co DASHBOARD_KEY=dpk_… \
+RELAY_SIGN_IN=none RELAY_ALLOWED_DASHBOARDS='*' \
+node proxy.mjs
 ```
 
-- Relays EXACTLY the four runtime routes byte-for-byte (`config`, `parameters`,
-  `visualizations` as a STREAM, `refreshes/{id}/abort`); every other path answers the proxy's
-  own 404 envelope — the fence is the proxy, not the app.
-- Forwards `Accept`, `Content-Type` and `Last-Event-ID` only; strips `Cookie` and
-  `DP-CSRF-Token`; attaches the key from `DASHBOARD_KEY` server-side, so the key never
-  reaches a browser.
-- Passes error envelopes through verbatim with their status.
-- One key = one budget: the SSE stream cap (`datapipelines.sse.max-streams-per-user`) and the
-  rate limit are keyed on the key's identity, shared by every end user behind this proxy —
-  size the cap for the host's concurrency.
+The first line it prints is the start line (`dashboard-proxy listening on :<port> -> <DP_BASE_URL>
+(four runtime routes, key in env)`); with `RELAY_SIGN_IN=none` a warning line follows it.
 
-Conformance: `modules/web/src/test/js/dashboard-proxy.test.mjs` (a stub upstream proving
-streaming, header stripping and the four-route fence) and
-`tests/integration-tests/src/test/kotlin/co/datapipelines/integration/DashboardKeyE2eTest.kt`
-(§C — the reference proxy as a child process on `PORT=0`, the running app, the real key
-held server-side). This is an EXAMPLE — a host copies it behind its own authentication.
+## Running the tests
+
+`node --test modules/web/src/test/js/dashboard-proxy.test.mjs` (the relay rules, against a stub
+upstream) and `node --test modules/web/src/test/js/dashboard-embed-example.test.mjs` (the embedded
+example). The full-duration timer cases run separately with
+`env RELAY_TEST_PROFILE=full node --test modules/web/src/test/js/dashboard-proxy.test.mjs`.
+
+The rules this relay implements are written in the relay document
+`docs/dashboard-relay.md`, once that document lands (#1120).

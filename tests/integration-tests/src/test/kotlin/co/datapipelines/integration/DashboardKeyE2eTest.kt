@@ -609,6 +609,8 @@ class DashboardKeyE2eTest {
                         environment()["DP_BASE_URL"] = "http://localhost:$port"
                         environment()["DASHBOARD_KEY"] = KEY.plaintext
                         environment()["PORT"] = "0"
+                        environment()["RELAY_SIGN_IN"] = "none"
+                        environment()["RELAY_ALLOWED_DASHBOARDS"] = "*"
                     }.redirectErrorStream(true)
                     .start()
             process = child
