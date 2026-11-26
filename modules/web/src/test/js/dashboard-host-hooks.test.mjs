@@ -592,6 +592,9 @@ test("D12: the watchdog - a comment keeps a stream alive, three heartbeats of si
     }
     now = until;
   };
+  const drain = async () => {
+    for (let i = 0; i < 5; i++) await Promise.resolve();
+  };
   try {
     const encoder = new TextEncoder();
     const fetchImpl = fakeFetch();
@@ -601,12 +604,17 @@ test("D12: the watchdog - a comment keeps a stream alive, three heartbeats of si
       text: async () => "",
       body: {
         getReader() {
-          let sent = false;
+          let delivered = false;
           return {
             read: async () => {
-              if (!sent) {
-                sent = true;
-                return { done: false, value: encoder.encode(": heartbeat\n\n") };
+              // One heartbeat comment after 20 s of silence, then silence forever. The comment
+              // reaches the parser only when the fake clock advances past 20 s, so whether it
+              // resets the stall clock is what the assertion separates.
+              if (!delivered) {
+                delivered = true;
+                return new Promise((resolve) => {
+                  globalThis.setTimeout(() => resolve({ done: false, value: encoder.encode(": heartbeat\n\n") }), 20000);
+                });
               }
               return new Promise(() => {}); // hold — silence
             },
@@ -620,14 +628,17 @@ test("D12: the watchdog - a comment keeps a stream alive, three heartbeats of si
     });
     const { instance, adapter } = await boot({ fetch: fetchImpl, config });
     await instance.refresh({ scope: "all" });
-    // Drain the comment, which resets the stall clock; then silence.
-    await new Promise((r) => r());
-    advance(29000);
-    assert.ok(!adapter.log.includes("notify:transport.stalled"), "before three heartbeats there is no stall");
-    advance(2000); // past 30 s of silence
-    await Promise.resolve();
-    await Promise.resolve();
-    await Promise.resolve();
+    // Let the stream POST resolve and the first read() schedule the 20 s comment.
+    await drain();
+    // The comment arrives at t=20 s and resets the clock; the stall window becomes 20 s + 30 s.
+    advance(25000);
+    await drain();
+    assert.ok(!adapter.log.includes("notify:transport.stalled"), "no stall before the comment window");
+    advance(25000); // t=50 s — still inside the comment-reset window (50 < 20 + 30)
+    await drain();
+    assert.ok(!adapter.log.includes("notify:transport.stalled"), "the comment kept the stream alive past the first 30 s of silence");
+    advance(10000); // t=60 s — past the reset window
+    await drain();
     assert.ok(adapter.log.includes("notify:transport.stalled"), adapter.log.join("|"));
     assert.ok(fetchImpl.calls.some((c) => c.url.includes("/abort")), "the stall posted the abort");
     assert.ok(adapter.log.includes("status:chart:ready:stale"), "the stalled stream's cards are stale: " + adapter.log.join("|"));
