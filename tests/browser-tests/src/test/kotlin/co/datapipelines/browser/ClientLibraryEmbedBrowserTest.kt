@@ -341,7 +341,7 @@ class ClientLibraryEmbedBrowserTest : DashboardBrowserSuite() {
             query: String?,
         ) {
             val method = route.request().method()
-            relayRequestHeaders += method to route.request().headers().mapValues { (_, v) -> v }
+            relayRequestHeaders += method to route.request().allHeaders().mapValues { (_, v) -> v }
             if (board == null || key == null || !isRuntimeRoute(method, path)) {
                 relayed += "$method $path=404(not relayed)"
                 route.fulfill(
