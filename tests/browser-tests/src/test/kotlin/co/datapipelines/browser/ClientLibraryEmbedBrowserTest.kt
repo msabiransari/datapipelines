@@ -341,6 +341,9 @@ class ClientLibraryEmbedBrowserTest : DashboardBrowserSuite() {
             withClue("the composite took ResizeObserver from the container's own window") {
                 page.evaluate("() => window.__obs.resizeObserver >= 1") shouldBe true
             }
+            withClue("the composite took requestAnimationFrame from the container's own window") {
+                page.evaluate("() => window.__obs.rAF >= 1") shouldBe true
+            }
             println(
                 "1123|d14|created=${page.evaluate("() => window.__obs.created.map((e) => e.tag)")} " +
                     "topCreated=${page.evaluate("() => window.__obs.topCreated")} " +
