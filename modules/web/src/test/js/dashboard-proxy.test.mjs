@@ -1078,9 +1078,11 @@ test("S5: file forwarding keeps a bounded memory profile under a slow reader", a
 
 // ----------------------------------------------------------------------- full-duration timers (R9/R10)
 
+// These run only under `RELAY_TEST_PROFILE=full`: each uses the production 60 s / 5 s clocks and
+// stays under 75 s. The R9 connect-timeout subcheck is not controlled here (no reliable blackhole
+// transport on this host), so it is reported unverified; the closed-port 502 is T3.
 if (FULL) {
-  test("R9 full: pending connect answers 502 at 5 s and headers never arriving answer 504 at 60 s", async () => {
-    // headers (60 s) — a stub that accepts and never answers.
+  test("R9 full: headers never arriving answer 504 at 60 s", async () => {
     const inst = await startProxy({});
     const base = `http://127.0.0.1:${inst.port}`;
     reset();
@@ -1097,16 +1099,43 @@ if (FULL) {
     }
   });
 
-  test("R10 full: a stream silent for 60 s is cut, and an intermittently progressing reader is not", async () => {
+  test("R10 full: a non-stream answer trickling past 60 s is cut", async () => {
     const inst = await startProxy({});
     const base = `http://127.0.0.1:${inst.port}`;
+    reset();
+    upstreamHandler = (req, res) => {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.write("[");
+      const t = setInterval(() => res.write(","), 100);
+      res.on("close", () => clearInterval(t));
+    };
     try {
-      reset();
-      upstreamHandler = (req, res) => {
-        res.writeHead(200, { "content-type": "text/event-stream" });
-        res.write("event: started\ndata: {}\n\n");
-        // one frame, then silence
-      };
+      const started = Date.now();
+      const { res } = await openRawRequest(`${base}/api/v1/dashboards/${DASHBOARD}/runtime/config`);
+      await new Promise((resolve) => {
+        res.on("data", () => {});
+        res.on("aborted", resolve);
+        res.on("error", resolve);
+        res.on("close", resolve);
+        res.on("end", resolve);
+      });
+      const elapsed = Date.now() - started;
+      assert.ok(elapsed >= 59000 && elapsed < 75000, `the trickling non-stream was cut at ${elapsed}ms`);
+    } finally {
+      await stopProxy(inst);
+    }
+  });
+
+  test("R10 full: a stream silent for 60 s is cut", async () => {
+    const inst = await startProxy({});
+    const base = `http://127.0.0.1:${inst.port}`;
+    reset();
+    upstreamHandler = (req, res) => {
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.write("event: started\ndata: {}\n\n");
+      // one frame, then silence
+    };
+    try {
       const silenceStarted = Date.now();
       await new Promise((resolve) => {
         const r = http.request(`${base}/api/v1/dashboards/${DASHBOARD}/runtime/visualizations`, { method: "POST", headers: { "content-type": "application/json" } }, (response) => {
@@ -1127,6 +1156,91 @@ if (FULL) {
         r.end();
       });
       assert.ok(Date.now() - silenceStarted >= 59000, "the silent stream was cut at the full 60 s clock");
+    } finally {
+      await stopProxy(inst);
+    }
+  });
+
+  test("R10 full: a reader that never takes is cut at 60 s (downstream stall)", async () => {
+    const inst = await startProxy({});
+    const base = `http://127.0.0.1:${inst.port}`;
+    reset();
+    let stubClosedAt = null;
+    upstreamHandler = (req, res) => {
+      res.writeHead(200, { "content-type": "application/octet-stream" });
+      const block = Buffer.alloc(1 << 20, 97);
+      let sent = 0;
+      const push = () => {
+        while (sent < 400) {
+          sent++;
+          if (!res.write(block)) {
+            res.once("drain", push);
+            return;
+          }
+        }
+        res.end();
+      };
+      push();
+      // The cut is observed on the stub's side: the relay's stall cut destroys the upstream request.
+      res.on("close", () => {
+        stubClosedAt = Date.now();
+      });
+    };
+    try {
+      const started = Date.now();
+      const { res } = await openRawRequest(`${base}/api/v1/dashboards/${DASHBOARD}/runtime/visualizations`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: "{}",
+      });
+      // Never read: the relay's downstream stall clock must cut the connection at 60 s.
+      for (let i = 0; i < 150 && stubClosedAt === null; i++) await new Promise((r) => setTimeout(r, 500));
+      res.destroy();
+      const elapsed = stubClosedAt === null ? Date.now() - started : stubClosedAt - started;
+      assert.ok(stubClosedAt !== null, "the stub saw its request close (the relay cut the stalled stream)");
+      assert.ok(elapsed >= 59000 && elapsed < 75000, `the stalled reader was cut at ${elapsed}ms`);
+    } finally {
+      await stopProxy(inst);
+    }
+  });
+
+  test("R10 full: a stream that progresses every 10 s for over 60 s is not cut", async () => {
+    const inst = await startProxy({});
+    const base = `http://127.0.0.1:${inst.port}`;
+    reset();
+    upstreamHandler = (req, res) => {
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      let n = 0;
+      const t = setInterval(() => {
+        res.write(`event: f${n}\ndata: ${n}\n\n`);
+        if (++n === 7) {
+          clearInterval(t);
+          res.end();
+        }
+      }, 10000);
+      res.on("close", () => clearInterval(t));
+    };
+    try {
+      const started = Date.now();
+      const { res } = await openRawRequest(`${base}/api/v1/dashboards/${DASHBOARD}/runtime/visualizations`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: "{}",
+      });
+      let ended = false;
+      await new Promise((resolve) => {
+        res.on("data", () => {});
+        res.on("end", () => {
+          ended = true;
+          resolve();
+        });
+        res.on("aborted", resolve);
+        res.on("error", resolve);
+        res.on("close", resolve);
+      });
+      const elapsed = Date.now() - started;
+      assert.ok(ended, "the intermittently progressing stream ended normally");
+      assert.ok(elapsed >= 60000, `the stream took ${elapsed}ms, over the 60 s clock, without being cut`);
     } finally {
       await stopProxy(inst);
     }
