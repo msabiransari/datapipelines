@@ -3059,8 +3059,9 @@
   DashboardInstance.prototype._publishNotification = function (notification) {
     if (this._disposed) return;
     // D11 — a notification built from an error projects the DISPLAY text (relay: the person's text or
-    // the fixed sentence, never the technical text; session: the technical text as today) and keeps the
-    // person's text and the Retry-After delay beside it, whatever the caller's fixed `message` was.
+    // the fixed sentence, never the technical text; session: each path's text as before this lane —
+    // `sessionMessage` when the caller gives one, else its fixed sentence) and keeps the person's text
+    // and the Retry-After delay beside it, whatever the caller's fixed `message` was.
     var error = notification.error;
     var message = notification.message;
     var userMessage = notification.userMessage;

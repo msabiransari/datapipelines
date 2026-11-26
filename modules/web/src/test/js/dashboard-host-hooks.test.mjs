@@ -9,17 +9,25 @@ import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
+import { spawnSync } from "node:child_process";
 
 const require = createRequire(import.meta.url);
 const here = path.dirname(fileURLToPath(import.meta.url));
-const runtimePath = path.resolve(here, "../../main/resources/static/js/datapipelines-dashboard.js");
+// G1/R3 — `DP_HOOKS_JS_DIR` points the whole file at another copy of the three runtime files (the
+// base's, written by `git show <base>:<path>` into a temporary folder), so the SAME cases run against
+// the base; unset, it is the files this checkout ships.
+const jsDir = process.env.DP_HOOKS_JS_DIR
+  ? path.resolve(process.env.DP_HOOKS_JS_DIR)
+  : path.resolve(here, "../../main/resources/static/js");
+const runtimePath = path.join(jsDir, "datapipelines-dashboard.js");
+const thisFile = fileURLToPath(import.meta.url);
 
 // ------------------------------------------------------------------------------- renderer capture (R3)
 // The table and KPI renderers are required ONCE here, at module top-level, before any `installDom`
 // has put a `DatapipelinesDashboard` on the fake window — so their node export path runs and their
 // `create(context)` function is captured for the parity tests that invoke the ACTUAL renderers.
 function captureRendererCreate(relName) {
-  const api = require(path.resolve(here, "../../main/resources/static/js/" + relName));
+  const api = require(path.join(jsDir, relName));
   let captured = null;
   api.register({ registerRenderer: (spec) => { captured = spec.create; } });
   assert.ok(captured, relName + " registered its renderer");
@@ -309,6 +317,93 @@ async function boot(options) {
 }
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
+
+// ------------------------------------------------------------------- R3 — the renderer child process
+// The process's own language and time zone decide the host-absent text, and Node reads them ONCE at
+// start (ICU's default locale comes from LC_ALL/LANG, the zone from TZ). So the parity cases run the
+// renderers in a CHILD of this same file with LC_ALL, LANG and TZ fixed by the parent: the parent
+// spawns `node <this file>` with `DP_HOOKS_RENDER_CHILD=1`, and this block renders the ten original
+// formatting sites through the ACTUAL table and KPI renderers for each host in
+// `DP_HOOKS_RENDER_HOSTS` (a JSON array; `null` = host absent), prints the texts as JSON and exits
+// before any test is registered. Against the base files (no seam, no `context.format`) only the
+// host-absent scenario is meaningful; a host there prints `null`.
+
+const TEN_SITE_COLUMNS = [
+  { label: "calendar", values: "calendar", format: "date" }, // table:40 — a calendar date, its own day in UTC
+  { label: "number", values: "number", format: "number" }, // table:47
+  { label: "integer", values: "integer", format: "integer" }, // table:49
+  { label: "percent", values: "percent", format: "percent" }, // table:51
+  { label: "date", values: "date", format: "date" }, // table:54 — an instant's day
+  { label: "datetime", values: "datetime", format: "datetime" }, // table:57 — an instant
+];
+const TEN_SITE_BINDINGS = {
+  calendar: ["2026-09-01"],
+  number: [1234567.89],
+  integer: [1234.5],
+  percent: [0.5],
+  date: ["2026-01-01T01:00:00Z"],
+  datetime: ["2026-01-01T01:00:00Z"],
+};
+const TABLE_SITES = ["table:40", "table:47", "table:49", "table:51", "table:54", "table:57"];
+const KPI_SITES = [
+  ["kpi:23", "integer", 1234.5],
+  ["kpi:25", "percent", 0.5],
+  ["kpi:27", "currency", 42],
+  ["kpi:29", "number", 1234567.89],
+];
+
+async function renderTenSites(host) {
+  const runtime = require(runtimePath);
+  const hasSeam = !!(runtime._internal && typeof runtime._internal.hostSeam === "function");
+  if (!hasSeam && host) return null;
+  const seam = hasSeam ? runtime._internal.hostSeam(host, null) : null;
+  const format = seam ? { number: seam.formatNumber, date: seam.formatDate } : undefined;
+  const out = {};
+  {
+    const doc = installDom();
+    const el = doc.createElement("div");
+    const renderer = tableCreate({ host: el, format, occurrence: { config: { columns: TEN_SITE_COLUMNS } } });
+    await renderer.renderData({}, 1, TEN_SITE_BINDINGS);
+    const cells = el.children[0].children[1].children[0].children.map((td) => td.textContent);
+    TABLE_SITES.forEach((site, i) => {
+      out[site] = cells[i];
+    });
+    uninstallDom();
+  }
+  for (const [site, kind, value] of KPI_SITES) {
+    const doc = installDom();
+    const el = doc.createElement("div");
+    const renderer = kpiCreate({ host: el, format, occurrence: { config: { format: kind } } });
+    await renderer.renderData({}, 1, { value: [value] });
+    out[site] = el.children[0].querySelector(".dp-dashboard-kpi-number").textContent;
+    uninstallDom();
+  }
+  return out;
+}
+
+if (process.env.DP_HOOKS_RENDER_CHILD === "1") {
+  const hosts = JSON.parse(process.env.DP_HOOKS_RENDER_HOSTS || "[null]");
+  const results = [];
+  for (const host of hosts) results.push(await renderTenSites(host));
+  process.stdout.write(JSON.stringify(results));
+  process.exit(0);
+}
+
+/**
+ * Runs [hosts] through the renderer child with the process language [lang] and zone [tz] fixed, and
+ * returns one site→text map per host. The parent's own LC_* variables are removed so nothing but
+ * [lang] decides the default locale.
+ */
+function renderInChild(lang, tz, hosts) {
+  const env = {};
+  for (const [k, v] of Object.entries(process.env)) {
+    if (!k.startsWith("LC_") && k !== "LANG" && k !== "LANGUAGE" && k !== "TZ" && !k.startsWith("NODE_TEST")) env[k] = v;
+  }
+  Object.assign(env, { LC_ALL: lang, LANG: lang, TZ: tz, DP_HOOKS_RENDER_CHILD: "1", DP_HOOKS_RENDER_HOSTS: JSON.stringify(hosts) });
+  const child = spawnSync(process.execPath, [thisFile], { env, encoding: "utf8" });
+  assert.equal(child.status, 0, "the renderer child exits 0: " + child.stderr);
+  return JSON.parse(child.stdout);
+}
 
 // --------------------------------------------------------------------------------------------------- tests
 
@@ -1385,4 +1480,1099 @@ test("D11/R2: a parameter-route failure reaches adapter.notify and both hook nam
     instance.dispose();
     uninstallDom();
   }
+});
+
+// =====================================================================================================
+// Round 4 — R1 lifecycle epochs, R2 the sink matrix, R3 the renderer child, R4 the C1 defaults.
+// =====================================================================================================
+
+function deferred() {
+  let resolve;
+  const promise = new Promise((r) => {
+    resolve = r;
+  });
+  return { promise, resolve };
+}
+
+/** The observable state of [promise] after one settle: fulfilled, rejected or pending. */
+function stateOf(promise) {
+  return Promise.race([promise.then(() => "fulfilled", () => "rejected"), settle().then(() => "pending")]);
+}
+
+/** A stream answer whose frames the test pushes later; the read is held open until then. */
+function controllableStream() {
+  const encoder = new TextEncoder();
+  const queue = [];
+  let waiting = null;
+  return {
+    response: {
+      ok: true,
+      status: 200,
+      text: async () => "",
+      body: {
+        getReader() {
+          return {
+            read: () =>
+              queue.length
+                ? Promise.resolve({ done: false, value: encoder.encode(queue.shift()) })
+                : new Promise((resolve) => {
+                    waiting = resolve;
+                  }),
+            cancel: async () => {},
+          };
+        },
+      },
+    },
+    push(text) {
+      if (waiting) {
+        const w = waiting;
+        waiting = null;
+        w({ done: false, value: encoder.encode(text) });
+      } else queue.push(text);
+    },
+  };
+}
+
+/** An adapter that counts layouts, mounts, handles created/disposed and renders; a mount can be held. */
+function lifecycleAdapter() {
+  const adapter = scriptedAdapter();
+  adapter.counts = { mountLayout: 0, mountVisualization: 0, created: 0, disposed: 0, renderData: 0 };
+  adapter.holdMount = null;
+  adapter.mountLayout = () => {
+    adapter.counts.mountLayout++;
+    return Promise.resolve();
+  };
+  adapter.mountVisualization = () => {
+    adapter.counts.mountVisualization++;
+    adapter.counts.created++;
+    const handle = {
+      renderData: () => {
+        adapter.counts.renderData++;
+        return Promise.resolve("rendered");
+      },
+      renderStatus: () => {},
+      resize: () => {},
+      dispose: () => {
+        adapter.counts.disposed++;
+      },
+    };
+    if (adapter.holdMount) {
+      const hold = adapter.holdMount;
+      adapter.holdMount = null;
+      return hold.promise.then(() => handle);
+    }
+    return Promise.resolve(handle);
+  };
+  return adapter;
+}
+
+const occurrenceOf = (name) => ({ name, renderer: { kind: "stub", version: "1" }, config: {}, bindings: {}, presentation: null, timeout_seconds: 120 });
+const boardConfig = (id) =>
+  configPayload({ configuration_id: id, parameter_set: { name: "s" }, visualizations: [occurrenceOf("chart"), occurrenceOf("chart2")] });
+const expired = (f) => f.error("auth.session_expired", 401);
+
+/**
+ * Boots a board (a parameter set, two occurrences, no initial action) and makes [route] answer 401:
+ * `config` and `parameters` during the bootstrap, `refresh` and `abort` on the mounted board. On the
+ * mounted board a refresh of `chart` is held open from BEFORE the 401 — its late frame is the late success.
+ */
+async function suspendBoard(route) {
+  const f = fakeFetch();
+  const adapter = lifecycleAdapter();
+  const counters = { sessionEnded: 0 };
+  const streams = [];
+  const answer = {
+    config: () => f.envelope(boardConfig("FIRST")),
+    parameters: () => f.envelope(evaluatedState()),
+    refresh: () => {
+      const s = controllableStream();
+      streams.push(s);
+      return s.response;
+    },
+    abort: () => f.envelope({ status: "abort_requested" }),
+  };
+  f.on("/runtime/config", (u, i) => answer.config(u, i));
+  f.on("/runtime/parameters", (u, i) => answer.parameters(u, i));
+  f.on("/runtime/visualizations", (u, i) => answer.refresh(u, i));
+  f.on("/abort", (u, i) => answer.abort(u, i));
+  if (route === "config") answer.config = () => expired(f);
+  if (route === "parameters") answer.parameters = () => expired(f);
+  const { instance } = await boot({ fetch: f, adapter, skipReady: true, host: { onSessionEnded: () => counters.sessionEnded++ } });
+  const ready = instance.ready;
+  await settle();
+  const mounted = route === "refresh" || route === "abort";
+  let late = null;
+  if (mounted) {
+    assert.equal(await stateOf(ready), "fulfilled", route + ": the board mounted before the 401");
+    instance.refresh({ scope: "targets", targets: ["chart"] }).catch(() => {});
+    await settle();
+    const lateId = Object.keys(instance._refreshes)[0];
+    assert.ok(lateId, route + ": the held refresh is running");
+    if (route === "refresh") {
+      answer.refresh = () => expired(f);
+      instance.refresh({ scope: "targets", targets: ["chart2"] }).catch(() => {});
+    } else {
+      answer.abort = () => expired(f);
+      instance.abort(lateId).catch(() => {});
+    }
+    await settle();
+    late = () =>
+      streams[0].push(f.frame("visualization_data", { refresh_id: lateId, name: "chart", type: "visualization", bindings: { x: [1] }, rows: 1, bytes: 4 }));
+  }
+  const sent = (fragment) => f.calls.filter((c) => c.url.includes(fragment)).length;
+  const succeed = () => {
+    answer.config = () => f.envelope(boardConfig("RECOVERED"));
+    answer.parameters = () => f.envelope(evaluatedState());
+    answer.refresh = () => {
+      const s = controllableStream();
+      streams.push(s);
+      return s.response;
+    };
+    answer.abort = () => f.envelope({ status: "abort_requested" });
+  };
+  return { f, adapter, counters, instance, ready, mounted, late, sent, answer, succeed };
+}
+
+const BOARD_ROUTES = ["config", "parameters", "refresh", "abort"];
+
+test("R1: a 401 on each board route suspends once, ignores the late success, and an overlapping retry recovers exactly once", async () => {
+  for (const route of BOARD_ROUTES) {
+    const s = await suspendBoard(route);
+    const { f, adapter, counters, instance, ready, mounted, sent } = s;
+    assert.equal(instance._suspended, true, route + ": the 401 suspended the instance");
+    assert.equal(counters.sessionEnded, 1, route + ": onSessionEnded once");
+    assert.equal(adapter.log.filter((e) => e === "notify:host.session_ended").length, 1, route + ": one expiry notification");
+    assert.equal(await stateOf(ready), mounted ? "fulfilled" : "pending", route + ": ready");
+    const before = f.calls.length;
+    await instance.refresh({ scope: "all" }).catch(() => {});
+    instance._pagehideAbort();
+    await settle();
+    assert.equal(f.calls.length, before, route + ": nothing is sent while suspended");
+    if (s.late) {
+      const renders = adapter.counts.renderData;
+      s.late();
+      await settle();
+      assert.equal(adapter.counts.renderData, renders, route + ": the late frame of the held refresh renders nothing");
+    }
+    s.succeed();
+    const configSent = sent("/runtime/config");
+    const refreshSent = sent("/runtime/visualizations");
+    const first = instance.recover("retry");
+    const second = instance.recover("retry");
+    assert.equal(first, second, route + ": overlapping retries coalesce");
+    assert.equal(await stateOf(first), "fulfilled", route + ": the recovery settled");
+    await settle();
+    assert.equal(sent("/runtime/config") - configSent, 1, route + ": the recovery read the configuration once");
+    assert.equal(instance._config.configuration_id, "RECOVERED", route + ": the recovered configuration is current");
+    assert.deepEqual(Object.keys(instance._occurrences).sort(), ["chart", "chart2"], route + ": both handles installed");
+    assert.equal(adapter.counts.mountVisualization, 2, route + ": each occurrence mounted once in the instance's life");
+    assert.equal(adapter.counts.disposed, 0, route + ": no installed renderer released");
+    assert.equal(sent("/runtime/visualizations") - refreshSent, 1, route + ": exactly one applicable recovery refresh");
+    assert.equal(instance._retrying, null, route + ": no recovery left in flight");
+    assert.equal(instance.ready, ready, route + ": the same ready");
+    assert.equal(await stateOf(ready), "fulfilled", route + ": ready fulfilled after the recovery");
+    assert.equal(counters.sessionEnded, 1, route + ": still one onSessionEnded");
+    instance.dispose();
+    uninstallDom();
+  }
+});
+
+/** Holds the recovery at [stage] (config, parameters or mount); returns the release with a success. */
+function holdRecovery(s, stage) {
+  const hold = deferred();
+  if (stage === "config") s.answer.config = () => hold.promise.then((answer) => answer || s.f.envelope(boardConfig("OBSOLETE")));
+  if (stage === "parameters") s.answer.parameters = () => hold.promise.then((answer) => answer || s.f.envelope(evaluatedState()));
+  if (stage === "mount") s.adapter.holdMount = hold;
+  return hold;
+}
+
+function stagesFor(route) {
+  // A mounted board's handles are installed before the 401, so its recovery mounts nothing.
+  return route === "refresh" || route === "abort" ? ["config", "parameters"] : ["config", "parameters", "mount"];
+}
+
+test("R1: disposal at each recovery stage settles the recovery, releases every handle and sends nothing", async () => {
+  for (const route of BOARD_ROUTES) {
+    for (const stage of stagesFor(route)) {
+      const s = await suspendBoard(route);
+      const { f, adapter, instance, ready, mounted } = s;
+      const label = route + "@" + stage;
+      s.succeed();
+      const hold = holdRecovery(s, stage);
+      const first = instance.recover("retry");
+      await settle();
+      assert.equal(instance.recover("retry"), first, label + ": a retry overlapping the held stage coalesces");
+      assert.equal(await stateOf(first), "pending", label + ": the recovery is held at its stage");
+      const callsAtDispose = f.calls.length;
+      instance.dispose();
+      assert.equal(await stateOf(first), "fulfilled", label + ": disposal settles the held recovery");
+      assert.equal(instance._retrying, null, label + ": no recovery left in flight");
+      assert.equal(await stateOf(ready), mounted ? "fulfilled" : "rejected", label + ": ready");
+      hold.resolve();
+      await settle();
+      await settle();
+      assert.notEqual(instance._config && instance._config.configuration_id, "OBSOLETE", label + ": the late configuration is discarded");
+      assert.deepEqual(Object.keys(instance._occurrences), [], label + ": no handle installed after disposal");
+      assert.equal(adapter.counts.created, adapter.counts.disposed, label + ": every handle ever created was released");
+      assert.equal(f.calls.length, callsAtDispose, label + ": nothing sent after disposal");
+      uninstallDom();
+    }
+  }
+});
+
+test("R1: a second 401 at each recovery stage settles the recovery and re-suspends; the next retry recovers once", async () => {
+  for (const route of BOARD_ROUTES) {
+    for (const stage of stagesFor(route)) {
+      const s = await suspendBoard(route);
+      const { f, adapter, counters, instance, ready, mounted, sent } = s;
+      const label = route + "@" + stage;
+      s.succeed();
+      const hold = holdRecovery(s, stage);
+      const first = instance.recover("retry");
+      await settle();
+      if (stage === "mount") await instance._consume(expired(f), 0, "refresh").catch(() => {});
+      else hold.resolve(expired(f));
+      assert.equal(await stateOf(first), "fulfilled", label + ": the re-suspension settles the recovery");
+      assert.equal(instance._suspended, true, label + ": suspended again");
+      assert.equal(instance._retrying, null, label + ": no recovery left in flight");
+      if (stage === "mount") hold.resolve();
+      await settle();
+      assert.equal(adapter.counts.created - adapter.counts.disposed, Object.keys(instance._occurrences).length, label + ": an obsolete handle is released");
+      assert.equal(counters.sessionEnded, 1, label + ": onSessionEnded stays once per instance");
+      assert.equal(adapter.log.filter((e) => e === "notify:host.session_ended").length, 1, label + ": one expiry notification");
+      assert.equal(await stateOf(ready), mounted ? "fulfilled" : "pending", label + ": ready");
+      s.succeed();
+      const refreshSent = sent("/runtime/visualizations");
+      await instance.recover("retry");
+      await settle();
+      assert.equal(instance._config.configuration_id, "RECOVERED", label + ": the final recovery's configuration is current");
+      assert.deepEqual(Object.keys(instance._occurrences).sort(), ["chart", "chart2"], label + ": both handles installed");
+      assert.equal(adapter.counts.created - adapter.counts.disposed, 2, label + ": exactly the two installed handles are live");
+      assert.equal(sent("/runtime/visualizations") - refreshSent, 1, label + ": exactly one recovery refresh");
+      assert.equal(await stateOf(ready), "fulfilled", label + ": ready fulfilled");
+      instance.dispose();
+      uninstallDom();
+    }
+  }
+});
+
+/** initParameters with its evaluation route scripted by [answer.evaluation]. */
+async function bootParameters(f, counters) {
+  const doc = installDom();
+  globalThis.fetch = f;
+  const runtime = require(runtimePath);
+  const adapter = scriptedAdapter();
+  const instance = runtime.initParameters({
+    server: { baseUrl: "", credentials: "session" },
+    parameterSet: { id: "s1", version: 1 },
+    container: doc.createElement("div"),
+    adapter,
+    options: { renderTimeoutMs: 200 },
+    host: { onSessionEnded: () => counters.sessionEnded++ },
+  });
+  return { instance, adapter };
+}
+
+function evaluationStream(f, revision) {
+  return (url, init) => {
+    const id = JSON.parse(init.body).evaluation_id;
+    return f.stream([
+      f.frame("evaluation_started", { evaluation_id: id, parameter_set_id: "s1", version: 1, deadline_at: "2099-01-01T00:00:00Z" }),
+      f.frame("evaluation_completed", { evaluation_id: id, response: evaluatedState({ parameter_revision: revision }) }),
+    ]);
+  };
+}
+
+test("R1: initParameters — a 401 suspends, an overlapping retry recovers once, disposal and a second 401 at the held evaluation settle it", async () => {
+  for (const terminal of ["none", "dispose", "suspend"]) {
+    const f = fakeFetch();
+    const counters = { sessionEnded: 0 };
+    let evaluation = () => expired(f);
+    f.on("/evaluations", (u, i) => evaluation(u, i));
+    const { instance, adapter } = await bootParameters(f, counters);
+    const ready = instance.ready;
+    await settle();
+    const label = "initParameters/" + terminal;
+    assert.equal(instance._suspended, true, label + ": the evaluation 401 suspended");
+    assert.equal(counters.sessionEnded, 1, label + ": onSessionEnded once");
+    assert.equal(await stateOf(ready), "pending", label + ": ready pending");
+    const sent = () => f.calls.filter((c) => c.url.includes("/evaluations")).length;
+    const before = f.calls.length;
+    await instance.refresh({ scope: "all" }).catch(() => {});
+    await settle();
+    assert.equal(f.calls.length, before, label + ": nothing sent while suspended");
+    if (terminal === "none") {
+      evaluation = evaluationStream(f, 7);
+      const at = sent();
+      const first = instance.recover("retry");
+      assert.equal(instance.recover("retry"), first, label + ": overlapping retries coalesce");
+      await first;
+      await settle();
+      assert.equal(sent() - at, 1, label + ": one evaluation sent by the recovery");
+      assert.equal(instance._parameters.parameter_revision, 7, label + ": the recovered state is current");
+      assert.equal(await stateOf(ready), "fulfilled", label + ": ready fulfilled");
+      assert.equal(instance._retrying, null, label + ": no recovery left in flight");
+      instance.dispose();
+    } else {
+      const hold = deferred();
+      evaluation = (u, i) => hold.promise.then((answer) => answer || evaluationStream(f, 99)(u, i));
+      const first = instance.recover("retry");
+      await settle();
+      assert.equal(instance.recover("retry"), first, label + ": a retry overlapping the held evaluation coalesces");
+      assert.equal(await stateOf(first), "pending", label + ": the recovery is held");
+      const callsAt = f.calls.length;
+      if (terminal === "dispose") instance.dispose();
+      else hold.resolve(expired(f));
+      assert.equal(await stateOf(first), "fulfilled", label + ": the recovery settles without the held transport");
+      assert.equal(instance._retrying, null, label + ": no recovery left in flight");
+      assert.equal(await stateOf(ready), terminal === "dispose" ? "rejected" : "pending", label + ": ready");
+      hold.resolve();
+      await settle();
+      assert.notEqual(instance._parameters && instance._parameters.parameter_revision, 99, label + ": the late evaluation is discarded");
+      assert.equal(counters.sessionEnded, 1, label + ": onSessionEnded stays once");
+      if (terminal === "dispose") assert.equal(f.calls.length, callsAt, label + ": nothing sent after disposal");
+      else {
+        evaluation = evaluationStream(f, 8);
+        await instance.recover("retry");
+        await settle();
+        assert.equal(instance._parameters.parameter_revision, 8, label + ": the next retry recovers");
+        assert.equal(await stateOf(ready), "fulfilled", label + ": ready fulfilled");
+      }
+      instance.dispose();
+    }
+    void adapter;
+    uninstallDom();
+  }
+});
+
+test("R1: Cadence r3 observation 1 — an obsolete configuration released after a recovery never replaces the current one", async () => {
+  const f = fakeFetch();
+  let reply;
+  f.on("/runtime/config", () => new Promise((r) => (reply = r)));
+  const adapter = lifecycleAdapter();
+  const { instance } = await boot({ fetch: f, adapter, skipReady: true });
+  await settle();
+  await instance._consume(f.error("expired", 401), 0, "abort").catch(() => {});
+  f.on("/runtime/config", () => f.envelope(configPayload({ configuration_id: "NEW" })));
+  await instance.recover("retry");
+  await settle();
+  reply(f.envelope(configPayload({ configuration_id: "OBSOLETE" })));
+  await settle();
+  assert.equal(instance._config.configuration_id, "NEW", "the obsolete answer is discarded");
+  assert.equal(adapter.counts.mountLayout, 1, "the layout is mounted once, by the recovery");
+  instance.dispose();
+  uninstallDom();
+});
+
+test("R1: Cadence r3 observation 2 — a handle resolving after disposal is released, never installed", async () => {
+  const adapter = lifecycleAdapter();
+  adapter.holdMount = deferred();
+  const hold = adapter.holdMount;
+  const { instance } = await boot({ adapter, skipReady: true });
+  await settle();
+  instance.dispose();
+  hold.resolve();
+  await settle();
+  assert.deepEqual(Object.keys(instance._occurrences), [], "no occurrence installed");
+  assert.equal(adapter.counts.disposed, 1, "the late handle's renderer was disposed");
+  uninstallDom();
+});
+
+test("R1: Cadence r3 observations 3 and 4 — a held requestHeaders released after suspension or disposal sends nothing", async () => {
+  for (const terminal of ["suspend", "dispose"]) {
+    const f = fakeFetch();
+    let release;
+    let sends = 0;
+    const { instance } = await boot({
+      fetch: f,
+      skipReady: true,
+      host: {
+        requestHeaders: () => new Promise((r) => (release = r)),
+        fetch: (url, init) => {
+          sends++;
+          return f(url, init);
+        },
+      },
+    });
+    await settle();
+    if (terminal === "suspend") await instance._consume(f.error("expired", 401), 0, "abort").catch(() => {});
+    else instance.dispose();
+    release({ "X-Host": "marker" });
+    await settle();
+    assert.equal(sends, 0, terminal + ": the held request is never sent");
+    instance.dispose();
+    uninstallDom();
+  }
+});
+
+test("R1: Cadence r3 observations 5 and 6 — disposal settles a recovery held on a transport that never answers", async () => {
+  {
+    const f = fakeFetch();
+    f.on("/runtime/config", () => f.error("expired", 401));
+    const { instance } = await boot({ fetch: f, skipReady: true });
+    await settle();
+    f.on("/runtime/config", () => new Promise(() => {}));
+    const retry = instance.recover("retry");
+    await settle();
+    instance.dispose();
+    assert.equal(await stateOf(retry), "fulfilled", "the board recovery settled");
+    assert.equal(instance._retrying, null, "the board recovery flag cleared");
+    uninstallDom();
+  }
+  {
+    const f = fakeFetch();
+    f.on("/evaluations", () => f.error("expired", 401));
+    const { instance } = await bootParameters(f, { sessionEnded: 0 });
+    await settle();
+    f.on("/evaluations", () => new Promise(() => {}));
+    const retry = instance.recover("retry");
+    await settle();
+    instance.dispose();
+    assert.equal(await stateOf(retry), "fulfilled", "the initParameters recovery settled");
+    assert.equal(instance._retrying, null, "the initParameters recovery flag cleared");
+    uninstallDom();
+  }
+});
+
+test("R1: a 401 answering a request of an obsolete epoch does not suspend the recovered lifecycle", async () => {
+  const f = fakeFetch();
+  let reply;
+  f.on("/runtime/config", () => f.error("expired", 401));
+  const counters = { sessionEnded: 0 };
+  const { instance } = await boot({ fetch: f, skipReady: true, host: { onSessionEnded: () => counters.sessionEnded++ } });
+  await settle();
+  // A refresh-like request issued in the suspended epoch's predecessor is simulated by an abort
+  // request held from before a second suspension: hold it, recover, then answer it 401.
+  f.on("/runtime/config", () => f.envelope(configPayload()));
+  await instance.recover("retry");
+  await settle();
+  f.on("/abort", () => new Promise((r) => (reply = r)));
+  instance._callEvenDisposed("/api/v1/dashboards/d1/runtime/refreshes/x/abort", { instance_id: "i" }).catch(() => {});
+  await settle();
+  await instance._consume(f.error("expired", 401), 0, "abort").catch(() => {}); // the current epoch ends
+  f.on("/runtime/config", () => f.envelope(configPayload({ configuration_id: "AGAIN" })));
+  await instance.recover("retry");
+  await settle();
+  reply(f.error("expired", 401)); // the obsolete request's 401 arrives after the recovery
+  await settle();
+  assert.equal(instance._suspended, false, "the obsolete 401 left the recovered lifecycle running");
+  assert.equal(instance._config.configuration_id, "AGAIN");
+  instance.dispose();
+  uninstallDom();
+});
+
+// ------------------------------------------------------------------ R2 round 4 — the sink matrix
+
+const RELAY_FALLBACK = {
+  config: "the dashboard could not be mounted",
+  parameter: "the parameter evaluation failed",
+  stream: "the refresh stream failed",
+};
+const NOTE_SCOPE = { config: "bootstrap", parameter: "parameters", stream: "refresh" };
+
+/** One failing answer: [status], a Retry-After of [header] kind, the envelope with or without the person's text. */
+function failingAnswer(status, header, text, path) {
+  const retryAfter = header === "seconds" ? "7" : new Date(Date.now() + 5000).toUTCString();
+  const error = { code: "boom-" + path, message: "TECH-" + path, details: { reason: "why-" + path } };
+  if (text === "present") error.user_message = "PERSON-" + path;
+  if (text === "empty") error.user_message = "";
+  return {
+    ok: false,
+    status,
+    headers: { get: (name) => (String(name).toLowerCase() === "retry-after" ? retryAfter : null) },
+    text: async () => JSON.stringify({ error }),
+  };
+}
+
+/** Boots in relay mode with the [path] route failing once as [answer]; returns the three sinks' records and the route's send count. */
+async function failInRelay(path, answer, viaHost) {
+  const f = fakeFetch();
+  let failed = false;
+  const match = { config: "/runtime/config", parameter: "/runtime/parameters", stream: "/runtime/visualizations" }[path];
+  f.on(match, () => {
+    if (path === "parameter" && !failed && f.calls.filter((c) => c.url.includes(match)).length === 1) return f.envelope(evaluatedState());
+    failed = true;
+    return answer;
+  });
+  const adapterNotes = [];
+  const hookNotes = [];
+  const logs = [];
+  const config = configPayload(path === "parameter" ? { parameter_set: { name: "s" } } : {});
+  const { instance, adapter } = await boot({
+    fetch: f,
+    config,
+    skipReady: true,
+    server: { baseUrl: "", credentials: { proxyBaseUrl: "https://r" } },
+    initOptions: viaHost ? undefined : { onNotification: (n) => hookNotes.push(n) },
+    host: viaHost ? { onNotification: (n) => hookNotes.push(n), log: (e) => logs.push(e) } : { log: (e) => logs.push(e) },
+  });
+  adapter.notify = (n) => adapterNotes.push(n);
+  await instance.ready.catch(() => {});
+  if (path === "stream") await instance.refresh({ scope: "all" }).catch(() => {});
+  if (path === "parameter") instance._safeEvaluate(null, "parent_change");
+  await settle();
+  await settle();
+  const sendsAtFailure = f.calls.filter((c) => c.url.includes(match)).length;
+  await settle();
+  await settle();
+  const sendsLater = f.calls.filter((c) => c.url.includes(match)).length;
+  instance.dispose();
+  uninstallDom();
+  return { adapterNotes, hookNotes, logs, sendsAtFailure, sendsLater };
+}
+
+test("R2: present, absent and empty person text x config/parameter/stream x 429/503 x seconds/date reach every sink correctly", async () => {
+  let scenarios = 0;
+  for (const path of ["config", "parameter", "stream"]) {
+    for (const text of ["present", "absent", "empty"]) {
+      for (const status of [429, 503]) {
+        for (const header of ["seconds", "date"]) {
+          for (const viaHost of [false, true]) {
+            const label = [path, text, status, header, viaHost ? "host.onNotification" : "options.onNotification"].join("/");
+            const r = await failInRelay(path, failingAnswer(status, header, text, path), viaHost);
+            for (const [sink, notes] of [["adapter", r.adapterNotes], [viaHost ? "host.onNotification" : "options.onNotification", r.hookNotes]]) {
+              const note = notes.find((n) => n.scope === NOTE_SCOPE[path] && n.code === "boom-" + path);
+              assert.ok(note, label + ": " + sink + " received the failure (" + notes.map((n) => n.scope + ":" + n.code) + ")");
+              const shown = text === "present" ? "PERSON-" + path : RELAY_FALLBACK[path];
+              assert.equal(note.message, shown, label + ": " + sink + " shows the person's text or the fixed fallback");
+              assert.ok(!String(note.message).includes("TECH-"), label + ": " + sink + " never shows the technical text");
+              const expectedUser = text === "present" ? "PERSON-" + path : text === "empty" ? "" : null;
+              assert.equal(note.userMessage, expectedUser, label + ": " + sink + " keeps userMessage (null when absent)");
+              if (header === "seconds") assert.equal(note.retryAfterSeconds, 7, label + ": " + sink + " retry delay in seconds");
+              else assert.ok(note.retryAfterSeconds >= 3 && note.retryAfterSeconds <= 6, label + ": " + sink + " retry delay from the date: " + note.retryAfterSeconds);
+              assert.equal(note.retryable, true, label + ": " + sink + " a 429/503 is retryable");
+            }
+            const diagnostic = r.logs.find((e) => e.code === "boom-" + path);
+            assert.ok(diagnostic, label + ": the host log received one diagnostic");
+            assert.equal(r.logs.filter((e) => e.code === "boom-" + path).length, 1, label + ": exactly one diagnostic");
+            assert.equal(diagnostic.message, "TECH-" + path, label + ": the diagnostic keeps the technical text");
+            assert.equal(diagnostic.userMessage, text === "present" ? "PERSON-" + path : text === "empty" ? "" : null, label + ": the diagnostic keeps userMessage");
+            assert.equal(diagnostic.status, status, label + ": the diagnostic keeps the status");
+            assert.equal(diagnostic.details.status, status, label + ": details.status");
+            assert.equal(diagnostic.details.server.reason, "why-" + path, label + ": details.server");
+            assert.equal(diagnostic.retryAfterSeconds, diagnostic.details.retryAfterSeconds, label + ": the diagnostic's retry delay is the details'");
+            assert.equal(r.sendsLater, r.sendsAtFailure, label + ": the client sends nothing by itself after the failure");
+            scenarios++;
+          }
+        }
+      }
+    }
+  }
+  assert.equal(scenarios, 72, "the whole matrix ran");
+});
+
+test("R2: a Retry-After of one second is not retried by the client once the second has passed", async () => {
+  const f = fakeFetch();
+  f.on("/runtime/visualizations", () => ({
+    ok: false,
+    status: 429,
+    headers: { get: (n) => (String(n).toLowerCase() === "retry-after" ? "1" : null) },
+    text: async () => JSON.stringify({ error: { code: "busy", message: "TECH", user_message: "PERSON" } }),
+  }));
+  const { instance } = await boot({ fetch: f, server: { baseUrl: "", credentials: { proxyBaseUrl: "https://r" } } });
+  await instance.refresh({ scope: "all" }).catch(() => {});
+  await settle();
+  const sends = f.calls.filter((c) => c.url.includes("/runtime/visualizations")).length;
+  await new Promise((r) => setTimeout(r, 1500));
+  assert.equal(f.calls.filter((c) => c.url.includes("/runtime/visualizations")).length, sends, "no automatic send after the delay");
+  instance.dispose();
+  uninstallDom();
+});
+
+test("R2/A.0: session mode keeps each path's baseline text with both markers present (base and fixed alike)", async () => {
+  // The same case runs against the base files (`DP_HOOKS_JS_DIR`) and the shipped files: it reads only
+  // what the base already had (no host option), so green on both IS the observed before/after.
+  const seen = {};
+  for (const path of ["config", "stream", "parameter"]) {
+    const f = fakeFetch();
+    const match = { config: "/runtime/config", parameter: "/runtime/parameters", stream: "/runtime/visualizations" }[path];
+    let calls = 0;
+    f.on(match, () => {
+      calls++;
+      if (path === "parameter" && calls === 1) return f.envelope(evaluatedState());
+      return {
+        ok: false,
+        status: path === "config" ? 409 : 429,
+        headers: { get: () => null },
+        text: async () => JSON.stringify({ error: { code: "boom", message: "TECH-" + path, user_message: "PERSON-" + path } }),
+      };
+    });
+    const notes = [];
+    const { instance } = await boot({
+      fetch: f,
+      skipReady: true,
+      config: configPayload(path === "parameter" ? { parameter_set: { name: "s" } } : {}),
+      initOptions: { onNotification: (n) => notes.push(n) },
+    });
+    await instance.ready.catch(() => {});
+    if (path === "stream") await instance.refresh({ scope: "all" }).catch(() => {});
+    if (path === "parameter") instance._safeEvaluate(null, "parent_change");
+    await settle();
+    await settle();
+    const note = notes.find((n) => n.code === "boom");
+    seen[path] = note && note.message;
+    instance.dispose();
+    uninstallDom();
+  }
+  assert.deepEqual(seen, {
+    config: "TECH-config",
+    stream: "the refresh stream failed",
+    parameter: "the parameter evaluation failed",
+  });
+});
+
+// ------------------------------------------------------------------ R3 round 4 — the renderer child
+
+// The exact text of the ten original sites under a fixed process language and zone. Recorded from
+// the BASE files (1419c629) with this same child (`DP_HOOKS_JS_DIR=<base copy>`), and asserted here
+// against the shipped files: host absent, the shipped renderers write the base's bytes.
+const TODAY_EN_US_UTC = {
+  "table:40": "9/1/2026",
+  "table:47": "1,234,567.89",
+  "table:49": "1,235",
+  "table:51": "50%",
+  "table:54": "1/1/2026",
+  "table:57": "1/1/2026, 1:00:00 AM",
+  "kpi:23": "1,235",
+  "kpi:25": "50%",
+  "kpi:27": "$42.00",
+  "kpi:29": "1,234,567.89",
+};
+const TODAY_DE_DE_AUCKLAND = {
+  "table:40": "1.9.2026",
+  "table:47": "1.234.567,89",
+  "table:49": "1.235",
+  "table:51": "50%",
+  "table:54": "1.1.2026",
+  "table:57": "1.1.2026, 14:00:00",
+  "kpi:23": "1.235",
+  "kpi:25": "50%",
+  "kpi:27": "42,00\u00a0$",
+  "kpi:29": "1.234.567,89",
+};
+
+test("R3: host absent, the actual renderers write today's exact text at all ten sites under a fixed language and zone", () => {
+  const [enUtc] = renderInChild("en_US.UTF-8", "UTC", [null]);
+  assert.deepEqual(enUtc, TODAY_EN_US_UTC, "en-US / UTC: the ten sites");
+  const [deAuckland] = renderInChild("de_DE.UTF-8", "Pacific/Auckland", [null]);
+  assert.deepEqual(deAuckland, TODAY_DE_DE_AUCKLAND, "de-DE / Pacific/Auckland: the ten sites follow the browser's language and zone");
+});
+
+test("R3: host.locale de-DE and en-IN change every number and date site through the actual renderers", () => {
+  // The process is en-US / UTC: only the host's locale can produce these texts.
+  const [de, inLocale] = renderInChild("en_US.UTF-8", "UTC", [{ locale: "de-DE" }, { locale: "en-IN" }]);
+  assert.deepEqual(de, {
+    "table:40": "1.9.2026",
+    "table:47": "1.234.567,89",
+    "table:49": "1.235",
+    "table:51": "50%",
+    "table:54": "1.1.2026",
+    "table:57": "1.1.2026, 01:00:00",
+    "kpi:23": "1.235",
+    "kpi:25": "50%",
+    "kpi:27": "42,00\u00a0$",
+    "kpi:29": "1.234.567,89",
+  });
+  assert.deepEqual(inLocale, {
+    "table:40": "1/9/2026",
+    "table:47": "12,34,567.89",
+    "table:49": "1,235",
+    "table:51": "50%",
+    "table:54": "1/1/2026",
+    "table:57": "1/1/2026, 1:00:00 am",
+    "kpi:23": "1,235",
+    "kpi:25": "50%",
+    "kpi:27": "$42.00",
+    "kpi:29": "12,34,567.89",
+  });
+});
+
+test("R3: host.timeZone Pacific/Auckland and America/Los_Angeles move instants and never a calendar date, through the renderers", () => {
+  const [auckland, la] = renderInChild("en_US.UTF-8", "UTC", [
+    { locale: "en-US", timeZone: "Pacific/Auckland" },
+    { locale: "en-US", timeZone: "America/Los_Angeles" },
+  ]);
+  // The instant 2026-01-01T01:00:00Z: 14:00 the same day in Auckland, 17:00 the day BEFORE in Los Angeles.
+  assert.equal(auckland["table:57"], "1/1/2026, 2:00:00 PM", "Auckland: the instant moved forward");
+  assert.equal(la["table:57"], "12/31/2025, 5:00:00 PM", "Los Angeles: the instant moved back a day");
+  assert.equal(auckland["table:54"], "1/1/2026", "Auckland: an instant's day");
+  assert.equal(la["table:54"], "12/31/2025", "Los Angeles: an instant's day moves with the zone");
+  // The calendar date 2026-09-01 keeps its own day in every zone (moved, Los Angeles would write 8/31).
+  assert.equal(auckland["table:40"], "9/1/2026", "Auckland: the calendar date keeps its day");
+  assert.equal(la["table:40"], "9/1/2026", "Los Angeles: the calendar date keeps its day");
+});
+
+// ------------------------------------------------------------------ R4 round 4 — C1 per hook
+
+/** Captures console.warn / console.error and globals the defaults reach, for one block. */
+async function withSinks(run) {
+  const warnings = [];
+  const errors = [];
+  const unhandled = [];
+  const onUnhandled = (e) => unhandled.push(e && e.message);
+  const saveWarn = console.warn;
+  const saveError = console.error;
+  console.warn = (e) => warnings.push(e);
+  console.error = (e) => errors.push(e);
+  process.on("unhandledRejection", onUnhandled);
+  const defaults = { reloads: 0, assigns: [], opens: [] };
+  const saveLocation = globalThis.location;
+  const saveWindow = globalThis.window;
+  globalThis.location = { reload: () => defaults.reloads++, assign: (u) => defaults.assigns.push(u) };
+  globalThis.window = { open: (u) => defaults.opens.push(u) };
+  try {
+    await run({ warnings, errors, defaults });
+    await settle();
+  } finally {
+    console.warn = saveWarn;
+    console.error = saveError;
+    process.removeListener("unhandledRejection", onUnhandled);
+    globalThis.location = saveLocation;
+    globalThis.window = saveWindow;
+  }
+  assert.deepEqual(unhandled, [], "no rejected host promise escaped unhandled");
+  return { warnings, errors, defaults };
+}
+
+const hookWarning = (name) => ({ level: "warn", code: "host.hook_failed", message: "the host hook '" + name + "' failed" });
+
+/** Each failure mode of a callback; `wrong` is a non-thenable return value. */
+const FAILURES = {
+  throw: () => () => {
+    throw new Error("SECRET-THROW");
+  },
+  reject: () => async () => {
+    throw new Error("SECRET-REJECT");
+  },
+};
+
+test("R4: reload — default, then throw and rejection each reload the browser's way per call and warn once per instance", async () => {
+  const runtime = require(runtimePath);
+  const absent = await withSinks(async () => {
+    runtime._internal.hostSeam(null, null).reload();
+  });
+  assert.equal(absent.defaults.reloads, 1, "host absent: the browser reloads");
+  for (const mode of ["throw", "reject"]) {
+    const r = await withSinks(async () => {
+      for (let i = 0; i < 2; i++) {
+        const seam = runtime._internal.hostSeam({ reload: FAILURES[mode]() }, null);
+        seam.reload();
+        seam.reload();
+        seam.reload();
+      }
+    });
+    assert.equal(r.defaults.reloads, 6, mode + ": the default ran for every failed call (2 instances x 3 calls)");
+    assert.deepEqual(r.warnings, [hookWarning("reload"), hookWarning("reload")], mode + ": exactly one warning per instance");
+    assert.ok(!JSON.stringify(r.warnings).includes("SECRET"), mode + ": the hook's exception text is never written");
+  }
+  const ok = await withSinks(async () => {
+    let called = 0;
+    const seam = runtime._internal.hostSeam({ reload: () => { called++; return 42; } }, null);
+    seam.reload();
+    assert.equal(called, 1);
+  });
+  assert.equal(ok.defaults.reloads, 0, "a reload hook that returns (any non-promise value) replaces the reload: no default");
+  assert.deepEqual(ok.warnings, [], "and no warning: a void hook has no wrong return");
+});
+
+test("R4: reload through the public recover('reload') uses the hook, and its rejection the default", async () => {
+  for (const [label, hook, reloads, warned] of [
+    ["resolving", async () => {}, 0, 0],
+    ["rejecting", async () => { throw new Error("x"); }, 1, 1],
+  ]) {
+    const r = await withSinks(async () => {
+      const { instance } = await boot({ host: { reload: hook } });
+      globalThis.location = { reload: () => r0.reloads++ };
+      const r0 = { reloads: 0 };
+      await instance.recover("reload");
+      await settle();
+      assert.equal(r0.reloads, reloads, label + ": default reloads");
+      instance.dispose();
+      uninstallDom();
+    });
+    assert.equal(r.warnings.filter((w) => w.code === "host.hook_failed").length, warned, label + ": warnings");
+  }
+});
+
+test("R4: openLink — throw and rejection follow the link the default way per call and warn once per instance", async () => {
+  const runtime = require(runtimePath);
+  const absent = await withSinks(async () => {
+    const seam = runtime._internal.hostSeam(null, null);
+    seam.openLink("/same", {});
+    seam.openLink("/tab", { newTab: true });
+  });
+  assert.deepEqual(absent.defaults.assigns, ["/same"], "host absent: location.assign");
+  assert.deepEqual(absent.defaults.opens, ["/tab"], "host absent, newTab: window.open");
+  for (const mode of ["throw", "reject"]) {
+    const r = await withSinks(async () => {
+      for (let i = 0; i < 2; i++) {
+        const seam = runtime._internal.hostSeam({ openLink: FAILURES[mode]() }, null);
+        seam.openLink("/a" + i, {});
+        seam.openLink("/b" + i, { newTab: true });
+      }
+    });
+    assert.deepEqual(r.defaults.assigns.sort(), ["/a0", "/a1"], mode + ": every failed same-tab call navigated");
+    assert.deepEqual(r.defaults.opens.sort(), ["/b0", "/b1"], mode + ": every failed new-tab call opened");
+    assert.deepEqual(r.warnings, [hookWarning("openLink"), hookWarning("openLink")], mode + ": one warning per instance");
+  }
+  const ok = await withSinks(async () => {
+    runtime._internal.hostSeam({ openLink: () => "anything" }, null).openLink("/x", {});
+  });
+  assert.deepEqual([ok.defaults.assigns, ok.defaults.opens, ok.warnings], [[], [], []], "a returning openLink replaces the default, no warning");
+});
+
+test("R4: log — throw and rejection write that entry to the console and warn once per instance", async () => {
+  const runtime = require(runtimePath);
+  const absent = await withSinks(async () => {
+    runtime._internal.hostSeam(null, null).log({ level: "error", code: "ABSENT" });
+  });
+  assert.deepEqual(absent.errors.map((e) => e.code), ["ABSENT"], "host absent: the console");
+  for (const mode of ["throw", "reject"]) {
+    const r = await withSinks(async () => {
+      for (let i = 0; i < 2; i++) {
+        const seam = runtime._internal.hostSeam({ log: FAILURES[mode]() }, null);
+        seam.log({ level: "error", code: "E" + i });
+        seam.log({ level: "warn", code: "W" + i });
+      }
+    });
+    assert.deepEqual(r.errors.map((e) => e.code).sort(), ["E0", "E1"], mode + ": every failed error entry reached the console");
+    assert.deepEqual(
+      r.warnings.filter((w) => w.code !== "host.hook_failed").map((w) => w.code).sort(),
+      ["W0", "W1"],
+      mode + ": every failed warn entry reached the console",
+    );
+    assert.deepEqual(r.warnings.filter((w) => w.code === "host.hook_failed"), [hookWarning("log"), hookWarning("log")], mode + ": one warning per instance");
+  }
+  const ok = await withSinks(async () => {
+    const got = [];
+    runtime._internal.hostSeam({ log: (e) => { got.push(e); return 1; } }, null).log({ level: "error", code: "HOSTED" });
+    assert.deepEqual(got.map((e) => e.code), ["HOSTED"]);
+  });
+  assert.deepEqual([ok.errors, ok.warnings], [[], []], "a working log replaces the console");
+});
+
+test("R4: onNotification under both names — throw and rejection warn once per instance; the default is no action", async () => {
+  for (const viaHost of [true, false]) {
+    for (const mode of ["throw", "reject"]) {
+      const label = (viaHost ? "host" : "options") + ".onNotification/" + mode;
+      let calls = 0;
+      const failing = FAILURES[mode]();
+      const hook = (n) => {
+        calls++;
+        return failing(n);
+      };
+      const r = await withSinks(async () => {
+        for (let i = 0; i < 2; i++) {
+          const f = fakeFetch();
+          const { instance, adapter } = await boot({
+            fetch: f,
+            host: viaHost ? { onNotification: hook } : undefined,
+            initOptions: viaHost ? undefined : { onNotification: hook },
+          });
+          const seen = [];
+          adapter.notify = (n) => seen.push(n.code);
+          instance._publishNotification({ scope: "a", severity: "warning", code: "one", message: "m1", retryable: false, recover: null });
+          instance._publishNotification({ scope: "b", severity: "warning", code: "two", message: "m2", retryable: false, recover: null });
+          await settle();
+          assert.deepEqual(seen, ["one", "two"], label + ": the adapter still received every notification");
+          instance.dispose();
+          uninstallDom();
+        }
+      });
+      assert.equal(calls, 4, label + ": the hook was called for every notification");
+      assert.deepEqual(
+        r.warnings.filter((w) => w.code === "host.hook_failed"),
+        [hookWarning("onNotification"), hookWarning("onNotification")],
+        label + ": exactly one warning per instance, named onNotification",
+      );
+    }
+  }
+});
+
+test("R4: onSessionEnded — throw and rejection warn once; the expiry notification (the default) is still published", async () => {
+  for (const mode of ["throw", "reject"]) {
+    const r = await withSinks(async () => {
+      const f = fakeFetch();
+      f.on("/runtime/config", () => expired(f));
+      const { instance, adapter } = await boot({ fetch: f, skipReady: true, host: { onSessionEnded: FAILURES[mode]() } });
+      await settle();
+      assert.equal(adapter.log.filter((e) => e === "notify:host.session_ended").length, 1, mode + ": the default notification was published");
+      instance.dispose();
+      uninstallDom();
+    });
+    assert.deepEqual(r.warnings.filter((w) => w.code === "host.hook_failed"), [hookWarning("onSessionEnded")], mode + ": one warning");
+  }
+});
+
+test("R4: formatNumber and formatDate — throw, rejection and every wrong return use the default per call and warn once per instance", async () => {
+  const runtime = require(runtimePath);
+  const modes = {
+    throw: FAILURES.throw(),
+    reject: FAILURES.reject(),
+    number: () => 5,
+    null: () => null,
+    object: () => ({}),
+    promise: async () => "LATE",
+  };
+  for (const name of ["formatNumber", "formatDate"]) {
+    for (const [mode, hook] of Object.entries(modes)) {
+      const label = name + "/" + mode;
+      const r = await withSinks(async () => {
+        for (let i = 0; i < 2; i++) {
+          const seam = runtime._internal.hostSeam({ locale: "en-US", timeZone: "UTC", [name]: hook }, null);
+          const plain = runtime._internal.hostSeam({ locale: "en-US", timeZone: "UTC" }, null);
+          for (let k = 0; k < 3; k++) {
+            if (name === "formatNumber") assert.equal(seam.formatNumber(1234.5, { style: "number" }), plain.formatNumber(1234.5, { style: "number" }), label);
+            else assert.equal(seam.formatDate("2026-09-01", { style: "date" }), plain.formatDate("2026-09-01", { style: "date" }), label);
+          }
+        }
+      });
+      assert.deepEqual(r.warnings, [hookWarning(name), hookWarning(name)], label + ": one warning per instance");
+    }
+  }
+});
+
+/** Boots in relay mode with [host]; the global fetch is a counter that must never be called when a host.fetch exists. */
+async function bootRelay(host, f) {
+  const fetchImpl = f || fakeFetch();
+  const booted = await boot({ fetch: fetchImpl, skipReady: true, host, server: { baseUrl: "", credentials: { proxyBaseUrl: "https://r" } } });
+  await booted.instance.ready.catch(() => {});
+  await settle();
+  return booted;
+}
+
+test("R4: host.fetch — a valid answer is sent once through the hook only; throw, rejection and invalid answers fail with host.hook_failed, one call, no other sender", async () => {
+  const valid = (f) => (url, init) => f(url, init);
+  const cases = {
+    valid: valid,
+    throw: () => () => {
+      throw new Error("SECRET");
+    },
+    reject: () => async () => {
+      throw new Error("SECRET");
+    },
+    null: () => () => Promise.resolve(null),
+    noText: () => () => Promise.resolve({ ok: true, status: 200 }),
+  };
+  for (const route of ["config", "stream"]) {
+    for (const [mode, make] of Object.entries(cases)) {
+      const label = route + "/" + mode;
+      const f = fakeFetch();
+      const hostCalls = [];
+      // The case's hook answers the case's route; every other request is forwarded to the fake sender.
+      const caseHook = make(f);
+      const routeMatch = route === "config" ? "/runtime/config" : "/runtime/visualizations";
+      const hook = (url, init) => {
+        hostCalls.push({ url, init });
+        return url.includes(routeMatch) ? caseHook(url, init) : f(url, init);
+      };
+      const logs = [];
+      const { instance } = await bootRelay({ fetch: hook, log: (e) => logs.push(e) }, f);
+      let error = null;
+      if (route === "stream") {
+        const before = hostCalls.length;
+        const notes = [];
+        instance._options.onNotification = (n) => notes.push(n);
+        await instance.refresh({ scope: "all" }).catch((e) => (error = e));
+        await settle();
+        await settle();
+        const streamCalls = hostCalls.slice(before).filter((c) => c.url.includes("/runtime/visualizations"));
+        assert.equal(streamCalls.length, 1, label + ": the hook was called exactly once for the stream");
+        if (mode !== "valid") {
+          const note = notes.find((n) => n.code === "host.hook_failed");
+          assert.ok(note || (error && error.code === "host.hook_failed"), label + ": the stream failed with host.hook_failed");
+        }
+      } else {
+        const ready = await instance.ready.then(() => null, (e) => e);
+        error = ready;
+        const configCalls = hostCalls.filter((c) => c.url.includes("/runtime/config"));
+        assert.equal(configCalls.length, 1, label + ": the hook was called exactly once for the configuration");
+        if (mode === "valid") assert.equal(error, null, label + ": the board mounted through the hook");
+        else {
+          assert.equal(error && error.code, "host.hook_failed", label + ": host.hook_failed");
+          assert.deepEqual(error.details, { hook: "fetch" }, label + ": names only the hook");
+          assert.ok(!JSON.stringify(error).includes("SECRET"), label + ": never the hook's exception text");
+        }
+      }
+      // The browser's fetch (`globalThis.fetch`) is `f`; the hook only forwards to it on a valid
+      // answer, so every call `f` saw came THROUGH the hook: no second sender.
+      assert.ok(f.calls.length <= hostCalls.length, label + ": no request bypassed the hook (" + f.calls.length + " > " + hostCalls.length + ")");
+      instance.dispose();
+      uninstallDom();
+    }
+  }
+});
+
+test("R4: requestHeaders — a returned object is merged and sent once; throw, rejection, a non-object and a refused name send nothing", async () => {
+  const cases = {
+    merged: () => ({ "X-Host": "v" }),
+    async: async () => ({ "X-Host": "v" }),
+    throw: () => {
+      throw new Error("SECRET");
+    },
+    reject: async () => {
+      throw new Error("SECRET");
+    },
+    array: () => ["X-Host"],
+    string: () => "X-Host: v",
+    refusedName: () => ({ "Dp-Api-Key": "SECRET" }),
+    refusedValue: () => ({ "X-Host": 5 }),
+  };
+  const expectedCode = { throw: "host.hook_failed", reject: "host.hook_failed", array: "host.hook_failed", string: "host.hook_failed", refusedName: "host.header_refused", refusedValue: "host.header_refused" };
+  for (const [mode, hook] of Object.entries(cases)) {
+    for (const route of ["config", "stream"]) {
+      const label = route + "/" + mode;
+      const f = fakeFetch();
+      let active = route === "config";
+      const { instance } = await bootRelay(
+        {
+          requestHeaders: (request) => (active || request.kind === "refresh" ? hook(request) : {}),
+        },
+        f,
+      );
+      const routeCalls = () => f.calls.filter((c) => c.url.includes(route === "config" ? "/runtime/config" : "/runtime/visualizations"));
+      let failure = null;
+      if (route === "config") failure = await instance.ready.then(() => null, (e) => e);
+      else {
+        active = true;
+        const notes = [];
+        instance._options.onNotification = (n) => notes.push(n);
+        await instance.refresh({ scope: "all" }).catch((e) => (failure = e));
+        await settle();
+        await settle();
+        failure = failure || notes.find((n) => n.code === expectedCode[mode]) || null;
+      }
+      if (mode === "merged" || mode === "async") {
+        assert.equal(routeCalls().length, 1, label + ": sent exactly once");
+        assert.equal(routeCalls()[0].init.headers["X-Host"], "v", label + ": the host header was merged");
+      } else {
+        assert.equal(routeCalls().length, 0, label + ": nothing was sent");
+        assert.ok(failure, label + ": the request failed");
+        assert.equal(failure.code, expectedCode[mode], label + ": " + expectedCode[mode]);
+        assert.ok(!JSON.stringify(failure).includes("SECRET"), label + ": never a value or exception text");
+      }
+      instance.dispose();
+      uninstallDom();
+    }
+  }
+});
+
+test("R4: host values are captured at init — a later mutation changes neither the credentials nor the hooks of later sends", async () => {
+  const f = fakeFetch();
+  const host = { credentials: "include", requestHeaders: () => ({ "X-Host": "first" }) };
+  const { instance } = await bootRelay(host, f);
+  host.credentials = "omit";
+  host.requestHeaders = () => ({ "X-Host": "mutated" });
+  host.fetch = () => {
+    throw new Error("a hook added after init must never be called");
+  };
+  await instance.refresh({ scope: "all" }).catch(() => {});
+  await settle();
+  const config = f.calls.find((c) => c.url.includes("/runtime/config"));
+  const stream = f.calls.find((c) => c.url.includes("/runtime/visualizations"));
+  assert.equal(config.init.credentials, "include", "the configuration request used the captured credentials");
+  assert.equal(stream.init.credentials, "include", "the later stream request still used the captured credentials");
+  assert.equal(stream.init.headers["X-Host"], "first", "the later request used the captured requestHeaders");
+  instance.dispose();
+  uninstallDom();
 });
