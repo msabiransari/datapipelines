@@ -510,7 +510,7 @@ the framework's cache headers instead; it carries neither of the two above.
 | H3 | Every hop's limit on **silence** must be 60 s or more, in both directions. | The application sends a heartbeat every 15 s ([REST API §6.6](rest-api.md#66-heartbeat-keepalive)); a shorter limit cuts every quiet refresh. |
 | H4 | Every hop's limit on the **whole request** must be above the dashboard's refresh limit (600 s by default, 900 s at most), or the dashboard's `timeouts.refresh_seconds` must be set below the hop's limit. | A platform that ends every request at 30, 60 or 300 s cuts long refreshes at that mark. |
 | H5 | The browser must reach the relay (or the application) over HTTP/2 or HTTP/3. | Over HTTP/1.1 a browser opens six connections to one origin; each running refresh holds one. |
-| H6 | A platform that cannot pass an answer on as it is produced, or cannot meet H3 or H4, cannot host streams. | The classes are named below. |
+| H6 | A platform that cannot pass an answer on as it is produced, or cannot meet H3 or H4, cannot host streams. | The classes and their settings are named in "What to set, hop by hop" below. |
 | H7 | H1 to H4 hold on the hop from a relay to the application too. | The same failures, one hop further in. |
 
 #### Measured on 2026-11-23
@@ -518,43 +518,99 @@ the framework's cache headers instead; it carries neither of the two above.
 Measured against a stub upstream that writes 2 KiB first and then one small frame every 200 ms — a shape that
 exercises a compression hop's buffer, which a stream with a tiny first write does not. Caddy 2.10.2 and nginx
 1.30.7, both run on a workstation; nothing here ran against a cloud load balancer, a content delivery network, an
-API gateway or HTTP/2 to the browser, so nothing is claimed about them.
+API gateway or HTTP/2 to the browser, so nothing is claimed about them. The settings below name those two measured
+products' directives; their EFFECT on a stream is the measurement, and the directive names come from each vendor's
+current documentation, read 2026-11-25.
 
 | Hop in front | The answer carries | Decoded response bytes arrive promptly? |
 |---|---|---|
-| Caddy 2.10.2, `encode gzip`, with or without `flush_interval -1` | nothing | yes, compressed; bytes arrived throughout |
+| Caddy 2.10.2, `encode gzip` | nothing | yes, compressed; bytes arrived throughout |
 | the same | `Cache-Control: no-transform` | yes, not compressed |
-| nginx 1.30.7 defaults, `gzip on; gzip_types text/event-stream` | nothing | **no decoded bytes in 4 s** |
-| the same | `X-Accel-Buffering: no` | yes |
+| nginx 1.30.7 defaults, `gzip on; gzip_types text/event-stream; gzip_min_length 0` | nothing | **no decoded bytes in 4 s** |
+| the same | `X-Accel-Buffering: no` | yes, compressed; bytes arrived throughout |
 | nginx 1.30.7 defaults, no compression | nothing | yes |
 
-Both proxies closed their upstream request when the client left (6 of 6 runs each).
+Both proxies closed their upstream request when the client left (6 of 6 runs each). nginx removed `X-Accel-Buffering`
+from the answer it passed on, and it still compressed under `no-transform` — the buffering header, not the
+`no-transform`, is what nginx reads.
+
+#### What to set, hop by hop
+
+The two measured products (Caddy 2.10.2, nginx 1.30.7) are stated as measurements. Their directive names are from
+the vendor's current documentation, read 2026-11-25, with the link; a setting whose effect was not measured is marked
+"not confirmed".
+
+**nginx** — the application sends `X-Accel-Buffering: no`, and nginx honours it: the proxy module documents that
+buffering is disabled when the upstream passes `no` in `X-Accel-Buffering`, and that `proxy_buffering off` is the
+same switch ([ngx_http_proxy_module, `proxy_buffering`](https://nginx.org/en/docs/http/ngx_http_proxy_module.html#proxy_buffering),
+read 2026-11-25). A default nginx therefore delivers a stream as it is produced — nothing to change. If a hop in
+front of nginx strips the header, or the header's effect is switched off with `proxy_ignore_headers X-Accel-Buffering`,
+set on the stream location:
+
+```nginx
+proxy_buffering off;
+```
+
+nginx compresses a stream only when the operator adds `text/event-stream` to `gzip_types` (the default is
+`text/html` only), and its gzip filter does not read `Cache-Control: no-transform` ([ngx_http_gzip_module](https://nginx.org/en/docs/http/ngx_http_gzip_module.html),
+read 2026-11-25) — so the application's `no-transform` does not stop nginx from compressing. A hop that both
+compresses and buffers an event stream is the measured "no decoded bytes in 4 s"; `proxy_buffering off` (or the
+header) is what makes the compressed frames flush, so do not add the stream type to `gzip_types` in the first place
+unless the stream location also disables buffering.
+
+**Caddy** — Caddy streams a `text/event-stream` body as it is written instead of holding it for its
+`minimum_length`, and it does not encode a response whose `Cache-Control` carries `no-transform`
+([encode directive](https://caddyserver.com/docs/caddyfile/directives/encode), read 2026-11-25). The application's
+`no-transform` therefore stops Caddy from compressing a stream, and even when it does compress one it streams the
+frames — nothing to change.
+
+**Anything else** is one of these classes. Each must hold H1–H7, or it cannot be the hop in front of a stream:
+
+| Class | The failure it is known for | How to tell | What to set |
+|---|---|---|---|
+| Reverse proxy (nginx, Caddy, HAProxy, Envoy, Traefik, …) | Buffering or compression (H1/H2) | No progress, then everything at once | nginx and Caddy above. For the others, disable response buffering and compression for the stream path — not confirmed, consult the vendor's current documentation. |
+| Cloud load balancer (AWS ALB/NLB, GCP, Azure, …) | A fixed silence or whole-request limit (H3/H4) | A cut at a round number of seconds | AWS ALB's idle timeout defaults to 60 s and is raised with the `idle_timeout.timeout_seconds` attribute ([Application Load Balancers, load balancer attributes](https://docs.aws.amazon.com/elasticloadbalancing/latest/application/application-load-balancers.html#load-balancer-attributes), read 2026-11-25). The others — not confirmed. |
+| Content delivery network (CloudFront, Cloudflare, …) | Buffering, compression (H1/H2) or a fixed whole-request limit (H4) | The same two shapes | Not confirmed — consult the vendor's current documentation. |
+| API gateway (AWS API Gateway, Kong, Azure APIM, …) | A fixed integration limit below the refresh limit (H4) | A cut at the gateway's integration limit | Not confirmed — consult the vendor's current documentation. |
+| An HTTP/1.1-only edge | Connection exhaustion (H5) | A sixth running refresh will not open | Reach the relay (or the application) over HTTP/2 or HTTP/3. |
 
 #### What a held stream looks like in the product
 
 - **No progress, then everything at once.** The cards stay empty while the refresh runs and fill only when it
   ends — the classic shape of a compression hop filling its window.
-- **A cut at a round number of seconds.** The stream dies at 30, 60 or 300 s and the cards go stale; that is a
-  hop's whole-request limit (H4) or its silence limit (H3), not the application's deadline.
+- **A cut at a round number of seconds.** The stream dies at 30, 60 or 300 s and the cards go stale. A round number
+  is a clue that a hop's whole-request limit (H4) or silence limit (H3) fired — the application's own deadlines are
+  a per-dashboard refresh limit and the 15 s heartbeat, neither of which lands on those marks by itself. It is a
+  clue, not proof: a hop and a slow query can both cut at the same round mark. The check below separates them.
 
-Either symptom points at a hop in front, not at the application.
+Either shape points at a hop in front, but on its own it does not exonerate the application — run the check below to
+see the frames leave the application as they are produced, which is the one fact the two symptoms do not decide.
 
 #### Check the hop in front in ten seconds
 
-This bounded observation reads a stream answer and prints only elapsed seconds and the count of **complete frames**
-(a frame ends at a blank line). It never prints a header, a credential or a payload. It reads a completed
-execution's replay (a GET, so no CSRF token is needed); start a small two-row pipeline first and take its
-`execution_id`, and copy the session cookie from the stream request in your browser's network panel.
+This bounded observation reads a **live** execution's stream and prints only elapsed seconds and the count of
+**complete frames** (a frame ends at a blank line), so a hop that passes frames on is told apart from one that holds
+them. It never prints a header, a credential or a payload, and it asks for gzip and lets the client decompress, so a
+compression hop is exercised too. It must be a live stream: a completed execution's replay serves the stored events
+in one burst and proves nothing about delivery. Make a small pipeline that runs several seconds and emits progress
+frames throughout — a chain of a few sequential Postgres nodes, each `SELECT g AS n FROM generate_series(1, 1) g,
+LATERAL (SELECT pg_sleep(1)) s`, does — and copy the `Cookie` and `DP-CSRF-Token` request headers from that
+pipeline's execute request in your browser's network panel (the execute route is a POST, so it needs the CSRF
+double-submit).
 
 ```bash
 DP=https://your-datapipelines.example
-EXEC=<execution-id-from-a-small-test-run>
-COOKIE='dp_session=…'   # the Cookie of the stream request in the network panel; a GET needs no CSRF token
+PIPELINE=<id-of-the-small-long-running-pipeline>
+COOKIE='dp_session=…; dp_csrf=…'   # the Cookie of the execute request in the network panel
+CSRF='…'                           # the DP-CSRF-Token of the same request
 
-timeout 10 curl -sS --no-buffer -N \
+timeout 10 curl -sS --no-buffer -N --compressed \
   -H 'Accept: text/event-stream' \
   -H "Cookie: $COOKIE" \
-  "$DP/api/v1/executions/$EXEC/events" \
+  -H "DP-CSRF-Token: $CSRF" \
+  -H 'Content-Type: application/json' \
+  -d '{"parameters": {}}' \
+  "$DP/api/v1/pipelines/$PIPELINE/execute" \
 | python3 -c '
 import sys, time
 start = time.time(); buffered = ""; frames = 0
@@ -569,11 +625,15 @@ for line in sys.stdin:
 '
 ```
 
-A hop that delivers frames as they are produced prints them throughout the ten seconds. A hop that holds the
-answer prints nothing until the buffer fills, or nothing at all inside the window. The count is of **complete
-frames**: a line read on its own does not establish latency, because a held answer can trickle bytes that never end
-a frame — so this waits for each frame's terminating blank line. What it does not do is separate the hop's buffering
-from the network between that client and the deployment; a browser and a second host are still the final word.
+A hop that passes frames on as they are produced prints frames throughout the ten seconds, a batch around each
+node boundary. A hop that holds the answer prints nothing until the buffer fills or the execution ends — or nothing
+at all inside the window; the measured nginx-with-gzip shape prints nothing for the first seconds and then every
+frame at once. The
+count is of **complete frames**: a line read on its own does not establish latency, because a held answer can trickle
+bytes that never end a frame — so this waits for each frame's terminating blank line. What it does not do is separate
+the hop's buffering from the network between that client and the deployment; a browser and a second host are still
+the final word. An HTTP/JSON answer instead of a stream — a 4xx, an anti-forgery refusal — is a refused execution,
+not a held stream: check the pipeline id and the two copied headers before reading it as buffering.
 
 ### 6.3 Docker Compose (dev / evaluation)
 
@@ -1809,7 +1869,7 @@ operator.
 
 | Date | Version | Author | Change |
 |---|---|---|---|
-| 2026-11-25 | v1.83 | 1122 (#1122, dashboard-embedding relay) | **New §6.2B "Streams through a reverse proxy or load balancer":** the two headers every stream answer now carries (`Cache-Control: no-store, no-transform`, `X-Accel-Buffering: no`) and what each asks for, the seven rules (H1–H7) each hop in front must hold, the measured Caddy 2.10.2 / nginx 1.30.7 table of 2026-11-23, what a held stream looks like, and a bounded ten-second check a person runs. The `Cache-Control` row notes the stream value; the LB idle-timeout row becomes "silence 60 s or more, total request above the longest refresh" and points at §6.2B. |
+| 2026-11-25 | v1.83 | 1122 (#1122, dashboard-embedding relay) | **New §6.2B "Streams through a reverse proxy or load balancer":** the two headers every stream answer now carries (`Cache-Control: no-store, no-transform`, `X-Accel-Buffering: no`) and what each asks for, the seven rules (H1–H7) each hop in front must hold, the measured Caddy 2.10.2 / nginx 1.30.7 table of 2026-11-23, the per-product settings ("What to set, hop by hop": nginx `proxy_buffering off`, Caddy needs nothing, and the platform classes H6 names), what a held stream looks like (a round-number cut is a clue, not proof), and a bounded ten-second check over a live execution. The `Cache-Control` row notes the stream value; the LB idle-timeout row becomes "silence 60 s or more, total request above the longest refresh" and points at §6.2B. |
 | 2026-11-22 | v1.82 | 1064 (#1064, js-rendered T13) — renumbered at final sync after #1039's v1.81 | **What the edge sets (§6.2's table):** a row for `Access-Control-Allow-Origin: *` on a font file's successful answer under `/vendor/fonts/` only (never on an error answer, never with a credentials header), so a page of another origin that loads the client library's stylesheet can use its fonts. |
 | 2026-11-21 | v1.81 | 1039 (#1039) | **§8 rollback:** V67 needs no barrier — an older image refuses mutations by itself; drain with `mutations-enabled=false` (which now withholds fresh mutations only, so retries and polling of admitted runs still answer). New note: the replay digests derive from `DATAPIPELINES_JWT_SECRET`, so rotating it during the replay window turns retries into new requests — rotate with mutations drained. |
 | 2026-11-21 | v1.80 | 1036 r2 (#1036) | **§8.3 step 5:** the report runs before the migrations, so it reads the previous release's schema — a route stored before V65 is reported as a `GET` route (held by `LocalWriteCompatibilityPackagedIntegrationTest`: the packaged command on V64, then on the current schema). |
