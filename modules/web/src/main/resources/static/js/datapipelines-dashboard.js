@@ -265,11 +265,18 @@
     // ---- log (D2b): where the client writes a diagnostic line today ----
     function log(entry) {
       if (typeof hostObj.log === "function") {
-        try {
-          hostObj.log(entry);
+        var result = runHost(
+          function () {
+            return hostObj.log(entry);
+          },
+          function () {
+            /* the host's log failing must not throw into the runtime */
+          },
+        );
+        if (result === HOOK_THREW) {
+          // fall through to the console fallback
+        } else {
           return;
-        } catch (e) {
-          /* the host's log failing must not throw into the runtime */
         }
       }
       var level = entry && entry.level;
@@ -295,6 +302,28 @@
           /* isolated */
         }
       }
+    }
+
+    /** R4 — the marker a synchronously-throwing host callback returns, so a caller tells "threw" from "returned undefined". */
+    var HOOK_THREW = {};
+    /**
+     * Runs a host callback [fn] once. A synchronous throw returns [HOOK_THREW]; a returned thenable's
+     * rejection is guarded by [onRejected] (warn or swallow) so NO rejected host promise escapes
+     * unhandled — the synchronous `try/catch` a hook is called inside cannot see an async rejection.
+     */
+    function runHost(fn, onRejected) {
+      var result;
+      try {
+        result = fn();
+      } catch (e) {
+        return HOOK_THREW;
+      }
+      if (result && typeof result.then === "function") {
+        Promise.resolve(result).catch(function () {
+          onRejected();
+        });
+      }
+      return result;
     }
 
     // ---- the default number/date formatters (host absent): exactly today's text ----
@@ -338,13 +367,15 @@
 
     function formatNumber(value, spec) {
       if (typeof hostObj.formatNumber === "function") {
-        var text;
-        try {
-          text = hostObj.formatNumber(value, spec);
-        } catch (e) {
-          text = null;
-        }
-        if (typeof text === "string") return text;
+        var text = runHost(
+          function () {
+            return hostObj.formatNumber(value, spec);
+          },
+          function () {
+            warnHookFailed("formatNumber");
+          },
+        );
+        if (text !== HOOK_THREW && typeof text === "string") return text;
         warnHookFailed("formatNumber");
       }
       return defaultFormatNumber(value, spec);
@@ -352,13 +383,15 @@
 
     function formatDate(value, spec) {
       if (typeof hostObj.formatDate === "function") {
-        var text;
-        try {
-          text = hostObj.formatDate(value, spec);
-        } catch (e) {
-          text = null;
-        }
-        if (typeof text === "string") return text;
+        var text = runHost(
+          function () {
+            return hostObj.formatDate(value, spec);
+          },
+          function () {
+            warnHookFailed("formatDate");
+          },
+        );
+        if (text !== HOOK_THREW && typeof text === "string") return text;
         warnHookFailed("formatDate");
       }
       return defaultFormatDate(value, spec);
@@ -367,11 +400,19 @@
     // ---- reload ----
     function reload() {
       if (typeof hostObj.reload === "function") {
-        try {
-          hostObj.reload();
-          return;
-        } catch (e) {
+        var result = runHost(
+          function () {
+            return hostObj.reload();
+          },
+          function () {
+            warnHookFailed("reload");
+          },
+        );
+        if (result === HOOK_THREW) {
           warnHookFailed("reload");
+          // fall through to the browser's reload
+        } else {
+          return; // the host handled it (synchronously or as an async it owns)
         }
       }
       if (typeof location !== "undefined" && location && typeof location.reload === "function") location.reload();
@@ -380,11 +421,19 @@
     // ---- openLink (D15): the client draws no link today; the hook exists so the first one cannot bypass the host ----
     function openLink(url, info) {
       if (typeof hostObj.openLink === "function") {
-        try {
-          hostObj.openLink(url, info);
-          return;
-        } catch (e) {
+        var result = runHost(
+          function () {
+            return hostObj.openLink(url, info);
+          },
+          function () {
+            warnHookFailed("openLink");
+          },
+        );
+        if (result === HOOK_THREW) {
           warnHookFailed("openLink");
+          // fall through to the default
+        } else {
+          return;
         }
       }
       var win = ownerWindow;
@@ -399,11 +448,14 @@
     // ---- notify (D16): `host.onNotification` and `options.onNotification` are one hook; both given is init.invalid ----
     function notify(notification) {
       if (typeof hostObj.onNotification === "function") {
-        try {
-          hostObj.onNotification(notification);
-        } catch (e) {
-          /* the host's handler failing is the host's business */
-        }
+        runHost(
+          function () {
+            return hostObj.onNotification(notification);
+          },
+          function () {
+            /* the host's handler failing is the host's business */
+          },
+        );
       }
     }
 
@@ -532,12 +584,19 @@
     /** D9 — the sign-in ended: the host's hook if present; else the runtime publishes the default. */
     function sessionEnded(info) {
       if (typeof hostObj.onSessionEnded === "function") {
-        try {
-          hostObj.onSessionEnded(info);
-          return true;
-        } catch (e) {
+        var result = runHost(
+          function () {
+            return hostObj.onSessionEnded(info);
+          },
+          function () {
+            warnHookFailed("onSessionEnded");
+          },
+        );
+        if (result === HOOK_THREW) {
           warnHookFailed("onSessionEnded");
+          return false;
         }
+        return true;
       }
       return false;
     }
@@ -703,6 +762,12 @@
     this._callbacks = { edit: [], commit: [], action: [] };
     this._suspended = false;
     this._retrying = null;
+    // D9 — an explicit recovery re-bootstraps; the flag tells the bootstrap to restart one refresh
+    // for a button-only board (no initial action) that a suspension interrupted.
+    this._recovering = false;
+    // D9 — the session-ended callback and its expiry notification fire ONCE per instance, however
+    // many 401s arrive across a suspension and its retries.
+    this._sessionEndedPublished = false;
     // D9 — the stable `ready`: one deferred, created once, so the reference a caller takes
     // immediately after init is the promise the retry resolves and the disposal rejects.
     this._ready = null;
@@ -867,12 +932,16 @@
     }
     // D9 — invalidate the outstanding parameter attempt: a response held across the 401 must never
     // mount, render or commit (the lock is released and the attempt finished here, so its late
-    // success passes no admission point).
+    // success passes no admission point). A parameters-only attempt whose stream was cut here must
+    // SETTLE: the bootstrap/recovery awaiting it would otherwise hang on a promise nobody rejects.
     if (this._lock) {
       var lock = this._lock;
       lock.finished = true;
       this._clearLockTimer(lock);
       this._closeParameterStream(lock, "suspended");
+      if (lock.reject) {
+        lock.reject(this._fail("session.ended", "the session ended; recover before sending"));
+      }
       this._setGate({ _lock: null }, false);
     }
     var names = Object.keys(this._occurrences);
@@ -886,19 +955,23 @@
     // The action gate is CLOSED while suspended: refresh, reset and every action refuse to send.
     this._setGate({}, true);
     var info = { status: 401, code: error && error.code, kind: kind || null };
-    // D9 — one session-ended callback AND one deduplicated expiry notification; a custom
-    // onSessionEnded adds its own side effect, it never replaces the notification.
-    if (this._seam) this._seam.sessionEnded(info);
-    this._publishNotification({
-      scope: "session",
-      severity: "error",
-      code: "host.session_ended",
-      message: "the session ended; sign in again and retry",
-      retryable: false,
-      recover: null,
-      sessionEnded: true,
-      dedupe: "host.session_ended",
-    });
+    // D9 — one session-ended callback AND one deduplicated expiry notification, ONCE per instance
+    // (however many 401s arrive across a suspension and its retries); a custom onSessionEnded adds
+    // its own side effect, it never replaces the notification.
+    if (!this._sessionEndedPublished) {
+      this._sessionEndedPublished = true;
+      if (this._seam) this._seam.sessionEnded(info);
+      this._publishNotification({
+        scope: "session",
+        severity: "error",
+        code: "host.session_ended",
+        message: "the session ended; sign in again and retry",
+        retryable: false,
+        recover: null,
+        sessionEnded: true,
+        dedupe: "host.session_ended",
+      });
+    }
   };
 
   /** D9 — the explicit retry after the session ended: reload the configuration and start again. */
@@ -906,11 +979,13 @@
     var self = this;
     if (this._retrying) return this._retrying;
     this._suspended = false;
+    this._recovering = true;
     this._retrying = (async function () {
       try {
         if (self._parametersOnly) await self._bootstrapParameters();
         else await self._bootstrap();
       } finally {
+        self._recovering = false;
         self._retrying = null;
       }
     })();
@@ -970,6 +1045,7 @@
       }
       if (response.ok) return payload && payload.data !== undefined ? payload.data : payload;
       // D11 — a non-envelope (or non-JSON) error answer is transport.bad_answer, never a guessed code.
+      // A malformed answer is still a failure the host's diagnostic must see, so it is logged too.
       if (
         payload === null ||
         typeof payload !== "object" ||
@@ -977,10 +1053,12 @@
         typeof payload.error !== "object" ||
         typeof payload.error.code !== "string"
       ) {
-        throw self._fail("transport.bad_answer", "the server answered with an unreadable error", {
+        var badAnswer = self._fail("transport.bad_answer", "the server answered with an unreadable error", {
           status: response.status,
           durationMs: self._env.now() - started,
         });
+        self._logDiagnostic(badAnswer);
+        throw badAnswer;
       }
       var code = payload.error.code;
       var details = { status: response.status, durationMs: self._env.now() - started };
@@ -1010,16 +1088,19 @@
     });
   };
 
-  /** D11 — one diagnostic record per HTTP failure: `{ level, code, message, userMessage, retryAfterSeconds }`. */
+  /** D11 — one diagnostic record per HTTP failure: `{ level, code, message, userMessage, retryAfterSeconds, status, details }`. */
   DashboardInstance.prototype._logDiagnostic = function (error) {
     var code = isDashboardError(error) ? error.code : "transport.failed";
-    var retryAfter = error && error.details ? error.details.retryAfterSeconds : null;
+    var details = error && error.details ? error.details : null;
+    var retryAfter = details && typeof details.retryAfterSeconds === "number" ? details.retryAfterSeconds : null;
     this._seam.log({
       level: "error",
       code: code,
       message: error && typeof error.message === "string" ? error.message : code,
       userMessage: error && typeof error.userMessage === "string" ? error.userMessage : null,
-      retryAfterSeconds: typeof retryAfter === "number" ? retryAfter : null,
+      retryAfterSeconds: retryAfter,
+      status: details && typeof details.status === "number" ? details.status : null,
+      details: details,
     });
   };
 
@@ -1044,14 +1125,16 @@
   }
 
   /** D11/D15 — the display projection of an error's text. Relay mode shows the person's text or the
-   * runtime's fixed sentence, never the technical text; session mode keeps the technical text as today. */
-  DashboardInstance.prototype._displayText = function (error, fallback) {
+   * fixed safe fallback, never the technical text; session mode keeps its baseline (`sessionMessage`,
+   * else the caller's fixed sentence). `relayFallback` is the path's fixed sentence, used by the
+   * relay when the person's text is absent. */
+  DashboardInstance.prototype._displayText = function (error, relayFallback, sessionMessage) {
     if (!this._proxyMode()) {
-      return isDashboardError(error) && typeof error.message === "string" && error.message ? error.message : fallback;
+      return sessionMessage !== undefined ? sessionMessage : relayFallback;
     }
     var userMessage = error && error.userMessage;
     if (typeof userMessage === "string" && userMessage.trim() !== "") return userMessage;
-    return fallback;
+    return relayFallback;
   };
 
   /**
@@ -1279,6 +1362,9 @@
 
         // Step 1 — the configuration; every occurrence's renderer is checked BEFORE any execution.
         self._config = await self._call(self._configPath());
+        // D9 — a held config answer that resolves AFTER the session ended or the instance was
+        // disposed mounts nothing: the attempt stops here, leaving ready pending.
+        if (self._disposed || self._suspended) return;
         steps.push("config_fetched");
         self._checkRenderers();
 
@@ -1291,6 +1377,7 @@
               return self._fail("render.layout_timeout", "the host did not mount the layout in time");
             },
           );
+          if (self._disposed || self._suspended) return;
           self._layoutMounted = true;
         }
         steps.push("layout_mounted");
@@ -1325,6 +1412,7 @@
         var parameterSet = self._config.parameter_set;
         if (parameterSet && parameterSet.name) {
           var evaluated = await self._evaluateParameters("bootstrap");
+          if (self._disposed || self._suspended) return;
           steps.push("parameters_rendered");
           self._setGate({ _parameters: evaluated });
           self._baseline = { selections: self._snapshotSelections(evaluated), revision: evaluated.parameter_revision };
@@ -1334,6 +1422,7 @@
 
         // The visualizations' placeholders — the adapter mounts each occurrence's renderer.
         await self._mountOccurrences();
+        if (self._disposed || self._suspended) return;
         steps.push("visualizations_mounted");
 
         // Step 4 — the initial actions, once and only once everything above held.
@@ -1343,6 +1432,12 @@
         });
         for (var i = 0; i < initial.length; i++) {
           self._invokeAction(initial[i].name, { via: "initial" });
+        }
+        // D9 — a recovery of a button-only board (no initial action) still restarts exactly one
+        // refresh, so the board a suspension interrupted is live again. An initial action already
+        // did that job, so nothing extra fires when one exists.
+        if (self._recovering && initial.length === 0) {
+          self.refresh({ scope: "all", targets: [] }).catch(function () {});
         }
         steps.push("initial_actions_invoked");
         self._resolveReady();
@@ -1361,7 +1456,12 @@
           severity: "error",
           code: isDashboardError(error) ? error.code : "bootstrap.failed",
           error: error,
+          // D11 — the relay's fallback is the fixed sentence; the session's baseline is the server's
+          // own message (as before this lane). The relay projects the person's text when there is one.
           message: "the dashboard could not be mounted",
+          sessionMessage: isDashboardError(error) && typeof error.message === "string" && error.message
+            ? error.message
+            : "the dashboard could not be mounted",
           retryable: !!(isDashboardError(error) && error.retryable),
           recover: stale ? "reload" : isDashboardError(error) && error.retryable ? "retry" : null,
           configurationStale: stale,
@@ -1401,10 +1501,12 @@
           await withDeadline(Promise.resolve(self._adapter.mountLayout({})), self._renderTimeoutMs(), function () {
             return self._fail("render.layout_timeout", "the host did not mount the layout in time");
           });
+          if (self._disposed || self._suspended) return;
           self._layoutMounted = true;
         }
         steps.push("layout_mounted");
         var evaluated = await self._evaluateParameters("bootstrap");
+        if (self._disposed || self._suspended) return;
         steps.push("parameters_rendered");
         self._setGate({ _parameters: evaluated });
         self._baseline = { selections: self._snapshotSelections(evaluated), revision: evaluated.parameter_revision };
@@ -1422,6 +1524,9 @@
           code: isDashboardError(error) ? error.code : "bootstrap.failed",
           error: error,
           message: "the parameter set could not be evaluated",
+          sessionMessage: isDashboardError(error) && typeof error.message === "string" && error.message
+            ? error.message
+            : "the parameter set could not be evaluated",
           retryable: !!(isDashboardError(error) && error.retryable),
           recover: isDashboardError(error) && error.retryable ? "retry" : null,
         });
@@ -1632,10 +1737,15 @@
   DashboardInstance.prototype._streamEvent = function (info) {
     var host = this._options.onStreamEvent;
     if (typeof host !== "function") return;
+    var result;
     try {
-      host(info);
+      result = host(info);
     } catch (e) {
       /* the host's handler failing is the host's business */
+      return;
+    }
+    if (result && typeof result.then === "function") {
+      Promise.resolve(result).catch(function () {});
     }
   };
 
@@ -2689,9 +2799,13 @@
           scope: "parameters",
           severity: "error",
           code: error && error.code ? error.code : "parameters.failed",
-          // D11 — the display projection (relay: the person's text; session: the server's message).
+          // D11 — the relay's fallback is the fixed sentence; the session's baseline is the
+          // parameter-set form's server message, the board's fixed sentence (as before this lane).
           error: error,
           message: "the parameter evaluation failed",
+          sessionMessage: self._parametersOnly && error && typeof error.message === "string" && error.message
+            ? error.message
+            : "the parameter evaluation failed",
           retryable: !!(error && error.retryable),
           recover: "retry",
           configurationStale: !!(error && error.configurationStale),
@@ -2815,7 +2929,7 @@
     var userMessage = notification.userMessage;
     var retryAfterSeconds = notification.retryAfterSeconds;
     if (error !== undefined && error !== null) {
-      message = this._displayText(error, message);
+      message = this._displayText(error, notification.message, notification.sessionMessage);
       if (userMessage === undefined && error.userMessage !== undefined) userMessage = error.userMessage;
       if (
         retryAfterSeconds === undefined &&
@@ -2860,10 +2974,15 @@
       // A throwing notify must not strand the lock or its siblings (record §5.4).
     }
     if (typeof this._options.onNotification === "function") {
+      // R4 — the legacy options.onNotification hook is guarded: an async rejection never escapes.
+      var notificationResult;
       try {
-        this._options.onNotification(enriched);
+        notificationResult = this._options.onNotification(enriched);
       } catch (e) {
-        /* the host's handler failing is the host's business */
+        notificationResult = null;
+      }
+      if (notificationResult && typeof notificationResult.then === "function") {
+        Promise.resolve(notificationResult).catch(function () {});
       }
     }
     if (this._seam) this._seam.notify(enriched); // `host.onNotification` (D16: the same hook, other name)
