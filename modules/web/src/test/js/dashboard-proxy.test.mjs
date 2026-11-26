@@ -60,6 +60,12 @@ const upstream = http.createServer((req, res) => {
   });
 });
 
+// The stub's own observation of the relay's upstream connection completing: the TCP handshake the
+// relay's headers clock is armed on (§4.5 "connection completion"), recorded on the transport side
+// so a full-duration case measures its deadline from the event rather than from before the request.
+const upstreamConnections = [];
+upstream.on("connection", () => upstreamConnections.push(performance.now()));
+
 /** Spawns the relay on `PORT=0` with the two required settings and any extra env; resolves {child, port, output}. */
 function startProxy(extraEnv = {}, scriptPath = PROXY_SCRIPT) {
   return new Promise((resolve, reject) => {
@@ -287,6 +293,7 @@ after(async () => {
 
 function reset() {
   seen.length = 0;
+  upstreamConnections.length = 0;
   upstreamHandler = (req, res) => {
     res.writeHead(200, { "content-type": "application/json" });
     res.end(JSON.stringify({ ok: true, path: req.url }));
@@ -1989,6 +1996,30 @@ function heldResponse({ chunk = null } = {}) {
   };
 }
 
+/** A fake upstream whose body is delivered by the test at controlled fake-clock times: each
+ * `next()` returns a fresh pending promise and `push(bytes)` resolves the CURRENT one, so the
+ * pump's read advances one chunk per push and the silence clock is exercised against real "later
+ * eligible bytes" rather than a single byte that rides in with the headers at clock zero. */
+function manualResponse() {
+  let release = null;
+  const response = {
+    statusCode: 200, headers: {}, destroyed: false, readableLength: 0, reads: 0,
+    destroy() {
+      this.destroyed = true;
+      if (release) release({ done: true });
+    },
+    [Symbol.asyncIterator]() { return this; },
+    next() { return new Promise((resolve) => { release = resolve; }); },
+    push(value) {
+      this.reads += 1;
+      const r = release;
+      release = null;
+      r({ done: false, value });
+    },
+  };
+  return response;
+}
+
 /** A fake upstream flood: `totalBytes` in `chunkSize` chunks, counting reads, one chunk buffered.
  * Each chunk is filled with its own distinct byte (the chunk index mod 256), so the downstream can
  * be compared byte-for-byte in order — identical chunks would let corruption, duplication or
@@ -2244,6 +2275,187 @@ test("R10: a late silence-clock mutation fails the deadline guard (negative cont
   await assert.rejects(() => silenceClockScenario(planted), /cut at 60 s of eligible silence/);
 });
 
+/** Runs the later-byte silence-reset scenario against `sourceOverride` and asserts the exact cut point. */
+async function silenceResetScenario(sourceOverride) {
+  const h = makeRelayHarness(sourceOverride);
+  const r = h.begin({ stream: true, accepts: true });
+  const upstream = manualResponse();
+  r.connect();
+  r.req.callback(upstream);
+  await flushMicrotasks();
+  try {
+    h.advance(50000);
+    upstream.push(Buffer.from("a")); // first eligible byte at 50 s
+    await flushMicrotasks();
+    h.advance(10001);
+    assert.equal(r.res.destroyed, false, "a byte at 50 s must postpone the original 60 s idle deadline");
+    h.advance(39999);
+    upstream.push(Buffer.from("b")); // second eligible byte at 100 s
+    await flushMicrotasks();
+    h.advance(59999);
+    assert.equal(r.res.destroyed, false, "no cut before the last byte plus 60 s");
+    h.advance(1);
+    assert.equal(r.res.destroyed, true, "cut exactly 60 s after the last byte");
+    await r.done;
+    await flushMicrotasks();
+    assert.equal(h.timers.size, 0, "no live timers");
+    assert.equal(h.logs.length, 1, "exactly one terminal log");
+  } finally {
+    r.res.destroy();
+    await r.done;
+    await flushMicrotasks();
+  }
+}
+
+test("R10: later eligible bytes each reset the silence clock from their receipt event (independent fake clock)", () =>
+  silenceResetScenario());
+
+test("R10: removing the accepted-write silence reset fails the later-byte survival guard (negative control)", async () => {
+  // Plant: omit the accepted-write branch's `armSilence()` reset, so a byte that arrives after
+  // the headers re-arm no longer postpones the deadline; the stream is cut at the ORIGINAL 60 s
+  // idle deadline and the survival assertion must catch it.
+  const planted = loadRelaySource().replace(
+    "            sampleRetained();\n            if (stream) armSilence();",
+    "            sampleRetained();\n            // control: omit resetting silence after an accepted byte",
+  );
+  assert.notEqual(planted, loadRelaySource(), "the mutation changed the source");
+  await assert.rejects(() => silenceResetScenario(planted), /a byte at 50 s must postpone the original 60 s idle deadline/);
+});
+
+/** The headers deadline on a stream: no response ever arrives, so the headers clock answers 504. */
+async function headersDeadlineScenario(sourceOverride) {
+  const h = makeRelayHarness(sourceOverride);
+  const r = h.begin({ stream: true, accepts: true });
+  r.connect();
+  await flushMicrotasks();
+  try {
+    h.advance(1999); // RELAY_HEADERS_MS=2000 in the harness
+    assert.equal(r.res.status, null, "no answer before the headers deadline");
+    assert.equal(r.res.destroyed, false, "no cut before the headers deadline");
+    h.advance(1);
+    assert.equal(r.res.status, 504, "the headers clock answers 504 at the deadline");
+    assert.equal(r.req.destroyed, true, "the headers timeout destroys the upstream request");
+    await r.done;
+    await flushMicrotasks();
+    assert.equal(h.timers.size, 0, "no live timers");
+    assert.equal(h.logs.length, 1, "exactly one terminal log");
+  } finally {
+    r.res.destroy();
+    await r.done;
+    await flushMicrotasks();
+  }
+}
+
+test("R9: the headers clock answers 504 at its deadline (independent fake clock)", () =>
+  headersDeadlineScenario());
+
+test("R9: an early headers-clock mutation fails the deadline guard (negative control)", async () => {
+  const planted = loadRelaySource().replace(
+    "        }, headersMs);",
+    "        }, Math.floor(headersMs / 4));",
+  );
+  assert.notEqual(planted, loadRelaySource(), "the mutation changed the source");
+  await assert.rejects(() => headersDeadlineScenario(planted), /no answer before the headers deadline/);
+});
+
+test("R9: a late headers-clock mutation fails the deadline guard (negative control)", async () => {
+  const planted = loadRelaySource().replace(
+    "        }, headersMs);",
+    "        }, headersMs * 3);",
+  );
+  assert.notEqual(planted, loadRelaySource(), "the mutation changed the source");
+  await assert.rejects(() => headersDeadlineScenario(planted), /the headers clock answers 504 at the deadline/);
+});
+
+/** The whole-answer deadline on a non-stream route: no response ever arrives, so the answer clock 504s. */
+async function answerDeadlineScenario(sourceOverride) {
+  const h = makeRelayHarness(sourceOverride);
+  const r = h.begin({ stream: false, route: "config" });
+  r.connect();
+  await flushMicrotasks();
+  try {
+    h.advance(79); // RELAY_ANSWER_MS=80 in the harness
+    assert.equal(r.res.status, null, "no answer before the answer deadline");
+    h.advance(1);
+    assert.equal(r.res.status, 504, "the answer clock answers 504 at the deadline");
+    assert.equal(r.req.destroyed, true, "the answer timeout destroys the upstream request");
+    await r.done;
+    await flushMicrotasks();
+    assert.equal(h.timers.size, 0, "no live timers");
+    assert.equal(h.logs.length, 1, "exactly one terminal log");
+  } finally {
+    r.res.destroy();
+    await r.done;
+    await flushMicrotasks();
+  }
+}
+
+test("R10: the answer clock answers 504 at its deadline (independent fake clock)", () =>
+  answerDeadlineScenario());
+
+test("R10: an early answer-clock mutation fails the deadline guard (negative control)", async () => {
+  const planted = loadRelaySource().replace(
+    "      }, answerMs);",
+    "      }, Math.floor(answerMs / 4));",
+  );
+  assert.notEqual(planted, loadRelaySource(), "the mutation changed the source");
+  await assert.rejects(() => answerDeadlineScenario(planted), /no answer before the answer deadline/);
+});
+
+test("R10: a late answer-clock mutation fails the deadline guard (negative control)", async () => {
+  const planted = loadRelaySource().replace(
+    "      }, answerMs);",
+    "      }, answerMs * 3);",
+  );
+  assert.notEqual(planted, loadRelaySource(), "the mutation changed the source");
+  await assert.rejects(() => answerDeadlineScenario(planted), /the answer clock answers 504 at the deadline/);
+});
+
+/** The downstream-stall deadline: a write that never makes progress cuts at the stall deadline. */
+async function stallDeadlineScenario(sourceOverride) {
+  const h = makeRelayHarness(sourceOverride);
+  const r = h.begin({ stream: true, accepts: false });
+  r.connect();
+  r.req.callback(heldResponse({ chunk: Buffer.alloc(65536) }));
+  await flushMicrotasks();
+  try {
+    h.advance(59999);
+    assert.equal(r.res.destroyed, false, "no cut before the stall deadline");
+    h.advance(1);
+    assert.equal(r.res.destroyed, true, "cut at the stall deadline");
+    await r.done;
+    await flushMicrotasks();
+    assert.equal(h.timers.size, 0, "no live timers");
+    assert.equal(h.logs.length, 1, "exactly one terminal log");
+    assert.equal(h.api.slots(), 0, "the slot is released");
+  } finally {
+    r.res.destroy();
+    await r.done;
+    await flushMicrotasks();
+  }
+}
+
+test("R18: the stall clock cuts at its deadline (independent fake clock)", () =>
+  stallDeadlineScenario());
+
+test("R18: an early stall-clock mutation fails the deadline guard (negative control)", async () => {
+  const planted = loadRelaySource().replace(
+    "      stallTimer = setTimeout(() => cut(), silenceMs);",
+    "      stallTimer = setTimeout(() => cut(), Math.floor(silenceMs / 4));",
+  );
+  assert.notEqual(planted, loadRelaySource(), "the mutation changed the source");
+  await assert.rejects(() => stallDeadlineScenario(planted), /no cut before the stall deadline/);
+});
+
+test("R18: a late stall-clock mutation fails the deadline guard (negative control)", async () => {
+  const planted = loadRelaySource().replace(
+    "      stallTimer = setTimeout(() => cut(), silenceMs);",
+    "      stallTimer = setTimeout(() => cut(), silenceMs * 3);",
+  );
+  assert.notEqual(planted, loadRelaySource(), "the mutation changed the source");
+  await assert.rejects(() => stallDeadlineScenario(planted), /cut at the stall deadline/);
+});
+
 test("R18: a bounded controlled fixture stops upstream reads at the budget and delivers the exact numbered payload after resume", async () => {
   const h = makeRelayHarness();
   const totalBytes = 8 * 1024 * 1024;
@@ -2366,11 +2578,11 @@ if (FULL) {
       req.resume();
     };
     try {
-      const started = performance.now();
       const res = await fetch(base + `/api/v1/dashboards/${DASHBOARD}/runtime/config`);
       assert.equal(res.status, 504);
       assert.equal((await res.json()).error.code, "proxy.upstream_timeout");
-      assertDeadline(performance.now() - started, 60000, "the full headers clock");
+      assert.equal(upstreamConnections.length, 1, "the stub observed exactly one connection completion");
+      assertDeadline(performance.now() - upstreamConnections[0], 60000, "the full headers clock from connection completion");
     } finally {
       await stopProxy(inst);
     }
@@ -2430,13 +2642,13 @@ if (FULL) {
     const inst = await startProxy({ RELAY_SILENCE_MS: "60000" });
     const base = `http://127.0.0.1:${inst.port}`;
     reset();
+    let lastByteAt = null;
     upstreamHandler = (req, res) => {
       res.writeHead(200, { "content-type": "text/event-stream" });
       res.write("event: started\ndata: {}\n\n");
-      // one frame, then silence
+      lastByteAt = performance.now(); // the last eligible byte, observed independently on the stub side
     };
     try {
-      const silenceStarted = performance.now();
       let endedNormally = false;
       await new Promise((resolve) => {
         const r = http.request(`${base}/api/v1/dashboards/${DASHBOARD}/runtime/visualizations`, { method: "POST", headers: { "content-type": "application/json" } }, (response) => {
@@ -2456,7 +2668,8 @@ if (FULL) {
         r.end();
       });
       assert.equal(endedNormally, false, "a silent stream is cut, never ended normally");
-      assertDeadline(performance.now() - silenceStarted, 60000, "the full silence clock");
+      assert.ok(lastByteAt !== null, "the stub recorded the last eligible byte");
+      assertDeadline(performance.now() - lastByteAt, 60000, "the full silence clock from the last eligible byte");
     } finally {
       await stopProxy(inst);
     }
@@ -2467,6 +2680,7 @@ if (FULL) {
     const base = `http://127.0.0.1:${inst.port}`;
     reset();
     let stubClosedAt = null;
+    let stalledAt = null;
     upstreamHandler = (req, res) => {
       res.writeHead(200, { "content-type": "application/octet-stream" });
       const block = Buffer.alloc(1 << 20, 97);
@@ -2475,6 +2689,9 @@ if (FULL) {
         while (sent < 400) {
           sent++;
           if (!res.write(block)) {
+            // The relay has stopped reading: it is blocked on its downstream write, so the stall
+            // clock is armed. Recorded on the stub side as the last (no-)progress event.
+            if (stalledAt === null) stalledAt = performance.now();
             res.once("drain", push);
             return;
           }
@@ -2488,7 +2705,6 @@ if (FULL) {
       });
     };
     try {
-      const started = performance.now();
       const { res } = await openRawRequest(`${base}/api/v1/dashboards/${DASHBOARD}/runtime/visualizations`, {
         method: "POST",
         headers: { "content-type": "application/json" },
@@ -2498,7 +2714,8 @@ if (FULL) {
       for (let i = 0; i < 150 && stubClosedAt === null; i++) await new Promise((r) => setTimeout(r, 500));
       res.destroy();
       assert.ok(stubClosedAt !== null, "the stub saw its request close (the relay cut the stalled stream)");
-      assertDeadline(stubClosedAt - started, 60000, "the full downstream-stall clock");
+      assert.ok(stalledAt !== null, "the stub observed the relay stop reading (the stall arm)");
+      assertDeadline(stubClosedAt - stalledAt, 60000, "the full downstream-stall clock from the last write progress");
     } finally {
       await stopProxy(inst);
     }
