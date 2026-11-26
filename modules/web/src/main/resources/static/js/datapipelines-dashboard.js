@@ -1183,6 +1183,8 @@
           status: response.status,
           durationMs: self._env.now() - started,
         });
+        // Session expiry follows the status even when a hop rewrites or removes the envelope.
+        if (response.status === 401 && (epoch === undefined || epoch === self._epoch)) self._suspendSession(badAnswer, kind);
         self._logDiagnostic(badAnswer);
         throw badAnswer;
       }

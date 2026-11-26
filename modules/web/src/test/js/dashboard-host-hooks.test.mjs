@@ -1576,7 +1576,7 @@ const expired = (f) => f.error("auth.session_expired", 401);
  * `config` and `parameters` during the bootstrap, `refresh` and `abort` on the mounted board. On the
  * mounted board a refresh of `chart` is held open from BEFORE the 401 — its late frame is the late success.
  */
-async function suspendBoard(route) {
+async function suspendBoard(route, expiredResponse = expired) {
   const f = fakeFetch();
   const adapter = lifecycleAdapter();
   const counters = { sessionEnded: 0 };
@@ -1595,8 +1595,8 @@ async function suspendBoard(route) {
   f.on("/runtime/parameters", (u, i) => answer.parameters(u, i));
   f.on("/runtime/visualizations", (u, i) => answer.refresh(u, i));
   f.on("/abort", (u, i) => answer.abort(u, i));
-  if (route === "config") answer.config = () => expired(f);
-  if (route === "parameters") answer.parameters = () => expired(f);
+  if (route === "config") answer.config = () => expiredResponse(f);
+  if (route === "parameters") answer.parameters = () => expiredResponse(f);
   const { instance } = await boot({ fetch: f, adapter, skipReady: true, host: { onSessionEnded: () => counters.sessionEnded++ } });
   const ready = instance.ready;
   await settle();
@@ -1609,10 +1609,10 @@ async function suspendBoard(route) {
     const lateId = Object.keys(instance._refreshes)[0];
     assert.ok(lateId, route + ": the held refresh is running");
     if (route === "refresh") {
-      answer.refresh = () => expired(f);
+      answer.refresh = () => expiredResponse(f);
       instance.refresh({ scope: "targets", targets: ["chart2"] }).catch(() => {});
     } else {
-      answer.abort = () => expired(f);
+      answer.abort = () => expiredResponse(f);
       instance.abort(lateId).catch(() => {});
     }
     await settle();
@@ -1634,6 +1634,48 @@ async function suspendBoard(route) {
 }
 
 const BOARD_ROUTES = ["config", "parameters", "refresh", "abort"];
+
+test("R1: a malformed 401 suspends every route and both entry points without disposing the instance", async () => {
+  const malformed = () => ({ ok: false, status: 401, text: async () => "<html>Sign in</html>" });
+  for (const route of BOARD_ROUTES) {
+    const s = await suspendBoard(route, malformed);
+    try {
+      assert.equal(s.instance._suspended, true, route + ": status 401 ends the session even without an envelope");
+      assert.equal(s.instance._disposed, false, route + ": the instance remains recoverable");
+      assert.equal(s.counters.sessionEnded, 1, route + ": one session-ended callback");
+      assert.equal(await stateOf(s.ready), s.mounted ? "fulfilled" : "pending", route + ": ready keeps its lifecycle");
+      const sent = s.f.calls.length;
+      await s.instance.refresh({ scope: "all" }).catch(() => {});
+      await settle();
+      assert.equal(s.f.calls.length, sent, route + ": nothing sent while suspended");
+      s.succeed();
+      await s.instance.recover("retry");
+      await s.ready;
+      assert.equal(s.instance._suspended, false, route + ": explicit retry recovers");
+    } finally {
+      s.instance.dispose();
+      uninstallDom();
+    }
+  }
+  const f = fakeFetch();
+  f.on("/evaluations", malformed);
+  const counters = { sessionEnded: 0 };
+  const { instance } = await bootParameters(f, counters);
+  try {
+    await settle();
+    assert.equal(instance._suspended, true, "initParameters: status 401 suspends the observed evaluation");
+    assert.equal(instance._disposed, false, "initParameters: the instance remains recoverable");
+    assert.equal(counters.sessionEnded, 1, "initParameters: one callback");
+    assert.equal(await stateOf(instance.ready), "pending", "initParameters: ready stays pending");
+    f.on("/evaluations", evaluationStream(f, 2));
+    await instance.recover("retry");
+    await instance.ready;
+    assert.equal(instance._suspended, false, "initParameters: explicit retry recovers");
+  } finally {
+    instance.dispose();
+    uninstallDom();
+  }
+});
 
 test("R1: a 401 on each board route suspends once, ignores the late success, and an overlapping retry recovers exactly once", async () => {
   for (const route of BOARD_ROUTES) {
