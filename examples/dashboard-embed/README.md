@@ -30,8 +30,16 @@ it holds the dashboard key server-side and relays the four runtime routes with
 the stream as a stream:
 
 ```
-DP_BASE_URL=https://dp.internal.example DASHBOARD_KEY=<the dashboard key> PORT=8080 node ../dashboard-proxy/proxy.mjs
+DP_BASE_URL=https://dp.internal.example DASHBOARD_KEY=<the dashboard key> \
+RELAY_SIGN_IN=header RELAY_ALLOWED_DASHBOARDS=<the dashboard id> PORT=8080 \
+node ../dashboard-proxy/proxy.mjs
 ```
+
+`RELAY_SIGN_IN=header` is the example's stand-in for the host's sign-in: the
+relay reads who is calling from the `x-example-user` request header and answers
+401 to a caller without one — a real host replaces that check with its own.
+`RELAY_ALLOWED_DASHBOARDS` lists the dashboard ids this relay may open (a
+comma-separated list, or `*` for every dashboard the key covers).
 
 One key is one budget: the stream cap and the rate limit are shared by every
 visitor behind the relay.

@@ -1077,8 +1077,9 @@ The loader adds no page-policy allowance.
   judges them unchanged, and an abort answers at once. The runtime issues NO `fetch` in this mode, and `init` refuses
   `fixtures` beside a `baseUrl` or `credentials`; the lifecycle, the adapters, the renderers and the layout are the
   same code a board runs.
-- **The reference proxy is `examples/dashboard-proxy/proxy.mjs`** (dependency-free Node >= 18; `DP_BASE_URL` and
-  `DASHBOARD_KEY` from env; `node proxy.mjs` — the README beside it). Its conformance test is
+- **The reference proxy is `examples/dashboard-proxy/proxy.mjs`** (dependency-free Node >= 18; `DP_BASE_URL`,
+  `DASHBOARD_KEY`, `RELAY_SIGN_IN` and `RELAY_ALLOWED_DASHBOARDS` from env; `node proxy.mjs` — the README beside it
+  names every setting, its default and the relay's own answers). Its conformance test is
   `modules/web/src/test/js/dashboard-proxy.test.mjs` (a stub upstream proving the byte-for-byte relay, the header
   stripping, the four-route fence, the streaming timing and the envelope pass-through — it FAILS on a buffered
   proxy), and `tests/integration-tests/.../DashboardKeyE2eTest.kt` runs the script against the real application
@@ -1370,6 +1371,7 @@ change (#426). The templates workspace adopts the helper after #398's rework lan
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-11-26 | v0.85 | 1119 (#1119, the reference relay) | **§6.5:** the reference proxy follows the relay document's rules (R1–R25 and, for the client's files, S1–S6): its own `proxy.*` envelopes for a bad path, a missing sign-in, an over-limit body and a failed or late upstream; the stream and no-store answer headers; a bounded body and memory; the upstream closed when the browser leaves; and the client's public files served behind `RELAY_CLIENT_FILES=on` with no key. No route, tool or permission row. |
 | 2026-11-22 | v0.84 | 1062 (#1062, js-rendered T1) | **§2.1.2:** the scatter family (its schema file served beside the others): one point per row over two continuous positions, `y` quantitative only; `color` a series or a shade; `size` the bubble's diameter, its area following the value, from `range` (default `[6, 40]`); the rows not drawn and their three warnings; a row outside an authored domain drawn at the axis's end; log on both axes, `zero` false by default; the value axis refits on a switch, x does not; at most 1,000 rows drawn. The skeleton's `size` is used. **§6.3:** the scatter's card on hover (the nearest point within 24 px, a ring in its colour). No route, tool or permission row. |
 | 2026-11-22 | v0.83 | 1064 (#1064, js-rendered T13) | **§6:** an embedding host loads the runtime inside the client library. **§6.4:** the client library — `/js/datapipelines.js` (the engine's files in load order, then the manifest's five runtime files) and `/css/datapipelines.css` (the six sheets, the light theme among them), each source followed by one newline, joined by the application once per process and served under every script's rule; another theme loaded after it; the font files allow any origin. Decided by the js-rendered charts record (§4.11, O-10, §8 A6/A12) and the owner's ruling of 2026-11-21 (the light theme in the stylesheet). |
 | 2026-11-21 | v0.82 | 1053 (#1053, js-rendered G5) | **§2.1.2:** the bar's `shade` takes `scale: "diverging"`: `mid`, zero where left out; seven steps, the same distance from the middle on both sides reaching the same step, the farthest shade setting the reach of both arms; the legend's two numbers (the end a drawn shade stands at in its exact text, the other its mirror around the middle); no legend when an end is not finite. The engine's render refusal for a diverging scale is taken out; the look contract's thirteen tokens (waterfall, gauge tones, the two-sided ramp) are set in `app.css`. No route, tool or permission row. |

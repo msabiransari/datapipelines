@@ -211,7 +211,7 @@ const upstream = http.createServer((req, res) => {
 function startProxy() {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [proxyPath], {
-      env: { ...process.env, DP_BASE_URL: UPSTREAM_BASE, DASHBOARD_KEY: KEY, PORT: "0" },
+      env: { ...process.env, DP_BASE_URL: UPSTREAM_BASE, DASHBOARD_KEY: KEY, PORT: "0", RELAY_SIGN_IN: "none", RELAY_ALLOWED_DASHBOARDS: "*" },
       // stdout is read here for the bound port and then DRAINED for the child's lifetime:
       // an unread pipe is a handle that keeps a finished file alive (gate-825ab754).
       stdio: ["ignore", "pipe", "pipe"],
