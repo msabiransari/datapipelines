@@ -132,7 +132,7 @@ class RuntimeSupportTest {
                 configurationId = "cfg-1",
             )
 
-        val config = RuntimeViews.config(resolved, DashboardRuntimeConfig(), emptyMap())
+        val config = RuntimeViews.config(resolved, DashboardRuntimeConfig(), emptyMap(), 15L)
         // The configuration's members, whole and in order (#987 D5, O-13: the page learns nothing about a chart
         // library from the wire).
         config.fieldNames().asSequence().toList() shouldBe CONFIG_MEMBERS
@@ -154,8 +154,32 @@ class RuntimeSupportTest {
                 sources = emptyMap(),
                 configurationId = "cfg-1",
             )
-        RuntimeViews.config(withoutDescription, DashboardRuntimeConfig(), emptyMap())["visualizations"][0]["description"].isNull shouldBe
-            true
+        val noDescription = RuntimeViews.config(withoutDescription, DashboardRuntimeConfig(), emptyMap(), 15L)
+        noDescription["visualizations"][0]["description"].isNull shouldBe true
+    }
+
+    @Test
+    fun `the served configuration carries the heartbeat interval for the stall watchdog - 1123`() {
+        val at = Instant.parse("2026-10-06T00:00:00Z")
+        val user = UUID.randomUUID()
+        val dashboardId = UUID.randomUUID()
+        val servedId = UUID.randomUUID()
+        val served =
+            ArtifactVersion(
+                ArtifactRecord(servedId, dashboardId, "dbr/dashboard", "Board", "", 1, at, at, user),
+                ArtifactVersionDetail(servedId, 1, PipelineVersionStatus.RELEASED, "h", at, user),
+                DashboardBody(displayName = "Board", visualizations = emptyList(), layout = DashboardLayout()),
+            )
+        val resolved =
+            ResolvedDashboard(
+                served = served,
+                visualizations = emptyMap(),
+                set = null,
+                sources = emptyMap(),
+                configurationId = "cfg-1",
+            )
+        // A non-default configured heartbeat (7 s) is projected, whole, into timeouts.heartbeat_seconds.
+        RuntimeViews.config(resolved, DashboardRuntimeConfig(), emptyMap(), 7L)["timeouts"]["heartbeat_seconds"].asLong() shouldBe 7L
     }
 
     @Test
@@ -210,12 +234,12 @@ class RuntimeSupportTest {
                 "rows" to mapOf("ignored" to LogicalType.STRING),
             )
 
-        val entries = RuntimeViews.config(resolved, DashboardRuntimeConfig(), columns)["visualizations"]
+        val entries = RuntimeViews.config(resolved, DashboardRuntimeConfig(), columns, 15L)["visualizations"]
 
         entries[0]["columns"].toString() shouldBe """{"amount":"BIGINTEGER","region":"STRING"}"""
         entries[1].has("columns") shouldBe false
         // A chart whose contract is unknowable still carries the key: the runtime reads `{}` as "no contract".
-        RuntimeViews.config(resolved, DashboardRuntimeConfig(), emptyMap())["visualizations"][0]["columns"].toString() shouldBe "{}"
+        RuntimeViews.config(resolved, DashboardRuntimeConfig(), emptyMap(), 15L)["visualizations"][0]["columns"].toString() shouldBe "{}"
     }
 
     @Test

@@ -43,7 +43,7 @@ class DashboardRuntimeVersionTest {
             mockk(),
             mockk(),
             mockk(),
-            mockk(),
+            mockk<RefreshStreamRegistry> { every { heartbeatIntervalSeconds } returns 15L },
             mockk(),
             mockk(relaxed = true),
             mockk(relaxed = true),

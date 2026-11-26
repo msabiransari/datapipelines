@@ -68,6 +68,9 @@ class RefreshStreamRegistry(
 
     val maxStreamsPerUser: Int get() = properties.maxStreamsPerUser
 
+    /** D12 (#1123) — the heartbeat interval the served configuration carries, read-only, no second setting. */
+    val heartbeatIntervalSeconds: Long get() = properties.heartbeatIntervalSeconds
+
     /** Opens and registers the stream for [refreshId]; the emitter never times out (the refresh's deadline bounds the run). */
     fun open(
         refreshId: UUID,

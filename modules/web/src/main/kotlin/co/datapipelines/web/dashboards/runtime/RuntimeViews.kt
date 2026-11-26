@@ -36,6 +36,7 @@ internal object RuntimeViews {
         resolved: ResolvedDashboard,
         runtime: DashboardRuntimeConfig,
         columns: Map<String, Map<String, LogicalType>>,
+        heartbeatIntervalSeconds: Long,
     ): ObjectNode {
         val served = resolved.served
         val body = served.body
@@ -63,6 +64,7 @@ internal object RuntimeViews {
                 it.put("refresh_seconds", refreshSeconds(body, runtime))
                 it.put("parameter_lock_seconds", runtime.parameterLockSeconds)
                 it.put("render_seconds", runtime.renderSeconds)
+                it.put("heartbeat_seconds", heartbeatIntervalSeconds)
             }
             out.putObject("budgets").also {
                 it.put("max_bytes_per_source", runtime.maxBytesPerSource)

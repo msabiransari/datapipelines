@@ -673,7 +673,10 @@ be known — the runtime then orders categories as the reference did), the group
 deadline, and the budgets the client is held to.
 
 The client enforces `timeouts.render_seconds` independently of the source refresh: a renderer
-rejection is `render.failed`, and a missed acknowledgment is `render.timeout` (§6.6).
+rejection is `render.failed`, and a missed acknowledgment is `render.timeout` (§6.6). The served
+`timeouts` also carries `heartbeat_seconds` — the server's `datapipelines.sse.heartbeat-interval-seconds`
+([Configuration §3.6](configuration.md)) — which the client's stall watchdog uses (§6.6): an open stream
+that delivers no byte for three heartbeats is cut and reported.
 
 ### 5.4 Parameters
 
@@ -795,6 +798,8 @@ const instance = DatapipelinesDashboard.init({
   container: HTMLElement,
   adapter: DatapipelinesDashboard.adapters(container, { parametersContainer }),  // or the host's own §6.2 object
   options: { renderTimeoutMs, onNotification },
+  host: { credentials, requestHeaders, fetch, onSessionEnded, reload, locale, timeZone,
+          formatNumber, formatDate, onNotification, log, openLink },  // the hooks, §6.1 "The host hooks"
 });
 instance.ready   // Promise — resolves after the bootstrap barrier, rejects with the failing step
 instance.refresh({ scope, targets })   // the authorized programmatic action, gated like a button
@@ -803,6 +808,36 @@ instance.reset()      // restores the last APPLIED parameter state; never execut
 instance.resize(); instance.dispose();
 instance.recover("retry" | "reload"); instance.on("edit" | "commit" | "action", listener);
 ```
+
+**The host hooks.** `host` is an optional object; every member is optional. The client reads each member
+once at `init` and refuses a wrong type, an unknown member, or an invalid `locale`/`timeZone` with
+`init.invalid` naming the member. A hook that throws, rejects, or returns the wrong type never breaks a
+card: the default is used for that call and one `host.hook_failed` warning names the hook (once per hook
+per instance) — except `requestHeaders` and `fetch`, whose failure fails that request with
+`host.hook_failed` (sending it without the host's sign-in would be a different request), and a header name
+or value the client refuses with `host.header_refused`.
+
+| Member | What the client does with it | Default |
+|---|---|---|
+| `credentials` | The `credentials` of every request in proxy (relay) mode: `"same-origin"`, `"include"` or `"omit"`. Refused in session mode. | `"same-origin"` |
+| `requestHeaders(request)` | Called before every request with `{ kind, method, url }` (`kind` is `config`, `parameters`, `refresh` or `abort`); returns extra headers, or a promise of them. A name starting with `dp-` (any case), `Accept` or `Content-Type`, or a non-string value, refuses that request with `host.header_refused` and nothing is sent. | no extra header |
+| `fetch(url, init)` | Sends the request instead of the browser's `fetch`; must answer a body the client can read as a stream on the stream route. `credentials`, the merged headers, `signal` and `keepalive` are in the `init`. | the browser's `fetch` |
+| `onSessionEnded(info)` | Called once per instance when any route answers 401, with `{ status, code, kind }`; the client then marks every card stale and sends nothing until `recover("retry")`. | a `host.session_ended` notification |
+| `reload()` | Called where the client reloads today (`recover("reload")`). | `location.reload()` |
+| `locale` | A language tag for every number and date the table, the KPI card and the parameter controls write. | the browser's language |
+| `timeZone` | A time zone name for values that are instants; a calendar date is never shifted. | the browser's time zone |
+| `formatNumber(value, spec)` | Returns the text for one number; `spec` is `{ style, currency }`, `style` `number`/`integer`/`percent`/`currency`. | the client's formatter with `locale` |
+| `formatDate(value, spec)` | Returns the text for one date; `spec` is `{ style }`, `style` `date`/`datetime`. | the client's formatter with `locale` and `timeZone` |
+| `onNotification(notification)` | Receives every notification. `options.onNotification` is the same hook; both given is `init.invalid`. | none |
+| `log(entry)` | Receives `{ level, code, message }` where the client writes a diagnostic line. | the browser console |
+| `openLink(url, info)` | Called for every link the client would follow, with `{ newTab }`. The client draws no link today; the hook exists so the first one cannot bypass the host. | `window.open`/`location.assign` |
+
+The client's files use `fetch`, `location`, `navigator`, `document.cookie`, `toLocale*`, `Intl`,
+`window.open`, storage and the clipboard only inside one seam; `document.cookie` is read in session mode
+only. Elements, animation frames and resize observers come from the container's own document and window,
+so the client works inside a frame it was not loaded in. The clock, timers, random ids and the container's
+DOM are the browser's, not hooks. `options.onStreamEvent` and `options.parameterLockSeconds` are read by
+the code and are not hooks — the first witnesses every frame, the second is the parameter lock window.
 
 `version` is `"released"` — the current release and the first-party page's own DEFAULT (the workspace writes no
 version attribute unless the URL named one) — or, since #369, a positive INTEGER naming the version a named-version
@@ -1064,8 +1099,12 @@ The loader adds no page-policy allowance.
   `dp_csrf` cookie, exactly like the app's own scripts.
 - **`{ proxyBaseUrl }`** — an external application's backend holds a `dashboard` key (L5, #367) and proxies
   the SAME FOUR runtime paths under its base. The runtime sends the same request bodies and Accept
-  headers to `{proxyBaseUrl}/api/v1/dashboards/{id}/runtime/…` with `credentials: "omit"` and NO CSRF
-  header — the key never reaches the browser, and the browser offers it nothing. THE PROXY WIRE
+  headers to `{proxyBaseUrl}/api/v1/dashboards/{id}/runtime/…` with `credentials: "same-origin"` and NO CSRF
+  header — the key never reaches the browser. `same-origin` sends the relay's OWN origin's cookies (a page
+  on another origin sends none, exactly as `"omit"`); a host may choose `"include"` or `"omit"` through
+  `host.credentials`. A relay whose sign-in rides a cookie therefore needs the host's usual protection
+  against forged cross-site requests on its POST routes, and a host that sends its anti-forgery header
+  does so through `host.requestHeaders`. THE PROXY WIRE
   CONTRACT (what L5's reference proxy implements, and its conformance test drives): proxy the four
   routes byte-for-byte — the SSE stream proxied as a STREAM (never buffered), the `DP-CSRF-Token`
   header absent, no cookie forwarded, and the §4 error envelopes passed through verbatim. The proxy
@@ -1151,6 +1190,31 @@ Notifications are structured — `{instanceId, scope, severity, code, message, r
 deduplicated per outcome, delivered to the adapter and `options.onNotification`, and recovered ONLY
 through `instance.recover(intent)`. A `dashboard.runtime.configuration_stale` (409) publishes the
 outcome with `recover: "reload"` and disposes the instance.
+
+The client's own codes are the reason words above plus: `transport.disconnected` (a stream that ends
+without its terminal frame), `transport.stalled` (a stream that delivered no byte for three heartbeats;
+retryable, `recover: "retry"`), `transport.bad_answer` (an error answer that is not an envelope),
+`host.hook_failed` (a `requestHeaders` or `fetch` hook that threw, rejected or returned an invalid
+value), `host.header_refused` (a header name or value the client will not send), and
+`host.session_ended` (a 401; not retryable). A notification carries `retryAfterSeconds` when a 429 or
+503 answered with `Retry-After` (whole seconds, or an HTTP date turned into seconds from now, never
+negative, capped at 3600 — the client does not retry by itself), `sessionEnded: true` on the
+session-ended notification, and `userMessage` — the error's `user_message`, preserved as its own
+member (null when absent). In proxy (relay) mode a notification's `message` is the error's
+`user_message` when it is a non-empty string, else the runtime's fixed sentence — never the technical
+text. In session mode each path keeps the text it showed before relay mode existed: a failed bootstrap,
+and a parameters-only instance's failed evaluation, show the server's message; a failed refresh stream
+and a board's failed parameter evaluation show the runtime's fixed sentence. Every HTTP failure also writes one
+`host.log` diagnostic carrying the technical `message` and the `userMessage` side by side, whatever the
+displayed text was.
+
+A 401 on config, parameters, refresh or abort suspends the instance: it invalidates every outstanding
+response, cancels locally, marks every card stale, and sends nothing further until `recover("retry")`
+reloads the configuration; `onSessionEnded` (or the `host.session_ended` notification) fires once. The
+abort the client posts on `dispose()` — and the one it posts for every running refresh when the page is
+left for good (`pagehide` with `persisted` false) — is sent with `keepalive` so the browser completes it
+after the page is gone; the pagehide listener never disposes the instance. The chart engine's own number
+and date text does not follow `locale`, `timeZone` or the format hooks in this version.
 
 A renderer rejection (`render.failed`) also writes one browser `console.error` with the fixed
 `[Datapipelines dashboard] renderer failure` prefix, occurrence name, code, message (at most 300
@@ -1371,6 +1435,7 @@ change (#426). The templates workspace adopts the helper after #398's rework lan
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-11-26 | v0.86 | 1123 (#1123, the client's host hooks) | **§5.3:** the served `timeouts` carries `heartbeat_seconds` for the stall watchdog. **§6.1:** the `host` option and its member table; `options.onStreamEvent` and `options.parameterLockSeconds` documented as not hooks. **§6.5:** relay mode's default `credentials` is `same-origin` (`host.credentials` may choose `include`/`omit`), with the forged-request note. **§6.6:** the codes `transport.stalled`, `transport.bad_answer`, `host.hook_failed`, `host.header_refused`, `host.session_ended` and the members `retryAfterSeconds`, `sessionEnded`, `userMessage`; relay mode shows the person's text or a fixed sentence while session mode keeps each path's own text; a 401 suspends; dispose/pagehide aborts use `keepalive`; the chart engine's text does not follow the hooks. No route, tool or permission row. |
 | 2026-11-26 | v0.85 | 1119 (#1119, the reference relay) | **§6.5:** the reference proxy follows the relay document's rules (R1–R25 and, for the client's files, S1–S6): its own `proxy.*` envelopes for a bad path, a missing sign-in, an over-limit body and a failed or late upstream; the stream and no-store answer headers; a bounded body and memory; the upstream closed when the browser leaves; and the client's public files served behind `RELAY_CLIENT_FILES=on` with no key. No route, tool or permission row. |
 | 2026-11-22 | v0.84 | 1062 (#1062, js-rendered T1) | **§2.1.2:** the scatter family (its schema file served beside the others): one point per row over two continuous positions, `y` quantitative only; `color` a series or a shade; `size` the bubble's diameter, its area following the value, from `range` (default `[6, 40]`); the rows not drawn and their three warnings; a row outside an authored domain drawn at the axis's end; log on both axes, `zero` false by default; the value axis refits on a switch, x does not; at most 1,000 rows drawn. The skeleton's `size` is used. **§6.3:** the scatter's card on hover (the nearest point within 24 px, a ring in its colour). No route, tool or permission row. |
 | 2026-11-22 | v0.83 | 1064 (#1064, js-rendered T13) | **§6:** an embedding host loads the runtime inside the client library. **§6.4:** the client library — `/js/datapipelines.js` (the engine's files in load order, then the manifest's five runtime files) and `/css/datapipelines.css` (the six sheets, the light theme among them), each source followed by one newline, joined by the application once per process and served under every script's rule; another theme loaded after it; the font files allow any origin. Decided by the js-rendered charts record (§4.11, O-10, §8 A6/A12) and the owner's ruling of 2026-11-21 (the light theme in the stylesheet). |

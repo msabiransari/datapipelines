@@ -129,6 +129,12 @@ function uninstallDom() {
   delete globalThis.window;
 }
 
+// D6 — the table/KPI renderers format through the runtime's seam; a host-less seam is the default.
+function defaultFormat(runtime) {
+  const seam = runtime._internal.hostSeam(null, null);
+  return { number: seam.formatNumber, date: seam.formatDate };
+}
+
 // #543 — fixture transport, but the real bootstrap, composite and action gate.
 async function actionBoard({ adapter, config: overrides = {}, wrap } = {}) {
   const runtime = require(resolveStatic("datapipelines-dashboard.js"));
@@ -637,6 +643,7 @@ test("the table renderer builds text-only cells, formats, caps at page_size, and
     const host = fakeElement("div");
     const handle = runtime._internal.renderers().table.create({
       host,
+      format: defaultFormat(runtime),
       occurrence: {
         name: "t",
         config: {
@@ -681,6 +688,7 @@ test("the kpi renderer renders a zero, formats, carries the unit and the compari
     const host = fakeElement("div");
     const handle = runtime._internal.renderers().kpi.create({
       host,
+      format: defaultFormat(runtime),
       occurrence: {
         name: "k",
         config: { value: "v", format: "currency", unit: "M", comparison: { label: "vs last", value: "c" } },
@@ -711,6 +719,7 @@ test("#475: a stored KPI with a legacy label renders without its own label row",
     const host = fakeElement("div");
     const handle = runtime._internal.renderers().kpi.create({
       host,
+      format: defaultFormat(runtime),
       occurrence: { name: "k", config: { label: "Total", value: null, format: "integer", comparison: { label: "Previous", value: null } } },
     });
     assert.equal(await handle.renderData({ name: "k" }, 1, { value: [42], "comparison.value": [10] }), "rendered");
@@ -731,6 +740,7 @@ test("#459: table cells use native binding paths with null configuration placeho
     const host = fakeElement("div");
     const handle = runtime._internal.renderers().table.create({
       host,
+      format: defaultFormat(runtime),
       occurrence: { name: "t", config: { columns: [{ label: "Country", values: null }] } },
     });
     assert.equal(await handle.renderData({ name: "t" }, 2, { "columns[0].values": ["EU", "<img onerror=alert(1)>"] }), "rendered");
@@ -752,6 +762,7 @@ test("#459: KPI values and comparison use native binding paths", async () => {
     const host = fakeElement("div");
     const handle = runtime._internal.renderers().kpi.create({
       host,
+      format: defaultFormat(runtime),
       occurrence: { name: "k", config: { label: "Total", value: null, format: "integer", comparison: { label: "Previous", value: null } } },
     });
     assert.equal(await handle.renderData({ name: "k" }, 1, { value: [0], "comparison.value": [10] }), "rendered");
