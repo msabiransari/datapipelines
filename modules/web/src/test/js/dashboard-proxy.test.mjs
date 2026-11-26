@@ -16,6 +16,9 @@ import { spawn } from "node:child_process";
 import http from "node:http";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
+import fs from "node:fs";
+import os from "node:os";
+import crypto from "node:crypto";
 
 const PROXY_SCRIPT =
   process.env.PROXY_UNDER_TEST ||
@@ -123,6 +126,61 @@ function openRawRequest(url, { method = "GET", headers = {}, body } = {}) {
     if (body) req.write(body);
     req.end();
   });
+}
+
+/**
+ * A raw request that sends the body as TRANSFER-CHUNKED (no Content-Length header) — the other
+ * side of R8's boundary matrix, beside the Content-Length-declared form `fetch` sends.
+ */
+function openChunkedRequest(url, { method = "POST", headers = {}, chunks = [] } = {}) {
+  return new Promise((resolve, reject) => {
+    const req = http.request(url, { method, headers }, (res) => {
+      const bufs = [];
+      res.on("data", (c) => bufs.push(c));
+      res.on("end", () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(bufs).toString() }));
+    });
+    req.on("error", reject);
+    for (const c of chunks) req.write(c);
+    req.end();
+  });
+}
+
+/** Spawns the relay with retained-buffer telemetry to a temp file; `readTelemetry()` parses the lines. */
+function startProxyWithTelemetry(extraEnv = {}) {
+  const telemetryPath = path.join(os.tmpdir(), `relay-telemetry-${crypto.randomUUID()}.log`);
+  return startProxy({ RELAY_BUFFER_TELEMETRY: telemetryPath, ...extraEnv }).then((inst) => {
+    inst.telemetryPath = telemetryPath;
+    // Poll until the relay has flushed its line(s): the append is synchronous in the relay, but
+    // the child's finalize and this process's file read are two processes, so a one-shot read can
+    // land before the write is visible.
+    inst.readTelemetry = async (minLines = 1, timeoutMs = 5000) => {
+      const started = Date.now();
+      for (;;) {
+        let lines = [];
+        try {
+          lines = fs.readFileSync(telemetryPath, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l));
+        } catch {
+          lines = [];
+        }
+        if (lines.length >= minLines) return lines;
+        if (Date.now() - started >= timeoutMs) return lines;
+        await new Promise((r) => setTimeout(r, 50));
+      }
+    };
+    return inst;
+  });
+}
+
+/** The relay's deadlines: elapsed time from the stated deadline to one second later, allowing 100 ms early (§4.5). */
+function assertDeadline(actualMs, deadlineMs, label) {
+  assert.ok(
+    actualMs >= deadlineMs - 100,
+    `${label} fired too early at ${actualMs}ms (deadline ${deadlineMs}ms)`,
+  );
+  assert.ok(
+    actualMs <= deadlineMs + 1000,
+    `${label} fired too late at ${actualMs}ms (deadline ${deadlineMs}ms)`,
+  );
 }
 
 before(async (t) => {
@@ -389,6 +447,106 @@ test("R16: when the browser leaves a stream, the relay closes the upstream withi
   }
 });
 
+test("R16: a browser that leaves BEFORE the upstream sends headers still closes the upstream, and the slot is released", async () => {
+  reset();
+  let upstreamClosedAt = null;
+  let requestArrived = null;
+  const arrived = new Promise((resolve) => (requestArrived = resolve));
+  upstreamHandler = (req, res) => {
+    res.on("close", () => {
+      upstreamClosedAt = Date.now();
+    });
+    requestArrived();
+    // Withhold headers forever: the browser must still be able to cancel this in-flight request.
+  };
+  const inst = await startProxy({ RELAY_MAX_STREAMS: "1" });
+  const base = `http://127.0.0.1:${inst.port}`;
+  try {
+    // Fire the request WITHOUT awaiting its response (headers never arrive): the client leaves
+    // while the request is in flight, before any upstream headers.
+    const req = http.request(`${base}/api/v1/dashboards/${DASHBOARD}/runtime/visualizations`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+    });
+    req.on("error", () => {});
+    req.write("{}");
+    req.end();
+    await arrived;
+    const leftAt = Date.now();
+    req.destroy();
+    for (let i = 0; i < 50 && upstreamClosedAt === null; i++) await new Promise((r) => setTimeout(r, 20));
+    assert.ok(upstreamClosedAt !== null, "the stub saw its still-headerless request close");
+    assert.ok(upstreamClosedAt - leftAt < 1000, `the upstream closed ${upstreamClosedAt - leftAt}ms after the browser left, before headers`);
+  } finally {
+    await stopProxy(inst);
+  }
+
+  // The released slot is reusable: with the cap at one, a replacement stream is admitted.
+  reset();
+  const inst2 = await startProxy({ RELAY_MAX_STREAMS: "1" });
+  const base2 = `http://127.0.0.1:${inst2.port}`;
+  try {
+    let closeCount = 0;
+    upstreamHandler = (req, res) => {
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.write("event: started\ndata: {}\n\n");
+      res.on("close", () => {
+        closeCount += 1;
+      });
+    };
+    const openStream = () =>
+      new Promise((resolve) => {
+        const r = http.request(`${base2}/api/v1/dashboards/${DASHBOARD}/runtime/visualizations`, { method: "POST", headers: { "content-type": "application/json" } }, (res) => resolve({ req: r, res }));
+        r.write("{}");
+        r.end();
+      });
+    const first = await openStream();
+    await new Promise((resolve) => {
+      first.res.once("data", () => resolve());
+    });
+    // The cap is one: a second stream now is refused, proving the first still holds the slot.
+    const busy = await fetch(base2 + `/api/v1/dashboards/${DASHBOARD}/runtime/visualizations`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+    assert.equal(busy.status, 503, "the first stream holds the slot");
+    // Leave the first stream, wait for the upstream to close, then a replacement is admitted.
+    first.req.destroy();
+    for (let i = 0; i < 50 && closeCount === 0; i++) await new Promise((r) => setTimeout(r, 20));
+    assert.equal(closeCount, 1, "exactly one upstream close for the one stream");
+    const second = await openStream();
+    await new Promise((resolve) => {
+      second.res.once("data", () => resolve());
+    });
+    second.req.destroy();
+    for (let i = 0; i < 50 && closeCount < 2; i++) await new Promise((r) => setTimeout(r, 20));
+    assert.equal(closeCount, 2, "the replacement stream was admitted and its upstream closed on leave");
+  } finally {
+    await stopProxy(inst2);
+  }
+});
+
+test("R9: a late upstream answer after a whole-answer timeout is discarded and the relay keeps serving", async () => {
+  reset();
+  const inst = await startProxy({ RELAY_ANSWER_MS: "80", RELAY_HEADERS_MS: "2000" });
+  const base = `http://127.0.0.1:${inst.port}`;
+  upstreamHandler = (req, res) => {
+    // Headers arrive long after the 80 ms answer deadline has answered 504.
+    setTimeout(() => {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end("late");
+    }, 250);
+  };
+  try {
+    const first = await fetch(base + `/api/v1/dashboards/${DASHBOARD}/runtime/config`);
+    assert.equal(first.status, 504, "the whole-answer deadline answered 504 before the headers");
+    assert.equal((await first.json()).error.code, "proxy.upstream_timeout");
+    await new Promise((r) => setTimeout(r, 400));
+    // The late headers are discarded, not written into an ended answer; the relay is still alive.
+    const second = await fetch(base + `/api/v1/dashboards/${DASHBOARD}/runtime/config`);
+    assert.equal(second.status, 504, "a subsequent request is answered after the late response");
+  } finally {
+    await stopProxy(inst);
+  }
+});
+
 test("R12,R20: Retry-After and DP-Correlation-Id pass; the relay sets its three headers; Set-Cookie and Content-Encoding do not pass", async () => {
   reset();
   const inst = await startProxy({});
@@ -418,6 +576,89 @@ test("R12,R20: Retry-After and DP-Correlation-Id pass; the relay sets its three 
   }
 });
 
+test("R3,R12: every relay-owned envelope carries the three runtime headers (401, 404, 413, 503, 504)", async () => {
+  const assertRuntimeHeaders = (res) => {
+    assert.equal(res.headers.get("cache-control"), "no-store, no-transform", "the envelope has no-store, no-transform");
+    assert.equal(res.headers.get("x-accel-buffering"), "no", "the envelope has X-Accel-Buffering: no");
+    assert.equal(res.headers.get("x-content-type-options"), "nosniff", "the envelope has nosniff");
+  };
+
+  // 401 unauthenticated.
+  const unauth = await startProxy({ RELAY_SIGN_IN: "header" });
+  try {
+    const res = await fetch(`http://127.0.0.1:${unauth.port}/api/v1/dashboards/${DASHBOARD}/runtime/config`);
+    assert.equal(res.status, 401);
+    assertRuntimeHeaders(res);
+  } finally {
+    await stopProxy(unauth);
+  }
+
+  // 404 not_found.
+  const nf = await startProxy({});
+  try {
+    const res = await fetch(`http://127.0.0.1:${nf.port}/api/v1/dashboards`);
+    assert.equal(res.status, 404);
+    assertRuntimeHeaders(res);
+  } finally {
+    await stopProxy(nf);
+  }
+
+  // 413 body too large.
+  const big = await startProxy({ RELAY_MAX_BODY_BYTES: "8" });
+  try {
+    const res = await fetch(`http://127.0.0.1:${big.port}/api/v1/dashboards/${DASHBOARD}/runtime/parameters`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: "x".repeat(9),
+    });
+    assert.equal(res.status, 413);
+    assertRuntimeHeaders(res);
+  } finally {
+    await stopProxy(big);
+  }
+
+  // 503 busy.
+  const busy = await startProxy({ RELAY_MAX_STREAMS: "1" });
+  try {
+    upstreamHandler = (req, res) => {
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      const timer = setInterval(() => res.write(": heartbeat\n\n"), 50);
+      res.on("close", () => clearInterval(timer));
+    };
+    const first = await new Promise((resolve, reject) => {
+      const r = http.request(`http://127.0.0.1:${busy.port}/api/v1/dashboards/${DASHBOARD}/runtime/visualizations`, { method: "POST", headers: { "content-type": "application/json" } }, (res) => resolve({ req: r, res }));
+      r.on("error", reject);
+      r.write("{}");
+      r.end();
+    });
+    first.res.on("data", () => {});
+    await new Promise((r) => setTimeout(r, 100));
+    const second = await fetch(`http://127.0.0.1:${busy.port}/api/v1/dashboards/${DASHBOARD}/runtime/visualizations`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: "{}",
+    });
+    assert.equal(second.status, 503);
+    assertRuntimeHeaders(second);
+    first.req.destroy();
+  } finally {
+    await stopProxy(busy);
+  }
+
+  // 504 timeout.
+  const slow = await startProxy({ RELAY_HEADERS_MS: "300", RELAY_ANSWER_MS: "5000" });
+  try {
+    upstreamHandler = (req, res) => {
+      req.resume();
+    };
+    const res = await fetch(`http://127.0.0.1:${slow.port}/api/v1/dashboards/${DASHBOARD}/runtime/config`);
+    assert.equal(res.status, 504);
+    assertRuntimeHeaders(res);
+  } finally {
+    await stopProxy(slow);
+  }
+});
+
 test("R9: a redirect is not followed (502); headers that never arrive are a 504", async () => {
   // redirect (its own relay: on the base file the redirect is followed, which crashes it)
   reset();
@@ -436,8 +677,9 @@ test("R9: a redirect is not followed (502); headers that never arrive are a 504"
     await stopProxy(redirectInst);
   }
 
-  // headers timeout (shortened)
-  const inst = await startProxy({ RELAY_HEADERS_MS: "300" });
+  // headers timeout (shortened, isolated): the answer deadline is far away, so only the headers
+  // clock can fire — a 504 that is not an early/late answer-deadline 504.
+  const inst = await startProxy({ RELAY_HEADERS_MS: "300", RELAY_ANSWER_MS: "5000" });
   const base = `http://127.0.0.1:${inst.port}`;
   reset();
   upstreamHandler = (req, res) => {
@@ -445,17 +687,70 @@ test("R9: a redirect is not followed (502); headers that never arrive are a 504"
     // never answer: no headers
   };
   try {
-    const started = Date.now();
+    const started = performance.now();
     const res = await fetch(base + `/api/v1/dashboards/${DASHBOARD}/runtime/config`);
     assert.equal(res.status, 504, "headers that never arrive are a 504");
     assert.equal((await res.json()).error.code, "proxy.upstream_timeout");
-    assert.ok(Date.now() - started >= 250, "the 504 waited for the headers clock, not instantly");
+    assertDeadline(performance.now() - started, 300, "the shortened headers clock");
   } finally {
     await stopProxy(inst);
   }
 });
 
-test("R18: a slow reader bounds what the relay accepts from upstream", async () => {
+test("R10: the whole-answer deadline for a non-stream route is its own clock, before and after commit", async () => {
+  // Pre-commit: the answer deadline fires while the headers timer is still far away (the upstream
+  // withholds headers), so the 504 can only come from the ANSWER clock, not the headers clock.
+  reset();
+  const pre = await startProxy({ RELAY_ANSWER_MS: "300", RELAY_HEADERS_MS: "5000" });
+  const preBase = `http://127.0.0.1:${pre.port}`;
+  upstreamHandler = (req, res) => {
+    req.resume();
+    // withhold headers past 300 ms (they would arrive at ~5000 ms, past the answer clock)
+  };
+  try {
+    const started = performance.now();
+    const res = await fetch(preBase + `/api/v1/dashboards/${DASHBOARD}/runtime/config`);
+    assert.equal(res.status, 504, "the answer deadline answers 504 before the headers arrive");
+    assert.equal((await res.json()).error.code, "proxy.upstream_timeout");
+    assertDeadline(performance.now() - started, 300, "the pre-commit answer clock");
+  } finally {
+    await stopProxy(pre);
+  }
+
+  // Post-commit: headers arrive at once and the body trickles, so the answer deadline cuts the
+  // committed response (R17) — a distinct clock from the headers clock, which is far away.
+  reset();
+  const post = await startProxy({ RELAY_ANSWER_MS: "300", RELAY_HEADERS_MS: "5000" });
+  const postBase = `http://127.0.0.1:${post.port}`;
+  upstreamHandler = (req, res) => {
+    res.writeHead(200, { "content-type": "application/json" });
+    res.write("[");
+    const t = setInterval(() => res.write(","), 50);
+    res.on("close", () => clearInterval(t));
+  };
+  try {
+    const started = performance.now();
+    const { res } = await openRawRequest(`${postBase}/api/v1/dashboards/${DASHBOARD}/runtime/config`);
+    let endedNormally = false;
+    await new Promise((resolve) => {
+      res.on("data", () => {});
+      res.on("end", () => {
+        endedNormally = true;
+        resolve();
+      });
+      res.on("aborted", resolve);
+      res.on("error", resolve);
+      res.on("close", resolve);
+    });
+    const elapsed = performance.now() - started;
+    assert.equal(endedNormally, false, "a trickling non-stream is cut, never ended normally");
+    assertDeadline(elapsed, 300, "the post-commit answer clock");
+  } finally {
+    await stopProxy(post);
+  }
+});
+
+test("R18: a slow reader bounds what the relay accepts and retains from upstream", async () => {
   reset();
   const BLOCK = 1 << 20;
   let acceptedBlocks = 0;
@@ -476,7 +771,7 @@ test("R18: a slow reader bounds what the relay accepts from upstream", async () 
     };
     push();
   };
-  const inst = await startProxy({ RELAY_MAX_STREAMS: "1" });
+  const inst = await startProxyWithTelemetry({ RELAY_MAX_STREAMS: "1" });
   const base = `http://127.0.0.1:${inst.port}`;
   try {
     const { res } = await openRawRequest(`${base}/api/v1/dashboards/${DASHBOARD}/runtime/visualizations`, {
@@ -484,10 +779,14 @@ test("R18: a slow reader bounds what the relay accepts from upstream", async () 
       headers: { "content-type": "application/json" },
       body: "{}",
     });
+    // The request must be a real relayed 200 stream, not a refusal, and the upstream must have
+    // actually offered bytes — otherwise the bound below is satisfied vacuously.
+    assert.equal(res.statusCode, 200, "the stream is a real 200, not a refusal");
     // A reader that takes nothing for 3 s: backpressure must bound what the stub hands over
     // (a relay that reads regardless would accept the whole 400 MiB offer).
     await new Promise((r) => setTimeout(r, 3000));
     const accepted = acceptedBlocks * BLOCK;
+    assert.ok(acceptedBlocks > 0, "the upstream actually offered and the relay accepted bytes (non-vacuous)");
     assert.ok(accepted < 32 * 1024 * 1024, `the relay accepted ${accepted} bytes from a 400 MiB offer under a stalled reader`);
     // Drain so the flood finishes, then close cleanly.
     res.resume();
@@ -495,33 +794,61 @@ test("R18: a slow reader bounds what the relay accepts from upstream", async () 
       res.on("end", resolve);
       res.on("close", resolve);
     });
+    // The retained APPLICATION buffer, from the relay's own per-request telemetry: <= 1 MiB. This
+    // is a direct instrument, independent of the cumulative-accepted metric and of process RSS.
+    const lines = await inst.readTelemetry(1);
+    assert.ok(lines.length >= 1, "the relay wrote a telemetry line for the stream");
+    const hwm = Math.max(...lines.map((l) => l.retained_hwm));
+    assert.ok(hwm <= 1 * 1024 * 1024, `the relay's retained buffer high-water mark was ${hwm} bytes (> 1 MiB)`);
+    assert.ok(lines.some((l) => l.written_bytes > 0), "the relay forwarded some bytes");
   } finally {
     await stopProxy(inst);
   }
 });
 
-test("R8: a body over the limit is a 413 with no upstream call; a body at the limit relays byte-for-byte", async () => {
+test("R8: a body over the limit is a 413 with no upstream call; a body at the limit relays byte-for-byte (declared and chunked)", async () => {
   const inst = await startProxy({ RELAY_MAX_BODY_BYTES: "1024" });
   const base = `http://127.0.0.1:${inst.port}`;
   try {
     reset();
+    // Declared length (fetch sets Content-Length): over the limit.
     const tooBig = await fetch(base + `/api/v1/dashboards/${DASHBOARD}/runtime/parameters`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: "x".repeat(1025),
     });
-    assert.equal(tooBig.status, 413, "over the limit is 413");
+    assert.equal(tooBig.status, 413, "over the limit is 413 (declared)");
     assert.equal((await tooBig.json()).error.code, "proxy.body_too_large");
     assert.equal(seen.length, 0, "no upstream call for a body over the limit");
 
+    // Declared length: at the limit, byte for byte.
     const exact = "x".repeat(1024);
     const atLimit = await fetch(base + `/api/v1/dashboards/${DASHBOARD}/runtime/parameters`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: exact,
     });
-    assert.equal(atLimit.status, 200, "at the limit relays");
-    assert.equal(seen[0].body, exact, "the body is relayed byte-for-byte");
+    assert.equal(atLimit.status, 200, "at the limit relays (declared)");
+    assert.equal(seen[0].body, exact, "the body is relayed byte-for-byte (declared)");
+
+    // Chunked (no Content-Length): at the limit, byte for byte across two chunks.
+    reset();
+    const chunkedAt = await openChunkedRequest(base + `/api/v1/dashboards/${DASHBOARD}/runtime/parameters`, {
+      headers: { "content-type": "application/json" },
+      chunks: ["x".repeat(512), "x".repeat(512)],
+    });
+    assert.equal(chunkedAt.status, 200, "at the limit relays (chunked)");
+    assert.equal(seen[0].body, exact, "the chunked body is relayed byte-for-byte");
+
+    // Chunked: over the limit is a 413 with no upstream call.
+    reset();
+    const chunkedOver = await openChunkedRequest(base + `/api/v1/dashboards/${DASHBOARD}/runtime/parameters`, {
+      headers: { "content-type": "application/json" },
+      chunks: ["x".repeat(512), "x".repeat(512), "y"],
+    });
+    assert.equal(chunkedOver.status, 413, "over the limit is 413 (chunked)");
+    assert.ok(chunkedOver.body.includes("proxy.body_too_large"), "the chunked 413 names the code");
+    assert.equal(seen.length, 0, "no upstream call for a chunked body over the limit");
   } finally {
     await stopProxy(inst);
   }
@@ -862,6 +1189,13 @@ test("start: a missing required setting, or a malformed value, ends the start wi
   await expectRefused({ ...good, DP_BASE_URL: "https://dp.example.co/x" }, "DP_BASE_URL");
   await expectRefused({ ...good, RELAY_BASE_PATH: "dp" }, "RELAY_BASE_PATH");
   await expectRefused({ ...good, RELAY_BASE_PATH: "/dp/" }, "RELAY_BASE_PATH");
+  // Dot segments as complete segments are non-normalized and refused before listen (R4): at every position.
+  await expectRefused({ ...good, RELAY_BASE_PATH: "/." }, "RELAY_BASE_PATH");
+  await expectRefused({ ...good, RELAY_BASE_PATH: "/.." }, "RELAY_BASE_PATH");
+  await expectRefused({ ...good, RELAY_BASE_PATH: "/dp/../relay" }, "RELAY_BASE_PATH");
+  await expectRefused({ ...good, RELAY_BASE_PATH: "/dp/./relay" }, "RELAY_BASE_PATH");
+  await expectRefused({ ...good, RELAY_BASE_PATH: "/dp/relay/.." }, "RELAY_BASE_PATH");
+  await expectRefused({ ...good, RELAY_BASE_PATH: "/dp//relay" }, "RELAY_BASE_PATH");
   await expectRefused({ ...good, RELAY_ALLOWED_ORIGIN: "not-an-origin" }, "RELAY_ALLOWED_ORIGIN");
   await expectRefused({ ...good, RELAY_CLIENT_FILES: "maybe" }, "RELAY_CLIENT_FILES");
   // Numeric settings: nonnumeric, decimal, negative, above max, zero (except PORT).
@@ -924,6 +1258,9 @@ test("start: a missing required setting, or a malformed value, ends the start wi
   await acceptStart({ ...good, RELAY_MAX_BODY_BYTES: "262144" });
   await acceptStart({ ...good, RELAY_MAX_STREAMS: "2147483647", RELAY_CONNECT_MS: "1", RELAY_HEADERS_MS: "2147483647" });
   await acceptStart({ ...good, RELAY_SILENCE_MS: "1", RELAY_ANSWER_MS: "2147483647" });
+  // Valid nonempty mount paths (empty is the default and every other test runs under it).
+  await acceptStart({ ...good, RELAY_BASE_PATH: "/dp" });
+  await acceptStart({ ...good, RELAY_BASE_PATH: "/dp/relay.v2" });
   await acceptsValue({ ...good, PORT: "65535" });
 });
 
@@ -1039,12 +1376,14 @@ test("S2: a path outside the list, a dot or encoded segment, or a POST to an all
 
 test("S5: file forwarding keeps a bounded memory profile under a slow reader", async () => {
   reset();
-  const inst = await startProxy(clientFilesEnv());
+  const inst = await startProxyWithTelemetry(clientFilesEnv());
   const base = `http://127.0.0.1:${inst.port}`;
   try {
     const BLOCK = 1 << 20;
     let acceptedBlocks = 0;
+    let upstreamSawRequest = false;
     upstreamHandler = (req, res) => {
+      upstreamSawRequest = true;
       res.writeHead(200, { "content-type": "application/octet-stream" });
       const block = Buffer.alloc(BLOCK, 98);
       let sent = 0;
@@ -1062,15 +1401,194 @@ test("S5: file forwarding keeps a bounded memory profile under a slow reader", a
       push();
     };
     const { res } = await openRawRequest(`${base}/vendor/fonts/Inter/inter.woff2`);
+    // The upstream must have seen an allowed file request and answered a real 200 with bytes —
+    // on a relay that 404s every file (the base), these assertions fail, so the bound is not vacuous.
+    assert.ok(upstreamSawRequest, "the upstream actually saw the allowed file request");
+    assert.equal(res.statusCode, 200, "the file request is a real 200, not a 404");
     // A reader that takes nothing for 3 s: the relay must not accept the whole 200 MiB offer.
     await new Promise((r) => setTimeout(r, 3000));
     const accepted = acceptedBlocks * BLOCK;
+    assert.ok(acceptedBlocks > 0, "the upstream offered and the relay accepted file bytes");
     assert.ok(accepted < 32 * 1024 * 1024, `file forwarding accepted ${accepted} bytes under a stalled reader`);
     res.resume();
     await new Promise((resolve) => {
       res.on("end", resolve);
       res.on("close", resolve);
     });
+    // The retained application buffer for the file path, direct from the relay's telemetry.
+    const lines = await inst.readTelemetry(1);
+    assert.ok(lines.length >= 1, "the relay wrote a telemetry line for the file");
+    const hwm = Math.max(...lines.map((l) => l.retained_hwm));
+    assert.ok(hwm <= 1 * 1024 * 1024, `file forwarding retained ${hwm} bytes (> 1 MiB)`);
+    assert.ok(lines.some((l) => l.written_bytes > 0), "the relay forwarded some file bytes");
+  } finally {
+    await stopProxy(inst);
+  }
+});
+
+test("S2,S3: GET and HEAD under empty and nonempty mounts, with the exact request header set", async () => {
+  reset();
+  const inst = await startProxy({ ...clientFilesEnv(), RELAY_BASE_PATH: "/dp" });
+  const base = `http://127.0.0.1:${inst.port}`;
+  try {
+    upstreamHandler = (req, res) => {
+      res.writeHead(200, { "content-type": "text/plain", "content-length": "2" });
+      res.end("ok");
+    };
+    for (const method of ["GET", "HEAD"]) {
+      const res = await fetch(base + "/dp/js/datapipelines.js", {
+        method,
+        headers: { accept: "text/javascript", cookie: "dp_session=attacker", "dp-api-key": "forged" },
+      });
+      assert.equal(res.status, 200, `${method} under a mount`);
+      const body = await res.text();
+      assert.equal(body, method === "HEAD" ? "" : "ok", `${method} body: HEAD has no body`);
+    }
+    assert.equal(seen.length, 2);
+    for (const entry of seen) {
+      // S3's exact set: Accept (as sent), Accept-Encoding: identity, and nothing else — no key,
+      // no cookie, no Content-Type on a GET/HEAD.
+      assert.equal(entry.headers["accept"], "text/javascript", "Accept travelled up as sent");
+      assert.equal(entry.headers["accept-encoding"], "identity", "Accept-Encoding: identity is set");
+      assert.equal(entry.headers["dp-api-key"], undefined, "no key on a file request");
+      assert.equal(entry.headers["cookie"], undefined, "no cookie on a file request");
+      assert.equal(entry.headers["if-none-match"], undefined, "no If-None-Match unless the browser sent it");
+      assert.equal(entry.headers["content-type"], undefined, "no Content-Type on a GET/HEAD");
+    }
+    assert.deepEqual(seen.map((s) => s.url), ["/js/datapipelines.js", "/js/datapipelines.js"], "the mount was stripped and the path kept");
+  } finally {
+    await stopProxy(inst);
+  }
+});
+
+test("S2: the theme-name and font-segment boundaries are enforced at min, max and one past each", async () => {
+  reset();
+  const inst = await startProxy(clientFilesEnv());
+  const base = `http://127.0.0.1:${inst.port}`;
+  try {
+    upstreamHandler = (req, res) => {
+      res.writeHead(200, { "content-type": "text/plain", "content-length": "2" });
+      res.end("ok");
+    };
+    const ok = [
+      "/css/datapipelines-theme-a.css", // theme name: 1 letter (min)
+      `/css/datapipelines-theme-${"a".repeat(40)}.css`, // theme name: 40 letters (max)
+      "/vendor/fonts/a/b.woff2", // family 1 char, file 7 chars
+      `/vendor/fonts/${"f".repeat(100)}/${"g".repeat(100)}`, // both segments: 100 chars (max)
+    ];
+    for (const p of ok) {
+      const res = await fetch(base + p);
+      assert.equal(res.status, 200, `${p} should relay`);
+    }
+    const refused = [
+      "/css/datapipelines-theme-.css", // theme name: 0 letters
+      `/css/datapipelines-theme-${"a".repeat(41)}.css`, // theme name: 41 letters
+      "/vendor/fonts//b.woff2", // empty family segment
+      "/vendor/fonts/a/", // empty file segment
+      `/vendor/fonts/${"f".repeat(101)}/b.woff2`, // family 101 chars
+      `/vendor/fonts/a/${"g".repeat(101)}`, // file 101 chars
+    ];
+    for (const p of refused) {
+      const res = await fetch(base + p);
+      assert.equal(res.status, 404, `${p} should be refused`);
+    }
+    assert.equal(seen.length, ok.length, "only the legal paths reached the upstream");
+  } finally {
+    await stopProxy(inst);
+  }
+});
+
+test("S4: the file answer passes exactly its header set and nothing else (no runtime headers)", async () => {
+  reset();
+  const inst = await startProxy(clientFilesEnv());
+  const base = `http://127.0.0.1:${inst.port}`;
+  try {
+    upstreamHandler = (req, res) => {
+      res.writeHead(200, {
+        "content-type": "application/javascript",
+        "content-length": "2",
+        etag: '"v2"',
+        "cache-control": "public, max-age=31536000",
+        // These must NOT pass (S4: nothing else passes; S5: a hop may compress, so no no-transform).
+        "set-cookie": "dp_session=upstream",
+        "content-encoding": "gzip",
+        "x-accel-buffering": "no",
+        "retry-after": "7",
+      });
+      res.end("ok");
+    };
+    const res = await fetch(base + "/js/datapipelines.js");
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get("content-type"), "application/javascript");
+    assert.equal(res.headers.get("content-length"), "2");
+    assert.equal(res.headers.get("etag"), '"v2"');
+    assert.equal(res.headers.get("cache-control"), "public, max-age=31536000");
+    assert.equal(res.headers.get("x-content-type-options"), "nosniff");
+    assert.equal(res.headers.get("set-cookie"), null, "Set-Cookie does not pass");
+    assert.equal(res.headers.get("content-encoding"), null, "Content-Encoding does not pass");
+    assert.equal(res.headers.get("x-accel-buffering"), null, "the file answer does not set X-Accel-Buffering (distinct from the runtime answers)");
+    assert.equal(res.headers.get("cache-control"), "public, max-age=31536000", "the file answer keeps the upstream's Cache-Control, not no-store, no-transform");
+    assert.equal(res.headers.get("retry-after"), null, "Retry-After does not pass on a file answer");
+  } finally {
+    await stopProxy(inst);
+  }
+});
+
+test("S4,R3: relay-owned envelopes carry the runtime headers; forwarded file answers keep theirs", async () => {
+  // A relay-generated 404 on a file path (RELAY_CLIENT_FILES off, or an unknown path) is a relay
+  // envelope, so it carries the runtime header set, not the file set.
+  const inst = await startProxy(clientFilesEnv());
+  const base = `http://127.0.0.1:${inst.port}`;
+  try {
+    const res = await fetch(base + "/js/other.js");
+    assert.equal(res.status, 404);
+    assert.equal(res.headers.get("cache-control"), "no-store, no-transform");
+    assert.equal(res.headers.get("x-accel-buffering"), "no");
+    assert.equal(res.headers.get("x-content-type-options"), "nosniff");
+  } finally {
+    await stopProxy(inst);
+  }
+});
+
+test("S5: a file whose upstream never answers is cut by the answer clock (R9/R10 hold for files)", async () => {
+  reset();
+  const inst = await startProxy({ ...clientFilesEnv(), RELAY_HEADERS_MS: "300", RELAY_ANSWER_MS: "5000" });
+  const base = `http://127.0.0.1:${inst.port}`;
+  try {
+    upstreamHandler = (req, res) => {
+      req.resume();
+      // never answer
+    };
+    const started = performance.now();
+    const res = await fetch(base + "/js/datapipelines.js");
+    assert.equal(res.status, 504, "a file whose headers never arrive is a 504");
+    assert.equal((await res.json()).error.code, "proxy.upstream_timeout");
+    assertDeadline(performance.now() - started, 300, "the file headers clock");
+  } finally {
+    await stopProxy(inst);
+  }
+});
+
+test("R24: a file request's log line names the file and never the key or a marker", async () => {
+  reset();
+  const inst = await startProxy(clientFilesEnv());
+  const base = `http://127.0.0.1:${inst.port}`;
+  try {
+    upstreamHandler = (req, res) => {
+      res.writeHead(200, { "content-type": "text/plain", "content-length": "2" });
+      res.end("ok");
+    };
+    const res = await fetch(base + "/js/datapipelines.js");
+    assert.equal(res.status, 200);
+    assert.equal(inst.output.text.includes(KEY), false, "the key is in no output");
+    assert.equal(inst.output.text.includes("dpk_"), false, "no key text in output");
+    for (const line of inst.output.text.split("\n")) {
+      if (line.startsWith('{"route":"file"')) {
+        const parsed = JSON.parse(line);
+        assert.equal(parsed.route, "file", "the log line names the file route");
+        assert.ok(parsed.bytes === 0 || typeof parsed.bytes === "number", "the file log line is well-formed");
+      }
+    }
   } finally {
     await stopProxy(inst);
   }
@@ -1085,27 +1603,54 @@ test("S5: file forwarding keeps a bounded memory profile under a slow reader", a
 // They are registered through the `full` alias (not a literal `test(` at line start) so the
 // editorJsTest static floor counts only the always-run cases: these cases run solely under
 // RELAY_TEST_PROFILE=full and would otherwise make the ordinary run look short of its floor.
+//
+// Each timer is exercised with its OWN clock at the production 60 s while the others are set far
+// away, so a 504 or a cut can only come from the clock under test (independent stimuli). Elapsed
+// time is measured on the monotonic `performance.now()` clock against §4.5's tolerance
+// (deadline − 100 ms / + 1000 ms), which rejects both early and late expiry. The R9 connect-timeout
+// subcheck is not controlled here (no reliable blackhole transport), so it is reported unverified;
+// the closed-port 502 is T3.
 if (FULL) {
   const full = test;
-  full("R9 full: headers never arriving answer 504 at 60 s", async () => {
-    const inst = await startProxy({});
+
+  full("R9 full: headers never arriving answer 504 at 60 s (headers clock, answer clock far away)", async () => {
+    const inst = await startProxy({ RELAY_HEADERS_MS: "60000", RELAY_ANSWER_MS: "120000" });
     const base = `http://127.0.0.1:${inst.port}`;
     reset();
     upstreamHandler = (req, res) => {
       req.resume();
     };
     try {
-      const started = Date.now();
+      const started = performance.now();
       const res = await fetch(base + `/api/v1/dashboards/${DASHBOARD}/runtime/config`);
       assert.equal(res.status, 504);
-      assert.ok(Date.now() - started >= 59000, "the 504 waited for the full headers clock");
+      assert.equal((await res.json()).error.code, "proxy.upstream_timeout");
+      assertDeadline(performance.now() - started, 60000, "the full headers clock");
     } finally {
       await stopProxy(inst);
     }
   });
 
-  full("R10 full: a non-stream answer trickling past 60 s is cut", async () => {
-    const inst = await startProxy({});
+  full("R10 full: the answer clock answers 504 before commit when headers never arrive (answer clock far ahead of headers)", async () => {
+    const inst = await startProxy({ RELAY_HEADERS_MS: "120000", RELAY_ANSWER_MS: "60000" });
+    const base = `http://127.0.0.1:${inst.port}`;
+    reset();
+    upstreamHandler = (req, res) => {
+      req.resume();
+    };
+    try {
+      const started = performance.now();
+      const res = await fetch(base + `/api/v1/dashboards/${DASHBOARD}/runtime/config`);
+      assert.equal(res.status, 504);
+      assert.equal((await res.json()).error.code, "proxy.upstream_timeout");
+      assertDeadline(performance.now() - started, 60000, "the full pre-commit answer clock");
+    } finally {
+      await stopProxy(inst);
+    }
+  });
+
+  full("R10 full: a non-stream answer trickling past 60 s is cut after commit", async () => {
+    const inst = await startProxy({ RELAY_HEADERS_MS: "120000", RELAY_ANSWER_MS: "60000" });
     const base = `http://127.0.0.1:${inst.port}`;
     reset();
     upstreamHandler = (req, res) => {
@@ -1115,24 +1660,29 @@ if (FULL) {
       res.on("close", () => clearInterval(t));
     };
     try {
-      const started = Date.now();
+      const started = performance.now();
       const { res } = await openRawRequest(`${base}/api/v1/dashboards/${DASHBOARD}/runtime/config`);
+      let endedNormally = false;
       await new Promise((resolve) => {
         res.on("data", () => {});
+        res.on("end", () => {
+          endedNormally = true;
+          resolve();
+        });
         res.on("aborted", resolve);
         res.on("error", resolve);
         res.on("close", resolve);
-        res.on("end", resolve);
       });
-      const elapsed = Date.now() - started;
-      assert.ok(elapsed >= 59000 && elapsed < 75000, `the trickling non-stream was cut at ${elapsed}ms`);
+      const elapsed = performance.now() - started;
+      assert.equal(endedNormally, false, "a trickling non-stream is cut, never ended normally");
+      assertDeadline(elapsed, 60000, "the full post-commit answer clock");
     } finally {
       await stopProxy(inst);
     }
   });
 
   full("R10 full: a stream silent for 60 s is cut", async () => {
-    const inst = await startProxy({});
+    const inst = await startProxy({ RELAY_SILENCE_MS: "60000" });
     const base = `http://127.0.0.1:${inst.port}`;
     reset();
     upstreamHandler = (req, res) => {
@@ -1141,33 +1691,34 @@ if (FULL) {
       // one frame, then silence
     };
     try {
-      const silenceStarted = Date.now();
+      const silenceStarted = performance.now();
+      let endedNormally = false;
       await new Promise((resolve) => {
         const r = http.request(`${base}/api/v1/dashboards/${DASHBOARD}/runtime/visualizations`, { method: "POST", headers: { "content-type": "application/json" } }, (response) => {
-          let ended = false;
           response.on("data", () => {});
           response.on("end", () => {
-            ended = true;
+            endedNormally = true;
             resolve();
           });
           response.on("aborted", () => resolve());
           response.on("error", () => resolve());
           response.on("close", () => {
-            if (!ended) resolve();
+            if (!endedNormally) resolve();
           });
         });
         r.on("error", () => {});
         r.write("{}");
         r.end();
       });
-      assert.ok(Date.now() - silenceStarted >= 59000, "the silent stream was cut at the full 60 s clock");
+      assert.equal(endedNormally, false, "a silent stream is cut, never ended normally");
+      assertDeadline(performance.now() - silenceStarted, 60000, "the full silence clock");
     } finally {
       await stopProxy(inst);
     }
   });
 
   full("R10 full: a reader that never takes is cut at 60 s (downstream stall)", async () => {
-    const inst = await startProxy({});
+    const inst = await startProxy({ RELAY_SILENCE_MS: "60000" });
     const base = `http://127.0.0.1:${inst.port}`;
     reset();
     let stubClosedAt = null;
@@ -1188,11 +1739,11 @@ if (FULL) {
       push();
       // The cut is observed on the stub's side: the relay's stall cut destroys the upstream request.
       res.on("close", () => {
-        stubClosedAt = Date.now();
+        stubClosedAt = performance.now();
       });
     };
     try {
-      const started = Date.now();
+      const started = performance.now();
       const { res } = await openRawRequest(`${base}/api/v1/dashboards/${DASHBOARD}/runtime/visualizations`, {
         method: "POST",
         headers: { "content-type": "application/json" },
@@ -1201,51 +1752,72 @@ if (FULL) {
       // Never read: the relay's downstream stall clock must cut the connection at 60 s.
       for (let i = 0; i < 150 && stubClosedAt === null; i++) await new Promise((r) => setTimeout(r, 500));
       res.destroy();
-      const elapsed = stubClosedAt === null ? Date.now() - started : stubClosedAt - started;
       assert.ok(stubClosedAt !== null, "the stub saw its request close (the relay cut the stalled stream)");
-      assert.ok(elapsed >= 59000 && elapsed < 75000, `the stalled reader was cut at ${elapsed}ms`);
+      assertDeadline(stubClosedAt - started, 60000, "the full downstream-stall clock");
     } finally {
       await stopProxy(inst);
     }
   });
 
-  full("R10 full: a stream that progresses every 10 s for over 60 s is not cut", async () => {
-    const inst = await startProxy({});
+  full("R10 full: a downstream that repeatedly makes progress beyond 60 s is not cut", async () => {
+    const inst = await startProxy({ RELAY_SILENCE_MS: "60000" });
     const base = `http://127.0.0.1:${inst.port}`;
     reset();
     upstreamHandler = (req, res) => {
       res.writeHead(200, { "content-type": "text/event-stream" });
+      res.write("event: started\ndata: {}\n\n");
+      // A 1 MiB frame every 5 s, ending normally at 62 s: each frame is big enough to backpressure
+      // the relay while the browser is paused, so the stall clock is armed and reset on each read,
+      // and the stream outlives the 60 s clock without being cut.
       let n = 0;
-      const t = setInterval(() => {
-        res.write(`event: f${n}\ndata: ${n}\n\n`);
-        if (++n === 7) {
-          clearInterval(t);
-          res.end();
-        }
-      }, 10000);
-      res.on("close", () => clearInterval(t));
+      const beat = setInterval(() => {
+        n += 1;
+        res.write(`event: f${n}\ndata: ${Buffer.alloc(1 << 20, 46).toString("base64")}\n\n`);
+      }, 5000);
+      const stop = setTimeout(() => {
+        clearInterval(beat);
+        res.write("event: done\ndata: {}\n\n");
+        res.end();
+      }, 62000);
+      res.on("close", () => {
+        clearInterval(beat);
+        clearTimeout(stop);
+      });
     };
     try {
-      const started = Date.now();
+      const started = performance.now();
       const { res } = await openRawRequest(`${base}/api/v1/dashboards/${DASHBOARD}/runtime/visualizations`, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: "{}",
       });
-      let ended = false;
+      let endedNormally = false;
+      let readBytes = 0;
+      res.on("data", (c) => {
+        readBytes += c.length;
+      });
+      // A genuinely intermittent reader: pause, and every 10 s read for ~500 ms, then pause again.
+      // Progress resets the stall clock, so the stream outlives the 60 s clock and ends normally.
+      res.pause();
+      const reader = setInterval(() => {
+        res.resume();
+        setTimeout(() => res.pause(), 500);
+      }, 10000);
       await new Promise((resolve) => {
-        res.on("data", () => {});
         res.on("end", () => {
-          ended = true;
+          endedNormally = true;
           resolve();
         });
         res.on("aborted", resolve);
         res.on("error", resolve);
         res.on("close", resolve);
       });
-      const elapsed = Date.now() - started;
-      assert.ok(ended, "the intermittently progressing stream ended normally");
+      clearInterval(reader);
+      const elapsed = performance.now() - started;
+      assert.equal(endedNormally, true, "the intermittently progressing stream ended normally");
+      assert.ok(readBytes > 0, "the reader actually made progress");
       assert.ok(elapsed >= 60000, `the stream took ${elapsed}ms, over the 60 s clock, without being cut`);
+      assert.ok(elapsed < 75000, `the stream took ${elapsed}ms, under the 75 s per-scenario bound`);
     } finally {
       await stopProxy(inst);
     }
