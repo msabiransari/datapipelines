@@ -1,9 +1,9 @@
 # Deployment & Packaging Specification
 
-**Status:** v1.82
+**Status:** v1.83
 **Owner:** datapipelines.co core
 **Depends on:** all other specs
-**Last updated:** 2026-11-22
+**Last updated:** 2026-11-26
 
 ---
 
