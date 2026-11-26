@@ -514,7 +514,7 @@ test("D2: reload replaces the reload", async () => {
   uninstallDom();
 });
 
-test("D9: a 401 on each of the four routes suspends the instance; recover(retry) sends again", async () => {
+test("D9: a configuration 401 suspends the instance; recover(retry) sends again (the four-route matrix is the R1 cases)", async () => {
   const fetchImpl = fakeFetch();
   fetchImpl.otherwise("/runtime/config", () => fetchImpl.error("auth.session_expired", 401));
   const { instance, adapter } = await boot({ fetch: fetchImpl, skipReady: true });
