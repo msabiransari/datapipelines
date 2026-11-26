@@ -978,7 +978,7 @@
     var self = this;
     var url = this._baseUrl() + this._streamPath();
     var headers = { "Content-Type": "application/json", Accept: "text/event-stream" };
-    var init = { method: "POST", headers: headers };
+    var init = { method: "POST", headers: headers }; // the seam's send adds DP-CSRF-Token in session mode
     init.body = JSON.stringify(body);
     var closed = false;
     var controller = typeof AbortController === "function" ? new AbortController() : null;
