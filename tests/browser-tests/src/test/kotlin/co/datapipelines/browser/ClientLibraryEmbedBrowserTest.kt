@@ -191,7 +191,7 @@ class ClientLibraryEmbedBrowserTest : DashboardBrowserSuite() {
             // D4 — requestHeaders added the host's header to every request.
             val posts = host.relayRequests.filter { (label) -> label.startsWith("POST") }
             withClue("the relay saw the host's requestHeaders marker on the POSTs") {
-                posts.any { (_, headers) -> headers["x-host-marker"] == "present" } shouldBe true
+                posts.any { (_, headers) -> headers.any { (k, v) -> k.lowercase() == "x-host-marker" && v == "present" } } shouldBe true
             }
             // D13 — leaving the page for good posts the abort with keepalive.
             page.navigate("about:blank")
