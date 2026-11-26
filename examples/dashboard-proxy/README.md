@@ -39,6 +39,24 @@ ends the start with exit 2 and one line naming the setting (never its value).
 | `RELAY_ANSWER_MS` | no | `60000` | The whole-answer deadline for the three non-stream routes. |
 | `RELAY_SILENCE_MS` | no | `60000` | The stream's silence limit: this long without one upstream byte cuts the stream. |
 
+## The client's files (S1, S6)
+
+A page loads the client's files one of two ways, chosen per deployment:
+
+- **(a) from the Datapipelines address.** The browser then has to reach Datapipelines directly, and the
+  page's content security policy must name that address for scripts, styles and fonts.
+- **(b) through this relay**, under the base `B`. Set `RELAY_CLIENT_FILES=on`. The relay answers `GET` and
+  `HEAD` for exactly `/js/datapipelines.js`, `/css/datapipelines.css`, the theme sheets and the fonts, and
+  forwards them to Datapipelines **with no key** — they are public and the same for everyone, so a key sent
+  where none is needed is a key exposed for nothing.
+
+Either way the files are never copied into the host's build or repository: the script and the server are one
+release, and a copied file drifts from the server that writes the configuration it reads.
+
+There is **no sign-in** on these paths. The files hold no data and are identical for every caller, so this
+example serves them without sign-in behind a setting (`RELAY_CLIENT_FILES`) that is off by default. A host
+that wants its own sign-in even on public files may add its own check at the same marked place in the file.
+
 ## What the relay answers by itself
 
 The relay's own answers use the product envelope (`{"error": {"code": …, "message": …, "details": …}}`)
@@ -72,6 +90,10 @@ The first line it prints is the start line (`dashboard-proxy listening on :<port
 upstream) and `node --test modules/web/src/test/js/dashboard-embed-example.test.mjs` (the embedded
 example). The full-duration timer cases run separately with
 `env RELAY_TEST_PROFILE=full node --test modules/web/src/test/js/dashboard-proxy.test.mjs`.
+
+The backpressure tests read the relay's retained-buffer telemetry through the test-only setting
+`RELAY_BUFFER_TELEMETRY=<file>` (a file path): when set, the relay appends one JSON line per finished
+request with the retained buffer's high-water mark. It is a test instrument, not a deployment setting.
 
 The rules this relay implements are written in the relay document
 `docs/dashboard-relay.md`, once that document lands (#1120).

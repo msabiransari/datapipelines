@@ -30,10 +30,12 @@
  *   silence; the other three routes have `RELAY_ANSWER_MS` for the whole answer (R10).
  * - The answer keeps the upstream's status (R11); passes `Content-Type`, `Retry-After` and
  *   `DP-Correlation-Id` when present, and the relay sets `Cache-Control: no-store, no-transform`,
- *   `X-Accel-Buffering: no` and `X-Content-Type-Options: nosniff` on every answer (R12). The body
- *   is the upstream's bytes, in order, unchanged (R13). The stream's headers are sent when the
- *   upstream's headers arrive, and each piece is written and flushed as it arrives (R14).
- * - When the browser leaves, the relay closes the upstream request at once (R16). When the
+ *   `X-Accel-Buffering: no` and `X-Content-Type-Options: nosniff` on every answer (R12). The same
+ *   three headers are set on the relay's own envelopes. The body is the upstream's bytes, in
+ *   order, unchanged (R13). The stream's headers are sent when the upstream's headers arrive, and
+ *   each piece is written and flushed as it arrives (R14).
+ * - When the browser leaves, the relay closes the upstream request at once — in every phase:
+ *   connecting, waiting for headers, reading, or waiting for a slow browser (R16). When the
  *   upstream ends normally the answer ends normally; when it breaks or the silence limit passes
  *   after the answer has started, the browser's connection is cut with no normal end (R17). A
  *   slow browser slows the read from the upstream — one stream holds at most a bounded buffer,
@@ -45,6 +47,7 @@
 import http from "node:http";
 import https from "node:https";
 import crypto from "node:crypto";
+import fs from "node:fs";
 
 // ----------------------------------------------------------------------------------------- settings
 
@@ -62,6 +65,10 @@ const RELAY_HEADERS_MS = process.env.RELAY_HEADERS_MS || "60000";
 const RELAY_ANSWER_MS = process.env.RELAY_ANSWER_MS || "60000";
 const RELAY_SILENCE_MS = process.env.RELAY_SILENCE_MS || "60000";
 const RELAY_CLIENT_FILES = process.env.RELAY_CLIENT_FILES || "off";
+// Test-only telemetry (not a deployment setting; the README's test section describes it): a file
+// path. When set, each finished request appends one JSON line carrying the retained application
+// buffer's high-water mark, so a test can assert the 1 MiB R18 bound directly instead of reading RSS.
+const RELAY_BUFFER_TELEMETRY = process.env.RELAY_BUFFER_TELEMETRY || "";
 
 /** One line naming the setting, never its value (the form the original script used). */
 function refuseStart(name) {
@@ -112,9 +119,13 @@ if (RELAY_ALLOWED_DASHBOARDS !== "*") {
   allowedDashboards = new Set(ids.map((s) => s.trim()));
 }
 
-// RELAY_BASE_PATH is empty, or a normalized absolute mount path (no trailing slash, no dot segments).
-if (RELAY_BASE_PATH !== "" && !/^\/[a-zA-Z0-9._~-]+(\/[a-zA-Z0-9._~-]+)*$/.test(RELAY_BASE_PATH)) {
-  refuseStart("RELAY_BASE_PATH");
+// RELAY_BASE_PATH is empty, or a normalized absolute mount path: no trailing slash, no empty
+// segment, and no dot segment (`.` or `..` as a whole segment) — a non-normalized mount is
+// refused before listen, naming only the setting.
+if (RELAY_BASE_PATH !== "") {
+  const segmentChars = /^\/[a-zA-Z0-9._~-]+(\/[a-zA-Z0-9._~-]+)*$/;
+  const hasDotSegment = RELAY_BASE_PATH.split("/").slice(1).some((s) => s === "." || s === "..");
+  if (!segmentChars.test(RELAY_BASE_PATH) || hasDotSegment) refuseStart("RELAY_BASE_PATH");
 }
 
 // RELAY_ALLOWED_ORIGIN is unset, or an exact HTTP(S) origin.
@@ -228,13 +239,17 @@ function isAllowedDashboard(caller, dashboardId) {
 
 // -------------------------------------------------------------------------------------- the answers
 
-/** The relay's own answers use the product envelope's smallest form (R21). */
+/**
+ * The relay's own answers use the product envelope's smallest form (R21), and carry the same
+ * runtime header policy as a forwarded answer (R12, R3): `Cache-Control: no-store, no-transform`,
+ * `X-Accel-Buffering: no` and `X-Content-Type-Options: nosniff`.
+ */
 function respondEnvelope(res, req, status, code, message, details, extraHeaders) {
-  if (res.headersSent) {
-    res.destroy();
+  if (res.headersSent || res.destroyed || res.writableEnded) {
+    if (!res.destroyed) res.destroy();
     return;
   }
-  const out = { "content-type": "application/json", "cache-control": "no-store", "x-content-type-options": "nosniff" };
+  const out = { "content-type": "application/json", ...SET_RUNTIME_HEADERS };
   if (extraHeaders) Object.assign(out, extraHeaders);
   applyCors(req, out);
   res.writeHead(status, out);
@@ -303,76 +318,135 @@ function relayUpstream(req, res, opts) {
 
     let upstreamRes = null;
     let upstreamReq = null;
-    let answered = false; // an envelope answer was written
-    let finished = false; // the body relay reached a terminal state
-    let logged = false; // the log line is out, the promise resolved
+    // "connect" -> "headers" -> "body" -> "done". Every terminal path sets "done" so that any
+    // late callback (a response after a 504, a timer after a disconnect) sees it and stays inert.
+    let phase = "connect";
+    let finished = false; // the body relay reached a terminal state (normal end or cut)
+    let finalized = false; // the log line is out, the slot released, the promise resolved
 
     let silenceTimer = null;
     let stallTimer = null;
     let answerTimer = null;
+    let connectTimer = null;
+    let headersTimer = null;
+
+    // Retained-buffer telemetry (R18), test-only: bytes read from upstream vs. handed to res.write,
+    // plus Node's own undrained write buffer. The high-water mark is the relay's application hold.
+    let readBytes = 0;
+    let writtenBytes = 0;
+    let retainedHwm = 0;
 
     const clearTimers = () => {
       if (silenceTimer) { clearTimeout(silenceTimer); silenceTimer = null; }
       if (stallTimer) { clearTimeout(stallTimer); stallTimer = null; }
       if (answerTimer) { clearTimeout(answerTimer); answerTimer = null; }
+      if (connectTimer) { clearTimeout(connectTimer); connectTimer = null; }
+      if (headersTimer) { clearTimeout(headersTimer); headersTimer = null; }
     };
 
-    const respond = (status, code, message, details, extra) => {
-      if (answered) return;
-      answered = true;
-      meta.status = status;
-      respondEnvelope(res, req, status, code, message, details, extra);
-    };
-
-    const cut = () => {
-      res.destroy();
-      if (upstreamRes) upstreamRes.destroy();
-      if (upstreamReq) upstreamReq.destroy();
+    const destroyUpstream = () => {
+      if (upstreamRes) { try { upstreamRes.destroy(); } catch { /* already gone */ } }
+      if (upstreamReq) { try { upstreamReq.destroy(); } catch { /* already gone */ } }
     };
 
     const finalize = () => {
-      if (logged) return;
-      logged = true;
+      if (finalized) return;
+      finalized = true;
+      phase = "done";
       clearTimers();
+      destroyUpstream();
       if (stream) openStreams -= 1;
       meta.ms = Date.now() - meta.start;
       logRequest(meta);
+      if (RELAY_BUFFER_TELEMETRY) {
+        try {
+          fs.appendFileSync(
+            RELAY_BUFFER_TELEMETRY,
+            `${JSON.stringify({ route: meta.route || "file", retained_hwm: retainedHwm, read_bytes: readBytes, written_bytes: writtenBytes })}\n`,
+          );
+        } catch { /* test aid only; never affects the relay */ }
+      }
       resolve();
     };
 
-    const armSilence = () => {
+    // Cancel everything and end the downstream without a normal end (R17). Idempotent.
+    const cut = () => {
+      if (finalized) return;
+      finished = true;
+      phase = "done";
       clearTimers();
-      silenceTimer = setTimeout(cut, silenceMs);
-    };
-    const armStall = () => {
-      clearTimers();
-      stallTimer = setTimeout(cut, silenceMs);
+      destroyUpstream();
+      res.destroy();
+      finalize();
     };
 
-    // R10: the non-stream routes' whole-answer deadline, from the request start.
+    // A relay-owned terminal answer: the envelope when nothing is committed, a cut when it is.
+    const terminate = (status, code, message, details, extra) => {
+      if (finalized) return;
+      if (res.headersSent) {
+        cut();
+        return;
+      }
+      finished = true;
+      phase = "done";
+      clearTimers();
+      destroyUpstream();
+      meta.status = status;
+      respondEnvelope(res, req, status, code, message, details, extra);
+      finalize();
+    };
+
+    const armSilence = () => {
+      if (silenceTimer) clearTimeout(silenceTimer);
+      if (stallTimer) clearTimeout(stallTimer);
+      silenceTimer = setTimeout(() => cut(), silenceMs);
+    };
+    const armStall = () => {
+      if (silenceTimer) clearTimeout(silenceTimer);
+      if (stallTimer) clearTimeout(stallTimer);
+      stallTimer = setTimeout(() => cut(), silenceMs);
+    };
+
+    // R16, attached BEFORE the upstream call: a browser that leaves during connecting, waiting
+    // for headers, a blocked read or a drain wait closes the upstream at once, in every phase.
+    res.on("close", () => {
+      if (finished || finalized) return;
+      finished = true;
+      meta.left = true;
+      phase = "done";
+      clearTimers();
+      destroyUpstream();
+      finalize();
+    });
+
+    // R9: the connect deadline.
+    connectTimer = setTimeout(() => {
+      if (phase !== "connect") return;
+      terminate(502, "proxy.upstream_unreachable", "The dashboard service could not be reached.", {});
+    }, connectMs);
+
+    // R10: the non-stream routes' whole-answer deadline, from the request start. Terminal: the
+    // upstream is destroyed and any late headers are discarded, so the relay keeps serving.
     if (!stream) {
       answerTimer = setTimeout(() => {
-        if (finished || logged) return;
-        if (!res.headersSent) {
-          respond(504, "proxy.upstream_timeout", "The dashboard service did not answer in time.", {});
-        } else {
-          cut(); // committed: cut without a normal end.
-        }
-        finalize();
+        if (finished || finalized) return;
+        terminate(504, "proxy.upstream_timeout", "The dashboard service did not answer in time.", {});
       }, answerMs);
     }
 
     upstreamReq = mod.request(dpOrigin + path, { method: req.method, headers }, (response) => {
       upstreamRes = response;
-      clearTimeout(headersTimer);
-      if (phase !== "headers") return;
+      if (headersTimer) clearTimeout(headersTimer);
+      // A response that arrives after a terminal state (a timeout, a disconnect) is discarded.
+      if (phase !== "headers" || finished || finalized) {
+        response.destroy();
+        return;
+      }
       phase = "body";
 
       // R9: never follow a redirect (301/302/303/307/308). 304 is a cache answer, not a redirect.
       if ([301, 302, 303, 307, 308].includes(response.statusCode)) {
-        respond(502, "proxy.upstream_invalid", "The dashboard service answered with a redirect the relay does not follow.", {});
-        response.destroy();
-        finalize();
+        terminate(502, "proxy.upstream_invalid", "The dashboard service answered with a redirect the relay does not follow.", {});
         return;
       }
 
@@ -387,43 +461,18 @@ function relayUpstream(req, res, opts) {
       res.writeHead(response.statusCode, out);
       res.flushHeaders();
 
-      // R16: the browser left -> close the upstream request at once.
-      res.on("close", () => {
-        if (finished) return;
-        finished = true;
-        meta.left = true;
-        clearTimers();
-        if (upstreamRes) upstreamRes.destroy();
-        upstreamReq.destroy();
-        finalize();
-      });
-
       if (stream) armSilence();
       pump();
     });
-
-    let phase = "connect";
-    let headersTimer = null;
-
-    const connectTimer = setTimeout(() => {
-      if (phase !== "connect") return;
-      phase = "done";
-      if (upstreamReq) upstreamReq.destroy();
-      respond(502, "proxy.upstream_unreachable", "The dashboard service could not be reached.", {});
-      finalize();
-    }, connectMs);
 
     upstreamReq.on("socket", (socket) => {
       const onConnected = () => {
         if (phase !== "connect") return;
         phase = "headers";
-        clearTimeout(connectTimer);
+        if (connectTimer) clearTimeout(connectTimer);
         headersTimer = setTimeout(() => {
           if (phase !== "headers") return;
-          phase = "done";
-          if (upstreamReq) upstreamReq.destroy();
-          respond(504, "proxy.upstream_timeout", "The dashboard service did not answer in time.", {});
-          finalize();
+          terminate(504, "proxy.upstream_timeout", "The dashboard service did not answer in time.", {});
         }, headersMs);
       };
       // A reused keep-alive socket is already connected and never re-emits "connect".
@@ -433,25 +482,27 @@ function relayUpstream(req, res, opts) {
     });
 
     upstreamReq.on("error", () => {
-      clearTimeout(connectTimer);
-      if (headersTimer) clearTimeout(headersTimer);
-      if (answered || logged) return;
-      if (res.headersSent) {
+      if (finalized) return;
+      if (phase === "body" || res.headersSent) {
         cut(); // R17: a broken upstream mid-answer.
       } else {
-        respond(502, "proxy.upstream_unreachable", "The dashboard service could not be reached.", {});
+        terminate(502, "proxy.upstream_unreachable", "The dashboard service could not be reached.", {});
       }
-      finalize();
     });
 
     const pump = async () => {
       try {
         for await (const chunk of upstreamRes) {
+          if (finished || finalized) return;
           meta.bytes += chunk.length;
+          readBytes += chunk.length;
           if (res.write(chunk)) {
+            writtenBytes += chunk.length;
             if (stream) armSilence();
           } else {
             // R18: a slow browser pauses the read; the stall limit guards a fully stalled reader.
+            writtenBytes += chunk.length;
+            retainedHwm = Math.max(retainedHwm, res.writableLength + (readBytes - writtenBytes));
             if (stream) armStall();
             await new Promise((resolveDrain) => {
               const onDrain = () => done();
@@ -464,22 +515,23 @@ function relayUpstream(req, res, opts) {
               res.once("drain", onDrain);
               res.once("close", onClose);
             });
-            if (finished) return;
+            if (finished || finalized) return;
             if (stream) armSilence();
           }
+          retainedHwm = Math.max(retainedHwm, res.writableLength + (readBytes - writtenBytes));
         }
         // The upstream ended normally: end the answer normally (R17).
-        if (!finished) {
+        if (!finished && !finalized) {
           finished = true;
           res.end();
         }
         finalize();
       } catch {
-        if (!finished) {
-          finished = true;
+        if (!finished && !finalized) {
           cut(); // R17: a broken upstream mid-answer is a cut connection, never a normal end.
+        } else {
+          finalize();
         }
-        finalize();
       }
     };
 
@@ -489,12 +541,6 @@ function relayUpstream(req, res, opts) {
 }
 
 // ------------------------------------------------------------------------------------------- handling
-
-const server = http.createServer((req, res) => {
-  handle(req, res).catch(() => {
-    respondEnvelope(res, req, 500, "proxy.failed", "The dashboard relay failed.", {});
-  });
-});
 
 function finishRefusal(meta) {
   meta.ms = Date.now() - meta.start;
@@ -650,14 +696,29 @@ async function handle(req, res) {
   });
 }
 
-server.on("error", (e) => {
-  console.error(`dashboard-proxy: could not listen on port ${port}: ${e.code}`);
-  process.exit(1);
-});
-server.listen(port, () => {
-  // The port actually bound: with PORT=0 the OS picks a free one, and this line is where a caller reads it.
-  console.log(`dashboard-proxy listening on :${server.address().port} -> ${DP_BASE_URL} (four runtime routes, key in env)`);
-  if (RELAY_SIGN_IN === "none") {
-    console.log("dashboard-proxy: RELAY_SIGN_IN=none — the relay has no sign-in; every caller is admitted.");
-  }
-});
+// ----------------------------------------------------------------------------------------------- main
+
+function main() {
+  const server = http.createServer((req, res) => {
+    handle(req, res).catch(() => {
+      respondEnvelope(res, req, 500, "proxy.failed", "The dashboard relay failed.", {});
+    });
+  });
+
+  server.on("error", (e) => {
+    console.error(`dashboard-proxy: could not listen on port ${port}: ${e.code}`);
+    process.exit(1);
+  });
+
+  server.listen(port, () => {
+    // The port actually bound: with PORT=0 the OS picks a free one, and this line is where a caller reads it.
+    console.log(`dashboard-proxy listening on :${server.address().port} -> ${DP_BASE_URL} (four runtime routes, key in env)`);
+    if (RELAY_SIGN_IN === "none") {
+      console.log("dashboard-proxy: RELAY_SIGN_IN=none — the relay has no sign-in; every caller is admitted.");
+    }
+  });
+
+  return server;
+}
+
+main();
