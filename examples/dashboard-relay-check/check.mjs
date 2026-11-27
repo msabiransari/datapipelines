@@ -1,0 +1,1287 @@
+#!/usr/bin/env node
+// The driver of the dashboard relay checking tool (issue #1121; see README.md in this directory).
+//
+// It spawns the stand-in (stand-in.mjs, which plays Datapipelines with one fixed behavior per
+// dashboard id), points itself at a relay the team configured against that stand-in, and checks
+// the transport rules the design record numbers R1, R6..R25 and S2..S5: the four routes relayed
+// unchanged, the request header set, timings, disconnect, backpressure, the error envelope, the
+// log line, and the client's public files. Rejection and access control (R2, R3, R4, R5) are the
+// fixture regression suite's job, not this CLI's — by the owner's amendment this tool never
+// probes a caller-supplied URL with a rejection.
+//
+// Usage (see README.md for the full grammar):
+//   node check.mjs --print-setup
+//   node check.mjs --relay http://127.0.0.1:8080 [--base-path /B] [options]
+//
+// Exit codes: 0 every mandatory check passed; 1 a FAIL, or a mandatory check skipped or
+// unverified, or a partial run (--only, --through-hops); 2 usage or setup failure (the relay
+// could not be reached, the stand-in could not start).
+
+import http from "node:http";
+import https from "node:https";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import { spawn } from "node:child_process";
+import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
+import path from "node:path";
+
+// -------------------------------------------------------------------------------------------------- args
+
+function usage(msg) {
+  if (msg) console.error(`dashboard-relay-check: ${msg}`);
+  console.error(`usage:
+  node check.mjs --print-setup [--stand-in-port N]
+  node check.mjs --relay <base-url> [--base-path <B>] [--stand-in-port N]
+      [--sign-in-header 'Name: value'] [--second-sign-in-header 'Name: value']
+      [--sign-in-cookie 'name=value'] [--anti-forgery-header 'Name: value']
+      [--origin <origin>] [--log <file>]
+      [--only R14,R16] [--slow] [--through-hops] [--json]
+      [--expect-client-files] [--observations <dir> --relay-build <sha256>]`);
+  process.exit(2);
+}
+const argv = process.argv.slice(2);
+function argValue(name) {
+  const i = argv.indexOf(name);
+  if (i === -1) return undefined;
+  const v = argv[i + 1];
+  if (v === undefined || v.startsWith("--")) usage(`${name} needs a value`);
+  return v;
+}
+function argFlag(name) { return argv.includes(name); }
+if (argv.length === 0) usage("no arguments given");
+
+const OPT = {
+  printSetup: argFlag("--print-setup"),
+  relay: argValue("--relay"),
+  basePath: (argValue("--base-path") || "").replace(/\/+$/, ""),
+  // Below every common Linux ephemeral-port start, so a plain `node check.mjs --relay ...` can
+  // never race an outbound connection of some other process on the same box for this port.
+  standInPort: Number(argValue("--stand-in-port") || "9361"),
+  standInHost: argValue("--stand-in-host") || "127.0.0.1",
+  signInHeader: argValue("--sign-in-header"),
+  secondSignInHeader: argValue("--second-sign-in-header"),
+  signInCookie: argValue("--sign-in-cookie"),
+  antiForgery: argValue("--anti-forgery-header"),
+  origin: argValue("--origin"),
+  logFile: argValue("--log"),
+  only: argValue("--only"),
+  slow: argFlag("--slow"),
+  throughHops: argFlag("--through-hops"),
+  json: argFlag("--json"),
+  expectClientFiles: argFlag("--expect-client-files"),
+  observations: argValue("--observations"),
+  relayBuild: argValue("--relay-build"),
+};
+if (OPT.basePath && !OPT.basePath.startsWith("/")) usage("--base-path must start with /");
+if (OPT.observations && !OPT.relayBuild) usage("--observations also needs --relay-build <sha256>");
+if (!OPT.printSetup && !OPT.relay) usage("--relay is required (or --print-setup)");
+// D7: the tool never needs a real dashboard key. A dpk_-shaped value pasted into any sign-in
+// or anti-forgery option is refused before a single byte is sent to anyone.
+for (const given of [OPT.signInHeader, OPT.secondSignInHeader, OPT.signInCookie, OPT.antiForgery]) {
+  if (given && given.split(/[\s:;=]+/).some((tok) => tok.startsWith("dpk_"))) {
+    usage("that option value looks like a real dashboard key — this tool never needs one (the relay under test holds its own key); give the sign-in your host uses");
+  }
+}
+
+// The dashboard ids, the fake key and the byte pattern are duplicated in stand-in.mjs on
+// purpose: this side regenerates and compares the bytes independently of anything the stand-in
+// records about itself.
+const UUID = "aaaaaaaa-aaaa-4aaa-8aaa-";
+const ID = {
+  main: UUID + "aaaaaaaaaa01",
+  s400: UUID + "aaaaaaaaaa10", s403: UUID + "aaaaaaaaaa11", s404: UUID + "aaaaaaaaaa12",
+  s409: UUID + "aaaaaaaaaa13", s429: UUID + "aaaaaaaaaa14", s500: UUID + "aaaaaaaaaa15",
+  headersDelay: UUID + "aaaaaaaaaa20", silent: UUID + "aaaaaaaaaa21", destroy: UUID + "aaaaaaaaaa22",
+  end: UUID + "aaaaaaaaaa23", heartbeat: UUID + "aaaaaaaaaa24", big: UUID + "aaaaaaaaaa25",
+  redirect: UUID + "aaaaaaaaaa30", noHeaders: UUID + "aaaaaaaaaa31", trickle: UUID + "aaaaaaaaaa32",
+  long: UUID + "aaaaaaaaaa33",
+  r19: Array.from({ length: 20 }, (_, i) => UUID + "aaaaaaaaaa" + String(40 + i).padStart(2, "0")),
+};
+const STATUS_IDS = [ID.s400, ID.s403, ID.s404, ID.s409, ID.s429, ID.s500];
+const FAKE_KEY = "relay-check-fake-key";
+const MARKER = "relay-check-quiet-marker-7f3a";
+
+// The deterministic byte pattern (duplicated from stand-in.mjs).
+const CHUNK = 64 * 1024;
+const BIG_TOTAL = 48 * 1024 * 1024;
+const JS_SIZE = 3 * 1024 * 1024;
+function chunkBytes(index, size) {
+  const buf = Buffer.allocUnsafe(size);
+  let s = (0x9e3779b9 ^ ((index + 1) * 2654435761)) >>> 0;
+  const next = () => { s ^= s << 13; s >>>= 0; s ^= s >>> 17; s ^= s << 5; s >>>= 0; return s; };
+  for (let i = 0; i + 4 <= size; i += 4) buf.writeUInt32BE(next(), i);
+  for (let i = size - (size % 4); i < size; i++) buf[i] = next() & 0xff;
+  return buf;
+}
+function patternBody(index, size) {
+  const parts = [];
+  for (let off = 0; off < size; off += CHUNK) parts.push(chunkBytes(index + off / CHUNK, Math.min(CHUNK, size - off)));
+  return Buffer.concat(parts);
+}
+
+// ----------------------------------------------------------------------------------------------- profile
+
+// RELAY_CHECK_PROFILE=fast is for the self-test: every deadline shrinks to the fast relay
+// timers (see README.md). The default is the production profile the record's rules number.
+const PROFILE = process.env.RELAY_CHECK_PROFILE === "fast" ? "fast" : "full";
+const T = PROFILE === "fast"
+  ? {
+    // relay timers of the fast profile: connect 100, headers/total/idle 300; tolerance 10/100
+    headersMs: 300, answerMs: 300, silenceMs: 300, early: 10, late: 100,
+    frameDeadline: 150,          // R14: a frame must land within 150 ms of its send stamp
+    headersFirst: 150,           // R14: the browser must see headers within 150 ms
+    bodyDelay: 250,              // stand-in's first body byte after headers (fast profile)
+    r16AtOnce: 300, r16Cap: 3000, // R16 windows (heartbeat 100 ms in fast)
+    r23Ms: 2000,                 // R23: the abort is answered within 2 s
+    blockStreamMs: 200, blockFileMs: 100, // R18/S5: the reader's block, under the silence cut
+    acceptedBound: 32 * 1024 * 1024,       // the record's bound: < 32 MiB in the block. Absorption
+    // is window-independent — it is both kernel socket buffers filling (bounded by tcp_rmem/tcp_wmem
+    // autotuning, ~10-12 MiB under Linux defaults), not the block length; a relay that never pauses
+    // reads the full 48 MiB well inside the 200 ms block.
+    retainedBound: 1024 * 1024,           // 1 MiB is ample (record §4.5)
+    r19ReadMs: 2000, slowGated: true,     // fast runs the slow-gated checks with fast deadlines
+  }
+  : {
+    headersMs: 60000, answerMs: 60000, silenceMs: 60000, early: 100, late: 1000,
+    frameDeadline: 150,
+    headersFirst: 300,
+    bodyDelay: 500,
+    r16AtOnce: 1000, r16Cap: 10000,
+    r23Ms: 2000,
+    blockStreamMs: 3000, blockFileMs: 3000,
+    acceptedBound: 32 * 1024 * 1024,      // less than 32 MiB accepted upstream in the 3 s block
+    retainedBound: 1024 * 1024,
+    r19ReadMs: 2000, slowGated: OPT.slow, // without --slow the 60 s checks are SKIP (brief line 66)
+  };
+
+// ----------------------------------------------------------------------------------------------- results
+
+const RULE_ORDER = [
+  "R1", "R2", "R3", "R4", "R5", "R6", "R7", "R8", "R9", "R10", "R11", "R12", "R13", "R14",
+  "R15", "R16", "R17", "R18", "R19", "R20", "R21", "R22", "R23", "R24", "R25", "S2", "S3", "S4", "S5", "S6",
+];
+const ONLY_WANTED = OPT.only ? OPT.only.split(",").map((x) => x.trim().toUpperCase()).filter(Boolean) : null;
+if (ONLY_WANTED) {
+  const invalid = ONLY_WANTED.filter((r) => !RULE_ORDER.includes(r));
+  if (invalid.length) usage(`--only names unknown rules: ${invalid.join(", ")}`);
+}
+const subs = [];
+function sub(rule, id, status, text) { subs.push({ rule, id, status, text }); }
+function aggregate(rule) {
+  const mine = subs.filter((s) => s.rule === rule);
+  if (mine.length === 0) return "—";
+  if (mine.some((s) => s.status === "FAIL")) return "FAIL";
+  if (mine.some((s) => s.status === "SKIP" || s.status === "UNVERIFIED")) return "SKIP";
+  if (mine.some((s) => s.status === "PASS")) return "PASS";
+  return "MANUAL";
+}
+const incomplete = [];
+function incompleteReason(r) { if (!incomplete.includes(r)) incomplete.push(r); }
+
+// ---------------------------------------------------------------------------------------------- http side
+
+let relayUrl = null;
+let relayPort = 0;
+let httpModule = http;
+if (OPT.relay) {
+  try { relayUrl = new URL(OPT.relay); } catch { usage(`--relay is not a URL: ${OPT.relay}`); }
+  httpModule = relayUrl.protocol === "https:" ? https : http;
+  relayPort = Number(relayUrl.port || (relayUrl.protocol === "https:" ? "443" : "80"));
+}
+
+function headerPair(opt, name) {
+  if (!opt) return null;
+  const i = opt.indexOf(":");
+  if (i === -1) usage(`--${name} must look like 'Name: value'`);
+  return { name: opt.slice(0, i).trim(), value: opt.slice(i + 1).trim() };
+}
+const signIn = headerPair(OPT.signInHeader, "sign-in-header");
+const secondSignIn = headerPair(OPT.secondSignInHeader, "second-sign-in-header");
+const antiForgery = headerPair(OPT.antiForgery, "anti-forgery-header");
+
+function apiPath(route, id, extra) {
+  if (route === "abort") return `${OPT.basePath}/api/v1/dashboards/${id}/runtime/refreshes/${extra}/abort`;
+  const p = `${OPT.basePath}/api/v1/dashboards/${id}/runtime/${route}`;
+  return extra ? `${p}/${extra}` : p;
+}
+function filePath(rel) { return `${OPT.basePath}${rel}`; }
+
+// Base headers the browser-side checker sends on every request.
+function browserHeaders(route, opts) {
+  const h = {
+    accept: route === "visualizations" ? "text/event-stream" : "application/json",
+    "accept-encoding": "gzip, br",
+    "user-agent": "dashboard-relay-check/1",
+  };
+  const identity = (opts && opts.identity) || signIn;
+  if (identity) h[identity.name] = identity.value;
+  if (OPT.signInCookie) h.cookie = OPT.signInCookie;
+  if (OPT.origin) { h.origin = OPT.origin; h.referer = `${OPT.origin}/dashboard`; }
+  if (route !== "config" && route !== "file") h["content-type"] = "application/json";
+  if ((opts && opts.method) === "POST" && antiForgery) h[antiForgery.name] = antiForgery.value;
+  return h;
+}
+
+// One request against the relay. Records arrival times and chunk times; `ended` distinguishes a
+// normal end ("end") from a cut ("error" — res aborted, socket reset, or close without end).
+function apiRequest(route, id, opts) {
+  const o = opts || {};
+  const method = o.method || (route === "config" || route === "file" ? "GET" : "POST");
+  const pathname = route === "file" ? filePath(id) : apiPath(route, id, o.refresh);
+  const headers = { ...browserHeaders(route === "file" ? "file" : route, { ...o, method }), ...(o.headers || {}) };
+  return new Promise((resolve) => {
+    const t0 = Date.now();
+    const req = httpModule.request(
+      { hostname: relayUrl.hostname, port: relayPort, path: pathname, method, headers },
+      (res) => {
+        const tHeaders = Date.now();
+        const chunks = [];
+        const marks = []; // the arrival time of each chunk, for parseFrames
+        let bytes = 0;
+        let tFirst = null;
+        const hash = crypto.createHash("sha256");
+        res.on("data", (c) => {
+          const t = Date.now();
+          if (tFirst === null) tFirst = t;
+          chunks.push(c); marks.push(t); bytes += c.length; hash.update(c);
+        });
+        const settle = (ended, errCode) => {
+          if (done) return;
+          done = true;
+          resolve({
+            status: res.statusCode, headers: res.headers, chunks, marks, bytes, sha: hash.digest("hex"),
+            ended, errCode: errCode || null, t0, tHeaders, tFirst, tEnd: Date.now(),
+            body: () => Buffer.concat(chunks),
+            text: () => Buffer.concat(chunks).toString("utf8"),
+          });
+        };
+        let done = false;
+        res.on("end", () => settle("end"));
+        res.on("aborted", () => settle("error", "aborted"));
+        res.on("error", (e) => settle("error", e.code || e.message));
+        res.on("close", () => { if (!done && !res.readableEnded) settle("error", "closed"); });
+        if (o.timeoutMs) req.setTimeout(o.timeoutMs, () => { settle("timeout", "timeout"); req.destroy(); });
+      },
+    );
+    req.on("error", (e) => {
+      // A request that never got a response must fail the rule, not crash the check: resolve
+      // the full answer shape with failure semantics (status 0, no headers, empty body).
+      resolve({
+        networkError: e.code || e.message, t0, ended: "error", status: 0, headers: {},
+        chunks: [], marks: [], bytes: 0, sha: null, errCode: e.code || e.message, tEnd: Date.now(),
+        body: () => Buffer.alloc(0), text: () => "",
+      });
+    });
+    if (o.body !== undefined && o.body !== null) {
+      if (o.chunked) {
+        // a genuine two-chunk request: Transfer-Encoding: chunked, no Content-Length
+        const half = Math.floor(o.body.length / 2);
+        req.write(o.body.subarray(0, half));
+        setTimeout(() => { try { req.end(o.body.subarray(half)); } catch { /* already gone */ } }, 30);
+      } else req.end(o.body);
+    } else req.end();
+  });
+}
+
+// A controllable stream reader: pause/resume for R18, destroy for R16/R23, settle on end/error.
+function openStream(route, id, opts) {
+  const o = opts || {};
+  const method = o.method || "POST";
+  const pathname = route === "file" ? filePath(id) : apiPath(route, id, o.refresh);
+  const headers = { ...browserHeaders(route === "file" ? "file" : route, { ...o, method }), ...(o.headers || {}) };
+  const ctl = { chunks: [], marks: [], bytes: 0, ended: null, errCode: null, tHeaders: null, tFirst: null };
+  // A stream the relay never answers must fail the rule, not crash the check: sha() exists from
+  // the start and reports null until the response callback installs the real hash closure.
+  ctl.sha = () => null;
+  ctl.promise = new Promise((resolve) => {
+    const t0 = Date.now();
+    ctl.t0 = t0;
+    const req = httpModule.request(
+      { hostname: relayUrl.hostname, port: relayPort, path: pathname, method, headers },
+      (res) => {
+        ctl.res = res;
+        ctl.req = req;
+        ctl.status = res.statusCode;
+        ctl.headers = res.headers;
+        ctl.tHeaders = Date.now();
+        const hash = crypto.createHash("sha256");
+        res.on("data", (c) => {
+          const t = Date.now();
+          if (ctl.tFirst === null) ctl.tFirst = t;
+          ctl.chunks.push(c); ctl.marks.push(t); ctl.bytes += c.length; hash.update(c);
+        });
+        ctl.sha = () => hash.digest("hex");
+        const settle = (ended, errCode) => { if (ctl.ended) return; ctl.ended = ended; ctl.errCode = errCode || null; ctl.tEnd = Date.now(); resolve(ctl); };
+        res.on("end", () => settle("end"));
+        res.on("aborted", () => settle("error", "aborted"));
+        res.on("error", (e) => settle("error", e.code || e.message));
+        res.on("close", () => { if (!ctl.ended && !res.readableEnded) settle("error", "closed"); });
+        if (o.timeoutMs) req.setTimeout(o.timeoutMs, () => { settle("timeout", "timeout"); req.destroy(); });
+      },
+    );
+    req.on("error", (e) => { ctl.networkError = e.code || e.message; ctl.ended = "error"; resolve(ctl); });
+    ctl.destroy = () => { try { req.destroy(); } catch { /* already gone */ } };
+    if (o.body !== undefined && o.body !== null) req.end(o.body); else req.end();
+  });
+  ctl.pause = () => { if (ctl.res) ctl.res.pause(); };
+  ctl.resume = () => { if (ctl.res) ctl.res.resume(); };
+  return ctl;
+}
+
+// Parse SSE frames out of recorded chunks. Each frame's completion time is the arrival time of
+// the chunk that carried its terminating blank line; split frames and coalesced writes are
+// reassembled by the byte walk, not by write boundaries. `marks[i]` is chunk i's arrival time.
+function parseFrames(chunks, marks) {
+  const frames = [];
+  let text = "";
+  const boundaries = []; // absolute offset of each chunk's end, and its arrival time
+  let off = 0;
+  for (let i = 0; i < chunks.length; i++) {
+    text += chunks[i].toString("utf8");
+    off += chunks[i].length;
+    boundaries.push({ end: off, t: marks && i < marks.length ? marks[i] : null });
+  }
+  const tAt = (abs) => { for (const b of boundaries) if (abs <= b.end) return b.t; return null; };
+  let start = 0;
+  while (true) {
+    const i = text.indexOf("\n\n", start);
+    if (i === -1) break;
+    const raw = text.slice(start, i);
+    start = i + 2;
+    if (!raw.startsWith("data:")) continue; // comments and keep-alives are not data frames
+    const t = tAt(i + 2);
+    let seq = null;
+    let sentMs = null;
+    try { const j = JSON.parse(raw.slice(5)); seq = j.seq; sentMs = j.sent_ms; } catch { /* not ours */ }
+    frames.push({ raw, t, seq, sentMs });
+  }
+  return frames;
+}
+
+// ------------------------------------------------------------------------------- the stand-in and its records
+
+let standInChild = null;
+let standInErr = "";
+let controlPort = 0;
+let lastSeq = 0;
+const seenRecords = [];
+
+async function startStandIn() {
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  standInChild = spawn(process.execPath, [path.join(here, "stand-in.mjs"), "--port", String(OPT.standInPort), "--host", OPT.standInHost, "--control-port", "0"], {
+    env: { ...process.env, RELAY_CHECK_PROFILE: PROFILE },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  let line = "";
+  let err = "";
+  const started = new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`the stand-in did not start within 10 s: ${err || line}`)), 10000);
+    standInChild.stdout.on("data", (d) => {
+      line += d.toString();
+      const m = line.match(/listening on (\S+) control 127\.0\.0\.1:(\d+)/);
+      if (m) { clearTimeout(timer); controlPort = Number(m[2]); resolve(); }
+    });
+    standInChild.stderr.on("data", (d) => { err += d.toString(); standInErr += d.toString(); });
+    standInChild.on("exit", (code) => { clearTimeout(timer); reject(new Error(`the stand-in exited with code ${code}: ${err || line}`)); });
+  });
+  try { await started; } catch (e) { usage(`could not start the stand-in: ${e.message}`); }
+  process.on("exit", () => { try { standInChild.kill("SIGKILL"); } catch { /* gone */ } });
+}
+
+async function controlGet(pathname) {
+  return await new Promise((resolve, reject) => {
+    const req = http.request({ host: "127.0.0.1", port: controlPort, path: pathname, method: "GET" }, (res) => {
+      let b = "";
+      res.on("data", (c) => { b += c; });
+      res.on("end", () => { try { resolve(JSON.parse(b)); } catch (e) { reject(e); } });
+    });
+    req.on("error", reject);
+    req.end();
+  });
+}
+async function controlPost(obj) {
+  return await new Promise((resolve, reject) => {
+    const req = http.request({ host: "127.0.0.1", port: controlPort, path: "/control", method: "POST" }, (res) => {
+      let b = "";
+      res.on("data", (c) => { b += c; });
+      res.on("end", () => { try { resolve(JSON.parse(b)); } catch (e) { reject(e); } });
+    });
+    req.on("error", reject);
+    req.end(JSON.stringify(obj));
+  });
+}
+function mergeRecords(list) {
+  // A record is identified by its seq; a later poll of the same request is a fresher snapshot
+  // (closedAt, sentSha, sentBytes, drainWaits land after the first delivery), so replace in
+  // place instead of appending a duplicate — the request counts stay exact.
+  for (const r of list) {
+    const i = seenRecords.findIndex((x) => x.seq === r.seq);
+    if (i === -1) seenRecords.push(r); else seenRecords[i] = r;
+  }
+}
+async function pollRecords() {
+  const out = await controlGet(`/records?since=${lastSeq}`);
+  mergeRecords(out.records);
+  for (const r of out.records) lastSeq = Math.max(lastSeq, r.seq);
+  return out;
+}
+// Fresh snapshots of every record for one id. The since-cursor never re-delivers a record, but
+// a record's terminal fields (closedAt, sentSha) are set long after its first delivery — a
+// reader that wants them must re-fetch by id, or it judges a stale mid-flight snapshot forever.
+async function recordsNow(id) {
+  const out = await controlGet(`/records?id=${encodeURIComponent(id)}&since=0`);
+  mergeRecords(out.records);
+  return out.records;
+}
+async function recordsFor(id) { return seenRecords.filter((r) => r.id === id); }
+
+async function waitRecord(id, pred, timeoutMs) {
+  const t0 = Date.now();
+  for (;;) {
+    const hits = await recordsNow(id);
+    const hit = hits.find((r) => !pred || pred(r));
+    if (hit) return hit;
+    if (Date.now() - t0 > timeoutMs) return null;
+    await delay(50);
+  }
+}
+
+// -------------------------------------------------------------------------------------------------- main
+
+// Exit 2 for a setup problem that stops the run before any rule could be checked. The stand-in
+// is already running by the time main() reaches its first exchange, so it is stopped here too —
+// a bare process.exit would leave it behind as an orphan.
+function die(msg) {
+  console.error(msg);
+  if (standInChild) { try { standInChild.kill("SIGKILL"); } catch { /* gone */ } }
+  process.exit(2);
+}
+
+async function main() {
+  await startStandIn();
+  const setup = await pollRecords();
+
+  // ---- probe: is the relay there, and is sign-in resolvable?
+  const probe = await apiRequest("config", ID.main, { timeoutMs: T.headersMs + T.late + 5000 });
+  if (probe.networkError) {
+    die(`dashboard-relay-check: could not reach the relay at ${OPT.relay}: ${probe.networkError}`);
+  }
+  await pollRecords();
+  let probeCode = null;
+  try { probeCode = JSON.parse(probe.text()).error.code; } catch { /* not an envelope */ }
+  if (probe.status === 401 && probeCode === "proxy.unauthenticated" && !signIn && !OPT.signInCookie) {
+    sub("R3", "R3", "SKIP", "your relay has no sign-in, or you did not tell the tool how to sign in");
+    incompleteReason("R3 could not be checked (no sign-in given and the relay answers 401)");
+    return report(); // every exchange would 401; the run stops here with an honest INCOMPLETE
+  } else if (probe.status === 401) {
+    die(`dashboard-relay-check: the relay answered 401 for the config route although a sign-in was given; check your sign-in option (body: ${probe.text().slice(0, 200)})`);
+  } else if (probe.status === 404 && probeCode === "proxy.not_found") {
+    die(`dashboard-relay-check: the relay answered 404 proxy.not_found for ${apiPath("config", ID.main)} — check --base-path`);
+  }
+
+  // Every answer the browser side saw, for the passive rules (R6, R12, R21). The body text is
+  // kept only for small answers (the 3 MiB file pattern is compared byte for byte by S2 instead).
+  const seenAnswers = [];
+  function remember(answer, opts) {
+    const o = opts || {};
+    let bodyText = o.bodyText !== undefined ? o.bodyText : null;
+    if (bodyText === null && typeof answer.text === "function" && answer.bytes <= 65536) {
+      try { bodyText = answer.text(); } catch { /* not readable */ }
+    }
+    seenAnswers.push({
+      context: o.context || "", status: answer.status, headers: answer.headers,
+      contentType: (answer.headers && answer.headers["content-type"]) || "",
+      bodyText, relayMade: !!o.relayMade,
+    });
+  }
+
+  // The observation run is claimed once for the whole run; R18.retained and S5.pause-resume share
+  // it (a second claim would find the manifest already renamed and fail).
+  const obsClaim = OPT.observations ? claimObservations(OPT.observations, OPT.relayBuild) : null;
+
+  // ============================================================================ R1 — the four routes, unchanged
+  const identities = [{ label: "the sign-in you gave", identity: signIn || null }];
+  if (secondSignIn) identities.push({ label: "the second sign-in", identity: secondSignIn });
+
+  let r1Visualizations = null;
+  for (const { label, identity } of identities) {
+    const cfg = await apiRequest("config", ID.main, { identity, timeoutMs: T.headersMs + T.late + 5000 });
+    await pollRecords();
+    const cfgRec = (await recordsFor(ID.main)).at(-1);
+    const okCfg = cfg.status === 200 && cfgRec && cfgRec.method === "GET"
+      && cfgRec.path === apiPath("config", ID.main).slice(OPT.basePath.length);
+    sub("R1", "R1.config", okCfg ? "PASS" : "FAIL",
+      `${label}: GET config answered ${cfg.status}; the stand-in saw ${cfgRec ? `${cfgRec.method} ${cfgRec.path}` : "nothing"}`);
+    if (cfg.status === 200 && cfg.bytes > 0) remember(cfg, { context: "R1.config" });
+
+    const body = Buffer.from(JSON.stringify({ selection: { region: "north", marker: MARKER } }));
+    const par = await apiRequest("parameters", ID.main, { identity, body, timeoutMs: T.answerMs + T.late + 5000 });
+    await pollRecords();
+    const parRec = (await recordsFor(ID.main)).at(-1);
+    const okPar = par.status === 200 && parRec && parRec.method === "POST"
+      && parRec.path === apiPath("parameters", ID.main).slice(OPT.basePath.length)
+      && parRec.bodySha === crypto.createHash("sha256").update(body).digest("hex");
+    sub("R1", "R1.parameters", okPar ? "PASS" : "FAIL",
+      `${label}: POST parameters answered ${par.status}; the body ${okPar && parRec.bodySha ? "passed byte for byte" : "did not pass byte for byte"}`);
+    if (par.status === 200) remember(par, { context: "R1.parameters" });
+
+    const refresh = crypto.randomUUID();
+    const ab = await apiRequest("abort", ID.main, { identity, refresh, method: "POST", timeoutMs: T.answerMs + T.late + 5000 });
+    await pollRecords();
+    const abRec = (await recordsFor(ID.main)).at(-1);
+    const okAb = ab.status === 200 && abRec && abRec.method === "POST"
+      && abRec.path === apiPath("abort", ID.main, refresh).slice(OPT.basePath.length);
+    sub("R1", "R1.abort", okAb ? "PASS" : "FAIL",
+      `${label}: POST abort answered ${ab.status}; the stand-in saw ${abRec ? `${abRec.method} ${abRec.path}` : "nothing"}`);
+
+    if (!r1Visualizations && identity === (signIn || null)) {
+      r1Visualizations = openStream("visualizations", ID.main, { body: "{}", timeoutMs: 20000 + 20 * 100 + 5000 });
+    }
+  }
+  // R1.visualizations: the stream below doubles as the R13/R14 evidence; settle it here.
+  if (r1Visualizations) {
+    await r1Visualizations.promise;
+    await pollRecords();
+    const rec = (await recordsFor(ID.main)).find((r) => r.path.includes("/runtime/visualizations"));
+    sub("R1", "R1.visualizations", r1Visualizations.status === 200 && rec ? "PASS" : "FAIL",
+      `POST visualizations answered ${r1Visualizations.status}; the stand-in ${rec ? "saw the request" : "saw nothing"}`);
+  } else {
+    sub("R1", "R1.visualizations", "FAIL", "the main stream never ran");
+  }
+
+  // ============================================================================ R7 — the request header set
+  // One rich request carrying everything the browser might send that must not travel.
+  const richHeaders = {
+    cookie: "relay-check-session=1",
+    "last-event-id": "7",
+    "x-forwarded-for": "10.0.0.1",
+    forwarded: "for=10.0.0.1",
+    referer: OPT.origin ? `${OPT.origin}/dashboard` : "http://relay-check.invalid/dashboard",
+    origin: OPT.origin || "http://relay-check.invalid",
+    "dp-end-user-id": "browser-supplied-end-user",
+    "dp-nonsense": "browser-supplied-nonsense",
+    ...(antiForgery ? { [antiForgery.name]: antiForgery.value } : {}),
+  };
+  const richBody = Buffer.from(JSON.stringify({ selection: { region: "south" } }));
+  const rich = await apiRequest("parameters", ID.main, { body: richBody, headers: richHeaders, timeoutMs: T.answerMs + T.late + 5000 });
+  await pollRecords();
+  remember(rich, { context: "R7.rich" });
+  // The closed-set check itself runs at the end, over every API record of this run (r7Check below).
+
+  // ============================================================================ R8 — the body, byte for byte
+  const atLimit = Buffer.alloc(262144, 0x61);
+  atLimit.write(MARKER, 1000, "utf8");
+  const r8a = await apiRequest("parameters", ID.main, { body: atLimit, timeoutMs: T.answerMs + T.late + 5000 });
+  await pollRecords();
+  const r8aRec = (await recordsFor(ID.main)).at(-1);
+  sub("R8", "R8.at-limit-declared", r8a.status === 200 && r8aRec && r8aRec.bodySha === crypto.createHash("sha256").update(atLimit).digest("hex") ? "PASS" : "FAIL",
+    `a 262,144-byte body with Content-Length declared: answered ${r8a.status}, the stand-in saw ${r8aRec ? r8aRec.bodyLen : "no"} bytes`);
+  const r8b = await apiRequest("parameters", ID.main, { body: atLimit, chunked: true, timeoutMs: T.answerMs + T.late + 5000 });
+  await pollRecords();
+  const r8bRec = (await recordsFor(ID.main)).at(-1);
+  sub("R8", "R8.at-limit-chunked", r8b.status === 200 && r8bRec && r8bRec.bodySha === crypto.createHash("sha256").update(atLimit).digest("hex") ? "PASS" : "FAIL",
+    `the same body sent in two chunks (Transfer-Encoding): answered ${r8b.status}, the stand-in saw ${r8bRec ? r8bRec.bodyLen : "no"} bytes`);
+  sub("R8", "R8.over-limit", "MANUAL",
+    "a body above 262,144 bytes is refused with 413 proxy.body_too_large before any upstream call — checked by the fixture regression suite, not this CLI (the owner's amendment)");
+
+  // ============================================================================ R11 — the status passes
+  const statusAnswers = [];
+  for (const sid of STATUS_IDS) {
+    const a = await apiRequest("config", sid, { timeoutMs: T.answerMs + T.late + 5000 });
+    statusAnswers.push({ sid, a });
+    remember(a, { context: "R11.status" });
+    await pollRecords();
+  }
+  const expectedStatus = { [ID.s400]: 400, [ID.s403]: 403, [ID.s404]: 404, [ID.s409]: 409, [ID.s429]: 429, [ID.s500]: 500 };
+  const okStatuses = statusAnswers.every(({ sid, a }) => a.status === expectedStatus[sid]);
+  sub("R11", "R11.statuses", okStatuses ? "PASS" : "FAIL",
+    `the stand-in answered ${statusAnswers.map(({ sid, a }) => a.status).join(", ")}; the browser saw the same`);
+
+  // R20 — a refusal passes with its status, headers and body (D10 aside).
+  {
+    const bad = [];
+    for (const { sid, a } of statusAnswers) {
+      const rec = (await recordsFor(sid)).at(-1);
+      const upstream = rec && rec.answerBody ? Buffer.from(rec.answerBody, "base64").toString("utf8") : null;
+      if (!upstream) { bad.push(`${a.status}: the stand-in did not record the answer body`); continue; }
+      let u = null;
+      let b = null;
+      try { u = JSON.parse(upstream); b = JSON.parse(a.text()); } catch { bad.push(`${a.status}: the body is not JSON`); continue; }
+      if (a.status !== expectedStatus[sid]) { bad.push(`${sid}: status ${a.status} not ${expectedStatus[sid]}`); continue; }
+      const h = a.headers;
+      if (h["content-type"] !== "application/json") bad.push(`${a.status}: content-type ${h["content-type"]}`);
+      if (sid === ID.s429 && h["retry-after"] !== "7") bad.push(`429: retry-after ${h["retry-after"]}`);
+      if (sid === ID.s429 && h["dp-correlation-id"] !== "standin-corr-14") bad.push(`429: dp-correlation-id ${h["dp-correlation-id"]}`);
+      const members = ["schema_version"];
+      for (const m of members) if (JSON.stringify(u[m]) !== JSON.stringify(b[m])) bad.push(`${a.status}: ${m} differs`);
+      const ue = u.error || {};
+      const be = b.error || {};
+      for (const m of ["code", "details"]) if (JSON.stringify(ue[m]) !== JSON.stringify(be[m])) bad.push(`${a.status}: error.${m} differs`);
+      if (ue.correlation_id !== undefined && ue.correlation_id !== be.correlation_id) bad.push(`${a.status}: error.correlation_id differs`);
+      for (const m of ["message", "user_message", "doc_url"]) {
+        // D10: the two texts and the doc_url may be replaced by the host
+      }
+      const allowedError = new Set(["code", "message", "details", "user_message", "doc_url", "correlation_id"]);
+      for (const k of Object.keys(be)) if (!(k in ue) && !allowedError.has(k)) bad.push(`${a.status}: error member '${k}' appeared that the stand-in did not send`);
+      for (const k of Object.keys(ue)) if (!(k in be) && !["user_message", "doc_url"].includes(k)) bad.push(`${a.status}: error member '${k}' did not arrive`);
+      for (const k of Object.keys(b)) if (k !== "error" && k !== "schema_version" && !(k in u)) bad.push(`${a.status}: body member '${k}' appeared that the stand-in did not send`);
+      for (const k of Object.keys(u)) if (k !== "error" && k !== "schema_version" && !(k in b)) bad.push(`${a.status}: body member '${k}' did not arrive`);
+    }
+    sub("R20", "R20.error-passage", bad.length === 0 ? "PASS" : "FAIL",
+      bad.length === 0 ? "six refusal answers passed with status, Content-Type, Retry-After and body; the texts may differ (D10)" : bad.join("; "));
+  }
+
+  // ============================================================================ R9 — connect, redirect, headers deadline
+  const r9redirect = await apiRequest("config", ID.redirect, { timeoutMs: T.headersMs + T.late + 5000 });
+  await pollRecords();
+  const secondRecords = seenRecords.filter((r) => r.id === "second");
+  let r9redirectCode = null;
+  try { r9redirectCode = JSON.parse(r9redirect.text()).error.code; } catch { /* not an envelope */ }
+  sub("R9", "R9.redirect", r9redirect.status === 502 && r9redirectCode === "proxy.upstream_invalid" && secondRecords.length === 0 ? "PASS" : "FAIL",
+    `the stand-in answered 302; the relay must not follow it — browser saw ${r9redirect.status} ${r9redirectCode || "(no envelope)"}; the redirect target was asked ${secondRecords.length} times`);
+  remember(r9redirect, { context: "R9.redirect", relayMade: true });
+
+  // R9.no-headers + R10 are slow-gated (brief line 66).
+  async function runNoHeaders() {
+    const a = await apiRequest("config", ID.noHeaders, { timeoutMs: T.headersMs + T.late + 10000 });
+    await pollRecords();
+    const rec = (await recordsFor(ID.noHeaders)).at(-1);
+    let code = null;
+    try { code = JSON.parse(a.text()).error.code; } catch { /* not an envelope */ }
+    const ok = a.status === 504 && code === "proxy.upstream_timeout" && rec && rec.answerStatus === null
+      && a.tEnd - a.t0 <= T.headersMs + T.late + 2000;
+    sub("R9", "R9.no-headers", ok ? "PASS" : "FAIL",
+      `the stand-in accepted and never answered; the relay cut at ${a.tEnd - a.t0} ms with ${a.status} ${code || "(no envelope)"}`);
+    remember(a, { context: "R9.no-headers", relayMade: true });
+  }
+  async function runTrickle() {
+    const a = await apiRequest("parameters", ID.trickle, { body: "{}", timeoutMs: T.answerMs + T.late + 10000 });
+    await pollRecords();
+    const cutAt = a.tEnd - a.t0;
+    const inWindow = cutAt >= T.answerMs - T.early && cutAt <= T.answerMs + T.late;
+    const ok = a.ended === "error" && inWindow;
+    sub("R10", "R10.non-stream-total", ok ? "PASS" : "FAIL",
+      `a drip that outlives the total-answer deadline: the read ended ${a.ended} at ${cutAt} ms (expected ${T.answerMs} ± ${T.early}/${T.late}); ${a.bytes} bytes arrived`);
+  }
+  async function runStreamIdle() {
+    const s = openStream("visualizations", ID.silent, { body: "{}", timeoutMs: T.silenceMs + T.late + 10000 });
+    await s.promise;
+    await pollRecords();
+    const cutAt = s.tEnd - s.tHeaders;
+    const inWindow = cutAt >= T.silenceMs - T.early && cutAt <= T.silenceMs + T.late;
+    const ok = s.ended === "error" && inWindow;
+    sub("R10", "R10.stream-idle", ok ? "PASS" : "FAIL",
+      `a stream that goes silent after its headers: the read ended ${s.ended} at ${cutAt} ms after the headers (expected ${T.silenceMs} ± ${T.early}/${T.late})`);
+  }
+  if (T.slowGated) {
+    await runNoHeaders();
+    await runTrickle();
+    await runStreamIdle();
+  } else {
+    for (const [rule, id] of [["R9", "R9.no-headers"], ["R10", "R10.non-stream-total"], ["R10", "R10.stream-idle"]]) {
+      sub(rule, id, "SKIP", "it takes the relay's 60 s; run again with --slow");
+    }
+    incompleteReason("the slow-gated checks (R9.no-headers, R10) need --slow in the full profile");
+  }
+
+  // R9.port-closed: the upstream port refuses, then the relay keeps serving.
+  await controlPost({ cmd: "stop-main" });
+  await delay(100);
+  const closed = await apiRequest("config", ID.main, { timeoutMs: T.headersMs + T.late + 5000 });
+  await controlPost({ cmd: "start-main" });
+  await delay(200);
+  const reopened = await apiRequest("config", ID.main, { timeoutMs: T.headersMs + T.late + 5000 });
+  let closedCode = null;
+  try { closedCode = JSON.parse(closed.text()).error.code; } catch { /* not an envelope */ }
+  sub("R9", "R9.port-closed", closed.status === 502 && closedCode === "proxy.upstream_unreachable" && reopened.status === 200 ? "PASS" : "FAIL",
+    `with the stand-in's port closed: ${closed.status} ${closedCode || "(no envelope)"}, and after it returned the relay answered ${reopened.status}`);
+  remember(closed, { context: "R9.port-closed", relayMade: true });
+  sub("R9", "R9.tls", "MANUAL", "the upstream call verifies the certificate — the fixture regression suite covers the reference's behavior (an HTTPS stand-in with a self-signed certificate)");
+  sub("R9", "R9.connect-timer", "MANUAL", "the 5 s connect timer — covered with the fixture's closed-port scenarios");
+
+  // ============================================================================ R17 — the upstream's end and breaks
+  {
+    const s = openStream("visualizations", ID.destroy, { body: "{}", timeoutMs: 10000 });
+    await s.promise;
+    await pollRecords();
+    const frames = parseFrames(s.chunks, s.marks);
+    const okBreak = s.ended === "error" && frames.length === 3 && !s.chunks.some((c) => c.toString("utf8").includes('"error"'));
+    sub("R17", "R17.upstream-break", okBreak ? "PASS" : "FAIL",
+      `the upstream socket broke mid-stream: the read ended ${s.ended} after ${frames.length} frames, no error body written into the stream`);
+
+    const e = openStream("visualizations", ID.end, { body: "{}", timeoutMs: 6000 * 100 + 5000 });
+    await e.promise;
+    await pollRecords();
+    const eRec = (await recordsFor(ID.end)).at(-1);
+    const eFrames = parseFrames(e.chunks, e.marks);
+    const okEnd = e.ended === "end" && eFrames.length === 5 && eRec && e.sha() === eRec.sentSha;
+    sub("R17", "R17.normal-end", okEnd ? "PASS" : "FAIL",
+      `the upstream ended normally: the read ended ${e.ended} after ${eFrames.length} frames; the hash ${okEnd ? "matches on both sides" : "does not match"}`);
+  }
+
+  // ============================================================================ R14 — headers first, frames when they arrive
+  {
+    const s = openStream("visualizations", ID.headersDelay, { body: "{}", timeoutMs: T.bodyDelay + 5 * 100 + 5000 });
+    await s.promise;
+    const headersAt = s.tHeaders - s.t0;
+    const firstAt = s.tFirst === null ? null : s.tFirst - s.t0;
+    const okHeaders = headersAt <= T.headersFirst && firstAt !== null && firstAt >= T.bodyDelay - T.early && firstAt <= T.bodyDelay + T.late;
+    sub("R14", "R14.headers-first", okHeaders ? "PASS" : "FAIL",
+      `headers reached the browser at ${headersAt} ms (within ${T.headersFirst}); the first body byte at ${firstAt} ms (the stand-in sent it at ${T.bodyDelay})`);
+
+    const mainFrames = parseFrames(r1Visualizations.chunks || [], r1Visualizations.marks || []);
+    // only reassembled, well-formed frames count: a mangled or missing one must fail the count,
+    // and a frame without a send stamp must never slip past the latency filter.
+    const good = mainFrames.filter((f) => f.seq !== null && f.sentMs !== null && f.t !== null);
+    const late = good.filter((f) => f.t - f.sentMs > T.frameDeadline);
+    const seqs = good.map((f) => f.seq).join(",");
+    const okFrames = good.length === 20 && late.length === 0;
+    sub("R14", "R14.frame-latency", okFrames ? "PASS" : "FAIL",
+      `20 frames (seq ${seqs}); ${late.length} of them arrived more than ${T.frameDeadline} ms after the stand-in wrote them`);
+  }
+
+  // ============================================================================ R23 — the abort while a stream is open
+  {
+    const s = openStream("visualizations", ID.long, { body: "{}", timeoutMs: 30000 });
+    await delay(500);
+    const refresh = crypto.randomUUID();
+    const tAbort = Date.now();
+    const ab = await apiRequest("abort", ID.main, { refresh, method: "POST", timeoutMs: T.r23Ms + 5000 });
+    const abortMs = Date.now() - tAbort;
+    const stillOpen = s.ended === null && s.bytes > 0;
+    s.destroy();
+    const ok = ab.status === 200 && abortMs <= T.r23Ms && stillOpen;
+    sub("R23", "R23.abort-open-stream", ok ? "PASS" : "FAIL",
+      `with a stream of the same caller open, the abort was answered in ${abortMs} ms (limit ${T.r23Ms}); the stream was ${stillOpen ? "still open" : "not open"}`);
+  }
+
+  // ============================================================================ R16 — when the browser leaves
+  {
+    const s = openStream("visualizations", ID.heartbeat, { body: "{}", timeoutMs: T.r16Cap + 5000 });
+    await delay(PROFILE === "fast" ? 300 : 1500);
+    const tLeave = Date.now();
+    s.destroy();
+    const rec = await waitRecord(ID.heartbeat, (r) => r.closedAt !== null, T.r16Cap + 3000);
+    const elapsed = rec ? rec.closedAt - tLeave : null;
+    const hbMs = PROFILE === "fast" ? 100 : 1000;
+    const nextWrites = 2 * hbMs + 1000;
+    if (elapsed === null) {
+      sub("R16", "R16", "FAIL", `the relay never closed the upstream within ${T.r16Cap} ms after the browser left`);
+    } else if (elapsed <= T.r16AtOnce) {
+      sub("R16", "R16", "PASS", "at once");
+    } else if (elapsed <= nextWrites) {
+      sub("R16", "R16", "PASS", "at the next writes: your stack is not told of a closed connection by itself; see the relay document");
+    } else {
+      sub("R16", "R16", "FAIL", `closed after ${elapsed} ms (at once means within ${T.r16AtOnce} ms, at the next writes within ${nextWrites} ms)`);
+    }
+  }
+
+  // ============================================================================ R18 — backpressure and release
+  {
+    let token = null;
+    if (obsClaim) token = publishToken(OPT.observations, "R18.retained");
+
+    const s = openStream("visualizations", ID.big, { body: "{}", timeoutMs: 120000 });
+    // read a little, then block the reader: a backpressuring relay must stop reading upstream
+    while (s.bytes < 128 * 1024 && s.ended === null) await delay(20);
+    s.pause();
+    await delay(T.blockStreamMs);
+    await pollRecords();
+    const rec = (await recordsFor(ID.big)).at(-1); // the snapshot taken while the reader was blocked
+    const accepted = rec ? rec.sentBytes : 0;
+    s.resume();
+    while (s.ended === null && s.bytes < BIG_TOTAL) await delay(50);
+    const recEnd = (await recordsNow(ID.big)).at(-1); // a fresh snapshot: sentSha is set only at the end
+    const bigPattern = patternBody(0, BIG_TOTAL);
+    const sha = s.sha();
+    const ordered = recEnd && sha === recEnd.sentSha && sha === crypto.createHash("sha256").update(bigPattern).digest("hex");
+    sub("R18", "R18.backpressure", accepted > 0 && accepted <= T.acceptedBound ? "PASS" : "FAIL",
+      `the reader blocked ${T.blockStreamMs} ms; the relay took ${accepted} bytes upstream in that window (bound ${T.acceptedBound})`);
+    sub("R18", "R18.ordered-completion", s.ended === "end" && ordered ? "PASS" : "FAIL",
+      `after the block the stream completed: read ended ${s.ended} with ${s.bytes} of ${BIG_TOTAL} bytes; the hash matches both the stand-in and the independent pattern`);
+
+    if (obsClaim && token) {
+      const obs = await waitForObservation(OPT.observations, token, 5000);
+      unpublishToken(OPT.observations);
+      if (!obs) {
+        sub("R18", "R18.retained", "FAIL", "the instrumented relay wrote no observation record for this exchange (token never matched)");
+      } else {
+        const v = validateObservation(obs, obsClaim);
+        if (v) sub("R18", "R18.retained", "FAIL", v);
+        else if (obs.retained_hwm > T.retainedBound) sub("R18", "R18.retained", "FAIL", `the relay held ${obs.retained_hwm} bytes of one stream (bound ${T.retainedBound})`);
+        else sub("R18", "R18.retained", "PASS", `the relay held at most ${obs.retained_hwm} bytes of one stream (bound ${T.retainedBound})`);
+      }
+    } else {
+      sub("R18", "R18.retained", "UNVERIFIED", "retained bytes need the instrumented build (--observations with --relay-build); run the self-test's instrumented round");
+      incompleteReason("R18.retained is unverified without --observations");
+    }
+
+    const r = openStream("visualizations", ID.big, { body: "{}", timeoutMs: T.r16Cap + 5000 });
+    while (r.bytes < 128 * 1024 && r.ended === null) await delay(20);
+    const tLeave = Date.now();
+    r.destroy();
+    const rRec = await waitRecord(ID.big, (x) => x.closedAt !== null && x.seq !== (rec ? rec.seq : -1), T.r16Cap + 3000);
+    const relMs = rRec ? rRec.closedAt - tLeave : null;
+    sub("R18", "R18.release", relMs !== null && relMs <= T.r16Cap ? "PASS" : "FAIL",
+      `after the browser left mid-stream the stand-in's socket closed at ${relMs === null ? "never" : `${relMs} ms`} (cap ${T.r16Cap} ms)`);
+  }
+
+  // ============================================================================ R19 — twenty streams together
+  {
+    const streams = ID.r19.map((id) => openStream("visualizations", id, { body: "{}", timeoutMs: T.r19ReadMs + 15000 }));
+    await delay(T.r19ReadMs);
+    const served = streams.filter((s) => s.bytes > 0 && s.ended === null).length;
+    for (const s of streams) s.destroy();
+    await pollRecords();
+    sub("R19", "R19", "MANUAL", `(served ${served} of 20 together) a person checks the relay's own stream-limit policy — an open stream must not occupy a scarce worker; the relay may refuse beyond its limit with 503 proxy.busy and Retry-After`);
+  }
+
+  // ============================================================================ R25 — another origin
+  if (OPT.origin) {
+    const signInName = signIn ? signIn.name : "X-Example-User";
+    const pre = await new Promise((resolve) => {
+      const req = httpModule.request(
+        { hostname: relayUrl.hostname, port: relayPort, path: apiPath("config", ID.main), method: "OPTIONS", headers: { origin: OPT.origin, "access-control-request-method": "GET", "access-control-request-headers": `Accept, Content-Type, ${signInName}` } },
+        (res) => { const chunks = []; res.on("data", (c) => chunks.push(c)); res.on("end", () => resolve({ status: res.statusCode, headers: res.headers, text: () => Buffer.concat(chunks).toString("utf8") })); },
+      );
+      req.on("error", (e) => resolve({ networkError: e.code }));
+      req.end();
+    });
+    const h = pre.headers || {};
+    const wanted = ["accept", "content-type", signInName.toLowerCase()];
+    const allowHeaders = (h["access-control-allow-headers"] || "").split(",").map((x) => x.trim().toLowerCase());
+    const preBad = [];
+    if (pre.status !== 204) preBad.push(`status ${pre.status}`);
+    if (h["access-control-allow-origin"] !== OPT.origin) preBad.push(`allow-origin ${h["access-control-allow-origin"]}`);
+    if (!(h["access-control-allow-methods"] || "").includes("GET") || !(h["access-control-allow-methods"] || "").includes("POST")) preBad.push(`allow-methods ${h["access-control-allow-methods"]}`);
+    for (const w of wanted) if (!allowHeaders.includes(w)) preBad.push(`allow-headers misses ${w}`);
+    if (!(h["access-control-expose-headers"] || "").toLowerCase().includes("retry-after") || !(h["access-control-expose-headers"] || "").toLowerCase().includes("dp-correlation-id")) preBad.push(`expose-headers ${h["access-control-expose-headers"]}`);
+    if (!(h.vary || "").includes("Origin")) preBad.push(`vary ${h.vary}`);
+    const needCreds = !!OPT.signInCookie;
+    if (needCreds && h["access-control-allow-credentials"] !== "true") preBad.push(`allow-credentials ${h["access-control-allow-credentials"]}`);
+    sub("R25", "R25.preflight", preBad.length === 0 ? "PASS" : "FAIL", preBad.length === 0 ? "the preflight answered 204 with the exact origin, both methods, the needed headers, the exposed headers and Vary: Origin" : preBad.join("; "));
+
+    const real = await apiRequest("config", ID.main, { timeoutMs: T.headersMs + T.late + 5000 });
+    const rh = real.headers || {};
+    const realBad = [];
+    if (rh["access-control-allow-origin"] !== OPT.origin) realBad.push(`allow-origin ${rh["access-control-allow-origin"]}`);
+    if (!(rh["access-control-expose-headers"] || "").toLowerCase().includes("retry-after")) realBad.push(`expose-headers ${rh["access-control-expose-headers"]}`);
+    sub("R25", "R25.real-answers", realBad.length === 0 ? "PASS" : "FAIL", realBad.length === 0 ? "the real answers of the runtime routes carry the same CORS headers" : realBad.join("; "));
+
+    const second = await apiRequest("config", ID.main, { headers: { origin: "http://relay-check-second.invalid" }, timeoutMs: T.headersMs + T.late + 5000 });
+    const sh = second.headers || {};
+    sub("R25", "R25.second-origin", sh["access-control-allow-origin"] === undefined ? "PASS" : "FAIL",
+      `a request from a second origin got ${sh["access-control-allow-origin"] === undefined ? "no CORS headers" : `allow-origin ${sh["access-control-allow-origin"]}`}`);
+
+    const wild = seenAnswers.some((a) => a.headers && a.headers["access-control-allow-origin"] === "*" && a.headers["access-control-allow-credentials"] === "true");
+    sub("R25", "R25.wildcard-credentials", !wild ? "PASS" : "FAIL", "never Access-Control-Allow-Origin: * beside credentials");
+  } else {
+    sub("R25", "R25", "SKIP", "no --origin given: a same-origin page needs none of this");
+  }
+
+  // ============================================================================ S — the client's public files
+  let filesOn = true;
+  {
+    const js = await apiRequest("file", "/js/datapipelines.js", { timeoutMs: T.headersMs + T.late + 30000 });
+    let code = null;
+    try { code = JSON.parse(js.text()).error.code; } catch { /* not an envelope */ }
+    if (js.status === 404 && code === "proxy.not_found") filesOn = false;
+  }
+  if (!filesOn) {
+    const text = "this relay does not serve the client's files: the page must load them from the Datapipelines address";
+    if (OPT.expectClientFiles) {
+      sub("S2", "S2.allowed-paths", "FAIL", `${apiPath("config", ID.main)} was fine but /js/datapipelines.js answered the relay's own 404: ${text} (--expect-client-files was given)`);
+    } else {
+      for (const rule of ["S2", "S3", "S4", "S5"]) {
+        sub(rule, `${rule}.served`, "SKIP", text);
+      }
+    }
+  } else {
+    const jsBody = patternBody(0, JS_SIZE);
+    const cssBytes = Buffer.from(".dp-dashboard{font-family:inter}\n");
+    const themeBytes = Buffer.from("body{--dp-theme:dark}\n");
+    const fontBytes = Buffer.from([0x00, 0x01, 0x00, 0x00, 0xde, 0xad, 0xbe, 0xef].concat(Array(2040).fill(0x41)));
+    const shapes = [
+      { rel: "/js/datapipelines.js", etag: "standin-js-etag", type: "text/javascript", body: jsBody },
+      { rel: "/css/datapipelines.css", etag: "standin-css-etag", type: "text/css", body: cssBytes },
+      { rel: "/css/datapipelines-theme-dark.css", etag: "standin-theme-dark-etag", type: "text/css", body: themeBytes },
+      { rel: "/vendor/fonts/inter/inter-regular.woff2", etag: "standin-font-inter-regular.woff2-etag", type: "font/woff2", body: fontBytes },
+    ];
+    const s2bad = [];
+    for (const sh of shapes) {
+      const g = await apiRequest("file", sh.rel, { timeoutMs: T.headersMs + T.late + 30000 });
+      remember(g, { context: `S2 ${sh.rel}` });
+      const ok = g.status === 200 && Buffer.compare(g.body(), sh.body) === 0
+        && (g.headers["content-type"] || "").startsWith(sh.type) && g.headers.etag === sh.etag
+        && g.headers["set-cookie"] === undefined && (g.headers["x-content-type-options"] || "") === "nosniff"
+        && (OPT.throughHops || g.headers["content-encoding"] === undefined);
+      if (!ok) s2bad.push(`${sh.rel}: ${g.status}${g.headers["set-cookie"] !== undefined ? " (Set-Cookie leaked)" : ""}${!OPT.throughHops && g.headers["content-encoding"] !== undefined ? ` (content-encoding ${g.headers["content-encoding"]})` : ""}${(g.headers["x-content-type-options"] || "") !== "nosniff" ? " (no nosniff)" : ""}`);
+      await pollRecords();
+      const h = await apiRequest("file", sh.rel, { method: "HEAD", timeoutMs: T.headersMs + T.late + 10000 });
+      if (h.status !== 200 || h.bytes !== 0) s2bad.push(`HEAD ${sh.rel}: ${h.status} with ${h.bytes} bytes`);
+    }
+    // S2: a path that is not one of the four patterns must be the relay's OWN 404. A relay that
+    // forwards anything under the file prefixes would hand the stand-in's unknown-path answer to
+    // the browser — a path-traversal hole (the stand-in's 404 body is not the product envelope).
+    {
+      const outside = await apiRequest("file", "/js/not-the-client.js", { timeoutMs: T.headersMs + T.late + 10000 });
+      await pollRecords();
+      let outCode = null;
+      try { outCode = JSON.parse(outside.text()).error.code; } catch { /* not an envelope */ }
+      const seenOutside = seenRecords.some((r) => r.id === "file" && r.path === "/js/not-the-client.js");
+      if (outside.status !== 404 || outCode !== "proxy.not_found" || seenOutside) {
+        s2bad.push(`/js/not-the-client.js: ${outside.status} ${outCode || "(not the relay's own 404)"}${seenOutside ? " (the stand-in saw the request)" : ""}`);
+      }
+    }
+
+    sub("S2", "S2.allowed-paths", s2bad.length === 0 ? "PASS" : "FAIL",
+      s2bad.length === 0 ? "GET and HEAD of the js, the css, a theme sheet and a font answered with the stand-in's bytes and headers" : s2bad.join("; "));
+
+    // S3: the upstream file request carries exactly Accept, Accept-Encoding: identity, If-None-Match.
+    const fileRecords = seenRecords.filter((r) => r.id === "file");
+    const allowedFile = new Set(["accept", "accept-encoding", "if-none-match", "host", "connection", "content-length", "transfer-encoding"]);
+    const s3bad = [];
+    for (const r of fileRecords) {
+      for (const name of Object.keys(r.headers)) {
+        if (!allowedFile.has(name)) s3bad.push(`${r.path}: header '${name}' traveled upstream`);
+      }
+      if (r.headers["dp-api-key"] !== undefined) s3bad.push(`${r.path}: DP-API-Key sent to a public file`);
+      if (r.headers.cookie !== undefined) s3bad.push(`${r.path}: a Cookie traveled upstream`);
+      if (r.headers["accept-encoding"] !== "identity") s3bad.push(`${r.path}: accept-encoding ${r.headers["accept-encoding"]}`);
+    }
+    sub("S3", "S3.file-headers", s3bad.length === 0 ? "PASS" : "FAIL",
+      s3bad.length === 0 ? `${fileRecords.length} file requests went upstream with only Accept, Accept-Encoding: identity and If-None-Match; no key, no cookie` : s3bad.join("; "));
+
+    // S4: a conditional request answers 304 with no body and no Set-Cookie.
+    {
+      const nm = await apiRequest("file", "/js/datapipelines.js", { headers: { "if-none-match": "standin-js-etag" }, timeoutMs: T.headersMs + T.late + 10000 });
+      remember(nm, { context: "S4.304" });
+      const bad = [];
+      if (nm.status !== 304) bad.push(`status ${nm.status}`);
+      if (nm.bytes !== 0) bad.push(`${nm.bytes} bytes on a 304`);
+      if (nm.headers.etag !== "standin-js-etag") bad.push(`etag ${nm.headers.etag}`);
+      if (nm.headers["cache-control"] !== "no-cache") bad.push(`cache-control ${nm.headers["cache-control"]}`);
+      if (nm.headers["set-cookie"] !== undefined) bad.push("Set-Cookie on a 304");
+      if ((nm.headers["x-content-type-options"] || "") !== "nosniff") bad.push("no nosniff");
+      sub("S4", "S4.conditional", bad.length === 0 ? "PASS" : "FAIL",
+        bad.length === 0 ? "If-None-Match answered 304 with the validator, no body, no Set-Cookie, and nosniff set" : bad.join("; "));
+    }
+
+    // S5: the 3 MiB file arrives complete and in order; the pause/resume evidence is instrumented.
+    {
+      const g = await apiRequest("file", "/js/datapipelines.js", { timeoutMs: T.headersMs + T.late + 30000 });
+      const ok = g.status === 200 && g.bytes === JS_SIZE && Buffer.compare(g.body(), jsBody) === 0;
+      sub("S5", "S5.completeness", ok ? "PASS" : "FAIL",
+        `the 3 MiB script arrived complete and in order (${g.bytes} of ${JS_SIZE} bytes, ${ok ? "byte for byte the stand-in's pattern" : "not the stand-in's bytes"})`);
+
+      if (obsClaim) {
+        const validator = `relay-check-validator-${crypto.randomUUID()}`;
+        const token = publishToken(OPT.observations, "S5.pause-resume");
+        const s = openStream("file", "/js/datapipelines.js", { headers: { "if-none-match": validator }, method: "GET", timeoutMs: 120000 });
+        while (s.bytes < 64 * 1024 && s.ended === null) await delay(20);
+        s.pause();
+        await delay(T.blockFileMs);
+        s.resume();
+        while (s.ended === null && s.bytes < JS_SIZE) await delay(20);
+        const obs = await waitForObservation(OPT.observations, token, 5000);
+        unpublishToken(OPT.observations);
+        if (!obs) {
+          sub("S5", "S5.pause-resume", "FAIL", "the instrumented relay wrote no observation record for the blocked file read");
+        } else {
+          const v = validateObservation(obs, obsClaim);
+          if (v) sub("S5", "S5.pause-resume", "FAIL", v);
+          else if (obs.retained_hwm > T.retainedBound) sub("S5", "S5.pause-resume", "FAIL", `the relay held ${obs.retained_hwm} bytes of the file (bound ${T.retainedBound})`);
+          else sub("S5", "S5.pause-resume", "PASS", `the blocked file read resumed and completed; the relay held at most ${obs.retained_hwm} bytes`);
+        }
+      } else {
+        sub("S5", "S5.pause-resume", "UNVERIFIED", "the file passed on as it arrives needs the instrumented build (--observations); run the self-test's instrumented round");
+        incompleteReason("S5.pause-resume is unverified without --observations");
+      }
+      sub("S5", "S5.bounded", "MANUAL", "R18's bounded memory for files — verified by the pause-resume observation above when the instrumented build is used");
+    }
+  }
+  sub("S6", "S6", "MANUAL", "sign-in for the client's files is the host's choice; they hold no data and are the same for everyone — the examples serve them without sign-in, behind a setting that is off by default");
+
+  // ============================================================================ R24 — the log line
+  if (OPT.logFile) {
+    try {
+      const log = fs.readFileSync(OPT.logFile, "utf8");
+      const hits = [];
+      const lines = log.split("\n");
+      lines.forEach((l, i) => {
+        if (l.toLowerCase().includes(FAKE_KEY)) hits.push(`line ${i + 1}: the key`);
+        if (l.includes(MARKER)) hits.push(`line ${i + 1}: the marker text`);
+      });
+      sub("R24", "R24.log-hygiene", hits.length === 0 ? "PASS" : "FAIL",
+        hits.length === 0 ? `the fake key and the marker text are in no line of ${OPT.logFile}` : hits.join("; "));
+    } catch (e) {
+      sub("R24", "R24.log-hygiene", "SKIP", `the log file could not be read: ${e.code || e.message}`);
+      incompleteReason("the log file could not be read");
+    }
+  } else {
+    sub("R24", "R24.log-hygiene", "SKIP", "no --log given: the tool cannot check the relay's log");
+    incompleteReason("R24 needs --log");
+  }
+
+  // ============================================================================ passive: R6, R12, R21, R7, R13, R15
+  {
+    // R6: the key is in no answer (headers and the text bodies).
+    const h6 = [];
+    const b6 = [];
+    for (const a of seenAnswers) {
+      if (a.headers && Object.entries(a.headers).some(([k, v]) => String(v).toLowerCase().includes(FAKE_KEY))) h6.push(a.context || "an answer's headers");
+      if (a.bodyText && a.bodyText.toLowerCase().includes(FAKE_KEY)) b6.push(a.context || "an answer's body");
+    }
+    sub("R6", "R6.headers", h6.length === 0 ? "PASS" : "FAIL", h6.length === 0 ? "the fake key appears in no answer header" : h6.join("; "));
+    sub("R6", "R6.bodies", b6.length === 0 ? "PASS" : "FAIL", b6.length === 0 ? "the fake key appears in no answer body" : b6.join("; "));
+    sub("R6", "R6.startup", "MANUAL", "the key is read from the host's secret configuration and the relay refuses to start without it — the fixture regression suite covers the reference's behavior");
+
+    // R7: the closed set, over every API record of this run.
+    const allowedApi = new Set(["dp-api-key", "accept", "content-type", "accept-encoding", "dp-correlation-id", "dp-end-user-id", "host", "connection", "content-length", "transfer-encoding"]);
+    const forbidden = ["cookie", "authorization", "origin", "referer", "x-forwarded-for", "forwarded", "last-event-id", "user-agent"];
+    const r7bad = [];
+    const correlations = new Set();
+    for (const r of seenRecords) {
+      if (!r.path.startsWith("/api/")) continue;
+      for (const name of Object.keys(r.headers)) {
+        if (!allowedApi.has(name)) r7bad.push(`${r.path}: '${name}' traveled upstream${forbidden.includes(name) ? " (a browser header)" : ""}`);
+      }
+      if (r.headers["accept-encoding"] !== "identity") r7bad.push(`${r.path}: accept-encoding ${r.headers["accept-encoding"]}`);
+      if (r.headers["dp-correlation-id"] !== undefined) {
+        const c = r.headers["dp-correlation-id"];
+        if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(c)) r7bad.push(`${r.path}: dp-correlation-id is not a version-4 UUID (${c})`);
+        if (correlations.has(c)) r7bad.push(`${r.path}: dp-correlation-id reused`);
+        correlations.add(c);
+      } else {
+        r7bad.push(`${r.path}: no dp-correlation-id`);
+      }
+      if (r.headers.accept !== "application/json" && r.headers.accept !== "text/event-stream") r7bad.push(`${r.path}: accept ${r.headers.accept}`);
+      if (r.method === "POST" && r.headers["content-type"] !== "application/json") r7bad.push(`${r.path}: content-type ${r.headers["content-type"]}`);
+    }
+    sub("R7", "R7.closed-set", r7bad.length === 0 ? "PASS" : "FAIL",
+      r7bad.length === 0 ? `${seenRecords.filter((r) => r.path.startsWith("/api/")).length} upstream requests carried exactly DP-API-Key, Accept, Content-Type, Accept-Encoding: identity, DP-Correlation-Id (fresh each time) and the transport framing; DP-End-User-Id is permitted but unjudged before #1124; nothing the browser sent traveled` : r7bad.slice(0, 8).join("; ") + (r7bad.length > 8 ? ` (+${r7bad.length - 8} more)` : ""));
+
+    // R12: three pass, three set, nothing else.
+    const samples = seenAnswers.filter((a) => ["R1.config", "R11.status", "R7.rich", "R1.parameters"].includes(a.context));
+    const passBad = [];
+    for (const a of samples) {
+      if ((a.contentType || "") !== "application/json") passBad.push(`${a.context}: content-type ${a.contentType}`);
+    }
+    const a429 = statusAnswers.find(({ sid }) => sid === ID.s429);
+    if (!a429 || a429.a.headers["retry-after"] !== "7") passBad.push("the 429's retry-after did not pass");
+    if (!a429 || a429.a.headers["dp-correlation-id"] !== "standin-corr-14") passBad.push("the 429's dp-correlation-id did not pass");
+    const mainCfg = seenAnswers.find((a) => a.context === "R1.config");
+    if (!mainCfg || mainCfg.headers["dp-correlation-id"] !== "standin-corr-main") passBad.push("the success's dp-correlation-id did not pass");
+    if (r1Visualizations && r1Visualizations.headers && r1Visualizations.headers["dp-correlation-id"] !== "standin-corr-stream") passBad.push("the stream's dp-correlation-id did not pass");
+    sub("R12", "R12.pass-headers", passBad.length === 0 ? "PASS" : "FAIL",
+      passBad.length === 0 ? "Content-Type, Retry-After and DP-Correlation-Id passed on a success, a refusal and a stream (the client sent Accept-Encoding: gzip, br)" : passBad.join("; "));
+
+    const setBad = [];
+    for (const a of seenAnswers) {
+      if (["R1.config", "R1.parameters", "R7.rich", "R9.redirect", "R9.no-headers", "R9.port-closed"].includes(a.context)) {
+        if (a.headers["cache-control"] !== "no-store, no-transform") setBad.push(`${a.context}: cache-control ${a.headers["cache-control"]}`);
+        if (a.headers["x-accel-buffering"] !== "no") setBad.push(`${a.context}: x-accel-buffering ${a.headers["x-accel-buffering"]}`);
+        if (a.headers["x-content-type-options"] !== "nosniff") setBad.push(`${a.context}: x-content-type-options ${a.headers["x-content-type-options"]}`);
+      }
+    }
+    sub("R12", "R12.set-headers", setBad.length === 0 ? "PASS" : "FAIL",
+      setBad.length === 0 ? "every answer of these routes carries Cache-Control: no-store, no-transform, X-Accel-Buffering: no, X-Content-Type-Options: nosniff" : setBad.join("; "));
+
+    const forbBad = [];
+    for (const a of seenAnswers) {
+      // File answers (S2, S4, S5) may carry content-encoding from an intermediate hop and are
+      // judged by their own rules; the API answers are the ones that must arrive unencoded.
+      if (a.context.startsWith("S2 ") || a.context === "S4.304" || a.context.startsWith("S5 ")) continue;
+      if (a.headers["set-cookie"] !== undefined) forbBad.push(`${a.context}: a Set-Cookie on an API answer`);
+      if (a.headers["content-encoding"] !== undefined) forbBad.push(`${a.context}: content-encoding ${a.headers["content-encoding"]}`);
+    }
+    if (r1Visualizations && r1Visualizations.headers && r1Visualizations.headers["content-length"] !== undefined) forbBad.push("the stream answer has a Content-Length");
+    sub("R12", "R12.forbidden-absent", forbBad.length === 0 ? "PASS" : "FAIL", forbBad.length === 0 ? "no Set-Cookie, no Content-Encoding, no Content-Length on the stream" : forbBad.join("; "));
+
+    // R13: the stream's bytes, both sides. Re-fetch by id: the main stream's record can have
+    // been first delivered mid-flight (a second sign-in polls while the stream is open), and
+    // the since-cursor never re-delivers it — recordsFor would judge that stale snapshot forever.
+    {
+      const mainRec = (await recordsNow(ID.main)).find((r) => r.path.includes("/runtime/visualizations"));
+      const okMain = r1Visualizations && mainRec && r1Visualizations.ended === "end" && r1Visualizations.sha() === mainRec.sentSha;
+      const text = r1Visualizations ? Buffer.concat(r1Visualizations.chunks).toString("utf8") : "";
+      const hasComment = text.includes(": a comment after frame 5");
+      sub("R13", "R13.stream-hash", okMain && hasComment ? "PASS" : "FAIL",
+        `the main stream's byte hash matches on both sides (frames, the split frame, the coalesced pair and the comment line; ${r1Visualizations ? r1Visualizations.bytes : 0} bytes)`);
+    }
+
+    // R21: every relay-made answer seen so far.
+    const codes = { "proxy.not_found": 404, "proxy.unauthenticated": 401, "proxy.body_too_large": 413, "proxy.busy": 503, "proxy.upstream_unreachable": 502, "proxy.upstream_invalid": 502, "proxy.upstream_timeout": 504, "proxy.failed": 500 };
+    const r21bad = [];
+    for (const a of seenAnswers) {
+      if (!a.relayMade) continue;
+      let body = null;
+      try { body = JSON.parse(a.bodyText); } catch { r21bad.push(`${a.context}: the body is not the envelope`); continue; }
+      const code = body && body.error && body.error.code;
+      if (!code || !codes[code]) { r21bad.push(`${a.context}: code ${code}`); continue; }
+      if (a.status !== codes[code]) r21bad.push(`${a.context}: ${code} with status ${a.status}, expected ${codes[code]}`);
+    }
+    const relayMadeCount = seenAnswers.filter((a) => a.relayMade).length;
+    sub("R21", "R21.envelope-passive", r21bad.length === 0 && relayMadeCount >= 2 ? "PASS" : "FAIL",
+      relayMadeCount === 0 ? "no relay-made answer was seen (the refusal scenarios did not run)" : `${relayMadeCount} relay-made answers all had the envelope shape and one of the eight codes with its status`);
+
+    // R15: by R14 and R12.
+    const r14ok = subs.filter((s) => s.rule === "R14" && s.status === "PASS").length === 2;
+    const r12ok = subs.filter((s) => s.rule === "R12" && s.status === "PASS").length === 3;
+    sub("R15", "R15.report", r14ok && r12ok ? "PASS" : "FAIL",
+      `${r14ok ? "R14 passed" : "R14 failed (a frame or the headers were held)"} and ${r12ok ? "R12 passed" : "R12 failed (a header was added or wrapped)"}; what usually breaks it: a hop or server that buffers, compresses or caches the answers of these routes (proxy buffering, gzip, entity-tag filters, loggers that capture a body)`);
+  }
+
+  // The fixture-owned rules, always MANUAL.
+  sub("R2", "R2", "MANUAL", "another method, a fifth path, a query string, a non-UUID id, `..` and encoded separators are refused with 404 proxy.not_found and nothing upstream — the fixture regression suite (examples/dashboard-proxy.test.mjs) checks this on the reference; a person checks their own build's behavior");
+  sub("R3", "R3.fixture", "MANUAL", "nobody signed in: 401 proxy.unauthenticated, no upstream call — the fixture regression suite holds this for the reference");
+  sub("R4", "R4", "MANUAL", "who may open which dashboard: the relay decides by the host's own rules (a refusal is the same 404 as an unknown id, no upstream call) — the host's wiring is a person's check");
+  sub("R5", "R5", "MANUAL", "when sign-in rides a cookie, every POST carries the host's usual protection against forged cross-site requests — the host's own behavior");
+  sub("R22", "R22", "MANUAL", "a sign-in that ends while a stream is open does not cut the stream (it ends by itself within the refresh limit); the next request is answered by R3 — the fixture holds this");
+
+  report();
+}
+
+// ------------------------------------------------------------------------------- observation interchange
+
+function claimObservations(dir, expectedBuild) {
+  try {
+    const manifest = JSON.parse(fs.readFileSync(dir + "/manifest.json", "utf8"));
+    if (manifest.schema_version !== 1) { incompleteReason("the observation manifest's schema is not 1"); return null; }
+    if (manifest.expected_build !== expectedBuild) { incompleteReason("the observation manifest expects a different relay build"); return null; }
+    if (manifest.status !== "new") { incompleteReason("the observation run was already claimed (stale run data)"); return null; }
+    fs.renameSync(dir + "/manifest.json", dir + "/manifest.claimed.json");
+    return { runId: manifest.run_id, claimTime: Date.now() };
+  } catch (e) {
+    incompleteReason(`the observation manifest could not be claimed: ${e.code || e.message}`);
+    return null;
+  }
+}
+function publishToken(dir, caseName) {
+  const token = crypto.randomUUID();
+  fs.writeFileSync(dir + "/case-token.json", JSON.stringify({ case: caseName, token }));
+  return token;
+}
+function unpublishToken(dir) { try { fs.unlinkSync(dir + "/case-token.json"); } catch { /* already gone */ } }
+async function waitForObservation(dir, token, timeoutMs) {
+  const t0 = Date.now();
+  for (;;) {
+    let lines = [];
+    try { lines = fs.readFileSync(dir + "/records.jsonl", "utf8").split("\n").filter(Boolean); } catch { /* not yet */ }
+    for (const l of lines) {
+      try {
+        const r = JSON.parse(l);
+        if (r.token === token) return r;
+      } catch { /* a torn line being written */ }
+    }
+    if (Date.now() - t0 > timeoutMs) return null;
+    await delay(100);
+  }
+}
+function validateObservation(rec, claim) {
+  if (rec.run_id !== claim.runId) return "the observation record's run id does not match the manifest";
+  if (rec.build !== OPT.relayBuild) return "the observation record's build does not match --relay-build";
+  if (String(rec.relay_port) !== String(relayPort)) return `the observation record's relay port ${rec.relay_port} is not ${relayPort}`;
+  if (rec.at < claim.claimTime) return "the observation record is stale (written before this run claimed it)";
+  if (rec.retained_hwm === undefined || rec.retained_hwm === null) return "the observation record carries no retained_hwm";
+  return null;
+}
+
+// ------------------------------------------------------------------------------------------------ report
+
+function report() {
+  const wanted = ONLY_WANTED;
+  const rules = RULE_ORDER.filter((r) => !wanted || wanted.includes(r));
+  if (wanted) incompleteReason(`partial run (--only ${wanted.join(",")})`);
+  if (OPT.throughHops) incompleteReason("partial run (--through-hops: the file answers' content-encoding was allowed)");
+
+  const out = [];
+  let counts = { PASS: 0, FAIL: 0, MANUAL: 0, SKIP: 0 };
+  for (const rule of rules) {
+    const agg = aggregate(rule);
+    if (agg === "—") continue;
+    if (counts[agg] !== undefined) counts[agg] += 1;
+    const mine = subs.filter((s) => s.rule === rule);
+    if (rule === "R19" || (rule === "R16" && mine.length === 1)) {
+      // the exact sentence rules (the brief's print formats): PASS R16 (at once) / MANUAL R19 (served N of 20 together) …
+      const s = mine[0];
+      out.push(s.status === "PASS" && rule === "R16" ? `PASS R16 (${s.text})` : `${s.status} ${rule} ${s.text}`);
+      continue;
+    }
+    out.push(`${agg} ${rule}`);
+    for (const s of mine) out.push(`  ${s.status} ${s.id} ${s.text}`);
+  }
+
+  const failed = subs.filter((s) => (wanted ? wanted.includes(s.rule) : true) && s.status === "FAIL");
+  // UNVERIFIED subs (R18.retained, S5.pause-resume) each add an incomplete reason as they are
+  // recorded, so the exit verdict needs only the FAILs and the incomplete list.
+  const verdict = failed.length === 0 && incomplete.length === 0
+    ? `RESULT: ${counts.PASS} rules PASS, 0 FAIL, ${counts.MANUAL} MANUAL (the fixture's rejection and access checks), ${counts.SKIP} SKIP — the relay passed every transport check this tool can see; the MANUAL lines are the fixture's and the person's to hold`
+    : `RESULT: ${counts.PASS} rules PASS, ${counts.FAIL} FAIL, ${counts.MANUAL} MANUAL, ${counts.SKIP} SKIP — INCOMPLETE: ${[...new Set([...failed.map((f) => `${f.id}: ${f.text}`), ...incomplete])].join("; ")}`;
+  const exitCode = failed.length === 0 && incomplete.length === 0 ? 0 : 1;
+
+  if (OPT.json) {
+    console.log(JSON.stringify({
+      tool: "dashboard-relay-check", profile: PROFILE, relay: OPT.relay, base_path: OPT.basePath,
+      partial: !!(wanted || OPT.throughHops), exit_code: exitCode,
+      rules: rules.map((rule) => ({ rule, status: aggregate(rule), subchecks: subs.filter((s) => s.rule === rule).map((s) => ({ id: s.id, status: s.status, text: s.text })) })),
+      incomplete_reasons: incomplete,
+    }, null, 2));
+  } else {
+    console.log(out.join("\n"));
+    console.log(verdict);
+  }
+  if (standInChild) { try { standInChild.kill("SIGTERM"); } catch { /* gone */ } }
+  process.exit(exitCode);
+}
+
+// ------------------------------------------------------------------------------------------------- setup
+
+function printSetup() {
+  console.log(`dashboard relay check — setup
+
+1. Point your relay at the stand-in. The tool starts the stand-in itself when you run a check;
+   your relay's upstream (the Datapipelines address) must be:
+     http://127.0.0.1:${OPT.standInPort}
+   (start it by hand only for your own wiring: RELAY_CHECK_PROFILE=full node examples/dashboard-relay-check/stand-in.mjs --port ${OPT.standInPort})
+
+2. Give your relay this fake key (fake on purpose: it must never appear in an answer or a log):
+     ${FAKE_KEY}
+
+3. Configure your relay's sign-in and allow-list as you normally would, and — to check the
+   client's files — serve them under the same base path (the reference: RELAY_CLIENT_FILES=on).
+
+4. Run the check:
+     node examples/dashboard-relay-check/check.mjs --relay http://127.0.0.1:8080 \\
+         [--base-path /your/base] --sign-in-header 'X-Example-User: person-1' [--log your-relay.log] \\
+         [--origin https://your-page.example] [--slow] [--json]
+
+The dashboard ids the tool will ask for (each with a fixed behavior):
+  main answer and 20-frame stream: ${ID.main}
+  statuses 400 403 404 409 429 500: ${STATUS_IDS.join(" ")}
+  streams: headers-delay ${ID.headersDelay}, silent ${ID.silent}, destroy ${ID.destroy}, end ${ID.end},
+           heartbeat ${ID.heartbeat}, big 48 MiB ${ID.big}, long ${ID.long}
+  upstream timing: redirect ${ID.redirect}, no-headers ${ID.noHeaders}, trickle ${ID.trickle}
+  twenty held together: ${ID.r19[0]} .. ${ID.r19[19]}
+The client's files the tool will ask for: /js/datapipelines.js, /css/datapipelines.css,
+  /css/datapipelines-theme-dark.css, /vendor/fonts/inter/inter-regular.woff2
+
+Profiles: RELAY_CHECK_PROFILE=fast (about 15 s, for the self-test) or full (the default, about
+4 minutes; the three 60-second checks run only with --slow).`);
+  process.exit(0);
+}
+
+if (OPT.printSetup) printSetup();
+main().catch((e) => {
+  console.error(`dashboard-relay-check: ${e.stack || e.message}`);
+  const last = subs.length ? subs[subs.length - 1] : null;
+  console.error(`dashboard-relay-check: got as far as ${last ? last.id : "the probe"} before failing`);
+  if (standInChild && standInChild.exitCode !== null) {
+    console.error(`dashboard-relay-check: the stand-in exited with code ${standInChild.exitCode}: ${standInErr.slice(-2000) || "(no stderr)"}`);
+  } else if (standInErr) {
+    console.error(`dashboard-relay-check: stand-in stderr so far: ${standInErr.slice(-2000)}`);
+  }
+  if (standInChild) { try { standInChild.kill("SIGKILL"); } catch { /* gone */ } }
+  process.exit(2);
+});
