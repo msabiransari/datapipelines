@@ -19,6 +19,7 @@
 
 import http from "node:http";
 import https from "node:https";
+import net from "node:net";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import { spawn } from "node:child_process";
@@ -37,7 +38,7 @@ function usage(msg) {
       [--sign-in-cookie 'name=value'] [--anti-forgery-header 'Name: value']
       [--origin <origin>] [--log <file>]
       [--only R14,R16] [--slow] [--through-hops] [--json]
-      [--expect-client-files] [--expect-pending-connect]
+      [--expect-client-files] [--expect-pending-connect <host:port>]
       [--stand-in-tls-cert <pem> --stand-in-tls-key <pem>]
       [--observations <dir> --relay-build <sha256>]`);
   process.exit(2);
@@ -72,7 +73,7 @@ const OPT = {
   throughHops: argFlag("--through-hops"),
   json: argFlag("--json"),
   expectClientFiles: argFlag("--expect-client-files"),
-  expectPendingConnect: argFlag("--expect-pending-connect"),
+  expectPendingConnect: argValue("--expect-pending-connect"),
   standInTlsCert: argValue("--stand-in-tls-cert"),
   standInTlsKey: argValue("--stand-in-tls-key"),
   observations: argValue("--observations"),
@@ -82,6 +83,13 @@ if (OPT.basePath && !OPT.basePath.startsWith("/")) usage("--base-path must start
 if (OPT.standInTlsCert !== undefined && OPT.standInTlsKey === undefined) usage("--stand-in-tls-cert also needs --stand-in-tls-key");
 if (OPT.standInTlsKey !== undefined && OPT.standInTlsCert === undefined) usage("--stand-in-tls-key also needs --stand-in-tls-cert");
 if (OPT.expectPendingConnect && OPT.throughHops) usage("--expect-pending-connect is an upstream-reachability probe; it cannot combine with --through-hops");
+if (OPT.expectPendingConnect) {
+  const i = OPT.expectPendingConnect.lastIndexOf(":");
+  const port = i === -1 ? NaN : Number(OPT.expectPendingConnect.slice(i + 1));
+  if (!Number.isInteger(port) || port < 1 || port > 65535 || i < 1) {
+    usage("--expect-pending-connect needs <host:port> — the address the relay's upstream should be stuck dialing");
+  }
+}
 if (OPT.observations && !OPT.relayBuild) usage("--observations also needs --relay-build <sha256>");
 if (!OPT.printSetup && !OPT.relay) usage("--relay is required (or --print-setup)");
 // D7: the tool never needs a real dashboard key. A dpk_-shaped value pasted into any sign-in
@@ -305,6 +313,7 @@ function openStream(route, id, opts) {
   ctl.promise = new Promise((resolve) => {
     const t0 = Date.now();
     ctl.t0 = t0;
+    const settle = (ended, errCode) => { if (ctl.ended) return; ctl.ended = ended; ctl.errCode = errCode || null; ctl.tEnd = Date.now(); resolve(ctl); };
     const req = httpModule.request(
       { hostname: relayUrl.hostname, port: relayPort, path: pathname, method, headers },
       (res) => {
@@ -320,14 +329,17 @@ function openStream(route, id, opts) {
           ctl.chunks.push(c); ctl.marks.push(t); ctl.bytes += c.length; hash.update(c);
         });
         ctl.sha = () => hash.digest("hex");
-        const settle = (ended, errCode) => { if (ctl.ended) return; ctl.ended = ended; ctl.errCode = errCode || null; ctl.tEnd = Date.now(); resolve(ctl); };
         res.on("end", () => settle("end"));
         res.on("aborted", () => settle("error", "aborted"));
         res.on("error", (e) => settle("error", e.code || e.message));
         res.on("close", () => { if (!ctl.ended && !res.readableEnded) settle("error", "closed"); });
-        if (o.timeoutMs) req.setTimeout(o.timeoutMs, () => { settle("timeout", "timeout"); req.destroy(); });
       },
     );
+    // The idle budget must cover the wait BEFORE the answer too: arming it only from the
+    // response callback (r2) left a relay that never answers holding the stream open forever,
+    // hanging the whole check. Stream writes reset the idle clock, so the legitimate gaps
+    // (heartbeats, the r19 read) stay far inside the +10 s slack every caller budgets.
+    if (o.timeoutMs) req.setTimeout(o.timeoutMs, () => { settle("timeout", "timeout"); req.destroy(); });
     req.on("error", (e) => { ctl.networkError = e.code || e.message; ctl.ended = "error"; resolve(ctl); });
     ctl.destroy = () => { try { req.destroy(); } catch { /* already gone */ } };
     if (o.body !== undefined && o.body !== null) req.end(o.body); else req.end();
@@ -375,6 +387,7 @@ let controlPort = 0;
 let lastSeq = 0;
 let runStartedAt = 0;
 let filesOn = true; // S-files: does this relay serve the client's files? (set by the probe)
+let obsActive = false; // R18/S5: the observation run was claimed (set by main once claimObservations agrees)
 const seenRecords = [];
 
 async function startStandIn() {
@@ -463,6 +476,24 @@ async function waitRecord(id, pred, timeoutMs) {
 
 // -------------------------------------------------------------------------------------------------- main
 
+// C4: the checker's own dial for --expect-pending-connect. The probe is only an honest
+// measurement if the declared address really is a black hole — dials to it stay pending, never
+// connect and never refuse — and that is a fact this tool can establish directly instead of
+// trusting the declaration. Resolves {state: "connected" | "errored" | "pending", code} within
+// the grace and destroys the socket either way.
+function dialOutcome(addr, graceMs) {
+  const i = addr.lastIndexOf(":");
+  const host = addr.slice(0, i);
+  const port = Number(addr.slice(i + 1));
+  return new Promise((resolve) => {
+    const s = net.connect({ host, port });
+    const done = (state, code) => { try { s.destroy(); } catch { /* already gone */ } resolve({ state, code: code || null }); };
+    s.once("connect", () => done("connected"));
+    s.once("error", (e) => done("errored", e.code || e.message));
+    setTimeout(() => done("pending"), graceMs);
+  });
+}
+
 // Exit 2 for a setup problem that stops the run before any rule could be checked. The stand-in
 // is already running by the time main() reaches its first exchange, so it is stopped here too —
 // a bare process.exit would leave it behind as an orphan.
@@ -488,7 +519,10 @@ function envelopeDiff(u, b) {
     if (typeof be[m] !== "string" || be[m] === "") bad.push(`error.${m} is not a non-empty string on the browser side`);
   }
   if (be.doc_url !== undefined && typeof be.doc_url !== "string") bad.push("error.doc_url is not a string");
-  const allowedError = new Set(["code", "message", "details", "user_message", "doc_url", "correlation_id"]);
+  // correlation_id is deliberately NOT allowed here: the reference relay never writes it
+  // inside the error object (it rides the log line and the outer body member of success
+  // answers), so a member appearing there is a fabricated one (the r20-extra-member plant).
+  const allowedError = new Set(["code", "message", "details", "user_message", "doc_url"]);
   for (const k of Object.keys(be)) if (!(k in ue) && !allowedError.has(k)) bad.push(`error member '${k}' appeared that the stand-in did not send`);
   for (const k of Object.keys(ue)) if (!(k in be) && !["user_message", "doc_url"].includes(k)) bad.push(`error member '${k}' did not arrive`);
   for (const k of Object.keys(b)) if (k !== "error" && k !== "schema_version" && k !== "correlation_id" && !(k in u)) bad.push(`body member '${k}' appeared that the stand-in did not send`);
@@ -506,8 +540,23 @@ async function main() {
   }
 
   // ---- probe: is the relay there, and is sign-in resolvable?
-  const probe = await apiRequest("config", ID.main, { timeoutMs: T.headersMs + T.late + 5000 });
-  if (probe.networkError) {
+  // In probe mode the checker dials the declared address itself (a black hole is a fact the
+  // tool can check: the dial must stay pending), and the probe fetch is bounded by the connect
+  // ceiling plus a margin — a relay that never abandons the dial never answers, and the fetch
+  // itself must not hang the run (apiRequest's timeout only arms once a response arrives).
+  const probeAddr = OPT.expectPendingConnect || null;
+  const probeBound = probeAddr ? T.connectMs + T.late + 2000 : T.headersMs + T.late + 5000;
+  const probeDial = probeAddr ? dialOutcome(probeAddr, T.connectMs + T.late + 1000) : null;
+  const probeT0 = Date.now();
+  const probe = await Promise.race([
+    apiRequest("config", ID.main, { timeoutMs: probeBound }),
+    delay(probeBound + 2000).then(() => ({
+      networkError: "timeout", t0: probeT0, tEnd: Date.now(), ended: "error", status: 0, headers: {},
+      chunks: [], marks: [], bytes: 0, sha: null, errCode: "timeout",
+      body: () => Buffer.alloc(0), text: () => "",
+    })),
+  ]);
+  if (probe.networkError && !probeAddr) {
     die(`dashboard-relay-check: could not reach the relay at ${OPT.relay}: ${probe.networkError}`);
   }
   if (!OPT.expectPendingConnect) await pollRecords();
@@ -523,17 +572,50 @@ async function main() {
     die(`dashboard-relay-check: the relay answered 404 proxy.not_found for ${apiPath("config", ID.main)} — check --base-path`);
   }
 
-  // --expect-pending-connect: the relay's upstream points at an address that never answers (a
-  // black hole, not a closed port — a closed port refuses instantly). The probe's 502 arrival
-  // time IS the connect deadline; this mode reports that one check and stops.
-  if (OPT.expectPendingConnect) {
-    if (probe.status === 200) {
-      die(`dashboard-relay-check: the relay answered 200 — point its upstream at an address that never answers before using --expect-pending-connect`);
+  // --expect-pending-connect: the relay's upstream points at an address that never answers. The
+  // dial's outcome is judged first: the declared address must be a black hole (the checker's own
+  // dial to it stays pending) — an address that answers, or a closed port that refuses instantly,
+  // is the wrong fixture and the probe says so instead of measuring. Only then is the 502's
+  // arrival time read as the connect deadline; this mode reports that one check and stops.
+  if (probeAddr) {
+    const dial = await probeDial;
+    if (dial.state === "connected") {
+      sub("R9", "R9.connect-timer", "FAIL",
+        "the address answers — point --expect-pending-connect at an address that never answers (a black hole, not a closed port)");
+      incompleteReason("the run stopped after the connect-deadline probe (--expect-pending-connect)");
+      return report();
+    }
+    if (dial.state === "errored") {
+      sub("R9", "R9.connect-timer", "FAIL",
+        `the address refused the connection (code ${dial.code}) — a closed port is not a black hole; the connect ceiling needs an upstream that stays pending`);
+      incompleteReason("the run stopped after the connect-deadline probe (--expect-pending-connect)");
+      return report();
     }
     const elapsed = probe.tEnd - probe.t0;
-    const inWindow = elapsed >= T.connectMs - T.early && elapsed <= T.connectMs + T.late;
-    sub("R9", "R9.connect-timer", probe.status === 502 && probeCode === "proxy.upstream_unreachable" && inWindow ? "PASS" : "FAIL",
-      `the upstream never answered; the relay gave up at ${elapsed} ms (expected ${T.connectMs} ± ${T.early}/${T.late}) with ${probe.status} ${probeCode || "(no envelope)"}`);
+    const floor = T.connectMs - T.early;
+    const ceiling = T.connectMs + T.late;
+    const envelopeOk = probe.status === 502 && probeCode === "proxy.upstream_unreachable";
+    let status;
+    let text;
+    if (probe.networkError) {
+      // The checker's own dial is still pending but the relay held its dial past the bound: the
+      // deadline is not doing its job.
+      status = "FAIL";
+      text = `the relay never gave up within ${probeBound} ms — the connect deadline looks removed (the checker's own dial to ${probeAddr} is still pending)`;
+    } else if (envelopeOk && elapsed >= floor && elapsed <= ceiling) {
+      status = "PASS";
+      text = `the upstream never answered; the relay gave up at ${elapsed} ms (expected ${T.connectMs} ± ${T.early}/${T.late}) with 502 proxy.upstream_unreachable; the checker's own dial to ${probeAddr} is still pending`;
+    } else if (envelopeOk && elapsed < floor) {
+      status = "FAIL";
+      text = `the upstream never answered; the relay gave up at ${elapsed} ms, too early for the ${T.connectMs} ms ceiling (± ${T.early}/${T.late}) — the deadline looks configured too short`;
+    } else if (envelopeOk) {
+      status = "FAIL";
+      text = `the upstream never answered; the relay gave up at ${elapsed} ms, too late for the ${T.connectMs} ms ceiling (± ${T.early}/${T.late}) — the deadline looks configured too long`;
+    } else {
+      status = "FAIL";
+      text = `the relay answered ${probe.status} ${probeCode || "(no envelope)"} — this mode needs it to abandon the pending upstream with 502 proxy.upstream_unreachable`;
+    }
+    sub("R9", "R9.connect-timer", status, text);
     incompleteReason("the run stopped after the connect-deadline probe (--expect-pending-connect)");
     return report();
   }
@@ -557,6 +639,7 @@ async function main() {
   // The observation run is claimed once for the whole run; R18.retained, R18.release and
   // S5.pause-resume share it (a second claim would find the manifest already renamed and fail).
   const obsClaim = OPT.observations ? claimObservations(OPT.observations, OPT.relayBuild) : null;
+  obsActive = !!obsClaim; // the report's mandatory list grows to the observation-gated trio
 
   // ===================================================================== the exchanges of this run
   // C5: the checks below are grouped into named exchanges. An unscoped run performs them all;
@@ -581,7 +664,7 @@ async function main() {
     { key: "R25", rules: ["R25"], deps: [] },
     { key: "S-files", rules: ["S2", "S3", "S4", "S5"], deps: [] },
   ];
-  const HOPS_KEYS = new Set(["R1-routes", "mainStream", "R11-statuses", "R14", "R16"]);
+  const HOPS_KEYS = new Set(["R1-routes", "mainStream", "R11-statuses", "R14", "R9R10", "R16"]);
   const RUNS = new Set();
   for (const x of EXCHANGES) {
     const on = OPT.throughHops
@@ -749,19 +832,31 @@ async function main() {
 
   // R9.no-headers + R10 are slow-gated (brief line 66).
   async function runNoHeaders() {
-    const a = await apiRequest("config", ID.noHeaders, { timeoutMs: T.headersMs + T.late + 10000 });
+    // C4: the stimulus is a STREAM on the visualizations route. Only the relay's headers
+    // deadline can cut a stream that has not answered yet — the answer deadline arms on the
+    // upstream's response and the silence limit on its last byte — so a short answer timer can
+    // no longer satisfy this check (the r2 config-route stimulus let it through).
+    const s = openStream("visualizations", ID.noHeaders, { body: "{}", timeoutMs: T.headersMs + T.late + 10000 });
+    await s.promise;
     await pollRecords();
     const rec = (await recordsFor(ID.noHeaders)).at(-1);
     let code = null;
-    try { code = JSON.parse(a.text()).error.code; } catch { /* not an envelope */ }
+    try { code = JSON.parse(Buffer.concat(s.chunks).toString("utf8")).error.code; } catch { /* not an envelope */ }
     // C4: the browser-side clock includes the answer's travel back; the stand-in's own clock
     // (request open to request close) is the honest measurement of when the relay cut.
     const cutAt = rec && rec.mono != null && rec.closedMono != null ? rec.closedMono - rec.mono : null;
     const inWindow = cutAt !== null && cutAt >= T.headersMs - T.early && cutAt <= T.headersMs + T.late;
-    const ok = a.status === 504 && code === "proxy.upstream_timeout" && rec && rec.answerStatus === null && inWindow;
+    const answered = s.status !== null && s.status !== undefined;
+    const ok = answered && s.status === 504 && code === "proxy.upstream_timeout" && rec && rec.answerStatus === null && inWindow;
     sub("R9", "R9.no-headers", ok ? "PASS" : "FAIL",
-      `the stand-in accepted and never answered; the relay cut at ${cutAt === null ? "?" : cutAt} ms (expected ${T.headersMs} ± ${T.early}/${T.late}) with ${a.status} ${code || "(no envelope)"}`);
-    remember(a, { context: "R9.no-headers", relayMade: true });
+      answered
+        ? `the stand-in accepted and never answered; the relay cut at ${cutAt === null ? "?" : cutAt} ms (expected ${T.headersMs} ± ${T.early}/${T.late}) with ${s.status} ${code || "(no envelope)"}`
+        : `the stand-in accepted and never answered; the relay never cut within ${T.headersMs + T.late} ms — the headers deadline is gone`);
+    // No answer, nothing to remember: a remembered null-status pseudo-answer would trip R21's
+    // envelope walk, which only ever wants real relay answers.
+    if (answered) {
+      remember(s, { context: "R9.no-headers", relayMade: true, bodyText: code !== null ? Buffer.concat(s.chunks).toString("utf8") : null });
+    }
   }
   async function runTrickle() {
     const a = await apiRequest("parameters", ID.trickle, { body: "{}", timeoutMs: T.answerMs + T.late + 10000 });
@@ -828,37 +923,67 @@ async function main() {
     sub("R9", "R9.port-closed", closed.status === 502 && closedCode === "proxy.upstream_unreachable" && reopened.status === 200 ? "PASS" : "FAIL",
       `with the stand-in's port closed: ${closed.status} ${closedCode || "(no envelope)"}, and after it returned the relay answered ${reopened.status}`);
     remember(closed, { context: "R9.port-closed", relayMade: true });
-    // R9.tls and R9.connect-timer are judged from the relay's own observation records when the
-    // run claims them. The dial ceiling itself is measured directly by --expect-pending-connect
-    // (that mode reports it and stops before reaching here); the certificate-refusal path is
-    // the fixture's to hold. The fast profile never judges these two even with observations
-    // (they are not mandatory there); the full profile judges them and demands a verdict.
+    // R9.tls is judged from the relay's own observation records when the run claims them — but
+    // only from records this run can bind to a request it saw the answer of: a record's
+    // correlation id has to appear on an upstream request the stand-in recorded, or in a line of
+    // the relay's own log for this run. A shape-perfect record bound to nothing (stale, another
+    // relay's, or written by hand) is not judgeable evidence (D2). R9.connect-timer's ceiling is
+    // measured by --expect-pending-connect alone — that mode reports it and stops before
+    // reaching here — so without it the full profile stays honestly unverified: a completed dial
+    // proves a timer exists but says nothing about the ceiling. The fast profile never judges
+    // these two even with observations (they are not mandatory there).
+    await pollRecords();
     const obsRecs = readObservationRecords();
     if (obsRecs !== null && PROFILE === "full") {
-      const events = [];
-      for (const r of obsRecs) if (Array.isArray(r.events)) events.push(...r.events);
-      const tlsOk = events.filter((e) => e && e.ev === "tls_verified");
-      const tlsBad = events.filter((e) => e && e.ev === "tls_refused");
+      const seenCorrelations = new Set();
+      for (const r of seenRecords) {
+        const c = r.headers && r.headers["dp-correlation-id"];
+        if (typeof c === "string" && c) seenCorrelations.add(c);
+      }
+      // The relay's own log: every request it handled this run logged its correlation id, so a
+      // record bound to a logged line belongs to a request this run genuinely saw the answer of
+      // (with TLS refused upstream the browser answer carries no correlation id, and the stand-in
+      // sees nothing — the log is the relay's account of the answers it gave). A fabricated
+      // record carries a correlation that appears nowhere and stays unbound.
+      if (OPT.logFile) {
+        let logText = null;
+        try { logText = fs.readFileSync(OPT.logFile, "utf8"); } catch { /* no log yet */ }
+        if (logText !== null) {
+          for (const line of logText.split("\n")) {
+            const trimmed = line.trim();
+            if (!trimmed.startsWith("{")) continue;
+            try { const g = JSON.parse(trimmed); if (typeof g.correlation === "string" && g.correlation) seenCorrelations.add(g.correlation); } catch { /* not JSON */ }
+          }
+        }
+      }
+      let unbound = null;
+      const tlsOk = [];
+      const tlsBad = [];
+      for (const r of obsRecs) {
+        if (!Array.isArray(r.events) || !r.events.some((e) => e && (e.ev === "tls_verified" || e.ev === "tls_refused"))) continue;
+        const corr = r.correlation_id;
+        const bound = typeof corr === "string" && corr !== "" && seenCorrelations.has(corr);
+        for (const e of r.events) {
+          if (!e) continue;
+          if (!bound) { unbound = corr; continue; }
+          if (e.ev === "tls_verified") tlsOk.push(e);
+          else if (e.ev === "tls_refused") tlsBad.push(e);
+        }
+      }
       if (tlsBad.length > 0) {
-        sub("R9", "R9.tls", "FAIL", `the relay refused the upstream's certificate: ${tlsBad.map((e) => e.code || "unknown").join(", ")}`);
+        const codes = [...new Set(tlsBad.map((e) => e.code || "unknown"))].join(", ");
+        sub("R9", "R9.tls", "FAIL", `the relay refused the fixture's TLS certificate (${codes}) — its trust store must include the certificate you passed via --stand-in-tls-cert`);
       } else if (tlsOk.length > 0) {
-        sub("R9", "R9.tls", "PASS", `the relay completed ${tlsOk.length} verified TLS handshake(s) upstream`);
+        sub("R9", "R9.tls", "PASS", `the relay completed ${tlsOk.length} verified TLS handshake(s) upstream, each bound to an answer this run saw`);
+      } else if (unbound !== null) {
+        sub("R9", "R9.tls", "UNVERIFIED", `R9.tls's observation record is not judgeable (its correlation id ${unbound} matches no answer this run saw)`);
+        incompleteReason(`R9.tls's observation record is not judgeable (its correlation id ${unbound} matches no answer this run saw)`);
       } else {
         sub("R9", "R9.tls", "UNVERIFIED", "no TLS handshake was observed — the upstream is not TLS, or the relay is not the instrumented build");
-        incompleteReason("R9.tls stays unverified even with --observations: no TLS handshake was observed — a full-profile verdict needs a TLS upstream (pass --stand-in-tls-cert/--stand-in-tls-key, or judge the fast profile)");
+        incompleteReason("R9.tls stays unverified even with --observations: no TLS handshake was observed — a full-profile verdict needs a TLS upstream (pass --stand-in-tls-cert/--stand-in-tls-key)");
       }
-      let dialMs = null;
-      for (const r of obsRecs) {
-        if (!Array.isArray(r.events)) continue;
-        for (const ev of r.events) if (ev && ev.ev === "connected" && typeof ev.dial_ms === "number") { dialMs = ev.dial_ms; break; }
-        if (dialMs !== null) break;
-      }
-      if (dialMs !== null) {
-        sub("R9", "R9.connect-timer", "PASS", `the relay dials with a timer (a dial completed in ${dialMs} ms); the ceiling itself is measured by --expect-pending-connect`);
-      } else {
-        sub("R9", "R9.connect-timer", "UNVERIFIED", "no completed dial was observed — the relay is not the instrumented build, or every dial failed");
-        incompleteReason("R9.connect-timer stays unverified even with --observations: no completed dial was observed");
-      }
+      sub("R9", "R9.connect-timer", "UNVERIFIED", "the dial ceiling is not visible to the browser side (D6); run --expect-pending-connect to measure it");
+      incompleteReason("R9.connect-timer needs --expect-pending-connect to measure the ceiling");
     } else if (ONLY_WANTED) {
       sub("R9", "R9.tls", "SKIP", `scoped out of this run (${scopedWhy})`);
       sub("R9", "R9.connect-timer", "SKIP", `scoped out of this run (${scopedWhy})`);
@@ -868,7 +993,8 @@ async function main() {
     } else {
       sub("R9", "R9.tls", "UNVERIFIED", "no --observations given: the TLS handshake is not visible to the browser side (D6)");
       sub("R9", "R9.connect-timer", "UNVERIFIED", "no --observations given and no --expect-pending-connect: the connect deadline is not visible to the browser side (D6)");
-      incompleteReason("R9.tls and R9.connect-timer need --observations (or --expect-pending-connect) in the full profile");
+      incompleteReason("R9.tls needs --observations in the full profile");
+      incompleteReason("R9.connect-timer needs --expect-pending-connect to measure the ceiling");
     }
   }
 
@@ -998,19 +1124,19 @@ async function main() {
       if (!obs) {
         sub("R18", "R18.retained", "FAIL", "the instrumented relay wrote no observation record for this exchange (token never matched)");
       } else {
+        // A record the checker cannot trust is never a verdict: unverified, with the run
+        // incomplete. Only a record that PROVES a violation (a read while the writer is
+        // paused) fails the relay.
         const v = validateObservation(obs, obsClaim);
-        if (v && !Array.isArray(obs.events)) {
-          sub("R18", "R18.retained", "UNVERIFIED", v);
-          incompleteReason("R18.retained's observation record is not judgeable (no event list)");
-        } else if (v) {
-          sub("R18", "R18.retained", "FAIL", v);
+        const walk = v ? null : checkObservationSequence(obs, "retained");
+        if (v || (walk && walk.notJudgeable)) {
+          sub("R18", "R18.retained", "UNVERIFIED", v || walk.notJudgeable);
+          incompleteReason("R18.retained's observation record is not judgeable");
+        } else if (walk && walk.violation) {
+          sub("R18", "R18.retained", "FAIL", walk.violation);
         } else {
-          const seq = checkObservationSequence(obs, OBS_RETAINED_SEQ);
-          if (seq) sub("R18", "R18.retained", "FAIL", seq);
-          else {
-            const hwm = obs.events.filter((e) => e && typeof e.retained === "number").reduce((a, e) => Math.max(a, e.retained), 0);
-            sub("R18", "R18.retained", "PASS", `the writer paused and resumed in order, read nothing while paused, and held at most ${hwm} bytes of one stream (bound ${T.retainedBound})`);
-          }
+          const hwm = obs.events.filter((e) => e && typeof e.retained === "number").reduce((a, e) => Math.max(a, e.retained), 0);
+          sub("R18", "R18.retained", "PASS", `the writer paused and resumed in order, read nothing while paused, and held at most ${hwm} bytes of one stream (bound ${T.retainedBound})`);
         }
       }
     } else {
@@ -1039,14 +1165,14 @@ async function main() {
         relText += "; and the instrumented relay wrote no observation record for it (token never matched)";
       } else {
         const v = validateObservation(obs, obsClaim);
-        const seq = v ? null : checkObservationSequence(obs, OBS_RELEASE_SEQ);
-        if (v && !Array.isArray(obs.events)) {
+        const walk = v ? null : checkObservationSequence(obs, "release");
+        if (v || (walk && walk.notJudgeable)) {
           relStatus = "UNVERIFIED";
-          relText += `; and its observation record is not judgeable (${v})`;
-          incompleteReason("R18.release's observation record is not judgeable (no event list)");
-        } else if (v || seq) {
+          relText += `; and its observation record is not judgeable (${v || walk.notJudgeable})`;
+          incompleteReason("R18.release's observation record is not judgeable");
+        } else if (walk && walk.violation) {
           relStatus = "FAIL";
-          relText += `; and ${v || seq}`;
+          relText += `; and ${walk.violation}`;
         } else {
           relText += "; and it was released after the browser left, having read nothing while paused";
         }
@@ -1144,24 +1270,26 @@ async function main() {
       const ok = g.status === 200 && Buffer.compare(g.body(), sh.body) === 0
         && (g.headers["content-type"] || "").startsWith(sh.type) && g.headers.etag === sh.etag
         && g.headers["content-length"] === String(sh.body.length)
+        && g.headers["cache-control"] === "no-cache"
         && g.headers["set-cookie"] === undefined && (g.headers["x-content-type-options"] || "") === "nosniff"
         && g.headers["content-encoding"] === undefined;
-      if (!ok) s2bad.push(`${sh.rel}: ${g.status}${g.headers["set-cookie"] !== undefined ? " (Set-Cookie leaked)" : ""}${g.headers["content-encoding"] !== undefined ? ` (content-encoding ${g.headers["content-encoding"]})` : ""}${g.headers["content-length"] !== String(sh.body.length) ? ` (content-length ${g.headers["content-length"]}, expected ${sh.body.length})` : ""}${(g.headers["x-content-type-options"] || "") !== "nosniff" ? " (no nosniff)" : ""}`);
+      if (!ok) s2bad.push(`${sh.rel}: ${g.status}${g.headers["set-cookie"] !== undefined ? " (Set-Cookie leaked)" : ""}${g.headers["content-encoding"] !== undefined ? ` (content-encoding ${g.headers["content-encoding"]})` : ""}${g.headers["content-length"] !== String(sh.body.length) ? ` (content-length ${g.headers["content-length"]}, expected ${sh.body.length})` : ""}${g.headers["cache-control"] !== "no-cache" ? ` (cache-control ${g.headers["cache-control"] === undefined ? "missing" : g.headers["cache-control"]})` : ""}${(g.headers["x-content-type-options"] || "") !== "nosniff" ? " (no nosniff)" : ""}`);
       await pollRecords();
       const h = await apiRequest("file", sh.rel, { method: "HEAD", timeoutMs: T.headersMs + T.late + 10000 });
       const hok = h.status === 200 && h.bytes === 0
         && h.headers.etag === sh.etag
         && (h.headers["content-type"] || "").startsWith(sh.type)
         && h.headers["content-length"] === String(sh.body.length)
+        && h.headers["cache-control"] === "no-cache"
         && h.headers["set-cookie"] === undefined
         && (h.headers["x-content-type-options"] || "") === "nosniff";
-      if (!hok) s2bad.push(`HEAD ${sh.rel}: ${h.status} with ${h.bytes} bytes${h.headers.etag !== sh.etag ? ` (etag ${h.headers.etag})` : ""}${h.headers["set-cookie"] !== undefined ? " (Set-Cookie leaked)" : ""}${h.headers["content-length"] !== String(sh.body.length) ? ` (content-length ${h.headers["content-length"]}, expected ${sh.body.length})` : ""}${(h.headers["x-content-type-options"] || "") !== "nosniff" ? " (no nosniff)" : ""}`);
+      if (!hok) s2bad.push(`HEAD ${sh.rel}: ${h.status} with ${h.bytes} bytes${h.headers.etag !== sh.etag ? ` (etag ${h.headers.etag})` : ""}${h.headers["set-cookie"] !== undefined ? " (Set-Cookie leaked)" : ""}${h.headers["content-length"] !== String(sh.body.length) ? ` (content-length ${h.headers["content-length"]}, expected ${sh.body.length})` : ""}${h.headers["cache-control"] !== "no-cache" ? ` (cache-control ${h.headers["cache-control"] === undefined ? "missing" : h.headers["cache-control"]})` : ""}${(h.headers["x-content-type-options"] || "") !== "nosniff" ? " (no nosniff)" : ""}`);
     }
     // S2: a path that is NOT one of the four patterns is the relay's own 404 — a shape refusal,
     // owned by the fixture regression suite (the owner amendment), not probed here. The
     // forwarded half lives in S4.upstream-404 below.
     sub("S2", "S2.allowed-paths", s2bad.length === 0 ? "PASS" : "FAIL",
-      s2bad.length === 0 ? "GET and HEAD of the js, the css, a theme sheet and a font answered with the stand-in's bytes and headers" : s2bad.join("; "));
+      s2bad.length === 0 ? "GET and HEAD of the js, the css, a theme sheet and a font answered with the stand-in's bytes and headers, Cache-Control: no-cache included" : s2bad.join("; "));
 
     // S3: the upstream file request carries exactly Accept, Accept-Encoding: identity, If-None-Match.
     const fileRecords = seenRecords.filter((r) => r.id === "file");
@@ -1233,19 +1361,17 @@ async function main() {
           sub("S5", "S5.pause-resume", "FAIL", "the instrumented relay wrote no observation record for the blocked file read");
         } else {
           const v = validateObservation(obs, obsClaim);
-          if (v && !Array.isArray(obs.events)) {
-            sub("S5", "S5.pause-resume", "UNVERIFIED", v);
-            incompleteReason("S5.pause-resume's observation record is not judgeable (no event list)");
-          } else if (v) {
-            sub("S5", "S5.pause-resume", "FAIL", v);
+          const walk = v ? null : checkObservationSequence(obs, "file");
+          if (v || (walk && walk.notJudgeable)) {
+            sub("S5", "S5.pause-resume", "UNVERIFIED", v || walk.notJudgeable);
+            incompleteReason("S5.pause-resume's observation record is not judgeable");
+          } else if (!complete) {
+            sub("S5", "S5.pause-resume", "FAIL", `the blocked file read did not complete (ended ${s.ended} with ${s.bytes} of ${JS_SIZE} bytes)`);
+          } else if (walk && walk.violation) {
+            sub("S5", "S5.pause-resume", "FAIL", walk.violation);
           } else {
-            const seq = checkObservationSequence(obs, OBS_FILE_SEQ);
-            if (!complete) sub("S5", "S5.pause-resume", "FAIL", `the blocked file read did not complete (ended ${s.ended} with ${s.bytes} of ${JS_SIZE} bytes)`);
-            else if (seq) sub("S5", "S5.pause-resume", "FAIL", seq);
-            else {
-              const hwm = obs.events.filter((e) => e && typeof e.retained === "number").reduce((a, e) => Math.max(a, e.retained), 0);
-              sub("S5", "S5.pause-resume", "PASS", `the blocked file read resumed and completed, read nothing while paused, and held at most ${hwm} bytes (bound ${T.retainedBound})`);
-            }
+            const hwm = obs.events.filter((e) => e && typeof e.retained === "number").reduce((a, e) => Math.max(a, e.retained), 0);
+            sub("S5", "S5.pause-resume", "PASS", `the blocked file read resumed and completed, read nothing while paused, and held at most ${hwm} bytes (bound ${T.retainedBound})`);
           }
         }
       } else {
@@ -1428,7 +1554,7 @@ async function main() {
         if (!code || !codes[code]) { r21bad.push(`${a.context}: code ${code}`); continue; }
         if (a.status !== codes[code]) r21bad.push(`${a.context}: ${code} with status ${a.status}, expected ${codes[code]}`);
         if (!body.error.message || typeof body.error.message !== "string") r21bad.push(`${a.context}: no message text`);
-        if (body.error.details === undefined || Array.isArray(body.error.details) || typeof body.error.details !== "object") r21bad.push(`${a.context}: details is not an object`);
+        if (body.error.details === undefined || body.error.details === null || Array.isArray(body.error.details) || typeof body.error.details !== "object") r21bad.push(`${a.context}: details is not an object`);
       }
       const relayMadeCount = seenAnswers.filter((a) => a.relayMade).length;
       sub("R21", "R21.envelope-passive", r21bad.length === 0 && relayMadeCount >= 2 ? "PASS" : "FAIL",
@@ -1456,7 +1582,10 @@ async function main() {
 
     // H3: the hop verdict, emitted only by --through-hops (or --only H3) — a full run's hop
     // evidence is folded into R15 instead. It aggregates the rules whose failure means a hop
-    // between the browser and the relay transformed, buffered or wrapped an answer.
+    // between the browser and the relay transformed, buffered or wrapped an answer. A failure is
+    // provable from loopback, but a clean pass is not (C5): a checker that talks to the relay
+    // directly cannot certify the hop a real browser sits behind, so the best verdict it may
+    // print for a clean hop run is MANUAL — what this run judged, and what still needs a person.
     if (OPT.throughHops || (ONLY_WANTED && ONLY_WANTED.includes("H3"))) {
       const hopIds = ["R14.headers-first", "R14.frame-latency", "R12.pass-headers", "R12.set-headers", "R12.forbidden-absent", "R13.stream-hash"];
       const hopBad = subs.filter((s) => hopIds.includes(s.id) && s.status === "FAIL");
@@ -1467,8 +1596,8 @@ async function main() {
       } else if (!hopJudged) {
         sub("H3", "H3", "SKIP", "the hop rules never judged in this run, so there is nothing to conclude");
       } else {
-        sub("H3", "H3", "PASS",
-          "the headers, frames and bytes of the streamed answers survived the hop unchanged (R14, R12 and R13 all passed)");
+        sub("H3", "H3", "MANUAL",
+          "the headers, frames and bytes of the streamed answers survived every hop-adjacent check this run made (R14, R12 and R13 judged, none failed), but a checker that talks to the relay over loopback cannot certify the hop a real browser sits behind — that judgment stays yours; the slow-gated cutoffs were judged only at this run's fast deadlines, so run again with --slow in the full profile to judge them at the relay's real 60 s (R10.stream-idle among them)");
       }
     }
   }
@@ -1559,43 +1688,82 @@ async function waitForObservation(dir, token, timeoutMs) {
   }
 }
 function validateObservation(rec, claim) {
+  if (!rec || typeof rec !== "object" || Array.isArray(rec)) return "the observation record is not a JSON object";
+  if (rec.schema_version !== 1) return "the observation record's schema_version is not 1";
+  if (rec.kind !== "relay-check-observation") return "the observation record's kind is not relay-check-observation";
   if (rec.run_id !== claim.runId) return "the observation record's run id does not match the manifest";
   if (rec.build !== OPT.relayBuild) return "the observation record's build does not match --relay-build";
   if (String(rec.relay_port) !== String(relayPort)) return `the observation record's relay port ${rec.relay_port} is not ${relayPort}`;
-  if (typeof rec.at !== "number" || rec.at < claim.claimTime) return "the observation record is stale (written before this run claimed it)";
+  if (typeof rec.at !== "number" || !Number.isFinite(rec.at) || rec.at < claim.claimTime) return "the observation record is stale (written before this run claimed it)";
   if (!Array.isArray(rec.events) || rec.events.length === 0) return "the observation record carries no events";
+  // Every event must carry its own name, a nonnegative sequence number that strictly increases,
+  // and a monotonic time: a record that fails any of these is not evidence, in either direction.
+  let prev = -1;
+  for (const e of rec.events) {
+    if (!e || typeof e !== "object" || typeof e.ev !== "string") return "the observation record has an event without a name";
+    if (typeof e.seq !== "number" || !Number.isFinite(e.seq) || e.seq < 0) return "the observation record has an event with an invalid sequence number";
+    if (e.seq <= prev) return "the observation record's event sequence numbers are not strictly increasing";
+    prev = e.seq;
+    if (typeof e.mono_ms !== "number" || !Number.isFinite(e.mono_ms)) return "the observation record has an event without a monotonic time";
+  }
   return null;
 }
-// The event sequence is the evidence: the writer paused before it resumed, completed (or was
-// disconnected) before it was released, and read NOTHING upstream while its writer was paused.
-// Event names: dial_start, connected{dial_ms}, tls_verified, tls_refused{code}, headers,
-// writer_paused{retained}, writer_progress{retained}, writer_resumed, extra_read{bytes},
+// The event sequence is the evidence. The WALK below judges the property the record exists
+// for — the relay reads nothing upstream while its writer is paused (the NOBP property) — and
+// every measurement an event owes must be present and well-typed, or the record is not
+// judgeable. The SKELETON regexes judge the lifecycle order; read events are deliberately
+// absent from them because a correct relay reads freely BETWEEN pauses — only a read DURING
+// a pause is a violation, and the walk is what catches it. Event names: dial_start,
+// connected{dial_ms}, tls_verified, tls_refused{code}, headers, writer_paused{retained},
+// writer_progress{retained}, writer_resumed, read_requested, read_completed{bytes},
 // completed{read_bytes, written_bytes}, disconnected, released{retained}.
-// The pause groups repeat (a correct relay's writer can pause more than once while the browser
-// reads in bursts), and the release sequence tolerates one final pause that never resumed —
-// the browser left while the writer was paused, so the resume never happens by design.
+// The release skeleton tolerates one final pause that never resumed — the browser left while
+// the writer was paused, so the resume never happens by design.
 const OBS_RETAINED_SEQ = /^dial_start, connected, (tls_verified, )?headers, (writer_paused, (writer_progress, )*writer_resumed, )+completed, released$/;
-const OBS_RELEASE_SEQ = /^dial_start, connected, (tls_verified, )?headers, (writer_paused, (writer_progress, )*(writer_resumed, )?)*disconnected, released$/;
+const OBS_RELEASE_SEQ = /^dial_start, connected, (tls_verified, )?headers, (writer_paused, (writer_progress, )*writer_resumed, )*(writer_paused, (writer_progress, )*)?disconnected, released$/;
 const OBS_FILE_SEQ = /^dial_start, connected, (tls_verified, )?headers, (writer_paused, (writer_progress, )*writer_resumed, )*completed, released$/;
-function checkObservationSequence(rec, seq) {
+const OBS_SEQ_BY_KIND = { retained: OBS_RETAINED_SEQ, release: OBS_RELEASE_SEQ, file: OBS_FILE_SEQ };
+// Returns null when the record is clean; { violation } when it PROVES the relay broke the
+// contract (a FAIL); { notJudgeable } when a measurement the verdict depends on is missing or
+// ill-typed (an UNVERIFIED, never a FAIL). The walk stops at the first violation it can prove.
+function checkObservationSequence(rec, kind) {
   const events = rec.events;
-  const names = events.map((e) => (e && typeof e.ev === "string" ? e.ev : "?")).join(", ");
-  if (!seq.test(names)) return `the event order was wrong for this case: ${names}`;
-  // A read while the writer is paused is buffering beyond the bound (the NOBP property): the
-  // relay must stop reading upstream when nothing is draining downstream.
+  let notJudgeable = null;
   let paused = false;
   for (const e of events) {
-    if (!e || typeof e.ev !== "string") continue;
-    if (e.ev === "writer_paused") paused = true;
-    if (e.ev === "writer_resumed") paused = false;
-    if (e.ev === "extra_read" && paused) return `the relay read ${e.bytes === undefined ? "?" : e.bytes} bytes upstream while its writer was paused (buffering beyond the bound)`;
-    if ((e.ev === "writer_paused" || e.ev === "writer_progress" || e.ev === "released") && typeof e.retained === "number" && e.retained > T.retainedBound) {
-      return `the relay held ${e.retained} bytes of one stream (bound ${T.retainedBound})`;
-    }
-    if (e.ev === "completed" && typeof e.read_bytes === "number" && typeof e.written_bytes === "number" && e.read_bytes - e.written_bytes > T.retainedBound) {
-      return `the relay read ${e.read_bytes} bytes but wrote ${e.written_bytes} (the ${e.read_bytes - e.written_bytes} byte difference exceeds the ${T.retainedBound} bound)`;
+    if (e.ev === "writer_paused" || e.ev === "writer_progress") {
+      if (typeof e.retained !== "number" || !Number.isFinite(e.retained)) { notJudgeable ||= `a ${e.ev} event is missing its retained byte measurement`; continue; }
+      // The retained bytes AT a pause are reported (the high-water number in the PASS line),
+      // not failed: they include what the kernel and parser delivered before the relay's
+      // write blocked — bytes the relay cannot refuse. The violation the record can prove is
+      // CONTINUING to read after the pause, which the read events below show.
+      if (e.ev === "writer_paused") paused = true;
+    } else if (e.ev === "writer_resumed") {
+      paused = false;
+    } else if (e.ev === "read_requested" || e.ev === "read_completed") {
+      // A read while the writer is paused is buffering beyond the bound (the NOBP property):
+      // the relay must stop reading upstream when nothing is draining downstream. This is the
+      // first violation the walk can prove, so it stops here — a bounded fixture never reads
+      // further than the first real extra read.
+      if (paused) {
+        const bytes = e.ev === "read_completed" && typeof e.bytes === "number" ? ` ${e.bytes} bytes of` : "";
+        return { violation: `the relay read${bytes} upstream while the writer is paused (buffering beyond the bound)` };
+      }
+    } else if (e.ev === "released") {
+      // The release must leave the stream's buffers within the bound — zero current ownership
+      // after cleanup, with the bound's tolerance for bytes still flushing to the socket.
+      if (typeof e.retained !== "number" || !Number.isFinite(e.retained)) { notJudgeable ||= "a released event is missing its retained byte measurement"; continue; }
+      if (e.retained > T.retainedBound) return { violation: `the relay still held ${e.retained} bytes of one stream after the release (bound ${T.retainedBound})` };
+    } else if (e.ev === "completed") {
+      if (typeof e.read_bytes !== "number" || !Number.isFinite(e.read_bytes) || typeof e.written_bytes !== "number" || !Number.isFinite(e.written_bytes)) { notJudgeable ||= "a completed event is missing its read/written byte measurements"; continue; }
+      if (e.read_bytes - e.written_bytes > T.retainedBound) {
+        return { violation: `the relay read ${e.read_bytes} bytes but wrote ${e.written_bytes} (the ${e.read_bytes - e.written_bytes} byte difference exceeds the ${T.retainedBound} bound)` };
+      }
     }
   }
+  if (notJudgeable) return { notJudgeable };
+  const names = events.filter((e) => e.ev !== "read_requested" && e.ev !== "read_completed").map((e) => e.ev).join(", ");
+  if (!OBS_SEQ_BY_KIND[kind].test(names)) return { violation: `the event order was wrong for this case: ${names}` };
   return null;
 }
 
@@ -1615,15 +1783,19 @@ function mandatoryIds() {
     ["R11", "R11.statuses"],
     ["R12", "R12.pass-headers"], ["R12", "R12.set-headers"], ["R12", "R12.forbidden-absent"],
     ["R13", "R13.stream-hash"], ["R14", "R14.headers-first"], ["R14", "R14.frame-latency"],
-    ["R15", "R15.report"], ["R16", "R16"],
+    ["R15", "R15.report"], ["R16", "R16"], ["R16", "R16.heartbeat-arrival"],
     ["R17", "R17.upstream-break"], ["R17", "R17.normal-end"],
-    ["R18", "R18.backpressure"], ["R18", "R18.ordered-completion"], ["R18", "R18.release"], ["R18", "R18.retained"],
+    ["R18", "R18.backpressure"], ["R18", "R18.ordered-completion"],
     ["R20", "R20.error-passage"], ["R21", "R21.envelope-passive"], ["R23", "R23.abort-open-stream"],
     ["R24", "R24.log-hygiene"],
   ];
-  if (filesOn) ids.push(["S2", "S2.allowed-paths"], ["S3", "S3.file-headers"], ["S4", "S4.conditional"], ["S4", "S4.upstream-404"]);
+  if (filesOn) ids.push(["S2", "S2.allowed-paths"], ["S3", "S3.file-headers"], ["S4", "S4.conditional"], ["S4", "S4.upstream-404"], ["S5", "S5.completeness"]);
   if (OPT.origin) ids.push(["R25", "R25.preflight"], ["R25", "R25.real-answers"], ["R25", "R25.wildcard-credentials"]);
-  if (PROFILE === "full") ids.push(["R9", "R9.tls"], ["R9", "R9.connect-timer"]);
+  if (PROFILE === "full") ids.push(["R9", "R9.tls"]);
+  // The observation-gated trio: without --observations these rows honestly record UNVERIFIED
+  // (and each carries its own incomplete reason), so they are not owed here — a run that DID
+  // claim the observation round owes all three, and owes them a PASS.
+  if (obsActive) ids.push(["R18", "R18.release"], ["R18", "R18.retained"], ["S5", "S5.pause-resume"]);
   return ids;
 }
 
@@ -1636,24 +1808,57 @@ function report(opts) {
   if (wanted) incompleteReason(`partial run (--only ${wanted.join(",")})`);
   if (OPT.throughHops) incompleteReason("partial run (--through-hops: only the hop-relevant exchanges ran)");
 
-  // C2: every mandatory id exactly once. A duplicate is a checker bug — it says so and the run
-  // can no longer exit 0. A missing id in a complete run is synthesized as a SKIP row: scoped
-  // runs mark theirs "scoped out", unscoped runs are owed that row and the verdict says so.
+  // C2: the report's own integrity, checked centrally so no region can quietly opt out. A
+  // duplicate is a checker bug — it says so and the run can no longer exit 0. An outcome
+  // outside the five the report defines is one too: a row nobody can present honestly.
   const seen = new Map();
   for (const s of subs) seen.set(s.id, (seen.get(s.id) || 0) + 1);
   for (const [id, n] of seen) {
     if (n > 1) incompleteReason(`internal: ${id} was recorded ${n} times — a checker bug, please report it`);
   }
+  const VALID_STATUSES = ["PASS", "FAIL", "MANUAL", "SKIP", "UNVERIFIED"];
+  for (const s of subs) {
+    if (!VALID_STATUSES.includes(s.status)) {
+      incompleteReason(`${s.id} recorded an invalid outcome (${s.status}) — a checker bug, please report it`);
+    }
+  }
   if (complete) {
+    // C2: every mandatory id exactly once, recorded under the rule it belongs to, and passing.
+    // A missing id whose exchange ran is a row the checker owes: it is synthesized as a SKIP
+    // and the verdict refuses to be complete. A sub only a wider run would judge is scoped
+    // out instead — a partial run is honest about its scope, not about a bug.
     const why = OPT.throughHops ? "--through-hops: only the hop-relevant exchanges ran" : "--only";
     for (const [rule, id] of mandatoryIds()) {
       if (seen.has(id)) continue;
-      if (wanted || OPT.throughHops) {
-        sub(rule, id, "SKIP", `scoped out of this run (${why})`);
+      // Synthesized rows go straight into subs, not through sub(): sub() is the regions'
+      // recording path — the bug this row exists for is a region that never called it, so
+      // the report's own inventory must not depend on that path recording for it.
+      if ((wanted && !wanted.includes(rule)) || OPT.throughHops) {
+        subs.push({ rule, id, status: "SKIP", text: `scoped out of this run (${why})` });
       } else {
-        sub(rule, id, "SKIP", "this mandatory subcheck never ran — the checker owes it; please report");
+        subs.push({ rule, id, status: "SKIP", text: "this mandatory subcheck never ran — the checker owes it; please report" });
         incompleteReason(`${id} never ran (a complete verdict requires it)`);
       }
+    }
+    const owed = new Map(mandatoryIds().map(([rule, id]) => [id, rule]));
+    for (const s of subs) {
+      if (owed.has(s.id) && owed.get(s.id) !== s.rule) {
+        incompleteReason(`internal: ${s.id} was recorded under rule ${s.rule} — a checker bug, please report it`);
+      }
+    }
+    // C2: a mandatory row that recorded but did not pass cannot carry a complete verdict —
+    // the rows a run owes must sit at PASS; anything else they have to say is already a FAIL
+    // line or an incomplete reason of their own, and this says the verdict is not complete.
+    // A SKIP row in a partial run is the region honestly saying "not in this scope" (the
+    // partial-run reason already carries that), and an invalid outcome is already reported
+    // as an internal bug above — neither is re-counted here.
+    for (const id of owed.keys()) {
+      if (!seen.has(id)) continue; // the synthesized rows above carry their own reasons
+      const row = subs.find((s) => s.id === id);
+      if (row.status === "PASS") continue;
+      if (!VALID_STATUSES.includes(row.status)) continue;
+      if (row.status === "SKIP" && (wanted || OPT.throughHops)) continue;
+      incompleteReason(`${id} did not pass (${row.status}) — a complete verdict requires it`);
     }
     if (PROFILE === "full" && !wanted && !OPT.throughHops && !signIn && !OPT.signInCookie) {
       incompleteReason("the full profile requires a sign-in (D3): without one, who is calling is nobody — run with --sign-in-header or --sign-in-cookie");
@@ -1775,8 +1980,9 @@ The dashboard ids the tool will ask for (each with a fixed behavior):
 The client's files the tool will ask for: /js/datapipelines.js, /css/datapipelines.css,
   /css/datapipelines-theme-dark.css, /vendor/fonts/inter/inter-regular.woff2
 
-Profiles: RELAY_CHECK_PROFILE=fast (about 15 s, for the self-test) or full (the default, about
-4 minutes; the four 60-second checks run only with --slow).`);
+Profiles: RELAY_CHECK_PROFILE=fast (about 10 s, for the self-test) or full (the default). Without
+--slow the full profile skips the four 60-second checks (a quick but incomplete run); with --slow
+they run and the round takes about 4 minutes.`);
   process.exit(0);
 }
 

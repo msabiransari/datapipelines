@@ -42,18 +42,30 @@ dashboard relay check — setup
          [--base-path /your/base] --sign-in-header 'X-Example-User: person-1' [--log your-relay.log] \
          [--origin https://your-page.example] [--slow] [--json]
 
+5. Three subchecks are invisible from the browser side and need more than the run above:
+   - the relay's TLS handshake and dial timer upstream (R9.tls, R9.connect-timer): run the check
+     with --observations <dir> --relay-build <sha256> against an instrumented relay (set that up
+     with --print-setup --observations <dir> --relay-build <sha256>), or point your relay at a
+     TLS stand-in (the tool starts one with --stand-in-tls-cert <pem> --stand-in-tls-key <pem>;
+     your relay then needs DP_BASE_URL=https://127.0.0.1:9361 and to trust the certificate);
+   - the connect ceiling itself: point your relay at an address that never answers (a black hole,
+     not a closed port) and run with --expect-pending-connect;
+   - the backpressure bound (R18.retained) and the file's pause-resume (S5.pause-resume): the
+     instrumented round above covers them.
+
 The dashboard ids the tool will ask for (each with a fixed behavior):
   main answer and 20-frame stream: aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa01
   statuses 400 403 404 409 429 500: aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa10 aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa11 aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa12 aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa13 aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa14 aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa15
   streams: headers-delay aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa20, silent aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa21, destroy aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa22, end aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa23,
            heartbeat aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa24, big 48 MiB aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa25, long aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa33
-  upstream timing: redirect aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa30, no-headers aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa31, trickle aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa32
+  upstream timing: redirect aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa30, no-headers aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa31, trickle aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa32, idle-reset aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa34
   twenty held together: aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa40 .. aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa59
 The client's files the tool will ask for: /js/datapipelines.js, /css/datapipelines.css,
   /css/datapipelines-theme-dark.css, /vendor/fonts/inter/inter-regular.woff2
 
-Profiles: RELAY_CHECK_PROFILE=fast (about 15 s, for the self-test) or full (the default, about
-4 minutes; the three 60-second checks run only with --slow).
+Profiles: RELAY_CHECK_PROFILE=fast (about 10 s, for the self-test) or full (the default). Without
+--slow the full profile skips the four 60-second checks (a quick but incomplete run); with --slow
+they run and the round takes about 4 minutes.
 ```
 
 The stand-in's default port is a setting (`--stand-in-port`, default `9361`) so the address is
@@ -68,42 +80,48 @@ runs in seconds):
 DP_BASE_URL=http://127.0.0.1:9361 DASHBOARD_KEY=relay-check-fake-key \
 RELAY_SIGN_IN=header RELAY_ALLOWED_DASHBOARDS='*' RELAY_CLIENT_FILES=on \
 RELAY_CONNECT_MS=100 RELAY_HEADERS_MS=300 RELAY_ANSWER_MS=300 RELAY_SILENCE_MS=300 \
-PORT=8080 node examples/dashboard-proxy/proxy.mjs
+PORT=18080 node examples/dashboard-proxy/proxy.mjs > /tmp/opencode/relay-stdout.log 2>&1
 ```
+
+(The relay's request log — R24's evidence — is its stdout, one JSON line per request, so it goes
+to the file the check's `--log` will name. The port is 18080 because that is the port the pasted
+session below actually ran against; use any free port of yours.)
 
 **3. Run the check.** This session is the real output of exactly those two commands — the
-reference relay, the fast profile, one line per rule family shown (the report is one
-`PASS`/`FAIL`/`MANUAL`/`SKIP` line per rule, one indented line per subcheck):
+reference relay with the fast timers above, the check in the fast profile (the env var rides the
+command because the CLI's default is the full profile), one line per rule family shown (the
+report is one `PASS`/`FAIL`/`MANUAL`/`SKIP` line per rule, one indented line per subcheck):
 
 ```
-$ node check.mjs --relay http://127.0.0.1:8080 \
+$ RELAY_CHECK_PROFILE=fast node check.mjs --relay http://127.0.0.1:18080 \
       --sign-in-header 'X-Example-User: person-1' \
       --log /tmp/opencode/relay-stdout.log
 PASS R1
   PASS R1.config the sign-in you gave: GET config answered 200; the stand-in saw GET /api/v1/dashboards/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa01/runtime/config
   PASS R1.parameters the sign-in you gave: POST parameters answered 200; the body passed byte for byte
 PASS R7
-  PASS R7.closed-set 47 upstream requests carried exactly DP-API-Key, Accept, Content-Type, Accept-Encoding: identity, DP-Correlation-Id (fresh each time) and the transport framing; DP-End-User-Id is permitted but unjudged before #1124; nothing the browser sent traveled
+  PASS R7.closed-set 48 upstream requests carried exactly DP-API-Key, Accept, Content-Type, Accept-Encoding: identity, DP-Correlation-Id (fresh each time) and the transport framing; DP-End-User-Id is permitted but unjudged before #1124; nothing the browser sent traveled
 PASS R10
-  PASS R10.non-stream-total a drip that outlives the total-answer deadline: the read ended error at 303 ms (expected 300 ± 10/100); 32 bytes arrived
-  PASS R10.stream-idle a stream that goes silent after its headers: the read ended error at 300 ms after the headers (expected 300 ± 10/100)
+  PASS R10.non-stream-total a drip that outlives the total-answer deadline: the read ended error at 300.07091900000023 ms (expected 300 ± 10/100); 32 bytes arrived
+  PASS R10.stream-idle a stream that goes silent after its headers: the read ended error at 301.628655 ms after the headers (expected 300 ± 10/100)
+  PASS R10.idle-reset a stream that writes one frame and falls silent: the read ended error at 301.1843859999999 ms after the last write (expected 300 ± 10/100; a relay that armed the timer on the headers alone would cut about 100.40582200000017 ms early)
 PASS R13
   PASS R13.stream-hash the main stream's byte hash matches on both sides (frames, the split frame, the coalesced pair and the comment line; 857 bytes)
 PASS R16
   PASS R16.heartbeat-arrival 2 heartbeat comment lines reached the browser while the stream was open
   PASS R16 at once
 SKIP R18
-  PASS R18.backpressure the reader blocked 200 ms; the relay took 11599872 bytes upstream in that window (bound 33554432)
+  PASS R18.backpressure the reader blocked 200 ms; the relay took 10420224 bytes upstream in that window (bound 33554432)
   UNVERIFIED R18.retained retained bytes need the instrumented build (--observations with --relay-build); run the self-test's instrumented round
 MANUAL R19 (served 20 of 20 together) a person checks the relay's own stream-limit policy — an open stream must not occupy a scarce worker; the relay may refuse beyond its limit with 503 proxy.busy and Retry-After
 PASS R23
-  PASS R23.abort-open-stream with a stream of the same caller open, the abort was answered in 6 ms (limit 2000); the stream was still open
+  PASS R23.abort-open-stream with a stream of the same caller open, the abort was answered in 5 ms (limit 2000); the stream was still open
 PASS R24
   PASS R24.log-hygiene the fake key and the marker text are in no line of /tmp/opencode/relay-stdout.log
 SKIP R25
   SKIP R25 no --origin given: a same-origin page needs none of this
 PASS S2
-  PASS S2.allowed-paths GET and HEAD of the js, the css, a theme sheet and a font answered with the stand-in's bytes and headers
+  PASS S2.allowed-paths GET and HEAD of the js, the css, a theme sheet and a font answered with the stand-in's bytes and headers, Cache-Control: no-cache included
 …
 RESULT: 19 rules PASS, 0 FAIL, 7 MANUAL, 4 SKIP — INCOMPLETE: R18.retained is unverified without --observations; S5.pause-resume is unverified without --observations
 ```
@@ -131,8 +149,8 @@ instead.
 | `--origin <origin>` | The page's origin, when the page is cross-origin to the relay: checks the R25 CORS answers. Without it R25 prints `SKIP no --origin given: a same-origin page needs none of this`. |
 | `--log <file>` | A file your relay writes its request log to (R24 reads it after the run). |
 | `--only R14,R16` | Run only these rules; a partial run — the RESULT line says so and the exit code is 1. |
-| `--slow` | The full profile's three 60-second checks (R10's production floors, R16's real heartbeat cadence). |
-| `--through-hops` | The hop check (below): only R12, R14, R16 and a heartbeat stream, through a real proxy chain. Partial by definition. |
+| `--slow` | The full profile's four 60-second checks (R9.no-headers and R10's three cuts) run only with this; without it they SKIP and the run is INCOMPLETE. |
+| `--through-hops` | The hop check (below): only the hop-relevant exchanges — routes, main stream, statuses, upstream timing, frames, heartbeat — through a real proxy chain. Partial by definition. |
 | `--json` | The same report as one JSON document (rules array, `incomplete_reasons`, `exit_code`). |
 | `--expect-client-files` | The relay must serve the client's files; without it their absence is the record's SKIP, with it a FAIL. |
 | `--observations <dir>` | The observation interchange directory (below) for the three memory subchecks (`R18.retained`, `R18.release`, `S5.pause-resume`). |
@@ -169,7 +187,7 @@ each check sends, observes and prints:
 | R7 | one rich request: cookie, origin, referer, forged `DP-` headers, forged `x-forwarded-for` | the upstream header set is closed: `DP-API-Key`, `Accept`, `Content-Type`, `Accept-Encoding: identity`, fresh `DP-Correlation-Id`; `DP-End-User-Id` unjudged before #1124 | `R7.closed-set` |
 | R8 | 262,144-byte POST twice: declared and chunked (the body embeds R24's markers) | the stand-in's body hash, both times; the over-limit 413 is fixture-owned | `R8.at-limit-declared`, `R8.at-limit-chunked` (+ `MANUAL R8.over-limit`) |
 | R9 | a 302 (with a second listener as the target), an accept-never-answer, the stand-in's port closed then back | 302 → 502 `proxy.upstream_invalid`, target asked 0 times; silence → 504 within the headers deadline; closed → 502, then a normal request succeeds | `R9.redirect`, `R9.no-headers`, `R9.port-closed`; `R9.tls`, `R9.connect-timer` SKIP in the fast profile and are judged from the observation records in the full profile (a TLS upstream: `--stand-in-tls-cert`/`--stand-in-tls-key` when you use the stand-in; the untrusted-certificate half is the local suite's) |
-| R10 | a drip that outlives the answer deadline; a stream silent after its headers | each cut within its deadline (+ tolerance); the 60-second production deadlines run only with `--slow` | `R10.non-stream-total`, `R10.stream-idle` |
+| R10 | a drip that outlives the answer deadline; a stream silent after its headers; a stream that writes one frame and falls silent again | each cut within its deadline (+ tolerance), the idle timer re-armed on the last write, not the headers; the 60-second production deadlines run only with `--slow` | `R10.non-stream-total`, `R10.stream-idle`, `R10.idle-reset` |
 | R11 | statuses 400, 403, 404, 409, 429, 500 | the browser sees each status the stand-in sent | `R11.statuses` |
 | R12 | every answer of the run | pass-through headers (`Content-Type`, `Retry-After`, `DP-Correlation-Id`), the set headers (`Cache-Control: no-store, no-transform`, `X-Accel-Buffering: no`, `X-Content-Type-Options: nosniff`), forbidden absent (`Set-Cookie`, `Content-Encoding`, `Content-Length` on the stream) | `R12.pass-headers`, `R12.set-headers`, `R12.forbidden-absent` |
 | R13 | the main stream: 20 frames, a comment line, one split frame, one coalesced pair | the byte hash of what the browser received equals the stand-in's | `R13.stream-hash` |
@@ -222,8 +240,10 @@ stays MANUAL; `--expect-client-files` turns that SKIP into a FAIL.
 ## Profiles
 
 `RELAY_CHECK_PROFILE` sets the pace of everything the tool starts — the stand-in's stream pacing
-and the check's deadlines — and your relay's timers must match it. **`full` is the default**
-(about 4 minutes); `fast` (about 15 s, what the self-test runs) shrinks every deadline so a broken
+and the check's deadlines — and your relay's timers must match it. **`full` is the default**;
+without `--slow` it skips the four 60-second checks and is quick but incomplete (the RESULT line
+lists every reason), with `--slow` they run and the round takes about 4 minutes. `fast`
+(about 10 s, what the self-test runs) shrinks every deadline so a broken
 relay fails in seconds instead of minutes, and **cannot certify**: a relay can hold 300 ms
 deadlines and still violate the 60-second ones. Only a full run certifies, and a full run needs
 everything — the sign-in option, `--log`, `--observations` with `--relay-build`, `--slow`
@@ -244,13 +264,18 @@ RELAY_ANSWER_MS=60000 RELAY_SILENCE_MS=60000` for full, `100/300/300/300` for fa
 
 ## The hop check
 
-`node check.mjs --relay <public address> --through-hops` runs only R12, R14, R16 and a
-heartbeat-only stream, and reports heartbeat arrival independently of the relay's own claims. Each
-hop's documented idle cutoff in the relevant response direction must allow at least 60 seconds,
-and the total timeout must sit above the longest refresh. Per-hop settings and controlled evidence
-are collected to distinguish a hop's cutoff from the relay's 60-second upstream-idle timeout;
-without independent evidence H3 is labeled manual/unverified even when heartbeats arrive for 90
-seconds. The run is partial by definition (the RESULT line says so, the exit code is 1): it
+`node check.mjs --relay <public address> --through-hops` runs only the hop-relevant exchanges —
+the routes (R1), the main stream (R13), the statuses (R11 and R20), the upstream-timing rounds
+(R9, R10, R21), the frame pacing (R14, R15) and the heartbeat (R16), with R12 and R6 judging
+every answer those exchanges produced — and reports heartbeat arrival independently of the
+relay's own claims. Each hop's documented idle cutoff in the relevant response direction must
+allow at least 60 seconds, and the total timeout must sit above the longest refresh. Per-hop
+settings and controlled evidence are collected to distinguish a hop's cutoff from the relay's
+60-second upstream-idle timeout; H3 never becomes a PASS from loopback evidence — the verdict
+stays MANUAL, naming the hop-adjacent checks that ran and none of which failed (R14, R12, R13),
+that a checker on loopback cannot certify a hop a real browser sits behind, and that the
+slow-gated cutoffs need a second run with `--slow` in the full profile (R10.stream-idle among
+them). The run is partial by definition (the RESULT line says so, the exit code is 1): it
 certifies the hops, not the relay.
 
 ## The observation interchange
@@ -281,20 +306,22 @@ with `--relay-build`:
    a record from another run, build or port, a stale record (written before the claim) or one
    with an empty `events` array is refused.
 5. **The event sequence is the evidence**, not summary numbers: `dial_start`, `connected{dial_ms}`,
-   `tls_verified`, `tls_refused{code}`, `headers`, `writer_paused{retained}`,
-   `writer_progress{retained}`, `writer_resumed`, `extra_read{bytes}`,
-   `completed{read_bytes,written_bytes}`, `disconnected`, `released{retained}`. The writer must
-   pause before it resumes, complete (or be disconnected) before it is released, read nothing
-   upstream while paused (an `extra_read` during a pause is a FAIL), and the retained high-water
-   must stay within 1 MiB per stream.
+    `tls_verified`, `tls_refused{code}`, `headers`, `writer_paused{retained}`,
+    `writer_progress{retained}`, `writer_resumed`, `read_requested`, `read_completed{bytes}`,
+    `completed{read_bytes,written_bytes}`, `disconnected`, `released{retained}`. The writer must
+    pause before it resumes, complete (or be disconnected) before it is released, read nothing
+    upstream while paused (a `read_requested`/`read_completed` during a pause is a FAIL), and the
+    retained high-water must stay within 1 MiB per stream.
 
 The reference instrumentation is the surgery in the self-test
 (`modules/web/src/test/js/dashboard-relay-check.test.mjs`): it instruments the reference relay's
 backpressure pump to emit the event sequence and to answer the token protocol — a host porting
-the observation to its own relay copies that block. One case record, real:
+the observation to its own relay copies that block. One case record, real (R18.release, its middle
+elided — the full record is one JSON line of 170 events, the same read-pause-resume rhythm until
+the browser leaves; each event carries its `seq` and `mono_ms`):
 
 ```
-{"schema_version":1,"kind":"relay-check-observation","run_id":"bb8c5f4c-…","build":"ref-211e20d6fdbb","relay_port":10104,"token":"7b929935-…","correlation_id":"e1790e3c-…","route":"visualizations","dashboard":"aaaaaaaa-…-aa25","stream":true,"events":[{"ev":"dial_start"},{"ev":"connected","dial_ms":1},{"ev":"headers"},{"ev":"writer_paused","retained":65537},{"ev":"writer_resumed"},{"ev":"writer_paused","retained":65537},{"ev":"writer_resumed"},{"ev":"completed","read_bytes":50331648,"written_bytes":50331648},{"ev":"released","retained":0}],"at":1795756726842}
+{"schema_version":1,"kind":"relay-check-observation","run_id":"43d0a19c-…","build":"ref-211e20d6fdbb","relay_port":18080,"token":"c8d8e4a7-…","correlation_id":"2ec73ba9-…","route":"visualizations","dashboard":"aaaaaaaa-…-aa25","stream":true,"events":[{"seq":0,"mono_ms":5699431759,"ev":"dial_start"},{"seq":1,"mono_ms":5699431759,"ev":"connected","dial_ms":1},{"seq":2,"mono_ms":5699431760,"ev":"headers"},{"seq":3,"mono_ms":5699431761,"ev":"read_requested"},{"seq":4,"mono_ms":5699431761,"ev":"read_completed","bytes":65476},{"seq":5,"mono_ms":5699431761,"ev":"read_requested"},{"seq":6,"mono_ms":5699431761,"ev":"read_completed","bytes":60},{"seq":12,"mono_ms":5699431763,"ev":"read_completed","bytes":65529},{"seq":13,"mono_ms":5699431763,"ev":"writer_paused","retained":65537},{"seq":14,"mono_ms":5699431763,"ev":"writer_resumed"},{"seq":15,"mono_ms":5699431763,"ev":"read_requested"}, … {"seq":168,"mono_ms":5699431778,"ev":"disconnected"},{"seq":169,"mono_ms":5699431778,"ev":"released","retained":0}],"at":1795780320552}
 ```
 
 The session above, rerun with the instrumented relay and `--observations /tmp/obs --relay-build
@@ -302,7 +329,12 @@ ref-211e20d6fdbb`, closes the three and is the tool's one clean exit:
 
 ```
 PASS R18
-  PASS R18.retained the writer paused and resumed in order, read nothing while paused, and held at most 262124 bytes of one stream (bound 1048576)
+  PASS R18.ordered-completion after the block the stream completed: read ended end with 50331648 of 50331648 bytes; the hash matches both the stand-in and the independent pattern
+  PASS R18.retained the writer paused and resumed in order, read nothing while paused, and held at most 131070 bytes of one stream (bound 1048576)
+  PASS R18.release after the browser left mid-stream the stand-in's socket closed at 2 ms (cap 3000 ms); and it was released after the browser left, having read nothing while paused
+PASS S5
+  PASS S5.completeness the 3 MiB script arrived complete and in order (3145728 of 3145728 bytes, byte for byte the stand-in's pattern)
+  PASS S5.pause-resume the blocked file read resumed and completed, read nothing while paused, and held at most 65536 bytes (bound 1048576)
 …
 RESULT: 21 rules PASS, 0 FAIL, 7 MANUAL (the fixture's rejection and access checks), 2 SKIP — the relay passed every transport check this tool can see; the MANUAL lines are the fixture's and the person's to hold
 ```
@@ -318,9 +350,12 @@ preparation.
 
 ## Running the self-test
 
-`node --test modules/web/src/test/js/dashboard-relay-check.test.mjs` — the fast profile: the
-reference relay clean at both terminal states, files on and off, every rule planted red once (the
-G2 ledger), the observation contract refusing every fault it exists to catch. The two long rounds
-(the historical pre-#1119 relay, and the full-profile production timers) run only with
-`RELAY_CHECK_PROFILE=full node --test …` and take about ten minutes together; Gradle runs the fast
-five under a 90-second file bound and skips the rest.
+`node --test modules/web/src/test/js/dashboard-relay-check.test.mjs` — the fast profile, about
+two minutes: the CLI's own usage refusals, the reference relay clean at both terminal states,
+files on and off, every rule planted red once (the G2 ledger), the subcheck matrix (every
+mandatory subcheck owed its verdict and its pass), the manifest claim flow, the observation
+contract refusing every fault it exists to catch — real extra reads while the writer is paused
+included — the hop verdict staying manual, the full-profile TLS handshake and the connect-timer
+probe. The two long rounds (the historical pre-#1119 relay, and the full-profile production
+timers with `--slow`, `--observations` and a TLS upstream) run only with
+`RELAY_CHECK_PROFILE=full node --test modules/web/src/test/js/dashboard-relay-check.test.mjs`.

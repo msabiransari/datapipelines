@@ -181,7 +181,6 @@ function serveApi(req, res, rec, route) {
     case "config":
       if (kind === "status") return answerStatus(res, rec, id);
       if (kind === "redirect") return answerRedirect(res, rec);
-      if (kind === "noHeaders") return; // accept, never answer; the relay's header deadline cuts it
       return answerJson(res, rec, 200, mainConfig(id), { "dp-correlation-id": "standin-corr-main" });
     case "parameters":
       if (kind === "trickle") return serveTrickle(res, rec);
@@ -194,6 +193,10 @@ function serveApi(req, res, rec, route) {
         schema_version: "1", dashboard: id, refresh: route.refresh, aborted: true,
       });
     case "visualizations":
+      // R9.no-headers rides a STREAM: only the relay's headers deadline can cut a stream that
+      // has not answered yet (the answer deadline arms on the response, the silence limit on
+      // the last byte), so no other timer can satisfy the check through this fixture.
+      if (kind === "noHeaders") return; // accept, never answer; the relay's header deadline cuts it
       return serveStream(res, rec, kind, id);
   }
 }

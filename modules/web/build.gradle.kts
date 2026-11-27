@@ -303,8 +303,13 @@ tasks.register("editorJsTest") {
  * file measured 6.9 s serially (toast.test.mjs, node v24.21.0, 2026-10-11; it sleeps by design),
  * x10 is ~70 s, rounded up to 90 s for gate-load headroom. A kill is a red verdict NAMING the
  * file — the bounded, self-naming shape #508 asked for.
+ *
+ * Raised to 240 s (#1121): dashboard-relay-check.test.mjs drives real relays with real timers
+ * (107 s warm standalone, 2026-11-27) — the 90 s fence killed it red before it could finish.
+ * The bound stays the LAST-resort hang fence it was, sized to that file plus gate-load margin,
+ * while node's own --test-timeout bounds each individual test.
  */
-val EDITOR_JS_FILE_BOUND_SECONDS = 90L
+val EDITOR_JS_FILE_BOUND_SECONDS = 240L
 
 /** How long the whole editorJsTest task runs before every remaining file is reported NOT RUN. */
 val EDITOR_JS_TEST_BOUND_MINUTES = 10L

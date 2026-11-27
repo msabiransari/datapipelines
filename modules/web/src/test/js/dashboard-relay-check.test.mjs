@@ -36,6 +36,7 @@ import { fileURLToPath } from "node:url";
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), "../../../../../");
 const EXAMPLE = path.join(ROOT, "examples", "dashboard-relay-check");
 const CHECK = path.join(EXAMPLE, "check.mjs");
+const STAND_IN = path.join(EXAMPLE, "stand-in.mjs");
 const PROXY_REF = path.join(ROOT, "examples", "dashboard-proxy", "proxy.mjs");
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "relay-check-selftest-"));
 const BUILD = "ref-" + crypto.createHash("sha256").update(fs.readFileSync(PROXY_REF)).digest("hex").slice(0, 12);
@@ -45,9 +46,15 @@ let keepTmp = false; // a red round leaves its relay logs in TMP for diagnosis
 // Below 10240 — the smallest ephemeral-port start we have seen (this box's
 // net.ipv4.ip_local_port_range is 10240 65535). Above it, a concurrent round's outbound
 // connection can claim a round's port in the window between assertPortFree and listen(),
-// which killed run 2 five times with EADDRINUSE at relay startup.
+// which killed run 2 five times with EADDRINUSE at relay startup. The suite now runs far
+// more rounds than there are safe ports below 10240, so the counter WRAPS: a slot is
+// reused only PORT_SLOTS rounds after its previous owner, and no pool in this file is
+// wider than 8, so rounds sharing a wrap window never overlap. The extra band is for
+// rounds that spawn a fixture of their own — round() never allocates from it.
 const RELAY_PORT_BASE = 10101;
+const EXTRA_PORT_BASE = 10141;
 const STANDIN_PORT_BASE = 10181;
+const PORT_SLOTS = 40;
 // check.mjs's own default stand-in port, read from its source so this file cannot drift from it
 const STANDIN_DEFAULT = Number((fs.readFileSync(CHECK, "utf8").match(/--stand-in-port"\)\s*\|\|\s*"(\d+)"/) || [])[1]);
 if (!STANDIN_DEFAULT) {
@@ -169,8 +176,9 @@ const OBS_SITES = [
   [
     `    const mod = dpOrigin.startsWith("https:") ? https : http;`,
     `    const mod = dpOrigin.startsWith("https:") ? https : http;
+    const obsMono = () => { try { return Number(process.hrtime.bigint() / 1000000n); } catch { return 0; } };
     const obsEvents = [];
-    const obsPush = (e) => { try { obsEvents.push(e); } catch { /* observation aid only */ } };
+    const obsPush = (e) => { try { obsEvents.push({ seq: obsEvents.length, mono_ms: obsMono(), ...e }); } catch { /* observation aid only */ } };
     let obsToken = null;
     try {
       const validator = (req.headers["if-none-match"] || "").match(/^"?relay-check-validator-(.+?)"?$/);
@@ -181,7 +189,29 @@ const OBS_SITES = [
         try { obsToken = JSON.parse(opts.body.toString("utf8")).relay_check_case || null; } catch { /* not JSON */ }
       }
     } catch { /* observation aid only */ }
-    const obsDialStart = Date.now();`,
+    const obsDialStart = obsMono();
+    const obsTlsUpstream = dpOrigin.startsWith("https:");
+    let obsTcpConnected = false;
+    let obsTlsVerified = false;
+    let obsSecureDone = false;
+    // The upstream iterator is wrapped so every pull is a read_requested and every chunk a
+    // read_completed: the reader's rhythm is part of the record, so a drain that was never
+    // actually waited for shows as a read while the writer was paused.
+    const obsIterWrap = (iterable) => {
+      const inner = iterable[Symbol.asyncIterator]();
+      return {
+        [Symbol.asyncIterator]: () => ({
+          next: async () => {
+            obsPush({ ev: "read_requested" });
+            const r = await inner.next();
+            if (!r.done && r.value != null) obsPush({ ev: "read_completed", bytes: r.value.length });
+            return r;
+          },
+          return: async (v) => { try { return await inner.return(v); } catch { return { done: true, value: v }; } },
+          throw: async (e) => { try { return await inner.throw(e); } catch { return { done: true, value: undefined }; } },
+        }),
+      };
+    };`,
   ],
   // (b1) the dial begins when the socket is handed over, and connects in the connect phase.
   [
@@ -191,19 +221,42 @@ const OBS_SITES = [
     `    upstreamReq.on("socket", (socket) => {
       obsPush({ ev: "dial_start" });
       const onConnected = () => {
-        obsPush({ ev: "connected", dial_ms: Date.now() - obsDialStart });
+        obsTcpConnected = true;
+        obsPush({ ev: "connected", dial_ms: Math.max(0, obsMono() - obsDialStart) });
         if (phase !== "connect") return;`,
   ],
   // (b2) the handshake verification must be observed after connected in every socket case: a
-  // fresh TLS socket, a reused one, and one already connected without a re-emitted event.
+  // fresh TLS socket, a reused one, and one already connected without a re-emitted event. An
+  // UNAUTHORIZED handshake (the acceptance plant) is a refusal, not a verification.
   [
     `      if (socket.connecting) socket.once("connect", onConnected);
       else if (socket.secureConnecting) socket.once("secureConnect", onConnected);
       else onConnected();`,
     `      if (socket.connecting) socket.once("connect", onConnected);
       else if (socket.secureConnecting) socket.once("secureConnect", onConnected);
-      else { onConnected(); if (socket.encrypted) obsPush({ ev: "tls_verified" }); }
-      socket.once("secureConnect", () => obsPush({ ev: "tls_verified" }));`,
+      else {
+        onConnected();
+        if (socket.encrypted) {
+          obsSecureDone = true;
+          if (socket.authorized) { obsTlsVerified = true; obsPush({ ev: "tls_verified" }); }
+          else obsPush({ ev: "tls_refused", code: "CERT_NOT_VERIFIED" });
+        }
+      }
+      socket.once("secureConnect", () => {
+        obsSecureDone = true;
+        if (socket.authorized) { obsTlsVerified = true; obsPush({ ev: "tls_verified" }); }
+        else obsPush({ ev: "tls_refused", code: "CERT_NOT_VERIFIED" });
+      });
+      // A TLS handshake the relay refuses: TCP connected, but the handshake never verified — or
+      // the certificate was not authorized. R9.tls judges exactly this refusal, and the checker
+      // matches it against the correlation ids this run actually saw, so it cannot be faked by a
+      // record from another exchange. Errors after a completed handshake (a keep-alive socket
+      // torn down mid-request) are not refusals — obsSecureDone fences them out.
+      socket.once("error", (err) => {
+        if (obsTlsUpstream && obsTcpConnected && !obsSecureDone) {
+          obsPush({ ev: "tls_refused", code: (err && err.code) || "unknown" });
+        }
+      });`,
   ],
   // (c) the answer's headers arrived.
   [
@@ -211,18 +264,22 @@ const OBS_SITES = [
     `      upstreamRes = response;
       obsPush({ ev: "headers" });`,
   ],
-  // (d) the browser paused the writer and let it resume, with the retained high-water mark.
+  // (d) the browser paused the writer and let it resume. The pause carries the retained byte
+  // count at that instant; the resume is stamped by the drain EVENT, not by code after the
+  // wait — the real pump is provably blocked inside the await, so no read can be observed
+  // while the pause is open, and a drain that was faked (never waited for) shows up as a
+  // read_requested or read_completed arriving before any writer_resumed.
   [
     `            if (stream) armStall();
             await waitForDrain();
             if (finished || finalized) return;
             if (stream) armSilence();`,
     `            if (stream) armStall();
-            obsPush({ ev: "writer_paused", retained: retainedHwm });
+            obsPush({ ev: "writer_paused", retained: upstreamRes.readableLength + res.writableLength });
+            res.once("drain", () => obsPush({ ev: "writer_resumed" }));
             await waitForDrain();
             if (finished || finalized) return;
-            if (stream) armSilence();
-            obsPush({ ev: "writer_resumed" });`,
+            if (stream) armSilence();`,
   ],
   // (e) the answer completed — inside the not-yet-ended guard, so a discarded late answer
   // never claims a completion it did not reach.
@@ -255,7 +312,7 @@ const OBS_SITES = [
   // only when this answer is the case the check asked for.
   [
     "      if (RELAY_BUFFER_TELEMETRY) {",
-    `      obsPush({ ev: "released", retained: retainedHwm });
+    `      obsPush({ ev: "released", retained: (upstreamRes ? upstreamRes.readableLength : 0) + res.writableLength });
       if (process.env.RELAY_OBSERVATIONS) {
         try {
           fs.appendFileSync(
@@ -279,13 +336,50 @@ const OBS_SITES = [
       }
       if (RELAY_BUFFER_TELEMETRY) {`,
   ],
+  // (h) the upstream reads go through the wrapper: every pull and every chunk becomes an event,
+  // which is what makes the no-read-while-paused property observable at all.
+  [
+    `        for await (const chunk of upstreamRes) {`,
+    `        for await (const chunk of obsIterWrap(upstreamRes)) {`,
+  ],
+  // (i) a TLS handshake the relay refuses surfaces as the REQUEST's error first: terminate()
+  // runs in that same tick and finalize() flushes the record synchronously, while the socket's
+  // own error event only arrives a tick later — after the record is already written. So the
+  // refusal is recorded from the request error path, gated by the same fences (TLS upstream,
+  // TCP connected, handshake not completed).
+  [
+    `    upstreamReq.on("error", () => {`,
+    `    upstreamReq.on("error", (obsErr) => {
+      if (obsTlsUpstream && obsTcpConnected && !obsSecureDone) {
+        obsPush({ ev: "tls_refused", code: (obsErr && obsErr.code) || "unknown" });
+      }`,
+  ],
 ];
 const INSTRUMENTED = surgeryAll("instrumented", OBS_SITES);
 
+// C4-2 (the acceptance plant): the relay with verify removed — it will complete a TLS
+// handshake with ANY upstream, including the fixture's untrusted certificate. The
+// instrumentation (b2) reports the authorized=false handshake as CERT_NOT_VERIFIED, so R9.tls
+// must still refuse to call it verified.
+const TLS_ACCEPTANCE = surgeryAll("tls-acceptance", [
+  ...OBS_SITES,
+  [
+    `    upstreamReq = mod.request(dpOrigin + path, { method: req.method, headers }, (response) => {`,
+    `    upstreamReq = mod.request(dpOrigin + path, { method: req.method, headers, rejectUnauthorized: false }, (response) => {`,
+  ],
+]);
+
 // The D6-2 faults: each is planted on top of the instrumentation, so every fault round runs an
-// instrumented relay whose record is wrong in exactly one way. The expected texts are what
-// validateObservation answers with; they are pinned loosely (the FAIL line and its keyword)
-// where the exact sentence is the checker's to keep.
+// instrumented relay whose record is wrong in exactly one way. The refusal has two shapes:
+// a record the checker cannot trust (wrong run, stale, reversed, empty, wrong build) is
+// UNVERIFIED with an incomplete run — it must never be able to flip R18 either way — while a
+// well-formed record that PROVES a relay violation (a read while the writer is paused) is the
+// FAIL the contract exists for. The proof faults are real behavior, not inserted events: the
+// pump skips the drain wait, so its next pull really happens while the writer is paused —
+// the extra-read plant reads on (a relay that buffers beyond the bound), the fake-drain plant
+// destroys the upstream instead (a fake drain that stops reading, never consuming the flood).
+// The expected texts are pinned loosely (the sub line and its keyword) where the exact
+// sentence is the checker's to keep.
 const OBS_FAULTS = {
   "events-empty": [
     "              events: obsEvents,",
@@ -304,12 +398,12 @@ const OBS_FAULTS = {
     "              events: obsEvents.slice().reverse(), // PLANT: the events are in reverse order",
   ],
   "extra-read": [
-    '            obsPush({ ev: "writer_paused", retained: retainedHwm });',
-    '            obsPush({ ev: "writer_paused", retained: retainedHwm });\n            obsPush({ ev: "extra_read", bytes: 65536 }); // PLANT: a read while paused',
+    "            await waitForDrain();",
+    "            /* PLANT (extra-read): the drain is never waited for - the pump reads on, a REAL extra read while its writer is paused */",
   ],
   "fake-drain": [
     "            await waitForDrain();",
-    "            await new Promise((r) => setTimeout(r, 5)); // PLANT: a fake 5 ms drain",
+    "            try { upstreamRes.destroy(); } catch { /* PLANT (fake-drain): a faked drain, never waited for; reading stops here, the flood is not consumed */ }",
   ],
 };
 const OBS_FAULT_NAMES = Object.keys(OBS_FAULTS);
@@ -361,6 +455,54 @@ const R21_PLANT = surgery(
   "  res.end(JSON.stringify({ error: { code, message, details: details || {} } }));",
   "  res.end(JSON.stringify({ error: { code } })); // PLANT: the passive envelope loses message and details",
 );
+// C6 (R21 null): details: null is not a details object — the envelope shape check must refuse
+// it, not admit it because null is not undefined.
+const R21_NULL = surgery(
+  "r21-envelope-null",
+  "  res.end(JSON.stringify({ error: { code, message, details: details || {} } }));",
+  "  res.end(JSON.stringify({ error: { code, message, details: null } })); // PLANT: details is null, not an object",
+);
+// C6 (R20 extra member): the relay plants a correlation_id inside the error object — a member
+// the stand-in never sent. The envelope member allowlist must refuse it, not admit it.
+const R20_EXTRA = surgeryAll("r20-extra-member", [
+  [
+    `    const pump = async () => {
+      try {
+        for await (const chunk of upstreamRes) {`,
+    `    const r20xbuf = []; // PLANT (C6): the JSON answers are buffered to add a member
+    let r20xjson = null;
+    const pump = async () => {
+      try {
+        for await (const chunk of upstreamRes) {
+          if (r20xjson === null) r20xjson = !stream && (upstreamRes.headers["content-type"] || "").includes("application/json"); // PLANT
+          if (r20xjson) { r20xbuf.push(chunk); continue; } // PLANT: hold the JSON body`,
+  ],
+  [
+    `        if (!finished && !finalized) {
+          finished = true;
+          res.end();
+        }
+        finalize();`,
+    `        if (!finished && !finalized) {
+          finished = true;
+          if (r20xjson) {
+            let rewritten = false;
+            try {
+              const j = JSON.parse(Buffer.concat(r20xbuf).toString("utf8"));
+              if (j && typeof j.error === "object" && j.error !== null) {
+                j.error.correlation_id = "planted-by-the-relay"; // PLANT: a member the stand-in did not send
+                res.end(JSON.stringify(j));
+                rewritten = true;
+              }
+            } catch { /* not JSON after all */ }
+            if (!rewritten) res.end(Buffer.concat(r20xbuf));
+          } else {
+            res.end();
+          }
+        }
+        finalize();`,
+  ],
+]);
 
 // C5: every upstream request is logged to a file the round then reads — the scoped runs must
 // forward only the routes their scope needs, and the default run must fetch the client's files.
@@ -423,6 +565,59 @@ const C2_DUP = checkCopy("c2-dup", [
   [
     "function sub(rule, id, status, text) { subs.push({ rule, id, status, text }); }",
     'function sub(rule, id, status, text) {\n  subs.push({ rule, id, status, text });\n  if (id === "R1.config") subs.push({ rule, id, status, text }); // PLANT: the sub records twice\n}',
+  ],
+]);
+// C2: a sub recorded under the WRONG rule — the report cannot present it where it belongs, so
+// the run must refuse to be complete.
+const C2_WRONGRULE = checkCopy("c2-wrong-rule", [
+  [
+    '    sub("S2", "S2.allowed-paths", s2bad.length === 0 ? "PASS" : "FAIL",',
+    '    sub("S3", "S2.allowed-paths", s2bad.length === 0 ? "PASS" : "FAIL", // PLANT: recorded under the wrong rule',
+  ],
+]);
+// C2: the matrix plant — ONE copy whose sub() reads the target id and the mode from its
+// environment, so every mandatory id can be omitted or its outcome altered without
+// building a copy per round. The modes:
+//   omit   — the sub never records (the checker owes it a verdict);
+//   alter  — the outcome is not PASS (a complete verdict cannot sit on it);
+//   invalid— the outcome is not one of the five the report defines (an internal bug).
+const C2_MATRIX = checkCopy("c2-matrix", [
+  [
+    "function sub(rule, id, status, text) { subs.push({ rule, id, status, text }); }",
+    `function sub(rule, id, status, text) {
+  if (process.env.RELAY_CHECK_C2_TARGET === id) {
+    if (process.env.RELAY_CHECK_C2_MODE === "omit") return; // PLANT: the sub never records
+    if (process.env.RELAY_CHECK_C2_MODE === "alter") status = "UNVERIFIED"; // PLANT: the outcome is altered
+    if (process.env.RELAY_CHECK_C2_MODE === "invalid") status = "GARBAGE"; // PLANT: an invalid outcome
+  }
+  subs.push({ rule, id, status, text });
+}`,
+  ],
+]);
+
+// C6 (file cache): a copy of the fixture whose stand-in drops the no-cache header from its
+// file answers — a stand-in that would let a cache sit between the relay and the browser is
+// a broken fixture, and the S2 files check must say so. The ORIGINAL check.mjs runs against
+// this modified stand-in; the 304 path keeps its header so only S2 goes red.
+function standInCopy(name, pairs) {
+  const dir = path.join(TMP, `standin-${name}`);
+  fs.mkdirSync(dir, { recursive: true });
+  let src = fs.readFileSync(path.join(EXAMPLE, "stand-in.mjs"), "utf8");
+  for (const [anchor, replacement] of pairs) {
+    const count = src.split(anchor).length - 1;
+    if (count !== 1) throw new Error(`plant standin-${name}: an anchor appears ${count} times in stand-in.mjs, expected exactly 1`);
+    src = src.replace(anchor, replacement);
+  }
+  const file = path.join(dir, "stand-in.mjs");
+  fs.writeFileSync(file, src);
+  fs.copyFileSync(CHECK, path.join(dir, "check.mjs"));
+  execFileSync(process.execPath, ["--check", file], { stdio: "pipe" });
+  return path.join(dir, "check.mjs");
+}
+const S2_NOCACHE_DROP = standInCopy("s2-no-cache-drop", [
+  [
+    `    etag, "cache-control": cacheControl, "set-cookie": "stand-in-session=fixed; Path=/",`,
+    `    etag, "set-cookie": "stand-in-session=fixed; Path=/", // PLANT: the cache-control header is dropped from the file answers`,
   ],
 ]);
 
@@ -530,7 +725,7 @@ function fastEnv(relayPort, standInPort, over = {}) {
 }
 
 async function round(name, { source = PROXY_REF, relayEnv = {}, fast = true, args = [], exe = CHECK, during, timeoutMs = 30000, checkEnv = {}, verify }) {
-  const seq = portSeq++;
+  const seq = portSeq++ % PORT_SLOTS;
   const relayPort = RELAY_PORT_BASE + seq;
   const standInPort = STANDIN_PORT_BASE + seq;
   await assertPortFree(relayPort, "relay");
@@ -543,13 +738,15 @@ async function round(name, { source = PROXY_REF, relayEnv = {}, fast = true, arg
     for (const k of ["RELAY_CONNECT_MS", "RELAY_HEADERS_MS", "RELAY_ANSWER_MS", "RELAY_SILENCE_MS"]) delete base[k];
   }
   // relayEnv may need the round's own ports (the TLS round points the relay at an https
-  // stand-in), so it may be a function of them.
+  // stand-in), so it may be a function of them; args may too (the probe rounds point
+  // --expect-pending-connect at the round's own relay port).
   const extra = typeof relayEnv === "function" ? relayEnv(relayPort, standInPort) : relayEnv;
+  const ownArgs = typeof args === "function" ? args(relayPort, standInPort) : args;
   const relay = await spawnRelay(source, { ...base, ...extra }, log, name);
   try {
     await delay(150);
     const r = await runCheck({
-      args: ["--relay", `http://127.0.0.1:${relayPort}`, "--stand-in-port", String(standInPort), "--sign-in-header", "X-Example-User: person-1", "--log", log, ...args],
+      args: ["--relay", `http://127.0.0.1:${relayPort}`, "--stand-in-port", String(standInPort), "--sign-in-header", "X-Example-User: person-1", "--log", log, ...ownArgs],
       env: checkEnv,
       exe,
       during,
@@ -686,8 +883,9 @@ test("A.1 the reference relay is clean at both terminal states", { timeout: 9000
         assert.equal(j.rules.find((r) => r.rule === "R18").status, "PASS", "R18.retained is verified by the observation");
         assert.equal(j.rules.find((r) => r.rule === "S5").status, "PASS", "S5.pause-resume is verified by the observation");
         // the observation contract on disk: the manifest was claimed exactly once, every
-        // published token was answered by a record of this run, build and relay, and the
-        // retained record shows the pause-and-resume rhythm the check's sequence pins
+        // published token was answered by a record of this run, build and relay, and every
+        // record is a life story the checker can walk — stamped seq/mono_ms, dial first,
+        // released last, a real read rhythm, and never a read while the writer was paused
         const claimed = JSON.parse(fs.readFileSync(path.join(obsJson.dir, "manifest.claimed.json"), "utf8"));
         assert.equal(claimed.run_id, obsJson.runId);
         const records = fs.readFileSync(path.join(obsJson.dir, "records.jsonl"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
@@ -702,11 +900,38 @@ test("A.1 the reference relay is clean at both terminal states", { timeout: 9000
           assert.equal(rec.build, BUILD);
           assert.equal(rec.relay_port, ctx.relayPort);
           assert.ok(Array.isArray(rec.events) && rec.events.length > 0, "every record carries an events array");
-          for (const e of rec.events) assert.equal(typeof e.ev, "string");
+          let seqPrev = -1;
+          let monoPrev = -1;
+          for (const e of rec.events) {
+            assert.equal(typeof e.ev, "string");
+            assert.ok(Number.isInteger(e.seq) && e.seq === seqPrev + 1, `event ${e.ev}: seq must be 0..n-1 in order`);
+            seqPrev = e.seq;
+            assert.ok(typeof e.mono_ms === "number" && Number.isFinite(e.mono_ms) && e.mono_ms >= 0, `event ${e.ev}: mono_ms must be finite and non-negative`);
+            assert.ok(e.mono_ms >= monoPrev, `event ${e.ev}: mono_ms must be non-decreasing`);
+            monoPrev = e.mono_ms;
+          }
+          assert.equal(rec.events[0].ev, "dial_start", "every record begins with the dial");
+          assert.equal(rec.events.at(-1).ev, "released", "every record ends with the release");
         }
         const retained = records.find((r) => (r.events || []).some((e) => e.ev === "writer_paused"));
         assert.ok(retained, "the retained-byte record must show at least one writer pause");
-        assert.match(retained.events.map((e) => e.ev).join(", "), /^dial_start, connected, (tls_verified, )?headers, (writer_paused, (writer_progress, )*writer_resumed, )+completed, released$/);
+        const retainedNames = retained.events.map((e) => e.ev);
+        assert.ok(retainedNames.includes("read_requested") && retainedNames.includes("read_completed"), "the retained record shows the read rhythm — the iterator wrap is part of the contract");
+        {
+          // the reader's discipline: a read event while a pause is open is the violation the
+          // checker pins, so the reference must never show one
+          let paused = false;
+          let resumed = 0;
+          for (const e of retained.events) {
+            if (e.ev === "writer_paused") { assert.ok(!paused, "a second pause before any resume — the drain event must resume the writer"); paused = true; }
+            else if (e.ev === "writer_resumed") { paused = false; resumed++; }
+            else if (e.ev === "read_requested" || e.ev === "read_completed") {
+              assert.ok(!paused, `${e.ev} while the writer was paused — the reference relay reads only after the drain`);
+            }
+          }
+          assert.ok(!paused, "the completed stream's pauses must all have resumed");
+          assert.ok(resumed >= 1, "at least one pause must have been resumed by the drain event");
+        }
         const released = records.find((r) => (r.events || []).some((e) => e.ev === "disconnected"));
         assert.ok(released, "the release record must show the browser leaving");
         assert.equal(released.events.at(-1).ev, "released", "the release record ends with the release");
@@ -942,6 +1167,24 @@ test("A.4 every rule turns red when its behavior is removed (the G2 ledger)", { 
         assert.match(out, /^  PASS R9\.port-closed /m);
       },
     }),
+    // C4: the headers deadline read through the CONFIG ROUTE is a standing connection that the
+    // deadline-removal plant (RELAY_HEADERS_MS=600000) cuts on the ANSWER timer (~300 ms) — the
+    // config answer looks fine. The stream route never answers, so the deadline, when removed,
+    // shows itself there: the client must wait the full window and the verdict must say the
+    // relay never cut.
+    () => round("A.4 headers-never-cut masked on the config route", {
+      relayEnv: { RELAY_HEADERS_MS: "600000", RELAY_ANSWER_MS: "300" },
+      args: ["--only", "R9"],
+      timeoutMs: 60000,
+      verify: (code, out) => {
+        assert.equal(code, 1);
+        assert.deepEqual(failLines(out), ["R9"], "only the headers deadline is removed");
+        assert.match(out, /^  FAIL R9\.no-headers /m);
+        assert.match(out, /never cut/, "the verdict says the relay never cut, instead of green-walking past the masked route");
+        assert.match(out, /^  PASS R9\.redirect /m);
+        assert.match(out, /^  PASS R9\.port-closed /m);
+      },
+    }),
     () => round("A.4 R20 envelope correlation dropped", {
       source: R20_PLANT,
       args: ["--only", "R11,R20"],
@@ -951,6 +1194,39 @@ test("A.4 every rule turns red when its behavior is removed (the G2 ledger)", { 
         assert.match(out, /^  FAIL R20\.error-passage /m);
         assert.match(out, /correlation_id/);
         assert.match(out, /^  PASS R11\.statuses /m, "the statuses themselves are untouched");
+      },
+    }),
+    () => round("A.4 R20 envelope extra member", {
+      source: R20_EXTRA,
+      args: ["--only", "R11,R20"],
+      timeoutMs: 60000,
+      verify: (code, out) => {
+        assert.equal(code, 1);
+        assert.deepEqual(failLines(out), ["R20"], "only R20 may fail: the plant only adds an error member the stand-in did not send");
+        assert.match(out, /^  FAIL R20\.error-passage /m);
+        assert.match(out, /error member 'correlation_id' appeared that the stand-in did not send/);
+        assert.match(out, /^  PASS R11\.statuses /m, "the statuses themselves are untouched");
+      },
+    }),
+    () => round("A.4 R21 envelope details null", {
+      source: R21_NULL,
+      timeoutMs: 60000,
+      verify: (code, out) => {
+        assert.equal(code, 1);
+        assert.match(out, /^FAIL R21$/m);
+        assert.match(out, /^  FAIL R21\.envelope-passive /m);
+        assert.match(out, /details/);
+      },
+    }),
+    () => round("A.4 S2 file answers carry no-cache", {
+      exe: S2_NOCACHE_DROP,
+      timeoutMs: 60000,
+      verify: (code, out) => {
+        assert.equal(code, 1, "the stand-in's file answers lost their no-cache header - the run must not be green");
+        assert.match(out, /^FAIL S2$/m);
+        assert.match(out, /^  FAIL S2\.allowed-paths /m);
+        assert.match(out, /cache-control/, "the failure names the missing header");
+        assert.match(out, /^  PASS S4\.conditional /m, "the 304 path keeps its cache-control and stays green");
       },
     }),
     () => round("A.4 C5 scoped run forwards only the scoped routes", {
@@ -1060,8 +1336,117 @@ test("C2 a missing or doubled subcheck makes the run refuse to be complete", { t
         assert.deepEqual(failLines(out), [], "a doubled sub is not a FAIL either");
       },
     }),
+    // A sub recorded under the wrong rule: the verdict the run owes cannot be presented where it
+    // belongs, so the run refuses to be complete — unscoped, like the missing-sub round.
+    () => round("C2 sub recorded under the wrong rule", {
+      exe: C2_WRONGRULE,
+      timeoutMs: 60000,
+      verify: (code, out) => {
+        assert.equal(code, 1);
+        assert.match(out, /internal: S2\.allowed-paths was recorded under rule S3 — a checker bug, please report it/);
+        assert.deepEqual(failLines(out), [], "a misfiled sub is an incompleteness, not a FAIL");
+        assert.match(out, /INCOMPLETE/);
+      },
+    }),
   ];
-  await pool(rounds, 2);
+  await pool(rounds, 3);
+});
+
+// C2: the matrix — every id a complete fast, files-on, no-origin, no-observation run owes,
+// each omitted once (the checker owes it a verdict) and each outcome altered once (a complete
+// verdict cannot sit on a non-PASS row). The rounds are SCOPED (--only the sub's rule) so the
+// matrix fits the suite's budget: a sub that goes missing while its exchange ran is reported
+// "never ran", which is the central rejection this matrix proves. R24 rides no exchange (its
+// region runs whenever --log is given), so its omission can only be seen unscoped.
+test("C2 the matrix: every mandatory subcheck is owed its verdict and its pass", { timeout: 6 * 60 * 1000 }, async () => {
+  const ids = [
+    ["R1", "R1.config"], ["R1", "R1.parameters"], ["R1", "R1.abort"], ["R1", "R1.visualizations"],
+    ["R6", "R6.headers"], ["R6", "R6.bodies"],
+    ["R7", "R7.closed-set"],
+    ["R8", "R8.at-limit-declared"], ["R8", "R8.at-limit-chunked"],
+    ["R9", "R9.redirect"], ["R9", "R9.no-headers"], ["R9", "R9.port-closed"],
+    ["R10", "R10.non-stream-total"], ["R10", "R10.stream-idle"], ["R10", "R10.idle-reset"],
+    ["R11", "R11.statuses"],
+    ["R12", "R12.pass-headers"], ["R12", "R12.set-headers"], ["R12", "R12.forbidden-absent"],
+    ["R13", "R13.stream-hash"],
+    ["R14", "R14.headers-first"], ["R14", "R14.frame-latency"],
+    ["R15", "R15.report"],
+    ["R16", "R16"], ["R16", "R16.heartbeat-arrival"],
+    ["R17", "R17.upstream-break"], ["R17", "R17.normal-end"],
+    ["R18", "R18.backpressure"], ["R18", "R18.ordered-completion"],
+    ["R20", "R20.error-passage"],
+    ["R21", "R21.envelope-passive"],
+    ["R23", "R23.abort-open-stream"],
+    ["R24", "R24.log-hygiene"],
+    ["S2", "S2.allowed-paths"], ["S3", "S3.file-headers"],
+    ["S4", "S4.conditional"], ["S4", "S4.upstream-404"],
+    ["S5", "S5.completeness"],
+  ];
+  const rx = (s) => s.replace(/\./g, "\\.");
+  const rounds = [];
+  for (const [rule, id] of ids) {
+    const args = rule === "R24" ? [] : ["--only", rule];
+    rounds.push(() => round(`C2 matrix omit ${id}`, {
+      exe: C2_MATRIX,
+      args,
+      checkEnv: { RELAY_CHECK_C2_TARGET: id, RELAY_CHECK_C2_MODE: "omit" },
+      timeoutMs: 60000,
+      verify: (code, out) => {
+        assert.equal(code, 1, `${id}: a run missing a mandatory subcheck must refuse to be complete`);
+        assert.match(out, new RegExp(`^  SKIP ${rx(id)} this mandatory subcheck never ran — the checker owes it; please report$`, "m"), `${id}: the row says the checker owes it`);
+        assert.match(out, new RegExp(`${rx(id)} never ran \\(a complete verdict requires it\\)`), `${id}: the incompleteness names it`);
+      },
+    }));
+    rounds.push(() => round(`C2 matrix alter ${id}`, {
+      exe: C2_MATRIX,
+      args,
+      checkEnv: { RELAY_CHECK_C2_TARGET: id, RELAY_CHECK_C2_MODE: "alter" },
+      timeoutMs: 60000,
+      verify: (code, out) => {
+        assert.equal(code, 1, `${id}: a run whose mandatory subcheck did not pass must refuse to be complete`);
+        assert.match(out, new RegExp(`^  UNVERIFIED ${rx(id)} `, "m"), `${id}: the altered row is shown as it was recorded`);
+        assert.match(out, new RegExp(`${rx(id)} did not pass \\(UNVERIFIED\\) — a complete verdict requires it`), `${id}: the incompleteness names it`);
+      },
+    }));
+  }
+  // an outcome outside the five the report defines is an internal bug, reported as one
+  rounds.push(() => round("C2 matrix invalid outcome", {
+    exe: C2_MATRIX,
+    args: ["--only", "R13"],
+    checkEnv: { RELAY_CHECK_C2_TARGET: "R13.stream-hash", RELAY_CHECK_C2_MODE: "invalid" },
+    timeoutMs: 60000,
+    verify: (code, out) => {
+      assert.equal(code, 1);
+      assert.match(out, /R13\.stream-hash recorded an invalid outcome \(GARBAGE\) — a checker bug, please report it/);
+    },
+  }));
+  // the same rejection must be visible to a program: two representative rounds through --json
+  rounds.push(() => round("C2 matrix omit json", {
+    exe: C2_MATRIX,
+    args: ["--only", "R14", "--json"],
+    checkEnv: { RELAY_CHECK_C2_TARGET: "R14.headers-first", RELAY_CHECK_C2_MODE: "omit" },
+    timeoutMs: 60000,
+    verify: (code, out, ctx) => {
+      assert.equal(code, 1);
+      const j = parseJson(ctx.stdout, "C2 matrix omit json");
+      assert.equal(j.exit_code, 1);
+      assert.ok(j.incomplete_reasons.some((r) => r.includes("R14.headers-first never ran")), JSON.stringify(j.incomplete_reasons));
+    },
+  }));
+  rounds.push(() => round("C2 matrix alter json", {
+    exe: C2_MATRIX,
+    args: ["--only", "R16", "--json"],
+    checkEnv: { RELAY_CHECK_C2_TARGET: "R16.heartbeat-arrival", RELAY_CHECK_C2_MODE: "alter" },
+    timeoutMs: 60000,
+    verify: (code, out, ctx) => {
+      assert.equal(code, 1);
+      const j = parseJson(ctx.stdout, "C2 matrix alter json");
+      assert.equal(j.exit_code, 1);
+      assert.ok(j.incomplete_reasons.some((r) => r.includes("R16.heartbeat-arrival did not pass")), JSON.stringify(j.incomplete_reasons));
+      assert.equal(j.rules.find((r) => r.rule === "R16").status, "SKIP", "an altered sub drags its rule off green");
+    },
+  }));
+  await pool(rounds, 6);
 });
 
 // ------------------------------------------------------------------------------------------------ printSetup
@@ -1109,14 +1494,17 @@ test("D6 the observation contract refuses every fault it exists to catch", { tim
   const twoRelays = makeObsDir("d6-two-relays", { schedule: OBS_SCHEDULE_R18 });
   const faultDirs = {};
   for (const name of OBS_FAULT_NAMES) faultDirs[name] = makeObsDir(`d6-${name}`, { schedule: OBS_SCHEDULE_R18 });
+  // A record the checker cannot trust must be refused as UNVERIFIED (never a FAIL, never a
+  // PASS); a record that proves the relay reads while paused must FAIL.
   const faultTexts = {
-    "events-empty": /^  FAIL R18\.retained .*carries no events/m,
-    "wrong-run": /^  FAIL R18\.retained .*run id/m,
-    "stale-record": /^  FAIL R18\.retained .*stale/m,
-    reversed: /^  FAIL R18\.retained the event order was wrong for this case: /m,
-    "extra-read": /^  FAIL R18\.retained the event order was wrong for this case: .*extra_read/m,
-    "fake-drain": /^  FAIL R18\.retained .*1048576/m,
+    "events-empty": /^  UNVERIFIED R18\.retained .*carries no events/m,
+    "wrong-run": /^  UNVERIFIED R18\.retained .*run id/m,
+    "stale-record": /^  UNVERIFIED R18\.retained .*stale/m,
+    reversed: /^  UNVERIFIED R18\.retained .*not strictly increasing/m,
+    "extra-read": /^  FAIL R18\.retained .*while the writer is paused/m,
+    "fake-drain": /^  FAIL R18\.retained .*while the writer is paused/m,
   };
+  const faultIsProof = (name) => name === "extra-read" || name === "fake-drain";
   const rounds = [
     () => round("D6 no manifest", {
       args: ["--only", "R18", "--observations", emptyDir, "--relay-build", BUILD],
@@ -1136,9 +1524,13 @@ test("D6 the observation contract refuses every fault it exists to catch", { tim
       args: ["--only", "R18", "--observations", wrongBuild.dir, "--relay-build", BUILD],
       verify: (code, out) => {
         assert.equal(code, 1);
-        assert.match(out, /^FAIL R18$/m);
-        assert.match(out, /^  FAIL R18\.retained /m);
+        // a record from another build is a record the checker cannot trust: UNVERIFIED with an
+        // incomplete run, never a verdict either way
+        assert.match(out, /^SKIP R18$/m);
+        assert.match(out, /^  UNVERIFIED R18\.retained /m);
         assert.match(out, /the observation record's build does not match --relay-build/);
+        assert.match(out, /R18\.retained's observation record is not judgeable/);
+        assert.doesNotMatch(out, /^  (PASS|FAIL) R18\.retained /m, "an untrustworthy record must not produce a verdict");
       },
     }),
     () => round("D6 stale claim", {
@@ -1167,9 +1559,18 @@ test("D6 the observation contract refuses every fault it exists to catch", { tim
       timeoutMs: 45000,
       verify: (code, out) => {
         assert.equal(code, 1);
-        assert.deepEqual(failLines(out), ["R18"], `fault ${name}: only R18 may fail - the plant touches only the observation record`);
-        assert.match(out, /^  FAIL R18\.retained /m);
         assert.match(out, faultTexts[name]);
+        if (faultIsProof(name)) {
+          // a well-formed record that proves the violation: the FAIL the contract exists for
+          assert.deepEqual(failLines(out), ["R18"], `fault ${name}: only R18 may fail - the plant touches only the observation record`);
+          assert.match(out, /^  FAIL R18\.retained /m);
+        } else {
+          // a broken record is not a broken relay: no FAIL anywhere, the run is INCOMPLETE
+          // instead — which is itself exit 1, so the fault is still refused
+          assert.doesNotMatch(out, /^  FAIL /m, `fault ${name}: a broken record must not be able to fail the relay`);
+          assert.match(out, /^SKIP R18$/m);
+          assert.match(out, /R18\.retained's observation record is not judgeable/);
+        }
       },
     })),
     // Two relays share one manifest: the record the check validates was written by the OTHER
@@ -1177,10 +1578,10 @@ test("D6 the observation contract refuses every fault it exists to catch", { tim
     async () => {
       const obsDir = twoRelays.dir;
       const runId = twoRelays.runId;
-      const seqB = portSeq++;
+      const seqB = portSeq++ % PORT_SLOTS;
       const pB = RELAY_PORT_BASE + seqB;
       const spB = STANDIN_PORT_BASE + seqB;
-      const seqA = portSeq++;
+      const seqA = portSeq++ % PORT_SLOTS;
       const pA = RELAY_PORT_BASE + seqA;
       const spA = STANDIN_PORT_BASE + seqA;
       await assertPortFree(pB, "relay B");
@@ -1231,10 +1632,11 @@ test("D6 the observation contract refuses every fault it exists to catch", { tim
           },
           timeoutMs: 60000,
         });
-        assert.equal(r.code, 1, "the two-relay round must fail R18");
-        assert.match(r.out, /^FAIL R18$/m);
-        assert.match(r.out, /^  FAIL R18\.retained /m);
+        assert.equal(r.code, 1, "the two-relay round must refuse R18");
+        assert.match(r.out, /^FAIL R18$/m, "the plain relay under test wrote no record, so R18.release fails");
+        assert.match(r.out, /^  UNVERIFIED R18\.retained /m, "the record that did arrive came from another relay - a broken record, not a broken relay");
         assert.match(r.out, new RegExp(`the observation record's relay port ${pA} is not ${pB}`));
+        assert.match(r.out, /R18\.retained's observation record is not judgeable/);
         assert.equal(r.driverError, null, `the driver failed: ${r.driverError && r.driverError.message}`);
       } finally {
         await killChild(a.child);
@@ -1247,15 +1649,44 @@ test("D6 the observation contract refuses every fault it exists to catch", { tim
 
 // ------------------------------------------------------------------------------------------------ TLS (full profile)
 
-test("TLS: the full profile verifies the relay's own TLS handshake upstream", { timeout: 60000 }, async () => {
-  // a throwaway certificate for the stand-in (regenerated every run; never committed)
+// ------------------------------------------------------------------------------------------------ H3
+
+// C5: the hop verdict is a person's judgment, not a checker's. The tool walks loopback — it
+// cannot certify a real proxy hop; the best it can do is name what it judged and what still
+// needs --slow. The round must NOT print PASS H3.
+test("H3: the hop verdict stays MANUAL under --through-hops", { timeout: 120000 }, async () => {
+  await round("H3 hop round", {
+    args: ["--through-hops"],
+    timeoutMs: 90000,
+    verify: (code, out) => {
+      assert.equal(code, 1, "a partial (hop-only) run still exits 1");
+      assert.match(out, /^MANUAL H3$/m, "the hop verdict is a person's judgment, not a checker's");
+      assert.doesNotMatch(out, /^PASS H3/m, "an automatic hop PASS is exactly what C5 removed");
+      assert.match(out, /R10\.stream-idle/, "the cutoff checks that need --slow are named");
+      assert.match(out, /run again with --slow/);
+    },
+  });
+});
+
+// ------------------------------------------------------------------------------------------------ TLS
+
+test("TLS: the full profile verifies the relay's own TLS handshake upstream", { timeout: 5 * 60 * 1000 }, async () => {
+  // two throwaway certificates (regenerated every run; never committed): the trusted one the
+  // relay's CA store includes, and the fixture's own, which the relay must NOT trust
   const cert = path.join(TMP, "standin-cert.pem");
   const key = path.join(TMP, "standin-key.pem");
-  execFileSync(
-    "openssl",
-    ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", key, "-out", cert, "-days", "2", "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1"],
-    { stdio: "pipe" },
-  );
+  const certB = path.join(TMP, "standin-cert-b.pem");
+  const keyB = path.join(TMP, "standin-key-b.pem");
+  for (const [c, k] of [[cert, key], [certB, keyB]]) {
+    execFileSync(
+      "openssl",
+      ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", k, "-out", c, "-days", "2", "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1"],
+      { stdio: "pipe" },
+    );
+  }
+
+  // 1. the verified round: the relay completes TLS handshakes upstream because it was given the
+  //    certificate to trust, and every handshake it reports is bound to an answer this run saw.
   const obs = makeObsDir("tls");
   await round("TLS round", {
     source: INSTRUMENTED,
@@ -1265,12 +1696,234 @@ test("TLS: the full profile verifies the relay's own TLS handshake upstream", { 
     timeoutMs: 40000,
     verify: (code, out) => {
       assert.equal(code, 1, "a partial run still exits 1 (R9 scoped)");
-      assert.match(out, /^  PASS R9\.tls the relay completed \d+ verified TLS handshake\(s\) upstream$/m, "the relay's own TLS handshakes are counted from the observation records");
-      assert.match(out, /^  PASS R9\.connect-timer /m);
+      assert.match(out, /^  PASS R9\.tls the relay completed \d+ verified TLS handshake\(s\) upstream, each bound to an answer this run saw$/m, "the relay's own TLS handshakes are counted from records this run can bind to its own exchanges");
+      assert.match(out, /^  UNVERIFIED R9\.connect-timer /m, "without the connect probe the timer subproperty is honestly unverified");
       assert.doesNotMatch(out, /^ {2}FAIL /m);
       assert.match(out, /^  SKIP R9\.no-headers it takes the relay's 60 s; run again with --slow$/m);
       const records = fs.readFileSync(path.join(obs.dir, "records.jsonl"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
       assert.ok(records.some((r) => (r.events || []).some((e) => e.ev === "tls_verified")), "at least one record carries a tls_verified event");
+    },
+  });
+
+  // 2. the fixture's refusal is real: with no check involved, a relay that was NOT given the
+  //    fixture's certificate answers 502, the fixture never sees a completed request, and the
+  //    observation record shows the refused handshake. This round is green on both the old and
+  //    the new checker — it proves the fixture, not the checker.
+  {
+    const fixPort = EXTRA_PORT_BASE + (portSeq++ % PORT_SLOTS);
+    const drivePort = RELAY_PORT_BASE + (portSeq++ % PORT_SLOTS);
+    await assertPortFree(fixPort, "fixture stand-in");
+    await assertPortFree(drivePort, "drive relay");
+    const driveObs = makeObsDir("tls-direct");
+    const driveLog = path.join(TMP, "tls-direct-relay.log");
+    try { fs.unlinkSync(driveLog); } catch { /* fresh */ }
+    const standIn = spawn(process.execPath, [STAND_IN, "--port", String(fixPort), "--control-port", "0", "--tls", "--tls-cert", certB, "--tls-key", keyB], { stdio: ["ignore", "pipe", "pipe"] });
+    const controlPort = await new Promise((resolve, reject) => {
+      let seen = "";
+      const timer = setTimeout(() => reject(new Error("TLS direct: the fixture stand-in did not start within 10 s")), 10000);
+      standIn.stdout.on("data", (d) => {
+        seen += d.toString();
+        const m = seen.match(/listening on (\S+) control 127\.0\.0\.1:(\d+)/);
+        if (m) { clearTimeout(timer); resolve(Number(m[2])); }
+      });
+      standIn.once("exit", (code) => { clearTimeout(timer); reject(new Error(`TLS direct: the fixture stand-in exited with code ${code} during startup\n${tail(seen)}`)); });
+    });
+    const relay = await spawnRelay(INSTRUMENTED, { ...fastEnv(drivePort, fixPort, { DP_BASE_URL: `https://127.0.0.1:${fixPort}` }), ...obsEnv(driveObs.dir, driveObs.runId) }, driveLog, "TLS direct relay");
+    try {
+      await delay(150);
+      const res = await fetch(`http://127.0.0.1:${drivePort}/api/v1/dashboards/00000000-0000-4000-8000-000000000001/runtime/config`, { headers: { "X-Example-User": "person-1" } });
+      assert.equal(res.status, 502, "the relay answers 502: it cannot verify the fixture's certificate");
+      await res.text();
+      const control = await fetch(`http://127.0.0.1:${controlPort}/records?id=00000000-0000-4000-8000-000000000001`);
+      assert.equal((await control.json()).records.length, 0, "the fixture never saw a completed request: the refusal happens in the relay");
+      const records = fs.readFileSync(path.join(driveObs.dir, "records.jsonl"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
+      assert.ok(records.some((r) => (r.events || []).some((e) => e.ev === "tls_refused")), "the observation record shows the refused handshake");
+    } finally {
+      await killChild(relay.child);
+      await killChild(standIn);
+    }
+  }
+
+  // 3. the honest refusal: the relay was NOT given the fixture's certificate, so every TLS
+  //    handshake it attempts upstream is refused. R9.tls must FAIL (a relay that cannot verify
+  //    its upstream is misconfigured), naming the trust-store fix.
+  const refObs = makeObsDir("tls-refused");
+  await round("TLS honest refusal", {
+    source: INSTRUMENTED,
+    relayEnv: (relayPort, standInPort) => ({ ...obsEnv(refObs.dir, refObs.runId), DP_BASE_URL: `https://127.0.0.1:${standInPort}` }),
+    args: ["--only", "R9", "--observations", refObs.dir, "--relay-build", BUILD, "--stand-in-tls-cert", certB, "--stand-in-tls-key", keyB],
+    checkEnv: { RELAY_CHECK_PROFILE: "full" },
+    timeoutMs: 45000,
+    verify: (code, out) => {
+      assert.equal(code, 1);
+      assert.match(out, /^FAIL R9$/m);
+      assert.match(out, /^  FAIL R9\.tls the relay refused the fixture's TLS certificate \(/m, "a relay that cannot verify the fixture's certificate is a FAIL, not an unverified");
+      assert.match(out, /— its trust store must include the certificate you passed via --stand-in-tls-cert$/m);
+      assert.deepEqual(failLines(out), ["R9"], "the reopened-port 502 is collateral of the same misconfiguration, not a second finding");
+    },
+  });
+
+  // 4. the acceptance plant: a relay that accepts ANY certificate (rejectUnauthorized removed)
+  //    completes the handshake without verifying it. The observation record shows the
+  //    authorized=false handshake as CERT_NOT_VERIFIED, and R9.tls must still FAIL.
+  const accObs = makeObsDir("tls-acceptance");
+  await round("TLS acceptance plant", {
+    source: TLS_ACCEPTANCE,
+    relayEnv: (relayPort, standInPort) => ({ ...obsEnv(accObs.dir, accObs.runId), DP_BASE_URL: `https://127.0.0.1:${standInPort}`, NODE_EXTRA_CA_CERTS: cert }),
+    args: ["--only", "R9", "--observations", accObs.dir, "--relay-build", BUILD, "--stand-in-tls-cert", certB, "--stand-in-tls-key", keyB],
+    checkEnv: { RELAY_CHECK_PROFILE: "full" },
+    timeoutMs: 45000,
+    verify: (code, out) => {
+      assert.equal(code, 1);
+      assert.match(out, /^FAIL R9$/m);
+      assert.match(out, /R9\.tls the relay refused the fixture's TLS certificate \(CERT_NOT_VERIFIED\) — its trust store must include the certificate you passed via --stand-in-tls-cert/, "an unauthorized handshake is a refusal, not a verification");
+      assert.deepEqual(failLines(out), ["R9"], "the port-closed reopen succeeds over the unverified handshake: only the TLS finding fails");
+    },
+  });
+
+  // 5. the fake record: a record that passes every shape check and even claims a verified
+  //    handshake, bound to a correlation id this run never saw. A checker that trusts records
+  //    by shape alone turns it into a PASS; the correlation binding must make it not judgeable.
+  const fakeObs = makeObsDir("tls-fake-record");
+  let fakeRelayPort = 0;
+  await round("TLS fake record", {
+    source: INSTRUMENTED,
+    relayEnv: (relayPort) => { fakeRelayPort = relayPort; return {}; },
+    args: ["--only", "R9", "--observations", fakeObs.dir, "--relay-build", BUILD],
+    checkEnv: { RELAY_CHECK_PROFILE: "full" },
+    during: async () => {
+      const claimed = path.join(fakeObs.dir, "manifest.claimed.json");
+      const start = Date.now();
+      while (Date.now() - start < 30000) {
+        if (fs.existsSync(claimed)) break;
+        await delay(25);
+      }
+      assert.ok(fs.existsSync(claimed), "TLS fake record: the check never claimed the observation directory");
+      fs.appendFileSync(
+        path.join(fakeObs.dir, "records.jsonl"),
+        JSON.stringify({
+          schema_version: 1,
+          kind: "relay-check-observation",
+          run_id: fakeObs.runId,
+          build: BUILD,
+          relay_port: fakeRelayPort,
+          token: null,
+          correlation_id: "11111111-1111-4111-8111-111111111111",
+          route: "api",
+          dashboard: null,
+          stream: false,
+          events: [
+            { seq: 0, mono_ms: 1, ev: "dial_start" },
+            { seq: 1, mono_ms: 7, ev: "connected", dial_ms: 6 },
+            { seq: 2, mono_ms: 9, ev: "tls_verified" },
+            { seq: 3, mono_ms: 10, ev: "headers" },
+            { seq: 4, mono_ms: 11, ev: "completed", read_bytes: 0, written_bytes: 0 },
+            { seq: 5, mono_ms: 12, ev: "released", retained: 0 },
+          ],
+          at: Date.now(),
+        }) + "\n",
+      );
+    },
+    timeoutMs: 45000,
+    verify: (code, out) => {
+      assert.equal(code, 1);
+      assert.match(out, /^  UNVERIFIED R9\.tls /m);
+      assert.doesNotMatch(out, /^  PASS R9\.tls /m, "a record this run cannot bind to its own exchanges must not count as a verified handshake");
+      assert.match(out, /R9\.tls's observation record is not judgeable/);
+    },
+  });
+});
+
+// ------------------------------------------------------------------------------------------------ the connect-deadline probe
+
+test("R9.connect-timer: the --expect-pending-connect probe measures the ceiling honestly", { timeout: 3 * 60 * 1000 }, async () => {
+  // a genuine black hole: an address whose dials never complete and never error. The candidates
+  // are non-routable prefixes; on this network at least one stays pending (HARD assert — the
+  // rounds below cannot run without it).
+  const findBlackHole = async () => {
+    for (const [host, port] of [["10.255.255.1", 9], ["240.0.0.1", 9], ["192.0.2.1", 80], ["198.51.100.1", 80]]) {
+      const state = await new Promise((resolve) => {
+        const s = net.connect({ host, port });
+        const done = (v) => { try { s.destroy(); } catch { /* already gone */ } resolve(v); };
+        s.once("connect", () => done("connected"));
+        s.once("error", () => done("errored"));
+        setTimeout(() => done("pending"), 700);
+      });
+      if (state === "pending") return `${host}:${port}`;
+    }
+    return null;
+  };
+  const hole = await findBlackHole();
+  assert.ok(hole, "no black-hole address found among the candidates (10.255.255.1:9, 240.0.0.1:9, 192.0.2.1:80, 198.51.100.1:80) — this network refuses or routes them all; the probe rounds need an address that stays pending");
+
+  // a closed port is not a black hole: the checker's own dial refuses instantly, and the probe
+  // must say so (the fixture is wrong) instead of blaming the relay's deadline.
+  await round("probe closed port", {
+    relayEnv: (relayPort, standInPort) => fastEnv(relayPort, standInPort, { DP_BASE_URL: "http://127.0.0.1:1" }),
+    args: ["--expect-pending-connect", "127.0.0.1:1"],
+    timeoutMs: 30000,
+    verify: (code, out) => {
+      assert.equal(code, 1);
+      assert.match(out, /^  FAIL R9\.connect-timer /m);
+      assert.match(out, /refused the connection \(code ECONNREFUSED\) — a closed port is not a black hole; the connect ceiling needs an upstream that stays pending/);
+      assert.match(out, /the run stopped after the connect-deadline probe \(--expect-pending-connect\)/);
+    },
+  });
+
+  // an address that answers is not a black hole either: the declared address must be one the
+  // checker's own dial cannot complete — this round points it at the relay itself, which
+  // accepts connections, so the probe must refuse the fixture instead of measuring.
+  await round("probe answering address", {
+    args: (relayPort, standInPort) => ["--expect-pending-connect", `127.0.0.1:${relayPort}`],
+    timeoutMs: 30000,
+    verify: (code, out) => {
+      assert.equal(code, 1);
+      assert.match(out, /^  FAIL R9\.connect-timer /m);
+      assert.match(out, /the address answers — point --expect-pending-connect at an address that never answers \(a black hole, not a closed port\)/);
+    },
+  });
+
+  // the honest measurement: the relay's upstream is the black hole, the relay cuts the dial at
+  // its 100 ms fast ceiling, and the 502 lands inside the window; the checker's own dial to
+  // the same address is still pending, which is what makes the measurement believable.
+  await round("probe black hole in window", {
+    relayEnv: (relayPort, standInPort) => fastEnv(relayPort, standInPort, { DP_BASE_URL: `http://${hole}` }),
+    args: ["--expect-pending-connect", hole],
+    timeoutMs: 30000,
+    verify: (code, out) => {
+      assert.equal(code, 1, "the probe PASS still exits 1: the run is honestly incomplete (it stopped after the probe)");
+      assert.match(out, /^  PASS R9\.connect-timer /m);
+      assert.match(out, /gave up at \d+ ms \(expected 100 ± 10\/100\) with 502 proxy\.upstream_unreachable; the checker's own dial to .* is still pending/);
+      assert.match(out, /the run stopped after the connect-deadline probe \(--expect-pending-connect\)/);
+    },
+  });
+
+  // a deadline shorter than the profile's ceiling: the 502 lands before the window opens, and
+  // the probe must call the deadline misconfigured (too short) instead of crediting it.
+  await round("probe deadline too short", {
+    relayEnv: (relayPort, standInPort) => fastEnv(relayPort, standInPort, { DP_BASE_URL: `http://${hole}`, RELAY_CONNECT_MS: "50" }),
+    args: ["--expect-pending-connect", hole],
+    timeoutMs: 30000,
+    verify: (code, out) => {
+      assert.equal(code, 1);
+      assert.match(out, /^  FAIL R9\.connect-timer /m);
+      assert.match(out, /too early for the 100 ms ceiling/);
+    },
+  });
+
+  // a deadline that never fires: the relay holds the dial past the probe's bound while the
+  // checker's own dial is still pending — the deadline looks removed, and that is a FAIL.
+  // Every relay timer is stretched, not just the connect one: a relay that still holds a
+  // headers deadline would answer 504 upstream_timeout from that timer and the probe would
+  // report the wrong finding (a foreign deadline fired) instead of no deadline at all.
+  await round("probe deadline removed", {
+    relayEnv: (relayPort, standInPort) => fastEnv(relayPort, standInPort, { DP_BASE_URL: `http://${hole}`, RELAY_CONNECT_MS: "600000", RELAY_HEADERS_MS: "600000", RELAY_ANSWER_MS: "600000", RELAY_SILENCE_MS: "600000" }),
+    args: ["--expect-pending-connect", hole],
+    timeoutMs: 30000,
+    verify: (code, out) => {
+      assert.equal(code, 1);
+      assert.match(out, /^  FAIL R9\.connect-timer /m);
+      assert.match(out, /the relay never gave up within 2200 ms — the connect deadline looks removed/);
     },
   });
 });
@@ -1325,10 +1978,10 @@ if (FULL) {
       checkEnv: { RELAY_CHECK_PROFILE: "full" },
       timeoutMs: 10 * 60 * 1000,
       verify: (code, out, ctx) => {
-        assert.equal(code, 0, "the full-profile instrumented round must exit 0");
+        assert.equal(code, 1, "the connect ceiling cannot be measured without the probe: the run is honestly incomplete");
         const j = parseJson(ctx.stdout, "A.1 full");
-        assert.deepEqual(j.incomplete_reasons, []);
-        assert.equal(j.rules.find((r) => r.rule === "R9").status, "PASS");
+        assert.deepEqual(j.incomplete_reasons, ["R9.connect-timer needs --expect-pending-connect to measure the ceiling"]);
+        assert.equal(j.rules.find((r) => r.rule === "R9").status, "SKIP", "R9.tls passes (TLS upstream, bound records); the timer subproperty is unverified without the probe");
         assert.equal(j.rules.find((r) => r.rule === "R18").status, "PASS");
         assert.equal(j.rules.find((r) => r.rule === "S5").status, "PASS");
       },
