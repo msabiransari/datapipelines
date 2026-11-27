@@ -38,8 +38,9 @@ function usage(msg) {
       [--sign-in-cookie 'name=value'] [--anti-forgery-header 'Name: value']
       [--origin <origin>] [--log <file>]
       [--only R14,R16] [--slow] [--through-hops] [--json]
-      [--expect-client-files] [--expect-pending-connect <host:port>]
+      [--expect-client-files] [--expect-pending-connect <port>]
       [--stand-in-tls-cert <pem> --stand-in-tls-key <pem>]
+      [--stand-in-tls-untrusted-cert <pem> --stand-in-tls-untrusted-key <pem>]
       [--observations <dir> --relay-build <sha256>]`);
   process.exit(2);
 }
@@ -76,19 +77,37 @@ const OPT = {
   expectPendingConnect: argValue("--expect-pending-connect"),
   standInTlsCert: argValue("--stand-in-tls-cert"),
   standInTlsKey: argValue("--stand-in-tls-key"),
+  standInTlsUntrustedCert: argValue("--stand-in-tls-untrusted-cert"),
+  standInTlsUntrustedKey: argValue("--stand-in-tls-untrusted-key"),
   observations: argValue("--observations"),
   relayBuild: argValue("--relay-build"),
 };
 if (OPT.basePath && !OPT.basePath.startsWith("/")) usage("--base-path must start with /");
 if (OPT.standInTlsCert !== undefined && OPT.standInTlsKey === undefined) usage("--stand-in-tls-cert also needs --stand-in-tls-key");
 if (OPT.standInTlsKey !== undefined && OPT.standInTlsCert === undefined) usage("--stand-in-tls-key also needs --stand-in-tls-cert");
+if (OPT.standInTlsUntrustedCert !== undefined && OPT.standInTlsUntrustedKey === undefined) usage("--stand-in-tls-untrusted-cert also needs --stand-in-tls-untrusted-key");
+if (OPT.standInTlsUntrustedKey !== undefined && OPT.standInTlsUntrustedCert === undefined) usage("--stand-in-tls-untrusted-key also needs --stand-in-tls-untrusted-cert");
+if ((OPT.standInTlsUntrustedCert !== undefined || OPT.standInTlsUntrustedKey !== undefined) && OPT.standInTlsCert === undefined) {
+  usage("--stand-in-tls-untrusted-cert needs the trusted pair too: pass --stand-in-tls-cert/--stand-in-tls-key as well");
+}
 if (OPT.expectPendingConnect && OPT.throughHops) usage("--expect-pending-connect is an upstream-reachability probe; it cannot combine with --through-hops");
 if (OPT.expectPendingConnect) {
-  const i = OPT.expectPendingConnect.lastIndexOf(":");
-  const port = i === -1 ? NaN : Number(OPT.expectPendingConnect.slice(i + 1));
-  if (!Number.isInteger(port) || port < 1 || port > 65535 || i < 1) {
-    usage("--expect-pending-connect needs <host:port> — the address the relay's upstream should be stuck dialing");
+  // A bare port or a loopback host:port. The probe's pending listener is hosted by this tool on
+  // the loopback interface, and the relay under test must point its upstream at it — a remote
+  // host is the wrong fixture, and this tool never dials a caller-supplied remote address.
+  let host = "127.0.0.1";
+  let portText = OPT.expectPendingConnect;
+  const i = portText.lastIndexOf(":");
+  if (i !== -1) {
+    host = portText.slice(0, i);
+    portText = portText.slice(i + 1);
   }
+  const port = Number(portText);
+  const loopback = host === "127.0.0.1" || host === "localhost" || host === "::1";
+  if (!loopback || !Number.isInteger(port) || port < 1 || port > 65535) {
+    usage("--expect-pending-connect needs <port> or 127.0.0.1:<port> — the local listener this tool hosts for the relay's upstream to stay stuck dialing (point the relay's DP_BASE_URL at it)");
+  }
+  OPT.expectPendingConnectPort = port;
 }
 if (OPT.observations && !OPT.relayBuild) usage("--observations also needs --relay-build <sha256>");
 if (!OPT.printSetup && !OPT.relay) usage("--relay is required (or --print-setup)");
@@ -199,11 +218,17 @@ function incompleteReason(r) { if (!incomplete.includes(r)) incomplete.push(r); 
 
 let relayUrl = null;
 let relayPort = 0;
+let relayOrigin = "";
 let httpModule = http;
 if (OPT.relay) {
   try { relayUrl = new URL(OPT.relay); } catch { usage(`--relay is not a URL: ${OPT.relay}`); }
   httpModule = relayUrl.protocol === "https:" ? https : http;
   relayPort = Number(relayUrl.port || (relayUrl.protocol === "https:" ? "443" : "80"));
+  // C3: the origin every observation record must name — the relay's own scheme and host[:port].
+  // Node never writes a default port into either URL.host or the Host header, so the record's
+  // relay_base (built from req.socket.encrypted + req.headers.host) equals this for explicit
+  // and default ports alike; anything else is a record from another relay.
+  relayOrigin = `${relayUrl.protocol}//${relayUrl.host}`;
 }
 
 function headerPair(opt, name) {
@@ -396,6 +421,9 @@ async function startStandIn() {
   if (OPT.standInTlsCert && OPT.standInTlsKey) {
     standInArgs.push("--tls", "--tls-cert", OPT.standInTlsCert, "--tls-key", OPT.standInTlsKey);
   }
+  if (OPT.standInTlsUntrustedCert && OPT.standInTlsUntrustedKey) {
+    standInArgs.push("--tls-untrusted-cert", OPT.standInTlsUntrustedCert, "--tls-untrusted-key", OPT.standInTlsUntrustedKey);
+  }
   standInChild = spawn(process.execPath, [path.join(here, "stand-in.mjs"), ...standInArgs], {
     env: { ...process.env, RELAY_CHECK_PROFILE: PROFILE },
     stdio: ["ignore", "pipe", "pipe"],
@@ -476,30 +504,86 @@ async function waitRecord(id, pred, timeoutMs) {
 
 // -------------------------------------------------------------------------------------------------- main
 
-// C4: the checker's own dial for --expect-pending-connect. The probe is only an honest
-// measurement if the declared address really is a black hole — dials to it stay pending, never
-// connect and never refuse — and that is a fact this tool can establish directly instead of
-// trusting the declaration. Resolves {state: "connected" | "errored" | "pending", code} within
-// the grace and destroys the socket either way.
-function dialOutcome(addr, graceMs) {
-  const i = addr.lastIndexOf(":");
-  const host = addr.slice(0, i);
-  const port = Number(addr.slice(i + 1));
-  return new Promise((resolve) => {
-    const s = net.connect({ host, port });
-    const done = (state, code) => { try { s.destroy(); } catch { /* already gone */ } resolve({ state, code: code || null }); };
-    s.once("connect", () => done("connected"));
-    s.once("error", (e) => done("errored", e.code || e.message));
-    setTimeout(() => done("pending"), graceMs);
+// C4: the cooperative pending-connect fixture, hosted by this tool for --expect-pending-connect.
+// The measured dial must stay pending — a listener whose ACCEPT QUEUE is full drops the SYN and
+// the dial retransmits indefinitely — so the fixture is a child process that listens on the
+// loopback interface with backlog 1 and blocks its own event loop, and this process fills the
+// queue with held connections until a fresh dial really pends. Fill dials are held open
+// (destroying one frees a slot); the whole fixture is torn down on every exit path. blockMs
+// bounds the child's lifetime as a safety net only — the check's own request bounds govern the
+// run.
+let pendingFixtureChild = null;
+let pendingFixtureFillers = [];
+
+function stopPendingFixture() {
+  for (const s of pendingFixtureFillers) { try { s.destroy(); } catch { /* gone */ } }
+  pendingFixtureFillers = [];
+  if (pendingFixtureChild) { try { pendingFixtureChild.kill("SIGKILL"); } catch { /* gone */ } }
+  pendingFixtureChild = null;
+}
+
+async function startPendingFixture(port, blockMs) {
+  const script = "const net=require('node:net');const fs=require('node:fs');" +
+    "const srv=net.createServer(()=>{});" +
+    "srv.on('error',e=>{try{fs.writeSync(2,String(e.code||e.message)+'\\n');}catch{/* pipe gone */}process.exit(3);});" +
+    // the listener binds only on the event loop's next tick, and the loop freezes right after
+    // the callback — so the READY signal itself must be a synchronous write from INSIDE the
+    // 'listening' callback (bind proven), never an async process.stdout.write.
+    `srv.listen({port:${port},host:'127.0.0.1',backlog:1},()=>{try{fs.writeSync(1,'READY\\n');}catch{/* pipe gone */}Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,${blockMs});});`;
+  pendingFixtureChild = spawn(process.execPath, ["-e", script], { stdio: ["ignore", "pipe", "pipe"] });
+  let line = "";
+  let err = "";
+  const started = new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`did not become ready within 10 s: ${err || line}`)), 10000);
+    pendingFixtureChild.stdout.on("data", (d) => {
+      line += d.toString();
+      if (line.includes("READY")) { clearTimeout(timer); resolve(); }
+    });
+    pendingFixtureChild.stderr.on("data", (d) => { err += d.toString(); });
+    pendingFixtureChild.once("exit", (code) => { clearTimeout(timer); reject(new Error(`the pending listener exited with code ${code}: ${err || line}`)); });
   });
+  try { await started; } catch (e) { die(`dashboard-relay-check: could not host the pending-connect listener on 127.0.0.1:${port}: ${e.message}`); }
+  process.on("exit", () => { if (pendingFixtureChild) { try { pendingFixtureChild.kill("SIGKILL"); } catch { /* gone */ } } });
+}
+
+// One bounded dial into the fixture. The queue-full state is exactly a dial that neither
+// completes nor errors within the grace window (the kernel drops its SYN): "pending" is the
+// PROOF the accept queue is full. A connected dial is a held slot — the caller keeps its socket
+// open to occupy it — and an errored dial is a broken fixture. The relay's own dials are never
+// made through this.
+function fixtureDial(port, graceMs) {
+  return new Promise((resolve) => {
+    const s = net.connect({ host: "127.0.0.1", port });
+    const settle = (r) => resolve(r);
+    s.once("connect", () => settle({ state: "connected", socket: s }));
+    s.once("error", (e) => { try { s.destroy(); } catch { /* gone */ } settle({ state: "errored", code: e.code || e.message }); });
+    setTimeout(() => { try { s.destroy(); } catch { /* already gone */ } settle({ state: "pending" }); }, graceMs);
+  });
+}
+
+// Fill the fixture's accept queue with held connections until a fresh dial stays pending within
+// the grace: the kernel admits backlog+1 established-but-unaccepted connections (backlog 1 → two
+// slots on Linux), so every connected dial is held open to occupy one, and a dial that stays
+// pending proves the queue is full — after which the relay's own dials drop their SYNs and stay
+// pending too. 32 is a generous ceiling for any kernel's notion of backlog.
+async function fillPendingFixture(port, graceMs) {
+  for (let i = 0; i < 32; i++) {
+    const r = await fixtureDial(port, graceMs);
+    if (r.state === "errored") die(`dashboard-relay-check: the pending-connect listener on 127.0.0.1:${port} refused a fill dial — it did not stay pending: ${r.code}`);
+    if (r.state === "pending") return; // queue full — proven by this dial
+    pendingFixtureFillers.push(r.socket); // connected: hold the slot
+  }
+  die(`dashboard-relay-check: could not fill the pending-connect listener's accept queue on 127.0.0.1:${port}`);
 }
 
 // Exit 2 for a setup problem that stops the run before any rule could be checked. The stand-in
 // is already running by the time main() reaches its first exchange, so it is stopped here too —
-// a bare process.exit would leave it behind as an orphan.
+// a bare process.exit would leave it behind as an orphan. The pending fixture gets the same
+// treatment whenever it was started.
 function die(msg) {
   console.error(msg);
   if (standInChild) { try { standInChild.kill("SIGKILL"); } catch { /* gone */ } }
+  stopPendingFixture();
   process.exit(2);
 }
 
@@ -532,21 +616,26 @@ function envelopeDiff(u, b) {
 
 async function main() {
   runStartedAt = Date.now();
-  // --expect-pending-connect never reaches the stand-in: the relay's upstream is a black hole,
-  // so the run measures the one deadline and reports.
+  // --expect-pending-connect never reaches the stand-in: the relay's upstream is the tool's own
+  // pending listener, so the run measures the one deadline and reports. The listener is started
+  // and its accept queue filled BEFORE the first dial, so the relay's very first upstream
+  // connection stays pending.
   if (!OPT.expectPendingConnect) {
     await startStandIn();
     await pollRecords();
+  } else {
+    await startPendingFixture(OPT.expectPendingConnectPort, 2 * (T.connectMs + T.late) + 30000);
+    await fillPendingFixture(OPT.expectPendingConnectPort, 400);
   }
 
   // ---- probe: is the relay there, and is sign-in resolvable?
-  // In probe mode the checker dials the declared address itself (a black hole is a fact the
-  // tool can check: the dial must stay pending), and the probe fetch is bounded by the connect
-  // ceiling plus a margin — a relay that never abandons the dial never answers, and the fetch
-  // itself must not hang the run (apiRequest's timeout only arms once a response arrives).
-  const probeAddr = OPT.expectPendingConnect || null;
-  const probeBound = probeAddr ? T.connectMs + T.late + 2000 : T.headersMs + T.late + 5000;
-  const probeDial = probeAddr ? dialOutcome(probeAddr, T.connectMs + T.late + 1000) : null;
+  // In probe mode the relay's upstream is the tool's pending listener; the probe fetch is
+  // bounded by the connect ceiling plus a margin — a relay that never abandons the dial never
+  // answers, and the fetch itself must not hang the run (apiRequest's timeout only arms once a
+  // response arrives). A timed-out fetch is NOT fatal: the measurement below repeats the dial
+  // and judges the never-gave-up outcome there.
+  const probeMode = !!OPT.expectPendingConnect;
+  const probeBound = probeMode ? T.connectMs + T.late + 2000 : T.headersMs + T.late + 5000;
   const probeT0 = Date.now();
   const probe = await Promise.race([
     apiRequest("config", ID.main, { timeoutMs: probeBound }),
@@ -556,7 +645,7 @@ async function main() {
       body: () => Buffer.alloc(0), text: () => "",
     })),
   ]);
-  if (probe.networkError && !probeAddr) {
+  if (probe.networkError && !probeMode) {
     die(`dashboard-relay-check: could not reach the relay at ${OPT.relay}: ${probe.networkError}`);
   }
   if (!OPT.expectPendingConnect) await pollRecords();
@@ -572,51 +661,96 @@ async function main() {
     die(`dashboard-relay-check: the relay answered 404 proxy.not_found for ${apiPath("config", ID.main)} — check --base-path`);
   }
 
-  // --expect-pending-connect: the relay's upstream points at an address that never answers. The
-  // dial's outcome is judged first: the declared address must be a black hole (the checker's own
-  // dial to it stays pending) — an address that answers, or a closed port that refuses instantly,
-  // is the wrong fixture and the probe says so instead of measuring. Only then is the 502's
-  // arrival time read as the connect deadline; this mode reports that one check and stops.
-  if (probeAddr) {
-    const dial = await probeDial;
-    if (dial.state === "connected") {
-      sub("R9", "R9.connect-timer", "FAIL",
-        "the address answers — point --expect-pending-connect at an address that never answers (a black hole, not a closed port)");
-      incompleteReason("the run stopped after the connect-deadline probe (--expect-pending-connect)");
-      return report();
-    }
-    if (dial.state === "errored") {
-      sub("R9", "R9.connect-timer", "FAIL",
-        `the address refused the connection (code ${dial.code}) — a closed port is not a black hole; the connect ceiling needs an upstream that stays pending`);
-      incompleteReason("the run stopped after the connect-deadline probe (--expect-pending-connect)");
-      return report();
-    }
-    const elapsed = probe.tEnd - probe.t0;
+  // The observation run is claimed once for the whole run; R18.retained, R18.release and
+  // S5.pause-resume share it, and so does the pending-connect probe (a second claim would find
+  // the manifest already renamed and fail).
+  const obsClaim = OPT.observations ? claimObservations(OPT.observations, OPT.relayBuild) : null;
+  obsActive = !!obsClaim; // the report's mandatory list grows to the observation-gated trio
+
+  // --expect-pending-connect: the relay's upstream points at the tool's own pending listener,
+  // and the one thing this mode measures is how long the relay held the dial before giving up —
+  // read from the relay's own monotonic observation record (dial_start → released), never from
+  // browser wall time, which cannot separate the dial from the queue and the answer write. The
+  // measurement request is tokened when an observation claim exists so the record it leaves can
+  // be found and bound; without --observations the duration cannot be measured and the check
+  // says so (D6: an unmeasured property is UNVERIFIED, not passed).
+  if (probeMode) {
+    const token = obsClaim ? publishToken(OPT.observations, "R9.connect-timer") : null;
+    const bound = T.connectMs + T.late + 5000;
+    const t0 = Date.now();
+    const answer = await Promise.race([
+      apiRequest("parameters", ID.main, {
+        body: JSON.stringify({ relay_check_case: token }),
+        headers: token ? { "if-none-match": `relay-check-validator-${token}` } : {},
+        timeoutMs: bound,
+      }),
+      delay(bound + 2000).then(() => ({
+        networkError: "timeout", t0, tEnd: Date.now(), ended: "error", status: 0, headers: {},
+        chunks: [], marks: [], bytes: 0, sha: null, errCode: "timeout",
+        body: () => Buffer.alloc(0), text: () => "",
+      })),
+    ]);
+    let code = null;
+    try { code = JSON.parse(answer.text()).error.code; } catch { /* not an envelope */ }
     const floor = T.connectMs - T.early;
     const ceiling = T.connectMs + T.late;
-    const envelopeOk = probe.status === 502 && probeCode === "proxy.upstream_unreachable";
+    const envelopeOk = answer.status === 502 && code === "proxy.upstream_unreachable";
     let status;
     let text;
-    if (probe.networkError) {
-      // The checker's own dial is still pending but the relay held its dial past the bound: the
-      // deadline is not doing its job.
+    if (answer.networkError && answer.networkError !== "timeout") {
+      die(`dashboard-relay-check: could not reach the relay at ${OPT.relay}: ${answer.networkError}`);
+    } else if (answer.networkError === "timeout") {
       status = "FAIL";
-      text = `the relay never gave up within ${probeBound} ms — the connect deadline looks removed (the checker's own dial to ${probeAddr} is still pending)`;
-    } else if (envelopeOk && elapsed >= floor && elapsed <= ceiling) {
-      status = "PASS";
-      text = `the upstream never answered; the relay gave up at ${elapsed} ms (expected ${T.connectMs} ± ${T.early}/${T.late}) with 502 proxy.upstream_unreachable; the checker's own dial to ${probeAddr} is still pending`;
-    } else if (envelopeOk && elapsed < floor) {
+      text = `the relay never gave up within ${bound} ms — the connect deadline looks removed`;
+    } else if (answer.status !== 502 && answer.status !== 504) {
       status = "FAIL";
-      text = `the upstream never answered; the relay gave up at ${elapsed} ms, too early for the ${T.connectMs} ms ceiling (± ${T.early}/${T.late}) — the deadline looks configured too short`;
-    } else if (envelopeOk) {
-      status = "FAIL";
-      text = `the upstream never answered; the relay gave up at ${elapsed} ms, too late for the ${T.connectMs} ms ceiling (± ${T.early}/${T.late}) — the deadline looks configured too long`;
+      text = `the relay answered ${answer.status} ${code || "(no envelope)"} — its upstream answered instead of staying pending; point the relay's upstream (DP_BASE_URL) at http://127.0.0.1:${OPT.expectPendingConnectPort}`;
+    } else if (!token) {
+      status = "UNVERIFIED";
+      text = `the relay abandoned the pending upstream with ${answer.status} ${code}, but the dial's duration could not be measured without the relay's observation record — re-run with --observations <dir> (see README)`;
     } else {
-      status = "FAIL";
-      text = `the relay answered ${probe.status} ${probeCode || "(no envelope)"} — this mode needs it to abandon the pending upstream with 502 proxy.upstream_unreachable`;
+      const rec = await waitForObservation(OPT.observations, token, bound);
+      const bad = rec ? validateObservation(rec, obsClaim, { token, case: "R9.connect-timer" }) : "no observation record was left for this dial";
+      if (bad) {
+        status = "UNVERIFIED";
+        text = `the relay answered ${answer.status} ${code} but ${bad}`;
+      } else {
+        const events = rec.events;
+        const dialStart = events.find((e) => e.ev === "dial_start");
+        const released = [...events].reverse().find((e) => e.ev === "released");
+        const completed = events.find((e) => e.ev === "connected" || e.ev === "headers");
+        if (completed) {
+          status = "UNVERIFIED";
+          text = "the relay's record shows a completed dial, not a pending one — a successful dial is not connect-deadline evidence; the fixture did not hold this dial";
+        } else if (!dialStart || !released) {
+          status = "UNVERIFIED";
+          text = `the relay's record for this dial has no ${!dialStart ? "dial_start" : "released"} event, so the duration cannot be measured`;
+        } else {
+          const duration = released.mono_ms - dialStart.mono_ms;
+          if (envelopeOk && duration >= floor && duration <= ceiling) {
+            status = "PASS";
+            text = `the upstream stayed pending ${duration} ms before the relay abandoned it with 502 proxy.upstream_unreachable (expected ${T.connectMs} ± ${T.early}/${T.late}, measured from the relay's own monotonic dial_start → released events)`;
+          } else if (envelopeOk && duration < floor) {
+            status = "FAIL";
+            text = `the relay abandoned the pending dial after ${duration} ms, too early for the ${T.connectMs} ms ceiling (± ${T.early}/${T.late}) — either the connect deadline is configured too short, or the upstream refused instantly instead of staying pending (point the relay's DP_BASE_URL at the tool's listener on 127.0.0.1:${OPT.expectPendingConnectPort})`;
+          } else if (envelopeOk) {
+            status = "FAIL";
+            text = `the relay abandoned the pending dial after ${duration} ms, too late for the ${T.connectMs} ms ceiling (± ${T.early}/${T.late}) — the deadline looks configured too long`;
+          } else {
+            status = "FAIL";
+            text = `the relay cut its pending dial after ${duration} ms with 504 ${code} — the total-answer deadline fired first: the dial was still pending but the answer deadline (which starts at request time) is configured shorter than the connect ceiling`;
+          }
+        }
+      }
     }
     sub("R9", "R9.connect-timer", status, text);
+    // The manifest's schedule is a contract here too: a scoped run says honestly which promised
+    // cases it did not exercise.
+    for (const c of obsClaim ? obsClaim.schedule : []) {
+      if (c !== "R9.connect-timer") incompleteReason(`the manifest's ${c} case never ran in this run`);
+    }
     incompleteReason("the run stopped after the connect-deadline probe (--expect-pending-connect)");
+    stopPendingFixture();
     return report();
   }
 
@@ -635,11 +769,6 @@ async function main() {
       bodyText, relayMade: !!o.relayMade,
     });
   }
-
-  // The observation run is claimed once for the whole run; R18.retained, R18.release and
-  // S5.pause-resume share it (a second claim would find the manifest already renamed and fail).
-  const obsClaim = OPT.observations ? claimObservations(OPT.observations, OPT.relayBuild) : null;
-  obsActive = !!obsClaim; // the report's mandatory list grows to the observation-gated trio
 
   // ===================================================================== the exchanges of this run
   // C5: the checks below are grouped into named exchanges. An unscoped run performs them all;
@@ -923,6 +1052,36 @@ async function main() {
     sub("R9", "R9.port-closed", closed.status === 502 && closedCode === "proxy.upstream_unreachable" && reopened.status === 200 ? "PASS" : "FAIL",
       `with the stand-in's port closed: ${closed.status} ${closedCode || "(no envelope)"}, and after it returned the relay answered ${reopened.status}`);
     remember(closed, { context: "R9.port-closed", relayMade: true });
+    // R9.tls's second half (the r3 verdict): trusted handshakes alone can never certify the
+    // relay's TLS acceptance — an automatic PASS also requires watching it REFUSE a certificate
+    // it was not given, before any HTTP byte reaches the fixture. The check drives exactly that
+    // exchange itself: the stand-in swaps its main listener onto the untrusted pair for one
+    // request, this run sends it through the relay, and the listener is restored. The token ties
+    // the request to the record the relay writes, so the refusal is judged from this run's own
+    // wire evidence — fixture stats only corroborate what reached the untrusted listener, they
+    // never mix into the configured-endpoint results. The exchange needs the trusted pair too:
+    // without it the stand-in is plain HTTP and there is no TLS to refuse.
+    let drivenToken = null;
+    let drivenObs = null;
+    let drivenStats = { attempts: 0, handshakes: 0, requests: 0 };
+    const drivenConfigured = !!obsClaim && !!OPT.standInTlsCert && !!OPT.standInTlsUntrustedCert;
+    if (drivenConfigured && PROFILE === "full") {
+      drivenToken = publishToken(OPT.observations, "R9.tls-untrusted");
+      await controlPost({ cmd: "tls-untrusted-once" });
+      const driven = await apiRequest("parameters", ID.main, {
+        body: JSON.stringify({ relay_check_case: drivenToken }),
+        headers: { "if-none-match": `relay-check-validator-${drivenToken}` },
+        timeoutMs: T.connectMs + T.late + 5000,
+      });
+      await controlPost({ cmd: "tls-restore" });
+      // Not relayMade: this answer is the driven exchange's own evidence, judged by R9.tls below
+      // — a 502 refusal envelope here is correct behavior, and a 200 when the relay wrongly
+      // trusts the untrusted certificate is R9.tls's FAIL, never R21's.
+      remember(driven, { context: "R9.tls-untrusted" });
+      const meta = await controlGet(`/records?since=${lastSeq + 1000000000}`); // stats only, no records
+      drivenStats = meta.untrusted || { attempts: 0, handshakes: 0, requests: 0 };
+      drivenObs = await waitForObservation(OPT.observations, drivenToken, T.connectMs + T.late + 5000);
+    }
     // R9.tls is judged from the relay's own observation records when the run claims them — but
     // only from records this run can bind to a request it saw the answer of: a record's
     // correlation id has to appear on an upstream request the stand-in recorded, or in a line of
@@ -957,15 +1116,42 @@ async function main() {
         }
       }
       let unbound = null;
+      let invalid = null;
       const tlsOk = [];
       const tlsBad = [];
+      // The driven untrusted exchange's classification, kept apart from the trusted handshakes:
+      // drivenVerified — the record says the relay VERIFIED the fixture's untrusted certificate;
+      // drivenRefused — it refused it; drivenHttp — it sent HTTP after the untrusted certificate
+      // came into play. The stand-in's stats corroborate: handshakes > 0 means a handshake really
+      // completed on the UNTRUSTED listener, so a verified record is genuine acceptance, not a
+      // late dial that found the restored trusted listener.
+      let drivenVerified = false;
+      let drivenRefused = false;
+      let drivenHttp = false;
       for (const r of obsRecs) {
         if (!Array.isArray(r.events) || !r.events.some((e) => e && (e.ev === "tls_verified" || e.ev === "tls_refused"))) continue;
+        // C4: every TLS record is validated like any other observation evidence — schema, run,
+        // build, relay, and event clock — BEFORE its correlation is bound to an answer this run
+        // saw. A shape-perfect record carrying a real correlation but a corrupt measurement (the
+        // r3 tls-bound-malformed counterexample) is not judgeable in either direction: never a
+        // PASS, never a FAIL. Refused and unusable evidence outrank a PASS so the person always
+        // sees the worst thing the records actually say.
+        const v = validateObservation(r, obsClaim, {});
+        if (v) { invalid = v; continue; }
         const corr = r.correlation_id;
         const bound = typeof corr === "string" && corr !== "" && seenCorrelations.has(corr);
+        if (!bound) { unbound = corr; continue; }
+        if (drivenToken && r.token === drivenToken) {
+          for (const e of r.events) {
+            if (!e) continue;
+            if (e.ev === "tls_verified") drivenVerified = true;
+            else if (e.ev === "tls_refused") drivenRefused = true;
+            if (e.ev === "headers") drivenHttp = true;
+          }
+          continue;
+        }
         for (const e of r.events) {
           if (!e) continue;
-          if (!bound) { unbound = corr; continue; }
           if (e.ev === "tls_verified") tlsOk.push(e);
           else if (e.ev === "tls_refused") tlsBad.push(e);
         }
@@ -973,11 +1159,31 @@ async function main() {
       if (tlsBad.length > 0) {
         const codes = [...new Set(tlsBad.map((e) => e.code || "unknown"))].join(", ");
         sub("R9", "R9.tls", "FAIL", `the relay refused the fixture's TLS certificate (${codes}) — its trust store must include the certificate you passed via --stand-in-tls-cert`);
-      } else if (tlsOk.length > 0) {
-        sub("R9", "R9.tls", "PASS", `the relay completed ${tlsOk.length} verified TLS handshake(s) upstream, each bound to an answer this run saw`);
+      } else if (invalid !== null) {
+        sub("R9", "R9.tls", "UNVERIFIED", `R9.tls's observation record is not judgeable (${invalid})`);
+        incompleteReason(`R9.tls's observation record is not judgeable (${invalid})`);
       } else if (unbound !== null) {
         sub("R9", "R9.tls", "UNVERIFIED", `R9.tls's observation record is not judgeable (its correlation id ${unbound} matches no answer this run saw)`);
         incompleteReason(`R9.tls's observation record is not judgeable (its correlation id ${unbound} matches no answer this run saw)`);
+      } else if (drivenVerified && drivenStats.handshakes > 0) {
+        sub("R9", "R9.tls", "FAIL", "the relay verified the fixture's UNTRUSTED certificate — a certificate you did not pass. Its trust store must not include it: an upstream whose certificate everyone trusts cannot certify the refusal half");
+        incompleteReason("R9.tls failed: the relay verified the fixture's untrusted certificate");
+      } else if (drivenHttp) {
+        sub("R9", "R9.tls", "FAIL", "the relay sent HTTP upstream after the fixture's untrusted certificate was rejected — it must refuse the handshake before any HTTP byte");
+        incompleteReason("R9.tls failed: HTTP reached the fixture after the untrusted certificate was rejected");
+      } else if (drivenToken && !(drivenRefused && drivenStats.attempts > 0)) {
+        let why;
+        if (drivenObs && drivenVerified) why = "the relay's dial missed the untrusted-certificate window (it verified the trusted certificate after the fixture was restored)";
+        else if (!drivenObs) why = "the exchange left no observation record to judge";
+        else if (drivenStats.attempts === 0) why = "the relay never dialed the fixture while it presented the untrusted certificate";
+        else why = "the exchange's record shows no TLS refusal to judge";
+        sub("R9", "R9.tls", "UNVERIFIED", `the relay's refusal of the untrusted certificate is unobserved: ${why}`);
+        incompleteReason(`R9.tls's untrusted-certificate half is unobserved: ${why}`);
+      } else if (!drivenConfigured && tlsOk.length > 0) {
+        sub("R9", "R9.tls", "UNVERIFIED", "the trusted handshakes alone cannot carry R9.tls — this run never watched the relay refuse a certificate it was not given. Pass --stand-in-tls-untrusted-cert/--stand-in-tls-untrusted-key (a second certificate the relay must NOT trust) so the check can drive that refusal too");
+        incompleteReason("R9.tls needs the untrusted-certificate half: pass --stand-in-tls-untrusted-cert/--stand-in-tls-untrusted-key");
+      } else if (tlsOk.length > 0) {
+        sub("R9", "R9.tls", "PASS", `the relay completed ${tlsOk.length} verified TLS handshake(s) upstream, each bound to an answer this run saw, and refused the fixture's untrusted certificate before any HTTP byte`);
       } else {
         sub("R9", "R9.tls", "UNVERIFIED", "no TLS handshake was observed — the upstream is not TLS, or the relay is not the instrumented build");
         incompleteReason("R9.tls stays unverified even with --observations: no TLS handshake was observed — a full-profile verdict needs a TLS upstream (pass --stand-in-tls-cert/--stand-in-tls-key)");
@@ -1095,6 +1301,12 @@ async function main() {
   if (RUNS.has("R18")) {
     let token = null;
     if (obsClaim) token = publishToken(OPT.observations, "R18.retained");
+    // C3: the exchange's identity, exactly as a correct instrumented relay writes it into the
+    // record's request_id (the relayed path carries no base path and no query) — a record that
+    // names another request cannot certify this one. The seq snapshot scopes the correlation
+    // binding to exchanges opened after this case began.
+    const r18RequestId = "POST " + apiPath("visualizations", ID.big).slice(OPT.basePath.length);
+    const r18SeqBefore = lastSeq;
 
     const s = openStream("visualizations", ID.big, {
       body: token ? JSON.stringify({ relay_check_case: token }) : "{}",
@@ -1122,12 +1334,23 @@ async function main() {
     if (obsClaim && token) {
       const obs = await waitForObservation(OPT.observations, token, 5000);
       if (!obs) {
-        sub("R18", "R18.retained", "FAIL", "the instrumented relay wrote no observation record for this exchange (token never matched)");
+        sub("R18", "R18.retained", "UNVERIFIED", "the instrumented relay wrote no observation record for this exchange (token never matched)");
+        incompleteReason("R18.retained has no observation record to judge");
       } else {
         // A record the checker cannot trust is never a verdict: unverified, with the run
         // incomplete. Only a record that PROVES a violation (a read while the writer is
         // paused) fails the relay.
-        const v = validateObservation(obs, obsClaim);
+        // C3: the correlation ids the stand-in saw for exchanges of this dashboard opened
+        // after this case began — the record must name one of them, never a correlation from
+        // another exchange or another relay.
+        const correlations = new Set(seenRecords
+          .filter((r) => r.id === ID.big && r.seq > r18SeqBefore)
+          .map((r) => r.headers && r.headers["dp-correlation-id"])
+          .filter((c) => typeof c === "string"));
+        const v = validateObservation(obs, obsClaim, {
+          token, case: "R18.retained", request_id: r18RequestId,
+          route: "visualizations", dashboard: ID.big, stream: true, correlations,
+        });
         const walk = v ? null : checkObservationSequence(obs, "retained");
         if (v || (walk && walk.notJudgeable)) {
           sub("R18", "R18.retained", "UNVERIFIED", v || walk.notJudgeable);
@@ -1146,6 +1369,7 @@ async function main() {
 
     let relToken = null;
     if (obsClaim) relToken = publishToken(OPT.observations, "R18.release");
+    const r18RelSeqBefore = lastSeq;
     const r = openStream("visualizations", ID.big, {
       body: relToken ? JSON.stringify({ relay_check_case: relToken }) : "{}",
       headers: relToken ? { "if-none-match": `relay-check-validator-${relToken}` } : {},
@@ -1161,10 +1385,20 @@ async function main() {
     if (obsClaim && relToken) {
       const obs = await waitForObservation(OPT.observations, relToken, 5000);
       if (!obs) {
-        relStatus = "FAIL";
+        relStatus = "UNVERIFIED";
         relText += "; and the instrumented relay wrote no observation record for it (token never matched)";
+        incompleteReason("R18.release has no observation record to judge");
       } else {
-        const v = validateObservation(obs, obsClaim);
+        // C3: correlation ids of this dashboard's exchanges opened after the release case began
+        // — waitRecord above already merged the release exchange's record into seenRecords.
+        const correlations = new Set(seenRecords
+          .filter((r) => r.id === ID.big && r.seq > r18RelSeqBefore)
+          .map((r) => r.headers && r.headers["dp-correlation-id"])
+          .filter((c) => typeof c === "string"));
+        const v = validateObservation(obs, obsClaim, {
+          token: relToken, case: "R18.release", request_id: r18RequestId,
+          route: "visualizations", dashboard: ID.big, stream: true, correlations,
+        });
         const walk = v ? null : checkObservationSequence(obs, "release");
         if (v || (walk && walk.notJudgeable)) {
           relStatus = "UNVERIFIED";
@@ -1349,6 +1583,10 @@ async function main() {
 
       if (obsClaim) {
         const token = publishToken(OPT.observations, "S5.pause-resume");
+        // C3: the exchange identity for a file: the relayed path (no base path), route "file",
+        // no dashboard, no stream, and NO correlation binding — the file branch does not
+        // forward the correlation id upstream, so the stand-in cannot attest it.
+        const s5RequestId = "GET " + filePath("/js/datapipelines.js").slice(OPT.basePath.length);
         const s = openStream("file", "/js/datapipelines.js", { headers: { "if-none-match": `relay-check-validator-${token}` }, method: "GET", timeoutMs: 120000 });
         while (s.bytes < 64 * 1024 && s.ended === null) await delay(20);
         s.pause();
@@ -1358,9 +1596,13 @@ async function main() {
         const obs = await waitForObservation(OPT.observations, token, 5000);
         const complete = s.ended === "end" && s.bytes === JS_SIZE;
         if (!obs) {
-          sub("S5", "S5.pause-resume", "FAIL", "the instrumented relay wrote no observation record for the blocked file read");
+          sub("S5", "S5.pause-resume", "UNVERIFIED", "the instrumented relay wrote no observation record for the blocked file read");
+          incompleteReason("S5.pause-resume has no observation record to judge");
         } else {
-          const v = validateObservation(obs, obsClaim);
+          const v = validateObservation(obs, obsClaim, {
+            token, case: "S5.pause-resume", request_id: s5RequestId,
+            route: "file", dashboard: null, stream: false,
+          });
           const walk = v ? null : checkObservationSequence(obs, "file");
           if (v || (walk && walk.notJudgeable)) {
             sub("S5", "S5.pause-resume", "UNVERIFIED", v || walk.notJudgeable);
@@ -1643,15 +1885,25 @@ function readObservationRecords() {
   return records.filter((r) => r && Number(r.relay_port) === relayPort && typeof r.at === "number" && r.at >= runStartedAt - 5000);
 }
 
+// C3: a manifest older than this was written for a previous session's relay and may carry its
+// leftover records.jsonl; one dated in the future is a clock skew the records' own timestamps
+// cannot be trusted against. Both are refused at claim time — stale evidence is never judged.
+const OBS_MANIFEST_MAX_AGE_MS = 3600000;
+const OBS_MANIFEST_SKEW_MS = 300000;
 function claimObservations(dir, expectedBuild) {
   try {
     const manifest = JSON.parse(fs.readFileSync(dir + "/manifest.json", "utf8"));
     if (manifest.schema_version !== 1) { incompleteReason("the observation manifest's schema is not 1"); return null; }
     if (manifest.expected_build !== expectedBuild) { incompleteReason("the observation manifest expects a different relay build"); return null; }
     if (manifest.status !== "new") { incompleteReason("the observation run was already claimed (stale run data)"); return null; }
+    const createdAt = Date.parse(manifest.created_at);
+    const claimTime = Date.now();
+    if (!Number.isFinite(createdAt)) { incompleteReason("the observation manifest's created_at is not a timestamp"); return null; }
+    if (createdAt < claimTime - OBS_MANIFEST_MAX_AGE_MS) { incompleteReason(`the observation manifest is stale (created ${Math.round((claimTime - createdAt) / 60000)} minutes ago, bound ${OBS_MANIFEST_MAX_AGE_MS / 60000} minutes)`); return null; }
+    if (createdAt > claimTime + OBS_MANIFEST_SKEW_MS) { incompleteReason("the observation manifest is dated in the future (clock skew)"); return null; }
     fs.renameSync(dir + "/manifest.json", dir + "/manifest.claimed.json");
     const schedule = Array.isArray(manifest.schedule) ? manifest.schedule.map((s) => s && s.case).filter((c) => typeof c === "string") : [];
-    return { runId: manifest.run_id, claimTime: Date.now(), schedule };
+    return { runId: manifest.run_id, claimTime, schedule };
   } catch (e) {
     incompleteReason(`the observation manifest could not be claimed: ${e.code || e.message}`);
     return null;
@@ -1663,7 +1915,9 @@ function claimObservations(dir, expectedBuild) {
 // relay copies it into its record without any shared file coupling.
 const obsCasesRun = new Set();
 function publishToken(dir, caseName) {
-  const token = crypto.randomUUID();
+  // C3: the token carries its case name before the colon, so the record's own `case` member
+  // and the exchange the checker asked for are one fact, not two that can drift apart.
+  const token = `${caseName}:${crypto.randomUUID()}`;
   obsCasesRun.add(caseName);
   const file = path.join(dir, "tokens.json");
   let entries = [];
@@ -1687,24 +1941,75 @@ async function waitForObservation(dir, token, timeoutMs) {
     await delay(100);
   }
 }
-function validateObservation(rec, claim) {
+// C3: the full member set an observation record may carry. The validator rejects a record with
+// a member outside this list (a renamed or speculative member is a schema change, not evidence)
+// and a record missing one of them — every member is load-bearing for some verdict.
+const OBS_REQUIRED_MEMBERS = [
+  "schema_version", "kind", "run_id", "build", "relay_port", "token", "case", "request_id",
+  "relay_base", "correlation_id", "route", "dashboard", "stream", "events", "at",
+];
+const OBS_REQUIRED_MEMBERS_SET = new Set(OBS_REQUIRED_MEMBERS);
+// `expect` (optional) binds the record to ONE exchange this run actually performed: the token it
+// published, the case it asked for, the request it issued, and — for API routes, where the relay
+// forwards the correlation id upstream — the correlation ids the stand-in saw. A record that
+// describes a different exchange, a different relay, or a different run is never evidence, in
+// either direction. Undefined members are not bound.
+function validateObservation(rec, claim, expect) {
   if (!rec || typeof rec !== "object" || Array.isArray(rec)) return "the observation record is not a JSON object";
+  for (const k of Object.keys(rec)) {
+    if (!OBS_REQUIRED_MEMBERS_SET.has(k)) return `the observation record carries a member the schema does not define: ${k}`;
+  }
+  for (const m of OBS_REQUIRED_MEMBERS) {
+    if (!(m in rec)) return `the observation record is missing its ${m} member`;
+  }
   if (rec.schema_version !== 1) return "the observation record's schema_version is not 1";
   if (rec.kind !== "relay-check-observation") return "the observation record's kind is not relay-check-observation";
   if (rec.run_id !== claim.runId) return "the observation record's run id does not match the manifest";
   if (rec.build !== OPT.relayBuild) return "the observation record's build does not match --relay-build";
   if (String(rec.relay_port) !== String(relayPort)) return `the observation record's relay port ${rec.relay_port} is not ${relayPort}`;
-  if (typeof rec.at !== "number" || !Number.isFinite(rec.at) || rec.at < claim.claimTime) return "the observation record is stale (written before this run claimed it)";
+  if (rec.relay_base !== relayOrigin) return `the observation record's relay endpoint is ${JSON.stringify(rec.relay_base)}, not ${JSON.stringify(relayOrigin)} — a record from another relay`;
+  if (typeof rec.token !== "string" && rec.token !== null) return "the observation record's token is neither a string nor null";
+  if (typeof rec.case !== "string") return "the observation record's case is not a string";
+  if (typeof rec.request_id !== "string" || rec.request_id === "") return "the observation record's request_id is not a non-empty string";
+  if (typeof rec.correlation_id !== "string" && rec.correlation_id !== null) return "the observation record's correlation_id is neither a string nor null";
+  if (typeof rec.route !== "string") return "the observation record's route is not a string";
+  if (typeof rec.dashboard !== "string" && rec.dashboard !== null) return "the observation record's dashboard is neither a string nor null";
+  if (typeof rec.stream !== "boolean") return "the observation record's stream is not a boolean";
+  // The freshness floor is the same one the record reader applies (run start, minus the 5 s
+  // cross-host clock-skew tolerance), not the claim instant: the run's own probe exchange is
+  // answered — and recorded — before the manifest is claimed at the top of the exchange section.
+  // A record from a previous session is caught here (it predates the run), and the manifest's
+  // single-claim status is the real guard against leftovers between sessions.
+  if (typeof rec.at !== "number" || !Number.isFinite(rec.at) || rec.at < runStartedAt - 5000) return "the observation record is stale (written before this run started)";
   if (!Array.isArray(rec.events) || rec.events.length === 0) return "the observation record carries no events";
   // Every event must carry its own name, a nonnegative sequence number that strictly increases,
-  // and a monotonic time: a record that fails any of these is not evidence, in either direction.
+  // and a monotonic time that starts at zero and never runs backwards: a record that fails any
+  // of these is not evidence, in either direction.
   let prev = -1;
+  let prevMono = -Infinity;
   for (const e of rec.events) {
     if (!e || typeof e !== "object" || typeof e.ev !== "string") return "the observation record has an event without a name";
     if (typeof e.seq !== "number" || !Number.isFinite(e.seq) || e.seq < 0) return "the observation record has an event with an invalid sequence number";
     if (e.seq <= prev) return "the observation record's event sequence numbers are not strictly increasing";
     prev = e.seq;
     if (typeof e.mono_ms !== "number" || !Number.isFinite(e.mono_ms)) return "the observation record has an event without a monotonic time";
+    if (e.mono_ms < 0) return "the observation record has an event with a negative monotonic time";
+    if (e.mono_ms < prevMono) return "the observation record's event times are not nondecreasing";
+    prevMono = e.mono_ms;
+    if (e.ev === "connected" && "dial_ms" in e && (typeof e.dial_ms !== "number" || !Number.isFinite(e.dial_ms) || e.dial_ms < 0)) {
+      return "the observation record's connected event has an invalid dial_ms";
+    }
+  }
+  if (expect) {
+    if (expect.token !== undefined && rec.token !== expect.token) return `the observation record's token is not the token this run published for ${expect.case}`;
+    if (expect.case !== undefined && rec.case !== expect.case) return `the observation record's case is ${JSON.stringify(rec.case)}, not ${JSON.stringify(expect.case)}`;
+    if (expect.request_id !== undefined && rec.request_id !== expect.request_id) return `the observation record's request_id is ${JSON.stringify(rec.request_id)}, not ${JSON.stringify(expect.request_id)}`;
+    if (expect.route !== undefined && rec.route !== expect.route) return `the observation record's route is ${JSON.stringify(rec.route)}, not ${JSON.stringify(expect.route)}`;
+    if (expect.dashboard !== undefined && rec.dashboard !== expect.dashboard) return `the observation record's dashboard is ${JSON.stringify(rec.dashboard)}, not ${JSON.stringify(expect.dashboard)}`;
+    if (expect.stream !== undefined && rec.stream !== expect.stream) return `the observation record's stream is ${rec.stream}, not ${expect.stream}`;
+    if (expect.correlations !== undefined && (rec.correlation_id === null || !expect.correlations.has(rec.correlation_id))) {
+      return `the observation record's correlation_id ${JSON.stringify(rec.correlation_id)} is not one this run saw for this exchange`;
+    }
   }
   return null;
 }
@@ -1730,16 +2035,22 @@ function checkObservationSequence(rec, kind) {
   const events = rec.events;
   let notJudgeable = null;
   let paused = false;
+  let readsRequested = 0;
+  let readsCompleted = 0;
+  let pauses = 0;
+  let resumes = 0;
   for (const e of events) {
     if (e.ev === "writer_paused" || e.ev === "writer_progress") {
       if (typeof e.retained !== "number" || !Number.isFinite(e.retained)) { notJudgeable ||= `a ${e.ev} event is missing its retained byte measurement`; continue; }
-      // The retained bytes AT a pause are reported (the high-water number in the PASS line),
-      // not failed: they include what the kernel and parser delivered before the relay's
-      // write blocked — bytes the relay cannot refuse. The violation the record can prove is
-      // CONTINUING to read after the pause, which the read events below show.
-      if (e.ev === "writer_paused") paused = true;
+      // The retained bytes AT a pause are bounded, not merely reported: the kernel and the
+      // parser may deliver a window beyond the relay's own high-water mark before its write
+      // blocks, but never beyond the contract's bound — a writer sitting paused on more than
+      // the bound is buffering beyond it, whatever the read events show.
+      if (e.retained > T.retainedBound) return { violation: `the writer paused holding ${e.retained} bytes of one stream (bound ${T.retainedBound})` };
+      if (e.ev === "writer_paused") { paused = true; pauses += 1; }
     } else if (e.ev === "writer_resumed") {
       paused = false;
+      resumes += 1;
     } else if (e.ev === "read_requested" || e.ev === "read_completed") {
       // A read while the writer is paused is buffering beyond the bound (the NOBP property):
       // the relay must stop reading upstream when nothing is draining downstream. This is the
@@ -1749,11 +2060,19 @@ function checkObservationSequence(rec, kind) {
         const bytes = e.ev === "read_completed" && typeof e.bytes === "number" ? ` ${e.bytes} bytes of` : "";
         return { violation: `the relay read${bytes} upstream while the writer is paused (buffering beyond the bound)` };
       }
+      if (e.ev === "read_requested") readsRequested += 1;
+      else {
+        readsCompleted += 1;
+        // Every completed read must answer a requested one: a record whose read pairs do not
+        // balance does not describe the upstream the relay actually pulled.
+        if (readsCompleted > readsRequested) notJudgeable ||= "a read_completed event has no matching read_requested";
+      }
     } else if (e.ev === "released") {
-      // The release must leave the stream's buffers within the bound — zero current ownership
-      // after cleanup, with the bound's tolerance for bytes still flushing to the socket.
+      // The release is the cleanup boundary: after it the relay owns nothing of the exchange.
+      // The measurement is taken after the buffers actually drained (or were destroyed), so
+      // zero is exact — not a bound with tolerance for bytes still flushing to the socket.
       if (typeof e.retained !== "number" || !Number.isFinite(e.retained)) { notJudgeable ||= "a released event is missing its retained byte measurement"; continue; }
-      if (e.retained > T.retainedBound) return { violation: `the relay still held ${e.retained} bytes of one stream after the release (bound ${T.retainedBound})` };
+      if (e.retained !== 0) return { violation: `the relay still held ${e.retained} bytes of one stream after the release (zero required)` };
     } else if (e.ev === "completed") {
       if (typeof e.read_bytes !== "number" || !Number.isFinite(e.read_bytes) || typeof e.written_bytes !== "number" || !Number.isFinite(e.written_bytes)) { notJudgeable ||= "a completed event is missing its read/written byte measurements"; continue; }
       if (e.read_bytes - e.written_bytes > T.retainedBound) {
@@ -1761,6 +2080,11 @@ function checkObservationSequence(rec, kind) {
       }
     }
   }
+  // A record with no upstream read lifecycle describes no pump this checker can reason about;
+  // a file record without a paused AND resumed writer lacks the very evidence the file case
+  // exists for — the checker blocked the reader, so a correct relay must show both.
+  if (readsRequested === 0) notJudgeable ||= "the record shows no upstream read lifecycle (no read_requested events)";
+  if (kind === "file" && (pauses === 0 || resumes === 0)) notJudgeable ||= "the file record shows no paused and resumed writer (the pause/resume evidence is this case's subject)";
   if (notJudgeable) return { notJudgeable };
   const names = events.filter((e) => e.ev !== "read_requested" && e.ev !== "read_completed").map((e) => e.ev).join(", ");
   if (!OBS_SEQ_BY_KIND[kind].test(names)) return { violation: `the event order was wrong for this case: ${names}` };
@@ -1903,6 +2227,7 @@ function report(opts) {
     console.log(verdict);
   }
   if (standInChild) { try { standInChild.kill("SIGTERM"); } catch { /* gone */ } }
+  stopPendingFixture();
   process.exit(exitCode);
 }
 
@@ -1997,5 +2322,6 @@ main().catch((e) => {
     console.error(`dashboard-relay-check: stand-in stderr so far: ${standInErr.slice(-2000)}`);
   }
   if (standInChild) { try { standInChild.kill("SIGKILL"); } catch { /* gone */ } }
+  stopPendingFixture();
   process.exit(2);
 });

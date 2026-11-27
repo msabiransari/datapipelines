@@ -309,31 +309,55 @@ const OBS_SITES = [
       destroyUpstream();`,
   ],
   // (g) the release, then the record itself — one line per relayed answer, carrying the token
-  // only when this answer is the case the check asked for.
+  // only when this answer is the case the check asked for. The released measurement and the
+  // record are DEFERRED to the response's own terminal event ("finish" once every byte is
+  // handed to the socket, "close" when it was destroyed instead): res.writableLength is zero
+  // only at those points, and a destroyed buffer's stale counter is gated on the destroyed
+  // flag, never read — so a correct relay always reports released retained 0, by construction.
+  // The nextTick guard covers a "close" that fired before finalize registered (the browser
+  // left first). The record also names its exchange — the case, the request (method plus the
+  // relayed path, no base path, no query), and the relay's own origin — which the checker
+  // binds to what it asked and where it asked it.
   [
     "      if (RELAY_BUFFER_TELEMETRY) {",
-    `      obsPush({ ev: "released", retained: (upstreamRes ? upstreamRes.readableLength : 0) + res.writableLength });
-      if (process.env.RELAY_OBSERVATIONS) {
-        try {
-          fs.appendFileSync(
-            process.env.RELAY_OBSERVATIONS + "/records.jsonl",
-            JSON.stringify({
-              schema_version: 1,
-              kind: "relay-check-observation",
-              run_id: process.env.RELAY_RUN_ID || "",
-              build: process.env.RELAY_OBSERVATIONS_BUILD || "",
-              relay_port: Number(PORT || 0),
-              token: obsToken,
-              correlation_id: meta.correlation || null,
-              route: meta.route || "file",
-              dashboard: meta.dashboard || null,
-              stream: Boolean(stream),
-              events: obsEvents,
-              at: Date.now(),
-            }) + "\\n",
-          );
-        } catch { /* observation aid only; never affects the relay */ }
-      }
+    `      let obsWritten = false;
+      const obsWrite = () => {
+        if (obsWritten) return;
+        obsWritten = true;
+        obsPush({
+          ev: "released",
+          retained:
+            (upstreamRes && !upstreamRes.destroyed ? upstreamRes.readableLength : 0) +
+            (res.writableEnded && !res.destroyed ? res.writableLength : 0),
+        });
+        if (process.env.RELAY_OBSERVATIONS) {
+          try {
+            fs.appendFileSync(
+              process.env.RELAY_OBSERVATIONS + "/records.jsonl",
+              JSON.stringify({
+                schema_version: 1,
+                kind: "relay-check-observation",
+                run_id: process.env.RELAY_RUN_ID || "",
+                build: process.env.RELAY_OBSERVATIONS_BUILD || "",
+                relay_port: Number(PORT || 0),
+                token: obsToken,
+                correlation_id: meta.correlation || null,
+                route: meta.route || "file",
+                dashboard: meta.dashboard || null,
+                stream: Boolean(stream),
+                case: obsToken ? String(obsToken).split(":")[0] : "",
+                request_id: req.method + " " + opts.path,
+                relay_base: \`\${req.socket.encrypted ? "https" : "http"}://\${req.headers.host || "unknown"}\`,
+                events: obsEvents,
+                at: Date.now(),
+              }) + "\\n",
+            );
+          } catch { /* observation aid only; never affects the relay */ }
+        }
+      };
+      res.once("finish", obsWrite);
+      res.once("close", obsWrite);
+      if (res.destroyed) process.nextTick(obsWrite);
       if (RELAY_BUFFER_TELEMETRY) {`,
   ],
   // (h) the upstream reads go through the wrapper: every pull and every chunk becomes an event,
@@ -343,9 +367,10 @@ const OBS_SITES = [
     `        for await (const chunk of obsIterWrap(upstreamRes)) {`,
   ],
   // (i) a TLS handshake the relay refuses surfaces as the REQUEST's error first: terminate()
-  // runs in that same tick and finalize() flushes the record synchronously, while the socket's
-  // own error event only arrives a tick later — after the record is already written. So the
-  // refusal is recorded from the request error path, gated by the same fences (TLS upstream,
+  // runs in that same tick, answers the browser with the 502 envelope, and the record is
+  // flushed a tick or two later at the response's own "finish" (site g's deferred write), by
+  // which time the tls_refused event below is already in the list — so the refusal is part of
+  // the record, recorded from the request error path, gated by the same fences (TLS upstream,
   // TCP connected, handshake not completed).
   [
     `    upstreamReq.on("error", () => {`,
@@ -382,20 +407,20 @@ const TLS_ACCEPTANCE = surgeryAll("tls-acceptance", [
 // sentence is the checker's to keep.
 const OBS_FAULTS = {
   "events-empty": [
-    "              events: obsEvents,",
-    "              events: [], // PLANT: the record carries no events",
+    "                events: obsEvents,",
+    "                events: [], // PLANT: the record carries no events",
   ],
   "wrong-run": [
-    '              run_id: process.env.RELAY_RUN_ID || "",',
-    '              run_id: "wrong-run-id", // PLANT: the record is from another run',
+    '                run_id: process.env.RELAY_RUN_ID || "",',
+    '                run_id: "wrong-run-id", // PLANT: the record is from another run',
   ],
   "stale-record": [
-    "              at: Date.now(),",
-    "              at: 0, // PLANT: written before this run claimed the manifest",
+    "                at: Date.now(),",
+    "                at: 0, // PLANT: written before this run claimed the manifest",
   ],
   reversed: [
-    "              events: obsEvents,",
-    "              events: obsEvents.slice().reverse(), // PLANT: the events are in reverse order",
+    "                events: obsEvents,",
+    "                events: obsEvents.slice().reverse(), // PLANT: the events are in reverse order",
   ],
   "extra-read": [
     "            await waitForDrain();",
@@ -404,6 +429,60 @@ const OBS_FAULTS = {
   "fake-drain": [
     "            await waitForDrain();",
     "            try { upstreamRes.destroy(); } catch { /* PLANT (fake-drain): a faked drain, never waited for; reading stops here, the flood is not consumed */ }",
+  ],
+  // ---- the round-3 counterexamples (C3), replicated in-repo: each plant corrupts the record
+  // in exactly one way the review planted it, on the REAL member lines — a plant that only
+  // inserts dead duplicate keys before the real ones is neutralized by the last-key-wins
+  // rule, so every anchor here consumes the real member line it corrupts.
+  binding: [
+    `                case: obsToken ? String(obsToken).split(":")[0] : "",
+                request_id: req.method + " " + opts.path,
+                relay_base: \`\${req.socket.encrypted ? "https" : "http"}://\${req.headers.host || "unknown"}\`,`,
+    `                case: "wrong-case", // PLANT: the record names a case this run never asked for
+                request_id: "unrelated-request", // PLANT: the record names a request this run never issued
+                relay_base: "http://unrelated.invalid", // PLANT: the record names another relay`,
+  ],
+  "wrong-real-binding": [
+    `                token: obsToken,
+                correlation_id: meta.correlation || null,
+                route: meta.route || "file",
+                dashboard: meta.dashboard || null,
+                stream: Boolean(stream),`,
+    `                token: obsToken,
+                correlation_id: "unrelated-correlation", // PLANT: a correlation this run never saw
+                route: "wrong-route",
+                dashboard: "wrong-dashboard",
+                stream: Boolean(stream), request_id: "unrelated", relay_base: "https://unrelated.invalid", case: "wrong-case",`,
+  ],
+  clock: [
+    "                events: obsEvents,",
+    "                events: obsEvents.map((e) => ({ ...e, mono_ms: -e.seq })), // PLANT: the monotonic clock runs backwards",
+  ],
+  "missing-reads": [
+    "                events: obsEvents,",
+    '                events: obsEvents.filter((e) => !e.ev.startsWith("read_")), // PLANT: the upstream read lifecycle is missing',
+  ],
+  "nonnumeric-hwm": [
+    "                schema_version: 1,",
+    '                schema_version: 1, retained_hwm: "not-a-number", // PLANT: a member the schema does not define',
+  ],
+  malformed: [
+    "                schema_version: 1,",
+    '                schema_version: 999, case: "wrong-case", relay_base: "http://unrelated.invalid", request_id: "unrelated", // PLANT: the schema is not 1',
+  ],
+  "released-one-byte": [
+    `          retained:
+            (upstreamRes && !upstreamRes.destroyed ? upstreamRes.readableLength : 0) +
+            (res.writableEnded && !res.destroyed ? res.writableLength : 0),`,
+    "          retained: 1, // PLANT: the release still holds a byte",
+  ],
+  "oversized-pause": [
+    '            obsPush({ ev: "writer_paused", retained: upstreamRes.readableLength + res.writableLength });',
+    '            obsPush({ ev: "writer_paused", retained: 2097152 }); // PLANT: paused on 2 MiB, over the bound',
+  ],
+  "no-file-pause": [
+    "                events: obsEvents,",
+    '                events: stream ? obsEvents : obsEvents.filter((e) => !e.ev.startsWith("writer_")), // PLANT: the file record shows no paused writer',
   ],
 };
 const OBS_FAULT_NAMES = Object.keys(OBS_FAULTS);
@@ -696,7 +775,10 @@ function runCheck({ args = [], env = {}, exe = CHECK, during, timeoutMs = 30000 
     }, timeoutMs);
     child.stdout.on("data", (d) => { out += d.toString(); });
     child.stderr.on("data", (d) => { err += d.toString(); });
-    child.once("exit", (code) => finish(resolve, { code, out, err, driverError }));
+    // resolve on 'close', not 'exit': the check prints its whole report in one burst just
+    // before process.exit, and 'exit' can fire while that burst is still in the pipe — a
+    // race that once ate an entire green round's output under the matrix's pool(6) load.
+    child.once("close", (code) => finish(resolve, { code, out, err, driverError }));
     if (during) {
       Promise.resolve()
         .then(() => during(child))
@@ -1495,16 +1577,29 @@ test("D6 the observation contract refuses every fault it exists to catch", { tim
   const faultDirs = {};
   for (const name of OBS_FAULT_NAMES) faultDirs[name] = makeObsDir(`d6-${name}`, { schedule: OBS_SCHEDULE_R18 });
   // A record the checker cannot trust must be refused as UNVERIFIED (never a FAIL, never a
-  // PASS); a record that proves the relay reads while paused must FAIL.
+  // PASS); a record that proves the relay reads while paused, releases with bytes still held,
+  // or pauses over the bound must FAIL. The new texts are the round-3 counterexamples' exact
+  // shapes: a record from another exchange (binding, wrong-real-binding), a backwards clock, a
+  // missing read lifecycle, an unknown member, a foreign schema — untrustworthy evidence, each
+  // refused without a verdict either way.
   const faultTexts = {
     "events-empty": /^  UNVERIFIED R18\.retained .*carries no events/m,
     "wrong-run": /^  UNVERIFIED R18\.retained .*run id/m,
     "stale-record": /^  UNVERIFIED R18\.retained .*stale/m,
     reversed: /^  UNVERIFIED R18\.retained .*not strictly increasing/m,
+    binding: /^  UNVERIFIED R18\.retained .*(case is|request_id is|relay endpoint)/m,
+    "wrong-real-binding": /^  UNVERIFIED R18\.retained .*(route is|dashboard is|correlation_id)/m,
+    clock: /^  UNVERIFIED R18\.retained .*(negative monotonic|not nondecreasing)/m,
+    "missing-reads": /^  UNVERIFIED R18\.retained .*no upstream read lifecycle/m,
+    "nonnumeric-hwm": /^  UNVERIFIED R18\.retained .*member the schema does not define/m,
+    malformed: /^  UNVERIFIED R18\.retained .*schema_version is not 1/m,
+    "released-one-byte": /^  FAIL R18\.retained .*zero required/m,
+    "oversized-pause": /^  FAIL R18\.retained .*paused holding/m,
     "extra-read": /^  FAIL R18\.retained .*while the writer is paused/m,
     "fake-drain": /^  FAIL R18\.retained .*while the writer is paused/m,
+    "no-file-pause": /^  UNVERIFIED S5\.pause-resume .*no paused and resumed writer/m,
   };
-  const faultIsProof = (name) => name === "extra-read" || name === "fake-drain";
+  const faultIsProof = (name) => name === "extra-read" || name === "fake-drain" || name === "released-one-byte" || name === "oversized-pause";
   const rounds = [
     () => round("D6 no manifest", {
       args: ["--only", "R18", "--observations", emptyDir, "--relay-build", BUILD],
@@ -1541,18 +1636,22 @@ test("D6 the observation contract refuses every fault it exists to catch", { tim
         assert.doesNotMatch(out, /could not be claimed/);
       },
     }),
-    // D6-2 (a): a claimed manifest and an uninstrumented relay - the contract must say so as a
-    // FAIL of the case it was promised, not as an UNVERIFIED shrug.
+    // D6-2 (a): a claimed manifest and an uninstrumented relay - a promised record that never
+    // arrives is missing evidence: the case is UNVERIFIED, the run INCOMPLETE (still exit 1),
+    // and no FAIL - absence of a record cannot prove the relay misbehaved.
     () => round("D6-2 no record", {
       args: ["--only", "R18", "--observations", noRecord.dir, "--relay-build", BUILD],
       verify: (code, out) => {
         assert.equal(code, 1);
-        assert.deepEqual(failLines(out), ["R18"]);
-        assert.match(out, /^  FAIL R18\.retained .*the instrumented relay wrote no observation record for this exchange \(token never matched\)$/m);
-        assert.match(out, /^  FAIL R18\.release .*the instrumented relay wrote no observation record for it \(token never matched\)$/m);
+        assert.deepEqual(failLines(out), []);
+        assert.match(out, /^  UNVERIFIED R18\.retained .*the instrumented relay wrote no observation record for this exchange \(token never matched\)$/m);
+        assert.match(out, /^  UNVERIFIED R18\.release .*the instrumented relay wrote no observation record for it \(token never matched\)$/m);
+        assert.match(out, /R18\.retained has no observation record to judge/);
+        assert.match(out, /R18\.release has no observation record to judge/);
       },
     }),
-    ...OBS_FAULT_NAMES.map((name) => () => round(`D6-2 fault: ${name}`, {
+    // the no-file-pause fault only changes FILE records, so it gets its own S5 round below
+    ...OBS_FAULT_NAMES.filter((name) => name !== "no-file-pause").map((name) => () => round(`D6-2 fault: ${name}`, {
       source: faultPath(name),
       relayEnv: obsEnv(faultDirs[name].dir, faultDirs[name].runId),
       args: ["--only", "R18", "--observations", faultDirs[name].dir, "--relay-build", BUILD],
@@ -1573,8 +1672,49 @@ test("D6 the observation contract refuses every fault it exists to catch", { tim
         }
       },
     })),
+    // The file counterexample: the record shows no paused and resumed writer — the exact
+    // evidence S5.pause-resume exists to judge — so the case is UNVERIFIED and the run
+    // incomplete, never a green walk past the missing pause.
+    async () => {
+      const s5Dir = makeObsDir("d6-no-file-pause-s5", { schedule: [{ case: "S5.pause-resume" }] });
+      await round("D6-2 fault: no-file-pause (S5)", {
+        source: faultPath("no-file-pause"),
+        relayEnv: obsEnv(s5Dir.dir, s5Dir.runId),
+        args: ["--only", "S5", "--observations", s5Dir.dir, "--relay-build", BUILD],
+        timeoutMs: 45000,
+        verify: (code, out) => {
+          assert.equal(code, 1);
+          assert.match(out, faultTexts["no-file-pause"]);
+          assert.doesNotMatch(out, /^  (PASS|FAIL) S5\.pause-resume /m, "a record without the pause evidence must not produce a verdict");
+          assert.match(out, /S5\.pause-resume's observation record is not judgeable/);
+        },
+      });
+    },
+    // C3: a manifest written for a previous session (created_at two hours old) — the claim
+    // itself refuses it, and an unclaimed manifest can produce no verdict, either way.
+    async () => {
+      const dir = makeObsDir("d6-stale-manifest", { schedule: OBS_SCHEDULE_R18 });
+      const m = JSON.parse(fs.readFileSync(path.join(dir.dir, "manifest.json"), "utf8"));
+      m.created_at = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString();
+      fs.writeFileSync(path.join(dir.dir, "manifest.json"), JSON.stringify(m) + "\n");
+      await round("D6-2 stale manifest", {
+        source: INSTRUMENTED,
+        relayEnv: obsEnv(dir.dir, dir.runId),
+        args: ["--only", "R18", "--observations", dir.dir, "--relay-build", BUILD],
+        timeoutMs: 45000,
+        verify: (code, out) => {
+          assert.equal(code, 1);
+          assert.match(out, /the observation manifest is stale/);
+          assert.match(out, /^  UNVERIFIED R18\.retained /m);
+          assert.match(out, /R18\.retained is unverified without --observations/);
+          assert.doesNotMatch(out, /^  (PASS|FAIL) R18\.retained /m, "a stale manifest must not produce a verdict");
+        },
+      });
+    },
     // Two relays share one manifest: the record the check validates was written by the OTHER
-    // relay - the contract must catch it by the relay_port the record carries.
+    // relay - the contract must catch it by the relay_port the record carries, and a record
+    // from a relay this run never talked to is untrustworthy evidence (UNVERIFIED, run
+    // incomplete), never a FAIL of the relay under test.
     async () => {
       const obsDir = twoRelays.dir;
       const runId = twoRelays.runId;
@@ -1632,11 +1772,13 @@ test("D6 the observation contract refuses every fault it exists to catch", { tim
           },
           timeoutMs: 60000,
         });
-        assert.equal(r.code, 1, "the two-relay round must refuse R18");
-        assert.match(r.out, /^FAIL R18$/m, "the plain relay under test wrote no record, so R18.release fails");
-        assert.match(r.out, /^  UNVERIFIED R18\.retained /m, "the record that did arrive came from another relay - a broken record, not a broken relay");
+        assert.equal(r.code, 1, "the two-relay round must end incomplete");
+        assert.doesNotMatch(r.out, /^FAIL R18$/m, "a record another relay wrote is untrustworthy evidence, not a FAIL of the relay under test");
+        assert.match(r.out, /^  UNVERIFIED R18\.retained /m, "the record that did arrive came from another relay - refused without a verdict");
         assert.match(r.out, new RegExp(`the observation record's relay port ${pA} is not ${pB}`));
         assert.match(r.out, /R18\.retained's observation record is not judgeable/);
+        assert.match(r.out, /^  UNVERIFIED R18\.release .*no observation record for it/m, "the release token was never answered - missing evidence, not a FAIL");
+        assert.match(r.out, /R18\.release has no observation record to judge/);
         assert.equal(r.driverError, null, `the driver failed: ${r.driverError && r.driverError.message}`);
       } finally {
         await killChild(a.child);
@@ -1687,21 +1829,25 @@ test("TLS: the full profile verifies the relay's own TLS handshake upstream", { 
 
   // 1. the verified round: the relay completes TLS handshakes upstream because it was given the
   //    certificate to trust, and every handshake it reports is bound to an answer this run saw.
+  //    The untrusted pair makes the check drive the second half itself: it swaps the stand-in
+  //    onto certB for one exchange, and the relay — which was NOT given certB — must refuse the
+  //    handshake before any HTTP byte. A PASS now certifies BOTH halves on this run's own wire.
   const obs = makeObsDir("tls");
   await round("TLS round", {
     source: INSTRUMENTED,
     relayEnv: (relayPort, standInPort) => ({ ...obsEnv(obs.dir, obs.runId), DP_BASE_URL: `https://127.0.0.1:${standInPort}`, NODE_EXTRA_CA_CERTS: cert }),
-    args: ["--only", "R9", "--observations", obs.dir, "--relay-build", BUILD, "--stand-in-tls-cert", cert, "--stand-in-tls-key", key],
+    args: ["--only", "R9", "--observations", obs.dir, "--relay-build", BUILD, "--stand-in-tls-cert", cert, "--stand-in-tls-key", key, "--stand-in-tls-untrusted-cert", certB, "--stand-in-tls-untrusted-key", keyB],
     checkEnv: { RELAY_CHECK_PROFILE: "full" },
     timeoutMs: 40000,
     verify: (code, out) => {
       assert.equal(code, 1, "a partial run still exits 1 (R9 scoped)");
-      assert.match(out, /^  PASS R9\.tls the relay completed \d+ verified TLS handshake\(s\) upstream, each bound to an answer this run saw$/m, "the relay's own TLS handshakes are counted from records this run can bind to its own exchanges");
+      assert.match(out, /^  PASS R9\.tls the relay completed \d+ verified TLS handshake\(s\) upstream, each bound to an answer this run saw, and refused the fixture's untrusted certificate before any HTTP byte$/m, "a PASS needs both halves: trusted handshakes bound to this run, and the refusal of the untrusted certificate it drove itself");
       assert.match(out, /^  UNVERIFIED R9\.connect-timer /m, "without the connect probe the timer subproperty is honestly unverified");
       assert.doesNotMatch(out, /^ {2}FAIL /m);
       assert.match(out, /^  SKIP R9\.no-headers it takes the relay's 60 s; run again with --slow$/m);
       const records = fs.readFileSync(path.join(obs.dir, "records.jsonl"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
       assert.ok(records.some((r) => (r.events || []).some((e) => e.ev === "tls_verified")), "at least one record carries a tls_verified event");
+      assert.ok(records.some((r) => (r.events || []).some((e) => e.ev === "tls_refused")), "the driven exchange's record carries the tls_refused event");
     },
   });
 
@@ -1832,100 +1978,314 @@ test("TLS: the full profile verifies the relay's own TLS handshake upstream", { 
       assert.match(out, /R9\.tls's observation record is not judgeable/);
     },
   });
+
+  // 6. the r3 tls-bound-malformed counterexample: a record that is shape-perfect AND carries a
+  //    correlation id this run genuinely saw (copied from the relay's own log), but whose
+  //    measurement is corrupt (dial_ms −1000000). Binding alone is not trust: the record must
+  //    still validate, and a corrupt measurement is UNVERIFIED, never a PASS, never a FAIL.
+  const boundObs = makeObsDir("tls-bound-malformed");
+  let boundRelayPort = 0;
+  const boundLog = path.join(TMP, "tls-bound-but-malformed-record-relay.log");
+  await round("TLS bound but malformed record", {
+    source: INSTRUMENTED,
+    relayEnv: (relayPort) => { boundRelayPort = relayPort; return {}; },
+    args: ["--only", "R9", "--observations", boundObs.dir, "--relay-build", BUILD],
+    checkEnv: { RELAY_CHECK_PROFILE: "full" },
+    during: async () => {
+      const claimed = path.join(boundObs.dir, "manifest.claimed.json");
+      const start = Date.now();
+      while (Date.now() - start < 30000) {
+        if (fs.existsSync(claimed)) break;
+        await delay(25);
+      }
+      assert.ok(fs.existsSync(claimed), "TLS bound-malformed: the check never claimed the observation directory");
+      // a REAL correlation: one the relay itself logged for a request this run served
+      let corr = null;
+      const logStart = Date.now();
+      while (Date.now() - logStart < 30000) {
+        try {
+          for (const line of fs.readFileSync(boundLog, "utf8").split("\n")) {
+            const trimmed = line.trim();
+            if (!trimmed.startsWith("{")) continue;
+            try {
+              const g = JSON.parse(trimmed);
+              if (typeof g.correlation === "string" && g.correlation) { corr = g.correlation; break; }
+            } catch { /* not JSON */ }
+          }
+        } catch { /* not written yet */ }
+        if (corr) break;
+        await delay(25);
+      }
+      assert.ok(corr, "TLS bound-malformed: the relay never logged a correlation id for this run");
+      fs.appendFileSync(
+        path.join(boundObs.dir, "records.jsonl"),
+        JSON.stringify({
+          schema_version: 1,
+          kind: "relay-check-observation",
+          run_id: boundObs.runId,
+          build: BUILD,
+          relay_port: boundRelayPort,
+          token: null,
+          correlation_id: corr,
+          route: "api",
+          dashboard: null,
+          stream: false,
+          case: "",
+          request_id: "GET /v1/dashboards/00000000-0000-4000-8000-000000000001/runtime/config",
+          relay_base: `http://127.0.0.1:${boundRelayPort}`,
+          events: [
+            { seq: 0, mono_ms: 1, ev: "dial_start" },
+            { seq: 1, mono_ms: 7, ev: "connected", dial_ms: -1000000 },
+            { seq: 2, mono_ms: 9, ev: "tls_verified" },
+            { seq: 3, mono_ms: 10, ev: "headers" },
+            { seq: 4, mono_ms: 11, ev: "completed", read_bytes: 0, written_bytes: 0 },
+            { seq: 5, mono_ms: 12, ev: "released", retained: 0 },
+          ],
+          at: Date.now(),
+        }) + "\n",
+      );
+    },
+    timeoutMs: 45000,
+    verify: (code, out) => {
+      assert.equal(code, 1);
+      assert.match(out, /^  UNVERIFIED R9\.tls /m, "a corrupt measurement must not become a verified handshake, however real its correlation");
+      assert.doesNotMatch(out, /^  PASS R9\.tls /m, "binding alone must not make a malformed record count");
+      assert.doesNotMatch(out, /^  FAIL R9\.tls /m, "a malformed record is not a broken relay either");
+      assert.match(out, /R9\.tls's observation record is not judgeable \(the observation record's connected event has an invalid dial_ms\)/);
+    },
+  });
+
+  // 7. the untrusted half withheld: exactly round 1's topology, but the person did not pass the
+  //    untrusted pair, so the check never drove the refusal. Trusted handshakes alone must NOT
+  //    certify R9.tls — that is the r3 finding: schema-999-era acceptance was automatic on
+  //    trusted handshakes alone. The verdict is UNVERIFIED, with the reason naming the flags.
+  const withheldObs = makeObsDir("tls-untrusted-withheld");
+  await round("TLS untrusted half withheld", {
+    source: INSTRUMENTED,
+    relayEnv: (relayPort, standInPort) => ({ ...obsEnv(withheldObs.dir, withheldObs.runId), DP_BASE_URL: `https://127.0.0.1:${standInPort}`, NODE_EXTRA_CA_CERTS: cert }),
+    args: ["--only", "R9", "--observations", withheldObs.dir, "--relay-build", BUILD, "--stand-in-tls-cert", cert, "--stand-in-tls-key", key],
+    checkEnv: { RELAY_CHECK_PROFILE: "full" },
+    timeoutMs: 40000,
+    verify: (code, out) => {
+      assert.equal(code, 1);
+      assert.match(out, /^  UNVERIFIED R9\.tls the trusted handshakes alone cannot carry R9\.tls /m, "trusted handshakes alone must not certify the TLS verdict");
+      assert.match(out, /Pass --stand-in-tls-untrusted-cert\/--stand-in-tls-untrusted-key \(a second certificate the relay must NOT trust\) so the check can drive that refusal too/);
+      assert.match(out, /R9\.tls needs the untrusted-certificate half: pass --stand-in-tls-untrusted-cert\/--stand-in-tls-untrusted-key/, "the incomplete reason names the missing half");
+      assert.doesNotMatch(out, /^  PASS R9\.tls /m, "without the untrusted pair the check must not print a TLS PASS");
+      assert.doesNotMatch(out, /^ {2}FAIL /m, "nothing is wrong with the relay — the run is simply incomplete");
+    },
+  });
+
+  // 8. the untrusted accepted plant: the relay's trust store holds BOTH certificates (Node
+  //    accepts a bundle), so the driven exchange completes a VERIFIED handshake with the
+  //    fixture's untrusted certificate and sends HTTP after it. R9.tls must FAIL on that half —
+  //    an upstream whose certificate everyone trusts cannot certify the refusal. The plant is
+  //    env-only (NODE_EXTRA_CA_CERTS): the source is the unmodified instrumented relay.
+  const bothCerts = path.join(TMP, "standin-certs-both.pem");
+  fs.writeFileSync(bothCerts, fs.readFileSync(cert, "utf8") + fs.readFileSync(certB, "utf8"));
+  const accBothObs = makeObsDir("tls-untrusted-accepted");
+  await round("TLS untrusted accepted", {
+    source: INSTRUMENTED,
+    relayEnv: (relayPort, standInPort) => ({ ...obsEnv(accBothObs.dir, accBothObs.runId), DP_BASE_URL: `https://127.0.0.1:${standInPort}`, NODE_EXTRA_CA_CERTS: bothCerts }),
+    args: ["--only", "R9", "--observations", accBothObs.dir, "--relay-build", BUILD, "--stand-in-tls-cert", cert, "--stand-in-tls-key", key, "--stand-in-tls-untrusted-cert", certB, "--stand-in-tls-untrusted-key", keyB],
+    checkEnv: { RELAY_CHECK_PROFILE: "full" },
+    timeoutMs: 40000,
+    verify: (code, out) => {
+      assert.equal(code, 1);
+      assert.match(out, /^FAIL R9$/m);
+      assert.match(out, /^  FAIL R9\.tls the relay verified the fixture's UNTRUSTED certificate /m, "a relay that trusts the untrusted certificate fails the refusal half");
+      assert.match(out, /an upstream whose certificate everyone trusts cannot certify the refusal half$/m);
+      assert.doesNotMatch(out, /^  PASS R9\.tls /m);
+      assert.deepEqual(failLines(out), ["R9"], "only the TLS finding fails: everything else about the relay is correct");
+    },
+  });
 });
 
 // ------------------------------------------------------------------------------------------------ the connect-deadline probe
 
 test("R9.connect-timer: the --expect-pending-connect probe measures the ceiling honestly", { timeout: 3 * 60 * 1000 }, async () => {
-  // a genuine black hole: an address whose dials never complete and never error. The candidates
-  // are non-routable prefixes; on this network at least one stays pending (HARD assert — the
-  // rounds below cannot run without it).
-  const findBlackHole = async () => {
-    for (const [host, port] of [["10.255.255.1", 9], ["240.0.0.1", 9], ["192.0.2.1", 80], ["198.51.100.1", 80]]) {
-      const state = await new Promise((resolve) => {
-        const s = net.connect({ host, port });
-        const done = (v) => { try { s.destroy(); } catch { /* already gone */ } resolve(v); };
-        s.once("connect", () => done("connected"));
-        s.once("error", () => done("errored"));
-        setTimeout(() => done("pending"), 700);
-      });
-      if (state === "pending") return `${host}:${port}`;
-    }
-    return null;
+  // The tool hosts the pending listener itself: a loopback child with backlog 1 and a blocked
+  // event loop, its accept queue filled with held connections, so the relay's dials stay
+  // pending — deterministically, on any network, without dialing any external address. The
+  // duration is measured from the relay's own monotonic observation record (dial_start →
+  // released), never from browser wall time.
+  const probeSchedule = [{ case: "R9.connect-timer" }];
+  const fixPort = async () => {
+    const p = EXTRA_PORT_BASE + (portSeq++ % PORT_SLOTS);
+    await assertPortFree(p, "pending fixture");
+    return p;
   };
-  const hole = await findBlackHole();
-  assert.ok(hole, "no black-hole address found among the candidates (10.255.255.1:9, 240.0.0.1:9, 192.0.2.1:80, 198.51.100.1:80) — this network refuses or routes them all; the probe rounds need an address that stays pending");
 
-  // a closed port is not a black hole: the checker's own dial refuses instantly, and the probe
-  // must say so (the fixture is wrong) instead of blaming the relay's deadline.
-  await round("probe closed port", {
-    relayEnv: (relayPort, standInPort) => fastEnv(relayPort, standInPort, { DP_BASE_URL: "http://127.0.0.1:1" }),
-    args: ["--expect-pending-connect", "127.0.0.1:1"],
-    timeoutMs: 30000,
-    verify: (code, out) => {
-      assert.equal(code, 1);
-      assert.match(out, /^  FAIL R9\.connect-timer /m);
-      assert.match(out, /refused the connection \(code ECONNREFUSED\) — a closed port is not a black hole; the connect ceiling needs an upstream that stays pending/);
-      assert.match(out, /the run stopped after the connect-deadline probe \(--expect-pending-connect\)/);
-    },
-  });
+  // 1. the honest measurement: the relay cuts its pending dial at its 100 ms fast ceiling and
+  //    the duration lands inside the window; the record itself shows a dial that never
+  //    completed, which is what makes the measurement connect-deadline evidence.
+  {
+    const p = await fixPort();
+    const obs = makeObsDir("probe-in-window", { schedule: probeSchedule });
+    await round("probe in window", {
+      source: INSTRUMENTED,
+      relayEnv: () => ({ ...obsEnv(obs.dir, obs.runId), DP_BASE_URL: `http://127.0.0.1:${p}` }),
+      args: ["--expect-pending-connect", String(p), "--observations", obs.dir, "--relay-build", BUILD],
+      timeoutMs: 30000,
+      verify: (code, out) => {
+        assert.equal(code, 1, "the probe PASS still exits 1: the run is honestly incomplete (it stopped after the probe)");
+        assert.match(out, /^  PASS R9\.connect-timer /m);
+        assert.match(out, /stayed pending \d+ ms before the relay abandoned it with 502 proxy\.upstream_unreachable \(expected 100 ± 10\/100, measured from the relay's own monotonic dial_start → released events\)/);
+        assert.match(out, /the run stopped after the connect-deadline probe \(--expect-pending-connect\)/);
+      },
+    });
+    const records = fs.readFileSync(path.join(obs.dir, "records.jsonl"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
+    const mine = records.filter((r) => r.case === "R9.connect-timer");
+    assert.equal(mine.length, 1, "exactly one record is tokened to the probe's case");
+    const evs = mine[0].events.map((e) => e.ev);
+    assert.equal(evs[0], "dial_start", "the record begins with the dial");
+    assert.ok(evs.includes("released"), "the record shows the dial's release");
+    assert.ok(!evs.includes("connected"), "the dial stayed pending: no connected event, or the measurement is not deadline evidence");
+  }
 
-  // an address that answers is not a black hole either: the declared address must be one the
-  // checker's own dial cannot complete — this round points it at the relay itself, which
-  // accepts connections, so the probe must refuse the fixture instead of measuring.
-  await round("probe answering address", {
-    args: (relayPort, standInPort) => ["--expect-pending-connect", `127.0.0.1:${relayPort}`],
-    timeoutMs: 30000,
-    verify: (code, out) => {
-      assert.equal(code, 1);
-      assert.match(out, /^  FAIL R9\.connect-timer /m);
-      assert.match(out, /the address answers — point --expect-pending-connect at an address that never answers \(a black hole, not a closed port\)/);
-    },
-  });
+  // 2. a deadline shorter than the profile's ceiling: the duration lands before the window
+  //    opens, and the probe must call the deadline misconfigured instead of crediting it.
+  {
+    const p = await fixPort();
+    const obs = makeObsDir("probe-too-short", { schedule: probeSchedule });
+    await round("probe deadline too short", {
+      source: INSTRUMENTED,
+      relayEnv: () => ({ ...obsEnv(obs.dir, obs.runId), DP_BASE_URL: `http://127.0.0.1:${p}`, RELAY_CONNECT_MS: "50" }),
+      args: ["--expect-pending-connect", String(p), "--observations", obs.dir, "--relay-build", BUILD],
+      timeoutMs: 30000,
+      verify: (code, out) => {
+        assert.equal(code, 1);
+        assert.match(out, /^  FAIL R9\.connect-timer /m);
+        assert.match(out, /too early for the 100 ms ceiling \(± 10\/100\) — either the connect deadline is configured too short, or the upstream refused instantly instead of staying pending/);
+      },
+    });
+  }
 
-  // the honest measurement: the relay's upstream is the black hole, the relay cuts the dial at
-  // its 100 ms fast ceiling, and the 502 lands inside the window; the checker's own dial to
-  // the same address is still pending, which is what makes the measurement believable.
-  await round("probe black hole in window", {
-    relayEnv: (relayPort, standInPort) => fastEnv(relayPort, standInPort, { DP_BASE_URL: `http://${hole}` }),
-    args: ["--expect-pending-connect", hole],
-    timeoutMs: 30000,
-    verify: (code, out) => {
-      assert.equal(code, 1, "the probe PASS still exits 1: the run is honestly incomplete (it stopped after the probe)");
-      assert.match(out, /^  PASS R9\.connect-timer /m);
-      assert.match(out, /gave up at \d+ ms \(expected 100 ± 10\/100\) with 502 proxy\.upstream_unreachable; the checker's own dial to .* is still pending/);
-      assert.match(out, /the run stopped after the connect-deadline probe \(--expect-pending-connect\)/);
-    },
-  });
+  // 3. an answer deadline shorter than the connect ceiling: the total-answer timer fires first
+  //    and the browser gets a 504 while the dial is still pending — a different misconfiguration,
+  //    and the probe must name it instead of reading the 504 as a connect-deadline PASS.
+  {
+    const p = await fixPort();
+    const obs = makeObsDir("probe-answer-first", { schedule: probeSchedule });
+    await round("probe answer deadline first", {
+      source: INSTRUMENTED,
+      relayEnv: () => ({ ...obsEnv(obs.dir, obs.runId), DP_BASE_URL: `http://127.0.0.1:${p}`, RELAY_CONNECT_MS: "600" }),
+      args: ["--expect-pending-connect", String(p), "--observations", obs.dir, "--relay-build", BUILD],
+      timeoutMs: 30000,
+      verify: (code, out) => {
+        assert.equal(code, 1);
+        assert.match(out, /^  FAIL R9\.connect-timer /m);
+        assert.match(out, /cut its pending dial after \d+ ms with 504 proxy\.upstream_timeout — the total-answer deadline fired first/);
+      },
+    });
+  }
 
-  // a deadline shorter than the profile's ceiling: the 502 lands before the window opens, and
-  // the probe must call the deadline misconfigured (too short) instead of crediting it.
-  await round("probe deadline too short", {
-    relayEnv: (relayPort, standInPort) => fastEnv(relayPort, standInPort, { DP_BASE_URL: `http://${hole}`, RELAY_CONNECT_MS: "50" }),
-    args: ["--expect-pending-connect", hole],
-    timeoutMs: 30000,
-    verify: (code, out) => {
-      assert.equal(code, 1);
-      assert.match(out, /^  FAIL R9\.connect-timer /m);
-      assert.match(out, /too early for the 100 ms ceiling/);
-    },
-  });
+  // 4. a deadline that never fires: the relay holds the dial past the probe's bound. Every relay
+  //    timer is stretched, not just the connect one: a relay that still holds an answer deadline
+  //    would answer 504 from that timer and the probe would report the wrong finding (a foreign
+  //    deadline fired) instead of no deadline at all.
+  {
+    const p = await fixPort();
+    await round("probe deadline removed", {
+      relayEnv: () => ({ DP_BASE_URL: `http://127.0.0.1:${p}`, RELAY_CONNECT_MS: "600000", RELAY_HEADERS_MS: "600000", RELAY_ANSWER_MS: "600000", RELAY_SILENCE_MS: "600000" }),
+      args: ["--expect-pending-connect", String(p)],
+      timeoutMs: 30000,
+      verify: (code, out) => {
+        assert.equal(code, 1);
+        assert.match(out, /^  FAIL R9\.connect-timer /m);
+        assert.match(out, /the relay never gave up within 5200 ms — the connect deadline looks removed/);
+      },
+    });
+  }
 
-  // a deadline that never fires: the relay holds the dial past the probe's bound while the
-  // checker's own dial is still pending — the deadline looks removed, and that is a FAIL.
-  // Every relay timer is stretched, not just the connect one: a relay that still holds a
-  // headers deadline would answer 504 upstream_timeout from that timer and the probe would
-  // report the wrong finding (a foreign deadline fired) instead of no deadline at all.
-  await round("probe deadline removed", {
-    relayEnv: (relayPort, standInPort) => fastEnv(relayPort, standInPort, { DP_BASE_URL: `http://${hole}`, RELAY_CONNECT_MS: "600000", RELAY_HEADERS_MS: "600000", RELAY_ANSWER_MS: "600000", RELAY_SILENCE_MS: "600000" }),
-    args: ["--expect-pending-connect", hole],
-    timeoutMs: 30000,
-    verify: (code, out) => {
-      assert.equal(code, 1);
-      assert.match(out, /^  FAIL R9\.connect-timer /m);
-      assert.match(out, /the relay never gave up within 2200 ms — the connect deadline looks removed/);
-    },
-  });
+  // 5a. no --observations: the 502 arrives but the duration cannot be measured without the
+  //     relay's record, and the check must say UNVERIFIED instead of guessing (D6).
+  {
+    const p = await fixPort();
+    await round("probe without observations", {
+      source: INSTRUMENTED,
+      relayEnv: () => ({ DP_BASE_URL: `http://127.0.0.1:${p}` }),
+      args: ["--expect-pending-connect", String(p)],
+      timeoutMs: 30000,
+      verify: (code, out) => {
+        assert.equal(code, 1);
+        assert.match(out, /^  UNVERIFIED R9\.connect-timer /m);
+        assert.match(out, /the dial's duration could not be measured without the relay's observation record — re-run with --observations/);
+      },
+    });
+  }
+
+  // 5b. an uninstrumented relay (the reference build) with --observations: it answers the 502 in
+  //     window but leaves no observation record, and the duration stays unmeasured — UNVERIFIED,
+  //     not a wall-time guess.
+  {
+    const p = await fixPort();
+    const obs = makeObsDir("probe-no-record", { schedule: probeSchedule });
+    await round("probe without a record", {
+      relayEnv: () => ({ ...obsEnv(obs.dir, obs.runId), DP_BASE_URL: `http://127.0.0.1:${p}` }),
+      args: ["--expect-pending-connect", String(p), "--observations", obs.dir, "--relay-build", BUILD],
+      timeoutMs: 30000,
+      verify: (code, out) => {
+        assert.equal(code, 1);
+        assert.match(out, /^  UNVERIFIED R9\.connect-timer /m);
+        assert.match(out, /but no observation record was left for this dial/);
+      },
+    });
+  }
+
+  // 6. the full profile's own ceiling: production timers on both sides (the relay's built-in
+  //    5 s connect, the check's full-profile tolerances), measured the same way. This round
+  //    runs in BOTH suites: it is the one that proves the production number, not the fast one.
+  {
+    const p = await fixPort();
+    const obs = makeObsDir("probe-full-profile", { schedule: probeSchedule });
+    await round("probe full profile in window", {
+      source: INSTRUMENTED,
+      fast: false,
+      relayEnv: () => ({ ...obsEnv(obs.dir, obs.runId), DP_BASE_URL: `http://127.0.0.1:${p}` }),
+      args: ["--expect-pending-connect", String(p), "--observations", obs.dir, "--relay-build", BUILD],
+      checkEnv: { RELAY_CHECK_PROFILE: "full" },
+      timeoutMs: 90000,
+      verify: (code, out) => {
+        assert.equal(code, 1, "the probe PASS still exits 1: the run is honestly incomplete (it stopped after the probe)");
+        assert.match(out, /^  PASS R9\.connect-timer /m);
+        assert.match(out, /stayed pending \d+ ms before the relay abandoned it with 502 proxy\.upstream_unreachable \(expected 5000 ± 100\/1000, measured from the relay's own monotonic dial_start → released events\)/);
+      },
+    });
+  }
+
+  // 7. the wiring fault: the relay's upstream is an answering stand-in (this round starts one
+  //    itself; a probe-mode check never starts its own), so the dial never pends and the probe
+  //    must refuse to measure — naming the fix, not blaming the deadline.
+  {
+    const p = await fixPort();
+    const ansPort = EXTRA_PORT_BASE + (portSeq++ % PORT_SLOTS);
+    await assertPortFree(ansPort, "answering stand-in");
+    const standIn = spawn(process.execPath, [STAND_IN, "--port", String(ansPort), "--control-port", "0"], { stdio: ["ignore", "pipe", "pipe"] });
+    try {
+      await new Promise((resolve, reject) => {
+        let seen = "";
+        const timer = setTimeout(() => reject(new Error("probe wiring: the answering stand-in did not start within 10 s")), 10000);
+        standIn.stdout.on("data", (d) => {
+          seen += d.toString();
+          if (/listening on/.test(seen)) { clearTimeout(timer); resolve(); }
+        });
+        standIn.once("exit", (code2) => { clearTimeout(timer); reject(new Error(`probe wiring: the answering stand-in exited with code ${code2} during startup\n${tail(seen)}`)); });
+      });
+      await round("probe wiring fault", {
+        relayEnv: () => ({ DP_BASE_URL: `http://127.0.0.1:${ansPort}` }),
+        args: ["--expect-pending-connect", String(p)],
+        timeoutMs: 30000,
+        verify: (code, out) => {
+          assert.equal(code, 1);
+          assert.match(out, /^  FAIL R9\.connect-timer /m);
+          assert.match(out, /its upstream answered instead of staying pending; point the relay's upstream \(DP_BASE_URL\) at http:\/\/127\.0\.0\.1:\d+/);
+        },
+      });
+    } finally {
+      await killChild(standIn);
+    }
+  }
 });
 
 // ------------------------------------------------------------------------------------------------ the full profile (standalone only)
@@ -1962,26 +2322,31 @@ if (FULL) {
   });
   full("A.1 full profile: production timers, --slow, --observations, TLS upstream", { timeout: 11 * 60 * 1000 }, async () => {
     const obsDir = makeObsDir("full-profile");
-    // a TLS upstream, so the full profile's mandatory R9.tls is judged in this run too
+    // a TLS upstream, so the full profile's mandatory R9.tls is judged in this run too — the
+    // trusted pair the relay verifies, and the untrusted pair the check drives a refusal with
     const cert = path.join(TMP, "full-profile-cert.pem");
     const key = path.join(TMP, "full-profile-key.pem");
-    execFileSync(
-      "openssl",
-      ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", key, "-out", cert, "-days", "2", "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1"],
-      { stdio: "pipe" },
-    );
+    const certB = path.join(TMP, "full-profile-cert-b.pem");
+    const keyB = path.join(TMP, "full-profile-key-b.pem");
+    for (const [c, k] of [[cert, key], [certB, keyB]]) {
+      execFileSync(
+        "openssl",
+        ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", k, "-out", c, "-days", "2", "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1"],
+        { stdio: "pipe" },
+      );
+    }
     await round("A.1 full", {
       source: INSTRUMENTED,
       fast: false,
       relayEnv: (relayPort, standInPort) => ({ ...obsEnv(obsDir.dir, obsDir.runId), DP_BASE_URL: `https://127.0.0.1:${standInPort}`, NODE_EXTRA_CA_CERTS: cert }),
-      args: ["--slow", "--json", "--observations", obsDir.dir, "--relay-build", BUILD, "--second-sign-in-header", "X-Example-User: person-2", "--stand-in-tls-cert", cert, "--stand-in-tls-key", key],
+      args: ["--slow", "--json", "--observations", obsDir.dir, "--relay-build", BUILD, "--second-sign-in-header", "X-Example-User: person-2", "--stand-in-tls-cert", cert, "--stand-in-tls-key", key, "--stand-in-tls-untrusted-cert", certB, "--stand-in-tls-untrusted-key", keyB],
       checkEnv: { RELAY_CHECK_PROFILE: "full" },
       timeoutMs: 10 * 60 * 1000,
       verify: (code, out, ctx) => {
         assert.equal(code, 1, "the connect ceiling cannot be measured without the probe: the run is honestly incomplete");
         const j = parseJson(ctx.stdout, "A.1 full");
         assert.deepEqual(j.incomplete_reasons, ["R9.connect-timer needs --expect-pending-connect to measure the ceiling"]);
-        assert.equal(j.rules.find((r) => r.rule === "R9").status, "SKIP", "R9.tls passes (TLS upstream, bound records); the timer subproperty is unverified without the probe");
+        assert.equal(j.rules.find((r) => r.rule === "R9").status, "SKIP", "R9.tls passes (both halves: bound handshakes and the driven refusal); the timer subproperty is unverified without the probe");
         assert.equal(j.rules.find((r) => r.rule === "R18").status, "PASS");
         assert.equal(j.rules.find((r) => r.rule === "S5").status, "PASS");
       },

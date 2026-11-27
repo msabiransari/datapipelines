@@ -47,9 +47,19 @@ dashboard relay check — setup
      with --observations <dir> --relay-build <sha256> against an instrumented relay (set that up
      with --print-setup --observations <dir> --relay-build <sha256>), or point your relay at a
      TLS stand-in (the tool starts one with --stand-in-tls-cert <pem> --stand-in-tls-key <pem>;
-     your relay then needs DP_BASE_URL=https://127.0.0.1:9361 and to trust the certificate);
-   - the connect ceiling itself: point your relay at an address that never answers (a black hole,
-     not a closed port) and run with --expect-pending-connect;
+     your relay then needs DP_BASE_URL=https://127.0.0.1:9361 and to trust the certificate).
+     R9.tls has two halves: handshakes with the certificate you trust, and a refusal of one it
+     was NOT given. Pass a second pair — --stand-in-tls-untrusted-cert <pem>
+     --stand-in-tls-untrusted-key <pem> — and the check itself swaps the stand-in onto it for
+     one exchange and requires the refusal before any HTTP byte. Two throwaway certificates:
+     `openssl req -x509 -newkey rsa:2048 -nodes -keyout keyA.pem -out certA.pem -days 2 -subj
+     '/CN=127.0.0.1' -addext subjectAltName=IP:127.0.0.1` (run it twice, A and B; the relay's
+     trust store must hold A only);
+    - the connect ceiling itself: point your relay's upstream (DP_BASE_URL) at the tool itself and
+      run with --expect-pending-connect <port> — the tool hosts the pending listener on that port
+      (a loopback server whose accept queue it fills and holds), so the relay's dial stays
+      pending on any network and the duration is measured from the relay's own observation
+      record (dial_start → released), never from wall time.
    - the backpressure bound (R18.retained) and the file's pause-resume (S5.pause-resume): the
      instrumented round above covers them.
 
@@ -186,7 +196,7 @@ each check sends, observes and prints:
 | R6 | the fake key is the relay's configured key | no answer header or body contains it | `R6.headers`, `R6.bodies` (+ `MANUAL R6.startup`) |
 | R7 | one rich request: cookie, origin, referer, forged `DP-` headers, forged `x-forwarded-for` | the upstream header set is closed: `DP-API-Key`, `Accept`, `Content-Type`, `Accept-Encoding: identity`, fresh `DP-Correlation-Id`; `DP-End-User-Id` unjudged before #1124 | `R7.closed-set` |
 | R8 | 262,144-byte POST twice: declared and chunked (the body embeds R24's markers) | the stand-in's body hash, both times; the over-limit 413 is fixture-owned | `R8.at-limit-declared`, `R8.at-limit-chunked` (+ `MANUAL R8.over-limit`) |
-| R9 | a 302 (with a second listener as the target), an accept-never-answer, the stand-in's port closed then back | 302 → 502 `proxy.upstream_invalid`, target asked 0 times; silence → 504 within the headers deadline; closed → 502, then a normal request succeeds | `R9.redirect`, `R9.no-headers`, `R9.port-closed`; `R9.tls`, `R9.connect-timer` SKIP in the fast profile and are judged from the observation records in the full profile (a TLS upstream: `--stand-in-tls-cert`/`--stand-in-tls-key` when you use the stand-in; the untrusted-certificate half is the local suite's) |
+| R9 | a 302 (with a second listener as the target), an accept-never-answer, the stand-in's port closed then back | 302 → 502 `proxy.upstream_invalid`, target asked 0 times; silence → 504 within the headers deadline; closed → 502, then a normal request succeeds | `R9.redirect`, `R9.no-headers`, `R9.port-closed`; `R9.tls`, `R9.connect-timer` SKIP in the fast profile and are judged from the observation records in the full profile (a TLS upstream: `--stand-in-tls-cert`/`--stand-in-tls-key` plus the untrusted pair `--stand-in-tls-untrusted-cert`/`--stand-in-tls-untrusted-key` when you use the stand-in — the check drives the refusal half itself) |
 | R10 | a drip that outlives the answer deadline; a stream silent after its headers; a stream that writes one frame and falls silent again | each cut within its deadline (+ tolerance), the idle timer re-armed on the last write, not the headers; the 60-second production deadlines run only with `--slow` | `R10.non-stream-total`, `R10.stream-idle`, `R10.idle-reset` |
 | R11 | statuses 400, 403, 404, 409, 429, 500 | the browser sees each status the stand-in sent | `R11.statuses` |
 | R12 | every answer of the run | pass-through headers (`Content-Type`, `Retry-After`, `DP-Correlation-Id`), the set headers (`Cache-Control: no-store, no-transform`, `X-Accel-Buffering: no`, `X-Content-Type-Options: nosniff`), forbidden absent (`Set-Cookie`, `Content-Encoding`, `Content-Length` on the stream) | `R12.pass-headers`, `R12.set-headers`, `R12.forbidden-absent` |
@@ -248,8 +258,9 @@ relay fails in seconds instead of minutes, and **cannot certify**: a relay can h
 deadlines and still violate the 60-second ones. Only a full run certifies, and a full run needs
 everything — the sign-in option, `--log`, `--observations` with `--relay-build`, `--slow`
 (the 60-second checks, R9.no-headers and R10, print SKIP without it and the run is INCOMPLETE),
-and a TLS upstream so `R9.tls` is judged (`--stand-in-tls-cert`/`--stand-in-tls-key` when you use
-the stand-in); missing any of them is exit 1, not a shorter pass.
+and a TLS upstream so `R9.tls` is judged (`--stand-in-tls-cert`/`--stand-in-tls-key` plus
+`--stand-in-tls-untrusted-cert`/`--stand-in-tls-untrusted-key` when you use the stand-in);
+missing any of them is exit 1, not a shorter pass.
 
 | | fast | full (`--slow`) |
 |---|---|---|

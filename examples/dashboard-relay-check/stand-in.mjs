@@ -3,7 +3,8 @@
 // directory). It plays the Datapipelines backend for the four runtime routes, with one fixed
 // behavior per dashboard id, and serves the client's public files. A second listener records
 // where a redirect must never land. A control listener lets the driver read every recorded
-// request and answer, stop and restart the main listener, and watch live stream state.
+// request and answer, stop and restart the main listener, swap the main listener onto the
+// untrusted TLS pair for one exchange, and watch live stream state.
 //
 // The driver (check.mjs) always spawns this script itself; a team never runs it by hand. The
 // self-test (dashboard-relay-check.test.mjs) also spawns it directly for the scenarios where the
@@ -18,9 +19,13 @@
 //
 // With --tls (plus --tls-cert/--tls-key) the MAIN listener speaks TLS while the control and
 // redirect listeners stay plain HTTP: the driver points the relay's DP_BASE_URL at https://…
-// and proves the relay dials and verifies TLS upstream (R9). Every per-request record also
-// carries monotonic clock stamps (mono, headersMono, lastWriteMono, closedMono) so the driver
-// judges the relay's timer cuts on this process's single clock, not on two wall clocks.
+// and proves the relay dials and verifies TLS upstream (R9). With --tls-untrusted-cert too
+// (a certificate the relay was NOT given), the driver can swap the main listener onto that
+// pair for one exchange — the untrusted half of R9.tls — and watch the relay refuse it before
+// any HTTP byte; what reached the untrusted listener is counted in the /records payload.
+// Every per-request record also carries monotonic clock stamps (mono, headersMono,
+// lastWriteMono, closedMono) so the driver judges the relay's timer cuts on this process's
+// single clock, not on two wall clocks.
 
 import http from "node:http";
 import https from "node:https";
@@ -44,8 +49,18 @@ const PROFILE = process.env.RELAY_CHECK_PROFILE === "fast" ? "fast" : "full";
 const TLS = args.includes("--tls");
 const TLS_CERT = argValue("--tls-cert", null);
 const TLS_KEY = argValue("--tls-key", null);
+const TLS_UNTRUSTED_CERT = argValue("--tls-untrusted-cert", null);
+const TLS_UNTRUSTED_KEY = argValue("--tls-untrusted-key", null);
 if (TLS && (!TLS_CERT || !TLS_KEY)) {
   console.error("stand-in: --tls needs --tls-cert and --tls-key");
+  process.exit(2);
+}
+if (TLS_UNTRUSTED_CERT !== null && !TLS) {
+  console.error("stand-in: --tls-untrusted-cert needs --tls-cert and --tls-key too");
+  process.exit(2);
+}
+if ((TLS_UNTRUSTED_CERT !== null) !== (TLS_UNTRUSTED_KEY !== null)) {
+  console.error("stand-in: --tls-untrusted-cert and --tls-untrusted-key go together");
   process.exit(2);
 }
 
@@ -165,6 +180,61 @@ function onRequest(req, res) {
 const server = TLS
   ? https.createServer({ cert: fs.readFileSync(TLS_CERT), key: fs.readFileSync(TLS_KEY) }, onRequest)
   : http.createServer(onRequest);
+
+// The untrusted window (R9.tls's second half): while it is open the main port presents the
+// UNTRUSTED pair — a certificate the relay was NOT given — so the driver can watch the relay
+// refuse the handshake before any HTTP byte; "tls-restore" brings the trusted listener back on
+// the same port. The stats count what actually reached the untrusted listener, so the driver
+// can tell a refused handshake (a client error, no HTTP) from a verified one (a completed
+// handshake, maybe HTTP) and from a dial that never arrived inside the window. A swap on the
+// listener (not SNI-based certificate selection) is the only mechanism that works here: the
+// relay dials 127.0.0.1 by IP, and IP-literal dials send no SNI.
+const untrustedStats = { tlsErrors: 0, handshakes: 0, requests: 0 };
+let untrustedServer = null;
+function untrustedOnRequest(req, res) {
+  untrustedStats.requests++;
+  onRequest(req, res);
+}
+function wireUntracked(serverLike) {
+  serverLike.on("connection", (s) => {
+    liveSockets.add(s);
+    s.on("close", () => liveSockets.delete(s));
+  });
+}
+function openUntrustedWindow(res) {
+  for (const s of liveSockets) s.destroy();
+  liveSockets.clear();
+  server.close(() => {
+    untrustedServer = https.createServer(
+      { cert: fs.readFileSync(TLS_UNTRUSTED_CERT), key: fs.readFileSync(TLS_UNTRUSTED_KEY) },
+      untrustedOnRequest,
+    );
+    wireUntracked(untrustedServer);
+    untrustedServer.on("secureConnection", () => { untrustedStats.handshakes++; });
+    untrustedServer.on("tlsClientError", () => { untrustedStats.tlsErrors++; });
+    untrustedServer.listen(PORT, HOST, () => {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end('{"ok":true}');
+    });
+  });
+}
+function closeUntrustedWindow(res) {
+  if (!untrustedServer) {
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end('{"ok":true}');
+    return;
+  }
+  const was = untrustedServer;
+  untrustedServer = null;
+  for (const s of liveSockets) s.destroy();
+  liveSockets.clear();
+  was.close(() => {
+    server.listen(PORT, HOST, () => {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end('{"ok":true}');
+    });
+  });
+}
 function wireClose(res, rec) {
   res.on("close", () => {
     rec.tsEnd = Date.now();
@@ -513,7 +583,14 @@ const control = http.createServer((req, res) => {
     const since = Number(u.searchParams.get("since") || "0");
     const out = records.filter((r) => r.seq > since && (id === null || r.id === id)).map(cloneRec);
     res.writeHead(200, { "content-type": "application/json" });
-    res.end(JSON.stringify({ count: records.length, records: out, secondPort }));
+    res.end(JSON.stringify({
+      count: records.length, records: out, secondPort,
+      untrusted: {
+        attempts: untrustedStats.tlsErrors + untrustedStats.handshakes,
+        handshakes: untrustedStats.handshakes,
+        requests: untrustedStats.requests,
+      },
+    }));
     return;
   }
   if (req.method === "POST" && (req.url || "") === "/control") {
@@ -535,6 +612,19 @@ const control = http.createServer((req, res) => {
           res.writeHead(200, { "content-type": "application/json" });
           res.end('{"ok":true}');
         });
+        return;
+      }
+      if (cmd === "tls-untrusted-once") {
+        if (!TLS || !TLS_UNTRUSTED_CERT) {
+          res.writeHead(400, { "content-type": "application/json" });
+          res.end('{"ok":false,"error":"the stand-in was not started with --tls-untrusted-cert"}');
+          return;
+        }
+        openUntrustedWindow(res);
+        return;
+      }
+      if (cmd === "tls-restore") {
+        closeUntrustedWindow(res);
         return;
       }
       res.writeHead(400, { "content-type": "application/json" });
@@ -562,10 +652,7 @@ function cloneRec(r) {
   return c;
 }
 
-server.on("connection", (s) => {
-  liveSockets.add(s);
-  s.on("close", () => liveSockets.delete(s));
-});
+wireUntracked(server);
 
 // --------------------------------------------------------------------------------------------------
 
@@ -589,6 +676,7 @@ server.listen(PORT, HOST, () => {
 for (const sig of ["SIGTERM", "SIGINT"]) {
   process.on(sig, () => {
     for (const s of liveSockets) s.destroy();
+    if (untrustedServer) untrustedServer.close();
     server.close(); control.close(); secondServer.close();
     process.exit(0);
   });
