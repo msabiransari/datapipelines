@@ -47,10 +47,12 @@ let keepTmp = false; // a red round leaves its relay logs in TMP for diagnosis
 // net.ipv4.ip_local_port_range is 10240 65535). Above it, a concurrent round's outbound
 // connection can claim a round's port in the window between assertPortFree and listen(),
 // which killed run 2 five times with EADDRINUSE at relay startup. The suite now runs far
-// more rounds than there are safe ports below 10240, so the counter WRAPS: a slot is
-// reused only PORT_SLOTS rounds after its previous owner, and no pool in this file is
-// wider than 8, so rounds sharing a wrap window never overlap. The extra band is for
-// rounds that spawn a fixture of their own — round() never allocates from it.
+// more rounds than there are safe ports below 10240, so the counter WRAPS — and the
+// matrix's slow rounds (observation, probe, TLS) outlive a whole wrap window, so a slot is
+// LEASED for its holder's lifetime: a wrapped counter skips seqs still held by in-flight
+// rounds, and two live rounds can never be handed the same slot. The extra band is for
+// rounds that spawn a fixture of their own — round() never allocates from it; fixture
+// ports lease a slot the same way (tests that run their rounds serially may allocate raw).
 const RELAY_PORT_BASE = 10101;
 const EXTRA_PORT_BASE = 10141;
 const STANDIN_PORT_BASE = 10181;
@@ -110,6 +112,16 @@ const NOBP = surgery(
   "no-backpressure",
   PUMP_WRITE,
   "          if (res.write(chunk) || true) { // PLANT: the drain wait is never taken\n",
+);
+
+// C5: a hop-style cut of the heartbeat-only stream mid-window. In reality the relay is innocent
+// of such a cut — every heartbeat resets its upstream-idle clock — so a stream that ends inside
+// the window points at the hop, and the check must FAIL it rather than ride the MANUAL verdict.
+// Scoped to the hop heartbeat's own dashboard id so every other stream is untouched.
+const C5_HOP_CUT = surgery(
+  "c5-hop-cut",
+  PUMP_WRITE,
+  '          if (stream && req.url.includes("aaaaaaaaaa35") && writtenBytes > 26) { res.destroy(); return; } // PLANT (C5): cut the hop heartbeat stream mid-window\n' + PUMP_WRITE,
 );
 
 // The 429's retry-after header is dropped from the headers the relay passes downstream.
@@ -594,6 +606,48 @@ const TRAFFIC = surgery(
   } // PLANT (C5): every upstream request is logged`,
 );
 
+// C6 (R20 doc_url changed): planted on top of the R20 rewrite — instead of dropping the
+// correlation_id, it rewrites the upstream-sent error.doc_url to a different string. Removal
+// is allowed (user_message and doc_url are the host's to drop); a CHANGE is not, and the
+// envelope comparison must say so.
+const C6_DOC_URL = surgeryAll(
+  "c6-doc-url",
+  [["if (j && j.correlation_id) { delete j.correlation_id; res.end(JSON.stringify(j)); rewritten = true; }",
+    'if (j && j.error && j.error.doc_url !== undefined) { j.error.doc_url = "https://changed.invalid"; res.end(JSON.stringify(j)); rewritten = true; } // PLANT (C6): change, not remove']],
+  R20_PLANT,
+);
+
+// C6 (S2 HEAD encoding): the file answers are forwarded with an invented Content-Encoding on
+// HEAD — on the 200s (S2), the 304 and the 404 (S4) alike. The GET rule already refused it;
+// the HEAD rules must too — the check requests Accept-Encoding: identity, so no honest answer
+// claims an encoding, whatever its status.
+const C6_HEAD_ENC = surgery(
+  "c6-head-encoding",
+  "      res.writeHead(response.statusCode, out);",
+  '      if (opts.passHeaders === PASS_FILE_HEADERS && req.method === "HEAD") out["content-encoding"] = "gzip"; // PLANT (C6): invented encoding\n      res.writeHead(response.statusCode, out);',
+);
+
+// C6 (S4 404 nosniff): a forwarded 404 file answer loses its X-Content-Type-Options — the
+// relay stamps nosniff on every file answer (setHeaders), and dropping it on the 404 alone
+// must fail the check that judges that answer.
+const C6_404_NOSNIFF = surgery(
+  "c6-404-nosniff",
+  "      res.writeHead(response.statusCode, out);",
+  '      if (opts.passHeaders === PASS_FILE_HEADERS && response.statusCode === 404) delete out["x-content-type-options"]; // PLANT (C6): no nosniff on the 404\n      res.writeHead(response.statusCode, out);',
+);
+
+// C6 (R20 member order — a control, the PASS direction): the relay re-serializes every JSON
+// answer with its object members in reversed order at every level. The values are identical
+// — member order is not a contract (the r3 verdict's structural comparison), so R20 must
+// still PASS. This pins the property against a future whole-envelope byte comparison.
+const C6_REORDER = surgeryAll(
+  "c6-reorder",
+  [["if (j && j.correlation_id) { delete j.correlation_id; res.end(JSON.stringify(j)); rewritten = true; }",
+    'if (j) { const rev = (o) => Array.isArray(o) ? o.map(rev) : (o && typeof o === "object") ? Object.fromEntries(Object.keys(o).reverse().map((k) => [k, rev(o[k])])) : o; res.end(JSON.stringify(rev(j))); rewritten = true; } // PLANT (C6): identical members, reversed order']],
+  R20_PLANT,
+);
+
+
 // The relay as it was before the #1119 fix: R16 (the browser leaves, the upstream must close)
 // was the bug that issue fixed, so the tool must still catch it on the historical build.
 const OLDPROXY = path.join(TMP, "proxy-before-1119.mjs");
@@ -657,16 +711,21 @@ const C2_WRONGRULE = checkCopy("c2-wrong-rule", [
 // C2: the matrix plant — ONE copy whose sub() reads the target id and the mode from its
 // environment, so every mandatory id can be omitted or its outcome altered without
 // building a copy per round. The modes:
-//   omit   — the sub never records (the checker owes it a verdict);
-//   alter  — the outcome is not PASS (a complete verdict cannot sit on it);
-//   invalid— the outcome is not one of the five the report defines (an internal bug).
+//   omit        — the sub never records (the checker owes it a verdict);
+//   alter       — the outcome is not PASS (a complete verdict cannot sit on it);
+//   alter-fail  — the same, as a FAIL row;
+//   alter-skip  — the same, as a SKIP row;
+//   alter-manual— the same, as a MANUAL row;
+//   invalid     — the outcome is not one of the five the report defines (an internal bug).
 const C2_MATRIX = checkCopy("c2-matrix", [
   [
     "function sub(rule, id, status, text) { subs.push({ rule, id, status, text }); }",
     `function sub(rule, id, status, text) {
   if (process.env.RELAY_CHECK_C2_TARGET === id) {
     if (process.env.RELAY_CHECK_C2_MODE === "omit") return; // PLANT: the sub never records
-    if (process.env.RELAY_CHECK_C2_MODE === "alter") status = "UNVERIFIED"; // PLANT: the outcome is altered
+    if (process.env.RELAY_CHECK_C2_MODE.startsWith("alter")) {
+      status = { alter: "UNVERIFIED", "alter-fail": "FAIL", "alter-skip": "SKIP", "alter-manual": "MANUAL" }[process.env.RELAY_CHECK_C2_MODE]; // PLANT: the outcome is altered
+    }
     if (process.env.RELAY_CHECK_C2_MODE === "invalid") status = "GARBAGE"; // PLANT: an invalid outcome
   }
   subs.push({ rule, id, status, text });
@@ -703,6 +762,20 @@ const S2_NOCACHE_DROP = standInCopy("s2-no-cache-drop", [
 // ------------------------------------------------------------------------------------------------ harness
 
 let portSeq = 0;
+// A slot lease: seqs are handed out round-robin, but a seq still held by an in-flight round
+// is skipped, so a wrapped counter can never hand two live rounds the same ports.
+const slotsHeld = new Set();
+function acquireSeq() {
+  for (let i = 0; i < PORT_SLOTS; i++) {
+    const seq = portSeq++ % PORT_SLOTS;
+    if (!slotsHeld.has(seq)) {
+      slotsHeld.add(seq);
+      return seq;
+    }
+  }
+  throw new Error("no free port slot below the ephemeral range - widen the bands or narrow the pools");
+}
+const releaseSeq = (seq) => slotsHeld.delete(seq);
 const delay = (ms) => new Promise((r) => setTimeout(r, ms));
 const slug = (s) => s.replace(/[^a-z0-9]+/gi, "-").toLowerCase();
 const tail = (s, n = 2500) => (s.length > n ? "…" + s.slice(-n) : s);
@@ -807,24 +880,30 @@ function fastEnv(relayPort, standInPort, over = {}) {
 }
 
 async function round(name, { source = PROXY_REF, relayEnv = {}, fast = true, args = [], exe = CHECK, during, timeoutMs = 30000, checkEnv = {}, verify }) {
-  const seq = portSeq++ % PORT_SLOTS;
+  const seq = acquireSeq();
   const relayPort = RELAY_PORT_BASE + seq;
   const standInPort = STANDIN_PORT_BASE + seq;
-  await assertPortFree(relayPort, "relay");
-  await assertPortFree(standInPort, "stand-in");
+  const ownArgs = typeof args === "function" ? args(relayPort, standInPort) : args;
   const log = path.join(TMP, `${slug(name)}-relay.log`);
   try { fs.unlinkSync(log); } catch { /* fresh */ }
-  const base = fastEnv(relayPort, standInPort, {});
-  if (!fast) {
-    // production timers: the relay falls back to its built-in 60 s deadlines
-    for (const k of ["RELAY_CONNECT_MS", "RELAY_HEADERS_MS", "RELAY_ANSWER_MS", "RELAY_SILENCE_MS"]) delete base[k];
+  let relay;
+  try {
+    await assertPortFree(relayPort, "relay");
+    await assertPortFree(standInPort, "stand-in");
+    const base = fastEnv(relayPort, standInPort, {});
+    if (!fast) {
+      // production timers: the relay falls back to its built-in 60 s deadlines
+      for (const k of ["RELAY_CONNECT_MS", "RELAY_HEADERS_MS", "RELAY_ANSWER_MS", "RELAY_SILENCE_MS"]) delete base[k];
+    }
+    // relayEnv may need the round's own ports (the TLS round points the relay at an https
+    // stand-in), so it may be a function of them; args may too (the probe rounds point
+    // --expect-pending-connect at the round's own relay port).
+    const extra = typeof relayEnv === "function" ? relayEnv(relayPort, standInPort) : relayEnv;
+    relay = await spawnRelay(source, { ...base, ...extra }, log, name);
+  } catch (e) {
+    releaseSeq(seq);
+    throw e;
   }
-  // relayEnv may need the round's own ports (the TLS round points the relay at an https
-  // stand-in), so it may be a function of them; args may too (the probe rounds point
-  // --expect-pending-connect at the round's own relay port).
-  const extra = typeof relayEnv === "function" ? relayEnv(relayPort, standInPort) : relayEnv;
-  const ownArgs = typeof args === "function" ? args(relayPort, standInPort) : args;
-  const relay = await spawnRelay(source, { ...base, ...extra }, log, name);
   try {
     await delay(150);
     const r = await runCheck({
@@ -853,6 +932,7 @@ async function round(name, { source = PROXY_REF, relayEnv = {}, fast = true, arg
       assert.fail(`${name}: exit ${r.code}\n${e.message}\n---- check output (tail) ----\n${tail(combined)}\n---- relay log: ${log}`);
     }
   } finally {
+    releaseSeq(seq);
     await killChild(relay.child);
   }
 }
@@ -1300,6 +1380,56 @@ test("A.4 every rule turns red when its behavior is removed (the G2 ledger)", { 
         assert.match(out, /details/);
       },
     }),
+    () => round("A.4 R20 doc_url changed, not removed", {
+      source: C6_DOC_URL,
+      args: ["--only", "R11,R20"],
+      timeoutMs: 60000,
+      verify: (code, out) => {
+        assert.equal(code, 1);
+        assert.deepEqual(failLines(out), ["R20"], "only R20 may fail: the plant rewrites only the doc_url inside the JSON answer bodies");
+        assert.match(out, /^  FAIL R20\.error-passage /m);
+        assert.match(out, /error\.doc_url differs \(only removal is allowed\)/);
+        assert.match(out, /^  PASS R11\.statuses /m, "the statuses themselves are untouched");
+      },
+    }),
+    () => round("A.4 HEAD file answers invent an encoding", {
+      source: C6_HEAD_ENC,
+      args: ["--only", "S2,S4"],
+      timeoutMs: 60000,
+      verify: (code, out) => {
+        assert.equal(code, 1);
+        assert.deepEqual(failLines(out), ["S2", "S4"], "the plant invents a Content-Encoding on every HEAD file answer: the 200s belong to S2, the 304 and the 404 to S4");
+        assert.match(out, /^  FAIL S2\.allowed-paths /m);
+        assert.match(out, /HEAD \/js\/datapipelines\.js: 200 with 0 bytes \(content-encoding gzip on an identity request\)/);
+        assert.match(out, /^  FAIL S4\.conditional /m);
+        assert.match(out, /HEAD: content-encoding gzip on an identity request/);
+        assert.match(out, /^  FAIL S4\.upstream-404 /m);
+        assert.match(out, /^  PASS S3\.file-headers /m, "the invention is browser-side only: the upstream headers stay clean");
+      },
+    }),
+    () => round("A.4 S4 forwarded 404 without nosniff", {
+      source: C6_404_NOSNIFF,
+      args: ["--only", "S2,S4"],
+      timeoutMs: 60000,
+      verify: (code, out) => {
+        assert.equal(code, 1);
+        assert.deepEqual(failLines(out), ["S4"], "only S4 may fail: the plant drops nosniff from the forwarded 404 alone");
+        assert.match(out, /^  FAIL S4\.upstream-404 /m);
+        assert.match(out, /no nosniff on the forwarded 404/);
+        assert.match(out, /^  PASS S2\.allowed-paths /m, "the 200 file answers keep their nosniff");
+      },
+    }),
+    () => round("A.4 R20 envelope re-serialized in reversed member order", {
+      source: C6_REORDER,
+      args: ["--only", "R11,R20"],
+      timeoutMs: 60000,
+      verify: (code, out) => {
+        assert.equal(code, 1);
+        assert.deepEqual(failLines(out), [], "member order is not a contract: a relay that re-serializes the envelope in any order still passes");
+        assert.match(out, /^  PASS R20\.error-passage /m);
+        assert.match(out, /^  PASS R11\.statuses /m);
+      },
+    }),
     () => round("A.4 S2 file answers carry no-cache", {
       exe: S2_NOCACHE_DROP,
       timeoutMs: 60000,
@@ -1383,6 +1513,25 @@ test("A.4 every rule turns red when its behavior is removed (the G2 ledger)", { 
         assert.match(out, /^  PASS R18\.ordered-completion /m);
       },
     }),
+    // C5 (D5): the heartbeat-only stream cut mid-window must FAIL the hop check — the relay's
+    // upstream-idle clock resets on every heartbeat, so a cut inside the window can only be
+    // the hop's (the plant stands in for one), and a MANUAL verdict would hide it. The plant
+    // is scoped to the hop heartbeat's own dashboard id, so the rest of the hop evidence must
+    // still pass: the FAIL is the new subcheck's, not collateral damage.
+    () => round("A.4 C5 the hop heartbeat stream cut mid-window", {
+      source: C5_HOP_CUT,
+      args: ["--only", "H3"],
+      timeoutMs: 90000,
+      verify: (code, out) => {
+        assert.equal(code, 1);
+        assert.match(out, /^FAIL H3$/m);
+        assert.match(out, /  FAIL H3\.heartbeat-arrival .*ended after \d+ ms/);
+        assert.match(out, /  FAIL H3 .*H3\.heartbeat-arrival failed/);
+        assert.match(out, /^PASS R14$/m);
+        assert.match(out, /^PASS R12$/m);
+        assert.doesNotMatch(out, /  FAIL (?!H3)/, "nothing outside the hop verdict fails — the cut is scoped");
+      },
+    }),
   ];
   await pool(rounds, 8);
 });
@@ -1434,13 +1583,17 @@ test("C2 a missing or doubled subcheck makes the run refuse to be complete", { t
   await pool(rounds, 3);
 });
 
-// C2: the matrix — every id a complete fast, files-on, no-origin, no-observation run owes,
-// each omitted once (the checker owes it a verdict) and each outcome altered once (a complete
-// verdict cannot sit on a non-PASS row). The rounds are SCOPED (--only the sub's rule) so the
-// matrix fits the suite's budget: a sub that goes missing while its exchange ran is reported
-// "never ran", which is the central rejection this matrix proves. R24 rides no exchange (its
-// region runs whenever --log is given), so its omission can only be seen unscoped.
-test("C2 the matrix: every mandatory subcheck is owed its verdict and its pass", { timeout: 6 * 60 * 1000 }, async () => {
+// C2: the matrix — every id a complete run owes, in every configuration that owes it: the
+// ordinary ids (fast, files-on, no-origin, no-observation), the observation-gated rows
+// (mandatory only in a run that claimed the observation round), the full profile's TLS row,
+// and the connect-deadline probe's own single-row universe. Each id is omitted once (the
+// checker owes it a verdict) and its outcome altered through every forbidden outcome (a
+// complete verdict cannot sit on a non-PASS row). The ordinary rounds are SCOPED (--only the
+// sub's rule) so the matrix fits the suite's budget: a sub that goes missing while its
+// exchange ran is reported "never ran", which is the central rejection this matrix proves.
+// R24 rides no exchange (its region runs whenever --log is given), so its omission can only
+// be seen unscoped.
+test("C2 the matrix: every mandatory subcheck is owed its verdict and its pass", { timeout: 9 * 60 * 1000 }, async () => {
   const ids = [
     ["R1", "R1.config"], ["R1", "R1.parameters"], ["R1", "R1.abort"], ["R1", "R1.visualizations"],
     ["R6", "R6.headers"], ["R6", "R6.bodies"],
@@ -1465,31 +1618,141 @@ test("C2 the matrix: every mandatory subcheck is owed its verdict and its pass",
     ["S5", "S5.completeness"],
   ];
   const rx = (s) => s.replace(/\./g, "\\.");
+  // every forbidden outcome a mandatory row can carry. The matrix rotates them across the
+  // ordinary ids (all four appear, several times each) and gives every conditional id each
+  // one of them; all the rejections come from the report's one central did-not-pass loop, so
+  // a scoped round proves the rejection exactly as an unscoped one would.
+  const ALTER_STATUS = { alter: "UNVERIFIED", "alter-fail": "FAIL", "alter-skip": "SKIP", "alter-manual": "MANUAL" };
+  const ALTER_MODES = Object.keys(ALTER_STATUS);
+  const verifyMatrix = (id, mode) => (code, out) => {
+    if (mode === "omit") {
+      assert.equal(code, 1, `${id}: a run missing a mandatory subcheck must refuse to be complete`);
+      assert.match(out, new RegExp(`^  SKIP ${rx(id)} this mandatory subcheck never ran — the checker owes it; please report$`, "m"), `${id}: the row says the checker owes it`);
+      assert.match(out, new RegExp(`${rx(id)} never ran \\(a complete verdict requires it\\)`), `${id}: the incompleteness names it`);
+    } else {
+      const status = ALTER_STATUS[mode];
+      assert.equal(code, 1, `${id}: a run whose mandatory subcheck did not pass must refuse to be complete`);
+      assert.match(out, new RegExp(`^  ${status} ${rx(id)} `, "m"), `${id}: the altered row is shown as it was recorded`);
+      assert.match(out, new RegExp(`${rx(id)} did not pass \\(${status}\\) — a complete verdict requires it`), `${id}: the incompleteness names it`);
+    }
+  };
   const rounds = [];
-  for (const [rule, id] of ids) {
+  for (const [i, [rule, id]] of ids.entries()) {
     const args = rule === "R24" ? [] : ["--only", rule];
     rounds.push(() => round(`C2 matrix omit ${id}`, {
       exe: C2_MATRIX,
       args,
       checkEnv: { RELAY_CHECK_C2_TARGET: id, RELAY_CHECK_C2_MODE: "omit" },
       timeoutMs: 60000,
-      verify: (code, out) => {
-        assert.equal(code, 1, `${id}: a run missing a mandatory subcheck must refuse to be complete`);
-        assert.match(out, new RegExp(`^  SKIP ${rx(id)} this mandatory subcheck never ran — the checker owes it; please report$`, "m"), `${id}: the row says the checker owes it`);
-        assert.match(out, new RegExp(`${rx(id)} never ran \\(a complete verdict requires it\\)`), `${id}: the incompleteness names it`);
-      },
+      verify: verifyMatrix(id, "omit"),
     }));
-    rounds.push(() => round(`C2 matrix alter ${id}`, {
+    const mode = ALTER_MODES[i % ALTER_MODES.length];
+    rounds.push(() => round(`C2 matrix ${mode} ${id}`, {
       exe: C2_MATRIX,
       args,
-      checkEnv: { RELAY_CHECK_C2_TARGET: id, RELAY_CHECK_C2_MODE: "alter" },
+      checkEnv: { RELAY_CHECK_C2_TARGET: id, RELAY_CHECK_C2_MODE: mode },
+      timeoutMs: 60000,
+      verify: verifyMatrix(id, mode),
+    }));
+  }
+
+  // ---- the observation-gated rows: mandatory only in a run that claimed the observation
+  // round. R18.retained/R18.release are owed then whatever the relay serves; S5.pause-resume
+  // additionally only while the relay hosts the client's files — the files-off round below
+  // pins that gate. Each row gets every mode, against an instrumented relay whose records the
+  // checker can judge (the A.1 round proves the un-planted baseline passes).
+  for (const [rule, id, schedule] of [
+    ["R18", "R18.retained", OBS_SCHEDULE_R18],
+    ["R18", "R18.release", OBS_SCHEDULE_R18],
+    ["S5", "S5.pause-resume", [{ case: "S5.pause-resume" }]],
+  ]) {
+    for (const mode of ["omit", ...ALTER_MODES]) {
+      rounds.push(async () => {
+        const obs = makeObsDir(`matrix-${id}-${mode}`, { schedule });
+        await round(`C2 matrix ${mode} ${id}`, {
+          exe: C2_MATRIX,
+          source: INSTRUMENTED,
+          relayEnv: obsEnv(obs.dir, obs.runId),
+          args: ["--only", rule, "--observations", obs.dir, "--relay-build", BUILD],
+          checkEnv: { RELAY_CHECK_C2_TARGET: id, RELAY_CHECK_C2_MODE: mode },
+          timeoutMs: 60000,
+          verify: verifyMatrix(id, mode),
+        });
+      });
+    }
+  }
+
+  // ---- the files gate: a relay that serves no client files owes no file-pause observation.
+  // The manifest promises only the stream cases, and a complete verdict must not demand
+  // S5.pause-resume — a files-off relay can never satisfy it (the round-3 inventory did).
+  {
+    const obs = makeObsDir("matrix-files-off", { schedule: OBS_SCHEDULE_R18 });
+    rounds.push(() => round("C2 matrix files-off owes no S5.pause-resume", {
+      source: INSTRUMENTED,
+      relayEnv: { ...obsEnv(obs.dir, obs.runId), RELAY_CLIENT_FILES: "off" },
+      args: ["--observations", obs.dir, "--relay-build", BUILD, "--second-sign-in-header", "X-Example-User: person-2"],
       timeoutMs: 60000,
       verify: (code, out) => {
-        assert.equal(code, 1, `${id}: a run whose mandatory subcheck did not pass must refuse to be complete`);
-        assert.match(out, new RegExp(`^  UNVERIFIED ${rx(id)} `, "m"), `${id}: the altered row is shown as it was recorded`);
-        assert.match(out, new RegExp(`${rx(id)} did not pass \\(UNVERIFIED\\) — a complete verdict requires it`), `${id}: the incompleteness names it`);
+        assert.equal(code, 0, "a clean files-off instrumented run whose manifest promises only the stream cases must be complete");
+        assert.match(out, /^  PASS R18\.retained /m);
+        assert.match(out, /^  PASS R18\.release /m);
+        assert.doesNotMatch(out, /S5\.pause-resume/, "the run must not owe a file observation it cannot run");
       },
     }));
+  }
+
+  // ---- the connect-deadline probe: its own universe, owing exactly R9.connect-timer. The
+  // rounds host the pending fixture like the R9 test's in-window round; the plant withholds
+  // or alters the one row that universe exists to produce.
+  for (const mode of ["omit", ...ALTER_MODES]) {
+    rounds.push(async () => {
+      const seq = acquireSeq();
+      try {
+        const p = EXTRA_PORT_BASE + seq;
+        await assertPortFree(p, "pending fixture");
+        const obs = makeObsDir(`matrix-probe-${mode}`, { schedule: [{ case: "R9.connect-timer" }] });
+        await round(`C2 matrix ${mode} R9.connect-timer`, {
+          exe: C2_MATRIX,
+          source: INSTRUMENTED,
+          relayEnv: () => ({ ...obsEnv(obs.dir, obs.runId), DP_BASE_URL: `http://127.0.0.1:${p}` }),
+          args: ["--expect-pending-connect", String(p), "--observations", obs.dir, "--relay-build", BUILD],
+          checkEnv: { RELAY_CHECK_C2_TARGET: "R9.connect-timer", RELAY_CHECK_C2_MODE: mode },
+          timeoutMs: 30000,
+          verify: verifyMatrix("R9.connect-timer", mode),
+        });
+      } finally {
+        releaseSeq(seq);
+      }
+    });
+  }
+
+  // ---- the full profile's TLS row: mandatory only in a full-profile run, judged from the
+  // relay's TLS handshake observation records against the check's own trusted/untrusted
+  // pair (fresh throwaway certificates, like the TLS test's — never committed).
+  const cert = path.join(TMP, "matrix-cert.pem");
+  const key = path.join(TMP, "matrix-key.pem");
+  const certB = path.join(TMP, "matrix-cert-b.pem");
+  const keyB = path.join(TMP, "matrix-key-b.pem");
+  for (const [c, k] of [[cert, key], [certB, keyB]]) {
+    execFileSync(
+      "openssl",
+      ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", k, "-out", c, "-days", "2", "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1"],
+      { stdio: "pipe" },
+    );
+  }
+  for (const mode of ["omit", ...ALTER_MODES]) {
+    rounds.push(async () => {
+      const obs = makeObsDir(`matrix-tls-${mode}`);
+      await round(`C2 matrix ${mode} R9.tls`, {
+        exe: C2_MATRIX,
+        source: INSTRUMENTED,
+        relayEnv: (relayPort, standInPort) => ({ ...obsEnv(obs.dir, obs.runId), DP_BASE_URL: `https://127.0.0.1:${standInPort}`, NODE_EXTRA_CA_CERTS: cert }),
+        args: ["--only", "R9", "--observations", obs.dir, "--relay-build", BUILD, "--stand-in-tls-cert", cert, "--stand-in-tls-key", key, "--stand-in-tls-untrusted-cert", certB, "--stand-in-tls-untrusted-key", keyB],
+        checkEnv: { RELAY_CHECK_PROFILE: "full", RELAY_CHECK_C2_TARGET: "R9.tls", RELAY_CHECK_C2_MODE: mode },
+        timeoutMs: 60000,
+        verify: verifyMatrix("R9.tls", mode),
+      });
+    });
   }
   // an outcome outside the five the report defines is an internal bug, reported as one
   rounds.push(() => round("C2 matrix invalid outcome", {
@@ -1502,7 +1765,8 @@ test("C2 the matrix: every mandatory subcheck is owed its verdict and its pass",
       assert.match(out, /R13\.stream-hash recorded an invalid outcome \(GARBAGE\) — a checker bug, please report it/);
     },
   }));
-  // the same rejection must be visible to a program: two representative rounds through --json
+  // the same rejection must be visible to a program: representative rounds through --json,
+  // one per configuration kind (ordinary, observation, probe, TLS)
   rounds.push(() => round("C2 matrix omit json", {
     exe: C2_MATRIX,
     args: ["--only", "R14", "--json"],
@@ -1528,12 +1792,71 @@ test("C2 the matrix: every mandatory subcheck is owed its verdict and its pass",
       assert.equal(j.rules.find((r) => r.rule === "R16").status, "SKIP", "an altered sub drags its rule off green");
     },
   }));
+  rounds.push(async () => {
+    const obs = makeObsDir("matrix-json-obs", { schedule: OBS_SCHEDULE_R18 });
+    await round("C2 matrix obs alter json", {
+      exe: C2_MATRIX,
+      source: INSTRUMENTED,
+      relayEnv: obsEnv(obs.dir, obs.runId),
+      args: ["--only", "R18", "--json", "--observations", obs.dir, "--relay-build", BUILD],
+      checkEnv: { RELAY_CHECK_C2_TARGET: "R18.retained", RELAY_CHECK_C2_MODE: "alter-fail" },
+      timeoutMs: 60000,
+      verify: (code, out, ctx) => {
+        assert.equal(code, 1);
+        const j = parseJson(ctx.stdout, "C2 matrix obs alter json");
+        assert.equal(j.exit_code, 1);
+        assert.ok(j.incomplete_reasons.some((r) => r.includes("R18.retained did not pass (FAIL)")), JSON.stringify(j.incomplete_reasons));
+        assert.equal(j.rules.find((r) => r.rule === "R18").status, "FAIL", "an altered FAIL row fails its rule too");
+      },
+    });
+  });
+  rounds.push(async () => {
+    const seq = acquireSeq();
+    try {
+      const p = EXTRA_PORT_BASE + seq;
+      await assertPortFree(p, "pending fixture");
+      const obs = makeObsDir("matrix-json-probe", { schedule: [{ case: "R9.connect-timer" }] });
+      await round("C2 matrix probe omit json", {
+        exe: C2_MATRIX,
+        source: INSTRUMENTED,
+        relayEnv: () => ({ ...obsEnv(obs.dir, obs.runId), DP_BASE_URL: `http://127.0.0.1:${p}` }),
+        args: ["--expect-pending-connect", String(p), "--json", "--observations", obs.dir, "--relay-build", BUILD],
+        checkEnv: { RELAY_CHECK_C2_TARGET: "R9.connect-timer", RELAY_CHECK_C2_MODE: "omit" },
+        timeoutMs: 30000,
+        verify: (code, out, ctx) => {
+          assert.equal(code, 1);
+          const j = parseJson(ctx.stdout, "C2 matrix probe omit json");
+          assert.equal(j.exit_code, 1);
+          assert.ok(j.incomplete_reasons.some((r) => r.includes("R9.connect-timer never ran")), JSON.stringify(j.incomplete_reasons));
+        },
+      });
+    } finally {
+      releaseSeq(seq);
+    }
+  });
+  rounds.push(async () => {
+    const obs = makeObsDir("matrix-json-tls");
+    await round("C2 matrix tls alter json", {
+      exe: C2_MATRIX,
+      source: INSTRUMENTED,
+      relayEnv: (relayPort, standInPort) => ({ ...obsEnv(obs.dir, obs.runId), DP_BASE_URL: `https://127.0.0.1:${standInPort}`, NODE_EXTRA_CA_CERTS: cert }),
+      args: ["--only", "R9", "--json", "--observations", obs.dir, "--relay-build", BUILD, "--stand-in-tls-cert", cert, "--stand-in-tls-key", key, "--stand-in-tls-untrusted-cert", certB, "--stand-in-tls-untrusted-key", keyB],
+      checkEnv: { RELAY_CHECK_PROFILE: "full", RELAY_CHECK_C2_TARGET: "R9.tls", RELAY_CHECK_C2_MODE: "alter-skip" },
+      timeoutMs: 60000,
+      verify: (code, out, ctx) => {
+        assert.equal(code, 1);
+        const j = parseJson(ctx.stdout, "C2 matrix tls alter json");
+        assert.equal(j.exit_code, 1);
+        assert.ok(j.incomplete_reasons.some((r) => r.includes("R9.tls did not pass (SKIP)")), JSON.stringify(j.incomplete_reasons));
+      },
+    });
+  });
   await pool(rounds, 6);
 });
 
 // ------------------------------------------------------------------------------------------------ printSetup
 
-test("printSetup: the manifest flow is one claim per run", { timeout: 30000 }, async () => {
+test("printSetup: the manifest flow is one claim per run", { timeout: 90000 }, async () => {
   const dir = path.join(TMP, "printsetup");
   fs.mkdirSync(dir, { recursive: true });
   {
@@ -1562,6 +1885,43 @@ test("printSetup: the manifest flow is one claim per run", { timeout: 30000 }, a
     const r = await runCheck({ args: ["--print-setup", "--observations", dir, "--relay-build", BUILD] });
     assert.equal(r.code, 2, "a claimed directory must also be refused");
     assert.match(r.out + r.err, /manifest\.claimed\.json already exists — a run is set up or unfinished; move the directory away to start a fresh one/);
+  }
+  // The documented flow end to end (C3): a setup run mints the manifest, the instrumented run
+  // that follows claims it and completes the R18/S5 cases it scheduled, and a competing second
+  // claim on the same directory is refused as UNVERIFIED — one claim per manifest, the loser
+  // never gets a verdict either way.
+  const flow = path.join(TMP, "printsetup-flow");
+  fs.mkdirSync(flow, { recursive: true });
+  {
+    const r = await runCheck({ args: ["--print-setup", "--observations", flow, "--relay-build", BUILD] });
+    assert.equal(r.code, 0);
+    const manifest = JSON.parse(fs.readFileSync(path.join(flow, "manifest.json"), "utf8"));
+    await round("printSetup: the setup-minted manifest is claimed and completed by the instrumented run", {
+      source: INSTRUMENTED,
+      relayEnv: obsEnv(flow, manifest.run_id),
+      args: ["--observations", flow, "--relay-build", BUILD],
+      timeoutMs: 60000,
+      verify: (code, out) => {
+        assert.equal(code, 0, "the instrumented run over the setup-minted manifest must exit 0");
+        assert.match(out, /^  PASS R18\.retained /m, "R18.retained is judged from the setup-minted manifest's own records");
+        assert.match(out, /^  PASS R18\.release /m);
+        assert.match(out, /^  PASS S5\.pause-resume /m);
+        assert.match(out, / — the relay passed every transport check this tool can see/);
+        assert.ok(fs.existsSync(path.join(flow, "manifest.claimed.json")), "the manifest was claimed (renamed) exactly once");
+        assert.ok(!fs.existsSync(path.join(flow, "manifest.json")), "no manifest.json remains after the claim");
+      },
+    });
+    await round("printSetup: a competing claim on the same manifest is refused as UNVERIFIED", {
+      source: INSTRUMENTED,
+      relayEnv: obsEnv(flow, manifest.run_id),
+      args: ["--only", "R18", "--observations", flow, "--relay-build", BUILD],
+      timeoutMs: 60000,
+      verify: (code, out) => {
+        assert.equal(code, 1, "the run that lost the claim is INCOMPLETE (exit 1), never a verdict");
+        assert.match(out, /the observation manifest could not be claimed: ENOENT/);
+        assert.match(out, /^  UNVERIFIED R18\.retained /m, "the lost claim leaves R18.retained unverified, never judged");
+      },
+    });
   }
 });
 
@@ -1718,10 +2078,10 @@ test("D6 the observation contract refuses every fault it exists to catch", { tim
     async () => {
       const obsDir = twoRelays.dir;
       const runId = twoRelays.runId;
-      const seqB = portSeq++ % PORT_SLOTS;
+      const seqB = acquireSeq();
       const pB = RELAY_PORT_BASE + seqB;
       const spB = STANDIN_PORT_BASE + seqB;
-      const seqA = portSeq++ % PORT_SLOTS;
+      const seqA = acquireSeq();
       const pA = RELAY_PORT_BASE + seqA;
       const spA = STANDIN_PORT_BASE + seqA;
       await assertPortFree(pB, "relay B");
@@ -1781,6 +2141,8 @@ test("D6 the observation contract refuses every fault it exists to catch", { tim
         assert.match(r.out, /R18\.release has no observation record to judge/);
         assert.equal(r.driverError, null, `the driver failed: ${r.driverError && r.driverError.message}`);
       } finally {
+        releaseSeq(seqA);
+        releaseSeq(seqB);
         await killChild(a.child);
         await killChild(b.child);
       }
@@ -1794,8 +2156,11 @@ test("D6 the observation contract refuses every fault it exists to catch", { tim
 // ------------------------------------------------------------------------------------------------ H3
 
 // C5: the hop verdict is a person's judgment, not a checker's. The tool walks loopback — it
-// cannot certify a real proxy hop; the best it can do is name what it judged and what still
-// needs --slow. The round must NOT print PASS H3.
+// cannot certify a real proxy hop; the best it can do is name what it judged (the hop-adjacent
+// checks plus the heartbeat-only stream's own long window, distinct from R16's short one) and
+// what still needs --slow. The round must NOT print PASS H3 — and with the heartbeat-arrival
+// subcheck now PASSing under the row, that assertion is also the guard on the report's H3 row
+// special case: the evidence beneath a verdict must not lift the verdict to PASS.
 test("H3: the hop verdict stays MANUAL under --through-hops", { timeout: 120000 }, async () => {
   await round("H3 hop round", {
     args: ["--through-hops"],
@@ -1804,6 +2169,10 @@ test("H3: the hop verdict stays MANUAL under --through-hops", { timeout: 120000 
       assert.equal(code, 1, "a partial (hop-only) run still exits 1");
       assert.match(out, /^MANUAL H3$/m, "the hop verdict is a person's judgment, not a checker's");
       assert.doesNotMatch(out, /^PASS H3/m, "an automatic hop PASS is exactly what C5 removed");
+      assert.match(out, /PASS H3\.heartbeat-arrival /, "the hop check's own heartbeat observation ran and passed");
+      assert.match(out, /heartbeat comments arrived over the whole 3000 ms window/, "the long window (3 s fast) is the arrival evidence");
+      assert.match(out, /distinct from R16's short 300 ms \/ 1500 ms disconnect evidence/, "the short arrival evidence is distinguished from the long window");
+      assert.match(out, /settings a person must collect from each hop/, "the per-hop cutoff settings stay a person's to collect");
       assert.match(out, /R10\.stream-idle/, "the cutoff checks that need --slow are named");
       assert.match(out, /run again with --slow/);
     },

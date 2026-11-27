@@ -81,6 +81,7 @@ const ID = {
   end: UUID + "aaaaaaaaaa23", heartbeat: UUID + "aaaaaaaaaa24", big: UUID + "aaaaaaaaaa25",
   redirect: UUID + "aaaaaaaaaa30", noHeaders: UUID + "aaaaaaaaaa31", trickle: UUID + "aaaaaaaaaa32",
   long: UUID + "aaaaaaaaaa33", idleReset: UUID + "aaaaaaaaaa34",
+  hopHeartbeat: UUID + "aaaaaaaaaa35",
   r19: Array.from({ length: 20 }, (_, i) => UUID + "aaaaaaaaaa" + String(40 + i).padStart(2, "0")),
 };
 const FAKE_KEY = "relay-check-fake-key";
@@ -277,7 +278,7 @@ function behaviorOf(id) {
   if (id === ID.silent) return "silent";
   if (id === ID.destroy) return "destroy";
   if (id === ID.end) return "end";
-  if (id === ID.heartbeat) return "heartbeat";
+  if (id === ID.heartbeat || id === ID.hopHeartbeat) return "heartbeat";
   if (id === ID.big) return "big";
   if (id === ID.redirect) return "redirect";
   if (id === ID.noHeaders) return "noHeaders";

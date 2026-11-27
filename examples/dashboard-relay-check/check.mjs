@@ -131,6 +131,7 @@ const ID = {
   end: UUID + "aaaaaaaaaa23", heartbeat: UUID + "aaaaaaaaaa24", big: UUID + "aaaaaaaaaa25",
   redirect: UUID + "aaaaaaaaaa30", noHeaders: UUID + "aaaaaaaaaa31", trickle: UUID + "aaaaaaaaaa32",
   long: UUID + "aaaaaaaaaa33", idleReset: UUID + "aaaaaaaaaa34",
+  hopHeartbeat: UUID + "aaaaaaaaaa35",
   r19: Array.from({ length: 20 }, (_, i) => UUID + "aaaaaaaaaa" + String(40 + i).padStart(2, "0")),
 };
 const STATUS_IDS = [ID.s400, ID.s403, ID.s404, ID.s409, ID.s429, ID.s500];
@@ -168,6 +169,7 @@ const T = PROFILE === "fast"
     headersFirst: 150,           // R14: the browser must see headers within 150 ms
     bodyDelay: 250,              // stand-in's first body byte after headers (fast profile)
     r16AtOnce: 300, r16Cap: 3000, // R16 windows (heartbeat 100 ms in fast)
+    hopHbWindow: 3000,           // H3 (C5, D5): the hop heartbeat-only stream's open window
     r23Ms: 2000,                 // R23: the abort is answered within 2 s
     blockStreamMs: 200, blockFileMs: 100, // R18/S5: the reader's block, under the silence cut
     acceptedBound: 32 * 1024 * 1024,       // the record's bound: < 32 MiB in the block. Absorption
@@ -183,6 +185,7 @@ const T = PROFILE === "fast"
     headersFirst: 300,
     bodyDelay: 500,
     r16AtOnce: 1000, r16Cap: 10000,
+    hopHbWindow: 90000,          // H3 (C5, D5): 90 s distinguishes a hop cutoff from the relay's 60 s idle
     r23Ms: 2000,
     blockStreamMs: 3000, blockFileMs: 3000,
     acceptedBound: 32 * 1024 * 1024,      // less than 32 MiB accepted upstream in the 3 s block
@@ -591,18 +594,38 @@ function die(msg) {
 // the strict members deep-equal, no member appears or disappears on either side, and the D10
 // replaceable texts (message, user_message, doc_url) at least exist, non-empty, on the browser
 // side. u = the envelope the stand-in sent, b = the envelope the browser received.
+// Structural equality for the immutable envelope members: recursive and key-order-insensitive,
+// so a relay that re-serializes the upstream's JSON (member order is not a contract) still
+// passes, while any changed value — nested or not — fails. JSON.stringify cannot do this:
+// it is key-order-sensitive and silently equates distinct values that serialize alike.
+function sameJson(a, b) {
+  if (a === b) return true;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((v, i) => sameJson(v, b[i]));
+  }
+  if (a && b && typeof a === "object" && typeof b === "object") {
+    const ka = Object.keys(a);
+    const kb = Object.keys(b);
+    return ka.length === kb.length && ka.every((k) => k in b && sameJson(a[k], b[k]));
+  }
+  return false;
+}
+
 function envelopeDiff(u, b) {
   const bad = [];
   for (const m of ["schema_version", "correlation_id"]) {
-    if (JSON.stringify(u[m]) !== JSON.stringify(b[m])) bad.push(`${m} differs`);
+    if (!sameJson(u[m], b[m])) bad.push(`${m} differs`);
   }
   const ue = u.error || {};
   const be = b.error || {};
-  for (const m of ["code", "details"]) if (JSON.stringify(ue[m]) !== JSON.stringify(be[m])) bad.push(`error.${m} differs`);
+  for (const m of ["code", "details"]) if (!sameJson(ue[m], be[m])) bad.push(`error.${m} differs`);
   for (const m of ["message", "user_message"]) {
     if (typeof be[m] !== "string" || be[m] === "") bad.push(`error.${m} is not a non-empty string on the browser side`);
   }
   if (be.doc_url !== undefined && typeof be.doc_url !== "string") bad.push("error.doc_url is not a string");
+  // doc_url may be removed (like user_message) or added by the host, but an upstream-sent one
+  // may never be CHANGED: if both sides carry it, it must be the same value.
+  if (ue.doc_url !== undefined && be.doc_url !== undefined && !sameJson(ue.doc_url, be.doc_url)) bad.push("error.doc_url differs (only removal is allowed)");
   // correlation_id is deliberately NOT allowed here: the reference relay never writes it
   // inside the error object (it rides the log line and the outer body member of success
   // answers), so a member appearing there is a fabricated one (the r20-extra-member plant).
@@ -751,7 +774,7 @@ async function main() {
     }
     incompleteReason("the run stopped after the connect-deadline probe (--expect-pending-connect)");
     stopPendingFixture();
-    return report();
+    return report({ probeUniverse: true });
   }
 
   // Every answer the browser side saw, for the passive rules (R6, R12, R21). The body text is
@@ -788,17 +811,23 @@ async function main() {
     { key: "R14", rules: ["R14", "R15", "H3"], deps: ["mainStream"] },
     { key: "R23", rules: ["R23"], deps: [] },
     { key: "R16", rules: ["R16"], deps: [] },
+    // C5 (D5): the hop check's own heartbeat-only stream. hopOnly scopes it to the hop check
+    // itself (--through-hops or --only H3): a plain full run owes no hop verdict, so it does
+    // not pay the 90 s window.
+    { key: "H3-heartbeat", rules: ["H3"], deps: [], hopOnly: true },
     { key: "R18", rules: ["R18"], deps: [] },
     { key: "R19", rules: ["R19"], deps: [] },
     { key: "R25", rules: ["R25"], deps: [] },
     { key: "S-files", rules: ["S2", "S3", "S4", "S5"], deps: [] },
   ];
-  const HOPS_KEYS = new Set(["R1-routes", "mainStream", "R11-statuses", "R14", "R9R10", "R16"]);
+  const HOPS_KEYS = new Set(["R1-routes", "mainStream", "R11-statuses", "R14", "R9R10", "R16", "H3-heartbeat"]);
   const RUNS = new Set();
   for (const x of EXCHANGES) {
-    const on = OPT.throughHops
-      ? HOPS_KEYS.has(x.key)
-      : !ONLY_WANTED || x.rules.some((r) => ONLY_WANTED.includes(r));
+    const on = x.hopOnly
+      ? OPT.throughHops || (ONLY_WANTED && ONLY_WANTED.includes("H3"))
+      : OPT.throughHops
+        ? HOPS_KEYS.has(x.key)
+        : !ONLY_WANTED || x.rules.some((r) => ONLY_WANTED.includes(r));
     if (on) RUNS.add(x.key);
   }
   // A selected exchange's dependencies join the run, so its evidence exists (R14 needs the main
@@ -1297,6 +1326,42 @@ async function main() {
     }
   }
 
+  // ================================================================== H3's heartbeat-only stream (C5, D5)
+  if (RUNS.has("H3-heartbeat")) {
+    // The hop check's own heartbeat observation, independent of R16's disconnect case. R16's
+    // stream lives 300 ms (fast) / 1500 ms (full) before the browser leaves — short ARRIVAL
+    // evidence. A hop with an idle cutoff of its own would eat the stream only after seconds,
+    // so cutoff evidence needs a stream that STAYS OPEN: heartbeats arriving over a whole
+    // window, the stream never cut. The relay's upstream-idle deadline cannot explain a cut
+    // here (every heartbeat resets that clock), so a cut inside the window points at the hop
+    // or the server behind it. Still arrival evidence at this run's window — each hop's
+    // documented cutoff settings are a person's to collect, so H3's verdict stays MANUAL.
+    const hbMs = PROFILE === "fast" ? 100 : 1000;
+    const windowMs = T.hopHbWindow;
+    const s = openStream("visualizations", ID.hopHeartbeat, { body: "{}", timeoutMs: windowMs + 15000 });
+    const tOpen = Date.now();
+    while (Date.now() - tOpen < windowMs && s.ended === null) await delay(hbMs);
+    const held = Date.now() - tOpen;
+    const hbText = s.chunks.length ? Buffer.concat(s.chunks).toString("utf8") : "";
+    const hbCount = hbText.split(": heartbeat\n\n").length - 1;
+    const expected = Math.floor(windowMs / hbMs);
+    const stimulusOk = s.bytes > 0 && (!standInChild || standInChild.exitCode === null);
+    if (!stimulusOk) {
+      sub("H3", "H3.heartbeat-arrival", "UNVERIFIED", "the heartbeat-only stream never really flowed (no bytes or no stand-in record) — the hop judgment has no independent arrival evidence");
+      incompleteReason("H3.heartbeat-arrival is unverified: the heartbeat stimulus never flowed in this run");
+    } else if (s.ended !== null) {
+      sub("H3", "H3.heartbeat-arrival", "FAIL",
+        `the heartbeat-only stream ended after ${held} ms (${s.ended}${s.errCode ? ` ${s.errCode}` : ""}) instead of staying open for the whole ${windowMs} ms window — the relay's upstream-idle deadline cannot explain it (every heartbeat resets that clock), so the cut points at the hop or the server behind it`);
+    } else if (hbCount < expected - 3) {
+      sub("H3", "H3.heartbeat-arrival", "FAIL",
+        `the heartbeat-only stream stayed open but only ${hbCount} of ~${expected} heartbeat comments arrived over ${windowMs} ms — something between ate or delayed the comment lines`);
+    } else {
+      sub("H3", "H3.heartbeat-arrival", "PASS",
+        `${hbCount} heartbeat comments arrived over the whole ${windowMs} ms window and the stream stayed open — arrival evidence at this run's window, not the 60 s hop-cutoff proof`);
+    }
+    s.destroy();
+  }
+
   // ============================================================================ R18 — backpressure and release
   if (RUNS.has("R18")) {
     let token = null;
@@ -1516,8 +1581,9 @@ async function main() {
         && h.headers["content-length"] === String(sh.body.length)
         && h.headers["cache-control"] === "no-cache"
         && h.headers["set-cookie"] === undefined
-        && (h.headers["x-content-type-options"] || "") === "nosniff";
-      if (!hok) s2bad.push(`HEAD ${sh.rel}: ${h.status} with ${h.bytes} bytes${h.headers.etag !== sh.etag ? ` (etag ${h.headers.etag})` : ""}${h.headers["set-cookie"] !== undefined ? " (Set-Cookie leaked)" : ""}${h.headers["content-length"] !== String(sh.body.length) ? ` (content-length ${h.headers["content-length"]}, expected ${sh.body.length})` : ""}${h.headers["cache-control"] !== "no-cache" ? ` (cache-control ${h.headers["cache-control"] === undefined ? "missing" : h.headers["cache-control"]})` : ""}${(h.headers["x-content-type-options"] || "") !== "nosniff" ? " (no nosniff)" : ""}`);
+        && (h.headers["x-content-type-options"] || "") === "nosniff"
+        && h.headers["content-encoding"] === undefined;
+      if (!hok) s2bad.push(`HEAD ${sh.rel}: ${h.status} with ${h.bytes} bytes${h.headers.etag !== sh.etag ? ` (etag ${h.headers.etag})` : ""}${h.headers["set-cookie"] !== undefined ? " (Set-Cookie leaked)" : ""}${h.headers["content-encoding"] !== undefined ? ` (content-encoding ${h.headers["content-encoding"]} on an identity request)` : ""}${h.headers["content-length"] !== String(sh.body.length) ? ` (content-length ${h.headers["content-length"]}, expected ${sh.body.length})` : ""}${h.headers["cache-control"] !== "no-cache" ? ` (cache-control ${h.headers["cache-control"] === undefined ? "missing" : h.headers["cache-control"]})` : ""}${(h.headers["x-content-type-options"] || "") !== "nosniff" ? " (no nosniff)" : ""}`);
     }
     // S2: a path that is NOT one of the four patterns is the relay's own 404 — a shape refusal,
     // owned by the fixture regression suite (the owner amendment), not probed here. The
@@ -1540,38 +1606,46 @@ async function main() {
     sub("S3", "S3.file-headers", s3bad.length === 0 ? "PASS" : "FAIL",
       s3bad.length === 0 ? `${fileRecords.length} file requests went upstream with only Accept, Accept-Encoding: identity and If-None-Match; no key, no cookie` : s3bad.join("; "));
 
-    // S4: a conditional request answers 304 with no body and no Set-Cookie.
+    // S4: a conditional request answers 304 with no body and no Set-Cookie — GET and HEAD
+    // alike (a HEAD carries no body by definition; its headers must still be the 304's).
     {
-      const nm = await apiRequest("file", "/js/datapipelines.js", { headers: { "if-none-match": "standin-js-etag" }, timeoutMs: T.headersMs + T.late + 10000 });
-      remember(nm, { context: "S4.304" });
       const bad = [];
-      if (nm.status !== 304) bad.push(`status ${nm.status}`);
-      if (nm.bytes !== 0) bad.push(`${nm.bytes} bytes on a 304`);
-      if (nm.headers.etag !== "standin-js-etag") bad.push(`etag ${nm.headers.etag}`);
-      if (nm.headers["cache-control"] !== "no-cache") bad.push(`cache-control ${nm.headers["cache-control"]}`);
-      if (nm.headers["set-cookie"] !== undefined) bad.push("Set-Cookie on a 304");
-      if ((nm.headers["x-content-type-options"] || "") !== "nosniff") bad.push("no nosniff");
+      for (const method of ["GET", "HEAD"]) {
+        const nm = await apiRequest("file", "/js/datapipelines.js", { method, headers: { "if-none-match": "standin-js-etag" }, timeoutMs: T.headersMs + T.late + 10000 });
+        remember(nm, { context: "S4.304" });
+        if (nm.status !== 304) bad.push(`${method}: status ${nm.status}`);
+        if (nm.bytes !== 0) bad.push(`${method}: ${nm.bytes} bytes on a 304`);
+        if (nm.headers.etag !== "standin-js-etag") bad.push(`${method}: etag ${nm.headers.etag}`);
+        if (nm.headers["cache-control"] !== "no-cache") bad.push(`${method}: cache-control ${nm.headers["cache-control"]}`);
+        if (nm.headers["set-cookie"] !== undefined) bad.push(`${method}: Set-Cookie on a 304`);
+        if (nm.headers["content-encoding"] !== undefined) bad.push(`${method}: content-encoding ${nm.headers["content-encoding"]} on an identity request`);
+        if ((nm.headers["x-content-type-options"] || "") !== "nosniff") bad.push(`${method}: no nosniff`);
+      }
       sub("S4", "S4.conditional", bad.length === 0 ? "PASS" : "FAIL",
-        bad.length === 0 ? "If-None-Match answered 304 with the validator, no body, no Set-Cookie, and nosniff set" : bad.join("; "));
+        bad.length === 0 ? "GET and HEAD with If-None-Match answered 304 with the validator, no body, no Set-Cookie, and nosniff set" : bad.join("; "));
     }
 
     // S4: an upstream 404 for a shape-valid but unknown file passes AS IT IS — the relay must
     // not swallow it into its own envelope and must not invent a set-cookie. A theme name that
     // is pattern-valid but unknown to the stand-in is the probe (R2's fixture owns the shape
-    // refusals; this is the forwarded-refusal half).
+    // refusals; this is the forwarded-refusal half), asked with GET and HEAD.
     {
-      const nm = await apiRequest("file", "/css/datapipelines-theme-nosuch.css", { timeoutMs: T.headersMs + T.late + 10000 });
-      remember(nm, { context: "S4.upstream-404" });
-      await pollRecords();
       const bad = [];
-      if (nm.status !== 404) bad.push(`status ${nm.status}`);
-      if ((nm.headers["content-type"] || "") !== "text/plain") bad.push(`content-type ${nm.headers["content-type"]}`);
-      if (nm.text() !== "no such theme") bad.push(`the body is "${nm.text().slice(0, 60)}", not the stand-in's`);
-      if (nm.headers["set-cookie"] !== undefined) bad.push("a Set-Cookie on a 404");
-      const seenUpstream = seenRecords.some((r) => r.id === "file" && r.path === "/css/datapipelines-theme-nosuch.css");
-      if (!seenUpstream) bad.push("the stand-in never saw the request (the relay answered its own 404)");
+      for (const method of ["GET", "HEAD"]) {
+        const nm = await apiRequest("file", "/css/datapipelines-theme-nosuch.css", { method, timeoutMs: T.headersMs + T.late + 10000 });
+        remember(nm, { context: "S4.upstream-404" });
+        await pollRecords();
+        if (nm.status !== 404) bad.push(`${method}: status ${nm.status}`);
+        if ((nm.headers["content-type"] || "") !== "text/plain") bad.push(`${method}: content-type ${nm.headers["content-type"]}`);
+        if (method === "GET" && nm.text() !== "no such theme") bad.push(`${method}: the body is "${nm.text().slice(0, 60)}", not the stand-in's`);
+        if (method === "HEAD" && nm.bytes !== 0) bad.push(`${method}: ${nm.bytes} bytes on a HEAD 404`);
+        if (nm.headers["set-cookie"] !== undefined) bad.push(`${method}: a Set-Cookie on a 404`);
+        if (nm.headers["content-encoding"] !== undefined) bad.push(`${method}: content-encoding ${nm.headers["content-encoding"]} on an identity request`);
+        if ((nm.headers["x-content-type-options"] || "") !== "nosniff") bad.push(`${method}: no nosniff on the forwarded 404 (the relay stamps X-Content-Type-Options on every file answer, forwarded or not)`);
+        if (!seenRecords.some((r) => r.id === "file" && r.path === "/css/datapipelines-theme-nosuch.css" && r.method === method)) bad.push(`${method}: the stand-in never saw the request (the relay answered its own 404)`);
+      }
       sub("S4", "S4.upstream-404", bad.length === 0 ? "PASS" : "FAIL",
-        bad.length === 0 ? "a pattern-valid but unknown theme answered the upstream's own 404 text/plain, forwarded untouched, no Set-Cookie" : bad.join("; "));
+        bad.length === 0 ? "GET and HEAD of a pattern-valid but unknown theme answered the upstream's own 404 text/plain, forwarded with no Set-Cookie and nosniff set" : bad.join("; "));
     }
 
     // S5: the 3 MiB file arrives complete and in order; the pause/resume evidence is instrumented.
@@ -1824,22 +1898,28 @@ async function main() {
 
     // H3: the hop verdict, emitted only by --through-hops (or --only H3) — a full run's hop
     // evidence is folded into R15 instead. It aggregates the rules whose failure means a hop
-    // between the browser and the relay transformed, buffered or wrapped an answer. A failure is
-    // provable from loopback, but a clean pass is not (C5): a checker that talks to the relay
-    // directly cannot certify the hop a real browser sits behind, so the best verdict it may
-    // print for a clean hop run is MANUAL — what this run judged, and what still needs a person.
+    // between the browser and the relay transformed, buffered or wrapped an answer, plus the
+    // two heartbeat-arrival observations (R16's short evidence, the heartbeat-only stream's
+    // long window). A failure is provable from loopback, but a clean pass is not (C5): a
+    // checker that talks to the relay directly cannot certify the hop a real browser sits
+    // behind, so the best verdict it may print for a clean hop run is MANUAL — what this run
+    // judged, and what still needs a person.
     if (OPT.throughHops || (ONLY_WANTED && ONLY_WANTED.includes("H3"))) {
-      const hopIds = ["R14.headers-first", "R14.frame-latency", "R12.pass-headers", "R12.set-headers", "R12.forbidden-absent", "R13.stream-hash"];
+      const hopIds = ["R14.headers-first", "R14.frame-latency", "R12.pass-headers", "R12.set-headers", "R12.forbidden-absent", "R13.stream-hash", "R16.heartbeat-arrival", "H3.heartbeat-arrival"];
       const hopBad = subs.filter((s) => hopIds.includes(s.id) && s.status === "FAIL");
       const hopJudged = subs.some((s) => hopIds.includes(s.id) && (s.status === "PASS" || s.status === "FAIL"));
+      const hb = subs.find((s) => s.id === "H3.heartbeat-arrival");
       if (hopBad.length > 0) {
         sub("H3", "H3", "FAIL",
           `${hopBad.map((s) => s.id).join(", ")} failed; what usually breaks it: a hop or server between the browser and the relay that buffers, compresses or caches the answers (proxy buffering, gzip, entity-tag filters, loggers that capture a body)`);
+      } else if (hb && hb.status === "UNVERIFIED") {
+        sub("H3", "H3", "UNVERIFIED",
+          "the heartbeat-only stream never flowed in this run, so the hop judgment has no independent arrival evidence — fix the stand-in/relay path and re-run before trusting any hop conclusion");
       } else if (!hopJudged) {
         sub("H3", "H3", "SKIP", "the hop rules never judged in this run, so there is nothing to conclude");
       } else {
         sub("H3", "H3", "MANUAL",
-          "the headers, frames and bytes of the streamed answers survived every hop-adjacent check this run made (R14, R12 and R13 judged, none failed), but a checker that talks to the relay over loopback cannot certify the hop a real browser sits behind — that judgment stays yours; the slow-gated cutoffs were judged only at this run's fast deadlines, so run again with --slow in the full profile to judge them at the relay's real 60 s (R10.stream-idle among them)");
+          `the headers, frames and bytes of the streamed answers survived every hop-adjacent check this run made (R14, R12 and R13 judged, none failed), and the heartbeat-only stream held its whole ${T.hopHbWindow} ms window with the comments still arriving — arrival evidence measured independently of the relay's own claims, and distinct from R16's short 300 ms / 1500 ms disconnect evidence, but still not each hop's documented cutoff: each hop's idle cutoff in the response direction must allow at least 60 s and the browser's total timeout must sit above the longest refresh, settings a person must collect from each hop; a checker that talks to the relay over loopback cannot certify the hop a real browser sits behind — that judgment stays yours; the slow-gated cutoffs were judged only at this run's fast deadlines, so run again with --slow in the full profile to judge them at the relay's real 60 s (R10.stream-idle among them)`);
       }
     }
   }
@@ -2097,7 +2177,11 @@ function checkObservationSequence(rec, kind) {
 // is present exactly once; a scoped run shows the scoped-out ones as SKIP rows instead of
 // silence. Deliberately absent: the fixture-owned rules (R2–R5, R22), the MANUAL startup and
 // policy rows (R6.startup, R8.over-limit, R19, S5's manual rows, S6) and H3 (through-hops only).
+// The connect-deadline probe is its own universe: it walks no exchange, so it owes exactly the
+// one row it exists to measure; the claimed manifest's other cases are governed by the schedule
+// contract, not by this list.
 function mandatoryIds() {
+  if (OPT.expectPendingConnect) return [["R9", "R9.connect-timer"]];
   const ids = [
     ["R1", "R1.config"], ["R1", "R1.parameters"], ["R1", "R1.abort"], ["R1", "R1.visualizations"],
     ["R6", "R6.headers"], ["R6", "R6.bodies"], ["R7", "R7.closed-set"],
@@ -2116,18 +2200,25 @@ function mandatoryIds() {
   if (filesOn) ids.push(["S2", "S2.allowed-paths"], ["S3", "S3.file-headers"], ["S4", "S4.conditional"], ["S4", "S4.upstream-404"], ["S5", "S5.completeness"]);
   if (OPT.origin) ids.push(["R25", "R25.preflight"], ["R25", "R25.real-answers"], ["R25", "R25.wildcard-credentials"]);
   if (PROFILE === "full") ids.push(["R9", "R9.tls"]);
-  // The observation-gated trio: without --observations these rows honestly record UNVERIFIED
+  // The observation-gated rows: without --observations these rows honestly record UNVERIFIED
   // (and each carries its own incomplete reason), so they are not owed here — a run that DID
-  // claim the observation round owes all three, and owes them a PASS.
-  if (obsActive) ids.push(["R18", "R18.release"], ["R18", "R18.retained"], ["S5", "S5.pause-resume"]);
+  // claim the observation round owes them, and owes them a PASS. S5.pause-resume observes the
+  // FILE transfer's writer pauses, so it is owed only when this relay hosts the files at all;
+  // a files-off relay cannot run it (a manifest that still promised it is the schedule
+  // contract's complaint, not a hole in this run).
+  if (obsActive) ids.push(["R18", "R18.release"], ["R18", "R18.retained"]);
+  if (obsActive && filesOn) ids.push(["S5", "S5.pause-resume"]);
   return ids;
 }
 
 // The report. opts.complete is set by the one call at the end of main(): only a run that walked
-// every exchange may synthesize its missing mandatory rows — the early exits (a 401 probe, the
-// connect-deadline mode) are partial by design and their own reasons already say so.
+// every exchange may synthesize its missing mandatory rows. The 401 early exit is partial by
+// design and its own reason already says so; the connect-deadline probe instead FINISHED its
+// universe, so its call passes opts.probeUniverse and the same inventory applies to the one
+// row that universe owes.
 function report(opts) {
   const complete = !!(opts && opts.complete);
+  const probeUniverse = !!(opts && opts.probeUniverse);
   const wanted = ONLY_WANTED;
   if (wanted) incompleteReason(`partial run (--only ${wanted.join(",")})`);
   if (OPT.throughHops) incompleteReason("partial run (--through-hops: only the hop-relevant exchanges ran)");
@@ -2146,7 +2237,7 @@ function report(opts) {
       incompleteReason(`${s.id} recorded an invalid outcome (${s.status}) — a checker bug, please report it`);
     }
   }
-  if (complete) {
+  if (complete || probeUniverse) {
     // C2: every mandatory id exactly once, recorded under the rule it belongs to, and passing.
     // A missing id whose exchange ran is a row the checker owes: it is synthesized as a SKIP
     // and the verdict refuses to be complete. A sub only a wider run would judge is scoped
@@ -2173,15 +2264,16 @@ function report(opts) {
     // C2: a mandatory row that recorded but did not pass cannot carry a complete verdict —
     // the rows a run owes must sit at PASS; anything else they have to say is already a FAIL
     // line or an incomplete reason of their own, and this says the verdict is not complete.
-    // A SKIP row in a partial run is the region honestly saying "not in this scope" (the
-    // partial-run reason already carries that), and an invalid outcome is already reported
-    // as an internal bug above — neither is re-counted here.
+    // A SKIP row whose rule is OUT of this run's scope is the region honestly saying "not in
+    // my scope" (the partial-run reason already carries that), and an invalid outcome is
+    // already reported as an internal bug above — neither is re-counted here. A SKIP on a
+    // rule this run DID judge is a refused verdict like any other.
     for (const id of owed.keys()) {
       if (!seen.has(id)) continue; // the synthesized rows above carry their own reasons
       const row = subs.find((s) => s.id === id);
       if (row.status === "PASS") continue;
       if (!VALID_STATUSES.includes(row.status)) continue;
-      if (row.status === "SKIP" && (wanted || OPT.throughHops)) continue;
+      if (row.status === "SKIP" && ((wanted && !wanted.includes(row.rule)) || OPT.throughHops)) continue;
       incompleteReason(`${id} did not pass (${row.status}) — a complete verdict requires it`);
     }
     if (PROFILE === "full" && !wanted && !OPT.throughHops && !signIn && !OPT.signInCookie) {
@@ -2195,12 +2287,22 @@ function report(opts) {
   for (const rule of rules) {
     const agg = aggregate(rule);
     if (agg === "—") continue;
-    if (counts[agg] !== undefined) counts[agg] += 1;
     const mine = subs.filter((s) => s.rule === rule);
+    // C5: the H3 row IS the verdict — a hop verdict is a person's judgment (or a failure),
+    // never an automatic PASS. The heartbeat-arrival evidence under the row must not lift it
+    // to PASS, so the row takes the verdict sub's own status. Mirrors the R19 special case.
+    const h3Row = rule === "H3" ? mine.find((s) => s.id === "H3") : null;
+    const rowStatus = h3Row ? h3Row.status : agg;
+    if (counts[rowStatus] !== undefined) counts[rowStatus] += 1;
     if (rule === "R19") {
       // the exact-sentence rule (the brief's print format): MANUAL R19 (served N of 20 together) …
       const s = mine[0];
       out.push(`${s.status} ${rule} ${s.text}`);
+      continue;
+    }
+    if (rule === "H3") {
+      out.push(`${rowStatus} H3`);
+      for (const s of mine) out.push(`  ${s.status} ${s.id} ${s.text}`);
       continue;
     }
     out.push(`${agg} ${rule}`);
@@ -2299,7 +2401,7 @@ The dashboard ids the tool will ask for (each with a fixed behavior):
   main answer and 20-frame stream: ${ID.main}
   statuses 400 403 404 409 429 500: ${STATUS_IDS.join(" ")}
   streams: headers-delay ${ID.headersDelay}, silent ${ID.silent}, destroy ${ID.destroy}, end ${ID.end},
-           heartbeat ${ID.heartbeat}, big 48 MiB ${ID.big}, long ${ID.long}
+           heartbeat ${ID.heartbeat}, big 48 MiB ${ID.big}, long ${ID.long}, hop heartbeat ${ID.hopHeartbeat}
   upstream timing: redirect ${ID.redirect}, no-headers ${ID.noHeaders}, trickle ${ID.trickle}, idle-reset ${ID.idleReset}
   twenty held together: ${ID.r19[0]} .. ${ID.r19[19]}
 The client's files the tool will ask for: /js/datapipelines.js, /css/datapipelines.css,

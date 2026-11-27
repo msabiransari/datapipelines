@@ -67,7 +67,7 @@ The dashboard ids the tool will ask for (each with a fixed behavior):
   main answer and 20-frame stream: aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa01
   statuses 400 403 404 409 429 500: aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa10 aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa11 aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa12 aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa13 aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa14 aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa15
   streams: headers-delay aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa20, silent aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa21, destroy aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa22, end aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa23,
-           heartbeat aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa24, big 48 MiB aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa25, long aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa33
+           heartbeat aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa24, big 48 MiB aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa25, long aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa33, hop heartbeat aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa35
   upstream timing: redirect aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa30, no-headers aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa31, trickle aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa32, idle-reset aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa34
   twenty held together: aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa40 .. aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa59
 The client's files the tool will ask for: /js/datapipelines.js, /css/datapipelines.css,
@@ -160,7 +160,7 @@ instead.
 | `--log <file>` | A file your relay writes its request log to (R24 reads it after the run). |
 | `--only R14,R16` | Run only these rules; a partial run — the RESULT line says so and the exit code is 1. |
 | `--slow` | The full profile's four 60-second checks (R9.no-headers and R10's three cuts) run only with this; without it they SKIP and the run is INCOMPLETE. |
-| `--through-hops` | The hop check (below): only the hop-relevant exchanges — routes, main stream, statuses, upstream timing, frames, heartbeat — through a real proxy chain. Partial by definition. |
+| `--through-hops` | The hop check (below): only the hop-relevant exchanges — routes, main stream, statuses, upstream timing, frames, the heartbeat disconnect case and the hop check's own heartbeat-only stream — through a real proxy chain. Partial by definition. |
 | `--json` | The same report as one JSON document (rules array, `incomplete_reasons`, `exit_code`). |
 | `--expect-client-files` | The relay must serve the client's files; without it their absence is the record's SKIP, with it a FAIL. |
 | `--observations <dir>` | The observation interchange directory (below) for the three memory subchecks (`R18.retained`, `R18.release`, `S5.pause-resume`). |
@@ -196,7 +196,7 @@ each check sends, observes and prints:
 | R6 | the fake key is the relay's configured key | no answer header or body contains it | `R6.headers`, `R6.bodies` (+ `MANUAL R6.startup`) |
 | R7 | one rich request: cookie, origin, referer, forged `DP-` headers, forged `x-forwarded-for` | the upstream header set is closed: `DP-API-Key`, `Accept`, `Content-Type`, `Accept-Encoding: identity`, fresh `DP-Correlation-Id`; `DP-End-User-Id` unjudged before #1124 | `R7.closed-set` |
 | R8 | 262,144-byte POST twice: declared and chunked (the body embeds R24's markers) | the stand-in's body hash, both times; the over-limit 413 is fixture-owned | `R8.at-limit-declared`, `R8.at-limit-chunked` (+ `MANUAL R8.over-limit`) |
-| R9 | a 302 (with a second listener as the target), an accept-never-answer, the stand-in's port closed then back | 302 → 502 `proxy.upstream_invalid`, target asked 0 times; silence → 504 within the headers deadline; closed → 502, then a normal request succeeds | `R9.redirect`, `R9.no-headers`, `R9.port-closed`; `R9.tls`, `R9.connect-timer` SKIP in the fast profile and are judged from the observation records in the full profile (a TLS upstream: `--stand-in-tls-cert`/`--stand-in-tls-key` plus the untrusted pair `--stand-in-tls-untrusted-cert`/`--stand-in-tls-untrusted-key` when you use the stand-in — the check drives the refusal half itself) |
+| R9 | a 302 (with a second listener as the target), an accept-never-answer, the stand-in's port closed then back | 302 → 502 `proxy.upstream_invalid`, target asked 0 times; silence → 504 within the headers deadline; closed → 502, then a normal request succeeds | `R9.redirect`, `R9.no-headers`, `R9.port-closed`; `R9.tls` SKIP in the fast profile, judged in the full profile from the observation records once they are validated and build-bound (a TLS upstream: `--stand-in-tls-cert`/`--stand-in-tls-key` plus the untrusted pair `--stand-in-tls-untrusted-cert`/`--stand-in-tls-untrusted-key` when you use the stand-in — the check drives the refusal half itself); `R9.connect-timer` is the check-hosted pending-connect probe (`--expect-pending-connect`), never records |
 | R10 | a drip that outlives the answer deadline; a stream silent after its headers; a stream that writes one frame and falls silent again | each cut within its deadline (+ tolerance), the idle timer re-armed on the last write, not the headers; the 60-second production deadlines run only with `--slow` | `R10.non-stream-total`, `R10.stream-idle`, `R10.idle-reset` |
 | R11 | statuses 400, 403, 404, 409, 429, 500 | the browser sees each status the stand-in sent | `R11.statuses` |
 | R12 | every answer of the run | pass-through headers (`Content-Type`, `Retry-After`, `DP-Correlation-Id`), the set headers (`Cache-Control: no-store, no-transform`, `X-Accel-Buffering: no`, `X-Content-Type-Options: nosniff`), forbidden absent (`Set-Cookie`, `Content-Encoding`, `Content-Length` on the stream) | `R12.pass-headers`, `R12.set-headers`, `R12.forbidden-absent` |
@@ -207,14 +207,14 @@ each check sends, observes and prints:
 | R17 | an upstream that ends normally; one destroyed mid-stream | end: normal 200 end, hash matches; break: the browser's connection cut, nothing after | `R17.normal-end`, `R17.upstream-break` |
 | R18 | a 48 MiB stream; the browser blocks 200 ms mid-read, then consumes; a second stream is left mid-stream | accepted upstream in the window (bound 32 MiB), ordered completion to the last byte, the upstream released; retained ≤ 1 MiB through `--observations` | `R18.backpressure`, `R18.ordered-completion`, `R18.retained` (UNVERIFIED without observations), `R18.release` |
 | R19 | twenty streams held together | how many were served together (the worker-occupancy policy is a person's check) | `MANUAL R19 (served N of 20 together) …` |
-| R20 | the 429's full error envelope | status, `Content-Type`, `Retry-After`, `error.code`, `error.details`, `schema_version`, `correlation_id` equal; the texts may differ | `R20.error-passage` |
+| R20 | every refusal's error envelope (the six statuses of R11) | status, `Content-Type`, `Retry-After`, `error.code`, `error.details`, `schema_version`, `correlation_id` equal — compared structurally, member order aside; `error.doc_url` equal when both sides carry it (removal is allowed, a change is not); the texts may differ | `R20.error-passage` |
 | R21 | (passive) the relay-made answers of R9/R10 | the envelope shape and the code/status pair | `R21.envelope-passive` |
 | R22 | nothing — a sign-in ending mid-stream is inside the relay's session | — | `MANUAL R22 …` |
 | R23 | a long stream held open; an abort POSTed mid-stream | the abort answered within 2 s while the stream is still open | `R23.abort-open-stream` |
 | R24 | (by R8's markers) | no line of the `--log` file contains the fake key or the markers | `R24.log-hygiene` (SKIP without `--log`, exit 1) |
-| S2 | GET and HEAD of the four file shapes | each relayed with the stand-in's bytes and headers; the negatives are fixture-owned | `S2.allowed-paths` |
+| S2 | GET and HEAD of the four file shapes | each relayed with the stand-in's bytes and headers, no `Content-Encoding` on the identity requests; the negatives are fixture-owned | `S2.allowed-paths` |
 | S3 | file requests with `If-None-Match`, `Accept`, a cookie | upstream carried only `Accept`, `Accept-Encoding: identity`, `If-None-Match` — no key, no cookie | `S3.file-headers` |
-| S4 | matching and non-matching `If-None-Match` | 304 with the validator, no body, no `Set-Cookie`, `nosniff` set | `S4.conditional` |
+| S4 | `If-None-Match` asked with GET and HEAD; a pattern-valid but unknown theme asked with GET and HEAD | 304 with the validator, no body, no `Set-Cookie`, no `Content-Encoding`, `nosniff` set, both methods; the unknown theme answers the upstream's own 404 (seen upstream), forwarded with no `Set-Cookie`, no `Content-Encoding` and `nosniff` set, both methods | `S4.conditional`, `S4.upstream-404` |
 | S5 | a 3 MiB file to completion | complete and in order; bounded memory through `--observations` | `S5.completeness`, `S5.pause-resume` (UNVERIFIED without observations) |
 | S6 | nothing — sign-in on the public files is the host's choice | — | `MANUAL S6 …` |
 
@@ -268,6 +268,7 @@ missing any of them is exit 1, not a shorter pass.
 | the check's tolerance (early / late) | 10 / 100 ms | 100 / 1000 ms |
 | R14 frame deadline / headers-first | 150 / 150 ms | 150 / 300 ms |
 | R16 heartbeat cadence / at-once window / cap | 100 / 300 / 3000 ms | 1000 / 1000 / 10000 ms |
+| H3 heartbeat-only window (C5) | 3000 ms | 90000 ms |
 | R18, S5 reader's block | 200 / 100 ms | 3000 / 3000 ms |
 
 The reference relay gets the matching timers: `RELAY_CONNECT_MS=5000 RELAY_HEADERS_MS=60000
@@ -277,17 +278,25 @@ RELAY_ANSWER_MS=60000 RELAY_SILENCE_MS=60000` for full, `100/300/300/300` for fa
 
 `node check.mjs --relay <public address> --through-hops` runs only the hop-relevant exchanges —
 the routes (R1), the main stream (R13), the statuses (R11 and R20), the upstream-timing rounds
-(R9, R10, R21), the frame pacing (R14, R15) and the heartbeat (R16), with R12 and R6 judging
-every answer those exchanges produced — and reports heartbeat arrival independently of the
-relay's own claims. Each hop's documented idle cutoff in the relevant response direction must
-allow at least 60 seconds, and the total timeout must sit above the longest refresh. Per-hop
-settings and controlled evidence are collected to distinguish a hop's cutoff from the relay's
-60-second upstream-idle timeout; H3 never becomes a PASS from loopback evidence — the verdict
-stays MANUAL, naming the hop-adjacent checks that ran and none of which failed (R14, R12, R13),
-that a checker on loopback cannot certify a hop a real browser sits behind, and that the
-slow-gated cutoffs need a second run with `--slow` in the full profile (R10.stream-idle among
-them). The run is partial by definition (the RESULT line says so, the exit code is 1): it
-certifies the hops, not the relay.
+(R9, R10, R21), the frame pacing (R14, R15), the heartbeat disconnect case (R16) and a
+heartbeat-only stream of its own (H3.heartbeat-arrival: a stream that stays open for the whole
+window — 3 s in the fast profile, 90 s in the full profile — counting the comment lines as they
+arrive), with R12 and R6 judging every answer those exchanges produced. Heartbeat arrival is
+reported independently of the relay's own claims, in two distinct pieces of evidence: R16's
+short window (300 ms fast / 1500 ms full, before the browser leaves) and the heartbeat-only
+stream's long window. The long window is the controlled evidence that distinguishes a hop's
+cutoff from the relay's 60-second upstream-idle timeout — every heartbeat resets that clock,
+so the relay cannot be what ended the stream inside the window; a cut there points at the hop
+or the server behind it, and the subcheck fails. Each hop's documented idle cutoff in the
+relevant response direction must still allow at least 60 seconds, and the total timeout must
+sit above the longest refresh — per-hop settings a person collects (the tool cannot read them).
+H3 never becomes a PASS from loopback evidence — the verdict stays MANUAL, naming the
+hop-adjacent checks that ran and none of which failed (R14, R12, R13), the heartbeat evidence
+and its window, that a checker on loopback cannot certify a hop a real browser sits behind, and
+that the slow-gated cutoffs need a second run with `--slow` in the full profile
+(R10.stream-idle among them). The run is partial by definition (the RESULT line says so, the
+exit code is 1): it reports hop evidence, certifying neither the hops nor the relay — both
+verdicts stay a person's.
 
 ## The observation interchange
 
