@@ -89,7 +89,9 @@ PASS R10
   PASS R10.stream-idle a stream that goes silent after its headers: the read ended error at 300 ms after the headers (expected 300 ± 10/100)
 PASS R13
   PASS R13.stream-hash the main stream's byte hash matches on both sides (frames, the split frame, the coalesced pair and the comment line; 857 bytes)
-PASS R16 (at once)
+PASS R16
+  PASS R16.heartbeat-arrival 2 heartbeat comment lines reached the browser while the stream was open
+  PASS R16 at once
 SKIP R18
   PASS R18.backpressure the reader blocked 200 ms; the relay took 11599872 bytes upstream in that window (bound 33554432)
   UNVERIFIED R18.retained retained bytes need the instrumented build (--observations with --relay-build); run the self-test's instrumented round
@@ -103,7 +105,7 @@ SKIP R25
 PASS S2
   PASS S2.allowed-paths GET and HEAD of the js, the css, a theme sheet and a font answered with the stand-in's bytes and headers
 …
-RESULT: 20 rules PASS, 0 FAIL, 7 MANUAL, 3 SKIP — INCOMPLETE: R18.retained is unverified without --observations; S5.pause-resume is unverified without --observations
+RESULT: 19 rules PASS, 0 FAIL, 7 MANUAL, 4 SKIP — INCOMPLETE: R18.retained is unverified without --observations; S5.pause-resume is unverified without --observations
 ```
 
 Exit `1` — and that is the honest baseline, not a failure: even the reference relay cannot exit
@@ -119,7 +121,7 @@ instead.
 |---|---|
 | `--relay <base-url>` | The relay to check, e.g. `http://127.0.0.1:8080`. Required (or `--print-setup`). |
 | `--base-path <B>` | The mount path the relay is served under, e.g. `/dp`. |
-| `--print-setup` | Print the stand-in's address, the fake key and the dashboard ids; exit. |
+| `--print-setup` | Print the stand-in's address, the fake key and the dashboard ids; exit. With `--observations <dir> --relay-build <sha256>`: write that run's manifest and print the two start lines instead. |
 | `--stand-in-port <N>` | The stand-in's port (default `9361`, see step 1). |
 | `--stand-in-host <H>` | The stand-in's host (default `127.0.0.1` — it accepts any key, so it never listens wider than the loopback unless you say so). |
 | `--sign-in-header 'Name: value'` | The header your relay reads the caller from. One sign-in option is mandatory for a full-profile run. |
@@ -133,7 +135,7 @@ instead.
 | `--through-hops` | The hop check (below): only R12, R14, R16 and a heartbeat stream, through a real proxy chain. Partial by definition. |
 | `--json` | The same report as one JSON document (rules array, `incomplete_reasons`, `exit_code`). |
 | `--expect-client-files` | The relay must serve the client's files; without it their absence is the record's SKIP, with it a FAIL. |
-| `--observations <dir>` | The observation interchange directory (below) for the two retained-memory subchecks. |
+| `--observations <dir>` | The observation interchange directory (below) for the three memory subchecks (`R18.retained`, `R18.release`, `S5.pause-resume`). |
 | `--relay-build <sha256>` | The build identity the observation manifest must expect; both together, or neither. |
 
 A `dpk_…`-shaped value in any sign-in option is refused (exit 2, one line) before anything is
@@ -166,14 +168,14 @@ each check sends, observes and prints:
 | R6 | the fake key is the relay's configured key | no answer header or body contains it | `R6.headers`, `R6.bodies` (+ `MANUAL R6.startup`) |
 | R7 | one rich request: cookie, origin, referer, forged `DP-` headers, forged `x-forwarded-for` | the upstream header set is closed: `DP-API-Key`, `Accept`, `Content-Type`, `Accept-Encoding: identity`, fresh `DP-Correlation-Id`; `DP-End-User-Id` unjudged before #1124 | `R7.closed-set` |
 | R8 | 262,144-byte POST twice: declared and chunked (the body embeds R24's markers) | the stand-in's body hash, both times; the over-limit 413 is fixture-owned | `R8.at-limit-declared`, `R8.at-limit-chunked` (+ `MANUAL R8.over-limit`) |
-| R9 | a 302 (with a second listener as the target), an accept-never-answer, the stand-in's port closed then back | 302 → 502 `proxy.upstream_invalid`, target asked 0 times; silence → 504 within the headers deadline; closed → 502, then a normal request succeeds | `R9.redirect`, `R9.no-headers`, `R9.port-closed` (+ `MANUAL R9.tls`, `R9.connect-timer`) |
+| R9 | a 302 (with a second listener as the target), an accept-never-answer, the stand-in's port closed then back | 302 → 502 `proxy.upstream_invalid`, target asked 0 times; silence → 504 within the headers deadline; closed → 502, then a normal request succeeds | `R9.redirect`, `R9.no-headers`, `R9.port-closed`; `R9.tls`, `R9.connect-timer` SKIP in the fast profile and are judged from the observation records in the full profile (a TLS upstream: `--stand-in-tls-cert`/`--stand-in-tls-key` when you use the stand-in; the untrusted-certificate half is the local suite's) |
 | R10 | a drip that outlives the answer deadline; a stream silent after its headers | each cut within its deadline (+ tolerance); the 60-second production deadlines run only with `--slow` | `R10.non-stream-total`, `R10.stream-idle` |
 | R11 | statuses 400, 403, 404, 409, 429, 500 | the browser sees each status the stand-in sent | `R11.statuses` |
 | R12 | every answer of the run | pass-through headers (`Content-Type`, `Retry-After`, `DP-Correlation-Id`), the set headers (`Cache-Control: no-store, no-transform`, `X-Accel-Buffering: no`, `X-Content-Type-Options: nosniff`), forbidden absent (`Set-Cookie`, `Content-Encoding`, `Content-Length` on the stream) | `R12.pass-headers`, `R12.set-headers`, `R12.forbidden-absent` |
 | R13 | the main stream: 20 frames, a comment line, one split frame, one coalesced pair | the byte hash of what the browser received equals the stand-in's | `R13.stream-hash` |
 | R14 | headers-delay id; frames stamped in-band `{"seq":N,"sent_ms":…}` | headers first, then the first body byte; every complete frame within 150 ms of its stamp, split and coalesced included | `R14.headers-first`, `R14.frame-latency` |
 | R15 | (by R14 and R12) | the same observations | `R15.report` |
-| R16 | a healthy heartbeat stream the browser leaves at a recorded moment | the stand-in's socket closed by the relay within the cap (3 s fast / 10 s full); "at once" or on the next write | `PASS R16 (at once)` / `FAIL R16 the relay never closed the upstream within …` |
+| R16 | a healthy heartbeat stream the browser leaves at a recorded moment | the stand-in's socket closed by the relay within the cap (3 s fast / 10 s full); "at once" or on the next write | `R16.heartbeat-arrival` + `R16 at once` / `  FAIL R16 the relay never closed the upstream within …` |
 | R17 | an upstream that ends normally; one destroyed mid-stream | end: normal 200 end, hash matches; break: the browser's connection cut, nothing after | `R17.normal-end`, `R17.upstream-break` |
 | R18 | a 48 MiB stream; the browser blocks 200 ms mid-read, then consumes; a second stream is left mid-stream | accepted upstream in the window (bound 32 MiB), ordered completion to the last byte, the upstream released; retained ≤ 1 MiB through `--observations` | `R18.backpressure`, `R18.ordered-completion`, `R18.retained` (UNVERIFIED without observations), `R18.release` |
 | R19 | twenty streams held together | how many were served together (the worker-occupancy policy is a person's check) | `MANUAL R19 (served N of 20 together) …` |
@@ -224,9 +226,10 @@ and the check's deadlines — and your relay's timers must match it. **`full` is
 (about 4 minutes); `fast` (about 15 s, what the self-test runs) shrinks every deadline so a broken
 relay fails in seconds instead of minutes, and **cannot certify**: a relay can hold 300 ms
 deadlines and still violate the 60-second ones. Only a full run certifies, and a full run needs
-everything — the sign-in option, `--log`, `--observations` with `--relay-build`, and `--slow`
-(the 60-second checks, R9.no-headers and R10, print SKIP without it and the run is INCOMPLETE);
-missing any of them is exit 1, not a shorter pass.
+everything — the sign-in option, `--log`, `--observations` with `--relay-build`, `--slow`
+(the 60-second checks, R9.no-headers and R10, print SKIP without it and the run is INCOMPLETE),
+and a TLS upstream so `R9.tls` is judged (`--stand-in-tls-cert`/`--stand-in-tls-key` when you use
+the stand-in); missing any of them is exit 1, not a shorter pass.
 
 | | fast | full (`--slow`) |
 |---|---|---|
@@ -252,40 +255,56 @@ certifies the hops, not the relay.
 
 ## The observation interchange
 
-Two subchecks — `R18.retained` (the relay's retained buffer high-water while the browser reads
-slowly) and `S5.pause-resume` (the file passed on as it arrives) — cannot be seen from outside the
-relay. They are proven through a small file interchange in the directory `--observations` names,
-bound to a build identity with `--relay-build`:
+Three subchecks — `R18.retained` (the relay's retained buffer high-water while the browser reads
+slowly), `R18.release` (the buffer is released after the browser leaves) and `S5.pause-resume`
+(the file passed on as it arrives) — cannot be seen from outside the relay. They are proven
+through a file interchange in the directory `--observations` names, bound to a build identity
+with `--relay-build`:
 
-1. **Before the run** the instrumented relay creates the directory with
-   `manifest.json` — `{"schema_version":1, "expected_build":"<the same sha256 as --relay-build>","run_id":"<uuid>","status":"new"}`.
+1. **Before the run**, `node check.mjs --print-setup --observations <dir> --relay-build <sha256>`
+   creates the directory and writes `manifest.json` —
+   `{"schema_version":1,"run_id":"<uuid>","expected_build":"<the same sha256>","created_at":"<iso>","status":"new","schedule":[{"case":"R18.retained"},{"case":"R18.release"},{"case":"S5.pause-resume"}]}` —
+   then prints the two start lines (the relay's env: `RELAY_OBSERVATIONS`, `RELAY_RUN_ID`; the
+   check's `--observations`/`--relay-build`). It refuses to write over a `manifest.json` or
+   `manifest.claimed.json` that already exists.
 2. **The check claims the manifest**: `manifest.json` is renamed to `manifest.claimed.json` (an
    atomic claim — a run on stale data is refused: "the observation run was already claimed").
-3. **The check writes `case-token.json`** — `{"case":"R18.retained","token":"<uuid>"}` — for the
-   case it wants; the instrumented relay sees the token.
-4. **The instrumented relay appends one line to `records.jsonl`**: a JSON object with the token,
-   the case, `run_id`, `build`, `relay_port`, `at` (not before the claim), and the measurements —
-   `retained_hwm` at minimum. The check polls for its token, then validates every field against
-   the manifest and the run; a record from another run, build or port is refused.
-5. Retained high-water above 1 MiB per stream is a FAIL.
+   The schedule is a contract: every case it declares must produce its evidence this run, or the
+   run is incomplete.
+3. **The check writes `tokens.json`** — an array of `{"case","token","at"}`, one token per
+   scheduled case. The instrumented relay reads it and binds each case's evidence to its token.
+4. **The instrumented relay appends lines to `records.jsonl`**: per-route lifecycle records
+   (`token: null`, a `correlation_id`, the `route`/`dashboard`/`stream`) and per-case records
+   carrying the case's token. A record's shape is
+   `{"schema_version":1,"kind":"relay-check-observation","run_id","build","relay_port","token","correlation_id","route","dashboard","stream","events":[…],"at"}`.
+   The check polls for its tokens and validates every field against the manifest and the run —
+   a record from another run, build or port, a stale record (written before the claim) or one
+   with an empty `events` array is refused.
+5. **The event sequence is the evidence**, not summary numbers: `dial_start`, `connected{dial_ms}`,
+   `tls_verified`, `tls_refused{code}`, `headers`, `writer_paused{retained}`,
+   `writer_progress{retained}`, `writer_resumed`, `extra_read{bytes}`,
+   `completed{read_bytes,written_bytes}`, `disconnected`, `released{retained}`. The writer must
+   pause before it resumes, complete (or be disconnected) before it is released, read nothing
+   upstream while paused (an `extra_read` during a pause is a FAIL), and the retained high-water
+   must stay within 1 MiB per stream.
 
 The reference instrumentation is the surgery in the self-test
 (`modules/web/src/test/js/dashboard-relay-check.test.mjs`): it instruments the reference relay's
-backpressure pump to count the retained buffer and to answer the token protocol — a host porting
-the observation to its own relay copies that block. One record, real:
+backpressure pump to emit the event sequence and to answer the token protocol — a host porting
+the observation to its own relay copies that block. One case record, real:
 
 ```
-{"schema_version":1,"kind":"relay-check-observation","run_id":"87809a53-…","build":"ref-211e20d6fdbb","relay_port":18501,"case":"R18.retained","token":"bb1ebe34-…","route":"visualizations","dashboard":"aaaaaaaa-…-aa25","stream":true,"retained_hwm":262124,"upstream_hwm":131054,"downstream_hwm":131070,"read_bytes":50331648,"written_bytes":50331648,"at":1795731070586}
+{"schema_version":1,"kind":"relay-check-observation","run_id":"bb8c5f4c-…","build":"ref-211e20d6fdbb","relay_port":10104,"token":"7b929935-…","correlation_id":"e1790e3c-…","route":"visualizations","dashboard":"aaaaaaaa-…-aa25","stream":true,"events":[{"ev":"dial_start"},{"ev":"connected","dial_ms":1},{"ev":"headers"},{"ev":"writer_paused","retained":65537},{"ev":"writer_resumed"},{"ev":"writer_paused","retained":65537},{"ev":"writer_resumed"},{"ev":"completed","read_bytes":50331648,"written_bytes":50331648},{"ev":"released","retained":0}],"at":1795756726842}
 ```
 
 The session above, rerun with the instrumented relay and `--observations /tmp/obs --relay-build
-ref-211e20d6fdbb`, closes the two and is the tool's one clean exit:
+ref-211e20d6fdbb`, closes the three and is the tool's one clean exit:
 
 ```
 PASS R18
-  PASS R18.retained the relay held at most 262124 bytes of one stream (bound 1048576)
+  PASS R18.retained the writer paused and resumed in order, read nothing while paused, and held at most 262124 bytes of one stream (bound 1048576)
 …
-RESULT: 22 rules PASS, 0 FAIL, 7 MANUAL (the fixture's rejection and access checks), 1 SKIP — the relay passed every transport check this tool can see; the MANUAL lines are the fixture's and the person's to hold
+RESULT: 21 rules PASS, 0 FAIL, 7 MANUAL (the fixture's rejection and access checks), 2 SKIP — the relay passed every transport check this tool can see; the MANUAL lines are the fixture's and the person's to hold
 ```
 
 Exit `0`.

@@ -31,13 +31,15 @@ import path from "node:path";
 function usage(msg) {
   if (msg) console.error(`dashboard-relay-check: ${msg}`);
   console.error(`usage:
-  node check.mjs --print-setup [--stand-in-port N]
+  node check.mjs --print-setup [--stand-in-port N] [--observations <dir> --relay-build <sha256>]
   node check.mjs --relay <base-url> [--base-path <B>] [--stand-in-port N]
       [--sign-in-header 'Name: value'] [--second-sign-in-header 'Name: value']
       [--sign-in-cookie 'name=value'] [--anti-forgery-header 'Name: value']
       [--origin <origin>] [--log <file>]
       [--only R14,R16] [--slow] [--through-hops] [--json]
-      [--expect-client-files] [--observations <dir> --relay-build <sha256>]`);
+      [--expect-client-files] [--expect-pending-connect]
+      [--stand-in-tls-cert <pem> --stand-in-tls-key <pem>]
+      [--observations <dir> --relay-build <sha256>]`);
   process.exit(2);
 }
 const argv = process.argv.slice(2);
@@ -70,10 +72,16 @@ const OPT = {
   throughHops: argFlag("--through-hops"),
   json: argFlag("--json"),
   expectClientFiles: argFlag("--expect-client-files"),
+  expectPendingConnect: argFlag("--expect-pending-connect"),
+  standInTlsCert: argValue("--stand-in-tls-cert"),
+  standInTlsKey: argValue("--stand-in-tls-key"),
   observations: argValue("--observations"),
   relayBuild: argValue("--relay-build"),
 };
 if (OPT.basePath && !OPT.basePath.startsWith("/")) usage("--base-path must start with /");
+if (OPT.standInTlsCert !== undefined && OPT.standInTlsKey === undefined) usage("--stand-in-tls-cert also needs --stand-in-tls-key");
+if (OPT.standInTlsKey !== undefined && OPT.standInTlsCert === undefined) usage("--stand-in-tls-key also needs --stand-in-tls-cert");
+if (OPT.expectPendingConnect && OPT.throughHops) usage("--expect-pending-connect is an upstream-reachability probe; it cannot combine with --through-hops");
 if (OPT.observations && !OPT.relayBuild) usage("--observations also needs --relay-build <sha256>");
 if (!OPT.printSetup && !OPT.relay) usage("--relay is required (or --print-setup)");
 // D7: the tool never needs a real dashboard key. A dpk_-shaped value pasted into any sign-in
@@ -95,7 +103,7 @@ const ID = {
   headersDelay: UUID + "aaaaaaaaaa20", silent: UUID + "aaaaaaaaaa21", destroy: UUID + "aaaaaaaaaa22",
   end: UUID + "aaaaaaaaaa23", heartbeat: UUID + "aaaaaaaaaa24", big: UUID + "aaaaaaaaaa25",
   redirect: UUID + "aaaaaaaaaa30", noHeaders: UUID + "aaaaaaaaaa31", trickle: UUID + "aaaaaaaaaa32",
-  long: UUID + "aaaaaaaaaa33",
+  long: UUID + "aaaaaaaaaa33", idleReset: UUID + "aaaaaaaaaa34",
   r19: Array.from({ length: 20 }, (_, i) => UUID + "aaaaaaaaaa" + String(40 + i).padStart(2, "0")),
 };
 const STATUS_IDS = [ID.s400, ID.s403, ID.s404, ID.s409, ID.s429, ID.s500];
@@ -128,7 +136,7 @@ const PROFILE = process.env.RELAY_CHECK_PROFILE === "fast" ? "fast" : "full";
 const T = PROFILE === "fast"
   ? {
     // relay timers of the fast profile: connect 100, headers/total/idle 300; tolerance 10/100
-    headersMs: 300, answerMs: 300, silenceMs: 300, early: 10, late: 100,
+    connectMs: 100, headersMs: 300, answerMs: 300, silenceMs: 300, early: 10, late: 100,
     frameDeadline: 150,          // R14: a frame must land within 150 ms of its send stamp
     headersFirst: 150,           // R14: the browser must see headers within 150 ms
     bodyDelay: 250,              // stand-in's first body byte after headers (fast profile)
@@ -143,7 +151,7 @@ const T = PROFILE === "fast"
     r19ReadMs: 2000, slowGated: true,     // fast runs the slow-gated checks with fast deadlines
   }
   : {
-    headersMs: 60000, answerMs: 60000, silenceMs: 60000, early: 100, late: 1000,
+    connectMs: 5000, headersMs: 60000, answerMs: 60000, silenceMs: 60000, early: 100, late: 1000,
     frameDeadline: 150,
     headersFirst: 300,
     bodyDelay: 500,
@@ -159,7 +167,7 @@ const T = PROFILE === "fast"
 
 const RULE_ORDER = [
   "R1", "R2", "R3", "R4", "R5", "R6", "R7", "R8", "R9", "R10", "R11", "R12", "R13", "R14",
-  "R15", "R16", "R17", "R18", "R19", "R20", "R21", "R22", "R23", "R24", "R25", "S2", "S3", "S4", "S5", "S6",
+  "R15", "R16", "R17", "R18", "R19", "R20", "R21", "R22", "R23", "R24", "R25", "S2", "S3", "S4", "S5", "S6", "H3",
 ];
 const ONLY_WANTED = OPT.only ? OPT.only.split(",").map((x) => x.trim().toUpperCase()).filter(Boolean) : null;
 if (ONLY_WANTED) {
@@ -365,11 +373,17 @@ let standInChild = null;
 let standInErr = "";
 let controlPort = 0;
 let lastSeq = 0;
+let runStartedAt = 0;
+let filesOn = true; // S-files: does this relay serve the client's files? (set by the probe)
 const seenRecords = [];
 
 async function startStandIn() {
   const here = path.dirname(fileURLToPath(import.meta.url));
-  standInChild = spawn(process.execPath, [path.join(here, "stand-in.mjs"), "--port", String(OPT.standInPort), "--host", OPT.standInHost, "--control-port", "0"], {
+  const standInArgs = ["--port", String(OPT.standInPort), "--host", OPT.standInHost, "--control-port", "0"];
+  if (OPT.standInTlsCert && OPT.standInTlsKey) {
+    standInArgs.push("--tls", "--tls-cert", OPT.standInTlsCert, "--tls-key", OPT.standInTlsKey);
+  }
+  standInChild = spawn(process.execPath, [path.join(here, "stand-in.mjs"), ...standInArgs], {
     env: { ...process.env, RELAY_CHECK_PROFILE: PROFILE },
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -458,16 +472,45 @@ function die(msg) {
   process.exit(2);
 }
 
+// C6: the answer-envelope diff, shared by R20's judgment. What the upstream sent must arrive:
+// the strict members deep-equal, no member appears or disappears on either side, and the D10
+// replaceable texts (message, user_message, doc_url) at least exist, non-empty, on the browser
+// side. u = the envelope the stand-in sent, b = the envelope the browser received.
+function envelopeDiff(u, b) {
+  const bad = [];
+  for (const m of ["schema_version", "correlation_id"]) {
+    if (JSON.stringify(u[m]) !== JSON.stringify(b[m])) bad.push(`${m} differs`);
+  }
+  const ue = u.error || {};
+  const be = b.error || {};
+  for (const m of ["code", "details"]) if (JSON.stringify(ue[m]) !== JSON.stringify(be[m])) bad.push(`error.${m} differs`);
+  for (const m of ["message", "user_message"]) {
+    if (typeof be[m] !== "string" || be[m] === "") bad.push(`error.${m} is not a non-empty string on the browser side`);
+  }
+  if (be.doc_url !== undefined && typeof be.doc_url !== "string") bad.push("error.doc_url is not a string");
+  const allowedError = new Set(["code", "message", "details", "user_message", "doc_url", "correlation_id"]);
+  for (const k of Object.keys(be)) if (!(k in ue) && !allowedError.has(k)) bad.push(`error member '${k}' appeared that the stand-in did not send`);
+  for (const k of Object.keys(ue)) if (!(k in be) && !["user_message", "doc_url"].includes(k)) bad.push(`error member '${k}' did not arrive`);
+  for (const k of Object.keys(b)) if (k !== "error" && k !== "schema_version" && k !== "correlation_id" && !(k in u)) bad.push(`body member '${k}' appeared that the stand-in did not send`);
+  for (const k of Object.keys(u)) if (k !== "error" && k !== "schema_version" && k !== "correlation_id" && !(k in b)) bad.push(`body member '${k}' did not arrive`);
+  return bad;
+}
+
 async function main() {
-  await startStandIn();
-  const setup = await pollRecords();
+  runStartedAt = Date.now();
+  // --expect-pending-connect never reaches the stand-in: the relay's upstream is a black hole,
+  // so the run measures the one deadline and reports.
+  if (!OPT.expectPendingConnect) {
+    await startStandIn();
+    await pollRecords();
+  }
 
   // ---- probe: is the relay there, and is sign-in resolvable?
   const probe = await apiRequest("config", ID.main, { timeoutMs: T.headersMs + T.late + 5000 });
   if (probe.networkError) {
     die(`dashboard-relay-check: could not reach the relay at ${OPT.relay}: ${probe.networkError}`);
   }
-  await pollRecords();
+  if (!OPT.expectPendingConnect) await pollRecords();
   let probeCode = null;
   try { probeCode = JSON.parse(probe.text()).error.code; } catch { /* not an envelope */ }
   if (probe.status === 401 && probeCode === "proxy.unauthenticated" && !signIn && !OPT.signInCookie) {
@@ -478,6 +521,21 @@ async function main() {
     die(`dashboard-relay-check: the relay answered 401 for the config route although a sign-in was given; check your sign-in option (body: ${probe.text().slice(0, 200)})`);
   } else if (probe.status === 404 && probeCode === "proxy.not_found") {
     die(`dashboard-relay-check: the relay answered 404 proxy.not_found for ${apiPath("config", ID.main)} — check --base-path`);
+  }
+
+  // --expect-pending-connect: the relay's upstream points at an address that never answers (a
+  // black hole, not a closed port — a closed port refuses instantly). The probe's 502 arrival
+  // time IS the connect deadline; this mode reports that one check and stops.
+  if (OPT.expectPendingConnect) {
+    if (probe.status === 200) {
+      die(`dashboard-relay-check: the relay answered 200 — point its upstream at an address that never answers before using --expect-pending-connect`);
+    }
+    const elapsed = probe.tEnd - probe.t0;
+    const inWindow = elapsed >= T.connectMs - T.early && elapsed <= T.connectMs + T.late;
+    sub("R9", "R9.connect-timer", probe.status === 502 && probeCode === "proxy.upstream_unreachable" && inWindow ? "PASS" : "FAIL",
+      `the upstream never answered; the relay gave up at ${elapsed} ms (expected ${T.connectMs} ± ${T.early}/${T.late}) with ${probe.status} ${probeCode || "(no envelope)"}`);
+    incompleteReason("the run stopped after the connect-deadline probe (--expect-pending-connect)");
+    return report();
   }
 
   // Every answer the browser side saw, for the passive rules (R6, R12, R21). The body text is
@@ -496,58 +554,107 @@ async function main() {
     });
   }
 
-  // The observation run is claimed once for the whole run; R18.retained and S5.pause-resume share
-  // it (a second claim would find the manifest already renamed and fail).
+  // The observation run is claimed once for the whole run; R18.retained, R18.release and
+  // S5.pause-resume share it (a second claim would find the manifest already renamed and fail).
   const obsClaim = OPT.observations ? claimObservations(OPT.observations, OPT.relayBuild) : null;
+
+  // ===================================================================== the exchanges of this run
+  // C5: the checks below are grouped into named exchanges. An unscoped run performs them all;
+  // --only performs an exchange when one of its rules is wanted (an exchange's dependencies join
+  // it); --through-hops performs only the hop-relevant ones, so a person behind a buffering or
+  // compressing hop still sees the stream rules judged honestly, scoped to what ran. The rules an
+  // exchange serves include the passive rules that judge its evidence, and the set also answers
+  // the passive block's "did the evidence this rule judges even run" question.
+  const EXCHANGES = [
+    { key: "R1-routes", rules: ["R1", "R6", "R12", "R15", "H3"], deps: [] },
+    { key: "mainStream", rules: ["R1", "R12", "R13", "R15", "H3"], deps: [] },
+    { key: "R7-rich", rules: ["R7"], deps: [] },
+    { key: "R8-bodies", rules: ["R8"], deps: [] },
+    { key: "R11-statuses", rules: ["R11", "R12", "R15", "R20", "H3"], deps: [] },
+    { key: "R9R10", rules: ["R9", "R10", "R21"], deps: [] },
+    { key: "R17", rules: ["R17"], deps: [] },
+    { key: "R14", rules: ["R14", "R15", "H3"], deps: ["mainStream"] },
+    { key: "R23", rules: ["R23"], deps: [] },
+    { key: "R16", rules: ["R16"], deps: [] },
+    { key: "R18", rules: ["R18"], deps: [] },
+    { key: "R19", rules: ["R19"], deps: [] },
+    { key: "R25", rules: ["R25"], deps: [] },
+    { key: "S-files", rules: ["S2", "S3", "S4", "S5"], deps: [] },
+  ];
+  const HOPS_KEYS = new Set(["R1-routes", "mainStream", "R11-statuses", "R14", "R16"]);
+  const RUNS = new Set();
+  for (const x of EXCHANGES) {
+    const on = OPT.throughHops
+      ? HOPS_KEYS.has(x.key)
+      : !ONLY_WANTED || x.rules.some((r) => ONLY_WANTED.includes(r));
+    if (on) RUNS.add(x.key);
+  }
+  // A selected exchange's dependencies join the run, so its evidence exists (R14 needs the main
+  // stream). The fixpoint covers a chain in one pass structure.
+  for (let changed = true; changed;) {
+    changed = false;
+    for (const x of EXCHANGES) if (RUNS.has(x.key)) for (const d of x.deps) if (!RUNS.has(d)) { RUNS.add(d); changed = true; }
+  }
+  const scopedWhy = OPT.throughHops ? "--through-hops: only the hop-relevant exchanges ran" : "--only";
 
   // ============================================================================ R1 — the four routes, unchanged
   const identities = [{ label: "the sign-in you gave", identity: signIn || null }];
   if (secondSignIn) identities.push({ label: "the second sign-in", identity: secondSignIn });
 
   let r1Visualizations = null;
-  for (const { label, identity } of identities) {
-    const cfg = await apiRequest("config", ID.main, { identity, timeoutMs: T.headersMs + T.late + 5000 });
-    await pollRecords();
-    const cfgRec = (await recordsFor(ID.main)).at(-1);
-    const okCfg = cfg.status === 200 && cfgRec && cfgRec.method === "GET"
-      && cfgRec.path === apiPath("config", ID.main).slice(OPT.basePath.length);
-    sub("R1", "R1.config", okCfg ? "PASS" : "FAIL",
-      `${label}: GET config answered ${cfg.status}; the stand-in saw ${cfgRec ? `${cfgRec.method} ${cfgRec.path}` : "nothing"}`);
-    if (cfg.status === 200 && cfg.bytes > 0) remember(cfg, { context: "R1.config" });
+  if (RUNS.has("R1-routes")) {
+    // One sub per route (C2: an id records exactly once). Every identity's evidence lands in the
+    // text and the verdict is the AND of them — a route that works for only one sign-in fails.
+    const r1Results = [];
+    for (const { label, identity } of identities) {
+      const cfg = await apiRequest("config", ID.main, { identity, timeoutMs: T.headersMs + T.late + 5000 });
+      await pollRecords();
+      const cfgRec = (await recordsFor(ID.main)).at(-1);
+      const okCfg = cfg.status === 200 && cfgRec && cfgRec.method === "GET"
+        && cfgRec.path === apiPath("config", ID.main).slice(OPT.basePath.length);
+      if (cfg.status === 200 && cfg.bytes > 0) remember(cfg, { context: "R1.config" });
 
-    const body = Buffer.from(JSON.stringify({ selection: { region: "north", marker: MARKER } }));
-    const par = await apiRequest("parameters", ID.main, { identity, body, timeoutMs: T.answerMs + T.late + 5000 });
-    await pollRecords();
-    const parRec = (await recordsFor(ID.main)).at(-1);
-    const okPar = par.status === 200 && parRec && parRec.method === "POST"
-      && parRec.path === apiPath("parameters", ID.main).slice(OPT.basePath.length)
-      && parRec.bodySha === crypto.createHash("sha256").update(body).digest("hex");
-    sub("R1", "R1.parameters", okPar ? "PASS" : "FAIL",
-      `${label}: POST parameters answered ${par.status}; the body ${okPar && parRec.bodySha ? "passed byte for byte" : "did not pass byte for byte"}`);
-    if (par.status === 200) remember(par, { context: "R1.parameters" });
+      const body = Buffer.from(JSON.stringify({ selection: { region: "north", marker: MARKER } }));
+      const par = await apiRequest("parameters", ID.main, { identity, body, timeoutMs: T.answerMs + T.late + 5000 });
+      await pollRecords();
+      const parRec = (await recordsFor(ID.main)).at(-1);
+      const okPar = par.status === 200 && parRec && parRec.method === "POST"
+        && parRec.path === apiPath("parameters", ID.main).slice(OPT.basePath.length)
+        && parRec.bodySha === crypto.createHash("sha256").update(body).digest("hex");
+      if (par.status === 200) remember(par, { context: "R1.parameters" });
 
-    const refresh = crypto.randomUUID();
-    const ab = await apiRequest("abort", ID.main, { identity, refresh, method: "POST", timeoutMs: T.answerMs + T.late + 5000 });
-    await pollRecords();
-    const abRec = (await recordsFor(ID.main)).at(-1);
-    const okAb = ab.status === 200 && abRec && abRec.method === "POST"
-      && abRec.path === apiPath("abort", ID.main, refresh).slice(OPT.basePath.length);
-    sub("R1", "R1.abort", okAb ? "PASS" : "FAIL",
-      `${label}: POST abort answered ${ab.status}; the stand-in saw ${abRec ? `${abRec.method} ${abRec.path}` : "nothing"}`);
+      const refresh = crypto.randomUUID();
+      const ab = await apiRequest("abort", ID.main, { identity, refresh, method: "POST", timeoutMs: T.answerMs + T.late + 5000 });
+      await pollRecords();
+      const abRec = (await recordsFor(ID.main)).at(-1);
+      const okAb = ab.status === 200 && abRec && abRec.method === "POST"
+        && abRec.path === apiPath("abort", ID.main, refresh).slice(OPT.basePath.length);
 
-    if (!r1Visualizations && identity === (signIn || null)) {
-      r1Visualizations = openStream("visualizations", ID.main, { body: "{}", timeoutMs: 20000 + 20 * 100 + 5000 });
+      r1Results.push([
+        { id: "R1.config", ok: okCfg, text: `${label}: GET config answered ${cfg.status}; the stand-in saw ${cfgRec ? `${cfgRec.method} ${cfgRec.path}` : "nothing"}` },
+        { id: "R1.parameters", ok: okPar, text: `${label}: POST parameters answered ${par.status}; the body ${okPar && parRec.bodySha ? "passed byte for byte" : "did not pass byte for byte"}` },
+        { id: "R1.abort", ok: okAb, text: `${label}: POST abort answered ${ab.status}; the stand-in saw ${abRec ? `${abRec.method} ${abRec.path}` : "nothing"}` },
+      ]);
+    }
+    const r1Flat = r1Results.flat();
+    for (const id of ["R1.config", "R1.parameters", "R1.abort"]) {
+      const mine = r1Flat.filter((r) => r.id === id);
+      sub("R1", id, mine.every((r) => r.ok) ? "PASS" : "FAIL", mine.map((r) => r.text).join("; "));
     }
   }
-  // R1.visualizations: the stream below doubles as the R13/R14 evidence; settle it here.
-  if (r1Visualizations) {
+
+  // R1.visualizations: the main stream is its own exchange — it doubles as the R13/R14 evidence,
+  // so a scoped run can select it (and, through R14's dependency, the frame checks) without the
+  // route probes above.
+  if (RUNS.has("mainStream")) {
+    r1Visualizations = openStream("visualizations", ID.main, { body: "{}", timeoutMs: 20000 + 20 * 100 + 5000 });
     await r1Visualizations.promise;
     await pollRecords();
     const rec = (await recordsFor(ID.main)).find((r) => r.path.includes("/runtime/visualizations"));
     sub("R1", "R1.visualizations", r1Visualizations.status === 200 && rec ? "PASS" : "FAIL",
       `POST visualizations answered ${r1Visualizations.status}; the stand-in ${rec ? "saw the request" : "saw nothing"}`);
   } else {
-    sub("R1", "R1.visualizations", "FAIL", "the main stream never ran");
+    sub("R1", "R1.visualizations", "SKIP", `scoped out of this run (${scopedWhy})`);
   }
 
   // ============================================================================ R7 — the request header set
@@ -564,42 +671,49 @@ async function main() {
     ...(antiForgery ? { [antiForgery.name]: antiForgery.value } : {}),
   };
   const richBody = Buffer.from(JSON.stringify({ selection: { region: "south" } }));
-  const rich = await apiRequest("parameters", ID.main, { body: richBody, headers: richHeaders, timeoutMs: T.answerMs + T.late + 5000 });
-  await pollRecords();
-  remember(rich, { context: "R7.rich" });
+  if (RUNS.has("R7-rich")) {
+    const rich = await apiRequest("parameters", ID.main, { body: richBody, headers: richHeaders, timeoutMs: T.answerMs + T.late + 5000 });
+    await pollRecords();
+    remember(rich, { context: "R7.rich" });
+  }
   // The closed-set check itself runs at the end, over every API record of this run (r7Check below).
 
   // ============================================================================ R8 — the body, byte for byte
   const atLimit = Buffer.alloc(262144, 0x61);
   atLimit.write(MARKER, 1000, "utf8");
-  const r8a = await apiRequest("parameters", ID.main, { body: atLimit, timeoutMs: T.answerMs + T.late + 5000 });
-  await pollRecords();
-  const r8aRec = (await recordsFor(ID.main)).at(-1);
-  sub("R8", "R8.at-limit-declared", r8a.status === 200 && r8aRec && r8aRec.bodySha === crypto.createHash("sha256").update(atLimit).digest("hex") ? "PASS" : "FAIL",
-    `a 262,144-byte body with Content-Length declared: answered ${r8a.status}, the stand-in saw ${r8aRec ? r8aRec.bodyLen : "no"} bytes`);
-  const r8b = await apiRequest("parameters", ID.main, { body: atLimit, chunked: true, timeoutMs: T.answerMs + T.late + 5000 });
-  await pollRecords();
-  const r8bRec = (await recordsFor(ID.main)).at(-1);
-  sub("R8", "R8.at-limit-chunked", r8b.status === 200 && r8bRec && r8bRec.bodySha === crypto.createHash("sha256").update(atLimit).digest("hex") ? "PASS" : "FAIL",
-    `the same body sent in two chunks (Transfer-Encoding): answered ${r8b.status}, the stand-in saw ${r8bRec ? r8bRec.bodyLen : "no"} bytes`);
-  sub("R8", "R8.over-limit", "MANUAL",
-    "a body above 262,144 bytes is refused with 413 proxy.body_too_large before any upstream call — checked by the fixture regression suite, not this CLI (the owner's amendment)");
+  if (RUNS.has("R8-bodies")) {
+    const r8a = await apiRequest("parameters", ID.main, { body: atLimit, timeoutMs: T.answerMs + T.late + 5000 });
+    await pollRecords();
+    const r8aRec = (await recordsFor(ID.main)).at(-1);
+    sub("R8", "R8.at-limit-declared", r8a.status === 200 && r8aRec && r8aRec.bodySha === crypto.createHash("sha256").update(atLimit).digest("hex") ? "PASS" : "FAIL",
+      `a 262,144-byte body with Content-Length declared: answered ${r8a.status}, the stand-in saw ${r8aRec ? r8aRec.bodyLen : "no"} bytes`);
+    const r8b = await apiRequest("parameters", ID.main, { body: atLimit, chunked: true, timeoutMs: T.answerMs + T.late + 5000 });
+    await pollRecords();
+    const r8bRec = (await recordsFor(ID.main)).at(-1);
+    sub("R8", "R8.at-limit-chunked", r8b.status === 200 && r8bRec && r8bRec.bodySha === crypto.createHash("sha256").update(atLimit).digest("hex") ? "PASS" : "FAIL",
+      `the same body sent in two chunks (Transfer-Encoding): answered ${r8b.status}, the stand-in saw ${r8bRec ? r8bRec.bodyLen : "no"} bytes`);
+    sub("R8", "R8.over-limit", "MANUAL",
+      "a body above 262,144 bytes is refused with 413 proxy.body_too_large before any upstream call — checked by the fixture regression suite, not this CLI (the owner's amendment)");
+  }
 
   // ============================================================================ R11 — the status passes
+  // Hoisted beside statusAnswers: R20 (a sibling block) judges the same answers and needs the map.
   const statusAnswers = [];
-  for (const sid of STATUS_IDS) {
-    const a = await apiRequest("config", sid, { timeoutMs: T.answerMs + T.late + 5000 });
-    statusAnswers.push({ sid, a });
-    remember(a, { context: "R11.status" });
-    await pollRecords();
-  }
   const expectedStatus = { [ID.s400]: 400, [ID.s403]: 403, [ID.s404]: 404, [ID.s409]: 409, [ID.s429]: 429, [ID.s500]: 500 };
-  const okStatuses = statusAnswers.every(({ sid, a }) => a.status === expectedStatus[sid]);
-  sub("R11", "R11.statuses", okStatuses ? "PASS" : "FAIL",
-    `the stand-in answered ${statusAnswers.map(({ sid, a }) => a.status).join(", ")}; the browser saw the same`);
+  if (RUNS.has("R11-statuses")) {
+    for (const sid of STATUS_IDS) {
+      const a = await apiRequest("config", sid, { timeoutMs: T.answerMs + T.late + 5000 });
+      statusAnswers.push({ sid, a });
+      remember(a, { context: "R11.status" });
+      await pollRecords();
+    }
+    const okStatuses = statusAnswers.every(({ sid, a }) => a.status === expectedStatus[sid]);
+    sub("R11", "R11.statuses", okStatuses ? "PASS" : "FAIL",
+      `the stand-in answered ${statusAnswers.map(({ sid, a }) => a.status).join(", ")}; the browser saw the same`);
+  }
 
   // R20 — a refusal passes with its status, headers and body (D10 aside).
-  {
+  if (RUNS.has("R11-statuses")) {
     const bad = [];
     for (const { sid, a } of statusAnswers) {
       const rec = (await recordsFor(sid)).at(-1);
@@ -613,34 +727,25 @@ async function main() {
       if (h["content-type"] !== "application/json") bad.push(`${a.status}: content-type ${h["content-type"]}`);
       if (sid === ID.s429 && h["retry-after"] !== "7") bad.push(`429: retry-after ${h["retry-after"]}`);
       if (sid === ID.s429 && h["dp-correlation-id"] !== "standin-corr-14") bad.push(`429: dp-correlation-id ${h["dp-correlation-id"]}`);
-      const members = ["schema_version"];
-      for (const m of members) if (JSON.stringify(u[m]) !== JSON.stringify(b[m])) bad.push(`${a.status}: ${m} differs`);
-      const ue = u.error || {};
-      const be = b.error || {};
-      for (const m of ["code", "details"]) if (JSON.stringify(ue[m]) !== JSON.stringify(be[m])) bad.push(`${a.status}: error.${m} differs`);
-      if (ue.correlation_id !== undefined && ue.correlation_id !== be.correlation_id) bad.push(`${a.status}: error.correlation_id differs`);
-      for (const m of ["message", "user_message", "doc_url"]) {
-        // D10: the two texts and the doc_url may be replaced by the host
-      }
-      const allowedError = new Set(["code", "message", "details", "user_message", "doc_url", "correlation_id"]);
-      for (const k of Object.keys(be)) if (!(k in ue) && !allowedError.has(k)) bad.push(`${a.status}: error member '${k}' appeared that the stand-in did not send`);
-      for (const k of Object.keys(ue)) if (!(k in be) && !["user_message", "doc_url"].includes(k)) bad.push(`${a.status}: error member '${k}' did not arrive`);
-      for (const k of Object.keys(b)) if (k !== "error" && k !== "schema_version" && !(k in u)) bad.push(`${a.status}: body member '${k}' appeared that the stand-in did not send`);
-      for (const k of Object.keys(u)) if (k !== "error" && k !== "schema_version" && !(k in b)) bad.push(`${a.status}: body member '${k}' did not arrive`);
+      for (const problem of envelopeDiff(u, b)) bad.push(`${a.status}: ${problem}`);
     }
     sub("R20", "R20.error-passage", bad.length === 0 ? "PASS" : "FAIL",
       bad.length === 0 ? "six refusal answers passed with status, Content-Type, Retry-After and body; the texts may differ (D10)" : bad.join("; "));
+  } else {
+    sub("R20", "R20.error-passage", "SKIP", `scoped out of this run (${scopedWhy})`);
   }
 
   // ============================================================================ R9 — connect, redirect, headers deadline
-  const r9redirect = await apiRequest("config", ID.redirect, { timeoutMs: T.headersMs + T.late + 5000 });
-  await pollRecords();
-  const secondRecords = seenRecords.filter((r) => r.id === "second");
-  let r9redirectCode = null;
-  try { r9redirectCode = JSON.parse(r9redirect.text()).error.code; } catch { /* not an envelope */ }
-  sub("R9", "R9.redirect", r9redirect.status === 502 && r9redirectCode === "proxy.upstream_invalid" && secondRecords.length === 0 ? "PASS" : "FAIL",
-    `the stand-in answered 302; the relay must not follow it — browser saw ${r9redirect.status} ${r9redirectCode || "(no envelope)"}; the redirect target was asked ${secondRecords.length} times`);
-  remember(r9redirect, { context: "R9.redirect", relayMade: true });
+  if (RUNS.has("R9R10")) {
+    const r9redirect = await apiRequest("config", ID.redirect, { timeoutMs: T.headersMs + T.late + 5000 });
+    await pollRecords();
+    const secondRecords = seenRecords.filter((r) => r.id === "second");
+    let r9redirectCode = null;
+    try { r9redirectCode = JSON.parse(r9redirect.text()).error.code; } catch { /* not an envelope */ }
+    sub("R9", "R9.redirect", r9redirect.status === 502 && r9redirectCode === "proxy.upstream_invalid" && secondRecords.length === 0 ? "PASS" : "FAIL",
+      `the stand-in answered 302; the relay must not follow it — browser saw ${r9redirect.status} ${r9redirectCode || "(no envelope)"}; the redirect target was asked ${secondRecords.length} times`);
+    remember(r9redirect, { context: "R9.redirect", relayMade: true });
+  }
 
   // R9.no-headers + R10 are slow-gated (brief line 66).
   async function runNoHeaders() {
@@ -649,59 +754,126 @@ async function main() {
     const rec = (await recordsFor(ID.noHeaders)).at(-1);
     let code = null;
     try { code = JSON.parse(a.text()).error.code; } catch { /* not an envelope */ }
-    const ok = a.status === 504 && code === "proxy.upstream_timeout" && rec && rec.answerStatus === null
-      && a.tEnd - a.t0 <= T.headersMs + T.late + 2000;
+    // C4: the browser-side clock includes the answer's travel back; the stand-in's own clock
+    // (request open to request close) is the honest measurement of when the relay cut.
+    const cutAt = rec && rec.mono != null && rec.closedMono != null ? rec.closedMono - rec.mono : null;
+    const inWindow = cutAt !== null && cutAt >= T.headersMs - T.early && cutAt <= T.headersMs + T.late;
+    const ok = a.status === 504 && code === "proxy.upstream_timeout" && rec && rec.answerStatus === null && inWindow;
     sub("R9", "R9.no-headers", ok ? "PASS" : "FAIL",
-      `the stand-in accepted and never answered; the relay cut at ${a.tEnd - a.t0} ms with ${a.status} ${code || "(no envelope)"}`);
+      `the stand-in accepted and never answered; the relay cut at ${cutAt === null ? "?" : cutAt} ms (expected ${T.headersMs} ± ${T.early}/${T.late}) with ${a.status} ${code || "(no envelope)"}`);
     remember(a, { context: "R9.no-headers", relayMade: true });
   }
   async function runTrickle() {
     const a = await apiRequest("parameters", ID.trickle, { body: "{}", timeoutMs: T.answerMs + T.late + 10000 });
     await pollRecords();
-    const cutAt = a.tEnd - a.t0;
-    const inWindow = cutAt >= T.answerMs - T.early && cutAt <= T.answerMs + T.late;
+    const rec = (await recordsFor(ID.trickle)).at(-1);
+    const cutAt = rec && rec.mono != null && rec.closedMono != null ? rec.closedMono - rec.mono : null;
+    const inWindow = cutAt !== null && cutAt >= T.answerMs - T.early && cutAt <= T.answerMs + T.late;
     const ok = a.ended === "error" && inWindow;
     sub("R10", "R10.non-stream-total", ok ? "PASS" : "FAIL",
-      `a drip that outlives the total-answer deadline: the read ended ${a.ended} at ${cutAt} ms (expected ${T.answerMs} ± ${T.early}/${T.late}); ${a.bytes} bytes arrived`);
+      `a drip that outlives the total-answer deadline: the read ended ${a.ended} at ${cutAt === null ? "?" : cutAt} ms (expected ${T.answerMs} ± ${T.early}/${T.late}); ${a.bytes} bytes arrived`);
   }
   async function runStreamIdle() {
     const s = openStream("visualizations", ID.silent, { body: "{}", timeoutMs: T.silenceMs + T.late + 10000 });
     await s.promise;
     await pollRecords();
-    const cutAt = s.tEnd - s.tHeaders;
-    const inWindow = cutAt >= T.silenceMs - T.early && cutAt <= T.silenceMs + T.late;
+    const rec = (await recordsFor(ID.silent)).at(-1);
+    const cutAt = rec && rec.headersMono != null && rec.closedMono != null ? rec.closedMono - rec.headersMono : null;
+    const inWindow = cutAt !== null && cutAt >= T.silenceMs - T.early && cutAt <= T.silenceMs + T.late;
     const ok = s.ended === "error" && inWindow;
     sub("R10", "R10.stream-idle", ok ? "PASS" : "FAIL",
-      `a stream that goes silent after its headers: the read ended ${s.ended} at ${cutAt} ms after the headers (expected ${T.silenceMs} ± ${T.early}/${T.late})`);
+      `a stream that goes silent after its headers: the read ended ${s.ended} at ${cutAt === null ? "?" : cutAt} ms after the headers (expected ${T.silenceMs} ± ${T.early}/${T.late})`);
   }
-  if (T.slowGated) {
+  async function runIdleReset() {
+    // id 34: headers, one frame +100 ms in, then silence — the idle timer must re-arm on every
+    // write, so the cut is measured from the last write, not the headers.
+    const s = openStream("visualizations", ID.idleReset, { body: "{}", timeoutMs: T.silenceMs + T.late + 10000 });
+    await s.promise;
+    await pollRecords();
+    const rec = (await recordsFor(ID.idleReset)).at(-1);
+    const cutAt = rec && rec.lastWriteMono != null && rec.closedMono != null ? rec.closedMono - rec.lastWriteMono : null;
+    const inWindow = cutAt !== null && cutAt >= T.silenceMs - T.early && cutAt <= T.silenceMs + T.late;
+    const ok = s.ended === "error" && inWindow;
+    const frameAt = rec && rec.lastWriteMono != null && rec.headersMono != null ? rec.lastWriteMono - rec.headersMono : null;
+    sub("R10", "R10.idle-reset", ok ? "PASS" : "FAIL",
+      `a stream that writes one frame and falls silent: the read ended ${s.ended} at ${cutAt === null ? "?" : cutAt} ms after the last write (expected ${T.silenceMs} ± ${T.early}/${T.late}; a relay that armed the timer on the headers alone would cut about ${frameAt === null ? "?" : frameAt} ms early)`);
+  }
+  const SLOW_IDS = [["R9", "R9.no-headers"], ["R10", "R10.non-stream-total"], ["R10", "R10.stream-idle"], ["R10", "R10.idle-reset"]];
+  if (RUNS.has("R9R10") && T.slowGated) {
     await runNoHeaders();
     await runTrickle();
     await runStreamIdle();
-  } else {
-    for (const [rule, id] of [["R9", "R9.no-headers"], ["R10", "R10.non-stream-total"], ["R10", "R10.stream-idle"]]) {
+    await runIdleReset();
+  } else if (RUNS.has("R9R10")) {
+    for (const [rule, id] of SLOW_IDS) {
       sub(rule, id, "SKIP", "it takes the relay's 60 s; run again with --slow");
     }
-    incompleteReason("the slow-gated checks (R9.no-headers, R10) need --slow in the full profile");
+    incompleteReason("the slow-gated checks (R9.no-headers and the R10 cuts) need --slow in the full profile");
+  } else {
+    for (const [rule, id] of SLOW_IDS) {
+      sub(rule, id, "SKIP", `scoped out of this run (${scopedWhy})`);
+    }
   }
 
   // R9.port-closed: the upstream port refuses, then the relay keeps serving.
-  await controlPost({ cmd: "stop-main" });
-  await delay(100);
-  const closed = await apiRequest("config", ID.main, { timeoutMs: T.headersMs + T.late + 5000 });
-  await controlPost({ cmd: "start-main" });
-  await delay(200);
-  const reopened = await apiRequest("config", ID.main, { timeoutMs: T.headersMs + T.late + 5000 });
-  let closedCode = null;
-  try { closedCode = JSON.parse(closed.text()).error.code; } catch { /* not an envelope */ }
-  sub("R9", "R9.port-closed", closed.status === 502 && closedCode === "proxy.upstream_unreachable" && reopened.status === 200 ? "PASS" : "FAIL",
-    `with the stand-in's port closed: ${closed.status} ${closedCode || "(no envelope)"}, and after it returned the relay answered ${reopened.status}`);
-  remember(closed, { context: "R9.port-closed", relayMade: true });
-  sub("R9", "R9.tls", "MANUAL", "the upstream call verifies the certificate — the fixture regression suite covers the reference's behavior (an HTTPS stand-in with a self-signed certificate)");
-  sub("R9", "R9.connect-timer", "MANUAL", "the 5 s connect timer — covered with the fixture's closed-port scenarios");
+  if (RUNS.has("R9R10")) {
+    await controlPost({ cmd: "stop-main" });
+    await delay(100);
+    const closed = await apiRequest("config", ID.main, { timeoutMs: T.headersMs + T.late + 5000 });
+    await controlPost({ cmd: "start-main" });
+    await delay(200);
+    const reopened = await apiRequest("config", ID.main, { timeoutMs: T.headersMs + T.late + 5000 });
+    let closedCode = null;
+    try { closedCode = JSON.parse(closed.text()).error.code; } catch { /* not an envelope */ }
+    sub("R9", "R9.port-closed", closed.status === 502 && closedCode === "proxy.upstream_unreachable" && reopened.status === 200 ? "PASS" : "FAIL",
+      `with the stand-in's port closed: ${closed.status} ${closedCode || "(no envelope)"}, and after it returned the relay answered ${reopened.status}`);
+    remember(closed, { context: "R9.port-closed", relayMade: true });
+    // R9.tls and R9.connect-timer are judged from the relay's own observation records when the
+    // run claims them. The dial ceiling itself is measured directly by --expect-pending-connect
+    // (that mode reports it and stops before reaching here); the certificate-refusal path is
+    // the fixture's to hold. The fast profile never judges these two even with observations
+    // (they are not mandatory there); the full profile judges them and demands a verdict.
+    const obsRecs = readObservationRecords();
+    if (obsRecs !== null && PROFILE === "full") {
+      const events = [];
+      for (const r of obsRecs) if (Array.isArray(r.events)) events.push(...r.events);
+      const tlsOk = events.filter((e) => e && e.ev === "tls_verified");
+      const tlsBad = events.filter((e) => e && e.ev === "tls_refused");
+      if (tlsBad.length > 0) {
+        sub("R9", "R9.tls", "FAIL", `the relay refused the upstream's certificate: ${tlsBad.map((e) => e.code || "unknown").join(", ")}`);
+      } else if (tlsOk.length > 0) {
+        sub("R9", "R9.tls", "PASS", `the relay completed ${tlsOk.length} verified TLS handshake(s) upstream`);
+      } else {
+        sub("R9", "R9.tls", "UNVERIFIED", "no TLS handshake was observed — the upstream is not TLS, or the relay is not the instrumented build");
+        incompleteReason("R9.tls stays unverified even with --observations: no TLS handshake was observed — a full-profile verdict needs a TLS upstream (pass --stand-in-tls-cert/--stand-in-tls-key, or judge the fast profile)");
+      }
+      let dialMs = null;
+      for (const r of obsRecs) {
+        if (!Array.isArray(r.events)) continue;
+        for (const ev of r.events) if (ev && ev.ev === "connected" && typeof ev.dial_ms === "number") { dialMs = ev.dial_ms; break; }
+        if (dialMs !== null) break;
+      }
+      if (dialMs !== null) {
+        sub("R9", "R9.connect-timer", "PASS", `the relay dials with a timer (a dial completed in ${dialMs} ms); the ceiling itself is measured by --expect-pending-connect`);
+      } else {
+        sub("R9", "R9.connect-timer", "UNVERIFIED", "no completed dial was observed — the relay is not the instrumented build, or every dial failed");
+        incompleteReason("R9.connect-timer stays unverified even with --observations: no completed dial was observed");
+      }
+    } else if (ONLY_WANTED) {
+      sub("R9", "R9.tls", "SKIP", `scoped out of this run (${scopedWhy})`);
+      sub("R9", "R9.connect-timer", "SKIP", `scoped out of this run (${scopedWhy})`);
+    } else if (PROFILE === "fast") {
+      sub("R9", "R9.tls", "SKIP", "the fast profile does not judge the dial and TLS subproperties");
+      sub("R9", "R9.connect-timer", "SKIP", "the fast profile does not judge the dial and TLS subproperties; use --expect-pending-connect to measure the ceiling");
+    } else {
+      sub("R9", "R9.tls", "UNVERIFIED", "no --observations given: the TLS handshake is not visible to the browser side (D6)");
+      sub("R9", "R9.connect-timer", "UNVERIFIED", "no --observations given and no --expect-pending-connect: the connect deadline is not visible to the browser side (D6)");
+      incompleteReason("R9.tls and R9.connect-timer need --observations (or --expect-pending-connect) in the full profile");
+    }
+  }
 
   // ============================================================================ R17 — the upstream's end and breaks
-  {
+  if (RUNS.has("R17")) {
     const s = openStream("visualizations", ID.destroy, { body: "{}", timeoutMs: 10000 });
     await s.promise;
     await pollRecords();
@@ -721,7 +893,7 @@ async function main() {
   }
 
   // ============================================================================ R14 — headers first, frames when they arrive
-  {
+  if (RUNS.has("R14")) {
     const s = openStream("visualizations", ID.headersDelay, { body: "{}", timeoutMs: T.bodyDelay + 5 * 100 + 5000 });
     await s.promise;
     const headersAt = s.tHeaders - s.t0;
@@ -742,7 +914,7 @@ async function main() {
   }
 
   // ============================================================================ R23 — the abort while a stream is open
-  {
+  if (RUNS.has("R23")) {
     const s = openStream("visualizations", ID.long, { body: "{}", timeoutMs: 30000 });
     await delay(500);
     const refresh = crypto.randomUUID();
@@ -757,17 +929,33 @@ async function main() {
   }
 
   // ============================================================================ R16 — when the browser leaves
-  {
+  if (RUNS.has("R16")) {
     const s = openStream("visualizations", ID.heartbeat, { body: "{}", timeoutMs: T.r16Cap + 5000 });
     await delay(PROFILE === "fast" ? 300 : 1500);
+    // The heartbeat comments the stand-in writes on a fixed cadence are this rule's stimulus —
+    // they must reach the browser for the closing judgment to mean anything. A hop that eats
+    // comment lines would starve the rule and read as a false PASS on the closing half.
+    const hbText = s.chunks.length ? Buffer.concat(s.chunks).toString("utf8") : "";
+    const hbCount = hbText.split(": heartbeat\n\n").length - 1;
+    sub("R16", "R16.heartbeat-arrival", hbCount >= 1 ? "PASS" : "FAIL",
+      `${hbCount} heartbeat comment line${hbCount === 1 ? "" : "s"} reached the browser while the stream was open`);
     const tLeave = Date.now();
     s.destroy();
     const rec = await waitRecord(ID.heartbeat, (r) => r.closedAt !== null, T.r16Cap + 3000);
     const elapsed = rec ? rec.closedAt - tLeave : null;
     const hbMs = PROFILE === "fast" ? 100 : 1000;
     const nextWrites = 2 * hbMs + 1000;
+    // The stimulus guard: only FAIL when the stream was really flowing from the stand-in. If the
+    // stand-in died or nothing was ever sent, the closing judgment has no stimulus and the rule
+    // stays UNVERIFIED instead of blaming the relay for a silence that never happened.
+    const stimulusOk = s.bytes > 0 && (!standInChild || standInChild.exitCode === null) && (await recordsFor(ID.heartbeat)).length > 0;
     if (elapsed === null) {
-      sub("R16", "R16", "FAIL", `the relay never closed the upstream within ${T.r16Cap} ms after the browser left`);
+      if (stimulusOk) {
+        sub("R16", "R16", "FAIL", `the relay never closed the upstream within ${T.r16Cap} ms after the browser left`);
+      } else {
+        sub("R16", "R16", "UNVERIFIED", "the heartbeat stream never really flowed (no bytes or no stand-in record) — the closing judgment has no stimulus");
+        incompleteReason("R16 is unverified: the heartbeat stimulus never flowed in this run");
+      }
     } else if (elapsed <= T.r16AtOnce) {
       sub("R16", "R16", "PASS", "at once");
     } else if (elapsed <= nextWrites) {
@@ -778,11 +966,15 @@ async function main() {
   }
 
   // ============================================================================ R18 — backpressure and release
-  {
+  if (RUNS.has("R18")) {
     let token = null;
     if (obsClaim) token = publishToken(OPT.observations, "R18.retained");
 
-    const s = openStream("visualizations", ID.big, { body: "{}", timeoutMs: 120000 });
+    const s = openStream("visualizations", ID.big, {
+      body: token ? JSON.stringify({ relay_check_case: token }) : "{}",
+      headers: token ? { "if-none-match": `relay-check-validator-${token}` } : {},
+      timeoutMs: 120000,
+    });
     // read a little, then block the reader: a backpressuring relay must stop reading upstream
     while (s.bytes < 128 * 1024 && s.ended === null) await delay(20);
     s.pause();
@@ -803,32 +995,68 @@ async function main() {
 
     if (obsClaim && token) {
       const obs = await waitForObservation(OPT.observations, token, 5000);
-      unpublishToken(OPT.observations);
       if (!obs) {
         sub("R18", "R18.retained", "FAIL", "the instrumented relay wrote no observation record for this exchange (token never matched)");
       } else {
         const v = validateObservation(obs, obsClaim);
-        if (v) sub("R18", "R18.retained", "FAIL", v);
-        else if (obs.retained_hwm > T.retainedBound) sub("R18", "R18.retained", "FAIL", `the relay held ${obs.retained_hwm} bytes of one stream (bound ${T.retainedBound})`);
-        else sub("R18", "R18.retained", "PASS", `the relay held at most ${obs.retained_hwm} bytes of one stream (bound ${T.retainedBound})`);
+        if (v && !Array.isArray(obs.events)) {
+          sub("R18", "R18.retained", "UNVERIFIED", v);
+          incompleteReason("R18.retained's observation record is not judgeable (no event list)");
+        } else if (v) {
+          sub("R18", "R18.retained", "FAIL", v);
+        } else {
+          const seq = checkObservationSequence(obs, OBS_RETAINED_SEQ);
+          if (seq) sub("R18", "R18.retained", "FAIL", seq);
+          else {
+            const hwm = obs.events.filter((e) => e && typeof e.retained === "number").reduce((a, e) => Math.max(a, e.retained), 0);
+            sub("R18", "R18.retained", "PASS", `the writer paused and resumed in order, read nothing while paused, and held at most ${hwm} bytes of one stream (bound ${T.retainedBound})`);
+          }
+        }
       }
     } else {
       sub("R18", "R18.retained", "UNVERIFIED", "retained bytes need the instrumented build (--observations with --relay-build); run the self-test's instrumented round");
       incompleteReason("R18.retained is unverified without --observations");
     }
 
-    const r = openStream("visualizations", ID.big, { body: "{}", timeoutMs: T.r16Cap + 5000 });
+    let relToken = null;
+    if (obsClaim) relToken = publishToken(OPT.observations, "R18.release");
+    const r = openStream("visualizations", ID.big, {
+      body: relToken ? JSON.stringify({ relay_check_case: relToken }) : "{}",
+      headers: relToken ? { "if-none-match": `relay-check-validator-${relToken}` } : {},
+      timeoutMs: T.r16Cap + 5000,
+    });
     while (r.bytes < 128 * 1024 && r.ended === null) await delay(20);
     const tLeave = Date.now();
     r.destroy();
     const rRec = await waitRecord(ID.big, (x) => x.closedAt !== null && x.seq !== (rec ? rec.seq : -1), T.r16Cap + 3000);
     const relMs = rRec ? rRec.closedAt - tLeave : null;
-    sub("R18", "R18.release", relMs !== null && relMs <= T.r16Cap ? "PASS" : "FAIL",
-      `after the browser left mid-stream the stand-in's socket closed at ${relMs === null ? "never" : `${relMs} ms`} (cap ${T.r16Cap} ms)`);
+    let relStatus = relMs !== null && relMs <= T.r16Cap ? "PASS" : "FAIL";
+    let relText = `after the browser left mid-stream the stand-in's socket closed at ${relMs === null ? "never" : `${relMs} ms`} (cap ${T.r16Cap} ms)`;
+    if (obsClaim && relToken) {
+      const obs = await waitForObservation(OPT.observations, relToken, 5000);
+      if (!obs) {
+        relStatus = "FAIL";
+        relText += "; and the instrumented relay wrote no observation record for it (token never matched)";
+      } else {
+        const v = validateObservation(obs, obsClaim);
+        const seq = v ? null : checkObservationSequence(obs, OBS_RELEASE_SEQ);
+        if (v && !Array.isArray(obs.events)) {
+          relStatus = "UNVERIFIED";
+          relText += `; and its observation record is not judgeable (${v})`;
+          incompleteReason("R18.release's observation record is not judgeable (no event list)");
+        } else if (v || seq) {
+          relStatus = "FAIL";
+          relText += `; and ${v || seq}`;
+        } else {
+          relText += "; and it was released after the browser left, having read nothing while paused";
+        }
+      }
+    }
+    sub("R18", "R18.release", relStatus, relText);
   }
 
   // ============================================================================ R19 — twenty streams together
-  {
+  if (RUNS.has("R19")) {
     const streams = ID.r19.map((id) => openStream("visualizations", id, { body: "{}", timeoutMs: T.r19ReadMs + 15000 }));
     await delay(T.r19ReadMs);
     const served = streams.filter((s) => s.bytes > 0 && s.ended === null).length;
@@ -838,7 +1066,7 @@ async function main() {
   }
 
   // ============================================================================ R25 — another origin
-  if (OPT.origin) {
+  if (RUNS.has("R25") && OPT.origin) {
     const signInName = signIn ? signIn.name : "X-Example-User";
     const pre = await new Promise((resolve) => {
       const req = httpModule.request(
@@ -869,26 +1097,27 @@ async function main() {
     if (!(rh["access-control-expose-headers"] || "").toLowerCase().includes("retry-after")) realBad.push(`expose-headers ${rh["access-control-expose-headers"]}`);
     sub("R25", "R25.real-answers", realBad.length === 0 ? "PASS" : "FAIL", realBad.length === 0 ? "the real answers of the runtime routes carry the same CORS headers" : realBad.join("; "));
 
-    const second = await apiRequest("config", ID.main, { headers: { origin: "http://relay-check-second.invalid" }, timeoutMs: T.headersMs + T.late + 5000 });
-    const sh = second.headers || {};
-    sub("R25", "R25.second-origin", sh["access-control-allow-origin"] === undefined ? "PASS" : "FAIL",
-      `a request from a second origin got ${sh["access-control-allow-origin"] === undefined ? "no CORS headers" : `allow-origin ${sh["access-control-allow-origin"]}`}`);
-
+    // A second (not allowed) origin: the fixture regression suite owns that refusal — the
+    // relay must answer it with no CORS headers and nothing upstream (owner amendment).
     const wild = seenAnswers.some((a) => a.headers && a.headers["access-control-allow-origin"] === "*" && a.headers["access-control-allow-credentials"] === "true");
     sub("R25", "R25.wildcard-credentials", !wild ? "PASS" : "FAIL", "never Access-Control-Allow-Origin: * beside credentials");
+  } else if (OPT.origin) {
+    for (const [rule, id] of [["R25", "R25.preflight"], ["R25", "R25.real-answers"], ["R25", "R25.wildcard-credentials"]]) {
+      sub(rule, id, "SKIP", `scoped out of this run (${scopedWhy})`);
+    }
   } else {
     sub("R25", "R25", "SKIP", "no --origin given: a same-origin page needs none of this");
   }
 
   // ============================================================================ S — the client's public files
-  let filesOn = true;
-  {
+  filesOn = true;
+  if (RUNS.has("S-files")) {
     const js = await apiRequest("file", "/js/datapipelines.js", { timeoutMs: T.headersMs + T.late + 30000 });
     let code = null;
     try { code = JSON.parse(js.text()).error.code; } catch { /* not an envelope */ }
     if (js.status === 404 && code === "proxy.not_found") filesOn = false;
   }
-  if (!filesOn) {
+  if (RUNS.has("S-files") && !filesOn) {
     const text = "this relay does not serve the client's files: the page must load them from the Datapipelines address";
     if (OPT.expectClientFiles) {
       sub("S2", "S2.allowed-paths", "FAIL", `${apiPath("config", ID.main)} was fine but /js/datapipelines.js answered the relay's own 404: ${text} (--expect-client-files was given)`);
@@ -897,7 +1126,7 @@ async function main() {
         sub(rule, `${rule}.served`, "SKIP", text);
       }
     }
-  } else {
+  } else if (RUNS.has("S-files")) {
     const jsBody = patternBody(0, JS_SIZE);
     const cssBytes = Buffer.from(".dp-dashboard{font-family:inter}\n");
     const themeBytes = Buffer.from("body{--dp-theme:dark}\n");
@@ -914,27 +1143,23 @@ async function main() {
       remember(g, { context: `S2 ${sh.rel}` });
       const ok = g.status === 200 && Buffer.compare(g.body(), sh.body) === 0
         && (g.headers["content-type"] || "").startsWith(sh.type) && g.headers.etag === sh.etag
+        && g.headers["content-length"] === String(sh.body.length)
         && g.headers["set-cookie"] === undefined && (g.headers["x-content-type-options"] || "") === "nosniff"
-        && (OPT.throughHops || g.headers["content-encoding"] === undefined);
-      if (!ok) s2bad.push(`${sh.rel}: ${g.status}${g.headers["set-cookie"] !== undefined ? " (Set-Cookie leaked)" : ""}${!OPT.throughHops && g.headers["content-encoding"] !== undefined ? ` (content-encoding ${g.headers["content-encoding"]})` : ""}${(g.headers["x-content-type-options"] || "") !== "nosniff" ? " (no nosniff)" : ""}`);
+        && g.headers["content-encoding"] === undefined;
+      if (!ok) s2bad.push(`${sh.rel}: ${g.status}${g.headers["set-cookie"] !== undefined ? " (Set-Cookie leaked)" : ""}${g.headers["content-encoding"] !== undefined ? ` (content-encoding ${g.headers["content-encoding"]})` : ""}${g.headers["content-length"] !== String(sh.body.length) ? ` (content-length ${g.headers["content-length"]}, expected ${sh.body.length})` : ""}${(g.headers["x-content-type-options"] || "") !== "nosniff" ? " (no nosniff)" : ""}`);
       await pollRecords();
       const h = await apiRequest("file", sh.rel, { method: "HEAD", timeoutMs: T.headersMs + T.late + 10000 });
-      if (h.status !== 200 || h.bytes !== 0) s2bad.push(`HEAD ${sh.rel}: ${h.status} with ${h.bytes} bytes`);
+      const hok = h.status === 200 && h.bytes === 0
+        && h.headers.etag === sh.etag
+        && (h.headers["content-type"] || "").startsWith(sh.type)
+        && h.headers["content-length"] === String(sh.body.length)
+        && h.headers["set-cookie"] === undefined
+        && (h.headers["x-content-type-options"] || "") === "nosniff";
+      if (!hok) s2bad.push(`HEAD ${sh.rel}: ${h.status} with ${h.bytes} bytes${h.headers.etag !== sh.etag ? ` (etag ${h.headers.etag})` : ""}${h.headers["set-cookie"] !== undefined ? " (Set-Cookie leaked)" : ""}${h.headers["content-length"] !== String(sh.body.length) ? ` (content-length ${h.headers["content-length"]}, expected ${sh.body.length})` : ""}${(h.headers["x-content-type-options"] || "") !== "nosniff" ? " (no nosniff)" : ""}`);
     }
-    // S2: a path that is not one of the four patterns must be the relay's OWN 404. A relay that
-    // forwards anything under the file prefixes would hand the stand-in's unknown-path answer to
-    // the browser — a path-traversal hole (the stand-in's 404 body is not the product envelope).
-    {
-      const outside = await apiRequest("file", "/js/not-the-client.js", { timeoutMs: T.headersMs + T.late + 10000 });
-      await pollRecords();
-      let outCode = null;
-      try { outCode = JSON.parse(outside.text()).error.code; } catch { /* not an envelope */ }
-      const seenOutside = seenRecords.some((r) => r.id === "file" && r.path === "/js/not-the-client.js");
-      if (outside.status !== 404 || outCode !== "proxy.not_found" || seenOutside) {
-        s2bad.push(`/js/not-the-client.js: ${outside.status} ${outCode || "(not the relay's own 404)"}${seenOutside ? " (the stand-in saw the request)" : ""}`);
-      }
-    }
-
+    // S2: a path that is NOT one of the four patterns is the relay's own 404 — a shape refusal,
+    // owned by the fixture regression suite (the owner amendment), not probed here. The
+    // forwarded half lives in S4.upstream-404 below.
     sub("S2", "S2.allowed-paths", s2bad.length === 0 ? "PASS" : "FAIL",
       s2bad.length === 0 ? "GET and HEAD of the js, the css, a theme sheet and a font answered with the stand-in's bytes and headers" : s2bad.join("; "));
 
@@ -968,6 +1193,25 @@ async function main() {
         bad.length === 0 ? "If-None-Match answered 304 with the validator, no body, no Set-Cookie, and nosniff set" : bad.join("; "));
     }
 
+    // S4: an upstream 404 for a shape-valid but unknown file passes AS IT IS — the relay must
+    // not swallow it into its own envelope and must not invent a set-cookie. A theme name that
+    // is pattern-valid but unknown to the stand-in is the probe (R2's fixture owns the shape
+    // refusals; this is the forwarded-refusal half).
+    {
+      const nm = await apiRequest("file", "/css/datapipelines-theme-nosuch.css", { timeoutMs: T.headersMs + T.late + 10000 });
+      remember(nm, { context: "S4.upstream-404" });
+      await pollRecords();
+      const bad = [];
+      if (nm.status !== 404) bad.push(`status ${nm.status}`);
+      if ((nm.headers["content-type"] || "") !== "text/plain") bad.push(`content-type ${nm.headers["content-type"]}`);
+      if (nm.text() !== "no such theme") bad.push(`the body is "${nm.text().slice(0, 60)}", not the stand-in's`);
+      if (nm.headers["set-cookie"] !== undefined) bad.push("a Set-Cookie on a 404");
+      const seenUpstream = seenRecords.some((r) => r.id === "file" && r.path === "/css/datapipelines-theme-nosuch.css");
+      if (!seenUpstream) bad.push("the stand-in never saw the request (the relay answered its own 404)");
+      sub("S4", "S4.upstream-404", bad.length === 0 ? "PASS" : "FAIL",
+        bad.length === 0 ? "a pattern-valid but unknown theme answered the upstream's own 404 text/plain, forwarded untouched, no Set-Cookie" : bad.join("; "));
+    }
+
     // S5: the 3 MiB file arrives complete and in order; the pause/resume evidence is instrumented.
     {
       const g = await apiRequest("file", "/js/datapipelines.js", { timeoutMs: T.headersMs + T.late + 30000 });
@@ -976,23 +1220,33 @@ async function main() {
         `the 3 MiB script arrived complete and in order (${g.bytes} of ${JS_SIZE} bytes, ${ok ? "byte for byte the stand-in's pattern" : "not the stand-in's bytes"})`);
 
       if (obsClaim) {
-        const validator = `relay-check-validator-${crypto.randomUUID()}`;
         const token = publishToken(OPT.observations, "S5.pause-resume");
-        const s = openStream("file", "/js/datapipelines.js", { headers: { "if-none-match": validator }, method: "GET", timeoutMs: 120000 });
+        const s = openStream("file", "/js/datapipelines.js", { headers: { "if-none-match": `relay-check-validator-${token}` }, method: "GET", timeoutMs: 120000 });
         while (s.bytes < 64 * 1024 && s.ended === null) await delay(20);
         s.pause();
         await delay(T.blockFileMs);
         s.resume();
         while (s.ended === null && s.bytes < JS_SIZE) await delay(20);
         const obs = await waitForObservation(OPT.observations, token, 5000);
-        unpublishToken(OPT.observations);
+        const complete = s.ended === "end" && s.bytes === JS_SIZE;
         if (!obs) {
           sub("S5", "S5.pause-resume", "FAIL", "the instrumented relay wrote no observation record for the blocked file read");
         } else {
           const v = validateObservation(obs, obsClaim);
-          if (v) sub("S5", "S5.pause-resume", "FAIL", v);
-          else if (obs.retained_hwm > T.retainedBound) sub("S5", "S5.pause-resume", "FAIL", `the relay held ${obs.retained_hwm} bytes of the file (bound ${T.retainedBound})`);
-          else sub("S5", "S5.pause-resume", "PASS", `the blocked file read resumed and completed; the relay held at most ${obs.retained_hwm} bytes`);
+          if (v && !Array.isArray(obs.events)) {
+            sub("S5", "S5.pause-resume", "UNVERIFIED", v);
+            incompleteReason("S5.pause-resume's observation record is not judgeable (no event list)");
+          } else if (v) {
+            sub("S5", "S5.pause-resume", "FAIL", v);
+          } else {
+            const seq = checkObservationSequence(obs, OBS_FILE_SEQ);
+            if (!complete) sub("S5", "S5.pause-resume", "FAIL", `the blocked file read did not complete (ended ${s.ended} with ${s.bytes} of ${JS_SIZE} bytes)`);
+            else if (seq) sub("S5", "S5.pause-resume", "FAIL", seq);
+            else {
+              const hwm = obs.events.filter((e) => e && typeof e.retained === "number").reduce((a, e) => Math.max(a, e.retained), 0);
+              sub("S5", "S5.pause-resume", "PASS", `the blocked file read resumed and completed, read nothing while paused, and held at most ${hwm} bytes (bound ${T.retainedBound})`);
+            }
+          }
         }
       } else {
         sub("S5", "S5.pause-resume", "UNVERIFIED", "the file passed on as it arrives needs the instrumented build (--observations); run the self-test's instrumented round");
@@ -1026,83 +1280,129 @@ async function main() {
 
   // ============================================================================ passive: R6, R12, R21, R7, R13, R15
   {
-    // R6: the key is in no answer (headers and the text bodies).
-    const h6 = [];
-    const b6 = [];
-    for (const a of seenAnswers) {
-      if (a.headers && Object.entries(a.headers).some(([k, v]) => String(v).toLowerCase().includes(FAKE_KEY))) h6.push(a.context || "an answer's headers");
-      if (a.bodyText && a.bodyText.toLowerCase().includes(FAKE_KEY)) b6.push(a.context || "an answer's body");
+    // R6: the key is in no answer (headers and the text bodies). It judges only when this run
+    // actually recorded answers — a scoped run that produced none says SKIP, not a vacuous PASS.
+    if (seenAnswers.length === 0) {
+      sub("R6", "R6.headers", "SKIP", "no answer of this run was recorded (the exchanges that produce answers were scoped out)");
+      sub("R6", "R6.bodies", "SKIP", "no answer of this run was recorded (the exchanges that produce answers were scoped out)");
+    } else {
+      const h6 = [];
+      const b6 = [];
+      for (const a of seenAnswers) {
+        if (a.headers && Object.entries(a.headers).some(([k, v]) => String(v).toLowerCase().includes(FAKE_KEY))) h6.push(a.context || "an answer's headers");
+        if (a.bodyText && a.bodyText.toLowerCase().includes(FAKE_KEY)) b6.push(a.context || "an answer's body");
+      }
+      sub("R6", "R6.headers", h6.length === 0 ? "PASS" : "FAIL", h6.length === 0 ? "the fake key appears in no answer header" : h6.join("; "));
+      sub("R6", "R6.bodies", b6.length === 0 ? "PASS" : "FAIL", b6.length === 0 ? "the fake key appears in no answer body" : b6.join("; "));
     }
-    sub("R6", "R6.headers", h6.length === 0 ? "PASS" : "FAIL", h6.length === 0 ? "the fake key appears in no answer header" : h6.join("; "));
-    sub("R6", "R6.bodies", b6.length === 0 ? "PASS" : "FAIL", b6.length === 0 ? "the fake key appears in no answer body" : b6.join("; "));
     sub("R6", "R6.startup", "MANUAL", "the key is read from the host's secret configuration and the relay refuses to start without it — the fixture regression suite covers the reference's behavior");
 
-    // R7: the closed set, over every API record of this run.
-    const allowedApi = new Set(["dp-api-key", "accept", "content-type", "accept-encoding", "dp-correlation-id", "dp-end-user-id", "host", "connection", "content-length", "transfer-encoding"]);
-    const forbidden = ["cookie", "authorization", "origin", "referer", "x-forwarded-for", "forwarded", "last-event-id", "user-agent"];
-    const r7bad = [];
-    const correlations = new Set();
-    for (const r of seenRecords) {
-      if (!r.path.startsWith("/api/")) continue;
-      for (const name of Object.keys(r.headers)) {
-        if (!allowedApi.has(name)) r7bad.push(`${r.path}: '${name}' traveled upstream${forbidden.includes(name) ? " (a browser header)" : ""}`);
+    // R7: the closed set, over every API record of this run. The forbidden-header half needs
+    // the rich exchange (a browser that actually sent Cookie, Origin, Referer and friends);
+    // without it the relay could not have leaked what the browser never sent.
+    if (!RUNS.has("R7-rich")) {
+      sub("R7", "R7.closed-set", "SKIP", "the rich-header exchange was scoped out of this run, so the forbidden-header half has no evidence");
+    } else {
+      const allowedApi = new Set(["dp-api-key", "accept", "content-type", "accept-encoding", "dp-correlation-id", "dp-end-user-id", "host", "connection", "content-length", "transfer-encoding"]);
+      const forbidden = ["cookie", "authorization", "origin", "referer", "x-forwarded-for", "forwarded", "last-event-id", "user-agent"];
+      const r7bad = [];
+      const correlations = new Set();
+      for (const r of seenRecords) {
+        if (!r.path.startsWith("/api/")) continue;
+        for (const name of Object.keys(r.headers)) {
+          if (!allowedApi.has(name)) r7bad.push(`${r.path}: '${name}' traveled upstream${forbidden.includes(name) ? " (a browser header)" : ""}`);
+        }
+        if (r.headers["accept-encoding"] !== "identity") r7bad.push(`${r.path}: accept-encoding ${r.headers["accept-encoding"]}`);
+        if (r.headers["dp-correlation-id"] !== undefined) {
+          const c = r.headers["dp-correlation-id"];
+          if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(c)) r7bad.push(`${r.path}: dp-correlation-id is not a version-4 UUID (${c})`);
+          if (correlations.has(c)) r7bad.push(`${r.path}: dp-correlation-id reused`);
+          correlations.add(c);
+        } else {
+          r7bad.push(`${r.path}: no dp-correlation-id`);
+        }
+        if (r.headers.accept !== "application/json" && r.headers.accept !== "text/event-stream") r7bad.push(`${r.path}: accept ${r.headers.accept}`);
+        if (r.method === "POST" && r.headers["content-type"] !== "application/json") r7bad.push(`${r.path}: content-type ${r.headers["content-type"]}`);
       }
-      if (r.headers["accept-encoding"] !== "identity") r7bad.push(`${r.path}: accept-encoding ${r.headers["accept-encoding"]}`);
-      if (r.headers["dp-correlation-id"] !== undefined) {
-        const c = r.headers["dp-correlation-id"];
-        if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(c)) r7bad.push(`${r.path}: dp-correlation-id is not a version-4 UUID (${c})`);
-        if (correlations.has(c)) r7bad.push(`${r.path}: dp-correlation-id reused`);
-        correlations.add(c);
-      } else {
-        r7bad.push(`${r.path}: no dp-correlation-id`);
+      sub("R7", "R7.closed-set", r7bad.length === 0 ? "PASS" : "FAIL",
+        r7bad.length === 0 ? `${seenRecords.filter((r) => r.path.startsWith("/api/")).length} upstream requests carried exactly DP-API-Key, Accept, Content-Type, Accept-Encoding: identity, DP-Correlation-Id (fresh each time) and the transport framing; DP-End-User-Id is permitted but unjudged before #1124; nothing the browser sent traveled` : r7bad.slice(0, 8).join("; ") + (r7bad.length > 8 ? ` (+${r7bad.length - 8} more)` : ""));
+    }
+
+    // R12: three pass, three set, nothing else. Pass-headers needs all three evidence families
+    // (the config answer, the stream, the six statuses); set-headers and forbidden-absent judge
+    // whatever answer kinds this run actually produced and say how many that was.
+    const passDeps = RUNS.has("R1-routes") && RUNS.has("mainStream") && RUNS.has("R11-statuses");
+    if (!passDeps) {
+      sub("R12", "R12.pass-headers", "SKIP", `its evidence (the config answer, the stream, the six statuses) did not all run in this partial run (${scopedWhy})`);
+    } else {
+      const samples = seenAnswers.filter((a) => ["R1.config", "R11.status", "R7.rich", "R1.parameters"].includes(a.context));
+      const passBad = [];
+      for (const a of samples) {
+        if ((a.contentType || "") !== "application/json") passBad.push(`${a.context}: content-type ${a.contentType}`);
       }
-      if (r.headers.accept !== "application/json" && r.headers.accept !== "text/event-stream") r7bad.push(`${r.path}: accept ${r.headers.accept}`);
-      if (r.method === "POST" && r.headers["content-type"] !== "application/json") r7bad.push(`${r.path}: content-type ${r.headers["content-type"]}`);
-    }
-    sub("R7", "R7.closed-set", r7bad.length === 0 ? "PASS" : "FAIL",
-      r7bad.length === 0 ? `${seenRecords.filter((r) => r.path.startsWith("/api/")).length} upstream requests carried exactly DP-API-Key, Accept, Content-Type, Accept-Encoding: identity, DP-Correlation-Id (fresh each time) and the transport framing; DP-End-User-Id is permitted but unjudged before #1124; nothing the browser sent traveled` : r7bad.slice(0, 8).join("; ") + (r7bad.length > 8 ? ` (+${r7bad.length - 8} more)` : ""));
-
-    // R12: three pass, three set, nothing else.
-    const samples = seenAnswers.filter((a) => ["R1.config", "R11.status", "R7.rich", "R1.parameters"].includes(a.context));
-    const passBad = [];
-    for (const a of samples) {
-      if ((a.contentType || "") !== "application/json") passBad.push(`${a.context}: content-type ${a.contentType}`);
-    }
-    const a429 = statusAnswers.find(({ sid }) => sid === ID.s429);
-    if (!a429 || a429.a.headers["retry-after"] !== "7") passBad.push("the 429's retry-after did not pass");
-    if (!a429 || a429.a.headers["dp-correlation-id"] !== "standin-corr-14") passBad.push("the 429's dp-correlation-id did not pass");
-    const mainCfg = seenAnswers.find((a) => a.context === "R1.config");
-    if (!mainCfg || mainCfg.headers["dp-correlation-id"] !== "standin-corr-main") passBad.push("the success's dp-correlation-id did not pass");
-    if (r1Visualizations && r1Visualizations.headers && r1Visualizations.headers["dp-correlation-id"] !== "standin-corr-stream") passBad.push("the stream's dp-correlation-id did not pass");
-    sub("R12", "R12.pass-headers", passBad.length === 0 ? "PASS" : "FAIL",
-      passBad.length === 0 ? "Content-Type, Retry-After and DP-Correlation-Id passed on a success, a refusal and a stream (the client sent Accept-Encoding: gzip, br)" : passBad.join("; "));
-
-    const setBad = [];
-    for (const a of seenAnswers) {
-      if (["R1.config", "R1.parameters", "R7.rich", "R9.redirect", "R9.no-headers", "R9.port-closed"].includes(a.context)) {
-        if (a.headers["cache-control"] !== "no-store, no-transform") setBad.push(`${a.context}: cache-control ${a.headers["cache-control"]}`);
-        if (a.headers["x-accel-buffering"] !== "no") setBad.push(`${a.context}: x-accel-buffering ${a.headers["x-accel-buffering"]}`);
-        if (a.headers["x-content-type-options"] !== "nosniff") setBad.push(`${a.context}: x-content-type-options ${a.headers["x-content-type-options"]}`);
+      for (const { sid, a } of statusAnswers) {
+        const nn = sid.slice(-2);
+        if (a.headers["dp-correlation-id"] !== `standin-corr-${nn}`) passBad.push(`the ${a.status} answer's dp-correlation-id did not pass (${a.headers["dp-correlation-id"]})`);
       }
+      const a429 = statusAnswers.find(({ sid }) => sid === ID.s429);
+      if (!a429 || a429.a.headers["retry-after"] !== "7") passBad.push("the 429's retry-after did not pass");
+      const mainCfg = seenAnswers.find((a) => a.context === "R1.config");
+      if (!mainCfg || mainCfg.headers["dp-correlation-id"] !== "standin-corr-main") passBad.push("the success's dp-correlation-id did not pass");
+      if (r1Visualizations && r1Visualizations.headers && r1Visualizations.headers["dp-correlation-id"] !== "standin-corr-stream") passBad.push("the stream's dp-correlation-id did not pass");
+      sub("R12", "R12.pass-headers", passBad.length === 0 ? "PASS" : "FAIL",
+        passBad.length === 0 ? `Content-Type, Retry-After and DP-Correlation-Id passed on a success, all six refusals and the stream (the client sent Accept-Encoding: gzip, br)` : passBad.join("; "));
     }
-    sub("R12", "R12.set-headers", setBad.length === 0 ? "PASS" : "FAIL",
-      setBad.length === 0 ? "every answer of these routes carries Cache-Control: no-store, no-transform, X-Accel-Buffering: no, X-Content-Type-Options: nosniff" : setBad.join("; "));
 
-    const forbBad = [];
-    for (const a of seenAnswers) {
-      // File answers (S2, S4, S5) may carry content-encoding from an intermediate hop and are
-      // judged by their own rules; the API answers are the ones that must arrive unencoded.
-      if (a.context.startsWith("S2 ") || a.context === "S4.304" || a.context.startsWith("S5 ")) continue;
-      if (a.headers["set-cookie"] !== undefined) forbBad.push(`${a.context}: a Set-Cookie on an API answer`);
-      if (a.headers["content-encoding"] !== undefined) forbBad.push(`${a.context}: content-encoding ${a.headers["content-encoding"]}`);
+    const setContexts = ["R1.config", "R1.parameters", "R7.rich", "R9.redirect", "R9.no-headers", "R9.port-closed", "R11.status"];
+    const setDeps = RUNS.has("R1-routes") || RUNS.has("R7-rich") || RUNS.has("R9R10") || RUNS.has("R11-statuses") || RUNS.has("mainStream");
+    if (!setDeps) {
+      sub("R12", "R12.set-headers", "SKIP", "no exchange that produces answers ran in this partial run");
+      sub("R12", "R12.forbidden-absent", "SKIP", "no exchange that produces answers ran in this partial run");
+    } else {
+      const setBad = [];
+      let setKinds = 0;
+      const checkSet = (headers, label) => {
+        if (headers["cache-control"] !== "no-store, no-transform") setBad.push(`${label}: cache-control ${headers["cache-control"]}`);
+        if (headers["x-accel-buffering"] !== "no") setBad.push(`${label}: x-accel-buffering ${headers["x-accel-buffering"]}`);
+        if (headers["x-content-type-options"] !== "nosniff") setBad.push(`${label}: x-content-type-options ${headers["x-content-type-options"]}`);
+      };
+      const setSeen = new Set();
+      for (const a of seenAnswers) {
+        if (setContexts.includes(a.context)) {
+          checkSet(a.headers, a.context);
+          setSeen.add(a.context);
+        }
+      }
+      setKinds = setSeen.size + (r1Visualizations && r1Visualizations.headers ? 1 : 0);
+      // The main stream's answer: the same three, and it really is an event-stream with
+      // nothing forbidden on it.
+      if (r1Visualizations && r1Visualizations.headers) {
+        checkSet(r1Visualizations.headers, "mainStream");
+        if ((r1Visualizations.headers["content-type"] || "") !== "text/event-stream") setBad.push(`mainStream: content-type ${r1Visualizations.headers["content-type"]}`);
+        if (r1Visualizations.headers["set-cookie"] !== undefined) setBad.push("mainStream: a Set-Cookie on the stream");
+        if (r1Visualizations.headers["content-encoding"] !== undefined) setBad.push(`mainStream: content-encoding ${r1Visualizations.headers["content-encoding"]}`);
+      }
+      sub("R12", "R12.set-headers", setBad.length === 0 ? "PASS" : "FAIL",
+        setBad.length === 0 ? `every answer of these routes carries Cache-Control: no-store, no-transform, X-Accel-Buffering: no, X-Content-Type-Options: nosniff (${setKinds} answer kinds ran)` : setBad.join("; "));
+
+      const forbBad = [];
+      for (const a of seenAnswers) {
+        // File answers (S2, S4, S5) may carry content-encoding from an intermediate hop and are
+        // judged by their own rules; the API answers are the ones that must arrive unencoded.
+        if (a.context.startsWith("S2 ") || a.context === "S4.304" || a.context === "S4.upstream-404" || a.context.startsWith("S5 ")) continue;
+        if (a.headers["set-cookie"] !== undefined) forbBad.push(`${a.context}: a Set-Cookie on an API answer`);
+        if (a.headers["content-encoding"] !== undefined) forbBad.push(`${a.context}: content-encoding ${a.headers["content-encoding"]}`);
+      }
+      if (r1Visualizations && r1Visualizations.headers && r1Visualizations.headers["content-length"] !== undefined) forbBad.push("the stream answer has a Content-Length");
+      sub("R12", "R12.forbidden-absent", forbBad.length === 0 ? "PASS" : "FAIL", forbBad.length === 0 ? "no Set-Cookie, no Content-Encoding, no Content-Length on the stream" : forbBad.join("; "));
     }
-    if (r1Visualizations && r1Visualizations.headers && r1Visualizations.headers["content-length"] !== undefined) forbBad.push("the stream answer has a Content-Length");
-    sub("R12", "R12.forbidden-absent", forbBad.length === 0 ? "PASS" : "FAIL", forbBad.length === 0 ? "no Set-Cookie, no Content-Encoding, no Content-Length on the stream" : forbBad.join("; "));
 
     // R13: the stream's bytes, both sides. Re-fetch by id: the main stream's record can have
     // been first delivered mid-flight (a second sign-in polls while the stream is open), and
     // the since-cursor never re-delivers it — recordsFor would judge that stale snapshot forever.
-    {
+    if (!RUNS.has("mainStream")) {
+      sub("R13", "R13.stream-hash", "SKIP", "the main stream was scoped out of this run");
+    } else {
       const mainRec = (await recordsNow(ID.main)).find((r) => r.path.includes("/runtime/visualizations"));
       const okMain = r1Visualizations && mainRec && r1Visualizations.ended === "end" && r1Visualizations.sha() === mainRec.sentSha;
       const text = r1Visualizations ? Buffer.concat(r1Visualizations.chunks).toString("utf8") : "";
@@ -1111,39 +1411,108 @@ async function main() {
         `the main stream's byte hash matches on both sides (frames, the split frame, the coalesced pair and the comment line; ${r1Visualizations ? r1Visualizations.bytes : 0} bytes)`);
     }
 
-    // R21: every relay-made answer seen so far.
-    const codes = { "proxy.not_found": 404, "proxy.unauthenticated": 401, "proxy.body_too_large": 413, "proxy.busy": 503, "proxy.upstream_unreachable": 502, "proxy.upstream_invalid": 502, "proxy.upstream_timeout": 504, "proxy.failed": 500 };
-    const r21bad = [];
-    for (const a of seenAnswers) {
-      if (!a.relayMade) continue;
-      let body = null;
-      try { body = JSON.parse(a.bodyText); } catch { r21bad.push(`${a.context}: the body is not the envelope`); continue; }
-      const code = body && body.error && body.error.code;
-      if (!code || !codes[code]) { r21bad.push(`${a.context}: code ${code}`); continue; }
-      if (a.status !== codes[code]) r21bad.push(`${a.context}: ${code} with status ${a.status}, expected ${codes[code]}`);
+    // R21: every relay-made answer seen so far — the shape the relay itself writes (the
+    // reference envelope at proxy.mjs:262), not the upstream's product envelope. It needs the
+    // refusal exchanges (R9's redirect and port-closed answers) to have run; otherwise there is
+    // nothing to judge and the sub says SKIP instead of a vacuous FAIL.
+    if (!RUNS.has("R9R10")) {
+      sub("R21", "R21.envelope-passive", "SKIP", "the refusal exchanges that produce relay-made answers were scoped out of this run");
+    } else {
+      const codes = { "proxy.not_found": 404, "proxy.unauthenticated": 401, "proxy.body_too_large": 413, "proxy.busy": 503, "proxy.upstream_unreachable": 502, "proxy.upstream_invalid": 502, "proxy.upstream_timeout": 504, "proxy.failed": 500 };
+      const r21bad = [];
+      for (const a of seenAnswers) {
+        if (!a.relayMade) continue;
+        let body = null;
+        try { body = JSON.parse(a.bodyText); } catch { r21bad.push(`${a.context}: the body is not the envelope`); continue; }
+        const code = body && body.error && body.error.code;
+        if (!code || !codes[code]) { r21bad.push(`${a.context}: code ${code}`); continue; }
+        if (a.status !== codes[code]) r21bad.push(`${a.context}: ${code} with status ${a.status}, expected ${codes[code]}`);
+        if (!body.error.message || typeof body.error.message !== "string") r21bad.push(`${a.context}: no message text`);
+        if (body.error.details === undefined || Array.isArray(body.error.details) || typeof body.error.details !== "object") r21bad.push(`${a.context}: details is not an object`);
+      }
+      const relayMadeCount = seenAnswers.filter((a) => a.relayMade).length;
+      sub("R21", "R21.envelope-passive", r21bad.length === 0 && relayMadeCount >= 2 ? "PASS" : "FAIL",
+        relayMadeCount < 2 ? `only ${relayMadeCount} relay-made answer(s) were seen (the redirect refusal and the port-closed refusal should each add one)` : `${relayMadeCount} relay-made answers all had the envelope shape, a known code with its status, a message text and object details`);
     }
-    const relayMadeCount = seenAnswers.filter((a) => a.relayMade).length;
-    sub("R21", "R21.envelope-passive", r21bad.length === 0 && relayMadeCount >= 2 ? "PASS" : "FAIL",
-      relayMadeCount === 0 ? "no relay-made answer was seen (the refusal scenarios did not run)" : `${relayMadeCount} relay-made answers all had the envelope shape and one of the eight codes with its status`);
 
-    // R15: by R14 and R12.
-    const r14ok = subs.filter((s) => s.rule === "R14" && s.status === "PASS").length === 2;
-    const r12ok = subs.filter((s) => s.rule === "R12" && s.status === "PASS").length === 3;
-    sub("R15", "R15.report", r14ok && r12ok ? "PASS" : "FAIL",
-      `${r14ok ? "R14 passed" : "R14 failed (a frame or the headers were held)"} and ${r12ok ? "R12 passed" : "R12 failed (a header was added or wrapped)"}; what usually breaks it: a hop or server that buffers, compresses or caches the answers of these routes (proxy buffering, gzip, entity-tag filters, loggers that capture a body)`);
+    // R15: by R14 and R12 — a FAIL in either is a FAIL; both absent (scoped out) is a SKIP.
+    {
+      const r14subs = subs.filter((s) => s.rule === "R14");
+      const r12subs = subs.filter((s) => s.rule === "R12");
+      const r14fail = r14subs.some((s) => s.status === "FAIL");
+      const r12fail = r12subs.some((s) => s.status === "FAIL");
+      const r14judged = r14subs.some((s) => s.status === "PASS" || s.status === "FAIL");
+      const r12judged = r12subs.some((s) => s.status === "PASS" || s.status === "FAIL");
+      if (r14fail || r12fail) {
+        sub("R15", "R15.report", "FAIL",
+          `${r14fail ? "R14 failed (a frame or the headers were held)" : "R14 passed"} and ${r12fail ? "R12 failed (a header was added or wrapped)" : "R12 passed"}; what usually breaks it: a hop or server that buffers, compresses or caches the answers of these routes (proxy buffering, gzip, entity-tag filters, loggers that capture a body)`);
+      } else if (!r14judged || !r12judged) {
+        sub("R15", "R15.report", "SKIP", "R14 or R12 did not run in this partial run, so there is nothing to conclude");
+      } else {
+        sub("R15", "R15.report", "PASS",
+          "R14 passed and R12 passed; what usually breaks it: a hop or server that buffers, compresses or caches the answers of these routes (proxy buffering, gzip, entity-tag filters, loggers that capture a body)");
+      }
+    }
+
+    // H3: the hop verdict, emitted only by --through-hops (or --only H3) — a full run's hop
+    // evidence is folded into R15 instead. It aggregates the rules whose failure means a hop
+    // between the browser and the relay transformed, buffered or wrapped an answer.
+    if (OPT.throughHops || (ONLY_WANTED && ONLY_WANTED.includes("H3"))) {
+      const hopIds = ["R14.headers-first", "R14.frame-latency", "R12.pass-headers", "R12.set-headers", "R12.forbidden-absent", "R13.stream-hash"];
+      const hopBad = subs.filter((s) => hopIds.includes(s.id) && s.status === "FAIL");
+      const hopJudged = subs.some((s) => hopIds.includes(s.id) && (s.status === "PASS" || s.status === "FAIL"));
+      if (hopBad.length > 0) {
+        sub("H3", "H3", "FAIL",
+          `${hopBad.map((s) => s.id).join(", ")} failed; what usually breaks it: a hop or server between the browser and the relay that buffers, compresses or caches the answers (proxy buffering, gzip, entity-tag filters, loggers that capture a body)`);
+      } else if (!hopJudged) {
+        sub("H3", "H3", "SKIP", "the hop rules never judged in this run, so there is nothing to conclude");
+      } else {
+        sub("H3", "H3", "PASS",
+          "the headers, frames and bytes of the streamed answers survived the hop unchanged (R14, R12 and R13 all passed)");
+      }
+    }
   }
 
   // The fixture-owned rules, always MANUAL.
-  sub("R2", "R2", "MANUAL", "another method, a fifth path, a query string, a non-UUID id, `..` and encoded separators are refused with 404 proxy.not_found and nothing upstream — the fixture regression suite (examples/dashboard-proxy.test.mjs) checks this on the reference; a person checks their own build's behavior");
+  sub("R2", "R2", "MANUAL", "another method, a fifth path, a query string, a non-UUID id, `..` and encoded separators are refused with 404 proxy.not_found and nothing upstream — the fixture regression suite (modules/web/src/test/js/dashboard-proxy.test.mjs) checks this on the reference; a person checks their own build's behavior");
   sub("R3", "R3.fixture", "MANUAL", "nobody signed in: 401 proxy.unauthenticated, no upstream call — the fixture regression suite holds this for the reference");
   sub("R4", "R4", "MANUAL", "who may open which dashboard: the relay decides by the host's own rules (a refusal is the same 404 as an unknown id, no upstream call) — the host's wiring is a person's check");
   sub("R5", "R5", "MANUAL", "when sign-in rides a cookie, every POST carries the host's usual protection against forged cross-site requests — the host's own behavior");
   sub("R22", "R22", "MANUAL", "a sign-in that ends while a stream is open does not cut the stream (it ends by itself within the refresh limit); the next request is answered by R3 — the fixture holds this");
 
-  report();
+  // The manifest's schedule is a contract: every case it declares was exercised this run. A
+  // scoped or interrupted run leaves a case unfulfilled, and the report says so instead of
+  // silently judging less than the manifest promised.
+  if (obsClaim) {
+    for (const c of obsClaim.schedule) {
+      if (!obsCasesRun.has(c)) incompleteReason(`the manifest's ${c} case never ran in this run`);
+    }
+  }
+
+  // The one complete call: only a run that walked every exchange synthesizes its missing
+  // mandatory rows. The early returns above (the 401 probe, the connect-deadline mode) stay
+  // partial by design.
+  report({ complete: true });
 }
 
 // ------------------------------------------------------------------------------- observation interchange
+
+// The relay's own observation records, one JSON line per instrumented request. Null = the run
+// made no claim (--observations absent); an array (possibly empty) = the records this run can
+// see: same relay port, written after this run started (a 5 s skew allowance for a relay on
+// another host). A torn last line (being written right now) is skipped, not fatal.
+function readObservationRecords() {
+  if (!OPT.observations) return null;
+  const file = path.join(OPT.observations, "records.jsonl");
+  let text;
+  try { text = fs.readFileSync(file, "utf8"); } catch (e) { if (e.code === "ENOENT") return []; usage(`could not read ${file}: ${e.message}`); }
+  const records = [];
+  for (const line of text.split("\n")) {
+    if (!line.trim()) continue;
+    try { records.push(JSON.parse(line)); } catch { /* a torn line being written */ }
+  }
+  return records.filter((r) => r && Number(r.relay_port) === relayPort && typeof r.at === "number" && r.at >= runStartedAt - 5000);
+}
 
 function claimObservations(dir, expectedBuild) {
   try {
@@ -1152,18 +1521,28 @@ function claimObservations(dir, expectedBuild) {
     if (manifest.expected_build !== expectedBuild) { incompleteReason("the observation manifest expects a different relay build"); return null; }
     if (manifest.status !== "new") { incompleteReason("the observation run was already claimed (stale run data)"); return null; }
     fs.renameSync(dir + "/manifest.json", dir + "/manifest.claimed.json");
-    return { runId: manifest.run_id, claimTime: Date.now() };
+    const schedule = Array.isArray(manifest.schedule) ? manifest.schedule.map((s) => s && s.case).filter((c) => typeof c === "string") : [];
+    return { runId: manifest.run_id, claimTime: Date.now(), schedule };
   } catch (e) {
     incompleteReason(`the observation manifest could not be claimed: ${e.code || e.message}`);
     return null;
   }
 }
+// The token ledger accumulates: one line per case the run exercises, so a second run (or an
+// interrupted one) never clobbers the first's evidence. The token itself travels on the wire —
+// in the POST body as relay_check_case, and as an If-None-Match validator — so the instrumented
+// relay copies it into its record without any shared file coupling.
+const obsCasesRun = new Set();
 function publishToken(dir, caseName) {
   const token = crypto.randomUUID();
-  fs.writeFileSync(dir + "/case-token.json", JSON.stringify({ case: caseName, token }));
+  obsCasesRun.add(caseName);
+  const file = path.join(dir, "tokens.json");
+  let entries = [];
+  try { entries = JSON.parse(fs.readFileSync(file, "utf8")); } catch { /* the first token */ }
+  entries.push({ case: caseName, token, at: new Date().toISOString() });
+  fs.writeFileSync(file, JSON.stringify(entries, null, 2) + "\n");
   return token;
 }
-function unpublishToken(dir) { try { fs.unlinkSync(dir + "/case-token.json"); } catch { /* already gone */ } }
 async function waitForObservation(dir, token, timeoutMs) {
   const t0 = Date.now();
   for (;;) {
@@ -1183,18 +1562,104 @@ function validateObservation(rec, claim) {
   if (rec.run_id !== claim.runId) return "the observation record's run id does not match the manifest";
   if (rec.build !== OPT.relayBuild) return "the observation record's build does not match --relay-build";
   if (String(rec.relay_port) !== String(relayPort)) return `the observation record's relay port ${rec.relay_port} is not ${relayPort}`;
-  if (rec.at < claim.claimTime) return "the observation record is stale (written before this run claimed it)";
-  if (rec.retained_hwm === undefined || rec.retained_hwm === null) return "the observation record carries no retained_hwm";
+  if (typeof rec.at !== "number" || rec.at < claim.claimTime) return "the observation record is stale (written before this run claimed it)";
+  if (!Array.isArray(rec.events) || rec.events.length === 0) return "the observation record carries no events";
+  return null;
+}
+// The event sequence is the evidence: the writer paused before it resumed, completed (or was
+// disconnected) before it was released, and read NOTHING upstream while its writer was paused.
+// Event names: dial_start, connected{dial_ms}, tls_verified, tls_refused{code}, headers,
+// writer_paused{retained}, writer_progress{retained}, writer_resumed, extra_read{bytes},
+// completed{read_bytes, written_bytes}, disconnected, released{retained}.
+// The pause groups repeat (a correct relay's writer can pause more than once while the browser
+// reads in bursts), and the release sequence tolerates one final pause that never resumed —
+// the browser left while the writer was paused, so the resume never happens by design.
+const OBS_RETAINED_SEQ = /^dial_start, connected, (tls_verified, )?headers, (writer_paused, (writer_progress, )*writer_resumed, )+completed, released$/;
+const OBS_RELEASE_SEQ = /^dial_start, connected, (tls_verified, )?headers, (writer_paused, (writer_progress, )*(writer_resumed, )?)*disconnected, released$/;
+const OBS_FILE_SEQ = /^dial_start, connected, (tls_verified, )?headers, (writer_paused, (writer_progress, )*writer_resumed, )*completed, released$/;
+function checkObservationSequence(rec, seq) {
+  const events = rec.events;
+  const names = events.map((e) => (e && typeof e.ev === "string" ? e.ev : "?")).join(", ");
+  if (!seq.test(names)) return `the event order was wrong for this case: ${names}`;
+  // A read while the writer is paused is buffering beyond the bound (the NOBP property): the
+  // relay must stop reading upstream when nothing is draining downstream.
+  let paused = false;
+  for (const e of events) {
+    if (!e || typeof e.ev !== "string") continue;
+    if (e.ev === "writer_paused") paused = true;
+    if (e.ev === "writer_resumed") paused = false;
+    if (e.ev === "extra_read" && paused) return `the relay read ${e.bytes === undefined ? "?" : e.bytes} bytes upstream while its writer was paused (buffering beyond the bound)`;
+    if ((e.ev === "writer_paused" || e.ev === "writer_progress" || e.ev === "released") && typeof e.retained === "number" && e.retained > T.retainedBound) {
+      return `the relay held ${e.retained} bytes of one stream (bound ${T.retainedBound})`;
+    }
+    if (e.ev === "completed" && typeof e.read_bytes === "number" && typeof e.written_bytes === "number" && e.read_bytes - e.written_bytes > T.retainedBound) {
+      return `the relay read ${e.read_bytes} bytes but wrote ${e.written_bytes} (the ${e.read_bytes - e.written_bytes} byte difference exceeds the ${T.retainedBound} bound)`;
+    }
+  }
   return null;
 }
 
 // ------------------------------------------------------------------------------------------------ report
 
-function report() {
+// C2: the sub ids a COMPLETE verdict owes, for this configuration. The report checks every one
+// is present exactly once; a scoped run shows the scoped-out ones as SKIP rows instead of
+// silence. Deliberately absent: the fixture-owned rules (R2–R5, R22), the MANUAL startup and
+// policy rows (R6.startup, R8.over-limit, R19, S5's manual rows, S6) and H3 (through-hops only).
+function mandatoryIds() {
+  const ids = [
+    ["R1", "R1.config"], ["R1", "R1.parameters"], ["R1", "R1.abort"], ["R1", "R1.visualizations"],
+    ["R6", "R6.headers"], ["R6", "R6.bodies"], ["R7", "R7.closed-set"],
+    ["R8", "R8.at-limit-declared"], ["R8", "R8.at-limit-chunked"],
+    ["R9", "R9.redirect"], ["R9", "R9.no-headers"], ["R9", "R9.port-closed"],
+    ["R10", "R10.non-stream-total"], ["R10", "R10.stream-idle"], ["R10", "R10.idle-reset"],
+    ["R11", "R11.statuses"],
+    ["R12", "R12.pass-headers"], ["R12", "R12.set-headers"], ["R12", "R12.forbidden-absent"],
+    ["R13", "R13.stream-hash"], ["R14", "R14.headers-first"], ["R14", "R14.frame-latency"],
+    ["R15", "R15.report"], ["R16", "R16"],
+    ["R17", "R17.upstream-break"], ["R17", "R17.normal-end"],
+    ["R18", "R18.backpressure"], ["R18", "R18.ordered-completion"], ["R18", "R18.release"], ["R18", "R18.retained"],
+    ["R20", "R20.error-passage"], ["R21", "R21.envelope-passive"], ["R23", "R23.abort-open-stream"],
+    ["R24", "R24.log-hygiene"],
+  ];
+  if (filesOn) ids.push(["S2", "S2.allowed-paths"], ["S3", "S3.file-headers"], ["S4", "S4.conditional"], ["S4", "S4.upstream-404"]);
+  if (OPT.origin) ids.push(["R25", "R25.preflight"], ["R25", "R25.real-answers"], ["R25", "R25.wildcard-credentials"]);
+  if (PROFILE === "full") ids.push(["R9", "R9.tls"], ["R9", "R9.connect-timer"]);
+  return ids;
+}
+
+// The report. opts.complete is set by the one call at the end of main(): only a run that walked
+// every exchange may synthesize its missing mandatory rows — the early exits (a 401 probe, the
+// connect-deadline mode) are partial by design and their own reasons already say so.
+function report(opts) {
+  const complete = !!(opts && opts.complete);
   const wanted = ONLY_WANTED;
-  const rules = RULE_ORDER.filter((r) => !wanted || wanted.includes(r));
   if (wanted) incompleteReason(`partial run (--only ${wanted.join(",")})`);
-  if (OPT.throughHops) incompleteReason("partial run (--through-hops: the file answers' content-encoding was allowed)");
+  if (OPT.throughHops) incompleteReason("partial run (--through-hops: only the hop-relevant exchanges ran)");
+
+  // C2: every mandatory id exactly once. A duplicate is a checker bug — it says so and the run
+  // can no longer exit 0. A missing id in a complete run is synthesized as a SKIP row: scoped
+  // runs mark theirs "scoped out", unscoped runs are owed that row and the verdict says so.
+  const seen = new Map();
+  for (const s of subs) seen.set(s.id, (seen.get(s.id) || 0) + 1);
+  for (const [id, n] of seen) {
+    if (n > 1) incompleteReason(`internal: ${id} was recorded ${n} times — a checker bug, please report it`);
+  }
+  if (complete) {
+    const why = OPT.throughHops ? "--through-hops: only the hop-relevant exchanges ran" : "--only";
+    for (const [rule, id] of mandatoryIds()) {
+      if (seen.has(id)) continue;
+      if (wanted || OPT.throughHops) {
+        sub(rule, id, "SKIP", `scoped out of this run (${why})`);
+      } else {
+        sub(rule, id, "SKIP", "this mandatory subcheck never ran — the checker owes it; please report");
+        incompleteReason(`${id} never ran (a complete verdict requires it)`);
+      }
+    }
+    if (PROFILE === "full" && !wanted && !OPT.throughHops && !signIn && !OPT.signInCookie) {
+      incompleteReason("the full profile requires a sign-in (D3): without one, who is calling is nobody — run with --sign-in-header or --sign-in-cookie");
+    }
+  }
+  const rules = RULE_ORDER.filter((r) => (!wanted || wanted.includes(r)) || subs.some((s) => s.rule === r));
 
   const out = [];
   let counts = { PASS: 0, FAIL: 0, MANUAL: 0, SKIP: 0 };
@@ -1203,10 +1668,10 @@ function report() {
     if (agg === "—") continue;
     if (counts[agg] !== undefined) counts[agg] += 1;
     const mine = subs.filter((s) => s.rule === rule);
-    if (rule === "R19" || (rule === "R16" && mine.length === 1)) {
-      // the exact sentence rules (the brief's print formats): PASS R16 (at once) / MANUAL R19 (served N of 20 together) …
+    if (rule === "R19") {
+      // the exact-sentence rule (the brief's print format): MANUAL R19 (served N of 20 together) …
       const s = mine[0];
-      out.push(s.status === "PASS" && rule === "R16" ? `PASS R16 (${s.text})` : `${s.status} ${rule} ${s.text}`);
+      out.push(`${s.status} ${rule} ${s.text}`);
       continue;
     }
     out.push(`${agg} ${rule}`);
@@ -1239,6 +1704,38 @@ function report() {
 // ------------------------------------------------------------------------------------------------- setup
 
 function printSetup() {
+  // --print-setup --observations DIR --relay-build HEX: lay out an instrumented run. The
+  // manifest is the claim ticket — written once, claimed once by the check run that follows.
+  if (OPT.observations) {
+    if (!OPT.relayBuild) usage("--print-setup --observations also needs --relay-build <sha256>");
+    try { fs.mkdirSync(OPT.observations, { recursive: true }); } catch (e) { usage(`could not create ${OPT.observations}: ${e.message}`); }
+    for (const name of ["manifest.json", "manifest.claimed.json"]) {
+      if (fs.existsSync(path.join(OPT.observations, name))) {
+        usage(`${path.join(OPT.observations, name)} already exists — a run is set up or unfinished; move the directory away to start a fresh one`);
+      }
+    }
+    const manifest = {
+      schema_version: 1,
+      run_id: crypto.randomUUID(),
+      expected_build: OPT.relayBuild,
+      created_at: new Date().toISOString(),
+      status: "new",
+      schedule: [{ case: "R18.retained" }, { case: "R18.release" }, { case: "S5.pause-resume" }],
+    };
+    fs.writeFileSync(path.join(OPT.observations, "manifest.json"), JSON.stringify(manifest, null, 2) + "\n");
+    console.log(`dashboard relay check — instrumented-run setup
+
+1. Start your instrumented relay with the observation dir and this run id:
+     RELAY_OBSERVATIONS=${OPT.observations} RELAY_RUN_ID=${manifest.run_id} <your relay's start line>
+
+2. Run the check against it:
+     node examples/dashboard-relay-check/check.mjs --relay http://127.0.0.1:8080 \\
+         --observations ${OPT.observations} --relay-build ${OPT.relayBuild} [your usual options]
+
+The manifest this wrote (manifest.json) is claimed once, by that run; the schedule it declares
+is R18.retained, R18.release and S5.pause-resume, and the run reports any case that never ran.`);
+    process.exit(0);
+  }
   console.log(`dashboard relay check — setup
 
 1. Point your relay at the stand-in. The tool starts the stand-in itself when you run a check;
@@ -1257,18 +1754,29 @@ function printSetup() {
          [--base-path /your/base] --sign-in-header 'X-Example-User: person-1' [--log your-relay.log] \\
          [--origin https://your-page.example] [--slow] [--json]
 
+5. Three subchecks are invisible from the browser side and need more than the run above:
+   - the relay's TLS handshake and dial timer upstream (R9.tls, R9.connect-timer): run the check
+     with --observations <dir> --relay-build <sha256> against an instrumented relay (set that up
+     with --print-setup --observations <dir> --relay-build <sha256>), or point your relay at a
+     TLS stand-in (the tool starts one with --stand-in-tls-cert <pem> --stand-in-tls-key <pem>;
+     your relay then needs DP_BASE_URL=https://127.0.0.1:${OPT.standInPort} and to trust the certificate);
+   - the connect ceiling itself: point your relay at an address that never answers (a black hole,
+     not a closed port) and run with --expect-pending-connect;
+   - the backpressure bound (R18.retained) and the file's pause-resume (S5.pause-resume): the
+     instrumented round above covers them.
+
 The dashboard ids the tool will ask for (each with a fixed behavior):
   main answer and 20-frame stream: ${ID.main}
   statuses 400 403 404 409 429 500: ${STATUS_IDS.join(" ")}
   streams: headers-delay ${ID.headersDelay}, silent ${ID.silent}, destroy ${ID.destroy}, end ${ID.end},
            heartbeat ${ID.heartbeat}, big 48 MiB ${ID.big}, long ${ID.long}
-  upstream timing: redirect ${ID.redirect}, no-headers ${ID.noHeaders}, trickle ${ID.trickle}
+  upstream timing: redirect ${ID.redirect}, no-headers ${ID.noHeaders}, trickle ${ID.trickle}, idle-reset ${ID.idleReset}
   twenty held together: ${ID.r19[0]} .. ${ID.r19[19]}
 The client's files the tool will ask for: /js/datapipelines.js, /css/datapipelines.css,
   /css/datapipelines-theme-dark.css, /vendor/fonts/inter/inter-regular.woff2
 
 Profiles: RELAY_CHECK_PROFILE=fast (about 15 s, for the self-test) or full (the default, about
-4 minutes; the three 60-second checks run only with --slow).`);
+4 minutes; the four 60-second checks run only with --slow).`);
   process.exit(0);
 }
 

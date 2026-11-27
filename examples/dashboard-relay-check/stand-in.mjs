@@ -6,6 +6,8 @@
 // request and answer, stop and restart the main listener, and watch live stream state.
 //
 // The driver (check.mjs) always spawns this script itself; a team never runs it by hand. The
+// self-test (dashboard-relay-check.test.mjs) also spawns it directly for the scenarios where the
+// driver is not the spawner: the fixture rejection cases and the untrusted-TLS rejection. The
 // dashboard ids, the fake key and the byte pattern below are duplicated in check.mjs on purpose:
 // the driver verifies stream and file bytes against its own copy of the pattern, independently
 // of anything this script records.
@@ -13,9 +15,17 @@
 // Timings come from RELAY_CHECK_PROFILE (fast | full; default full): the fast profile shrinks
 // only the stand-in's own pacing (the body delay, the heartbeat interval, the trickle cadence),
 // never the behaviors.
+//
+// With --tls (plus --tls-cert/--tls-key) the MAIN listener speaks TLS while the control and
+// redirect listeners stay plain HTTP: the driver points the relay's DP_BASE_URL at https://…
+// and proves the relay dials and verifies TLS upstream (R9). Every per-request record also
+// carries monotonic clock stamps (mono, headersMono, lastWriteMono, closedMono) so the driver
+// judges the relay's timer cuts on this process's single clock, not on two wall clocks.
 
 import http from "node:http";
+import https from "node:https";
 import crypto from "node:crypto";
+import fs from "node:fs";
 
 // ----------------------------------------------------------------------------------------- settings
 
@@ -31,6 +41,13 @@ const PORT = Number(argValue("--port", "18473"));
 const HOST = argValue("--host", "127.0.0.1");
 const CONTROL_PORT = Number(argValue("--control-port", "0"));
 const PROFILE = process.env.RELAY_CHECK_PROFILE === "fast" ? "fast" : "full";
+const TLS = args.includes("--tls");
+const TLS_CERT = argValue("--tls-cert", null);
+const TLS_KEY = argValue("--tls-key", null);
+if (TLS && (!TLS_CERT || !TLS_KEY)) {
+  console.error("stand-in: --tls needs --tls-cert and --tls-key");
+  process.exit(2);
+}
 
 const P = PROFILE === "fast"
   // r19's heartbeat must beat the fast relay's 300 ms silence cut, or all twenty streams are
@@ -48,7 +65,7 @@ const ID = {
   headersDelay: UUID + "aaaaaaaaaa20", silent: UUID + "aaaaaaaaaa21", destroy: UUID + "aaaaaaaaaa22",
   end: UUID + "aaaaaaaaaa23", heartbeat: UUID + "aaaaaaaaaa24", big: UUID + "aaaaaaaaaa25",
   redirect: UUID + "aaaaaaaaaa30", noHeaders: UUID + "aaaaaaaaaa31", trickle: UUID + "aaaaaaaaaa32",
-  long: UUID + "aaaaaaaaaa33",
+  long: UUID + "aaaaaaaaaa33", idleReset: UUID + "aaaaaaaaaa34",
   r19: Array.from({ length: 20 }, (_, i) => UUID + "aaaaaaaaaa" + String(40 + i).padStart(2, "0")),
 };
 const FAKE_KEY = "relay-check-fake-key";
@@ -80,11 +97,15 @@ let jsBodyCache = null;
 
 // One record per request, pushed when the request arrives and updated as it progresses. The
 // driver polls GET /records?id=<id>&since=<seq>. Never the key (the stand-in does not check one).
+// The mono* fields are performance.now() stamps on THIS process's monotonic clock — the driver
+// measures the relay's timer cuts as differences between them, never across processes.
 const records = [];
 let recSeq = 0;
 function newRecord(req, id) {
   const rec = {
-    seq: ++recSeq, id, ts: Date.now(), tsEnd: null, method: req.method, path: req.url,
+    seq: ++recSeq, id, ts: Date.now(), mono: performance.now(),
+    headersMono: null, lastWriteMono: null, closedMono: null,
+    tsEnd: null, method: req.method, path: req.url,
     headers: { ...req.headers }, bodyLen: 0, bodySha: null, answerStatus: null,
     answerHeaders: null, answerBody: null, sentBytes: 0, sentSha: null, drainWaits: 0,
     completed: false, upstreamEnded: false, closedAt: null, closeKind: null,
@@ -113,7 +134,7 @@ const liveSockets = new Set();
 
 // ----------------------------------------------------------------------------------- route handling
 
-const server = http.createServer((req, res) => {
+function onRequest(req, res) {
   const path = (req.url || "").split("?")[0];
   let m = null;
   let route = null;
@@ -137,10 +158,17 @@ const server = http.createServer((req, res) => {
   }
   res.writeHead(404, { "content-type": "application/json" });
   res.end(JSON.stringify({ error: "stand-in: unknown path" }));
-});
+}
+
+// Plain HTTP by default; with --tls the main listener speaks TLS (the control and redirect
+// listeners stay plain HTTP — the driver talks to them itself, over 127.0.0.1).
+const server = TLS
+  ? https.createServer({ cert: fs.readFileSync(TLS_CERT), key: fs.readFileSync(TLS_KEY) }, onRequest)
+  : http.createServer(onRequest);
 function wireClose(res, rec) {
   res.on("close", () => {
     rec.tsEnd = Date.now();
+    rec.closedMono = performance.now();
     rec.closedAt = rec.closedAt || Date.now();
     rec.closeKind = res.writableEnded ? "ended" : rec.closeKind || "closed";
   });
@@ -181,6 +209,7 @@ function behaviorOf(id) {
   if (id === ID.redirect) return "redirect";
   if (id === ID.noHeaders) return "noHeaders";
   if (id === ID.trickle) return "trickle";
+  if (id === ID.idleReset) return "idleReset";
   if (ID.r19.includes(id)) return "r19";
   return "main"; // any other id gets the friendly behavior
 }
@@ -205,14 +234,17 @@ function answerStatus(res, rec, id) {
   const n = id.slice(-2);
   const status = { 10: 400, 11: 403, 12: 404, 13: 409, 14: 429, 15: 500 }[n];
   const code = { 400: "bad_input", 403: "forbidden", 404: "not_found", 409: "conflict", 429: "too_many", 500: "internal" }[status];
+  // The product's error envelope, in full: numeric top-level schema_version, top-level
+  // correlation_id, and every error member. The driver structurally compares what the browser
+  // received against this record (R20), so a relay that drops or invents a member is caught.
   const envelope = {
-    schema_version: "1",
+    schema_version: 1,
+    correlation_id: `00000000-0000-4000-8000-0000000000${n}`,
     error: {
       code, message: `The stand-in answered ${status} on purpose.`,
       details: { marker: `stand-in-status-${n}` },
       user_message: "The stand-in refused this on purpose.",
       doc_url: "https://example.invalid/stand-in",
-      correlation_id: `00000000-0000-4000-8000-0000000000${n}`,
     },
   };
   answerJson(res, rec, status, envelope, {
@@ -240,6 +272,7 @@ function serveStream(res, rec, kind, id) {
     if (res.destroyed) return;
     sent.update(s);
     rec.sentBytes += Buffer.byteLength(s);
+    rec.lastWriteMono = performance.now();
     res.write(s);
   };
   const finish = () => { if (!rec.sentSha) rec.sentSha = sent.digest("hex"); };
@@ -252,7 +285,15 @@ function serveStream(res, rec, kind, id) {
   // gap) and the silent stream never delivers them at all — the relay's header deadline answers
   // a 504 instead of its silence limit cutting an open stream.
   res.flushHeaders();
+  rec.headersMono = performance.now();
   if (kind === "silent") return; // headers, then nothing: the relay's silence limit must cut it
+  if (kind === "idleReset") {
+    // R10's idle reset: one frame shortly after the headers, then silence. The relay's silence
+    // limit must RESTART from that last byte — the driver measures the cut from lastWriteMono,
+    // not from headersMono, so a relay whose idle clock never resets fails on the early side.
+    setTimeout(() => { write(`data: {"seq":0,"sent_ms":${Date.now()}}\n\n`); }, 100);
+    return;
+  }
   if (kind === "headersDelay") {
     // Headers at once, first body byte after the profile's delay: the driver checks the browser
     // saw the headers before that byte, not together with it.
@@ -324,6 +365,8 @@ async function serveBig(res, rec) {
   // the socket takes them (the paused writer); the driver reads the accepted counter while its
   // own reader is blocked. Bounded: it stops at 48 MiB whatever the relay does.
   res.writeHead(200, rec.answerHeaders);
+  res.flushHeaders();
+  rec.headersMono = performance.now();
   const sent = crypto.createHash("sha256");
   const chunks = BIG_TOTAL / CHUNK;
   for (let i = 0; i < chunks; i++) {
@@ -331,6 +374,7 @@ async function serveBig(res, rec) {
     const buf = chunkBytes(i, CHUNK);
     sent.update(buf);
     rec.sentBytes += buf.length;
+    rec.lastWriteMono = performance.now();
     if (!res.write(buf)) {
       rec.drainWaits += 1;
       await new Promise((resolve) => {
@@ -356,9 +400,11 @@ function serveTrickle(res, rec) {
     if (res.destroyed) return;
     sent.update(s);
     rec.sentBytes += Buffer.byteLength(s);
+    rec.lastWriteMono = performance.now();
     res.write(s);
   };
   res.writeHead(200, rec.answerHeaders);
+  rec.headersMono = performance.now();
   write("0123456789");
   let i = 1;
   const timer = setInterval(() => {
@@ -501,7 +547,9 @@ function cloneRec(r) {
   // field added to a record later (a timer, a stream handle) can never reach this serialization
   // and crash the control channel — a live Timeout is a circular structure to JSON.stringify.
   const c = {
-    seq: r.seq, id: r.id, ts: r.ts, tsEnd: r.tsEnd, method: r.method, path: r.path,
+    seq: r.seq, id: r.id, ts: r.ts, mono: r.mono, headersMono: r.headersMono,
+    lastWriteMono: r.lastWriteMono, closedMono: r.closedMono,
+    tsEnd: r.tsEnd, method: r.method, path: r.path,
     headers: r.headers, bodyLen: r.bodyLen, bodySha: r.bodySha,
     bodyHead: r.bodyHead ? r.bodyHead.toString("base64") : null,
     answerStatus: r.answerStatus, answerHeaders: r.answerHeaders, answerBody: r.answerBody,
