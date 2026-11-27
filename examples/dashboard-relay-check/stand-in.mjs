@@ -109,6 +109,15 @@ function patternBody(index, size) {
 }
 let jsBodyCache = null;
 
+// S5's pause evidence (see serveFile): an answer that cannot fit the kernel path between the
+// relay and a stopped reader — the socket's send buffer plus the receive buffer, a few MiB
+// even fully autotuned (~4-5 MiB measured on loopback under TLS pacing, where a 3 MiB asset
+// fits the path whole and the writer never pauses). 16 MiB crosses it with ~4x margin while
+// still fitting the fast self-test's 300 ms whole-answer deadline — the body is generated
+// once here, at startup, so the answer's clock pays only the transfer, never the generation.
+const PAUSE_EVIDENCE_BYTES = 16 * 1024 * 1024;
+const PAUSE_EVIDENCE_BODY = patternBody(0, PAUSE_EVIDENCE_BYTES);
+
 // ---------------------------------------------------------------------------------------- recording
 
 // One record per request, pushed when the request arrives and updated as it progresses. The
@@ -505,7 +514,46 @@ const THEME_BYTES = {
 const CSS_BYTES = Buffer.from(".dp-dashboard{font-family:inter}\n");
 const FONT_BYTES = Buffer.from([0x00, 0x01, 0x00, 0x00, 0xde, 0xad, 0xbe, 0xef].concat(Array(2040).fill(0x41)));
 
-function serveFile(req, res, rec, path) {
+async function serveFile(req, res, rec, path) {
+  // S5's pause evidence: an answer that cannot fit any kernel path between the relay and a
+  // stopped reader (the socket's send buffer plus the receive buffer — a few MiB even fully
+  // autotuned). A realistic 3 MiB asset fits the path whole, so a paused reader never produces
+  // the write-side pause the S5 walk must see; this answer cannot fit, so the relay's pump must
+  // hit its write high-water mark while the checker holds the read. Served at a font-pattern
+  // path because that is the only client-file shape the relay's S2 allowlist leaves with free
+  // segments. Written in 64 KiB slices of the startup-built body under the socket's own
+  // backpressure, so this fixture never buffers more than one chunk and the answer's clock
+  // never pays the pattern's generation.
+  if (path === "/vendor/fonts/relay-check/pause-evidence.bin") {
+    const h = {
+      "content-type": "application/octet-stream", "content-length": String(PAUSE_EVIDENCE_BYTES),
+      etag: "stand-in-pause-evidence-etag", "cache-control": "no-cache",
+      "set-cookie": "stand-in-session=fixed; Path=/",
+    };
+    rec.answerStatus = 200;
+    rec.answerHeaders = h;
+    res.writeHead(200, h);
+    if (req.method === "HEAD") { res.end(); rec.upstreamEnded = true; return; }
+    const chunks = PAUSE_EVIDENCE_BYTES / CHUNK;
+    for (let i = 0; i < chunks; i++) {
+      if (res.destroyed) return;
+      const buf = PAUSE_EVIDENCE_BODY.subarray(i * CHUNK, (i + 1) * CHUNK);
+      rec.sentBytes += buf.length;
+      rec.lastWriteMono = performance.now();
+      if (!res.write(buf)) {
+        rec.drainWaits += 1;
+        await new Promise((resolve) => {
+          res.once("drain", resolve);
+          res.once("close", resolve);
+        });
+        if (res.destroyed) return;
+      }
+    }
+    res.end();
+    rec.completed = true;
+    rec.upstreamEnded = true;
+    return;
+  }
   let body = null;
   let etag = null;
   let cacheControl = "no-cache";

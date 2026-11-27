@@ -215,7 +215,7 @@ each check sends, observes and prints:
 | S2 | GET and HEAD of the four file shapes | each relayed with the stand-in's bytes and headers, no `Content-Encoding` on the identity requests; the negatives are fixture-owned | `S2.allowed-paths` |
 | S3 | file requests with `If-None-Match`, `Accept`, a cookie | upstream carried only `Accept`, `Accept-Encoding: identity`, `If-None-Match` — no key, no cookie | `S3.file-headers` |
 | S4 | `If-None-Match` asked with GET and HEAD; a pattern-valid but unknown theme asked with GET and HEAD | 304 with the validator, no body, no `Set-Cookie`, no `Content-Encoding`, `nosniff` set, both methods; the unknown theme answers the upstream's own 404 (seen upstream), forwarded with no `Set-Cookie`, no `Content-Encoding` and `nosniff` set, both methods | `S4.conditional`, `S4.upstream-404` |
-| S5 | a 3 MiB file to completion | complete and in order; bounded memory through `--observations` | `S5.completeness`, `S5.pause-resume` (UNVERIFIED without observations) |
+| S5 | a 3 MiB file to completion; the pause evidence holds a 16 MiB fixture (`/vendor/fonts/relay-check/pause-evidence.bin`) that cannot fit the kernel path between the relay and a stopped reader, so the blocked read produces a real write-side pause | complete and in order; the pause, the reads-while-paused, and the retained bound through `--observations` | `S5.completeness`, `S5.pause-resume` (UNVERIFIED without observations) |
 | S6 | nothing — sign-in on the public files is the host's choice | — | `MANUAL S6 …` |
 
 When the relay does not serve the client's files, S2–S5 print the record's SKIP sentence and S6

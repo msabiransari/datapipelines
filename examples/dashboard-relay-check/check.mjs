@@ -142,6 +142,18 @@ const MARKER = "relay-check-quiet-marker-7f3a";
 const CHUNK = 64 * 1024;
 const BIG_TOTAL = 48 * 1024 * 1024;
 const JS_SIZE = 3 * 1024 * 1024;
+// S5's pause evidence is collected against an answer that cannot fit the kernel path between
+// the relay and a stopped reader — the socket's send buffer plus the receive buffer, a few
+// MiB even fully autotuned (~4-5 MiB measured on loopback under TLS pacing, where a 3 MiB
+// asset fits the path whole and the writer never pauses). A per-socket receive window cannot
+// be pinned from node (v24's net.Socket exposes no buffer-size setter), so the answer's size
+// is what makes the pause a property. 16 MiB crosses the path with ~4x margin and still fits
+// the fast self-test's 300 ms whole-answer deadline (the stand-in builds the body at startup,
+// so the answer's clock pays only the transfer). The stand-in serves it at a font-pattern
+// path — the only client-file shape the relay's S2 allowlist leaves with free segments —
+// for this one exchange.
+const PAUSE_EVIDENCE_PATH = "/vendor/fonts/relay-check/pause-evidence.bin";
+const PAUSE_EVIDENCE_BYTES = 16 * 1024 * 1024;
 function chunkBytes(index, size) {
   const buf = Buffer.allocUnsafe(size);
   let s = (0x9e3779b9 ^ ((index + 1) * 2654435761)) >>> 0;
@@ -343,7 +355,10 @@ function openStream(route, id, opts) {
     ctl.t0 = t0;
     const settle = (ended, errCode) => { if (ctl.ended) return; ctl.ended = ended; ctl.errCode = errCode || null; ctl.tEnd = Date.now(); resolve(ctl); };
     const req = httpModule.request(
-      { hostname: relayUrl.hostname, port: relayPort, path: pathname, method, headers },
+      // agent:false for the pause-evidence exchange: the global agent keeps sockets alive
+      // with whatever buffers a previous exchange autotuned them to; a fresh connection
+      // starts from the host's initial (small) kernel buffers.
+      { hostname: relayUrl.hostname, port: relayPort, path: pathname, method, headers, agent: o.freshSocket ? false : undefined },
       (res) => {
         ctl.res = res;
         ctl.req = req;
@@ -361,6 +376,19 @@ function openStream(route, id, opts) {
         res.on("aborted", () => settle("error", "aborted"));
         res.on("error", (e) => settle("error", e.code || e.message));
         res.on("close", () => { if (!ctl.ended && !res.readableEnded) settle("error", "closed"); });
+        // Pause the reader before the first body event, for a caller that must hold the
+        // stream paused from its very first byte. This runs in the headers callback, before
+        // any data event is emitted. The SOCKET is paused too: a paused stream alone does
+        // not stop node's HTTP parser from draining the socket, so the kernel receive
+        // window would stay open and the transfer would flow on. A reader that stops
+        // reading closes its window at the kernel; whether that fills the kernel path —
+        // and forces the relay's write to pause — depends on the answer's size, which is
+        // why the pause-evidence exchange fetches an answer that cannot fit it.
+        if (o.pauseOnResponse) {
+          res.pause();
+          res.socket.pause();
+          ctl.resume = () => { try { res.socket.resume(); } catch { /* already gone */ } res.resume(); };
+        }
       },
     );
     // The idle budget must cover the wait BEFORE the answer too: arming it only from the
@@ -1660,15 +1688,25 @@ async function main() {
         // C3: the exchange identity for a file: the relayed path (no base path), route "file",
         // no dashboard, no stream, and NO correlation binding — the file branch does not
         // forward the correlation id upstream, so the stand-in cannot attest it.
-        const s5RequestId = "GET " + filePath("/js/datapipelines.js").slice(OPT.basePath.length);
-        const s = openStream("file", "/js/datapipelines.js", { headers: { "if-none-match": `relay-check-validator-${token}` }, method: "GET", timeoutMs: 120000 });
-        while (s.bytes < 64 * 1024 && s.ended === null) await delay(20);
-        s.pause();
+        const s5RequestId = "GET " + filePath(PAUSE_EVIDENCE_PATH).slice(OPT.basePath.length);
+        const s = openStream("file", PAUSE_EVIDENCE_PATH, { headers: { "if-none-match": `relay-check-validator-${token}` }, method: "GET", timeoutMs: 120000, pauseOnResponse: true, freshSocket: true });
+        // The reader is paused from the response's first tick, and the answer is bigger than
+        // the whole kernel path between the relay and this stopped reader: the relay's write
+        // buffer must fill (write() false), its pump must stop reading upstream while the
+        // reader is held (the walk's NOBP property), and the drain on resume is what carries
+        // the rest of the answer. The pause/resume evidence is then a property of the
+        // answer's size against the host's buffer caps, not a race with the transfer's pace.
+        // (The r2 design tried to pin a 16 KiB receive window instead — node v24 has no
+        // socket buffer-size API, so that pin was always a silent no-op. The 3 MiB file then
+        // fit the unpinned kernel path whole: the fast profile still paused per 64 KiB chunk
+        // — a chunk equals the write high-water mark there, a structural oscillation — but
+        // the TLS-paced full profile writes 16 KiB records under the path's capacity and
+        // produced no pause evidence at all.)
         await delay(T.blockFileMs);
         s.resume();
-        while (s.ended === null && s.bytes < JS_SIZE) await delay(20);
+        while (s.ended === null && s.bytes < PAUSE_EVIDENCE_BYTES) await delay(20);
         const obs = await waitForObservation(OPT.observations, token, 5000);
-        const complete = s.ended === "end" && s.bytes === JS_SIZE;
+        const complete = s.ended === "end" && s.bytes === PAUSE_EVIDENCE_BYTES;
         if (!obs) {
           sub("S5", "S5.pause-resume", "UNVERIFIED", "the instrumented relay wrote no observation record for the blocked file read");
           incompleteReason("S5.pause-resume has no observation record to judge");
@@ -1682,7 +1720,7 @@ async function main() {
             sub("S5", "S5.pause-resume", "UNVERIFIED", v || walk.notJudgeable);
             incompleteReason("S5.pause-resume's observation record is not judgeable");
           } else if (!complete) {
-            sub("S5", "S5.pause-resume", "FAIL", `the blocked file read did not complete (ended ${s.ended} with ${s.bytes} of ${JS_SIZE} bytes)`);
+            sub("S5", "S5.pause-resume", "FAIL", `the blocked file read did not complete (ended ${s.ended} with ${s.bytes} of ${PAUSE_EVIDENCE_BYTES} bytes)`);
           } else if (walk && walk.violation) {
             sub("S5", "S5.pause-resume", "FAIL", walk.violation);
           } else {
@@ -2406,6 +2444,10 @@ The dashboard ids the tool will ask for (each with a fixed behavior):
   twenty held together: ${ID.r19[0]} .. ${ID.r19[19]}
 The client's files the tool will ask for: /js/datapipelines.js, /css/datapipelines.css,
   /css/datapipelines-theme-dark.css, /vendor/fonts/inter/inter-regular.woff2
+The S5 pause-evidence fixture (only the instrumented exchange asks for it): /vendor/fonts/relay-check/pause-evidence.bin
+  (16 MiB — an answer that cannot fit the kernel path between the relay and a stopped reader, so
+  the blocked read produces a real write-side pause; font-pattern because it is the only allowed
+  client-file shape with free segments)
 
 Profiles: RELAY_CHECK_PROFILE=fast (about 10 s, for the self-test) or full (the default). Without
 --slow the full profile skips the four 60-second checks (a quick but incomplete run); with --slow
