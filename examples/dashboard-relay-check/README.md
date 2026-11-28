@@ -328,8 +328,13 @@ with `--relay-build`:
    "events":[…],"at"}` — every member required, and a record carrying a member this schema does
    not define is refused (a renamed or speculative member is a schema change, not evidence).
    The check polls for its tokens, and a record is bound three ways before its events are ever
-   read: to the manifest (its `run_id` matches, and a record whose `token` is set but whose
-   `case` is not one this run's manifest published is refused — so is one written before this
+   read: to the manifest (its `run_id` matches, and the token and the `case` must agree — a
+   token is `case:uuid`, so a tokened record whose `case` is not exactly the case its token
+   names is one case's token worn under another case's name, and an untokened record must
+   carry an empty `case`, since a nonempty case beside a null token names a case nothing can
+   bind — both are refused, and both are properties of the record itself, before any
+   run-specific binding. A tokened record whose case this run's manifest never published is
+   likewise refused — so is one written before this
    run started; the freshness floor is the run's own start, less a 5 s cross-host clock-skew
    tolerance), to the build (`build` matches `--relay-build`; `relay_port` and `relay_base`
    name this relay), and to the exchange it actually performed — the token published for that
@@ -350,15 +355,24 @@ with `--relay-build`:
     (tls_verified,) headers,` at least one pause/resume cycle, `completed, released`; the
     release case ends `disconnected, released` and tolerates one final pause that never
     resumed — the browser left while the writer was paused; the file case must show a paused
-    AND resumed writer. The pump reads one chunk at a time — a second `read_requested` while
-    one is still outstanding, or any read after the terminal pull ended the stream, is a
-    corrupted record — and a stream that completed balances its ledger: every `read_requested`
-    is closed by a `read_completed` or by the `read_terminal` event itself, and the `completed`
-    event's `read_bytes` is exactly the bytes the `read_completed` events carried. A read
+    AND resumed writer. A read is a pull on an upstream the relay still owns, so it belongs
+    after the `headers` arrived and before the stream's end (`completed`, `disconnected`) or
+    the exchange's `released` — a read outside that window is not judgeable, and its counts
+    never enter the record's accounting. The pump reads one chunk at a time — a second
+    `read_requested` while one is still outstanding, or any read after the terminal pull
+    ended the stream, is a corrupted record — and a stream that completed balances its
+    ledger: every `read_requested` is closed by a `read_completed` or by the `read_terminal`
+    event itself, the `completed` event's `read_bytes` is exactly the bytes the
+    `read_completed` events carried, and the completed stream ends in exactly one
+    `read_terminal` — the pull that finds the end is an explicit event, because the stream
+    ends once (a completed stream with none has no pull that found the end; two claim it
+    ended twice). A disconnected stream owes no terminal pull — the browser's leave
+    interrupts the pump mid-flight, and at most one read may stay outstanding. A read
     (`read_requested`, `read_completed` or `read_terminal`) while the writer is paused is the
     violation this record exists to prove — a FAIL — as are a retained high-water over 1 MiB
     per stream, a nonzero `retained` after `released`, and a completed read/written difference
-    over the bound; a wrong lifecycle order or an unbalanced ledger makes the record not
+    over the bound; a wrong lifecycle order, an unbalanced ledger, a read outside the read
+    window or a completed stream without its one terminal pull makes the record not
     judgeable (`UNVERIFIED`) — only a provable violation FAILs.
 
 The reference instrumentation is the surgery in the self-test
