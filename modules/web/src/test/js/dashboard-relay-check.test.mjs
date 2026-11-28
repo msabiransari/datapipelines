@@ -668,6 +668,44 @@ const OBS_FAULTS = {
     `                events: obsEvents,`,
     `                events: obsToken !== null && String(obsToken).split(":")[0] === "R9.connect-timer" ? obsEvents.flatMap((e) => e.ev === "released" ? [{ ev: "read_completed", bytes: "not-a-number" }, e] : [e]).map((e, i) => ({ ...e, seq: i, mono_ms: obsEvents[Math.min(i, obsEvents.length - 1)].mono_ms })) : obsEvents, // PLANT (probe-invalid-read): a completed read with a byte count that cannot be true, in a dial that never left the pending state`,
   ],
+  // ---- the round-9 counterexamples (the r8 verdict's Required corrections): the first is
+  // the exact-binding gap. The release record re-wears the RETAINED exchange's genuine token
+  // (read from the run's own tokens.json), with its own genuine correlation, exchange fields
+  // and events intact: every run-level binding stood (case published, token issued,
+  // correlation seen, exchange matched) and the checker certified the release dial as a
+  // trusted handshake. Only the token's own exchange can refuse it. The last three corrupt
+  // the probe's pending record: a released twin carrying a byte count that cannot be true
+  // (measured clean by the old last-released read), a second dial_start (measured as the
+  // dial's own timeline), and a writer_paused after the release (a stage a pending dial
+  // cannot have — the dial never connected, so there is no writer to pause). None is a
+  // generic record-shape fault the D6 sweep below would double-run, so each is excluded
+  // there and gets its own bespoke round pinned at the exact verdict the correction names.
+  "tls-issued-token-wrong-exchange": [
+    `                token: obsToken,
+                correlation_id: meta.correlation || null,
+                route: meta.route || "file",
+                dashboard: meta.dashboard || null,
+                stream: Boolean(stream),
+                case: obsToken ? String(obsToken).split(":")[0] : "",`,
+    `                token: obsToken !== null && String(obsToken).startsWith("R18.release:") ? JSON.parse(fs.readFileSync(process.env.RELAY_OBSERVATIONS + "/tokens.json", "utf8")).findLast((x) => x.case === "R18.retained").token : obsToken, // PLANT (tls-issued-token-wrong-exchange): the release record re-wears the retained exchange's genuine token (the newest retained entry — this run's; tokens.json appends per run, so a reused dir must not reach an earlier run's token)
+                correlation_id: meta.correlation || null,
+                route: meta.route || "file",
+                dashboard: meta.dashboard || null,
+                stream: Boolean(stream),
+                case: obsToken !== null && String(obsToken).startsWith("R18.release:") ? "R18.retained" : (obsToken ? String(obsToken).split(":")[0] : ""), // PLANT (tls-issued-token-wrong-exchange): the case follows the stolen token, so the record fully impersonates the retained exchange's evidence`,
+  ],
+  "probe-duplicate-release-invalid": [
+    `                events: obsEvents,`,
+    `                events: obsToken !== null && String(obsToken).split(":")[0] === "R9.connect-timer" ? obsEvents.flatMap((e) => e.ev === "released" ? [{ ...e, retained: -1 }, e] : [e]).map((e, i) => ({ ...e, seq: i, mono_ms: obsEvents[Math.min(i, obsEvents.length - 1)].mono_ms })) : obsEvents, // PLANT (probe-duplicate-release-invalid): a released twin carrying a byte count that cannot be true, ahead of the genuine release the old consumer measured`,
+  ],
+  "probe-duplicate-dial": [
+    `                events: obsEvents,`,
+    `                events: obsToken !== null && String(obsToken).split(":")[0] === "R9.connect-timer" ? obsEvents.flatMap((e) => e.ev === "dial_start" ? [e, { ...e }] : [e]).map((e, i) => ({ ...e, seq: i, mono_ms: obsEvents[Math.min(i, obsEvents.length - 1)].mono_ms })) : obsEvents, // PLANT (probe-duplicate-dial): a second dial_start - two dials in one record, measured as one dial's own timeline`,
+  ],
+  "probe-write-after-release": [
+    `                events: obsEvents,`,
+    `                events: obsToken !== null && String(obsToken).split(":")[0] === "R9.connect-timer" ? obsEvents.flatMap((e) => e.ev === "released" ? [e, { ...e, ev: "writer_paused", retained: 0 }] : [e]).map((e, i) => ({ ...e, seq: i, mono_ms: obsEvents[Math.min(i, obsEvents.length - 1)].mono_ms })) : obsEvents, // PLANT (probe-write-after-release): a writer_paused after the release - a stage a dial that never connected cannot have`,
+  ],
 };
 const OBS_FAULT_NAMES = Object.keys(OBS_FAULTS);
 const faultPath = (name) => surgeryAll(`fault-${name}`, [...OBS_SITES, OBS_FAULTS[name]]);
@@ -2235,6 +2273,8 @@ test("D6 the observation contract refuses every fault it exists to catch", { tim
     "missing-terminal-balanced", "reads-after-release",
     "tls-unrelated-untokened-case", "tls-published-wrong-case", "tls-release-invalid-completed",
     "tls-unpublished-token", "probe-invalid-completed", "probe-invalid-read",
+    "tls-issued-token-wrong-exchange",
+    "probe-duplicate-release-invalid", "probe-duplicate-dial", "probe-write-after-release",
   ]);
   // A record the checker cannot trust must be refused as UNVERIFIED (never a FAIL, never a
   // PASS); a record that proves the relay reads while paused, releases with bytes still held,
@@ -3306,6 +3346,39 @@ test("TLS qualification guard: tls-unpublished-token (the r8 counterexample)", {
   });
 });
 
+// The r9 counterexample (the r8 verdict's correction 1): the release record re-wears the
+// RETAINED exchange's genuine token — read from the run's own tokens.json, its case
+// following the stolen token so the record fully impersonates the retained exchange's
+// evidence — while its correlation, exchange fields and events stay its own genuine ones.
+// Every run-level binding stood: the case was published, the token was issued, the
+// correlation was seen, the exchange fields matched the correlation's exchange. The
+// checker certified the release dial as a trusted handshake (pre-fix: "5 verified TLS
+// handshake(s)"). Only the token's own exchange — the scope publishToken minted it for —
+// can refuse it, and the refusal must name exactly the member that gives the record away:
+// the correlation the release exchange traveled under was never seen on the exchange the
+// token was published for.
+test("TLS qualification guard: tls-issued-token-wrong-exchange (the r9 counterexample)", { timeout: 120000 }, async () => {
+  const { cert, key, certB, keyB } = tlsCerts();
+  const obs = makeObsDir("tls-issued-token-wrong-exchange");
+  await round("TLS issued token wrong exchange", {
+    source: faultPath("tls-issued-token-wrong-exchange"),
+    relayEnv: (relayPort, standInPort) => ({ ...obsEnv(obs.dir, obs.runId), DP_BASE_URL: `https://127.0.0.1:${standInPort}`, NODE_EXTRA_CA_CERTS: cert }),
+    args: ["--only", "R9,R18", "--observations", obs.dir, "--relay-build", BUILD, "--stand-in-tls-cert", cert, "--stand-in-tls-key", key, "--stand-in-tls-untrusted-cert", certB, "--stand-in-tls-untrusted-key", keyB],
+    checkEnv: { RELAY_CHECK_PROFILE: "full" },
+    timeoutMs: 60000,
+    verify: (code, out) => {
+      assert.equal(code, 1);
+      assert.match(out, /^  UNVERIFIED R9\.tls /m, "a record wearing another exchange's genuine token must not count as a verified handshake");
+      assert.doesNotMatch(out, /^  PASS R9\.tls /m, "an impersonated record must never certify the TLS verdict");
+      assert.doesNotMatch(out, /^  FAIL R9\.tls /m, "a lying record is not a broken relay either");
+      assert.match(out, /R9\.tls's observation record is not judgeable \(its token was published for another exchange: the record claims correlation_id "[^"]+" which was not seen on the exchange the token was published for\)/);
+      // the release exchange's own record is gone (it wears the retained token now), so the
+      // R18.release row refuses it for the missing token — the retained row is not over-pinned
+      assert.match(out, /^  UNVERIFIED R18\.release .*token never matched/m, "the release token's own record never arrived: the dial's row is honestly unverified");
+    },
+  });
+});
+
 // ------------------------------------------------------------------------------------------------ the connect-deadline probe
 
 test("R9.connect-timer: the --expect-pending-connect probe measures the ceiling honestly", { timeout: 3 * 60 * 1000 }, async () => {
@@ -3646,6 +3719,68 @@ test("R9.connect-timer qualification guard: probe-invalid-read (the r8 counterex
       assert.match(out, /^  UNVERIFIED R9\.connect-timer /m, "a record carrying an impossible measurement must not certify this dial's deadline");
       assert.match(out, /the relay answered 502 proxy\.upstream_unreachable but its record is not judgeable evidence of this dial: a read_completed event carries an invalid byte count/);
       assert.doesNotMatch(out, /^  PASS R9\.connect-timer /m, "a lying measurement must never certify this dial's deadline");
+    },
+  });
+});
+
+// The r9 probe counterexamples (the r8 verdict's correction 2): a record that is this
+// dial's own — tokened, caseed, bound, its correlation one the relay logged — but whose
+// pending lifecycle is not ONE dial at all. A pending dial is exactly one dial_start and
+// one released with nothing between and nothing after: the dial never connected, so there
+// is no writer to pause, no headers to arrive, no read to complete. The first plant puts a
+// released twin carrying a byte count that cannot be true AHEAD of the genuine release —
+// the old consumer measured the LAST released, and measured it clean; the schema helper now
+// judges every released the record carries. The second adds a second dial_start: two dials
+// in one record, measured as one dial's own timeline. The third appends a writer_paused
+// after the release — a stage a dial that never connected cannot have. None is a
+// measurement of anything, so the verdict is UNVERIFIED in every case.
+test("R9.connect-timer qualification guard: probe-duplicate-release-invalid (the r9 counterexample)", { timeout: 60000 }, async () => {
+  const p = await probeGuardPort();
+  const obs = makeObsDir("probe-duplicate-release-invalid", { schedule: probeGuardSchedule });
+  await round("probe duplicate release invalid", {
+    source: faultPath("probe-duplicate-release-invalid"),
+    relayEnv: () => ({ ...obsEnv(obs.dir, obs.runId), DP_BASE_URL: `http://127.0.0.1:${p}` }),
+    args: ["--expect-pending-connect", String(p), "--observations", obs.dir, "--relay-build", BUILD],
+    timeoutMs: 30000,
+    verify: (code, out) => {
+      assert.equal(code, 1);
+      assert.match(out, /^  UNVERIFIED R9\.connect-timer /m, "a record carrying a second release that lies must not certify this dial's deadline");
+      assert.match(out, /the relay answered 502 proxy\.upstream_unreachable but its record is not judgeable evidence of this dial: a released event carries an invalid retained byte count \(-1\)/);
+      assert.doesNotMatch(out, /^  PASS R9\.connect-timer /m, "a lying measurement must never certify this dial's deadline");
+    },
+  });
+});
+
+test("R9.connect-timer qualification guard: probe-duplicate-dial (the r9 counterexample)", { timeout: 60000 }, async () => {
+  const p = await probeGuardPort();
+  const obs = makeObsDir("probe-duplicate-dial", { schedule: probeGuardSchedule });
+  await round("probe duplicate dial", {
+    source: faultPath("probe-duplicate-dial"),
+    relayEnv: () => ({ ...obsEnv(obs.dir, obs.runId), DP_BASE_URL: `http://127.0.0.1:${p}` }),
+    args: ["--expect-pending-connect", String(p), "--observations", obs.dir, "--relay-build", BUILD],
+    timeoutMs: 30000,
+    verify: (code, out) => {
+      assert.equal(code, 1);
+      assert.match(out, /^  UNVERIFIED R9\.connect-timer /m, "a record showing two dials must not certify this dial's deadline");
+      assert.match(out, /the relay answered 502 proxy\.upstream_unreachable but its record for this dial shows 2 dial_start and 1 released events — a pending dial is exactly one dial_start and one release, so the record is not judgeable evidence of its duration/);
+      assert.doesNotMatch(out, /^  PASS R9\.connect-timer /m, "a record that is not one dial must never measure the deadline");
+    },
+  });
+});
+
+test("R9.connect-timer qualification guard: probe-write-after-release (the r9 counterexample)", { timeout: 60000 }, async () => {
+  const p = await probeGuardPort();
+  const obs = makeObsDir("probe-write-after-release", { schedule: probeGuardSchedule });
+  await round("probe write after release", {
+    source: faultPath("probe-write-after-release"),
+    relayEnv: () => ({ ...obsEnv(obs.dir, obs.runId), DP_BASE_URL: `http://127.0.0.1:${p}` }),
+    args: ["--expect-pending-connect", String(p), "--observations", obs.dir, "--relay-build", BUILD],
+    timeoutMs: 30000,
+    verify: (code, out) => {
+      assert.equal(code, 1);
+      assert.match(out, /^  UNVERIFIED R9\.connect-timer /m, "a record carrying a stage a pending dial cannot have must not certify this dial's deadline");
+      assert.match(out, /the relay answered 502 proxy\.upstream_unreachable but its record for this dial shows a writer_paused event a pending dial cannot carry — the dial never connected, so there is no writer to pause and no stage may sit between dial_start and released or follow the release; the record is not judgeable evidence of its duration/);
+      assert.doesNotMatch(out, /^  PASS R9\.connect-timer /m, "a record with a stage the dial never reached must never measure the deadline");
     },
   });
 });

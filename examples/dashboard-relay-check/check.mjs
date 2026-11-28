@@ -726,7 +726,10 @@ async function main() {
   // be found and bound; without --observations the duration cannot be measured and the check
   // says so (D6: an unmeasured property is UNVERIFIED, not passed).
   if (probeMode) {
-    const token = obsClaim ? publishToken(OPT.observations, "R9.connect-timer") : null;
+    const token = obsClaim ? publishToken(OPT.observations, "R9.connect-timer", {
+      request_id: "POST " + apiPath("parameters", ID.main).slice(OPT.basePath.length),
+      route: "parameters", dashboard: ID.main, stream: false,
+    }) : null;
     const bound = T.connectMs + T.late + 5000;
     const t0 = Date.now();
     const answer = await Promise.race([
@@ -791,6 +794,10 @@ async function main() {
           }
         }
       }
+      // C4 (r9): the correlations this scan found are the ones the token's exchange actually
+      // traveled under — bound to the ledger entry before the record is read, so the token
+      // names THIS dial's evidence, never another exchange's.
+      bindTokenCorrelations(token, dialCorrelations);
       const bad = rec ? validateObservation(rec, obsClaim, {
         token,
         case: "R9.connect-timer",
@@ -824,8 +831,8 @@ async function main() {
         // events.
         const events = rec.events;
         const schemaBad = validateEventMeasurements(events);
-        const dialStart = events.find((e) => e.ev === "dial_start");
-        const released = [...events].reverse().find((e) => e.ev === "released");
+        const dialStarts = events.filter((e) => e.ev === "dial_start");
+        const releases = events.filter((e) => e.ev === "released");
         const completed = events.find((e) => e.ev === "connected" || e.ev === "headers" || e.ev === "tls_verified" || e.ev === "tls_refused" || e.ev === "completed" || e.ev.startsWith("read_"));
         if (schemaBad) {
           status = "UNVERIFIED";
@@ -833,29 +840,48 @@ async function main() {
         } else if (completed) {
           status = "UNVERIFIED";
           text = "the relay's record shows a completed dial, not a pending one — a successful dial is not connect-deadline evidence; the fixture did not hold this dial";
-        } else if (!dialStart || !released) {
+        } else if (dialStarts.length === 0 || releases.length === 0) {
           status = "UNVERIFIED";
-          text = `the relay's record for this dial has no ${!dialStart ? "dial_start" : "released"} event, so the duration cannot be measured`;
-        } else if (typeof released.retained !== "number" || !Number.isFinite(released.retained) || released.retained < 0) {
+          text = `the relay's record for this dial has no ${dialStarts.length === 0 ? "dial_start" : "released"} event, so the duration cannot be measured`;
+        } else if (dialStarts.length !== 1 || releases.length !== 1) {
+          // C4 (r9): a pending dial is ONE dial and ONE release — dial_start, then released,
+          // and nothing else, because a dial that never connected has no writer to pause and
+          // no stage between the two. A record with a second copy of either (the r9
+          // probe-duplicate-dial counterexample: a second dial_start measured as this dial's
+          // own timeline) does not describe one dial at all, so the duration it yields is not
+          // a measurement of anything.
           status = "UNVERIFIED";
-          text = `the relay answered ${answer.status} ${code} but its record's released event carries an invalid retained byte count (${JSON.stringify(released.retained)}), so the dial's duration is not judgeable evidence`;
-        } else if (events.indexOf(dialStart) > events.indexOf(released)) {
+          text = `the relay answered ${answer.status} ${code} but its record for this dial shows ${dialStarts.length} dial_start and ${releases.length} released events — a pending dial is exactly one dial_start and one release, so the record is not judgeable evidence of its duration`;
+        } else if (events.indexOf(dialStarts[0]) > events.indexOf(releases[0])) {
           status = "UNVERIFIED";
           text = `the relay answered ${answer.status} ${code} but its record shows the release before the dial started, so the dial's duration is not judgeable evidence`;
         } else {
-          const duration = released.mono_ms - dialStart.mono_ms;
-          if (envelopeOk && duration >= floor && duration <= ceiling) {
-            status = "PASS";
-            text = `the upstream stayed pending ${duration} ms before the relay abandoned it with 502 proxy.upstream_unreachable (expected ${T.connectMs} ± ${T.early}/${T.late}, measured from the relay's own monotonic dial_start → released events)`;
-          } else if (envelopeOk && duration < floor) {
-            status = "FAIL";
-            text = `the relay abandoned the pending dial after ${duration} ms, too early for the ${T.connectMs} ms ceiling (± ${T.early}/${T.late}) — either the connect deadline is configured too short, or the upstream refused instantly instead of staying pending (point the relay's DP_BASE_URL at the tool's listener on 127.0.0.1:${OPT.expectPendingConnectPort})`;
-          } else if (envelopeOk) {
-            status = "FAIL";
-            text = `the relay abandoned the pending dial after ${duration} ms, too late for the ${T.connectMs} ms ceiling (± ${T.early}/${T.late}) — the deadline looks configured too long`;
+          // C4 (r9): between the one dial_start and the one release there must be NOTHING,
+          // and nothing may follow the release: the dial never connected, so there is no
+          // writer to pause, no headers to arrive, no read to complete (the r9
+          // probe-write-after-release counterexample: a writer_paused event after the
+          // release, measured as if the dial's own timeline had produced it).
+          const foreignEv = events.find((e, i) => e && i !== events.indexOf(dialStarts[0]) && i !== events.indexOf(releases[0]));
+          if (foreignEv) {
+            status = "UNVERIFIED";
+            text = `the relay answered ${answer.status} ${code} but its record for this dial shows a ${foreignEv.ev} event a pending dial cannot carry — the dial never connected, so there is no writer to pause and no stage may sit between dial_start and released or follow the release; the record is not judgeable evidence of its duration`;
           } else {
-            status = "FAIL";
-            text = `the relay cut its pending dial after ${duration} ms with 504 ${code} — the total-answer deadline fired first: the dial was still pending but the answer deadline (which starts at request time) is configured shorter than the connect ceiling`;
+            const dialStart = dialStarts[0];
+            const released = releases[0];
+            const duration = released.mono_ms - dialStart.mono_ms;
+            if (envelopeOk && duration >= floor && duration <= ceiling) {
+              status = "PASS";
+              text = `the upstream stayed pending ${duration} ms before the relay abandoned it with 502 proxy.upstream_unreachable (expected ${T.connectMs} ± ${T.early}/${T.late}, measured from the relay's own monotonic dial_start → released events)`;
+            } else if (envelopeOk && duration < floor) {
+              status = "FAIL";
+              text = `the relay abandoned the pending dial after ${duration} ms, too early for the ${T.connectMs} ms ceiling (± ${T.early}/${T.late}) — either the connect deadline is configured too short, or the upstream refused instantly instead of staying pending (point the relay's DP_BASE_URL at the tool's listener on 127.0.0.1:${OPT.expectPendingConnectPort})`;
+            } else if (envelopeOk) {
+              status = "FAIL";
+              text = `the relay abandoned the pending dial after ${duration} ms, too late for the ${T.connectMs} ms ceiling (± ${T.early}/${T.late}) — the deadline looks configured too long`;
+            } else {
+              status = "FAIL";
+              text = `the relay cut its pending dial after ${duration} ms with 504 ${code} — the total-answer deadline fired first: the dial was still pending but the answer deadline (which starts at request time) is configured shorter than the connect ceiling`;
+            }
           }
         }
       }
@@ -1194,7 +1220,10 @@ async function main() {
     // without it the stand-in is plain HTTP and there is no TLS to refuse.
     drivenConfigured = !!obsClaim && !!OPT.standInTlsCert && !!OPT.standInTlsUntrustedCert;
     if (drivenConfigured && PROFILE === "full") {
-      drivenToken = publishToken(OPT.observations, "R9.tls-untrusted");
+      drivenToken = publishToken(OPT.observations, "R9.tls-untrusted", {
+        request_id: "POST " + apiPath("parameters", ID.main).slice(OPT.basePath.length),
+        route: "parameters", dashboard: ID.main, stream: false,
+      });
       await controlPost({ cmd: "tls-untrusted-once" });
       const driven = await apiRequest("parameters", ID.main, {
         body: JSON.stringify({ relay_check_case: drivenToken }),
@@ -1343,13 +1372,17 @@ async function main() {
 
   // ============================================================================ R18 — backpressure and release
   if (RUNS.has("R18")) {
-    let token = null;
-    if (obsClaim) token = publishToken(OPT.observations, "R18.retained");
     // C3: the exchange's identity, exactly as a correct instrumented relay writes it into the
     // record's request_id (the relayed path carries no base path and no query) — a record that
     // names another request cannot certify this one. The seq snapshot scopes the correlation
-    // binding to exchanges opened after this case began.
+    // binding to exchanges opened after this case began. C4 (r9): the identity also rides the
+    // token at mint time — this exchange is the one the token was published for, so a record
+    // wearing the token of another exchange is refused for that alone.
     const r18RequestId = "POST " + apiPath("visualizations", ID.big).slice(OPT.basePath.length);
+    let token = null;
+    if (obsClaim) token = publishToken(OPT.observations, "R18.retained", {
+      request_id: r18RequestId, route: "visualizations", dashboard: ID.big, stream: true,
+    });
     const r18SeqBefore = lastSeq;
 
     const s = openStream("visualizations", ID.big, {
@@ -1396,6 +1429,16 @@ async function main() {
     }
 
     if (obsClaim && token) {
+      // C3: the correlation ids the stand-in saw for exchanges of this dashboard opened
+      // after this case began — the record must name one of them, never a correlation from
+      // another exchange or another relay. C4 (r9): bound to the token BEFORE the record is
+      // read, so the token names this exchange's evidence and only this exchange's; the set
+      // is final here — the release exchange below has not opened yet.
+      const correlations = new Set(seenRecords
+        .filter((r) => r.id === ID.big && r.seq > r18SeqBefore)
+        .map((r) => r.headers && r.headers["dp-correlation-id"])
+        .filter((c) => typeof c === "string"));
+      bindTokenCorrelations(token, correlations);
       const obs = await waitForObservation(OPT.observations, token, 5000);
       if (!obs) {
         sub("R18", "R18.retained", "UNVERIFIED", "the instrumented relay wrote no observation record for this exchange (token never matched)");
@@ -1404,13 +1447,6 @@ async function main() {
         // A record the checker cannot trust is never a verdict: unverified, with the run
         // incomplete. Only a record that PROVES a violation (a read while the writer is
         // paused) fails the relay.
-        // C3: the correlation ids the stand-in saw for exchanges of this dashboard opened
-        // after this case began — the record must name one of them, never a correlation from
-        // another exchange or another relay.
-        const correlations = new Set(seenRecords
-          .filter((r) => r.id === ID.big && r.seq > r18SeqBefore)
-          .map((r) => r.headers && r.headers["dp-correlation-id"])
-          .filter((c) => typeof c === "string"));
         const v = validateObservation(obs, obsClaim, {
           token, case: "R18.retained", request_id: r18RequestId,
           route: "visualizations", dashboard: ID.big, stream: true, correlations,
@@ -1432,7 +1468,9 @@ async function main() {
     }
 
     let relToken = null;
-    if (obsClaim) relToken = publishToken(OPT.observations, "R18.release");
+    if (obsClaim) relToken = publishToken(OPT.observations, "R18.release", {
+      request_id: r18RequestId, route: "visualizations", dashboard: ID.big, stream: true,
+    });
     const r18RelSeqBefore = lastSeq;
     const r = openStream("visualizations", ID.big, {
       body: relToken ? JSON.stringify({ relay_check_case: relToken }) : "{}",
@@ -1447,18 +1485,20 @@ async function main() {
     let relStatus = relMs !== null && relMs <= T.r16Cap ? "PASS" : "FAIL";
     let relText = `after the browser left mid-stream the stand-in's socket closed at ${relMs === null ? "never" : `${relMs} ms`} (cap ${T.r16Cap} ms)`;
     if (obsClaim && relToken) {
+      // C3: correlation ids of this dashboard's exchanges opened after the release case began
+      // — waitRecord above already merged the release exchange's record into seenRecords.
+      // C4 (r9): bound to the token before the record is read, same as the retained case.
+      const correlations = new Set(seenRecords
+        .filter((r) => r.id === ID.big && r.seq > r18RelSeqBefore)
+        .map((r) => r.headers && r.headers["dp-correlation-id"])
+        .filter((c) => typeof c === "string"));
+      bindTokenCorrelations(relToken, correlations);
       const obs = await waitForObservation(OPT.observations, relToken, 5000);
       if (!obs) {
         relStatus = "UNVERIFIED";
         relText += "; and the instrumented relay wrote no observation record for it (token never matched)";
         incompleteReason("R18.release has no observation record to judge");
       } else {
-        // C3: correlation ids of this dashboard's exchanges opened after the release case began
-        // — waitRecord above already merged the release exchange's record into seenRecords.
-        const correlations = new Set(seenRecords
-          .filter((r) => r.id === ID.big && r.seq > r18RelSeqBefore)
-          .map((r) => r.headers && r.headers["dp-correlation-id"])
-          .filter((c) => typeof c === "string"));
         const v = validateObservation(obs, obsClaim, {
           token: relToken, case: "R18.release", request_id: r18RequestId,
           route: "visualizations", dashboard: ID.big, stream: true, correlations,
@@ -1663,11 +1703,15 @@ async function main() {
         `the 3 MiB script arrived complete and in order (${g.bytes} of ${JS_SIZE} bytes, ${ok ? "byte for byte the stand-in's pattern" : "not the stand-in's bytes"})`);
 
       if (obsClaim) {
-        const token = publishToken(OPT.observations, "S5.pause-resume");
         // C3: the exchange identity for a file: the relayed path (no base path), route "file",
         // no dashboard, no stream, and NO correlation binding — the file branch does not
-        // forward the correlation id upstream, so the stand-in cannot attest it.
+        // forward the correlation id upstream, so the stand-in cannot attest it. C4 (r9): the
+        // identity rides the token at mint time all the same, so even a file record wearing
+        // another exchange's token is refused by the ledger entry.
         const s5RequestId = "GET " + filePath(PAUSE_EVIDENCE_PATH).slice(OPT.basePath.length);
+        const token = publishToken(OPT.observations, "S5.pause-resume", {
+          request_id: s5RequestId, route: "file", dashboard: null, stream: false,
+        });
         const s = openStream("file", PAUSE_EVIDENCE_PATH, { headers: { "if-none-match": `relay-check-validator-${token}` }, method: "GET", timeoutMs: 120000, pauseOnResponse: true, freshSocket: true });
         // The reader is paused from the response's first tick, and the answer is bigger than
         // the whole kernel path between the relay and this stopped reader: the relay's write
@@ -2116,6 +2160,31 @@ async function main() {
             continue;
           }
         }
+        // C4 (r9): the token names ONE exchange, and the record must be THAT exchange's
+        // evidence — the request, route, dashboard, stream and correlation of the dial whose
+        // token was minted at publish time. A record wearing another exchange's GENUINE token
+        // (the r9 tls-issued-token-wrong-exchange counterexample: the release record re-wearing
+        // the retained exchange's token, with its own genuine correlation and a shape-perfect
+        // body that passes every run-level binding above) is refused only here. Not judgeable
+        // in either direction — it can never certify a handshake for the exchange it wears,
+        // and it is not the relay's own account of a broken dial either. Correlations null
+        // means the exchange's own binding is honestly unbound (the driven dial's log scan
+        // cannot isolate one dial), so the correlation member is not judged then.
+        if (r.token !== null) {
+          const scope = obsTokensRun.get(r.token);
+          if (scope !== undefined) {
+            const wrong = [];
+            if (scope.request_id !== undefined && r.request_id !== scope.request_id) wrong.push(`claims request_id ${JSON.stringify(r.request_id)} where the token was published for ${JSON.stringify(scope.request_id)}`);
+            if (scope.route !== undefined && r.route !== scope.route) wrong.push(`claims route ${JSON.stringify(r.route)} where the token was published for ${JSON.stringify(scope.route)}`);
+            if (scope.dashboard !== undefined && r.dashboard !== scope.dashboard) wrong.push(`claims dashboard ${JSON.stringify(r.dashboard)} where the token was published for ${JSON.stringify(scope.dashboard)}`);
+            if (scope.stream !== undefined && r.stream !== scope.stream) wrong.push(`claims stream ${r.stream} where the token was published for ${scope.stream}`);
+            if (scope.correlations !== null && (r.correlation_id === null || !scope.correlations.has(r.correlation_id))) wrong.push(`claims correlation_id ${JSON.stringify(r.correlation_id)} which was not seen on the exchange the token was published for`);
+            if (wrong.length > 0) {
+              invalid = `its token was published for another exchange: the record ${wrong.join("; ")}`;
+              continue;
+            }
+          }
+        }
         // C4 (r6): the handshake verdict is only evidence inside the lifecycle that produced
         // it — dial_start, then connected, then the verdict, then released, the four stages of
         // a dial this run watched end to end. A record whose verdict has no completed dial
@@ -2133,10 +2202,8 @@ async function main() {
           invalid = "its TLS lifecycle never shows dial_start, connected, the handshake verdict and released in order";
           continue;
         }
-        if (typeof evs[relIdx].retained !== "number" || !Number.isFinite(evs[relIdx].retained) || evs[relIdx].retained < 0) {
-          invalid = "its released event carries an invalid retained byte count";
-          continue;
-        }
+        // The released event's retained count is the helper's now (C4 r9): every released the
+        // record carries is judged there, not only the one this walk indexes.
         // C4 (r7): the event measurement schema applies to every record this walk consumes,
         // not only to the R18/S5 walk — a TLS record's completed dial still reports the bytes
         // it moved, its pauses still carry their retained counts, and a read that completed
@@ -2268,19 +2335,40 @@ const obsCasesRun = new Set();
 // published case's prefix with a UUID no run ever issued, certified as trusted handshakes
 // while the R18 walk refused them for the tokens alone). Filled as each case is declared,
 // read by the walks that consume records.
-const obsTokensRun = new Set();
-function publishToken(dir, caseName) {
+// C4 (r9): the ledger is a Map, and each entry is the EXCHANGE its token was published for —
+// the request, route, dashboard and stream of the dial whose evidence the token was minted to
+// name, plus (once the driver can bind it) the correlation ids that exchange actually traveled
+// under. The token is not a run-wide pass: it names ONE exchange's evidence, and a record
+// wearing another exchange's genuine token (the r9 tls-issued-token-wrong-exchange
+// counterexample: the release record re-wearing the retained exchange's token, with its own
+// genuine correlation and shape, passing every run-level binding) is refused only by this
+// entry. Correlations start null — an unbound member is never guessed (the driven exchange's
+// log scan cannot isolate one dial) and stays null until bindTokenCorrelations has a set to
+// bind. The identity members are minted once, at publish time, from the exchange the checker
+// is about to drive; bindTokenCorrelations is the only later writer, and only of correlations.
+const obsTokensRun = new Map();
+function publishToken(dir, caseName, scope = {}) {
   // C3: the token carries its case name before the colon, so the record's own `case` member
   // and the exchange the checker asked for are one fact, not two that can drift apart.
   const token = `${caseName}:${crypto.randomUUID()}`;
   obsCasesRun.add(caseName);
-  obsTokensRun.add(token);
+  obsTokensRun.set(token, { correlations: null, ...scope });
   const file = path.join(dir, "tokens.json");
   let entries = [];
   try { entries = JSON.parse(fs.readFileSync(file, "utf8")); } catch { /* the first token */ }
-  entries.push({ case: caseName, token, at: new Date().toISOString() });
+  entries.push({ case: caseName, token, at: new Date().toISOString(), ...scope });
   fs.writeFileSync(file, JSON.stringify(entries, null, 2) + "\n");
   return token;
+}
+// Binds the correlation ids the token's exchange actually traveled under — called by the
+// driver once its own account of the exchange exists (the stand-in's records for R18, the
+// relay's log for the pending-connect probe). Binding only ever narrows: an empty set is left
+// unbound rather than pinned to nothing, so an exchange nobody can attest stays honestly
+// unbound instead of silently trusted.
+function bindTokenCorrelations(token, correlations) {
+  if (correlations.size === 0) return;
+  const scope = obsTokensRun.get(token);
+  if (scope !== undefined) scope.correlations = correlations;
 }
 async function waitForObservation(dir, token, timeoutMs) {
   const t0 = Date.now();
@@ -2394,10 +2482,15 @@ function validateObservation(rec, claim, expect) {
 // messages below are the same texts, so a refusal reads identically wherever it fires);
 // the TLS walk and any other whole-record consumer gets the same refusal through this
 // helper, so no consumed record carries a measurement nobody could have taken. The
-// connected event's dial_ms is validateObservation's own check, and the released event's
-// retained count is each consumer's own (the probe and the TLS walk both judge it where
-// they read it), so neither is repeated here. Returns the not-judgeable message, or null
-// when every present event's measurement is well-typed.
+// connected event's dial_ms is validateObservation's own check. The released event's
+// retained count was each consumer's own in r7 — but a consumer that measures a record's
+// timeline must judge EVERY event it carries, and a second released the consumer's
+// find-first/last read never reached (the r9 probe-duplicate-release-invalid
+// counterexample: the last released measured clean while an earlier twin carried -1) is a
+// measurement nobody judged. The helper owns it now: every released event, wherever it
+// sits, carries a well-typed nonnegative retained count or the record is not judgeable.
+// Returns the not-judgeable message, or null when every present event's measurement is
+// well-typed.
 function validateEventMeasurements(events) {
   for (const e of events) {
     if (!e) continue;
@@ -2409,6 +2502,8 @@ function validateEventMeasurements(events) {
     } else if (e.ev === "completed") {
       if (typeof e.read_bytes !== "number" || !Number.isFinite(e.read_bytes) || typeof e.written_bytes !== "number" || !Number.isFinite(e.written_bytes)) return "a completed event is missing its read/written byte measurements";
       if (e.read_bytes < 0 || e.written_bytes < 0) return "a completed event carries a negative byte measurement";
+    } else if (e.ev === "released") {
+      if (typeof e.retained !== "number" || !Number.isFinite(e.retained) || e.retained < 0) return `a released event carries an invalid retained byte count (${JSON.stringify(e.retained)})`;
     }
   }
   return null;
