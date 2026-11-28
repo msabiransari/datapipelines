@@ -1969,6 +1969,72 @@ test("C2 the matrix: every mandatory subcheck is owed its verdict and its pass",
       });
     });
   }
+  // ---- the origin profile: R25's three rows are mandatory the moment --origin is given, and
+  // the r5 matrix never enabled it — the rows had no rounds at all. The plant withholds or
+  // breaks each in turn like every other mandatory row; the relay allows the origin so the
+  // un-planted rows sit at PASS (the baseline round pins that — a relay that stops answering
+  // the preflight or the real answers turns it red). `--only R25` scopes every other rule out
+  // as an honest SKIP, so the R25 rows are the only ones this run owes.
+  const ORIGIN = "https://app.example.test";
+  for (const [rule, id] of [
+    ["R25", "R25.preflight"],
+    ["R25", "R25.real-answers"],
+    ["R25", "R25.wildcard-credentials"],
+  ]) {
+    for (const mode of MODES) {
+      rounds.push(() => round(`C2 matrix ${mode} ${id}`, {
+        exe: C2_MATRIX,
+        relayEnv: { RELAY_ALLOWED_ORIGIN: ORIGIN },
+        args: ["--only", "R25", "--origin", ORIGIN],
+        checkEnv: { RELAY_CHECK_C2_TARGET: id, RELAY_CHECK_C2_MODE: mode },
+        timeoutMs: 60000,
+        verify: verifyMatrix(id, mode),
+      }));
+      rounds.push(() => round(`C2 matrix ${mode} ${id} json`, {
+        exe: C2_MATRIX,
+        relayEnv: { RELAY_ALLOWED_ORIGIN: ORIGIN },
+        args: ["--only", "R25", "--origin", ORIGIN, "--json"],
+        checkEnv: { RELAY_CHECK_C2_TARGET: id, RELAY_CHECK_C2_MODE: mode },
+        timeoutMs: 60000,
+        verify: verifyMatrixJson(id, mode),
+      }));
+    }
+  }
+  // the un-planted baseline in the planted round's own shape: the three rows record PASS
+  // against the reference relay, and the partial run's only incompleteness is its own scope.
+  rounds.push(() => round("C2 matrix origin baseline", {
+    relayEnv: { RELAY_ALLOWED_ORIGIN: ORIGIN },
+    args: ["--only", "R25", "--origin", ORIGIN],
+    timeoutMs: 60000,
+    verify: (code, out) => {
+      assert.equal(code, 1, "a partial run is incomplete by its own scope and nothing else");
+      assert.match(out, /^  PASS R25\.preflight /m);
+      assert.match(out, /^  PASS R25\.real-answers /m);
+      assert.match(out, /^  PASS R25\.wildcard-credentials /m);
+      assert.match(out, /— INCOMPLETE: partial run \(--only R25\)$/m);
+    },
+  }));
+  // and a complete one: the optional-files gate preserved under the origin profile — a
+  // files-off instrumented run that allows the origin is complete, owes no file observation,
+  // and its three R25 rows sit at PASS beside the R18 pair.
+  rounds.push(async () => {
+    const obs = makeObsDir("matrix-origin-files-off", { schedule: OBS_SCHEDULE_R18 });
+    await round("C2 matrix origin files-off completes", {
+      source: INSTRUMENTED,
+      relayEnv: { ...obsEnv(obs.dir, obs.runId), RELAY_CLIENT_FILES: "off", RELAY_ALLOWED_ORIGIN: ORIGIN },
+      args: ["--observations", obs.dir, "--relay-build", BUILD, "--origin", ORIGIN, "--second-sign-in-header", "X-Example-User: person-2"],
+      timeoutMs: 60000,
+      verify: (code, out) => {
+        assert.equal(code, 0, "a clean files-off instrumented run with the origin profile must be complete");
+        assert.match(out, /^  PASS R18\.retained /m);
+        assert.match(out, /^  PASS R18\.release /m);
+        assert.match(out, /^  PASS R25\.preflight /m);
+        assert.match(out, /^  PASS R25\.real-answers /m);
+        assert.match(out, /^  PASS R25\.wildcard-credentials /m);
+        assert.doesNotMatch(out, /S5\.pause-resume/, "the run must not owe a file observation it cannot run");
+      },
+    });
+  });
   // an outcome outside the five the report defines is an internal bug, reported as one
   rounds.push(() => round("C2 matrix invalid outcome", {
     exe: C2_MATRIX,
