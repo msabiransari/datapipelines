@@ -419,6 +419,19 @@ with `--relay-build`:
     window or a completed stream without its one terminal pull makes the record not
     judgeable (`UNVERIFIED`) — only a provable violation FAILs.
 
+**Known R9.tls binding limitation (2026-11-28, round-11 review).** The driven
+untrusted-certificate request has no independently observed correlation in its browser
+response. Its binding still depends on finding one same-status completion in the relay's
+log window; response status alone does not establish that request's identity. If its own
+log entry is omitted and its observation record disappears after the checker has consumed
+it, another parameters exchange for the same dashboard can supply that sole matching
+completion. A copy of that other exchange's record wearing only the driven token and case
+can then be measured as the driven request's evidence. A local countercheck with two real
+502 responses reproduced a false `FAIL R9.tls` about HTTP sent after certificate rejection;
+the HTTP belonged to the other request. Without the substituted record, the same omissions
+remain `UNVERIFIED`. This is a limitation of exchange binding in trusted local evidence;
+the checker does not establish universal particular-request identity from the log window.
+
 The reference instrumentation is the surgery in the self-test
 (`modules/web/src/test/js/dashboard-relay-check.test.mjs`): it instruments the reference relay's
 backpressure pump to emit the event sequence and to answer the token protocol — a host porting
