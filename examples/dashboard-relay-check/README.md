@@ -196,7 +196,7 @@ each check sends, observes and prints:
 | R6 | the fake key is the relay's configured key | no answer header or body contains it | `R6.headers`, `R6.bodies` (+ `MANUAL R6.startup`) |
 | R7 | one rich request: cookie, origin, referer, forged `DP-` headers, forged `x-forwarded-for` | the upstream header set is closed: `DP-API-Key`, `Accept`, `Content-Type`, `Accept-Encoding: identity`, fresh `DP-Correlation-Id`; `DP-End-User-Id` unjudged before #1124 | `R7.closed-set` |
 | R8 | 262,144-byte POST twice: declared and chunked (the body embeds R24's markers) | the stand-in's body hash, both times; the over-limit 413 is fixture-owned | `R8.at-limit-declared`, `R8.at-limit-chunked` (+ `MANUAL R8.over-limit`) |
-| R9 | a 302 (with a second listener as the target), an accept-never-answer, the stand-in's port closed then back | 302 → 502 `proxy.upstream_invalid`, target asked 0 times; silence → 504 within the headers deadline; closed → 502, then a normal request succeeds | `R9.redirect`, `R9.no-headers`, `R9.port-closed`; `R9.tls` SKIP in the fast profile, judged in the full profile from the observation records once they are validated and build-bound (a TLS upstream: `--stand-in-tls-cert`/`--stand-in-tls-key` plus the untrusted pair `--stand-in-tls-untrusted-cert`/`--stand-in-tls-untrusted-key` when you use the stand-in — the check drives the refusal half itself); `R9.connect-timer` is the check-hosted pending-connect probe (`--expect-pending-connect`), never records |
+| R9 | a 302 (with a second listener as the target), an accept-never-answer, the stand-in's port closed then back | 302 → 502 `proxy.upstream_invalid`, target asked 0 times; silence → 504 within the headers deadline; closed → 502, then a normal request succeeds | `R9.redirect`, `R9.no-headers`, `R9.port-closed`; `R9.tls` SKIP in the fast profile, judged in the full profile from the observation records once they are validated and build-bound (a TLS upstream: `--stand-in-tls-cert`/`--stand-in-tls-key` plus the untrusted pair `--stand-in-tls-untrusted-cert`/`--stand-in-tls-untrusted-key` when you use the stand-in — the check drives the refusal half itself); `R9.connect-timer` is the check-hosted pending-connect probe (`--expect-pending-connect`) — SKIP in the fast profile, and in the full profile owed its verdict: without the probe it records UNVERIFIED and the run is INCOMPLETE |
 | R10 | a drip that outlives the answer deadline; a stream silent after its headers; a stream that writes one frame and falls silent again | each cut within its deadline (+ tolerance), the idle timer re-armed on the last write, not the headers; the 60-second production deadlines run only with `--slow` | `R10.non-stream-total`, `R10.stream-idle`, `R10.idle-reset` |
 | R11 | statuses 400, 403, 404, 409, 429, 500 | the browser sees each status the stand-in sent | `R11.statuses` |
 | R12 | every answer of the run | pass-through headers (`Content-Type`, `Retry-After`, `DP-Correlation-Id`), the set headers (`Cache-Control: no-store, no-transform`, `X-Accel-Buffering: no`, `X-Content-Type-Options: nosniff`), forbidden absent (`Set-Cookie`, `Content-Encoding`, `Content-Length` on the stream) | `R12.pass-headers`, `R12.set-headers`, `R12.forbidden-absent` |
@@ -258,9 +258,11 @@ relay fails in seconds instead of minutes, and **cannot certify**: a relay can h
 deadlines and still violate the 60-second ones. Only a full run certifies, and a full run needs
 everything — the sign-in option, `--log`, `--observations` with `--relay-build`, `--slow`
 (the 60-second checks, R9.no-headers and R10, print SKIP without it and the run is INCOMPLETE),
-and a TLS upstream so `R9.tls` is judged (`--stand-in-tls-cert`/`--stand-in-tls-key` plus
-`--stand-in-tls-untrusted-cert`/`--stand-in-tls-untrusted-key` when you use the stand-in);
-missing any of them is exit 1, not a shorter pass.
+a TLS upstream so `R9.tls` is judged (`--stand-in-tls-cert`/`--stand-in-tls-key` plus
+`--stand-in-tls-untrusted-cert`/`--stand-in-tls-untrusted-key` when you use the stand-in), and
+the pending-connect probe (`--expect-pending-connect`) so `R9.connect-timer` is measured —
+the full profile owes that row its verdict too, and without the probe it records UNVERIFIED
+and the run is INCOMPLETE; missing any of them is exit 1, not a shorter pass.
 
 | | fast | full (`--slow`) |
 |---|---|---|
@@ -319,12 +321,20 @@ with `--relay-build`:
 3. **The check writes `tokens.json`** — an array of `{"case","token","at"}`, one token per
    scheduled case. The instrumented relay reads it and binds each case's evidence to its token.
 4. **The instrumented relay appends lines to `records.jsonl`**: per-route lifecycle records
-   (`token: null`, a `correlation_id`, the `route`/`dashboard`/`stream`) and per-case records
-   carrying the case's token. A record's shape is
-   `{"schema_version":1,"kind":"relay-check-observation","run_id","build","relay_port","token","correlation_id","route","dashboard","stream","events":[…],"at"}`.
-   The check polls for its tokens and validates every field against the manifest and the run —
-   a record from another run, build or port, a stale record (written before the claim) or one
-   with an empty `events` array is refused.
+   (`token: null`, a `case` of `""`, the `request_id` it served, a `correlation_id`, the
+   `route`/`dashboard`/`stream`) and per-case records carrying the case's token. A record's
+   shape is `{"schema_version":1,"kind":"relay-check-observation","run_id","build","relay_port",
+   "token","case","request_id","relay_base","correlation_id","route","dashboard","stream",
+   "events":[…],"at"}` — every member required, and a record carrying a member this schema does
+   not define is refused (a renamed or speculative member is a schema change, not evidence).
+   The check polls for its tokens and validates every field against the manifest, the run and
+   the exchange it actually performed — the token published for that case, the request line the
+   case drives, and for API routes the correlation ids the stand-in saw: a record from another
+   run, build, port or relay endpoint, a record describing a different exchange, a stale record
+   (written before this run started) or one with an empty `events` array is refused. Every event
+   carries its `seq` and `mono_ms`; the sequence numbers must strictly increase, the monotonic
+   clock must never run backwards, and every measurement an event owes (`dial_ms`, `bytes`,
+   `retained`, `read_bytes`, `written_bytes`) must be a finite nonnegative number.
 5. **The event sequence is the evidence**, not summary numbers: `dial_start`, `connected{dial_ms}`,
     `tls_verified`, `tls_refused{code}`, `headers`, `writer_paused{retained}`,
     `writer_progress{retained}`, `writer_resumed`, `read_requested`, `read_completed{bytes}`,
@@ -336,12 +346,12 @@ with `--relay-build`:
 The reference instrumentation is the surgery in the self-test
 (`modules/web/src/test/js/dashboard-relay-check.test.mjs`): it instruments the reference relay's
 backpressure pump to emit the event sequence and to answer the token protocol — a host porting
-the observation to its own relay copies that block. One case record, real (R18.release, its middle
-elided — the full record is one JSON line of 170 events, the same read-pause-resume rhythm until
-the browser leaves; each event carries its `seq` and `mono_ms`):
+the observation to its own relay copies that block. One case record, real (R18.retained, its
+middle elided — the full record is one JSON line of 3430 events, the same read-pause-resume
+rhythm until the stream completes; each event carries its `seq` and `mono_ms`):
 
 ```
-{"schema_version":1,"kind":"relay-check-observation","run_id":"43d0a19c-…","build":"ref-211e20d6fdbb","relay_port":18080,"token":"c8d8e4a7-…","correlation_id":"2ec73ba9-…","route":"visualizations","dashboard":"aaaaaaaa-…-aa25","stream":true,"events":[{"seq":0,"mono_ms":5699431759,"ev":"dial_start"},{"seq":1,"mono_ms":5699431759,"ev":"connected","dial_ms":1},{"seq":2,"mono_ms":5699431760,"ev":"headers"},{"seq":3,"mono_ms":5699431761,"ev":"read_requested"},{"seq":4,"mono_ms":5699431761,"ev":"read_completed","bytes":65476},{"seq":5,"mono_ms":5699431761,"ev":"read_requested"},{"seq":6,"mono_ms":5699431761,"ev":"read_completed","bytes":60},{"seq":12,"mono_ms":5699431763,"ev":"read_completed","bytes":65529},{"seq":13,"mono_ms":5699431763,"ev":"writer_paused","retained":65537},{"seq":14,"mono_ms":5699431763,"ev":"writer_resumed"},{"seq":15,"mono_ms":5699431763,"ev":"read_requested"}, … {"seq":168,"mono_ms":5699431778,"ev":"disconnected"},{"seq":169,"mono_ms":5699431778,"ev":"released","retained":0}],"at":1795780320552}
+{"schema_version":1,"kind":"relay-check-observation","run_id":"55bd6dfc-…","build":"ref-211e20d6fdbb","relay_port":10131,"token":"R18.retained:828e1cad-…","case":"R18.retained","request_id":"POST /api/v1/dashboards/aaaaaaaa-…-aa25/runtime/visualizations","relay_base":"http://127.0.0.1:10131","correlation_id":"1dc9c421-…","route":"visualizations","dashboard":"aaaaaaaa-…-aa25","stream":true,"events":[{"seq":0,"mono_ms":5745476561,"ev":"dial_start"},{"seq":1,"mono_ms":5745476561,"ev":"connected","dial_ms":0},{"seq":2,"mono_ms":5745476563,"ev":"headers"},{"seq":3,"mono_ms":5745476564,"ev":"read_requested"},{"seq":4,"mono_ms":5745476564,"ev":"read_completed","bytes":32761},{"seq":5,"mono_ms":5745476564,"ev":"read_requested"},{"seq":6,"mono_ms":5745476564,"ev":"read_completed","bytes":32775},{"seq":12,"mono_ms":5745476565,"ev":"read_completed","bytes":65529},{"seq":13,"mono_ms":5745476565,"ev":"writer_paused","retained":65537},{"seq":14,"mono_ms":5745476566,"ev":"writer_resumed"},{"seq":15,"mono_ms":5745476566,"ev":"read_requested"}, … {"seq":3428,"mono_ms":5745477033,"ev":"completed","read_bytes":50331648,"written_bytes":50331648},{"seq":3429,"mono_ms":5745477033,"ev":"released","retained":0}],"at":1795826365806}
 ```
 
 The session above, rerun with the instrumented relay and `--observations /tmp/obs --relay-build
@@ -371,11 +381,13 @@ preparation.
 ## Running the self-test
 
 `node --test modules/web/src/test/js/dashboard-relay-check.test.mjs` — the fast profile, about
-two minutes: the CLI's own usage refusals, the reference relay clean at both terminal states,
-files on and off, every rule planted red once (the G2 ledger), the subcheck matrix (every
-mandatory subcheck owed its verdict and its pass), the manifest claim flow, the observation
-contract refusing every fault it exists to catch — real extra reads while the writer is paused
-included — the hop verdict staying manual, the full-profile TLS handshake and the connect-timer
-probe. The two long rounds (the historical pre-#1119 relay, and the full-profile production
-timers with `--slow`, `--observations` and a TLS upstream) run only with
-`RELAY_CHECK_PROFILE=full node --test modules/web/src/test/js/dashboard-relay-check.test.mjs`.
+seven minutes: the CLI's own usage refusals, the reference relay clean at both terminal states,
+files on and off, every rule planted red once (the G2 ledger), the subcheck matrix — every
+mandatory subcheck planted seven ways (omitted, its outcome or text altered four ways, a record
+written twice, one written under the wrong rule), each judged in the human report and in
+`--json` — the manifest claim flow, the observation contract refusing every fault it exists to
+catch — real extra reads while the writer is paused included — the hop verdict staying manual,
+the full-profile TLS handshake and the connect-timer probe. The two long rounds (the historical
+pre-#1119 relay, and the full-profile production timers with `--slow`, `--observations` and a
+TLS upstream) run only with `RELAY_CHECK_PROFILE=full node --test
+modules/web/src/test/js/dashboard-relay-check.test.mjs` (about twelve minutes).

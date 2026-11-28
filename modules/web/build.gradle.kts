@@ -309,11 +309,20 @@ tasks.register("editorJsTest") {
  * (107 s warm standalone, 2026-11-27) — the 90 s fence killed it red before it could finish.
  * The bound stays the LAST-resort hang fence it was, sized to that file plus gate-load margin;
  * nothing bounds an individual test in this invocation, so this file bound is the whole fence.
+ *
+ * Raised to 600 s (#1121 round 5): the r4 review's C2 correction completed the checker matrix
+ * (every mandatory subcheck x outcome x human/JSON — 620 rounds through real relays), and the
+ * same file now measures 415 s warm standalone (2026-11-27, 11/11 green); 240 s killed it red
+ * before it could finish. 600 s is 415 s with ~1.45x gate-load headroom. The whole-task bound
+ * below rose to 15 min in the same step: the task measured 594 s warm (all 100 files, 1317/1317,
+ * BUILD SUCCESSFUL), and a dashboard file that legitimately runs to the 600 s fence plus the
+ * other files' ~180 s must still leave every file its turn — 900 s covers that worst
+ * legitimate case (780 s) with ~15% margin.
  */
-val EDITOR_JS_FILE_BOUND_SECONDS = 240L
+val EDITOR_JS_FILE_BOUND_SECONDS = 600L
 
 /** How long the whole editorJsTest task runs before every remaining file is reported NOT RUN. */
-val EDITOR_JS_TEST_BOUND_MINUTES = 10L
+val EDITOR_JS_TEST_BOUND_MINUTES = 15L
 
 /** One test file's outcome; the counts are null when the file left them unknown (hung, no summary). */
 private data class EditorJsFileResult(

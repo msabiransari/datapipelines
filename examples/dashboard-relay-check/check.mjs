@@ -761,7 +761,19 @@ async function main() {
       text = `the relay abandoned the pending upstream with ${answer.status} ${code}, but the dial's duration could not be measured without the relay's observation record — re-run with --observations <dir> (see README)`;
     } else {
       const rec = await waitForObservation(OPT.observations, token, bound);
-      const bad = rec ? validateObservation(rec, obsClaim, { token, case: "R9.connect-timer" }) : "no observation record was left for this dial";
+      // The record binds to the DIAL, not just to the token: the exchange it must describe is
+      // the one this mode issued — the parameters POST above. A tokened, caseed record that
+      // names a different exchange (a wrong route, a wrong dashboard, a request this run never
+      // issued — the round-5 probe-wrong-request counterexample) is another exchange's
+      // timeline, and measuring it would certify a deadline this run never observed.
+      const bad = rec ? validateObservation(rec, obsClaim, {
+        token,
+        case: "R9.connect-timer",
+        request_id: "POST " + apiPath("parameters", ID.main).slice(OPT.basePath.length),
+        route: "parameters",
+        dashboard: ID.main,
+        stream: false,
+      }) : "no observation record was left for this dial";
       if (bad) {
         status = "UNVERIFIED";
         text = `the relay answered ${answer.status} ${code} but ${bad}`;
@@ -1151,16 +1163,42 @@ async function main() {
     await pollRecords();
     const obsRecs = readObservationRecords();
     if (obsRecs !== null && PROFILE === "full") {
-      const seenCorrelations = new Set();
+      // A correlation id is bound to the EXCHANGE it traveled on, not merely to "an answer this
+      // run saw". Every correlation the run can see is mapped to its exchange's identity. The
+      // stand-in's record of the request gives the full identity — the method, the relayed path,
+      // the dashboard, the stream flag — for the API routes, which forward the correlation id
+      // upstream. For the exchanges the stand-in never saw (a TLS handshake refused before any
+      // HTTP byte, the driven untrusted exchange) the relay's own log line names the route and
+      // the dashboard but never the path or the stream flag — a partial identity, bound only on
+      // the members it can see. A TLS record whose identity names a different exchange than its
+      // correlation does (a real correlation, a shape-perfect measurement, a record claiming
+      // another request's handshake — the round-5 tls-wrong-exchange counterexample) is not
+      // judgeable in either direction.
+      const routeOfPath = (p) => {
+        if (typeof p !== "string" || !p.startsWith("/api/")) return "file";
+        const m = /^\/api\/v1\/dashboards\/([^/]+)\/runtime\/([^/]+)/.exec(p);
+        if (!m) return "file";
+        return m[2] === "refreshes" ? "abort" : m[2];
+      };
+      const corrExchange = new Map();
       for (const r of seenRecords) {
         const c = r.headers && r.headers["dp-correlation-id"];
-        if (typeof c === "string" && c) seenCorrelations.add(c);
+        if (typeof c !== "string" || !c) continue;
+        const route = routeOfPath(r.path);
+        corrExchange.set(c, {
+          request_id: `${r.method} ${String(r.path || "").split("?")[0]}`,
+          route,
+          dashboard: route === "file" ? null : r.id,
+          stream: route === "visualizations",
+        });
       }
+      const seenCorrelations = new Set(corrExchange.keys());
       // The relay's own log: every request it handled this run logged its correlation id, so a
       // record bound to a logged line belongs to a request this run genuinely saw the answer of
       // (with TLS refused upstream the browser answer carries no correlation id, and the stand-in
       // sees nothing — the log is the relay's account of the answers it gave). A fabricated
-      // record carries a correlation that appears nowhere and stays unbound.
+      // record carries a correlation that appears nowhere and stays unbound. A logged
+      // correlation the stand-in also saw keeps the stand-in's fuller identity.
       if (OPT.logFile) {
         let logText = null;
         try { logText = fs.readFileSync(OPT.logFile, "utf8"); } catch { /* no log yet */ }
@@ -1168,7 +1206,14 @@ async function main() {
           for (const line of logText.split("\n")) {
             const trimmed = line.trim();
             if (!trimmed.startsWith("{")) continue;
-            try { const g = JSON.parse(trimmed); if (typeof g.correlation === "string" && g.correlation) seenCorrelations.add(g.correlation); } catch { /* not JSON */ }
+            try {
+              const g = JSON.parse(trimmed);
+              if (typeof g.correlation !== "string" || !g.correlation) continue;
+              seenCorrelations.add(g.correlation);
+              if (!corrExchange.has(g.correlation) && typeof g.route === "string") {
+                corrExchange.set(g.correlation, { route: g.route, dashboard: g.dashboard === undefined ? null : g.dashboard });
+              }
+            } catch { /* not JSON */ }
           }
         }
       }
@@ -1198,6 +1243,23 @@ async function main() {
         const corr = r.correlation_id;
         const bound = typeof corr === "string" && corr !== "" && seenCorrelations.has(corr);
         if (!bound) { unbound = corr; continue; }
+        // The bound correlation names ONE exchange, and the record must claim THAT exchange, not
+        // just any exchange this run saw. A mismatch — a wrong request, route, dashboard or
+        // stream flag — is a record wearing another exchange's correlation: not judgeable in
+        // either direction (never a PASS: it cannot certify a handshake this run did watch;
+        // never a FAIL: it is not the relay's own account of a broken dial either).
+        const ex = corrExchange.get(corr);
+        if (ex) {
+          const wrong = [];
+          if (ex.request_id !== undefined && r.request_id !== ex.request_id) wrong.push(`claims request_id ${JSON.stringify(r.request_id)} where the exchange was ${JSON.stringify(ex.request_id)}`);
+          if (ex.route !== undefined && r.route !== ex.route) wrong.push(`claims route ${JSON.stringify(r.route)} where the exchange was ${JSON.stringify(ex.route)}`);
+          if (ex.dashboard !== undefined && r.dashboard !== ex.dashboard) wrong.push(`claims dashboard ${JSON.stringify(r.dashboard)} where the exchange was ${JSON.stringify(ex.dashboard)}`);
+          if (ex.stream !== undefined && r.stream !== ex.stream) wrong.push(`claims stream ${r.stream} where the exchange was ${ex.stream}`);
+          if (wrong.length > 0) {
+            invalid = `its correlation id ${corr} was seen on a different exchange: the record ${wrong.join("; ")}`;
+            continue;
+          }
+        }
         if (drivenToken && r.token === drivenToken) {
           for (const e of r.events) {
             if (!e) continue;
@@ -1246,7 +1308,6 @@ async function main() {
         incompleteReason("R9.tls stays unverified even with --observations: no TLS handshake was observed — a full-profile verdict needs a TLS upstream (pass --stand-in-tls-cert/--stand-in-tls-key)");
       }
       sub("R9", "R9.connect-timer", "UNVERIFIED", "the dial ceiling is not visible to the browser side (D6); run --expect-pending-connect to measure it");
-      incompleteReason("R9.connect-timer needs --expect-pending-connect to measure the ceiling");
     } else if (ONLY_WANTED) {
       sub("R9", "R9.tls", "SKIP", `scoped out of this run (${scopedWhy})`);
       sub("R9", "R9.connect-timer", "SKIP", `scoped out of this run (${scopedWhy})`);
@@ -1257,7 +1318,6 @@ async function main() {
       sub("R9", "R9.tls", "UNVERIFIED", "no --observations given: the TLS handshake is not visible to the browser side (D6)");
       sub("R9", "R9.connect-timer", "UNVERIFIED", "no --observations given and no --expect-pending-connect: the connect deadline is not visible to the browser side (D6)");
       incompleteReason("R9.tls needs --observations in the full profile");
-      incompleteReason("R9.connect-timer needs --expect-pending-connect to measure the ceiling");
     }
   }
 
@@ -1409,7 +1469,19 @@ async function main() {
     // read a little, then block the reader: a backpressuring relay must stop reading upstream
     while (s.bytes < 128 * 1024 && s.ended === null) await delay(20);
     s.pause();
-    await delay(T.blockStreamMs);
+    // C3 (r5): hold the block, watching the relay's own upstream take — the moment an
+    // over-bound read is provable on the stand-in's record, cut the exchange there. Judging
+    // ordered completion on a stream the checker itself truncated would certify a
+    // flood-consumer on evidence the cut destroyed, so the rule is marked unverified instead.
+    // A correct relay freezes under the bound and the cut never fires.
+    const tBlock = Date.now();
+    let cutAtBound = false;
+    while (Date.now() - tBlock < T.blockStreamMs) {
+      await delay(20);
+      const recNow = (await recordsNow(ID.big)).at(-1);
+      if (recNow && recNow.sentBytes > T.acceptedBound) { cutAtBound = true; break; }
+    }
+    if (cutAtBound) s.destroy();
     await pollRecords();
     const rec = (await recordsFor(ID.big)).at(-1); // the snapshot taken while the reader was blocked
     const accepted = rec ? rec.sentBytes : 0;
@@ -1421,8 +1493,16 @@ async function main() {
     const ordered = recEnd && sha === recEnd.sentSha && sha === crypto.createHash("sha256").update(bigPattern).digest("hex");
     sub("R18", "R18.backpressure", accepted > 0 && accepted <= T.acceptedBound ? "PASS" : "FAIL",
       `the reader blocked ${T.blockStreamMs} ms; the relay took ${accepted} bytes upstream in that window (bound ${T.acceptedBound})`);
-    sub("R18", "R18.ordered-completion", s.ended === "end" && ordered ? "PASS" : "FAIL",
-      `after the block the stream completed: read ended ${s.ended} with ${s.bytes} of ${BIG_TOTAL} bytes; the hash matches both the stand-in and the independent pattern`);
+    if (cutAtBound) {
+      // C3 (r5): the checker cut this exchange at the first provable over-bound read — ordered
+      // completion is not judged on a cut exchange, and the run says why.
+      sub("R18", "R18.ordered-completion", "UNVERIFIED",
+        `the checker cut the exchange at the first provable over-bound read (${accepted} bytes upstream while the reader was blocked, over the ${T.acceptedBound} bound) — ordered completion is not judged on a cut exchange`);
+      incompleteReason("R18.ordered-completion is not judged in this run (the checker cut the exchange at the first provable over-bound read)");
+    } else {
+      sub("R18", "R18.ordered-completion", s.ended === "end" && ordered ? "PASS" : "FAIL",
+        `after the block the stream completed: read ended ${s.ended} with ${s.bytes} of ${BIG_TOTAL} bytes; the hash matches both the stand-in and the independent pattern`);
+    }
 
     if (obsClaim && token) {
       const obs = await waitForObservation(OPT.observations, token, 5000);
@@ -1504,6 +1584,14 @@ async function main() {
           relText += "; and it was released after the browser left, having read nothing while paused";
         }
       }
+    } else if (relStatus === "PASS") {
+      // C1: the stand-in socket's closure only proves the stand-in's side gave up. Without a
+      // claimable observation run there is no evidence the relay released the upstream it
+      // owns, so a stale, unclaimable or absent observation run must not certify the
+      // release on the closure alone.
+      relStatus = "UNVERIFIED";
+      relText += "; but the release's ownership half is unverified without the relay's observation record (the observation run is absent, stale or unclaimable)";
+      incompleteReason("R18.release is unverified without a claimable observation run");
     }
     sub("R18", "R18.release", relStatus, relText);
   }
@@ -2160,6 +2248,9 @@ function checkObservationSequence(rec, kind) {
   for (const e of events) {
     if (e.ev === "writer_paused" || e.ev === "writer_progress") {
       if (typeof e.retained !== "number" || !Number.isFinite(e.retained)) { notJudgeable ||= `a ${e.ev} event is missing its retained byte measurement`; continue; }
+      // C3 (r5): a negative measurement is not a measurement at all — a record carrying one
+      // can prove nothing, so it is refused without a verdict rather than trusted.
+      if (e.retained < 0) { notJudgeable ||= `a ${e.ev} event carries a negative retained byte measurement (${e.retained})`; continue; }
       // The retained bytes AT a pause are bounded, not merely reported: the kernel and the
       // parser may deliver a window beyond the relay's own high-water mark before its write
       // blocks, but never beyond the contract's bound — a writer sitting paused on more than
@@ -2180,6 +2271,9 @@ function checkObservationSequence(rec, kind) {
       }
       if (e.ev === "read_requested") readsRequested += 1;
       else {
+        // C3 (r5): a byte count that is not a non-negative finite number is not a measurement —
+        // the record is refused without a verdict, like any other corrupted member.
+        if (typeof e.bytes !== "number" || !Number.isFinite(e.bytes) || e.bytes < 0) { notJudgeable ||= "a read_completed event carries an invalid byte count"; continue; }
         readsCompleted += 1;
         // Every completed read must answer a requested one: a record whose read pairs do not
         // balance does not describe the upstream the relay actually pulled.
@@ -2190,9 +2284,13 @@ function checkObservationSequence(rec, kind) {
       // The measurement is taken after the buffers actually drained (or were destroyed), so
       // zero is exact — not a bound with tolerance for bytes still flushing to the socket.
       if (typeof e.retained !== "number" || !Number.isFinite(e.retained)) { notJudgeable ||= "a released event is missing its retained byte measurement"; continue; }
+      if (e.retained < 0) { notJudgeable ||= "a released event carries a negative retained byte measurement"; continue; }
       if (e.retained !== 0) return { violation: `the relay still held ${e.retained} bytes of one stream after the release (zero required)` };
     } else if (e.ev === "completed") {
       if (typeof e.read_bytes !== "number" || !Number.isFinite(e.read_bytes) || typeof e.written_bytes !== "number" || !Number.isFinite(e.written_bytes)) { notJudgeable ||= "a completed event is missing its read/written byte measurements"; continue; }
+      // C3 (r5): the negative check must precede the bound: a negative read count makes the
+      // difference negative too, which no bound ever flags — the record is refused instead.
+      if (e.read_bytes < 0 || e.written_bytes < 0) { notJudgeable ||= "a completed event carries a negative byte measurement"; continue; }
       if (e.read_bytes - e.written_bytes > T.retainedBound) {
         return { violation: `the relay read ${e.read_bytes} bytes but wrote ${e.written_bytes} (the ${e.read_bytes - e.written_bytes} byte difference exceeds the ${T.retainedBound} bound)` };
       }
@@ -2203,9 +2301,17 @@ function checkObservationSequence(rec, kind) {
   // exists for — the checker blocked the reader, so a correct relay must show both.
   if (readsRequested === 0) notJudgeable ||= "the record shows no upstream read lifecycle (no read_requested events)";
   if (kind === "file" && (pauses === 0 || resumes === 0)) notJudgeable ||= "the file record shows no paused and resumed writer (the pause/resume evidence is this case's subject)";
-  if (notJudgeable) return { notJudgeable };
+  // C3 (r5): the pump pulls sequentially, so a genuine record can have at most ONE read
+  // requested and not completed (the terminal pull that finds the stream done). A larger gap
+  // means reads were requested whose completions the record never carried — a corrupted record
+  // that cannot describe the upstream the relay actually pulled.
+  if (readsRequested - readsCompleted > 1) notJudgeable ||= `the record's read pairs do not balance (${readsRequested} read_requested, ${readsCompleted} read_completed)`;
+  // C3 (r5): the skeleton is judgeability, not a provable fault — a wrong order means the
+  // record's shape is not the shape the contract defines for this case, so the walk refuses
+  // it without a verdict (the walk's own loop returns still decide every provable violation).
   const names = events.filter((e) => e.ev !== "read_requested" && e.ev !== "read_completed").map((e) => e.ev).join(", ");
-  if (!OBS_SEQ_BY_KIND[kind].test(names)) return { violation: `the event order was wrong for this case: ${names}` };
+  if (!OBS_SEQ_BY_KIND[kind].test(names)) notJudgeable ||= `the event order was wrong for this case: ${names}`;
+  if (notJudgeable) return { notJudgeable };
   return null;
 }
 
@@ -2237,7 +2343,7 @@ function mandatoryIds() {
   ];
   if (filesOn) ids.push(["S2", "S2.allowed-paths"], ["S3", "S3.file-headers"], ["S4", "S4.conditional"], ["S4", "S4.upstream-404"], ["S5", "S5.completeness"]);
   if (OPT.origin) ids.push(["R25", "R25.preflight"], ["R25", "R25.real-answers"], ["R25", "R25.wildcard-credentials"]);
-  if (PROFILE === "full") ids.push(["R9", "R9.tls"]);
+  if (PROFILE === "full") ids.push(["R9", "R9.tls"], ["R9", "R9.connect-timer"]); // C2 (r4 review, round 5): the full profile owes the connect row a verdict too — it records honestly as UNVERIFIED without the probe, and the central did-not-pass loop derives its reason, not an ad hoc string
   // The observation-gated rows: without --observations these rows honestly record UNVERIFIED
   // (and each carries its own incomplete reason), so they are not owed here — a run that DID
   // claim the observation round owes them, and owes them a PASS. S5.pause-resume observes the
@@ -2322,15 +2428,20 @@ function report(opts) {
 
   const out = [];
   let counts = { PASS: 0, FAIL: 0, MANUAL: 0, SKIP: 0 };
+  // C5: a rule's row verdict is computed ONCE, here, and the human row and the JSON's
+  // rules[].status both take it — the two presentations of one run can never disagree (the
+  // round-5 h3-json-aggregate counterexample: the row said MANUAL while the JSON said PASS).
+  // The H3 row IS the verdict — a hop verdict is a person's judgment (or a failure), never an
+  // automatic PASS. The heartbeat-arrival evidence under the row must not lift it to PASS, so
+  // the row takes the verdict sub's own status. Mirrors the R19 special case.
+  const ruleVerdict = (rule) => {
+    const h3Row = rule === "H3" ? subs.find((s) => s.rule === rule && s.id === "H3") : null;
+    return h3Row ? h3Row.status : aggregate(rule);
+  };
   for (const rule of rules) {
-    const agg = aggregate(rule);
-    if (agg === "—") continue;
+    const rowStatus = ruleVerdict(rule);
+    if (rowStatus === "—") continue;
     const mine = subs.filter((s) => s.rule === rule);
-    // C5: the H3 row IS the verdict — a hop verdict is a person's judgment (or a failure),
-    // never an automatic PASS. The heartbeat-arrival evidence under the row must not lift it
-    // to PASS, so the row takes the verdict sub's own status. Mirrors the R19 special case.
-    const h3Row = rule === "H3" ? mine.find((s) => s.id === "H3") : null;
-    const rowStatus = h3Row ? h3Row.status : agg;
     if (counts[rowStatus] !== undefined) counts[rowStatus] += 1;
     if (rule === "R19") {
       // the exact-sentence rule (the brief's print format): MANUAL R19 (served N of 20 together) …
@@ -2343,7 +2454,7 @@ function report(opts) {
       for (const s of mine) out.push(`  ${s.status} ${s.id} ${s.text}`);
       continue;
     }
-    out.push(`${agg} ${rule}`);
+    out.push(`${rowStatus} ${rule}`);
     for (const s of mine) out.push(`  ${s.status} ${s.id} ${s.text}`);
   }
 
@@ -2359,7 +2470,10 @@ function report(opts) {
     console.log(JSON.stringify({
       tool: "dashboard-relay-check", profile: PROFILE, relay: OPT.relay, base_path: OPT.basePath,
       partial: !!(wanted || OPT.throughHops), exit_code: exitCode,
-      rules: rules.map((rule) => ({ rule, status: aggregate(rule), subchecks: subs.filter((s) => s.rule === rule).map((s) => ({ id: s.id, status: s.status, text: s.text })) })),
+      // ruleVerdict, not aggregate: the JSON's rule status must equal the row the human page
+      // printed for the same rule — a machine reading must not report a PASS the page never
+      // showed (the round-5 h3-json-aggregate counterexample).
+      rules: rules.map((rule) => ({ rule, status: ruleVerdict(rule), subchecks: subs.filter((s) => s.rule === rule).map((s) => ({ id: s.id, status: s.status, text: s.text })) })),
       incomplete_reasons: incomplete,
     }, null, 2));
   } else {
