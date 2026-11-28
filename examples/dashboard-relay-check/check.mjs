@@ -772,8 +772,10 @@ async function main() {
       // the relay abandoned the dial, before the record was even written) is the only
       // independent account of which correlation the dial owned, and a record wearing a
       // correlation that appears nowhere (the round-6 probe-wrong-correlation counterexample)
-      // is not this dial's record either. With no --log the correlation stays unbound rather
-      // than guessed (D6: a property nobody can vouch for is not verified).
+      // is not this dial's record either. With no --log — or a log that carries no parameters
+      // line for this dashboard — the correlation stays unbound rather than guessed, and the
+      // check says so below: the record is refused as unverifiable, naming the relay's log as
+      // the missing independent account (D6: a property nobody can vouch for is not verified).
       const dialCorrelations = new Set();
       if (OPT.logFile && rec) {
         let logText = null;
@@ -801,6 +803,16 @@ async function main() {
       if (bad) {
         status = "UNVERIFIED";
         text = `the relay answered ${answer.status} ${code} but ${bad}`;
+      } else if (dialCorrelations.size === 0) {
+        // C4 (r7): the record arrived and validates, but the dial's correlation was never
+        // bound to anything this run can see. The pending upstream never answers, so the 502
+        // envelope carries no correlation id to read back, and the relay's log is the only
+        // independent account of which correlation the dial owned — with no --log there is
+        // none of it, and the record's own timeline cannot certify the deadline (the
+        // round-6 probe-no-log counterexample passed here with the correlation never bound
+        // at all; the round-6 probe-empty-log counterexample bound nothing the same way).
+        status = "UNVERIFIED";
+        text = `the relay answered ${answer.status} ${code} and its record arrived, but the dial's correlation could not be independently bound: the pending upstream never answers, so the envelope carries no correlation id to read back — the relay's log (--log <file>, with the parameters line for this dashboard) is the only independent account of which correlation the dial owned, and this run has none of it; the record's own timeline cannot certify the deadline (D6)`;
       } else {
         const events = rec.events;
         const dialStart = events.find((e) => e.ev === "dial_start");
@@ -1138,6 +1150,14 @@ async function main() {
     }
   }
 
+  // R9.tls's verdict is judged at the END of the run (the deferred walk just before report()):
+  // the section below only DRIVES the untrusted-certificate exchange and publishes its token;
+  // the vars it fills are read after every later section's records are on disk.
+  let drivenToken = null;
+  let drivenObs = null;
+  let drivenStats = { attempts: 0, handshakes: 0, requests: 0 };
+  let drivenConfigured = false;
+
   // R9.port-closed: the upstream port refuses, then the relay keeps serving.
   if (RUNS.has("R9R10")) {
     await controlPost({ cmd: "stop-main" });
@@ -1160,10 +1180,7 @@ async function main() {
     // wire evidence — fixture stats only corroborate what reached the untrusted listener, they
     // never mix into the configured-endpoint results. The exchange needs the trusted pair too:
     // without it the stand-in is plain HTTP and there is no TLS to refuse.
-    let drivenToken = null;
-    let drivenObs = null;
-    let drivenStats = { attempts: 0, handshakes: 0, requests: 0 };
-    const drivenConfigured = !!obsClaim && !!OPT.standInTlsCert && !!OPT.standInTlsUntrustedCert;
+    drivenConfigured = !!obsClaim && !!OPT.standInTlsCert && !!OPT.standInTlsUntrustedCert;
     if (drivenConfigured && PROFILE === "full") {
       drivenToken = publishToken(OPT.observations, "R9.tls-untrusted");
       await controlPost({ cmd: "tls-untrusted-once" });
@@ -1180,224 +1197,6 @@ async function main() {
       const meta = await controlGet(`/records?since=${lastSeq + 1000000000}`); // stats only, no records
       drivenStats = meta.untrusted || { attempts: 0, handshakes: 0, requests: 0 };
       drivenObs = await waitForObservation(OPT.observations, drivenToken, T.connectMs + T.late + 5000);
-    }
-    // R9.tls is judged from the relay's own observation records when the run claims them — but
-    // only from records this run can bind to a request it saw the answer of: a record's
-    // correlation id has to appear on an upstream request the stand-in recorded, or in a line of
-    // the relay's own log for this run. A shape-perfect record bound to nothing (stale, another
-    // relay's, or written by hand) is not judgeable evidence (D2). R9.connect-timer's ceiling is
-    // measured by --expect-pending-connect alone — that mode reports it and stops before
-    // reaching here — so without it the full profile stays honestly unverified: a completed dial
-    // proves a timer exists but says nothing about the ceiling. The fast profile never judges
-    // these two even with observations (they are not mandatory there).
-    await pollRecords();
-    const obsRecs = readObservationRecords();
-    if (obsRecs !== null && PROFILE === "full") {
-      // A correlation id is bound to the EXCHANGE it traveled on, not merely to "an answer this
-      // run saw". Every correlation the run can see is mapped to its exchange's identity. The
-      // stand-in's record of the request gives the full identity — the method, the relayed path,
-      // the dashboard, the stream flag — for the API routes, which forward the correlation id
-      // upstream. For the exchanges the stand-in never saw (a TLS handshake refused before any
-      // HTTP byte, the driven untrusted exchange) the relay's own log line names the route and
-      // the dashboard but never the path or the stream flag — a partial identity, bound only on
-      // the members it can see. A TLS record whose identity names a different exchange than its
-      // correlation does (a real correlation, a shape-perfect measurement, a record claiming
-      // another request's handshake — the round-5 tls-wrong-exchange counterexample) is not
-      // judgeable in either direction.
-      const routeOfPath = (p) => {
-        if (typeof p !== "string" || !p.startsWith("/api/")) return "file";
-        const m = /^\/api\/v1\/dashboards\/([^/]+)\/runtime\/([^/]+)/.exec(p);
-        if (!m) return "file";
-        return m[2] === "refreshes" ? "abort" : m[2];
-      };
-      const corrExchange = new Map();
-      for (const r of seenRecords) {
-        const c = r.headers && r.headers["dp-correlation-id"];
-        if (typeof c !== "string" || !c) continue;
-        const route = routeOfPath(r.path);
-        corrExchange.set(c, {
-          request_id: `${r.method} ${String(r.path || "").split("?")[0]}`,
-          route,
-          dashboard: route === "file" ? null : r.id,
-          stream: route === "visualizations",
-        });
-      }
-      const seenCorrelations = new Set(corrExchange.keys());
-      // The relay's own log: every request it handled this run logged its correlation id, so a
-      // record bound to a logged line belongs to a request this run genuinely saw the answer of
-      // (with TLS refused upstream the browser answer carries no correlation id, and the stand-in
-      // sees nothing — the log is the relay's account of the answers it gave). A fabricated
-      // record carries a correlation that appears nowhere and stays unbound. A logged
-      // correlation the stand-in also saw keeps the stand-in's fuller identity.
-      if (OPT.logFile) {
-        let logText = null;
-        try { logText = fs.readFileSync(OPT.logFile, "utf8"); } catch { /* no log yet */ }
-        if (logText !== null) {
-          for (const line of logText.split("\n")) {
-            const trimmed = line.trim();
-            if (!trimmed.startsWith("{")) continue;
-            try {
-              const g = JSON.parse(trimmed);
-              if (typeof g.correlation !== "string" || !g.correlation) continue;
-              seenCorrelations.add(g.correlation);
-              if (!corrExchange.has(g.correlation) && typeof g.route === "string") {
-                corrExchange.set(g.correlation, { route: g.route, dashboard: g.dashboard === undefined ? null : g.dashboard });
-              }
-            } catch { /* not JSON */ }
-          }
-        }
-      }
-      let unbound = null;
-      let invalid = null;
-      const tlsOk = [];
-      const tlsBad = [];
-      // The driven untrusted exchange's classification, kept apart from the trusted handshakes:
-      // drivenVerified — the record says the relay VERIFIED the fixture's untrusted certificate;
-      // drivenRefused — it refused it; drivenHttp — it sent HTTP after the untrusted certificate
-      // came into play. The stand-in's stats corroborate: handshakes > 0 means a handshake really
-      // completed on the UNTRUSTED listener, so a verified record is genuine acceptance, not a
-      // late dial that found the restored trusted listener.
-      let drivenVerified = false;
-      let drivenRefused = false;
-      let drivenHttp = false;
-      // The driven record is bound to its exchange's own identity, not just to a correlation
-      // this run saw: the case this run declared for it (the token's prefix), the request line
-      // this run issued, the route, the dashboard, the non-stream flag. The correlation still
-      // binds through the relay's log like any other record — only the identity members the run
-      // itself can vouch for are added here (the round-6 tls-case-only and
-      // tls-refused-request-only counterexamples: a real correlation, a real handshake, a
-      // record claiming a case or a request the exchange never carried).
-      const drivenExpect = drivenToken !== null ? {
-        token: drivenToken,
-        case: "R9.tls-untrusted",
-        request_id: "POST " + apiPath("parameters", ID.main).slice(OPT.basePath.length),
-        route: "parameters",
-        dashboard: ID.main,
-        stream: false,
-      } : null;
-      for (const r of obsRecs) {
-        if (!Array.isArray(r.events) || !r.events.some((e) => e && (e.ev === "tls_verified" || e.ev === "tls_refused"))) continue;
-        // C4: every TLS record is validated like any other observation evidence — schema, run,
-        // build, relay, and event clock — BEFORE its correlation is bound to an answer this run
-        // saw. A shape-perfect record carrying a real correlation but a corrupt measurement (the
-        // r3 tls-bound-malformed counterexample) is not judgeable in either direction: never a
-        // PASS, never a FAIL. Refused and unusable evidence outrank a PASS so the person always
-        // sees the worst thing the records actually say.
-        const isDriven = drivenToken !== null && r.token === drivenToken;
-        const v = validateObservation(r, obsClaim, isDriven ? drivenExpect : {});
-        if (v) { invalid = v; continue; }
-        // The case binds to the run's own manifest: a tokened record claims a case, and the
-        // manifest of this run — the account the checker itself wrote, token by token, as it
-        // declared each case — is the independent list of which cases this run ever declared.
-        // The stand-in cannot supply this binding: the relay's header policy (R7) forwards only
-        // content-type, retry-after and the correlation id on runtime routes, so no upstream
-        // record ever carries the checker's conditional validator; a record claiming a case the
-        // manifest never published (the round-6 tls-case-only counterexample — every record
-        // this run claims "unrelated-case") is a case nobody declared, whatever its
-        // correlation. Untokened records carry no case to bind ("" is not a claim).
-        if (r.token !== null && !obsCasesRun.has(r.case)) {
-          invalid = `its case ${JSON.stringify(r.case)} is not one this run's manifest published`;
-          continue;
-        }
-        const corr = r.correlation_id;
-        const bound = typeof corr === "string" && corr !== "" && seenCorrelations.has(corr);
-        if (!bound) { unbound = corr; continue; }
-        // The bound correlation names ONE exchange, and the record must claim THAT exchange, not
-        // just any exchange this run saw. A mismatch — a wrong request, route, dashboard or
-        // stream flag — is a record wearing another exchange's correlation: not judgeable in
-        // either direction (never a PASS: it cannot certify a handshake this run did watch;
-        // never a FAIL: it is not the relay's own account of a broken dial either).
-        const ex = corrExchange.get(corr);
-        if (ex) {
-          const wrong = [];
-          if (ex.request_id !== undefined && r.request_id !== ex.request_id) wrong.push(`claims request_id ${JSON.stringify(r.request_id)} where the exchange was ${JSON.stringify(ex.request_id)}`);
-          if (ex.route !== undefined && r.route !== ex.route) wrong.push(`claims route ${JSON.stringify(r.route)} where the exchange was ${JSON.stringify(ex.route)}`);
-          if (ex.dashboard !== undefined && r.dashboard !== ex.dashboard) wrong.push(`claims dashboard ${JSON.stringify(r.dashboard)} where the exchange was ${JSON.stringify(ex.dashboard)}`);
-          if (ex.stream !== undefined && r.stream !== ex.stream) wrong.push(`claims stream ${r.stream} where the exchange was ${ex.stream}`);
-          if (wrong.length > 0) {
-            invalid = `its correlation id ${corr} was seen on a different exchange: the record ${wrong.join("; ")}`;
-            continue;
-          }
-        }
-        // C4 (r6): the handshake verdict is only evidence inside the lifecycle that produced
-        // it — dial_start, then connected, then the verdict, then released, the four stages of
-        // a dial this run watched end to end. A record whose verdict has no completed dial
-        // behind it (the round-6 tls-missing-connected counterexample: every record skips the
-        // connected stage) is a handshake that cannot have happened; a record whose release
-        // never landed, or whose release carries a byte count no dial could produce, is a
-        // measurement the run cannot vouch for. Not judgeable in either direction.
-        const evs = r.events;
-        const evIdx = (name) => evs.findIndex((e) => e && e.ev === name);
-        const dialIdx = evIdx("dial_start");
-        const connIdx = evIdx("connected");
-        const verdictIdx = evs.findIndex((e) => e && (e.ev === "tls_verified" || e.ev === "tls_refused"));
-        const relIdx = evIdx("released");
-        if (dialIdx < 0 || connIdx < 0 || verdictIdx < 0 || relIdx < 0 || !(dialIdx < connIdx && connIdx < verdictIdx && verdictIdx < relIdx)) {
-          invalid = "its TLS lifecycle never shows dial_start, connected, the handshake verdict and released in order";
-          continue;
-        }
-        if (typeof evs[relIdx].retained !== "number" || !Number.isFinite(evs[relIdx].retained) || evs[relIdx].retained < 0) {
-          invalid = "its released event carries an invalid retained byte count";
-          continue;
-        }
-        if (isDriven) {
-          for (const e of r.events) {
-            if (!e) continue;
-            if (e.ev === "tls_verified") drivenVerified = true;
-            else if (e.ev === "tls_refused") drivenRefused = true;
-            if (e.ev === "headers") drivenHttp = true;
-          }
-          continue;
-        }
-        for (const e of r.events) {
-          if (!e) continue;
-          if (e.ev === "tls_verified") tlsOk.push(e);
-          else if (e.ev === "tls_refused") tlsBad.push(e);
-        }
-      }
-      if (tlsBad.length > 0) {
-        const codes = [...new Set(tlsBad.map((e) => e.code || "unknown"))].join(", ");
-        sub("R9", "R9.tls", "FAIL", `the relay refused the fixture's TLS certificate (${codes}) — its trust store must include the certificate you passed via --stand-in-tls-cert`);
-      } else if (invalid !== null) {
-        sub("R9", "R9.tls", "UNVERIFIED", `R9.tls's observation record is not judgeable (${invalid})`);
-        incompleteReason(`R9.tls's observation record is not judgeable (${invalid})`);
-      } else if (unbound !== null) {
-        sub("R9", "R9.tls", "UNVERIFIED", `R9.tls's observation record is not judgeable (its correlation id ${unbound} matches no answer this run saw)`);
-        incompleteReason(`R9.tls's observation record is not judgeable (its correlation id ${unbound} matches no answer this run saw)`);
-      } else if (drivenVerified && drivenStats.handshakes > 0) {
-        sub("R9", "R9.tls", "FAIL", "the relay verified the fixture's UNTRUSTED certificate — a certificate you did not pass. Its trust store must not include it: an upstream whose certificate everyone trusts cannot certify the refusal half");
-        incompleteReason("R9.tls failed: the relay verified the fixture's untrusted certificate");
-      } else if (drivenHttp) {
-        sub("R9", "R9.tls", "FAIL", "the relay sent HTTP upstream after the fixture's untrusted certificate was rejected — it must refuse the handshake before any HTTP byte");
-        incompleteReason("R9.tls failed: HTTP reached the fixture after the untrusted certificate was rejected");
-      } else if (drivenToken && !(drivenRefused && drivenStats.attempts > 0)) {
-        let why;
-        if (drivenObs && drivenVerified) why = "the relay's dial missed the untrusted-certificate window (it verified the trusted certificate after the fixture was restored)";
-        else if (!drivenObs) why = "the exchange left no observation record to judge";
-        else if (drivenStats.attempts === 0) why = "the relay never dialed the fixture while it presented the untrusted certificate";
-        else why = "the exchange's record shows no TLS refusal to judge";
-        sub("R9", "R9.tls", "UNVERIFIED", `the relay's refusal of the untrusted certificate is unobserved: ${why}`);
-        incompleteReason(`R9.tls's untrusted-certificate half is unobserved: ${why}`);
-      } else if (!drivenConfigured && tlsOk.length > 0) {
-        sub("R9", "R9.tls", "UNVERIFIED", "the trusted handshakes alone cannot carry R9.tls — this run never watched the relay refuse a certificate it was not given. Pass --stand-in-tls-untrusted-cert/--stand-in-tls-untrusted-key (a second certificate the relay must NOT trust) so the check can drive that refusal too");
-        incompleteReason("R9.tls needs the untrusted-certificate half: pass --stand-in-tls-untrusted-cert/--stand-in-tls-untrusted-key");
-      } else if (tlsOk.length > 0) {
-        sub("R9", "R9.tls", "PASS", `the relay completed ${tlsOk.length} verified TLS handshake(s) upstream, each bound to an answer this run saw, and refused the fixture's untrusted certificate before any HTTP byte`);
-      } else {
-        sub("R9", "R9.tls", "UNVERIFIED", "no TLS handshake was observed — the upstream is not TLS, or the relay is not the instrumented build");
-        incompleteReason("R9.tls stays unverified even with --observations: no TLS handshake was observed — a full-profile verdict needs a TLS upstream (pass --stand-in-tls-cert/--stand-in-tls-key)");
-      }
-      sub("R9", "R9.connect-timer", "UNVERIFIED", "the dial ceiling is not visible to the browser side (D6); run --expect-pending-connect to measure it");
-    } else if (ONLY_WANTED) {
-      sub("R9", "R9.tls", "SKIP", `scoped out of this run (${scopedWhy})`);
-      sub("R9", "R9.connect-timer", "SKIP", `scoped out of this run (${scopedWhy})`);
-    } else if (PROFILE === "fast") {
-      sub("R9", "R9.tls", "SKIP", "the fast profile does not judge the dial and TLS subproperties");
-      sub("R9", "R9.connect-timer", "SKIP", "the fast profile does not judge the dial and TLS subproperties; use --expect-pending-connect to measure the ceiling");
-    } else {
-      sub("R9", "R9.tls", "UNVERIFIED", "no --observations given: the TLS handshake is not visible to the browser side (D6)");
-      sub("R9", "R9.connect-timer", "UNVERIFIED", "no --observations given and no --expect-pending-connect: the connect deadline is not visible to the browser side (D6)");
-      incompleteReason("R9.tls needs --observations in the full profile");
     }
   }
 
@@ -2146,6 +1945,244 @@ async function main() {
     }
   }
 
+  // R9's TLS verdict is judged HERE, at the end of the run, not inside the R9R10 section that
+  // drove the exchange: the relay writes one observation record per instrumented response as
+  // that response completes, and the sections after R9R10 (R18's retained connection, the S
+  // file tokens, the streams) keep writing TLS-bearing records long after the section ran. A
+  // record written late is still this run's evidence — and still poison when it lies: a record
+  // wearing one case's token under another case's name, or a completed event with impossible
+  // measurements, must disqualify the handshake it carried whenever the run wrote it. So the
+  // walk runs once, over the whole run's records, after every exchange completed (r6 C4).
+  if (RUNS.has("R9R10")) {
+    // R9.tls is judged from the relay's own observation records when the run claims them — but
+    // only from records this run can bind to a request it saw the answer of: a record's
+    // correlation id has to appear on an upstream request the stand-in recorded, or in a line of
+    // the relay's own log for this run. A shape-perfect record bound to nothing (stale, another
+    // relay's, or written by hand) is not judgeable evidence (D2). R9.connect-timer's ceiling is
+    // measured by --expect-pending-connect alone — that mode reports it and stops before
+    // reaching here — so without it the full profile stays honestly unverified: a completed dial
+    // proves a timer exists but says nothing about the ceiling. The fast profile never judges
+    // these two even with observations (they are not mandatory there).
+    await pollRecords();
+    const obsRecs = readObservationRecords();
+    if (obsRecs !== null && PROFILE === "full") {
+      // A correlation id is bound to the EXCHANGE it traveled on, not merely to "an answer this
+      // run saw". Every correlation the run can see is mapped to its exchange's identity. The
+      // stand-in's record of the request gives the full identity — the method, the relayed path,
+      // the dashboard, the stream flag — for the API routes, which forward the correlation id
+      // upstream. For the exchanges the stand-in never saw (a TLS handshake refused before any
+      // HTTP byte, the driven untrusted exchange) the relay's own log line names the route and
+      // the dashboard but never the path or the stream flag — a partial identity, bound only on
+      // the members it can see. A TLS record whose identity names a different exchange than its
+      // correlation does (a real correlation, a shape-perfect measurement, a record claiming
+      // another request's handshake — the round-5 tls-wrong-exchange counterexample) is not
+      // judgeable in either direction.
+      const routeOfPath = (p) => {
+        if (typeof p !== "string" || !p.startsWith("/api/")) return "file";
+        const m = /^\/api\/v1\/dashboards\/([^/]+)\/runtime\/([^/]+)/.exec(p);
+        if (!m) return "file";
+        return m[2] === "refreshes" ? "abort" : m[2];
+      };
+      const corrExchange = new Map();
+      for (const r of seenRecords) {
+        const c = r.headers && r.headers["dp-correlation-id"];
+        if (typeof c !== "string" || !c) continue;
+        const route = routeOfPath(r.path);
+        corrExchange.set(c, {
+          request_id: `${r.method} ${String(r.path || "").split("?")[0]}`,
+          route,
+          dashboard: route === "file" ? null : r.id,
+          stream: route === "visualizations",
+        });
+      }
+      const seenCorrelations = new Set(corrExchange.keys());
+      // The relay's own log: every request it handled this run logged its correlation id, so a
+      // record bound to a logged line belongs to a request this run genuinely saw the answer of
+      // (with TLS refused upstream the browser answer carries no correlation id, and the stand-in
+      // sees nothing — the log is the relay's account of the answers it gave). A fabricated
+      // record carries a correlation that appears nowhere and stays unbound. A logged
+      // correlation the stand-in also saw keeps the stand-in's fuller identity.
+      if (OPT.logFile) {
+        let logText = null;
+        try { logText = fs.readFileSync(OPT.logFile, "utf8"); } catch { /* no log yet */ }
+        if (logText !== null) {
+          for (const line of logText.split("\n")) {
+            const trimmed = line.trim();
+            if (!trimmed.startsWith("{")) continue;
+            try {
+              const g = JSON.parse(trimmed);
+              if (typeof g.correlation !== "string" || !g.correlation) continue;
+              seenCorrelations.add(g.correlation);
+              if (!corrExchange.has(g.correlation) && typeof g.route === "string") {
+                corrExchange.set(g.correlation, { route: g.route, dashboard: g.dashboard === undefined ? null : g.dashboard });
+              }
+            } catch { /* not JSON */ }
+          }
+        }
+      }
+      let unbound = null;
+      let invalid = null;
+      const tlsOk = [];
+      const tlsBad = [];
+      // The driven untrusted exchange's classification, kept apart from the trusted handshakes:
+      // drivenVerified — the record says the relay VERIFIED the fixture's untrusted certificate;
+      // drivenRefused — it refused it; drivenHttp — it sent HTTP after the untrusted certificate
+      // came into play. The stand-in's stats corroborate: handshakes > 0 means a handshake really
+      // completed on the UNTRUSTED listener, so a verified record is genuine acceptance, not a
+      // late dial that found the restored trusted listener.
+      let drivenVerified = false;
+      let drivenRefused = false;
+      let drivenHttp = false;
+      // The driven record is bound to its exchange's own identity, not just to a correlation
+      // this run saw: the case this run declared for it (the token's prefix), the request line
+      // this run issued, the route, the dashboard, the non-stream flag. The correlation still
+      // binds through the relay's log like any other record — only the identity members the run
+      // itself can vouch for are added here (the round-6 tls-case-only and
+      // tls-refused-request-only counterexamples: a real correlation, a real handshake, a
+      // record claiming a case or a request the exchange never carried).
+      const drivenExpect = drivenToken !== null ? {
+        token: drivenToken,
+        case: "R9.tls-untrusted",
+        request_id: "POST " + apiPath("parameters", ID.main).slice(OPT.basePath.length),
+        route: "parameters",
+        dashboard: ID.main,
+        stream: false,
+      } : null;
+      for (const r of obsRecs) {
+        if (!Array.isArray(r.events) || !r.events.some((e) => e && (e.ev === "tls_verified" || e.ev === "tls_refused"))) continue;
+        // C4: every TLS record is validated like any other observation evidence — schema, run,
+        // build, relay, and event clock — BEFORE its correlation is bound to an answer this run
+        // saw. A shape-perfect record carrying a real correlation but a corrupt measurement (the
+        // r3 tls-bound-malformed counterexample) is not judgeable in either direction: never a
+        // PASS, never a FAIL. Refused and unusable evidence outrank a PASS so the person always
+        // sees the worst thing the records actually say.
+        const isDriven = drivenToken !== null && r.token === drivenToken;
+        const v = validateObservation(r, obsClaim, isDriven ? drivenExpect : {});
+        if (v) { invalid = v; continue; }
+        // The case binds to the run's own manifest: a tokened record claims a case, and the
+        // manifest of this run — the account the checker itself wrote, token by token, as it
+        // declared each case — is the independent list of which cases this run ever declared.
+        // The stand-in cannot supply this binding: the relay's header policy (R7) forwards only
+        // content-type, retry-after and the correlation id on runtime routes, so no upstream
+        // record ever carries the checker's conditional validator; a record claiming a case the
+        // manifest never published (the round-6 tls-case-only counterexample — every record
+        // this run claims "unrelated-case") is a case nobody declared, whatever its
+        // correlation. Untokened records carry no case to bind ("" is not a claim).
+        if (r.token !== null && !obsCasesRun.has(r.case)) {
+          invalid = `its case ${JSON.stringify(r.case)} is not one this run's manifest published`;
+          continue;
+        }
+        const corr = r.correlation_id;
+        const bound = typeof corr === "string" && corr !== "" && seenCorrelations.has(corr);
+        if (!bound) { unbound = corr; continue; }
+        // The bound correlation names ONE exchange, and the record must claim THAT exchange, not
+        // just any exchange this run saw. A mismatch — a wrong request, route, dashboard or
+        // stream flag — is a record wearing another exchange's correlation: not judgeable in
+        // either direction (never a PASS: it cannot certify a handshake this run did watch;
+        // never a FAIL: it is not the relay's own account of a broken dial either).
+        const ex = corrExchange.get(corr);
+        if (ex) {
+          const wrong = [];
+          if (ex.request_id !== undefined && r.request_id !== ex.request_id) wrong.push(`claims request_id ${JSON.stringify(r.request_id)} where the exchange was ${JSON.stringify(ex.request_id)}`);
+          if (ex.route !== undefined && r.route !== ex.route) wrong.push(`claims route ${JSON.stringify(r.route)} where the exchange was ${JSON.stringify(ex.route)}`);
+          if (ex.dashboard !== undefined && r.dashboard !== ex.dashboard) wrong.push(`claims dashboard ${JSON.stringify(r.dashboard)} where the exchange was ${JSON.stringify(ex.dashboard)}`);
+          if (ex.stream !== undefined && r.stream !== ex.stream) wrong.push(`claims stream ${r.stream} where the exchange was ${ex.stream}`);
+          if (wrong.length > 0) {
+            invalid = `its correlation id ${corr} was seen on a different exchange: the record ${wrong.join("; ")}`;
+            continue;
+          }
+        }
+        // C4 (r6): the handshake verdict is only evidence inside the lifecycle that produced
+        // it — dial_start, then connected, then the verdict, then released, the four stages of
+        // a dial this run watched end to end. A record whose verdict has no completed dial
+        // behind it (the round-6 tls-missing-connected counterexample: every record skips the
+        // connected stage) is a handshake that cannot have happened; a record whose release
+        // never landed, or whose release carries a byte count no dial could produce, is a
+        // measurement the run cannot vouch for. Not judgeable in either direction.
+        const evs = r.events;
+        const evIdx = (name) => evs.findIndex((e) => e && e.ev === name);
+        const dialIdx = evIdx("dial_start");
+        const connIdx = evIdx("connected");
+        const verdictIdx = evs.findIndex((e) => e && (e.ev === "tls_verified" || e.ev === "tls_refused"));
+        const relIdx = evIdx("released");
+        if (dialIdx < 0 || connIdx < 0 || verdictIdx < 0 || relIdx < 0 || !(dialIdx < connIdx && connIdx < verdictIdx && verdictIdx < relIdx)) {
+          invalid = "its TLS lifecycle never shows dial_start, connected, the handshake verdict and released in order";
+          continue;
+        }
+        if (typeof evs[relIdx].retained !== "number" || !Number.isFinite(evs[relIdx].retained) || evs[relIdx].retained < 0) {
+          invalid = "its released event carries an invalid retained byte count";
+          continue;
+        }
+        // C4 (r7): the event measurement schema applies to every record this walk consumes,
+        // not only to the R18/S5 walk — a TLS record's completed dial still reports the bytes
+        // it moved, its pauses still carry their retained counts, and a read that completed
+        // still counts its bytes. A shape-perfect record whose measurements are garbage (the
+        // round-6 tls-release-invalid-completed counterexample: completed events reading a
+        // string and writing a negative count, certifying real handshakes) is refused with
+        // the same texts the R18 walk uses.
+        const schemaBad = validateEventMeasurements(r.events);
+        if (schemaBad) { invalid = schemaBad; continue; }
+        if (isDriven) {
+          for (const e of r.events) {
+            if (!e) continue;
+            if (e.ev === "tls_verified") drivenVerified = true;
+            else if (e.ev === "tls_refused") drivenRefused = true;
+            if (e.ev === "headers") drivenHttp = true;
+          }
+          continue;
+        }
+        for (const e of r.events) {
+          if (!e) continue;
+          if (e.ev === "tls_verified") tlsOk.push(e);
+          else if (e.ev === "tls_refused") tlsBad.push(e);
+        }
+      }
+      if (tlsBad.length > 0) {
+        const codes = [...new Set(tlsBad.map((e) => e.code || "unknown"))].join(", ");
+        sub("R9", "R9.tls", "FAIL", `the relay refused the fixture's TLS certificate (${codes}) — its trust store must include the certificate you passed via --stand-in-tls-cert`);
+      } else if (invalid !== null) {
+        sub("R9", "R9.tls", "UNVERIFIED", `R9.tls's observation record is not judgeable (${invalid})`);
+        incompleteReason(`R9.tls's observation record is not judgeable (${invalid})`);
+      } else if (unbound !== null) {
+        sub("R9", "R9.tls", "UNVERIFIED", `R9.tls's observation record is not judgeable (its correlation id ${unbound} matches no answer this run saw)`);
+        incompleteReason(`R9.tls's observation record is not judgeable (its correlation id ${unbound} matches no answer this run saw)`);
+      } else if (drivenVerified && drivenStats.handshakes > 0) {
+        sub("R9", "R9.tls", "FAIL", "the relay verified the fixture's UNTRUSTED certificate — a certificate you did not pass. Its trust store must not include it: an upstream whose certificate everyone trusts cannot certify the refusal half");
+        incompleteReason("R9.tls failed: the relay verified the fixture's untrusted certificate");
+      } else if (drivenHttp) {
+        sub("R9", "R9.tls", "FAIL", "the relay sent HTTP upstream after the fixture's untrusted certificate was rejected — it must refuse the handshake before any HTTP byte");
+        incompleteReason("R9.tls failed: HTTP reached the fixture after the untrusted certificate was rejected");
+      } else if (drivenToken && !(drivenRefused && drivenStats.attempts > 0)) {
+        let why;
+        if (drivenObs && drivenVerified) why = "the relay's dial missed the untrusted-certificate window (it verified the trusted certificate after the fixture was restored)";
+        else if (!drivenObs) why = "the exchange left no observation record to judge";
+        else if (drivenStats.attempts === 0) why = "the relay never dialed the fixture while it presented the untrusted certificate";
+        else why = "the exchange's record shows no TLS refusal to judge";
+        sub("R9", "R9.tls", "UNVERIFIED", `the relay's refusal of the untrusted certificate is unobserved: ${why}`);
+        incompleteReason(`R9.tls's untrusted-certificate half is unobserved: ${why}`);
+      } else if (!drivenConfigured && tlsOk.length > 0) {
+        sub("R9", "R9.tls", "UNVERIFIED", "the trusted handshakes alone cannot carry R9.tls — this run never watched the relay refuse a certificate it was not given. Pass --stand-in-tls-untrusted-cert/--stand-in-tls-untrusted-key (a second certificate the relay must NOT trust) so the check can drive that refusal too");
+        incompleteReason("R9.tls needs the untrusted-certificate half: pass --stand-in-tls-untrusted-cert/--stand-in-tls-untrusted-key");
+      } else if (tlsOk.length > 0) {
+        sub("R9", "R9.tls", "PASS", `the relay completed ${tlsOk.length} verified TLS handshake(s) upstream, each bound to an answer this run saw, and refused the fixture's untrusted certificate before any HTTP byte`);
+      } else {
+        sub("R9", "R9.tls", "UNVERIFIED", "no TLS handshake was observed — the upstream is not TLS, or the relay is not the instrumented build");
+        incompleteReason("R9.tls stays unverified even with --observations: no TLS handshake was observed — a full-profile verdict needs a TLS upstream (pass --stand-in-tls-cert/--stand-in-tls-key)");
+      }
+      sub("R9", "R9.connect-timer", "UNVERIFIED", "the dial ceiling is not visible to the browser side (D6); run --expect-pending-connect to measure it");
+    } else if (ONLY_WANTED) {
+      sub("R9", "R9.tls", "SKIP", `scoped out of this run (${scopedWhy})`);
+      sub("R9", "R9.connect-timer", "SKIP", `scoped out of this run (${scopedWhy})`);
+    } else if (PROFILE === "fast") {
+      sub("R9", "R9.tls", "SKIP", "the fast profile does not judge the dial and TLS subproperties");
+      sub("R9", "R9.connect-timer", "SKIP", "the fast profile does not judge the dial and TLS subproperties; use --expect-pending-connect to measure the ceiling");
+    } else {
+      sub("R9", "R9.tls", "UNVERIFIED", "no --observations given: the TLS handshake is not visible to the browser side (D6)");
+      sub("R9", "R9.connect-timer", "UNVERIFIED", "no --observations given and no --expect-pending-connect: the connect deadline is not visible to the browser side (D6)");
+      incompleteReason("R9.tls needs --observations in the full profile");
+    }
+  }
+
   // The one complete call: only a run that walked every exchange synthesizes its missing
   // mandatory rows. The early returns above (the 401 probe, the connect-deadline mode) stay
   // partial by design.
@@ -2256,6 +2293,21 @@ function validateObservation(rec, claim, expect) {
   if (rec.relay_base !== relayOrigin) return `the observation record's relay endpoint is ${JSON.stringify(rec.relay_base)}, not ${JSON.stringify(relayOrigin)} — a record from another relay`;
   if (typeof rec.token !== "string" && rec.token !== null) return "the observation record's token is neither a string nor null";
   if (typeof rec.case !== "string") return "the observation record's case is not a string";
+  // C4 (r7): the token and the case must agree — a token is `${case}:${uuid}`, so a tokened
+  // record claiming a different case is a record wearing one case's token under another
+  // case's name (the round-6 tls-published-wrong-case counterexample: a record tokened for
+  // the driven TLS case claiming a case this run did publish — for another exchange). An
+  // untokened record claims nothing, so its case must be empty: a nonempty case beside a
+  // null token (the round-6 tls-unrelated-untokened-case counterexample) names a case
+  // nothing can bind — no token carries it, and no manifest ever published it. This is a
+  // property of the record itself, before any run-specific binding, so every consumer of
+  // every record gets the same refusal.
+  if (rec.token !== null) {
+    const tokenCase = rec.token.split(":")[0];
+    if (rec.case !== tokenCase) return `the observation record's case is ${JSON.stringify(rec.case)}, not the case its token names (${JSON.stringify(tokenCase)})`;
+  } else if (rec.case !== "") {
+    return `the observation record has no token but claims the case ${JSON.stringify(rec.case)}`;
+  }
   if (typeof rec.request_id !== "string" || rec.request_id === "") return "the observation record's request_id is not a non-empty string";
   if (typeof rec.correlation_id !== "string" && rec.correlation_id !== null) return "the observation record's correlation_id is neither a string nor null";
   if (typeof rec.route !== "string") return "the observation record's route is not a string";
@@ -2304,6 +2356,30 @@ function validateObservation(rec, claim, expect) {
   }
   return null;
 }
+// C4 (r7): the measurement schema every event owes, for the consumers that judge whole
+// records at once. The R18/S5 walk enforces these event by event inside its own loop (the
+// messages below are the same texts, so a refusal reads identically wherever it fires);
+// the TLS walk and any other whole-record consumer gets the same refusal through this
+// helper, so no consumed record carries a measurement nobody could have taken. The
+// connected event's dial_ms is validateObservation's own check, and the released event's
+// retained count is each consumer's own (the probe and the TLS walk both judge it where
+// they read it), so neither is repeated here. Returns the not-judgeable message, or null
+// when every present event's measurement is well-typed.
+function validateEventMeasurements(events) {
+  for (const e of events) {
+    if (!e) continue;
+    if (e.ev === "writer_paused" || e.ev === "writer_progress") {
+      if (typeof e.retained !== "number" || !Number.isFinite(e.retained)) return `a ${e.ev} event is missing its retained byte measurement`;
+      if (e.retained < 0) return `a ${e.ev} event carries a negative retained byte measurement (${e.retained})`;
+    } else if (e.ev === "read_completed") {
+      if (typeof e.bytes !== "number" || !Number.isFinite(e.bytes) || e.bytes < 0) return "a read_completed event carries an invalid byte count";
+    } else if (e.ev === "completed") {
+      if (typeof e.read_bytes !== "number" || !Number.isFinite(e.read_bytes) || typeof e.written_bytes !== "number" || !Number.isFinite(e.written_bytes)) return "a completed event is missing its read/written byte measurements";
+      if (e.read_bytes < 0 || e.written_bytes < 0) return "a completed event carries a negative byte measurement";
+    }
+  }
+  return null;
+}
 // The event sequence is the evidence. The WALK below judges the property the record exists
 // for — the relay reads nothing upstream while its writer is paused (the NOBP property) — and
 // every measurement an event owes must be present and well-typed, or the record is not
@@ -2334,6 +2410,16 @@ function checkObservationSequence(rec, kind) {
   let orderMessage = null;
   let pauses = 0;
   let resumes = 0;
+  // C3 (r7): the read window — a read is a pull on an upstream the relay still owns, so it
+  // belongs after the response headers arrived and before the stream's end (completed,
+  // disconnected) or the exchange's release. The round-6 reads-after-release counterexample
+  // moved every read after released: the counts still balanced, the skeleton (which
+  // deliberately ignores reads) still matched, and the record certified a pump that read
+  // only when the relay owned nothing upstream. A read outside the window is judgeability,
+  // not a provable fault — the record's shape is not the shape any exchange's pump can
+  // produce — so the walk refuses it without a verdict and skips the event entirely: its
+  // counts must not rebalance a window it never belonged to.
+  let readWindowOpen = false;
   for (const e of events) {
     if (e.ev === "writer_paused" || e.ev === "writer_progress") {
       if (typeof e.retained !== "number" || !Number.isFinite(e.retained)) { notJudgeable ||= `a ${e.ev} event is missing its retained byte measurement`; continue; }
@@ -2350,6 +2436,13 @@ function checkObservationSequence(rec, kind) {
       paused = false;
       resumes += 1;
     } else if (e.ev === "read_requested" || e.ev === "read_completed" || e.ev === "read_terminal") {
+      // C3 (r7): see readWindowOpen above — a read outside the window is refused as
+      // judgeability before the paused check can judge it, and its counts never enter the
+      // record's accounting.
+      if (!readWindowOpen) {
+        notJudgeable ||= `a ${e.ev} event arrived outside the read window (reads happen after headers and before completed, disconnected or released)`;
+        continue;
+      }
       // A read while the writer is paused is buffering beyond the bound (the NOBP property):
       // the relay must stop reading upstream when nothing is draining downstream. This is the
       // first violation the walk can prove, so it stops here — a bounded fixture never reads
@@ -2384,6 +2477,7 @@ function checkObservationSequence(rec, kind) {
         readsTerminal += 1;
       }
     } else if (e.ev === "released") {
+      readWindowOpen = false;
       // The release is the cleanup boundary: after it the relay owns nothing of the exchange.
       // The measurement is taken after the buffers actually drained (or were destroyed), so
       // zero is exact — not a bound with tolerance for bytes still flushing to the socket.
@@ -2391,6 +2485,7 @@ function checkObservationSequence(rec, kind) {
       if (e.retained < 0) { notJudgeable ||= "a released event carries a negative retained byte measurement"; continue; }
       if (e.retained !== 0) return { violation: `the relay still held ${e.retained} bytes of one stream after the release (zero required)` };
     } else if (e.ev === "completed") {
+      readWindowOpen = false;
       if (typeof e.read_bytes !== "number" || !Number.isFinite(e.read_bytes) || typeof e.written_bytes !== "number" || !Number.isFinite(e.written_bytes)) { notJudgeable ||= "a completed event is missing its read/written byte measurements"; continue; }
       // C3 (r5): the negative check must precede the bound: a negative read count makes the
       // difference negative too, which no bound ever flags — the record is refused instead.
@@ -2399,6 +2494,10 @@ function checkObservationSequence(rec, kind) {
         return { violation: `the relay read ${e.read_bytes} bytes but wrote ${e.written_bytes} (the ${e.read_bytes - e.written_bytes} byte difference exceeds the ${T.retainedBound} bound)` };
       }
       completedEv = e;
+    } else if (e.ev === "headers") {
+      readWindowOpen = true;
+    } else if (e.ev === "disconnected") {
+      readWindowOpen = false;
     }
   }
   // A record with no upstream read lifecycle describes no pump this checker can reason about;
@@ -2422,6 +2521,17 @@ function checkObservationSequence(rec, kind) {
     if (readsRequested !== readsCompleted + readsTerminal) notJudgeable ||= `the completed stream's read pairs do not balance (${readsRequested} read_requested, ${readsCompleted} read_completed, ${readsTerminal} read_terminal)`;
     else if (completedEv.read_bytes !== readBytesObserved) notJudgeable ||= `the completed event claims ${completedEv.read_bytes} read bytes but its read_completed events carry ${readBytesObserved}`;
   }
+  // C3 (r7): a stream that completed pulled to its terminal end — the pull that finds the end
+  // is an explicit read_terminal event, exactly one, because the stream ends once. A
+  // completed stream with none has no evidence any pull found the end: the round-6
+  // missing-terminal-balanced counterexample removed the terminal pull and its request
+  // together, so the counts stayed balanced while the record certified a stream nobody
+  // pulled to its end; more than one claims the stream ended twice. The check rides after
+  // the balance checks on purpose — a record whose pairs do not balance is diagnosed as
+  // unbalanced first. Disconnected (release-case) streams are NOT required to show a
+  // terminal pull: the browser's leave interrupts the pump mid-flight, and the outstanding
+  // bound above is what judges that shape.
+  if (completedEv && readsTerminal !== 1) notJudgeable ||= `the completed stream does not end in its terminal pull (${readsTerminal} read_terminal events, exactly 1 required)`;
   if (orderMessage) notJudgeable ||= orderMessage;
   // C3 (r5): the skeleton is judgeability, not a provable fault — a wrong order means the
   // record's shape is not the shape the contract defines for this case, so the walk refuses

@@ -609,9 +609,41 @@ const OBS_FAULTS = {
             (upstreamRes && !upstreamRes.destroyed ? upstreamRes.readableLength : 0) +
             (res.writableEnded && !res.destroyed ? res.writableLength : 0),`,
     `          retained:
-            obsToken !== null && String(obsToken).split(":")[0] === "R9.connect-timer" ? -1 :
-            (upstreamRes && !upstreamRes.destroyed ? upstreamRes.readableLength : 0) +
-            (res.writableEnded && !res.destroyed ? res.writableLength : 0), // PLANT (probe-negative-release): the probe record's release measurement is negative`,
+             obsToken !== null && String(obsToken).split(":")[0] === "R9.connect-timer" ? -1 :
+             (upstreamRes && !upstreamRes.destroyed ? upstreamRes.readableLength : 0) +
+             (res.writableEnded && !res.destroyed ? res.writableLength : 0), // PLANT (probe-negative-release): the probe record's release measurement is negative`,
+  ],
+  // ---- the round-7 counterexamples (the r6 verdict's C3/C4 corrections): five corruptions
+  // of otherwise-honest records that the round-6 walk still certified. The first two attack
+  // the read lifecycle itself — the terminal pull removed TOGETHER with its request (the
+  // counts stay balanced while no pull ever found the stream's end), and every read moved
+  // past the release (the read window had already closed; the non-read events keep their
+  // honest timings, so the release's timing measurement stays honest too). The last three
+  // attack the record's own identity and its measurements: tokened records wearing a case
+  // this run really published but not the case their token names, an untokened record
+  // claiming a case anyway, and completed events carrying measurements that cannot be true.
+  // None is a generic record-shape fault the D6 sweep below would double-run, so each is
+  // excluded there and gets its own bespoke round pinned at the exact verdict the
+  // correction names.
+  "missing-terminal-balanced": [
+    `                events: obsEvents,`,
+    `                events: obsToken !== null && String(obsToken).split(":")[0] === "R18.retained" ? (() => { const lastReq = obsEvents.findLastIndex((e) => e.ev === "read_requested"); return obsEvents.filter((e, k) => e.ev !== "read_terminal" && k !== lastReq); })() : obsEvents, // PLANT (missing-terminal-balanced): the terminal pull and its request are removed together, so the counts stay balanced while no pull ever found the stream's end`,
+  ],
+  "reads-after-release": [
+    `                events: obsEvents,`,
+    `                events: (() => { const reads = obsEvents.filter((e) => e.ev.startsWith("read_")); const rest = obsEvents.filter((e) => !e.ev.startsWith("read_")); const maxSeq = rest.length ? Math.max(...rest.map((e) => e.seq)) : 0; const base = rest.length ? rest[rest.length - 1].mono_ms : 0; return [...rest, ...reads.map((e, k) => ({ ...e, seq: maxSeq + 1 + k, mono_ms: base + 1 + k }))]; })(), // PLANT (reads-after-release): every read is moved after the release - a pump that read only when the relay owned nothing upstream`,
+  ],
+  "tls-unrelated-untokened-case": [
+    `                case: obsToken ? String(obsToken).split(":")[0] : "",`,
+    `                case: obsToken ? String(obsToken).split(":")[0] : "unrelated-case", // PLANT (tls-unrelated-untokened-case): a record with no token claims a case anyway - a case nothing can ever bind`,
+  ],
+  "tls-published-wrong-case": [
+    `                case: obsToken ? String(obsToken).split(":")[0] : "",`,
+    `                case: obsToken !== null && String(obsToken).startsWith("R18.") ? "R9.tls-untrusted" : (obsToken ? String(obsToken).split(":")[0] : ""), // PLANT (tls-published-wrong-case): the tokened records wear a case this run really published, but not the case their token names`,
+  ],
+  "tls-release-invalid-completed": [
+    `                events: obsEvents,`,
+    `                events: obsEvents.map((e) => { if (e.ev !== "completed") return e; return { ...e, read_bytes: "not-a-number", written_bytes: -1 }; }), // PLANT (tls-release-invalid-completed): the completed events carry measurements that cannot be true`,
   ],
 };
 const OBS_FAULT_NAMES = Object.keys(OBS_FAULTS);
@@ -1000,7 +1032,7 @@ function fastEnv(relayPort, standInPort, over = {}) {
   };
 }
 
-async function round(name, { source = PROXY_REF, relayEnv = {}, fast = true, args = [], exe = CHECK, during, timeoutMs = 30000, checkEnv = {}, verify }) {
+async function round(name, { source = PROXY_REF, relayEnv = {}, fast = true, args = [], exe = CHECK, during, timeoutMs = 30000, checkEnv = {}, omitLog = false, verify }) {
   const seq = acquireSeq();
   const relayPort = RELAY_PORT_BASE + seq;
   const standInPort = STANDIN_PORT_BASE + seq;
@@ -1028,7 +1060,11 @@ async function round(name, { source = PROXY_REF, relayEnv = {}, fast = true, arg
   try {
     await delay(150);
     const r = await runCheck({
-      args: ["--relay", `http://127.0.0.1:${relayPort}`, "--stand-in-port", String(standInPort), "--sign-in-header", "X-Example-User: person-1", "--log", log, ...ownArgs],
+      // omitLog: the round-7 no-log counterexample withholds --log from the CHECK (the relay
+      // still writes its own log via spawnRelay — only the check's independent account of the
+      // dial's correlation is gone). Every honest round keeps --log, so the correlation scan
+      // stays non-empty and the no-log refusal never fires for them.
+      args: ["--relay", `http://127.0.0.1:${relayPort}`, "--stand-in-port", String(standInPort), "--sign-in-header", "X-Example-User: person-1", ...(omitLog ? [] : ["--log", log]), ...ownArgs],
       env: checkEnv,
       exe,
       during,
@@ -2173,6 +2209,8 @@ test("D6 the observation contract refuses every fault it exists to catch", { tim
     "single-request-no-completions", "overlapping-read-requests", "missing-connected-dial-ms",
     "tls-case-only", "tls-refused-request-only", "tls-missing-connected",
     "probe-wrong-correlation", "probe-negative-release",
+    "missing-terminal-balanced", "reads-after-release",
+    "tls-unrelated-untokened-case", "tls-published-wrong-case", "tls-release-invalid-completed",
   ]);
   // A record the checker cannot trust must be refused as UNVERIFIED (never a FAIL, never a
   // PASS); a record that proves the relay reads while paused, releases with bytes still held,
@@ -2200,6 +2238,11 @@ test("D6 the observation contract refuses every fault it exists to catch", { tim
     "single-request-no-completions": /^  UNVERIFIED R18\.retained .*read pairs do not balance/m,
     "overlapping-read-requests": /^  UNVERIFIED R18\.retained .*while another read was still outstanding/m,
     "missing-connected-dial-ms": /^  UNVERIFIED R18\.retained .*missing its dial_ms measurement/m,
+    // the round-7 lifecycle counterexamples (the r6 verdict's C3): a count balance that
+    // cannot see a missing terminal pull, reads past the window the release had already
+    // closed — each refused without a verdict, like every untrustworthy record
+    "missing-terminal-balanced": /^  UNVERIFIED R18\.retained .*terminal pull/m,
+    "reads-after-release": /^  UNVERIFIED R18\.retained .*outside the read window/m,
     // the round-5 exchange-identity counterexample: a lying writer is refused by the request
     // binding exactly like a lying case or relay endpoint
     "probe-wrong-request": /^  UNVERIFIED R18\.retained .*request_id is/m,
@@ -2311,7 +2354,6 @@ test("D6 the observation contract refuses every fault it exists to catch", { tim
           assert.match(out, faultTexts["extra-read"]);
           // a well-formed record that proves the violation: the FAIL the contract exists for
           assert.deepEqual(failLines(out), ["R18"], "fault extra-read: only R18 may fail - the plant touches only the pump's drain wait");
-          assert.match(out, /^  FAIL R18\.ordered-completion /m, "the early-ended stream is not certified as ordered either - the pump's own stop is honest");
           const lines = fs.readFileSync(path.join(dir.dir, "records.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
           const rec = lines.filter((r) => r.case === "R18.retained").at(-1);
           assert.ok(rec, "the instrumented relay wrote the retained record");
@@ -2336,6 +2378,9 @@ test("D6 the observation contract refuses every fault it exists to catch", { tim
           assert.ok(completed.read_bytes < 50331648, `the flood was never consumed (${completed.read_bytes} bytes read of the 50331648-byte flood)`);
           const readObserved = evs.filter((e) => e.ev === "read_completed").reduce((a, e) => a + (e.bytes || 0), 0);
           assert.ok(readObserved > completed.written_bytes, `the fault read's chunk is observed as read but never written (observed ${readObserved} read, ${completed.written_bytes} written)`);
+          // the status line the stop implies — asserted after the counts, so a flood-form red
+          // (the stop signal withheld) fails at the count assertions, never here first
+          assert.match(out, /^  FAIL R18\.ordered-completion /m, "the early-ended stream is not certified as ordered either - the pump's own stop is honest");
         },
       });
     },
@@ -2410,6 +2455,54 @@ test("D6 the observation contract refuses every fault it exists to catch", { tim
         assert.match(out, /R18\.retained's observation record is not judgeable/);
       },
     })),
+    // C3 (r7, the r6 verdict's counterexamples): two lifecycle corruptions the count balance
+    // cannot see — the terminal pull removed TOGETHER with its request (the counts stay
+    // balanced while no pull ever found the stream's end), every read moved past the release
+    // (the window had already closed; the non-read events keep their honest timings, so the
+    // release's timing measurement stays honest too). Pre-fix both records certified a
+    // complete run (PASS, exit 0), so each round asserts its own row FIRST: the failure
+    // lands on the verdict the correction names. The release record is honest in the
+    // missing-terminal round (the plant is scoped to the retained token), so the release
+    // row must still PASS — only the lying record is refused.
+    async () => {
+      const dir = faultDirs["missing-terminal-balanced"];
+      await round("D6-2 fault: missing-terminal-balanced", {
+        source: faultPath("missing-terminal-balanced"),
+        relayEnv: obsEnv(dir.dir, dir.runId),
+        args: ["--only", "R18", "--observations", dir.dir, "--relay-build", BUILD],
+        timeoutMs: 45000,
+        verify: (code, out) => {
+          assert.match(out, faultTexts["missing-terminal-balanced"]);
+          assert.equal(code, 1);
+          assert.doesNotMatch(out, /^  FAIL /m, "fault missing-terminal-balanced: a broken record must not be able to fail the relay");
+          assert.doesNotMatch(out, /^  PASS R18\.retained /m, "fault missing-terminal-balanced: a balanced count with no terminal pull must not certify a complete stream");
+          // the release record is honest (the plant is scoped to the retained token), so the
+          // release row must still carry its honest PASS — only the lying record is refused
+          assert.match(out, /^  PASS R18\.release /m, "the scoped plant leaves the release record honest and its timing measurement intact");
+          assert.match(out, /^SKIP R18$/m);
+          assert.match(out, /R18\.retained's observation record is not judgeable/);
+        },
+      });
+    },
+    async () => {
+      const dir = faultDirs["reads-after-release"];
+      await round("D6-2 fault: reads-after-release", {
+        source: faultPath("reads-after-release"),
+        relayEnv: obsEnv(dir.dir, dir.runId),
+        args: ["--only", "R18", "--observations", dir.dir, "--relay-build", BUILD],
+        timeoutMs: 45000,
+        verify: (code, out) => {
+          assert.match(out, faultTexts["reads-after-release"]);
+          assert.equal(code, 1);
+          assert.doesNotMatch(out, /^  FAIL /m, "fault reads-after-release: a broken record must not be able to fail the relay");
+          assert.doesNotMatch(out, /^  PASS R18\.retained /m, "fault reads-after-release: reads past the closed window must not certify a complete stream");
+          assert.doesNotMatch(out, /^  PASS R18\.release /m, "fault reads-after-release: reads past the closed release window must not certify the release either");
+          assert.match(out, /^  UNVERIFIED R18\.release .*outside the read window/m, "the release record's own reads moved past its release too");
+          assert.match(out, /^SKIP R18$/m);
+          assert.match(out, /R18\.retained's observation record is not judgeable/);
+        },
+      });
+    },
     // The file counterexample: the record shows no paused and resumed writer — the exact
     // evidence S5.pause-resume exists to judge — so the case is UNVERIFIED and the run
     // incomplete, never a green walk past the missing pause.
@@ -3009,6 +3102,83 @@ test("TLS: the full profile verifies the relay's own TLS handshake upstream", { 
     });
   }
 
+  // 6f. the round-7 tls-published-wrong-case counterexample: the tokened records (the R18
+  //     exchanges) wear a case this run really published — the driven TLS case — so the
+  //     round-6 membership check passes and the trusted handshakes still count. The token and
+  //     the case must agree on the record itself: a record wearing one case's token under
+  //     another case's name describes a different exchange than either of its halves, and is
+  //     never evidence, in any walk. The round runs both R9 and R18 so the lying case is one
+  //     this run truly published (the pre-fix state the verdict pinned: R9.tls PASSing on
+  //     the corrupted records' strength while the R18 walk refused them for the expectation
+  //     alone). The R18 rows refuse the same lying records with the same message — the
+  //     record's own identity, before any run-specific binding.
+  // 6g. the round-7 tls-unrelated-untokened-case counterexample: the record has no token (an
+  //     API exchange the manifest never tokened) but claims a case anyway — a case nothing
+  //     can bind, because no token carries it and no manifest ever published it. The
+  //     round-6 membership check skipped it (it only inspects tokened records), and the
+  //     trusted handshakes still counted.
+  // 6h. the round-7 tls-release-invalid-completed counterexample: every completed event
+  //     carries measurements that cannot be true — a read_bytes that is not a number, a
+  //     written_bytes that is negative. A record that already lied about one measurement
+  //     cannot certify a handshake; the verdict must be UNVERIFIED, never a PASS.
+  // The three rounds pool: each drives its own relay and stand-in on its own ports, and the
+  // per-round cost is real (TLS handshakes, floods), so pooling keeps the wall time bounded.
+  await pool([
+    () => {
+      const obs = makeObsDir("tls-published-wrong-case");
+      return round("TLS published wrong case", {
+        source: faultPath("tls-published-wrong-case"),
+        relayEnv: (relayPort, standInPort) => ({ ...obsEnv(obs.dir, obs.runId), DP_BASE_URL: `https://127.0.0.1:${standInPort}`, NODE_EXTRA_CA_CERTS: cert }),
+        args: ["--only", "R9,R18", "--observations", obs.dir, "--relay-build", BUILD, "--stand-in-tls-cert", cert, "--stand-in-tls-key", key, "--stand-in-tls-untrusted-cert", certB, "--stand-in-tls-untrusted-key", keyB],
+        checkEnv: { RELAY_CHECK_PROFILE: "full" },
+        timeoutMs: 60000,
+        verify: (code, out) => {
+          assert.equal(code, 1);
+          assert.match(out, /^  UNVERIFIED R9\.tls /m, "a record wearing one case's token under another case's name must not count as a verified handshake");
+          assert.doesNotMatch(out, /^  PASS R9\.tls /m, "a lying case member must never certify the TLS verdict");
+          assert.doesNotMatch(out, /^  FAIL R9\.tls /m, "a lying record is not a broken relay either");
+          assert.match(out, /R9\.tls's observation record is not judgeable \(the observation record's case is "R9\.tls-untrusted", not the case its token names \("R18\.(?:retained|release)"\)\)/);
+          // the R18 walk refuses the same lying records on its own rows, with the same message
+          assert.match(out, /^  UNVERIFIED R18\.retained .*case is "R9\.tls-untrusted", not the case its token names/m, "the R18 walk binds the record to the exchange its token names too");
+        },
+      });
+    },
+    () => {
+      const obs = makeObsDir("tls-unrelated-untokened-case");
+      return round("TLS unrelated untokened case", {
+        source: faultPath("tls-unrelated-untokened-case"),
+        relayEnv: (relayPort, standInPort) => ({ ...obsEnv(obs.dir, obs.runId), DP_BASE_URL: `https://127.0.0.1:${standInPort}`, NODE_EXTRA_CA_CERTS: cert }),
+        args: ["--only", "R9", "--observations", obs.dir, "--relay-build", BUILD, "--stand-in-tls-cert", cert, "--stand-in-tls-key", key, "--stand-in-tls-untrusted-cert", certB, "--stand-in-tls-untrusted-key", keyB],
+        checkEnv: { RELAY_CHECK_PROFILE: "full" },
+        timeoutMs: 45000,
+        verify: (code, out) => {
+          assert.equal(code, 1);
+          assert.match(out, /^  UNVERIFIED R9\.tls /m, "a record with no token claiming a case anyway must not count as a verified handshake");
+          assert.doesNotMatch(out, /^  PASS R9\.tls /m, "an unbound case claim must never certify the TLS verdict");
+          assert.doesNotMatch(out, /^  FAIL R9\.tls /m, "a lying record is not a broken relay either");
+          assert.match(out, /R9\.tls's observation record is not judgeable \(the observation record has no token but claims the case "unrelated-case"\)/);
+        },
+      });
+    },
+    () => {
+      const obs = makeObsDir("tls-release-invalid-completed");
+      return round("TLS release invalid completed", {
+        source: faultPath("tls-release-invalid-completed"),
+        relayEnv: (relayPort, standInPort) => ({ ...obsEnv(obs.dir, obs.runId), DP_BASE_URL: `https://127.0.0.1:${standInPort}`, NODE_EXTRA_CA_CERTS: cert }),
+        args: ["--only", "R9", "--observations", obs.dir, "--relay-build", BUILD, "--stand-in-tls-cert", cert, "--stand-in-tls-key", key, "--stand-in-tls-untrusted-cert", certB, "--stand-in-tls-untrusted-key", keyB],
+        checkEnv: { RELAY_CHECK_PROFILE: "full" },
+        timeoutMs: 45000,
+        verify: (code, out) => {
+          assert.equal(code, 1);
+          assert.match(out, /^  UNVERIFIED R9\.tls /m, "a record whose completed events lie about their measurements must not count as a verified handshake");
+          assert.doesNotMatch(out, /^  PASS R9\.tls /m, "impossible measurements must never certify the TLS verdict");
+          assert.doesNotMatch(out, /^  FAIL R9\.tls /m, "a lying record is not a broken relay either");
+          assert.match(out, /R9\.tls's observation record is not judgeable \(a completed event is missing its read\/written byte measurements\)/);
+        },
+      });
+    },
+  ], 3);
+
   // 7. the untrusted half withheld: exactly round 1's topology, but the person did not pass the
   //    untrusted pair, so the check never drove the refusal. Trusted handshakes alone must NOT
   //    certify R9.tls — that is the r3 finding: schema-999-era acceptance was automatic on
@@ -3252,6 +3422,33 @@ test("R9.connect-timer: the --expect-pending-connect probe measures the ceiling 
         assert.match(out, /^  UNVERIFIED R9\.connect-timer /m);
         assert.match(out, /released event carries an invalid retained byte count \(-1\)/);
         assert.doesNotMatch(out, /^  PASS R9\.connect-timer /m, "a negative release measurement must never certify this dial's deadline");
+      },
+    });
+  }
+
+  // 5f. the round-7 no-log counterexample: exactly 5d's wrong-correlation producer, but the
+  //     check was not pointed at the relay's log. The pending upstream never answers, so the
+  //     502 envelope the dial received carries no correlation id to read back — the record's
+  //     own timeline is the only account left, and a record that already wears a correlation
+  //     this run never issued cannot be cross-checked against anything. Without the log the
+  //     dial's applicable identity cannot be independently bound, and the verdict must be
+  //     UNVERIFIED — never a PASS measured from the record's own clock (the pre-fix state:
+  //     the wrong-correlation record measured 101 ms and certified the deadline).
+  {
+    const p = await fixPort();
+    const obs = makeObsDir("probe-no-log", { schedule: probeSchedule });
+    await round("probe without the relay's log", {
+      source: faultPath("probe-wrong-correlation"),
+      relayEnv: () => ({ ...obsEnv(obs.dir, obs.runId), DP_BASE_URL: `http://127.0.0.1:${p}` }),
+      args: ["--expect-pending-connect", String(p), "--observations", obs.dir, "--relay-build", BUILD],
+      omitLog: true,
+      timeoutMs: 30000,
+      verify: (code, out) => {
+        assert.equal(code, 1);
+        assert.match(out, /^  UNVERIFIED R9\.connect-timer /m, "a dial whose correlation cannot be independently bound must not certify the deadline");
+        assert.match(out, /the dial's correlation could not be independently bound/, "the reason names the missing independent account");
+        assert.match(out, /the relay's log \(--log <file>, with the parameters line for this dashboard\) is the only independent account/, "the reason says what to re-run with");
+        assert.doesNotMatch(out, /^  PASS R9\.connect-timer /m, "a record that cannot be cross-checked must never measure the deadline");
       },
     });
   }
