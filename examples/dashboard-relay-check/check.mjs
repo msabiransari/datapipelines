@@ -765,7 +765,30 @@ async function main() {
       // the one this mode issued — the parameters POST above. A tokened, caseed record that
       // names a different exchange (a wrong route, a wrong dashboard, a request this run never
       // issued — the round-5 probe-wrong-request counterexample) is another exchange's
-      // timeline, and measuring it would certify a deadline this run never observed.
+      // timeline, and measuring it would certify a deadline this run never observed. The
+      // correlation binds to the same dial through the relay's own log: the pending upstream
+      // never answers, so the 502 envelope the dial received carries no correlation id to read
+      // back — the log line for THIS run's parameters exchange (route + dashboard, logged when
+      // the relay abandoned the dial, before the record was even written) is the only
+      // independent account of which correlation the dial owned, and a record wearing a
+      // correlation that appears nowhere (the round-6 probe-wrong-correlation counterexample)
+      // is not this dial's record either. With no --log the correlation stays unbound rather
+      // than guessed (D6: a property nobody can vouch for is not verified).
+      const dialCorrelations = new Set();
+      if (OPT.logFile && rec) {
+        let logText = null;
+        try { logText = fs.readFileSync(OPT.logFile, "utf8"); } catch { /* not written yet */ }
+        if (logText !== null) {
+          for (const line of logText.split("\n")) {
+            const trimmed = line.trim();
+            if (!trimmed.startsWith("{")) continue;
+            try {
+              const g = JSON.parse(trimmed);
+              if (g.route === "parameters" && g.dashboard === ID.main && typeof g.correlation === "string" && g.correlation) dialCorrelations.add(g.correlation);
+            } catch { /* not JSON */ }
+          }
+        }
+      }
       const bad = rec ? validateObservation(rec, obsClaim, {
         token,
         case: "R9.connect-timer",
@@ -773,6 +796,7 @@ async function main() {
         route: "parameters",
         dashboard: ID.main,
         stream: false,
+        ...(dialCorrelations.size > 0 ? { correlations: dialCorrelations } : {}),
       }) : "no observation record was left for this dial";
       if (bad) {
         status = "UNVERIFIED";
@@ -781,13 +805,19 @@ async function main() {
         const events = rec.events;
         const dialStart = events.find((e) => e.ev === "dial_start");
         const released = [...events].reverse().find((e) => e.ev === "released");
-        const completed = events.find((e) => e.ev === "connected" || e.ev === "headers");
+        const completed = events.find((e) => e.ev === "connected" || e.ev === "headers" || e.ev === "tls_verified" || e.ev === "tls_refused");
         if (completed) {
           status = "UNVERIFIED";
           text = "the relay's record shows a completed dial, not a pending one — a successful dial is not connect-deadline evidence; the fixture did not hold this dial";
         } else if (!dialStart || !released) {
           status = "UNVERIFIED";
           text = `the relay's record for this dial has no ${!dialStart ? "dial_start" : "released"} event, so the duration cannot be measured`;
+        } else if (typeof released.retained !== "number" || !Number.isFinite(released.retained) || released.retained < 0) {
+          status = "UNVERIFIED";
+          text = `the relay answered ${answer.status} ${code} but its record's released event carries an invalid retained byte count (${JSON.stringify(released.retained)}), so the dial's duration is not judgeable evidence`;
+        } else if (events.indexOf(dialStart) > events.indexOf(released)) {
+          status = "UNVERIFIED";
+          text = `the relay answered ${answer.status} ${code} but its record shows the release before the dial started, so the dial's duration is not judgeable evidence`;
         } else {
           const duration = released.mono_ms - dialStart.mono_ms;
           if (envelopeOk && duration >= floor && duration <= ceiling) {
@@ -1230,6 +1260,21 @@ async function main() {
       let drivenVerified = false;
       let drivenRefused = false;
       let drivenHttp = false;
+      // The driven record is bound to its exchange's own identity, not just to a correlation
+      // this run saw: the case this run declared for it (the token's prefix), the request line
+      // this run issued, the route, the dashboard, the non-stream flag. The correlation still
+      // binds through the relay's log like any other record — only the identity members the run
+      // itself can vouch for are added here (the round-6 tls-case-only and
+      // tls-refused-request-only counterexamples: a real correlation, a real handshake, a
+      // record claiming a case or a request the exchange never carried).
+      const drivenExpect = drivenToken !== null ? {
+        token: drivenToken,
+        case: "R9.tls-untrusted",
+        request_id: "POST " + apiPath("parameters", ID.main).slice(OPT.basePath.length),
+        route: "parameters",
+        dashboard: ID.main,
+        stream: false,
+      } : null;
       for (const r of obsRecs) {
         if (!Array.isArray(r.events) || !r.events.some((e) => e && (e.ev === "tls_verified" || e.ev === "tls_refused"))) continue;
         // C4: every TLS record is validated like any other observation evidence — schema, run,
@@ -1238,8 +1283,22 @@ async function main() {
         // r3 tls-bound-malformed counterexample) is not judgeable in either direction: never a
         // PASS, never a FAIL. Refused and unusable evidence outrank a PASS so the person always
         // sees the worst thing the records actually say.
-        const v = validateObservation(r, obsClaim, {});
+        const isDriven = drivenToken !== null && r.token === drivenToken;
+        const v = validateObservation(r, obsClaim, isDriven ? drivenExpect : {});
         if (v) { invalid = v; continue; }
+        // The case binds to the run's own manifest: a tokened record claims a case, and the
+        // manifest of this run — the account the checker itself wrote, token by token, as it
+        // declared each case — is the independent list of which cases this run ever declared.
+        // The stand-in cannot supply this binding: the relay's header policy (R7) forwards only
+        // content-type, retry-after and the correlation id on runtime routes, so no upstream
+        // record ever carries the checker's conditional validator; a record claiming a case the
+        // manifest never published (the round-6 tls-case-only counterexample — every record
+        // this run claims "unrelated-case") is a case nobody declared, whatever its
+        // correlation. Untokened records carry no case to bind ("" is not a claim).
+        if (r.token !== null && !obsCasesRun.has(r.case)) {
+          invalid = `its case ${JSON.stringify(r.case)} is not one this run's manifest published`;
+          continue;
+        }
         const corr = r.correlation_id;
         const bound = typeof corr === "string" && corr !== "" && seenCorrelations.has(corr);
         if (!bound) { unbound = corr; continue; }
@@ -1260,7 +1319,28 @@ async function main() {
             continue;
           }
         }
-        if (drivenToken && r.token === drivenToken) {
+        // C4 (r6): the handshake verdict is only evidence inside the lifecycle that produced
+        // it — dial_start, then connected, then the verdict, then released, the four stages of
+        // a dial this run watched end to end. A record whose verdict has no completed dial
+        // behind it (the round-6 tls-missing-connected counterexample: every record skips the
+        // connected stage) is a handshake that cannot have happened; a record whose release
+        // never landed, or whose release carries a byte count no dial could produce, is a
+        // measurement the run cannot vouch for. Not judgeable in either direction.
+        const evs = r.events;
+        const evIdx = (name) => evs.findIndex((e) => e && e.ev === name);
+        const dialIdx = evIdx("dial_start");
+        const connIdx = evIdx("connected");
+        const verdictIdx = evs.findIndex((e) => e && (e.ev === "tls_verified" || e.ev === "tls_refused"));
+        const relIdx = evIdx("released");
+        if (dialIdx < 0 || connIdx < 0 || verdictIdx < 0 || relIdx < 0 || !(dialIdx < connIdx && connIdx < verdictIdx && verdictIdx < relIdx)) {
+          invalid = "its TLS lifecycle never shows dial_start, connected, the handshake verdict and released in order";
+          continue;
+        }
+        if (typeof evs[relIdx].retained !== "number" || !Number.isFinite(evs[relIdx].retained) || evs[relIdx].retained < 0) {
+          invalid = "its released event carries an invalid retained byte count";
+          continue;
+        }
+        if (isDriven) {
           for (const e of r.events) {
             if (!e) continue;
             if (e.ev === "tls_verified") drivenVerified = true;

@@ -579,6 +579,40 @@ const OBS_FAULTS = {
                 case: obsToken ? String(obsToken).split(":")[0] : "",
                 request_id: "GET /unrelated", // PLANT: a request this run never issued`,
   ],
+  // ---- the round-6 counterexamples (C4, correction 3): five corruptions of an otherwise REAL
+  // record — real events, a real correlation, the exchange's own handshake — each lying about
+  // exactly one member, the shape the reviewer's own plants took. The first three target the
+  // TLS path (a case the exchange never carried, a request line this run never issued, a
+  // connected stage that never happened), the last two the pending-connect probe (a correlation
+  // this run never issued, a negative release measurement). None is a generic record-shape
+  // fault: the D6-2 sweep below excludes them, and each gets its own bespoke round pinned at
+  // the exact verdict the correction names.
+  "tls-case-only": [
+    `                case: obsToken ? String(obsToken).split(":")[0] : "",`,
+    `                case: "unrelated-case", // PLANT (tls-case-only): every record claims a case its exchange never carried`,
+  ],
+  "tls-refused-request-only": [
+    `                request_id: req.method + " " + opts.path,`,
+    `                request_id: obsToken !== null && String(obsToken).split(":")[0] === "R9.tls-untrusted" ? "GET /unrelated" : req.method + " " + opts.path, // PLANT (tls-refused-request-only): the refusal record names a request this run never issued`,
+  ],
+  "tls-missing-connected": [
+    `        obsTcpConnected = true;
+        obsPush({ ev: "connected", dial_ms: Math.max(0, obsMono() - obsDialStart) });`,
+    `        obsTcpConnected = true; // PLANT (tls-missing-connected): the connected stage never appears in any record`,
+  ],
+  "probe-wrong-correlation": [
+    `                correlation_id: meta.correlation || null,`,
+    `                correlation_id: obsToken !== null && String(obsToken).split(":")[0] === "R9.connect-timer" ? "unrelated-correlation" : (meta.correlation || null), // PLANT (probe-wrong-correlation): the probe record wears a correlation this run never issued`,
+  ],
+  "probe-negative-release": [
+    `          retained:
+            (upstreamRes && !upstreamRes.destroyed ? upstreamRes.readableLength : 0) +
+            (res.writableEnded && !res.destroyed ? res.writableLength : 0),`,
+    `          retained:
+            obsToken !== null && String(obsToken).split(":")[0] === "R9.connect-timer" ? -1 :
+            (upstreamRes && !upstreamRes.destroyed ? upstreamRes.readableLength : 0) +
+            (res.writableEnded && !res.destroyed ? res.writableLength : 0), // PLANT (probe-negative-release): the probe record's release measurement is negative`,
+  ],
 };
 const OBS_FAULT_NAMES = Object.keys(OBS_FAULTS);
 const faultPath = (name) => surgeryAll(`fault-${name}`, [...OBS_SITES, OBS_FAULTS[name]]);
@@ -2066,6 +2100,14 @@ test("D6 the observation contract refuses every fault it exists to catch", { tim
   const twoRelays = makeObsDir("d6-two-relays", { schedule: OBS_SCHEDULE_R18 });
   const faultDirs = {};
   for (const name of OBS_FAULT_NAMES) faultDirs[name] = makeObsDir(`d6-${name}`, { schedule: OBS_SCHEDULE_R18 });
+  // the D6-2 sweep's exclusions: the faults whose own rounds below (or in the TLS/probe tests)
+  // are the only place their verdict lands — see the comment at the sweep element itself
+  const sweepExcluded = new Set([
+    "no-file-pause", "extra-read", "no-backpressure",
+    "single-request-no-completions", "overlapping-read-requests", "missing-connected-dial-ms",
+    "tls-case-only", "tls-refused-request-only", "tls-missing-connected",
+    "probe-wrong-correlation", "probe-negative-release",
+  ]);
   // A record the checker cannot trust must be refused as UNVERIFIED (never a FAIL, never a
   // PASS); a record that proves the relay reads while paused, releases with bytes still held,
   // or pauses over the bound must FAIL. The new texts are the round-3 counterexamples' exact
@@ -2160,8 +2202,11 @@ test("D6 the observation contract refuses every fault it exists to catch", { tim
     // counts they must prove are the record's own, not the checker's output alone); the three
     // round-6 read-pairing faults get their own rounds below too — each asserted at its own row
     // FIRST, so the red-before run fails on the verdict the correction names, never on the
-    // exit code alone
-    ...OBS_FAULT_NAMES.filter((name) => name !== "no-file-pause" && name !== "extra-read" && name !== "no-backpressure" && name !== "single-request-no-completions" && name !== "overlapping-read-requests" && name !== "missing-connected-dial-ms").map((name) => () => round(`D6-2 fault: ${name}`, {
+    // exit code alone. The five round-6 C4 corruptions (case, refusal request line, connected
+    // stage, probe correlation, probe release measurement) are TLS- and probe-specific: the
+    // sweep runs against R18, where their rounds' verdicts never land, so they are excluded
+    // here and judged by their own bespoke TLS/probe rounds instead.
+    ...OBS_FAULT_NAMES.filter((name) => !sweepExcluded.has(name)).map((name) => () => round(`D6-2 fault: ${name}`, {
       source: faultPath(name),
       relayEnv: obsEnv(faultDirs[name].dir, faultDirs[name].runId),
       args: ["--only", "R18", "--observations", faultDirs[name].dir, "--relay-build", BUILD],
@@ -2829,6 +2874,75 @@ test("TLS: the full profile verifies the relay's own TLS handshake upstream", { 
     },
   });
 
+  // 6c. the round-6 tls-case-only counterexample: a REAL record — real events, a real
+  //     correlation, the exchange's own handshake — whose case member claims a case the
+  //     exchange never carried. Every record this build writes carries the lie, so the trusted
+  //     handshakes are as disqualified as the driven refusal; a checker that binds the
+  //     correlation but not the case counts a lying record as a verified handshake.
+  {
+    const caseObs = makeObsDir("tls-case-only");
+    await round("TLS case-only", {
+      source: faultPath("tls-case-only"),
+      relayEnv: (relayPort, standInPort) => ({ ...obsEnv(caseObs.dir, caseObs.runId), DP_BASE_URL: `https://127.0.0.1:${standInPort}`, NODE_EXTRA_CA_CERTS: cert }),
+      args: ["--only", "R9", "--observations", caseObs.dir, "--relay-build", BUILD, "--stand-in-tls-cert", cert, "--stand-in-tls-key", key, "--stand-in-tls-untrusted-cert", certB, "--stand-in-tls-untrusted-key", keyB],
+      checkEnv: { RELAY_CHECK_PROFILE: "full" },
+      timeoutMs: 45000,
+      verify: (code, out) => {
+        assert.equal(code, 1);
+        assert.match(out, /^  UNVERIFIED R9\.tls /m, "a record claiming a case its exchange never carried must not count as a verified handshake");
+        assert.doesNotMatch(out, /^  PASS R9\.tls /m, "a lying case member must never certify the TLS verdict");
+        assert.doesNotMatch(out, /^  FAIL R9\.tls /m, "a lying record is not a broken relay either");
+        assert.match(out, /R9\.tls's observation record is not judgeable \(.*case/);
+      },
+    });
+  }
+
+  // 6d. the round-6 tls-refused-request-only counterexample: the driven refusal record is real
+  //     — real events, a real correlation, the exchange's own refusal — but its request_id
+  //     names a request this run never issued. Only the driven record lies (the plant is scoped
+  //     to its token), so the trusted handshakes stay clean: a checker that qualifies the
+  //     trusted half but not the driven half lets a mislabeled refusal record certify the
+  //     refusal.
+  {
+    const reqObs = makeObsDir("tls-refused-request-only");
+    await round("TLS refused request only", {
+      source: faultPath("tls-refused-request-only"),
+      relayEnv: (relayPort, standInPort) => ({ ...obsEnv(reqObs.dir, reqObs.runId), DP_BASE_URL: `https://127.0.0.1:${standInPort}`, NODE_EXTRA_CA_CERTS: cert }),
+      args: ["--only", "R9", "--observations", reqObs.dir, "--relay-build", BUILD, "--stand-in-tls-cert", cert, "--stand-in-tls-key", key, "--stand-in-tls-untrusted-cert", certB, "--stand-in-tls-untrusted-key", keyB],
+      checkEnv: { RELAY_CHECK_PROFILE: "full" },
+      timeoutMs: 45000,
+      verify: (code, out) => {
+        assert.equal(code, 1);
+        assert.match(out, /^  UNVERIFIED R9\.tls /m, "a refusal record that names a request this run never issued must not certify the refusal");
+        assert.doesNotMatch(out, /^  PASS R9\.tls /m, "a mislabeled refusal record must never certify the TLS verdict");
+        assert.doesNotMatch(out, /^  FAIL R9\.tls /m, "a mislabeled record is not a broken relay either");
+        assert.match(out, /R9\.tls's observation record is not judgeable \(the observation record's request_id is "GET \/unrelated", not "POST \/api\/v1\/dashboards\/[0-9a-f-]+\/runtime\/parameters"\)/);
+      },
+    });
+  }
+
+  // 6e. the round-6 tls-missing-connected counterexample: every TLS record this build writes
+  //     skips the connected stage — a handshake verdict with no dial that ever completed, a
+  //     lifecycle that cannot have happened. A checker that counts verdict events without
+  //     walking the lifecycle certifies handshakes that never dialed.
+  {
+    const missObs = makeObsDir("tls-missing-connected");
+    await round("TLS missing connected", {
+      source: faultPath("tls-missing-connected"),
+      relayEnv: (relayPort, standInPort) => ({ ...obsEnv(missObs.dir, missObs.runId), DP_BASE_URL: `https://127.0.0.1:${standInPort}`, NODE_EXTRA_CA_CERTS: cert }),
+      args: ["--only", "R9", "--observations", missObs.dir, "--relay-build", BUILD, "--stand-in-tls-cert", cert, "--stand-in-tls-key", key, "--stand-in-tls-untrusted-cert", certB, "--stand-in-tls-untrusted-key", keyB],
+      checkEnv: { RELAY_CHECK_PROFILE: "full" },
+      timeoutMs: 45000,
+      verify: (code, out) => {
+        assert.equal(code, 1);
+        assert.match(out, /^  UNVERIFIED R9\.tls /m, "a record whose TLS lifecycle never completed a dial must not count as a verified handshake");
+        assert.doesNotMatch(out, /^  PASS R9\.tls /m, "a missing lifecycle stage must never certify the TLS verdict");
+        assert.doesNotMatch(out, /^  FAIL R9\.tls /m, "a lifecycle gap is not a broken relay either");
+        assert.match(out, /R9\.tls's observation record is not judgeable \(its TLS lifecycle never shows dial_start, connected, the handshake verdict and released in order\)/);
+      },
+    });
+  }
+
   // 7. the untrusted half withheld: exactly round 1's topology, but the person did not pass the
   //    untrusted pair, so the check never drove the refusal. Trusted handshakes alone must NOT
   //    certify R9.tls — that is the r3 finding: schema-999-era acceptance was automatic on
@@ -3025,6 +3139,53 @@ test("R9.connect-timer: the --expect-pending-connect probe measures the ceiling 
         assert.match(out, /^  UNVERIFIED R9\.connect-timer /m);
         assert.match(out, /the observation record's request_id is "GET \/unrelated", not "POST \/api\/v1\/dashboards\/[^"]+\/runtime\/parameters"/);
         assert.doesNotMatch(out, /^  PASS R9\.connect-timer /m, "a record from another exchange must never certify this dial's deadline");
+      },
+    });
+  }
+
+  // 5d. the round-6 probe-wrong-correlation counterexample: the record arrives, tokened and
+  //     caseed for this dial, its request exactly this dial's — but it wears a correlation id
+  //     this run never issued. The pending upstream never answers, so the 502 envelope the
+  //     dial received carries no correlation id to read back; the only independent account of
+  //     which correlation this dial owned is the relay's own log, and the record must be bound
+  //     to it. Measuring a fabricated (or another exchange's) timeline would certify a
+  //     deadline this run never observed.
+  {
+    const p = await fixPort();
+    const obs = makeObsDir("probe-wrong-correlation", { schedule: probeSchedule });
+    await round("probe wrong correlation", {
+      source: faultPath("probe-wrong-correlation"),
+      relayEnv: () => ({ ...obsEnv(obs.dir, obs.runId), DP_BASE_URL: `http://127.0.0.1:${p}` }),
+      args: ["--expect-pending-connect", String(p), "--observations", obs.dir, "--relay-build", BUILD],
+      timeoutMs: 30000,
+      verify: (code, out) => {
+        assert.equal(code, 1);
+        assert.match(out, /^  UNVERIFIED R9\.connect-timer /m);
+        assert.match(out, /the observation record's correlation_id "unrelated-correlation" is not one this run saw for this exchange/);
+        assert.doesNotMatch(out, /^  PASS R9\.connect-timer /m, "a record wearing a correlation this run never issued must never certify this dial's deadline");
+      },
+    });
+  }
+
+  // 5e. the round-6 probe-negative-release counterexample: the record is this dial's own —
+  //     tokened, caseed, its correlation exactly one the relay logged — but its released event
+  //     reports a negative retained byte count, a measurement that cannot be true. A record
+  //     that lied about one measurement is not evidence of anything: a checker that subtracts
+  //     dial_start from released without qualifying the measurement certifies a deadline from
+  //     a record that already lied.
+  {
+    const p = await fixPort();
+    const obs = makeObsDir("probe-negative-release", { schedule: probeSchedule });
+    await round("probe negative release", {
+      source: faultPath("probe-negative-release"),
+      relayEnv: () => ({ ...obsEnv(obs.dir, obs.runId), DP_BASE_URL: `http://127.0.0.1:${p}` }),
+      args: ["--expect-pending-connect", String(p), "--observations", obs.dir, "--relay-build", BUILD],
+      timeoutMs: 30000,
+      verify: (code, out) => {
+        assert.equal(code, 1);
+        assert.match(out, /^  UNVERIFIED R9\.connect-timer /m);
+        assert.match(out, /released event carries an invalid retained byte count \(-1\)/);
+        assert.doesNotMatch(out, /^  PASS R9\.connect-timer /m, "a negative release measurement must never certify this dial's deadline");
       },
     });
   }
