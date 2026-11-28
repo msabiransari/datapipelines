@@ -1224,6 +1224,41 @@ async function main() {
         request_id: "POST " + apiPath("parameters", ID.main).slice(OPT.basePath.length),
         route: "parameters", dashboard: ID.main, stream: false,
       });
+      // C4 (r10): the driven token is bound to its PARTICULAR exchange, correlation included.
+      // The relay's own log is the only independent account of that dial — the stand-in saw
+      // nothing (the handshake was refused before any HTTP byte), and the 502 envelope the
+      // browser gets carries no correlation id — so the binding is read from the log lines the
+      // untrusted window itself wrote. Two filters name the window's line exactly: the byte
+      // offset below the snapshot excludes every line already flushed to the file when the
+      // window opened (this run's earlier parameters exchanges — R5's identity dial, R8's
+      // body-limit dials), and the stand-in-seen exclusion covers the pipe's flush race (the
+      // harness writes the relay's piped stdout to the log file itself, so a pre-window line
+       // can land above the offset a moment late — but the stand-in SAW that exchange, so its
+       // correlation is in the records below and the filter drops it; the driven dial's correlation
+       // is fresh, and the stand-in never saw it, so only that line survives both). The poll below
+       // is LIVE for that reason: the records already in seenRecords are only those a
+       // recordsFor/pollRecords call consumed earlier, and between the recovery request and this
+       // snapshot the checker itself polls nothing — a stale set would miss exactly the late line
+       // it exists to exclude (the harness's pipe-to-file append is asynchronous by construction;
+       // an r10 harness flicker that first looked like this race was in fact its obs dir reused
+       // across runs — the walk's relay_port/at freshness filter silently dropped the substituted
+       // record — so the harness cleans its dirs, and the live poll stays for the race itself).
+       // No
+       // parameters exchange for this dashboard happens after the window in the honest flow.
+      // The window line is written by the request's own completion, ahead of the record the
+      // poll below already waited for, so a short bounded wait covers the pipe flush; a
+      // genuine absence leaves the binding empty and the walk refuses the token's records as
+      // unbound instead of judging them (never a silent skip: the r10 counterexample — an
+      // earlier genuine parameters record re-wearing the driven token, its own genuine
+      // correlation riding the whole-log scan — measured a FAIL precisely because null meant
+      // the member was never judged).
+       const drivenLogStart = OPT.logFile ? (() => { try { return fs.statSync(OPT.logFile).size; } catch { return 0; } })() : null;
+       await pollRecords(); // fresh: every exchange the stand-in has completed so far, flush-independent
+       const drivenPreWindowCorr = new Set();
+      for (const r of seenRecords) {
+        const c = r.headers && r.headers["dp-correlation-id"];
+        if (typeof c === "string" && c) drivenPreWindowCorr.add(c);
+      }
       await controlPost({ cmd: "tls-untrusted-once" });
       const driven = await apiRequest("parameters", ID.main, {
         body: JSON.stringify({ relay_check_case: drivenToken }),
@@ -1238,6 +1273,39 @@ async function main() {
       const meta = await controlGet(`/records?since=${lastSeq + 1000000000}`); // stats only, no records
       drivenStats = meta.untrusted || { attempts: 0, handshakes: 0, requests: 0 };
       drivenObs = await waitForObservation(OPT.observations, drivenToken, T.connectMs + T.late + 5000);
+      // The window's correlations, bound directly on the token's scope — never through
+      // bindTokenCorrelations, which leaves an empty binding null, and null is the silent skip
+      // this round removes. correlationRequired (checker-internal, never written to
+      // tokens.json) makes the walk judge the member even when it is missing: an honestly
+      // unbound exchange is one whose own writer never bound it (the S5 file route), not one
+      // whose only independent account went unread.
+      const drivenCorrelations = new Set();
+      if (drivenLogStart !== null) {
+        const deadline = Date.now() + 2000;
+        for (;;) {
+          let text = null;
+          try { text = fs.readFileSync(OPT.logFile).subarray(drivenLogStart).toString("utf8"); } catch { /* no log yet */ }
+          if (text !== null) {
+            for (const line of text.split("\n")) {
+              const trimmed = line.trim();
+              if (!trimmed.startsWith("{")) continue;
+              try {
+                const g = JSON.parse(trimmed);
+                if (g.route === "parameters" && g.dashboard === ID.main
+                  && typeof g.correlation === "string" && g.correlation
+                  && !drivenPreWindowCorr.has(g.correlation)) drivenCorrelations.add(g.correlation);
+              } catch { /* not JSON */ }
+            }
+          }
+          if (drivenCorrelations.size > 0 || Date.now() > deadline) break;
+          await delay(50);
+        }
+      }
+      const drivenScope = obsTokensRun.get(drivenToken);
+      if (drivenScope !== undefined) {
+        drivenScope.correlations = drivenCorrelations;
+        drivenScope.correlationRequired = true;
+      }
     }
   }
 
@@ -2168,8 +2236,10 @@ async function main() {
         // body that passes every run-level binding above) is refused only here. Not judgeable
         // in either direction — it can never certify a handshake for the exchange it wears,
         // and it is not the relay's own account of a broken dial either. Correlations null
-        // means the exchange's own binding is honestly unbound (the driven dial's log scan
-        // cannot isolate one dial), so the correlation member is not judged then.
+        // means the exchange's own binding is honestly unbound (r10: this is now only the
+        // publisher's honest case — the S5 file route, whose stand-in never saw a correlation
+        // to attest; the driven dial's own binding is the untrusted window's log slice, so
+        // its member IS judged, missing binding included).
         if (r.token !== null) {
           const scope = obsTokensRun.get(r.token);
           if (scope !== undefined) {
@@ -2178,6 +2248,24 @@ async function main() {
             if (scope.route !== undefined && r.route !== scope.route) wrong.push(`claims route ${JSON.stringify(r.route)} where the token was published for ${JSON.stringify(scope.route)}`);
             if (scope.dashboard !== undefined && r.dashboard !== scope.dashboard) wrong.push(`claims dashboard ${JSON.stringify(r.dashboard)} where the token was published for ${JSON.stringify(scope.dashboard)}`);
             if (scope.stream !== undefined && r.stream !== scope.stream) wrong.push(`claims stream ${r.stream} where the token was published for ${scope.stream}`);
+            // C4 (r10): a scope marked correlationRequired — the driven token, whose exchange
+            // the driver itself issued and whose only independent account is the relay's log —
+            // is judged on the correlation member even when the binding is missing. Null means
+            // this run never read that account (no --log: the window scan never ran); an empty
+            // set means the window's scan of the log found no parameters line for the token's
+            // dashboard. Both are records whose particular-exchange identity the run cannot
+            // vouch for, so they are refused as unbound — never a silent skip, which was the
+            // r9 shape: null skipped qualification, and a substituted record (the r10
+            // counterexample, an earlier genuine parameters record re-wearing the driven
+            // token) measured a FAIL on measurements that were not its own.
+            if (scope.correlationRequired === true && scope.correlations === null) {
+              invalid = `its token's exchange was never bound to its correlation: the relay's log via --log is the only independent account of the dial the token named, and this run has none of it`;
+              continue;
+            }
+            if (scope.correlationRequired === true && scope.correlations.size === 0) {
+              invalid = `its token's exchange was never bound to its correlation: the untrusted window's scan of the relay's log found no parameters line for dashboard ${JSON.stringify(scope.dashboard)}`;
+              continue;
+            }
             if (scope.correlations !== null && (r.correlation_id === null || !scope.correlations.has(r.correlation_id))) wrong.push(`claims correlation_id ${JSON.stringify(r.correlation_id)} which was not seen on the exchange the token was published for`);
             if (wrong.length > 0) {
               invalid = `its token was published for another exchange: the record ${wrong.join("; ")}`;
@@ -2342,10 +2430,14 @@ const obsCasesRun = new Set();
 // wearing another exchange's genuine token (the r9 tls-issued-token-wrong-exchange
 // counterexample: the release record re-wearing the retained exchange's token, with its own
 // genuine correlation and shape, passing every run-level binding) is refused only by this
-// entry. Correlations start null — an unbound member is never guessed (the driven exchange's
-// log scan cannot isolate one dial) and stays null until bindTokenCorrelations has a set to
-// bind. The identity members are minted once, at publish time, from the exchange the checker
-// is about to drive; bindTokenCorrelations is the only later writer, and only of correlations.
+// entry. Correlations start null — an unbound member is never guessed (r9: the driven
+// exchange's log scan could not isolate one dial; r10: it now can — the untrusted window's
+// byte slice plus the stand-in-seen exclusion names exactly the driven dial's line — so the
+// driven scope is bound directly and marked correlationRequired, and a missing binding is
+// judged, not skipped) and stays null until bindTokenCorrelations has a set to bind. The
+// identity members are minted once, at publish time, from the exchange the checker is about
+// to drive; the later writers of correlations are bindTokenCorrelations (the observed
+// exchanges) and the driven window's own binding (correlationRequired marks which).
 const obsTokensRun = new Map();
 function publishToken(dir, caseName, scope = {}) {
   // C3: the token carries its case name before the colon, so the record's own `case` member

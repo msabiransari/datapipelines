@@ -694,6 +694,36 @@ const OBS_FAULTS = {
                 stream: Boolean(stream),
                 case: obsToken !== null && String(obsToken).startsWith("R18.release:") ? "R18.retained" : (obsToken ? String(obsToken).split(":")[0] : ""), // PLANT (tls-issued-token-wrong-exchange): the case follows the stolen token, so the record fully impersonates the retained exchange's evidence`,
   ],
+  // The r10 counterexample (the r9 verdict's C4): an EARLIER GENUINE parameters record —
+  // real dial, real verified handshake, real HTTP completion, this run's own correlation —
+  // re-wearing the DRIVEN untrusted-certificate token. Every run-level binding stands (the
+  // request_id, route, dashboard and stream of a parameters POST on the main dashboard are
+  // exactly what the token was published for), and the correlation it claims was genuinely
+  // seen on the exchange the record came from. Only the token's own exchange — the
+  // particular dial the untrusted window itself drove — can refuse it: that dial's
+  // correlation is the one member the substituted record cannot have, because the handshake
+  // it rides was refused before any HTTP byte. The plant fires at the release record's
+  // write (the last write of the R7,R9,R18 round, after every earlier parameters exchange
+  // and the driven dial itself are on disk): the stand-in appends a copy of the run's
+  // earlier untokened parameters record with the driven token and its case. findLast picks
+  // this run's record and this run's token on both reads — a reused obs dir appends, so the
+  // newest match is always the current run's — and the copy inherits the run's relay_port
+  // and at, so the checker's own freshness filter judges it (a stale pick would be silently
+  // dropped, the flicker the r10 harness's dirty obs dir first looked like).
+  "tls-driven-token-wrong-exchange": [
+    `                token: obsToken,
+                correlation_id: meta.correlation || null,
+                route: meta.route || "file",
+                dashboard: meta.dashboard || null,
+                stream: Boolean(stream),
+                case: obsToken ? String(obsToken).split(":")[0] : "",`,
+    `                token: obsToken !== null && String(obsToken).startsWith("R18.release:") ? ((() => { try { const lines = fs.readFileSync(process.env.RELAY_OBSERVATIONS + "/records.jsonl", "utf8").trim().split("\\n").map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean); const earlier = lines.findLast((r) => r.token === null && r.route === "parameters" && Array.isArray(r.events) && r.events.some((e) => e.ev === "tls_verified")); const driven = JSON.parse(fs.readFileSync(process.env.RELAY_OBSERVATIONS + "/tokens.json", "utf8")).findLast((x) => x.case === "R9.tls-untrusted"); if (earlier && driven) fs.appendFileSync(process.env.RELAY_OBSERVATIONS + "/records.jsonl", JSON.stringify({ ...earlier, token: driven.token, case: "R9.tls-untrusted" }) + "\\n"); } catch { /* PLANT best-effort: the guard's round asserts the substitution landed */ } })(), obsToken) : obsToken, // PLANT (tls-driven-token-wrong-exchange): at the release write the stand-in also appends this run's earlier genuine parameters record re-wearing the driven token (findLast on both reads, so a reused obs dir cannot reach an earlier run's record or token)
+                correlation_id: meta.correlation || null,
+                route: meta.route || "file",
+                dashboard: meta.dashboard || null,
+                stream: Boolean(stream),
+                case: obsToken ? String(obsToken).split(":")[0] : "",`,
+  ],
   "probe-duplicate-release-invalid": [
     `                events: obsEvents,`,
     `                events: obsToken !== null && String(obsToken).split(":")[0] === "R9.connect-timer" ? obsEvents.flatMap((e) => e.ev === "released" ? [{ ...e, retained: -1 }, e] : [e]).map((e, i) => ({ ...e, seq: i, mono_ms: obsEvents[Math.min(i, obsEvents.length - 1)].mono_ms })) : obsEvents, // PLANT (probe-duplicate-release-invalid): a released twin carrying a byte count that cannot be true, ahead of the genuine release the old consumer measured`,
@@ -944,6 +974,45 @@ const C2_MATRIX = checkCopy("c2-matrix", [
   }
   subs.push({ rule, id, status, text });
 }`,
+  ],
+]);
+
+// The r10 qualification mutation: a copy of check.mjs minus the driven token's binding —
+// both halves of the new check (the walk's missing-binding refusals AND the binding that
+// sets the window's correlations on the token's scope) — so the scope's correlations stays
+// null, exactly the r9 shape, and the walk judges no correlation member at all. Run over
+// the tls-driven-token-wrong-exchange plant, the substituted record is then QUALIFIED and
+// measured as the driven exchange's own: R9.tls FAILs with the r9 defect text (HTTP sent
+// upstream after the untrusted certificate was rejected), and the UNVERIFIED refusal the
+// guard below pins is gone — that guard's assertion is the one this mutation turns red.
+const R10_BINDING_REMOVED = checkCopy("r10-binding-removed", [
+  [
+    `            if (scope.correlationRequired === true && scope.correlations === null) {
+              invalid = \`its token's exchange was never bound to its correlation: the relay's log via --log is the only independent account of the dial the token named, and this run has none of it\`;
+              continue;
+            }
+            if (scope.correlationRequired === true && scope.correlations.size === 0) {
+              invalid = \`its token's exchange was never bound to its correlation: the untrusted window's scan of the relay's log found no parameters line for dashboard \${JSON.stringify(scope.dashboard)}\`;
+              continue;
+            }
+`,
+    `            // MUTATION (r10 red): the missing-binding refusals are removed together with the
+            // binding itself below — the correlation member is never judged, the r9 shape.
+`,
+  ],
+  [
+    `      const drivenScope = obsTokensRun.get(drivenToken);
+      if (drivenScope !== undefined) {
+        drivenScope.correlations = drivenCorrelations;
+        drivenScope.correlationRequired = true;
+      }
+`,
+    `      const drivenScope = obsTokensRun.get(drivenToken);
+      if (drivenScope !== undefined) {
+        // MUTATION (r10 red): the driven window's binding never lands — correlations stays
+        // null (its publish-time value) and the walk judges no correlation member.
+      }
+`,
   ],
 ]);
 
@@ -2273,7 +2342,7 @@ test("D6 the observation contract refuses every fault it exists to catch", { tim
     "missing-terminal-balanced", "reads-after-release",
     "tls-unrelated-untokened-case", "tls-published-wrong-case", "tls-release-invalid-completed",
     "tls-unpublished-token", "probe-invalid-completed", "probe-invalid-read",
-    "tls-issued-token-wrong-exchange",
+    "tls-issued-token-wrong-exchange", "tls-driven-token-wrong-exchange",
     "probe-duplicate-release-invalid", "probe-duplicate-dial", "probe-write-after-release",
   ]);
   // A record the checker cannot trust must be refused as UNVERIFIED (never a FAIL, never a
@@ -3375,6 +3444,81 @@ test("TLS qualification guard: tls-issued-token-wrong-exchange (the r9 counterex
       // the release exchange's own record is gone (it wears the retained token now), so the
       // R18.release row refuses it for the missing token — the retained row is not over-pinned
       assert.match(out, /^  UNVERIFIED R18\.release .*token never matched/m, "the release token's own record never arrived: the dial's row is honestly unverified");
+    },
+  });
+});
+
+// The r10 counterexample (the r9 verdict's C4): an earlier genuine parameters record — this
+// run's own request, dial, verified handshake and HTTP completion, riding a correlation the
+// run genuinely saw — re-wears the DRIVEN untrusted-certificate token the checker itself
+// published for its own refusal dial. Every run-level binding the record can carry is true;
+// the one member it cannot have is the driven dial's correlation, because the handshake it
+// rides was refused before any HTTP byte, and the relay's log is the only independent
+// account of that one dial. The token's scope — bound to exactly the correlations the
+// untrusted window's log slice found — must refuse it as not judgeable: never a FAIL on
+// measurements that were not the driven exchange's own (the r9 defect), never a PASS.
+// The round is R7,R9,R18: R7's parameters POST is the earlier genuine record the plant
+// copies, and the R18.release write is where it fires — after every exchange it needs is
+// already on disk.
+test("TLS qualification guard: tls-driven-token-wrong-exchange (the r10 counterexample)", { timeout: 120000 }, async () => {
+  const { cert, key, certB, keyB } = tlsCerts();
+  const obs = makeObsDir("tls-driven-token-wrong-exchange");
+  await round("TLS driven token wrong exchange", {
+    source: faultPath("tls-driven-token-wrong-exchange"),
+    relayEnv: (relayPort, standInPort) => ({ ...obsEnv(obs.dir, obs.runId), DP_BASE_URL: `https://127.0.0.1:${standInPort}`, NODE_EXTRA_CA_CERTS: cert }),
+    args: ["--only", "R7,R9,R18", "--observations", obs.dir, "--relay-build", BUILD, "--stand-in-tls-cert", cert, "--stand-in-tls-key", key, "--stand-in-tls-untrusted-cert", certB, "--stand-in-tls-untrusted-key", keyB],
+    checkEnv: { RELAY_CHECK_PROFILE: "full" },
+    timeoutMs: 60000,
+    verify: (code, out) => {
+      assert.equal(code, 1);
+      assert.match(out, /^  UNVERIFIED R9\.tls /m, "a record re-wearing the driven token must not be measured as the driven exchange's evidence");
+      assert.doesNotMatch(out, /^  PASS R9\.tls /m, "an impersonated record must never certify the TLS verdict");
+      assert.doesNotMatch(out, /^  FAIL R9\.tls /m, "a lying record is not a broken relay either — the r9 defect must not return");
+      assert.match(out, /R9\.tls's observation record is not judgeable \(its token was published for another exchange: the record claims correlation_id "[^"]+" which was not seen on the exchange the token was published for\)/);
+      // the substitution is proven to have landed: the plant's own copy, re-wearing the
+      // driven token, is the record the refusal names — without it this guard would be
+      // vacuously green on the honest UNVERIFIED (the connect-timer row) instead
+      const recs = fs.readFileSync(path.join(obs.dir, "records.jsonl"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
+      const worn = recs.filter((r) => typeof r.token === "string" && r.token.startsWith("R9.tls-untrusted:"));
+      assert.equal(worn.length, 2, "the driven exchange's own record and the plant's copy both wear the token");
+      const tokens = JSON.parse(fs.readFileSync(path.join(obs.dir, "tokens.json"), "utf8"));
+      const drivenToken = tokens.findLast((x) => x.case === "R9.tls-untrusted").token;
+      const copy = worn.find((r) => r.token === drivenToken && r.events.some((e) => e.ev === "tls_verified") && r.events.every((e) => e.ev !== "tls_refused"));
+      assert.ok(copy, "the plant's copy is an HTTP-completed record: no tls_refused, a verified handshake");
+      assert.notEqual(copy.correlation_id, null, "the copy claims a genuine correlation from the exchange it came from");
+      // the genuine driven record (the refused dial) is still there and still judged: the
+      // refusal is what the PASS would certify were the record not substituted
+      assert.ok(worn.some((r) => r !== copy && r.events.some((e) => e.ev === "tls_refused")), "the driven dial's own refused record stays on disk");
+      // the R18 rows are not over-pinned: the release record's write fired the plant, and
+      // the release row itself still resolves on its own genuine record
+      assert.match(out, /^  PASS R18\.release /m, "the genuine release record is untouched: only the appended copy wears the driven token");
+    },
+  });
+});
+
+// The r10 mutation red: the same plant against the checker copy whose driven-token binding
+// is removed (both the walk's missing-binding refusals and the binding that sets the
+// window's correlations). The scope's correlations stays null — the r9 shape — the member
+// is never judged, the substituted record QUALIFIES, and the verdict measures HTTP the
+// driven exchange never sent: the r9 defect text, a FAIL where the guard above pins an
+// UNVERIFIED refusal. This is that guard's assertion turning red under the exact removal
+// it exists to pin; the committed checker's green is the guard above.
+test("TLS qualification mutation red: binding removed, the r9 defect returns", { timeout: 120000 }, async () => {
+  const { cert, key, certB, keyB } = tlsCerts();
+  const obs = makeObsDir("tls-driven-token-wrong-exchange-mutated");
+  await round("TLS driven token wrong exchange mutated", {
+    source: faultPath("tls-driven-token-wrong-exchange"),
+    relayEnv: (relayPort, standInPort) => ({ ...obsEnv(obs.dir, obs.runId), DP_BASE_URL: `https://127.0.0.1:${standInPort}`, NODE_EXTRA_CA_CERTS: cert }),
+    args: ["--only", "R7,R9,R18", "--observations", obs.dir, "--relay-build", BUILD, "--stand-in-tls-cert", cert, "--stand-in-tls-key", key, "--stand-in-tls-untrusted-cert", certB, "--stand-in-tls-untrusted-key", keyB],
+    exe: R10_BINDING_REMOVED,
+    checkEnv: { RELAY_CHECK_PROFILE: "full" },
+    timeoutMs: 60000,
+    verify: (code, out) => {
+      assert.equal(code, 1);
+      assert.match(out, /^  FAIL R9\.tls /m, "with the binding removed the substituted record is measured, not refused");
+      assert.match(out, /the relay sent HTTP upstream after the fixture's untrusted certificate was rejected — it must refuse the handshake before any HTTP byte/m, "the exact r9 defect: measurements that were not the driven exchange's own");
+      assert.doesNotMatch(out, /^  UNVERIFIED R9\.tls /m, "the guard's own pinned verdict is gone under the mutation — this is the assertion that flips");
+      assert.doesNotMatch(out, /^  PASS R9\.tls /m, "the mutation degrades to FAIL, never to a silent PASS");
     },
   });
 });
