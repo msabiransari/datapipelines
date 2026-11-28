@@ -106,14 +106,6 @@ const LATE = surgery(
   "          if (chunk.length < 1024) await new Promise((r) => setTimeout(r, 160)); // PLANT: small chunks are held\n" + PUMP_WRITE,
 );
 
-// The pump never waits for the drain event: the socket buffer is the only backpressure left,
-// and one stream retains far more than the bound R18 pins.
-const NOBP = surgery(
-  "no-backpressure",
-  PUMP_WRITE,
-  "          if (res.write(chunk) || true) { // PLANT: the drain wait is never taken\n",
-);
-
 // C5: a hop-style cut of the heartbeat-only stream mid-window. In reality the relay is innocent
 // of such a cut — every heartbeat resets its upstream-idle clock — so a stream that ends inside
 // the window points at the hop, and the check must FAIL it rather than ride the MANUAL verdict.
@@ -446,6 +438,30 @@ const OBS_FAULTS = {
   "fake-drain": [
     "            await waitForDrain();",
     "            try { upstreamRes.destroy(); } catch { /* PLANT (fake-drain): a faked drain, never waited for; reading stops here, the flood is not consumed */ }",
+  ],
+  // ---- C3 (r6, correction 2): the no-backpressure fault itself, as a bounded producer. The r5
+  // plant was the uninstrumented `res.write(chunk) || true` flood consumer — only the checker's
+  // browser cut stopped it, and its record proved nothing (no pause was ever recorded, so the
+  // guard could only assert report status, never the producer's own counts). The verdict's fix
+  // is the producer's own stop at its first real extra read: the write gate is ignored (a real
+  // backpressured write records the pause, the drain wait is never taken), the pump's next pull
+  // is a REAL extra read while the writer is paused — and the observation wrapper's stop (site
+  // (a)) ends the pump at the first one. The D6-2 round below asserts the record's own counts.
+  // Scoped by the observation token to the retained exchange, so the release exchange keeps
+  // exact reference semantics.
+  "no-backpressure": [
+    PUMP_WRITE,
+    `          const obsNobpTarget = stream && obsToken !== null && String(obsToken).split(":")[0] === "R18.retained";
+          if (obsNobpTarget) { // PLANT (no-backpressure): the write gate is ignored - a backpressured write is recorded, never waited for
+            writtenBytes += chunk.length;
+            sampleRetained();
+            if (!res.write(chunk)) {
+              obsPush({ ev: "writer_paused", retained: upstreamRes.readableLength + res.writableLength });
+              obsWriterPaused = true;
+              res.once("drain", () => { obsWriterPaused = false; obsPush({ ev: "writer_resumed" }); });
+              if (stream) armStall();
+            } else if (stream) armSilence();
+          } else if (res.write(chunk)) {`,
   ],
   // ---- the round-3 counterexamples (C3), replicated in-repo: each plant corrupts the record
   // in exactly one way the review planted it, on the REAL member lines — a plant that only
@@ -1556,17 +1572,6 @@ test("A.4 every rule turns red when its behavior is removed (the G2 ledger)", { 
         assert.match(out, /^  FAIL R12\.pass-headers .*retry-after did not pass/m);
       },
     }),
-    () => round("A.4 no-backpressure", {
-      source: NOBP,
-      verify: (code, out) => {
-        assert.equal(code, 1);
-        assert.match(out, /^FAIL R18$/m);
-        assert.match(out, /^  FAIL R18\.backpressure /m);
-        // C3 (r5): the checker cuts the exchange at the first provable over-bound read, so a
-        // flood-consumer is never certified as ordered on evidence the checker itself truncated
-        assert.match(out, /^  UNVERIFIED R18\.ordered-completion /m);
-      },
-    }),
     // C5 (D5): the heartbeat-only stream cut mid-window must FAIL the hop check — the relay's
     // upstream-idle clock resets on every heartbeat, so a cut inside the window can only be
     // the hop's (the plant stands in for one), and a MANUAL verdict would hide it. The plant
@@ -2069,6 +2074,7 @@ test("D6 the observation contract refuses every fault it exists to catch", { tim
     "oversized-pause": /^  FAIL R18\.retained .*paused holding/m,
     "extra-read": /^  FAIL R18\.retained .*while the writer is paused/m,
     "fake-drain": /^  FAIL R18\.retained .*while the writer is paused/m,
+    "no-backpressure": /^  FAIL R18\.retained .*while the writer is paused/m,
     "no-file-pause": /^  UNVERIFIED S5\.pause-resume .*no paused and resumed writer/m,
   };
   const faultIsProof = (name) => name === "extra-read" || name === "fake-drain" || name === "released-one-byte" || name === "oversized-pause";
@@ -2123,9 +2129,9 @@ test("D6 the observation contract refuses every fault it exists to catch", { tim
       },
     }),
     // the no-file-pause fault only changes FILE records, so it gets its own S5 round below; the
-    // extra-read fault gets its own producer-stop round below (the counts it must prove are the
-    // record's own, not the checker's output alone)
-    ...OBS_FAULT_NAMES.filter((name) => name !== "no-file-pause" && name !== "extra-read").map((name) => () => round(`D6-2 fault: ${name}`, {
+    // extra-read and no-backpressure faults get their own producer-stop rounds below (the
+    // counts they must prove are the record's own, not the checker's output alone)
+    ...OBS_FAULT_NAMES.filter((name) => name !== "no-file-pause" && name !== "extra-read" && name !== "no-backpressure").map((name) => () => round(`D6-2 fault: ${name}`, {
       source: faultPath(name),
       relayEnv: obsEnv(faultDirs[name].dir, faultDirs[name].runId),
       args: ["--only", "R18", "--observations", faultDirs[name].dir, "--relay-build", BUILD],
@@ -2189,6 +2195,58 @@ test("D6 the observation contract refuses every fault it exists to catch", { tim
           assert.ok(completed.read_bytes < 50331648, `the flood was never consumed (${completed.read_bytes} bytes read of the 50331648-byte flood)`);
           const readObserved = evs.filter((e) => e.ev === "read_completed").reduce((a, e) => a + (e.bytes || 0), 0);
           assert.ok(readObserved > completed.written_bytes, `the fault read's chunk is observed as read but never written (observed ${readObserved} read, ${completed.written_bytes} written)`);
+        },
+      });
+    },
+    // C3 (r6, correction 2): NOBP itself, as a bounded producer. The r5 fixture was the plain
+    // `res.write(chunk) || true` flood consumer — uninstrumented, stopped only by the checker's
+    // browser cut, and its record proved nothing (no pause was ever recorded, so the guard could
+    // only assert report status, never the producer's own counts). The verdict's fix is the
+    // producer's own stop: the write gate is ignored (a real backpressured write records the
+    // pause, the drain wait is never taken), the pump's next pull is a REAL extra read while the
+    // writer is paused — and the observation wrapper's stop (site (a)) ends the pump at the first
+    // one. The counts are asserted BEFORE the status lines, so a flood-form red (the stop signal
+    // withheld) fails at the count, never at an earlier status assertion.
+    async () => {
+      const dir = faultDirs["no-backpressure"];
+      await round("D6-2 fault: no-backpressure (producer stop)", {
+        source: faultPath("no-backpressure"),
+        relayEnv: obsEnv(dir.dir, dir.runId),
+        args: ["--only", "R18", "--observations", dir.dir, "--relay-build", BUILD],
+        timeoutMs: 45000,
+        verify: (code, out) => {
+          assert.equal(code, 1);
+          assert.match(out, faultTexts["no-backpressure"]);
+          // a well-formed record that proves the violation: the FAIL the contract exists for
+          assert.deepEqual(failLines(out), ["R18"], "fault no-backpressure: only R18 may fail - the plant touches only the retained exchange's pump");
+          const lines = fs.readFileSync(path.join(dir.dir, "records.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+          const rec = lines.filter((r) => r.case === "R18.retained").at(-1);
+          assert.ok(rec, "the instrumented relay wrote the retained record");
+          const evs = rec.events;
+          // count the reads that completed while the writer was actually paused — the same
+          // window the extra-read round pins: "while paused" is the stop's own semantics
+          let paused = false;
+          let readsWhilePaused = 0;
+          let bytesWhilePaused = 0;
+          for (const e of evs) {
+            if (e.ev === "writer_paused") paused = true;
+            else if (e.ev === "writer_resumed") paused = false;
+            else if (e.ev === "read_completed" && paused) { readsWhilePaused += 1; bytesWhilePaused += e.bytes || 0; }
+          }
+          assert.ok(evs.some((e) => e.ev === "writer_paused"), "the browser's window did pause the writer");
+          assert.equal(readsWhilePaused, 1, `the pump stopped at the first extra read (${readsWhilePaused} completed reads while the writer was paused, exactly 1 allowed)`);
+          assert.ok(bytesWhilePaused < 16 * 1024 * 1024, `the extra read pulled a chunk, not the flood (${bytesWhilePaused} bytes while the writer was paused)`);
+          const completed = evs.find((e) => e.ev === "completed");
+          assert.ok(completed, "the record carries the completed measurement");
+          assert.ok(completed.read_bytes < 50331648, `the flood was never consumed (${completed.read_bytes} bytes read of the 50331648-byte flood)`);
+          const readObserved = evs.filter((e) => e.ev === "read_completed").reduce((a, e) => a + (e.bytes || 0), 0);
+          assert.ok(readObserved > completed.written_bytes, `the fault read's chunk is observed as read but never written (observed ${readObserved} read, ${completed.written_bytes} written)`);
+          // the status lines the stop implies — asserted after the counts, so a flood-form red
+          // (the stop signal withheld) fails at the count assertions, never here first
+          assert.match(out, /^  FAIL R18\.ordered-completion /m, "the early-ended stream is not certified as ordered either - the pump's own stop is honest");
+          // the plant is scoped by the observation token to the retained exchange, so the
+          // release exchange keeps exact reference semantics and still passes
+          assert.match(out, /^  PASS R18\.release /m, "the release exchange is untouched - the plant is scoped to the retained exchange");
         },
       });
     },
