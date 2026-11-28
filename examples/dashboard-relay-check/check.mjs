@@ -2202,8 +2202,13 @@ function validateObservation(rec, claim, expect) {
     if (e.mono_ms < 0) return "the observation record has an event with a negative monotonic time";
     if (e.mono_ms < prevMono) return "the observation record's event times are not nondecreasing";
     prevMono = e.mono_ms;
-    if (e.ev === "connected" && "dial_ms" in e && (typeof e.dial_ms !== "number" || !Number.isFinite(e.dial_ms) || e.dial_ms < 0)) {
-      return "the observation record's connected event has an invalid dial_ms";
+    if (e.ev === "connected") {
+      // C3 (r6): dial_ms is a required measurement of the connected event, not an optional
+      // extra — a record whose dial is undocumented is not judgeable evidence of one.
+      if (!("dial_ms" in e)) return "the observation record's connected event is missing its dial_ms measurement";
+      if (typeof e.dial_ms !== "number" || !Number.isFinite(e.dial_ms) || e.dial_ms < 0) {
+        return "the observation record's connected event has an invalid dial_ms";
+      }
     }
   }
   if (expect) {
@@ -2227,7 +2232,7 @@ function validateObservation(rec, claim, expect) {
 // a pause is a violation, and the walk is what catches it. Event names: dial_start,
 // connected{dial_ms}, tls_verified, tls_refused{code}, headers, writer_paused{retained},
 // writer_progress{retained}, writer_resumed, read_requested, read_completed{bytes},
-// completed{read_bytes, written_bytes}, disconnected, released{retained}.
+// read_terminal, completed{read_bytes, written_bytes}, disconnected, released{retained}.
 // The release skeleton tolerates one final pause that never resumed — the browser left while
 // the writer was paused, so the resume never happens by design.
 const OBS_RETAINED_SEQ = /^dial_start, connected, (tls_verified, )?headers, (writer_paused, (writer_progress, )*writer_resumed, )+completed, released$/;
@@ -2243,6 +2248,10 @@ function checkObservationSequence(rec, kind) {
   let paused = false;
   let readsRequested = 0;
   let readsCompleted = 0;
+  let readsTerminal = 0;
+  let readBytesObserved = 0;
+  let completedEv = null;
+  let orderMessage = null;
   let pauses = 0;
   let resumes = 0;
   for (const e of events) {
@@ -2260,7 +2269,7 @@ function checkObservationSequence(rec, kind) {
     } else if (e.ev === "writer_resumed") {
       paused = false;
       resumes += 1;
-    } else if (e.ev === "read_requested" || e.ev === "read_completed") {
+    } else if (e.ev === "read_requested" || e.ev === "read_completed" || e.ev === "read_terminal") {
       // A read while the writer is paused is buffering beyond the bound (the NOBP property):
       // the relay must stop reading upstream when nothing is draining downstream. This is the
       // first violation the walk can prove, so it stops here — a bounded fixture never reads
@@ -2269,15 +2278,30 @@ function checkObservationSequence(rec, kind) {
         const bytes = e.ev === "read_completed" && typeof e.bytes === "number" ? ` ${e.bytes} bytes of` : "";
         return { violation: `the relay read${bytes} upstream while the writer is paused (buffering beyond the bound)` };
       }
-      if (e.ev === "read_requested") readsRequested += 1;
-      else {
+      if (e.ev === "read_requested") {
+        // C3 (r6): the pump pulls one read at a time — a second request before the first
+        // completed describes no sequential reader — and no read follows the terminal pull
+        // that ended the stream. Both are visible only in the event ORDER (a dropped request
+        // can rebalance the counts), so the walk records them here, in place, and applies
+        // them AFTER the balance checks: a record whose pairs do not balance is diagnosed as
+        // unbalanced first, and the order diagnosis is what a rebalanced corruption owes.
+        if (readsTerminal > 0) orderMessage ||= "a read_requested event arrived after the terminal read ended the stream";
+        else if (readsRequested - readsCompleted - readsTerminal > 0) orderMessage ||= "a read_requested event arrived while another read was still outstanding (the pump pulls one read at a time)";
+        readsRequested += 1;
+      } else if (e.ev === "read_completed") {
         // C3 (r5): a byte count that is not a non-negative finite number is not a measurement —
         // the record is refused without a verdict, like any other corrupted member.
         if (typeof e.bytes !== "number" || !Number.isFinite(e.bytes) || e.bytes < 0) { notJudgeable ||= "a read_completed event carries an invalid byte count"; continue; }
         readsCompleted += 1;
         // Every completed read must answer a requested one: a record whose read pairs do not
         // balance does not describe the upstream the relay actually pulled.
-        if (readsCompleted > readsRequested) notJudgeable ||= "a read_completed event has no matching read_requested";
+        if (readsCompleted + readsTerminal > readsRequested) notJudgeable ||= "a read_completed event has no matching read_requested";
+        else readBytesObserved += e.bytes;
+      } else {
+        // C3 (r6): the terminal pull is an explicit event — the stream ends once, and which
+        // request it closed is judged by the balance checks at the end of the walk, where the
+        // whole record's accounting is known.
+        readsTerminal += 1;
       }
     } else if (e.ev === "released") {
       // The release is the cleanup boundary: after it the relay owns nothing of the exchange.
@@ -2294,6 +2318,7 @@ function checkObservationSequence(rec, kind) {
       if (e.read_bytes - e.written_bytes > T.retainedBound) {
         return { violation: `the relay read ${e.read_bytes} bytes but wrote ${e.written_bytes} (the ${e.read_bytes - e.written_bytes} byte difference exceeds the ${T.retainedBound} bound)` };
       }
+      completedEv = e;
     }
   }
   // A record with no upstream read lifecycle describes no pump this checker can reason about;
@@ -2301,15 +2326,27 @@ function checkObservationSequence(rec, kind) {
   // exists for — the checker blocked the reader, so a correct relay must show both.
   if (readsRequested === 0) notJudgeable ||= "the record shows no upstream read lifecycle (no read_requested events)";
   if (kind === "file" && (pauses === 0 || resumes === 0)) notJudgeable ||= "the file record shows no paused and resumed writer (the pause/resume evidence is this case's subject)";
-  // C3 (r5): the pump pulls sequentially, so a genuine record can have at most ONE read
-  // requested and not completed (the terminal pull that finds the stream done). A larger gap
-  // means reads were requested whose completions the record never carried — a corrupted record
-  // that cannot describe the upstream the relay actually pulled.
-  if (readsRequested - readsCompleted > 1) notJudgeable ||= `the record's read pairs do not balance (${readsRequested} read_requested, ${readsCompleted} read_completed)`;
+  // C3 (r6): the pump pulls sequentially, so a genuine record can have at most ONE read
+  // requested and not completed (a pull in flight when the exchange was destroyed mid-stream —
+  // the release case's own shape). The terminal pull that finds the stream done is an explicit
+  // read_terminal event, never an unmatched request; a larger gap means reads were requested
+  // whose completions the record never carried — a corrupted record that cannot describe the
+  // upstream the relay actually pulled.
+  if (readsRequested - readsCompleted - readsTerminal > 1) notJudgeable ||= `the record's read pairs do not balance (${readsRequested} read_requested, ${readsCompleted} read_completed, ${readsTerminal} read_terminal)`;
+  // C3 (r6): a stream that completed pulled to its terminal end: every read request is closed
+  // by a read_completed or by the terminal event itself, and the completed event's own
+  // read_bytes is exactly the bytes the read_completed events carried — a count no unmatched
+  // request can stand in for. A completed event with no read accounting at all is the same
+  // corruption: the record claims a whole stream no read delivered.
+  if (completedEv) {
+    if (readsRequested !== readsCompleted + readsTerminal) notJudgeable ||= `the completed stream's read pairs do not balance (${readsRequested} read_requested, ${readsCompleted} read_completed, ${readsTerminal} read_terminal)`;
+    else if (completedEv.read_bytes !== readBytesObserved) notJudgeable ||= `the completed event claims ${completedEv.read_bytes} read bytes but its read_completed events carry ${readBytesObserved}`;
+  }
+  if (orderMessage) notJudgeable ||= orderMessage;
   // C3 (r5): the skeleton is judgeability, not a provable fault — a wrong order means the
   // record's shape is not the shape the contract defines for this case, so the walk refuses
   // it without a verdict (the walk's own loop returns still decide every provable violation).
-  const names = events.filter((e) => e.ev !== "read_requested" && e.ev !== "read_completed").map((e) => e.ev).join(", ");
+  const names = events.filter((e) => e.ev !== "read_requested" && e.ev !== "read_completed" && e.ev !== "read_terminal").map((e) => e.ev).join(", ");
   if (!OBS_SEQ_BY_KIND[kind].test(names)) notJudgeable ||= `the event order was wrong for this case: ${names}`;
   if (notJudgeable) return { notJudgeable };
   return null;

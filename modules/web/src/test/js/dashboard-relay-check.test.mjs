@@ -212,6 +212,10 @@ const OBS_SITES = [
             obsPush({ ev: "read_requested" });
             const r = await inner.next();
             if (!r.done && r.value != null) obsPush({ ev: "read_completed", bytes: r.value.length });
+            // C3 (r6): the pull that finds the stream ended is an explicit read_terminal, not an
+            // unmatched request — the record says which pull found the end, so no corruption can
+            // pass one off as terminal evidence.
+            if (r.done) obsPush({ ev: "read_terminal" });
             if (!r.done && obsWriterPaused) return { done: true, value: undefined };
             return r;
           },
@@ -537,6 +541,24 @@ const OBS_FAULTS = {
   "malformed-lifecycle": [
     "                events: obsEvents,",
     '                events: obsEvents.filter((e) => e.ev !== "connected"), // PLANT: the lifecycle is missing its connected stage',
+  ],
+  // ---- the round-6 read-pairing counterexamples (C3, correction 1), replicated in-repo: the
+  // walk's count balance accepted a single unmatched request as the terminal pull, a second
+  // request before the first completed, and a connected event without its dial measurement —
+  // each as COMPLETE evidence for a whole stream. The walk must refuse all three as not
+  // judgeable: the terminal pull is an explicit event, the pump pulls one read at a time, and
+  // dial_ms is a required measurement.
+  "single-request-no-completions": [
+    "                events: obsEvents,",
+    '                events: (() => { let seen = false; return obsEvents.filter((e) => { if (e.ev === "read_requested") { if (seen) return false; seen = true; } return e.ev !== "read_completed" && e.ev !== "read_terminal"; }); })(), // PLANT: one read_requested, no completion, no terminal - yet the record claims a completed stream',
+  ],
+  "overlapping-read-requests": [
+    "                events: obsEvents,",
+    '                events: (() => { const events = obsEvents.slice(); const last = events.length - 1 - events.slice().reverse().findIndex((e) => e.ev === "read_requested"); const first = events.findIndex((e) => e.ev === "read_requested"); return events.flatMap((e, i) => { if (i === last) return []; if (i === first) return [e, { ...e, ev: "read_requested", seq: e.seq + 0.5 }]; return [e]; }); })(), // PLANT: a second read_requested before the first completed, with one fewer trailing request so the count balance alone cannot catch it',
+  ],
+  "missing-connected-dial-ms": [
+    "                events: obsEvents,",
+    '                events: obsEvents.map((e) => { if (e.ev !== "connected") return e; const copy = { ...e }; delete copy.dial_ms; return copy; }), // PLANT: the connected event without its dial measurement',
   ],
   // ---- the round-5 exchange-identity counterexamples (C4, correction 3): a record that is
   // tokened and caseed correctly — bound to THIS dial — but names a DIFFERENT exchange: a
@@ -2065,6 +2087,11 @@ test("D6 the observation contract refuses every fault it exists to catch", { tim
     "nonnumeric-read-bytes": /^  UNVERIFIED R18\.retained .*invalid byte count/m,
     "negative-retained": /^  UNVERIFIED R18\.retained .*negative retained byte measurement/m,
     "malformed-lifecycle": /^  UNVERIFIED R18\.retained .*event order was wrong/m,
+    // the round-6 read-pairing counterexamples: an unbalanced completed stream, an overlapping
+    // request, a missing required measurement — each refused without a verdict
+    "single-request-no-completions": /^  UNVERIFIED R18\.retained .*read pairs do not balance/m,
+    "overlapping-read-requests": /^  UNVERIFIED R18\.retained .*while another read was still outstanding/m,
+    "missing-connected-dial-ms": /^  UNVERIFIED R18\.retained .*missing its dial_ms measurement/m,
     // the round-5 exchange-identity counterexample: a lying writer is refused by the request
     // binding exactly like a lying case or relay endpoint
     "probe-wrong-request": /^  UNVERIFIED R18\.retained .*request_id is/m,
@@ -2130,8 +2157,11 @@ test("D6 the observation contract refuses every fault it exists to catch", { tim
     }),
     // the no-file-pause fault only changes FILE records, so it gets its own S5 round below; the
     // extra-read and no-backpressure faults get their own producer-stop rounds below (the
-    // counts they must prove are the record's own, not the checker's output alone)
-    ...OBS_FAULT_NAMES.filter((name) => name !== "no-file-pause" && name !== "extra-read" && name !== "no-backpressure").map((name) => () => round(`D6-2 fault: ${name}`, {
+    // counts they must prove are the record's own, not the checker's output alone); the three
+    // round-6 read-pairing faults get their own rounds below too — each asserted at its own row
+    // FIRST, so the red-before run fails on the verdict the correction names, never on the
+    // exit code alone
+    ...OBS_FAULT_NAMES.filter((name) => name !== "no-file-pause" && name !== "extra-read" && name !== "no-backpressure" && name !== "single-request-no-completions" && name !== "overlapping-read-requests" && name !== "missing-connected-dial-ms").map((name) => () => round(`D6-2 fault: ${name}`, {
       source: faultPath(name),
       relayEnv: obsEnv(faultDirs[name].dir, faultDirs[name].runId),
       args: ["--only", "R18", "--observations", faultDirs[name].dir, "--relay-build", BUILD],
@@ -2250,6 +2280,25 @@ test("D6 the observation contract refuses every fault it exists to catch", { tim
         },
       });
     },
+    // C3 (r6, correction 1): the read-pairing counterexamples — a completed stream no read
+    // accounts for, a second request before the first completed, a connected event without its
+    // dial measurement — must each be refused as UNVERIFIED, never accepted as complete
+    // evidence. Each round asserts its own row FIRST: the red-before run (the walk before this
+    // correction) shows the row as PASS and a complete exit-0 run, so the failure lands on the
+    // verdict the correction names.
+    ...["single-request-no-completions", "overlapping-read-requests", "missing-connected-dial-ms"].map((name) => () => round(`D6-2 fault: ${name}`, {
+      source: faultPath(name),
+      relayEnv: obsEnv(faultDirs[name].dir, faultDirs[name].runId),
+      args: ["--only", "R18", "--observations", faultDirs[name].dir, "--relay-build", BUILD],
+      timeoutMs: 45000,
+      verify: (code, out) => {
+        assert.match(out, faultTexts[name]);
+        assert.equal(code, 1);
+        assert.doesNotMatch(out, /^  FAIL /m, `fault ${name}: a broken record must not be able to fail the relay`);
+        assert.match(out, /^SKIP R18$/m);
+        assert.match(out, /R18\.retained's observation record is not judgeable/);
+      },
+    })),
     // The file counterexample: the record shows no paused and resumed writer — the exact
     // evidence S5.pause-resume exists to judge — so the case is UNVERIFIED and the run
     // incomplete, never a green walk past the missing pause.
