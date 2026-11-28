@@ -1224,34 +1224,38 @@ async function main() {
         request_id: "POST " + apiPath("parameters", ID.main).slice(OPT.basePath.length),
         route: "parameters", dashboard: ID.main, stream: false,
       });
-      // C4 (r10): the driven token is bound to its PARTICULAR exchange, correlation included.
-      // The relay's own log is the only independent account of that dial — the stand-in saw
-      // nothing (the handshake was refused before any HTTP byte), and the 502 envelope the
-      // browser gets carries no correlation id — so the binding is read from the log lines the
-      // untrusted window itself wrote. Two filters name the window's line exactly: the byte
-      // offset below the snapshot excludes every line already flushed to the file when the
-      // window opened (this run's earlier parameters exchanges — R5's identity dial, R8's
-      // body-limit dials), and the stand-in-seen exclusion covers the pipe's flush race (the
-      // harness writes the relay's piped stdout to the log file itself, so a pre-window line
-       // can land above the offset a moment late — but the stand-in SAW that exchange, so its
-       // correlation is in the records below and the filter drops it; the driven dial's correlation
-       // is fresh, and the stand-in never saw it, so only that line survives both). The poll below
-       // is LIVE for that reason: the records already in seenRecords are only those a
-       // recordsFor/pollRecords call consumed earlier, and between the recovery request and this
-       // snapshot the checker itself polls nothing — a stale set would miss exactly the late line
-       // it exists to exclude (the harness's pipe-to-file append is asynchronous by construction;
-       // an r10 harness flicker that first looked like this race was in fact its obs dir reused
-       // across runs — the walk's relay_port/at freshness filter silently dropped the substituted
-       // record — so the harness cleans its dirs, and the live poll stays for the race itself).
-       // No
-       // parameters exchange for this dashboard happens after the window in the honest flow.
-      // The window line is written by the request's own completion, ahead of the record the
-      // poll below already waited for, so a short bounded wait covers the pipe flush; a
-      // genuine absence leaves the binding empty and the walk refuses the token's records as
-      // unbound instead of judging them (never a silent skip: the r10 counterexample — an
-      // earlier genuine parameters record re-wearing the driven token, its own genuine
-      // correlation riding the whole-log scan — measured a FAIL precisely because null meant
-      // the member was never judged).
+      // C4 (r10, sharpened r11): the driven token is bound to its PARTICULAR exchange,
+      // correlation included. The relay's own log is the only independent account of that
+      // dial — the stand-in saw nothing (the handshake was refused before any HTTP byte),
+      // and the 502 envelope the browser gets carries no correlation id — so the binding is
+      // read from the log lines the untrusted window itself wrote. Three filters name the
+      // window's own line: the byte offset below the snapshot excludes every line already
+      // flushed to the file when the window opened (this run's earlier parameters exchanges —
+      // R5's identity dial, R8's body-limit dials); the stand-in-seen exclusion covers the
+      // pipe's flush race (the harness writes the relay's piped stdout to the log file
+      // itself, so a pre-window line can land above the offset a moment late — but the
+      // stand-in SAW that exchange, so its correlation is in the records below and the
+      // filter drops it; the driven dial's correlation is fresh, and the stand-in never saw
+      // it — the poll below is LIVE for that reason: the records already in seenRecords are
+      // only those a recordsFor/pollRecords call consumed earlier, and between the recovery
+      // request and this snapshot the checker itself polls nothing — a stale set would miss
+      // exactly the late line it exists to exclude; an r10 harness flicker that first looked
+      // like this race was in fact its obs dir reused across runs, so the harness cleans its
+      // dirs, and the live poll stays for the race itself); and every surviving line is
+      // paired with the driven request's OWN response status — the r11 counterexample was a
+      // set-binding that admitted every parameters line for the dashboard, so a genuine
+      // CONCURRENT exchange completing inside the window handed its correlation to the
+      // driven token's scope, and a record re-wearing the driven token over that exchange's
+      // evidence certified a handshake the dial never made. Pairing the status still cannot
+      // tell two same-status lines apart: a window whose matching lines outnumber the
+      // requests the driver observed is an AMBIGUOUS association, refused as unbound (never
+      // over-admitted) — so the scan below reads the whole window with a fixed wait before
+      // it judges, never settling on the first line it sees. A genuine absence leaves the
+      // binding empty and the walk refuses the token's records as unbound instead of judging
+      // them (never a silent skip: the r10 counterexample — an earlier genuine parameters
+      // record re-wearing the driven token, its own genuine correlation riding the
+      // whole-log scan — measured a FAIL precisely because null meant the member was never
+      // judged).
        const drivenLogStart = OPT.logFile ? (() => { try { return fs.statSync(OPT.logFile).size; } catch { return 0; } })() : null;
        await pollRecords(); // fresh: every exchange the stand-in has completed so far, flush-independent
        const drivenPreWindowCorr = new Set();
@@ -1276,11 +1280,13 @@ async function main() {
       // The window's correlations, bound directly on the token's scope — never through
       // bindTokenCorrelations, which leaves an empty binding null, and null is the silent skip
       // this round removes. correlationRequired (checker-internal, never written to
-      // tokens.json) makes the walk judge the member even when it is missing: an honestly
-      // unbound exchange is one whose own writer never bound it (the S5 file route), not one
-      // whose only independent account went unread.
+      // tokens.json) makes the walk judge the member even when it is missing or unusable: an
+      // honestly unbound exchange is one whose own writer never bound it (the S5 file route),
+      // not one whose only independent account went unread — and one whose account cannot
+      // name its own line (an ambiguous window) is refused just as much, never over-admitted.
       const drivenCorrelations = new Set();
-      if (drivenLogStart !== null) {
+      let drivenAmbiguous = null;
+      if (drivenLogStart !== null && typeof driven.status === "number" && driven.status > 0) {
         const deadline = Date.now() + 2000;
         for (;;) {
           let text = null;
@@ -1293,18 +1299,24 @@ async function main() {
                 const g = JSON.parse(trimmed);
                 if (g.route === "parameters" && g.dashboard === ID.main
                   && typeof g.correlation === "string" && g.correlation
+                  && g.status === driven.status
                   && !drivenPreWindowCorr.has(g.correlation)) drivenCorrelations.add(g.correlation);
               } catch { /* not JSON */ }
             }
           }
-          if (drivenCorrelations.size > 0 || Date.now() > deadline) break;
+          if (Date.now() > deadline) break;
           await delay(50);
+        }
+        if (drivenCorrelations.size > 1) {
+          drivenAmbiguous = `the untrusted window's log scan found ${drivenCorrelations.size} parameters lines for dashboard ${JSON.stringify(ID.main)} completing with status ${driven.status}, and the driver observed exactly one request — which line is that request's own completion cannot be told apart, and an ambiguous association is never over-admitted`;
+          drivenCorrelations.clear();
         }
       }
       const drivenScope = obsTokensRun.get(drivenToken);
       if (drivenScope !== undefined) {
         drivenScope.correlations = drivenCorrelations;
         drivenScope.correlationRequired = true;
+        if (drivenAmbiguous !== null) drivenScope.correlationAmbiguous = drivenAmbiguous;
       }
     }
   }
@@ -2248,22 +2260,32 @@ async function main() {
             if (scope.route !== undefined && r.route !== scope.route) wrong.push(`claims route ${JSON.stringify(r.route)} where the token was published for ${JSON.stringify(scope.route)}`);
             if (scope.dashboard !== undefined && r.dashboard !== scope.dashboard) wrong.push(`claims dashboard ${JSON.stringify(r.dashboard)} where the token was published for ${JSON.stringify(scope.dashboard)}`);
             if (scope.stream !== undefined && r.stream !== scope.stream) wrong.push(`claims stream ${r.stream} where the token was published for ${scope.stream}`);
-            // C4 (r10): a scope marked correlationRequired — the driven token, whose exchange
-            // the driver itself issued and whose only independent account is the relay's log —
-            // is judged on the correlation member even when the binding is missing. Null means
-            // this run never read that account (no --log: the window scan never ran); an empty
-            // set means the window's scan of the log found no parameters line for the token's
-            // dashboard. Both are records whose particular-exchange identity the run cannot
-            // vouch for, so they are refused as unbound — never a silent skip, which was the
-            // r9 shape: null skipped qualification, and a substituted record (the r10
-            // counterexample, an earlier genuine parameters record re-wearing the driven
-            // token) measured a FAIL on measurements that were not its own.
+            // C4 (r10, sharpened r11): a scope marked correlationRequired — the driven token,
+            // whose exchange the driver itself issued and whose only independent account is
+            // the relay's log — is judged on the correlation member even when the binding is
+            // missing or unusable. Null means this run never read that account (no --log: the
+            // window scan never ran); an ambiguous marker means the window's scan found more
+            // parameters lines completing with the driven exchange's own response status than
+            // the driver observed requests — which of those lines is the driven exchange's own
+            // cannot be told apart, and an ambiguous association is never over-admitted (the
+            // r11 counterexample: a genuine concurrent exchange completing inside the window,
+            // whose correlation a set-binding would have admitted as the driven dial's own);
+            // an empty set means the scan paired the status and found no line at all. All
+            // three are records whose particular-exchange identity the run cannot vouch for,
+            // so they are refused as unbound — never a silent skip, which was the r9 shape:
+            // null skipped qualification, and a substituted record (the r10 counterexample,
+            // an earlier genuine parameters record re-wearing the driven token) measured a
+            // FAIL on measurements that were not its own.
             if (scope.correlationRequired === true && scope.correlations === null) {
               invalid = `its token's exchange was never bound to its correlation: the relay's log via --log is the only independent account of the dial the token named, and this run has none of it`;
               continue;
             }
+            if (scope.correlationRequired === true && scope.correlationAmbiguous !== undefined) {
+              invalid = `its token's exchange was never bound to its correlation: ${scope.correlationAmbiguous}`;
+              continue;
+            }
             if (scope.correlationRequired === true && scope.correlations.size === 0) {
-              invalid = `its token's exchange was never bound to its correlation: the untrusted window's scan of the relay's log found no parameters line for dashboard ${JSON.stringify(scope.dashboard)}`;
+              invalid = `its token's exchange was never bound to its correlation: the untrusted window's scan of the relay's log found no parameters line for dashboard ${JSON.stringify(scope.dashboard)} pairing with the driven exchange's own response status`;
               continue;
             }
             if (scope.correlations !== null && (r.correlation_id === null || !scope.correlations.has(r.correlation_id))) wrong.push(`claims correlation_id ${JSON.stringify(r.correlation_id)} which was not seen on the exchange the token was published for`);
@@ -2431,13 +2453,16 @@ const obsCasesRun = new Set();
 // counterexample: the release record re-wearing the retained exchange's token, with its own
 // genuine correlation and shape, passing every run-level binding) is refused only by this
 // entry. Correlations start null — an unbound member is never guessed (r9: the driven
-// exchange's log scan could not isolate one dial; r10: it now can — the untrusted window's
-// byte slice plus the stand-in-seen exclusion names exactly the driven dial's line — so the
-// driven scope is bound directly and marked correlationRequired, and a missing binding is
-// judged, not skipped) and stays null until bindTokenCorrelations has a set to bind. The
-// identity members are minted once, at publish time, from the exchange the checker is about
-// to drive; the later writers of correlations are bindTokenCorrelations (the observed
-// exchanges) and the driven window's own binding (correlationRequired marks which).
+// exchange's log scan could not isolate one dial; r10: the window's byte slice plus the
+// stand-in-seen exclusion could; r11: the slice's surviving lines are paired with the
+// driven request's OWN response status, and a window whose lines outnumber the driver's
+// observed requests is an ambiguous association — refused, never over-admitted — so the
+// driven scope is bound directly and marked correlationRequired, and a missing, ambiguous
+// or empty binding is judged, not skipped) and stays null until bindTokenCorrelations has
+// a set to bind. The identity members are minted once, at publish time, from the exchange
+// the checker is about to drive; the later writers of correlations are
+// bindTokenCorrelations (the observed exchanges) and the driven window's own binding
+// (correlationRequired marks which; correlationAmbiguous carries the refusal reason).
 const obsTokensRun = new Map();
 function publishToken(dir, caseName, scope = {}) {
   // C3: the token carries its case name before the colon, so the record's own `case` member
