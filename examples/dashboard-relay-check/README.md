@@ -327,31 +327,50 @@ with `--relay-build`:
    "token","case","request_id","relay_base","correlation_id","route","dashboard","stream",
    "events":[…],"at"}` — every member required, and a record carrying a member this schema does
    not define is refused (a renamed or speculative member is a schema change, not evidence).
-   The check polls for its tokens and validates every field against the manifest, the run and
-   the exchange it actually performed — the token published for that case, the request line the
-   case drives, and for API routes the correlation ids the stand-in saw: a record from another
-   run, build, port or relay endpoint, a record describing a different exchange, a stale record
-   (written before this run started) or one with an empty `events` array is refused. Every event
-   carries its `seq` and `mono_ms`; the sequence numbers must strictly increase, the monotonic
-   clock must never run backwards, and every measurement an event owes (`dial_ms`, `bytes`,
-   `retained`, `read_bytes`, `written_bytes`) must be a finite nonnegative number.
+   The check polls for its tokens, and a record is bound three ways before its events are ever
+   read: to the manifest (its `run_id` matches, and a record whose `token` is set but whose
+   `case` is not one this run's manifest published is refused — so is one written before this
+   run started; the freshness floor is the run's own start, less a 5 s cross-host clock-skew
+   tolerance), to the build (`build` matches `--relay-build`; `relay_port` and `relay_base`
+   name this relay), and to the exchange it actually performed — the token published for that
+   case, the request line the case drives, the route/dashboard/stream of that request, and for
+   API routes the correlation ids the stand-in saw (the driven case is bound the same way,
+   member for member). A record from another run, build, port or relay endpoint, a record
+   describing a different exchange, or one with an empty `events` array is refused. Every
+   event carries its `seq` and `mono_ms`; the sequence numbers must strictly increase, the
+   monotonic clock must never run backwards, and every measurement an event owes (`dial_ms` on
+   `connected`, `bytes`, `retained`, `read_bytes`, `written_bytes`) must be a finite
+   nonnegative number — a record with a missing or ill-typed member is not judgeable
+   (`UNVERIFIED`), never evidence in either direction.
 5. **The event sequence is the evidence**, not summary numbers: `dial_start`, `connected{dial_ms}`,
     `tls_verified`, `tls_refused{code}`, `headers`, `writer_paused{retained}`,
     `writer_progress{retained}`, `writer_resumed`, `read_requested`, `read_completed{bytes}`,
-    `completed{read_bytes,written_bytes}`, `disconnected`, `released{retained}`. The writer must
-    pause before it resumes, complete (or be disconnected) before it is released, read nothing
-    upstream while paused (a `read_requested`/`read_completed` during a pause is a FAIL), and the
-    retained high-water must stay within 1 MiB per stream.
+    `read_terminal`, `completed{read_bytes,written_bytes}`, `disconnected`, `released{retained}`.
+    The lifecycle order is judged per case kind: the retained case is `dial_start, connected,
+    (tls_verified,) headers,` at least one pause/resume cycle, `completed, released`; the
+    release case ends `disconnected, released` and tolerates one final pause that never
+    resumed — the browser left while the writer was paused; the file case must show a paused
+    AND resumed writer. The pump reads one chunk at a time — a second `read_requested` while
+    one is still outstanding, or any read after the terminal pull ended the stream, is a
+    corrupted record — and a stream that completed balances its ledger: every `read_requested`
+    is closed by a `read_completed` or by the `read_terminal` event itself, and the `completed`
+    event's `read_bytes` is exactly the bytes the `read_completed` events carried. A read
+    (`read_requested`, `read_completed` or `read_terminal`) while the writer is paused is the
+    violation this record exists to prove — a FAIL — as are a retained high-water over 1 MiB
+    per stream, a nonzero `retained` after `released`, and a completed read/written difference
+    over the bound; a wrong lifecycle order or an unbalanced ledger makes the record not
+    judgeable (`UNVERIFIED`) — only a provable violation FAILs.
 
 The reference instrumentation is the surgery in the self-test
 (`modules/web/src/test/js/dashboard-relay-check.test.mjs`): it instruments the reference relay's
 backpressure pump to emit the event sequence and to answer the token protocol — a host porting
 the observation to its own relay copies that block. One case record, real (R18.retained, its
-middle elided — the full record is one JSON line of 3430 events, the same read-pause-resume
-rhythm until the stream completes; each event carries its `seq` and `mono_ms`):
+middle elided — the full record is one JSON line of 3901 events, the same read-pause-resume
+rhythm until the stream's last pull finds it ended and closes the ledger with `read_terminal`
+before `completed`; each event carries its `seq` and `mono_ms`):
 
 ```
-{"schema_version":1,"kind":"relay-check-observation","run_id":"55bd6dfc-…","build":"ref-211e20d6fdbb","relay_port":10131,"token":"R18.retained:828e1cad-…","case":"R18.retained","request_id":"POST /api/v1/dashboards/aaaaaaaa-…-aa25/runtime/visualizations","relay_base":"http://127.0.0.1:10131","correlation_id":"1dc9c421-…","route":"visualizations","dashboard":"aaaaaaaa-…-aa25","stream":true,"events":[{"seq":0,"mono_ms":5745476561,"ev":"dial_start"},{"seq":1,"mono_ms":5745476561,"ev":"connected","dial_ms":0},{"seq":2,"mono_ms":5745476563,"ev":"headers"},{"seq":3,"mono_ms":5745476564,"ev":"read_requested"},{"seq":4,"mono_ms":5745476564,"ev":"read_completed","bytes":32761},{"seq":5,"mono_ms":5745476564,"ev":"read_requested"},{"seq":6,"mono_ms":5745476564,"ev":"read_completed","bytes":32775},{"seq":12,"mono_ms":5745476565,"ev":"read_completed","bytes":65529},{"seq":13,"mono_ms":5745476565,"ev":"writer_paused","retained":65537},{"seq":14,"mono_ms":5745476566,"ev":"writer_resumed"},{"seq":15,"mono_ms":5745476566,"ev":"read_requested"}, … {"seq":3428,"mono_ms":5745477033,"ev":"completed","read_bytes":50331648,"written_bytes":50331648},{"seq":3429,"mono_ms":5745477033,"ev":"released","retained":0}],"at":1795826365806}
+{"schema_version":1,"kind":"relay-check-observation","run_id":"638e8caa-…","build":"ref-211e20d6fdbb","relay_port":10104,"token":"R18.retained:713dde58-…","case":"R18.retained","request_id":"POST /api/v1/dashboards/aaaaaaaa-…-aa25/runtime/visualizations","relay_base":"http://127.0.0.1:10104","correlation_id":"a52d0640-…","route":"visualizations","dashboard":"aaaaaaaa-…-aa25","stream":true,"events":[{"seq":0,"mono_ms":5765361596,"ev":"dial_start"},{"seq":1,"mono_ms":5765361596,"ev":"connected","dial_ms":1},{"seq":2,"mono_ms":5765361597,"ev":"headers"},{"seq":3,"mono_ms":5765361597,"ev":"read_requested"},{"seq":4,"mono_ms":5765361598,"ev":"read_completed","bytes":32761},{"seq":5,"mono_ms":5765361598,"ev":"read_requested"},{"seq":6,"mono_ms":5765361598,"ev":"read_completed","bytes":32775},{"seq":12,"mono_ms":5765361599,"ev":"read_completed","bytes":65529},{"seq":13,"mono_ms":5765361599,"ev":"writer_paused","retained":65537},{"seq":14,"mono_ms":5765361599,"ev":"writer_resumed"},{"seq":15,"mono_ms":5765361599,"ev":"read_requested"}, … {"seq":3898,"mono_ms":5765362094,"ev":"read_terminal"},{"seq":3899,"mono_ms":5765362094,"ev":"completed","read_bytes":50331648,"written_bytes":50331648},{"seq":3900,"mono_ms":5765362094,"ev":"released","retained":0}],"at":1795846250867}
 ```
 
 The session above, rerun with the instrumented relay and `--observations /tmp/obs --relay-build
