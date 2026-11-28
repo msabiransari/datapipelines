@@ -814,11 +814,23 @@ async function main() {
         status = "UNVERIFIED";
         text = `the relay answered ${answer.status} ${code} and its record arrived, but the dial's correlation could not be independently bound: the pending upstream never answers, so the envelope carries no correlation id to read back — the relay's log (--log <file>, with the parameters line for this dashboard) is the only independent account of which correlation the dial owned, and this run has none of it; the record's own timeline cannot certify the deadline (D6)`;
       } else {
+        // C4 (r8): the event measurement schema applies to this record too — the pending
+        // path's evidence is the same evidence the R18/S5 and TLS walks consume, and a record
+        // that already lied about one measurement is not judgeable evidence of anything (the
+        // r8 probe-invalid-completed and probe-invalid-read counterexamples: a completed
+        // answer and a completed read with byte counts that cannot be true, in a record whose
+        // deadline the probe then measured). The schema fires before the lifecycle reads
+        // below, for the same reason the R18 walk refuses a lying record before it walks its
+        // events.
         const events = rec.events;
+        const schemaBad = validateEventMeasurements(events);
         const dialStart = events.find((e) => e.ev === "dial_start");
         const released = [...events].reverse().find((e) => e.ev === "released");
-        const completed = events.find((e) => e.ev === "connected" || e.ev === "headers" || e.ev === "tls_verified" || e.ev === "tls_refused");
-        if (completed) {
+        const completed = events.find((e) => e.ev === "connected" || e.ev === "headers" || e.ev === "tls_verified" || e.ev === "tls_refused" || e.ev === "completed" || e.ev.startsWith("read_"));
+        if (schemaBad) {
+          status = "UNVERIFIED";
+          text = `the relay answered ${answer.status} ${code} but its record is not judgeable evidence of this dial: ${schemaBad}`;
+        } else if (completed) {
           status = "UNVERIFIED";
           text = "the relay's record shows a completed dial, not a pending one — a successful dial is not connect-deadline evidence; the fixture did not hold this dial";
         } else if (!dialStart || !released) {
@@ -2072,6 +2084,18 @@ async function main() {
           invalid = `its case ${JSON.stringify(r.case)} is not one this run's manifest published`;
           continue;
         }
+        // C4 (r8): the token binds to the run's own ledger, exactly. The case check above says
+        // the record claims a case this run declared; this says the UUID it wears is the one
+        // this run handed out for that case — the manifest's case list cannot say that (a
+        // prefix is not a token), and no other account exists on the browser side. A tokened
+        // record wearing a UUID no run issued (the r8 tls-unpublished-token counterexample:
+        // every tokened record forged to one UUID with genuine case prefixes, correlations and
+        // handshakes) describes an exchange this run never drove — not judgeable in either
+        // direction. Untokened records carry no token to bind (null is not a claim).
+        if (r.token !== null && !obsTokensRun.has(r.token)) {
+          invalid = `its token ${JSON.stringify(r.token)} is not one this run published`;
+          continue;
+        }
         const corr = r.correlation_id;
         const bound = typeof corr === "string" && corr !== "" && seenCorrelations.has(corr);
         if (!bound) { unbound = corr; continue; }
@@ -2237,11 +2261,20 @@ function claimObservations(dir, expectedBuild) {
 // in the POST body as relay_check_case, and as an If-None-Match validator — so the instrumented
 // relay copies it into its record without any shared file coupling.
 const obsCasesRun = new Set();
+// C4 (r8): the run's own token ledger. Every token publishToken mints is remembered here, so
+// a consumer binds a tokened record to THE token this run issued — not just to a case the
+// manifest published. The manifest's case list says which cases ran; it says nothing about
+// which UUIDs were handed out (the r8 tls-unpublished-token counterexample: records wearing a
+// published case's prefix with a UUID no run ever issued, certified as trusted handshakes
+// while the R18 walk refused them for the tokens alone). Filled as each case is declared,
+// read by the walks that consume records.
+const obsTokensRun = new Set();
 function publishToken(dir, caseName) {
   // C3: the token carries its case name before the colon, so the record's own `case` member
   // and the exchange the checker asked for are one fact, not two that can drift apart.
   const token = `${caseName}:${crypto.randomUUID()}`;
   obsCasesRun.add(caseName);
+  obsTokensRun.add(token);
   const file = path.join(dir, "tokens.json");
   let entries = [];
   try { entries = JSON.parse(fs.readFileSync(file, "utf8")); } catch { /* the first token */ }
