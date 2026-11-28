@@ -55,11 +55,15 @@ dashboard relay check — setup
      `openssl req -x509 -newkey rsa:2048 -nodes -keyout keyA.pem -out certA.pem -days 2 -subj
      '/CN=127.0.0.1' -addext subjectAltName=IP:127.0.0.1` (run it twice, A and B; the relay's
      trust store must hold A only);
-    - the connect ceiling itself: point your relay's upstream (DP_BASE_URL) at the tool itself and
-      run with --expect-pending-connect <port> — the tool hosts the pending listener on that port
-      (a loopback server whose accept queue it fills and holds), so the relay's dial stays
-      pending on any network and the duration is measured from the relay's own observation
-      record (dial_start → released), never from wall time.
+     - the connect ceiling itself: point your relay's upstream (DP_BASE_URL) at the tool itself and
+       run with --expect-pending-connect <port> — the tool hosts the pending listener on that port
+       (a loopback server whose accept queue it fills and holds), so the relay's dial stays
+       pending on any network and the duration is measured from the relay's own observation
+       record (dial_start → released), never from wall time — and that record is held to the
+       same evidence discipline as every other one the check consumes: its event measurements
+       must be finite nonnegative numbers before the duration is read (a lying byte count
+       certifies no deadline), and a record whose dial actually completed is refused as not
+       evidence of a pending dial.
    - the backpressure bound (R18.retained) and the file's pause-resume (S5.pause-resume): the
      instrumented round above covers them.
 
@@ -196,7 +200,7 @@ each check sends, observes and prints:
 | R6 | the fake key is the relay's configured key | no answer header or body contains it | `R6.headers`, `R6.bodies` (+ `MANUAL R6.startup`) |
 | R7 | one rich request: cookie, origin, referer, forged `DP-` headers, forged `x-forwarded-for` | the upstream header set is closed: `DP-API-Key`, `Accept`, `Content-Type`, `Accept-Encoding: identity`, fresh `DP-Correlation-Id`; `DP-End-User-Id` unjudged before #1124 | `R7.closed-set` |
 | R8 | 262,144-byte POST twice: declared and chunked (the body embeds R24's markers) | the stand-in's body hash, both times; the over-limit 413 is fixture-owned | `R8.at-limit-declared`, `R8.at-limit-chunked` (+ `MANUAL R8.over-limit`) |
-| R9 | a 302 (with a second listener as the target), an accept-never-answer, the stand-in's port closed then back | 302 → 502 `proxy.upstream_invalid`, target asked 0 times; silence → 504 within the headers deadline; closed → 502, then a normal request succeeds | `R9.redirect`, `R9.no-headers`, `R9.port-closed`; `R9.tls` SKIP in the fast profile, judged in the full profile from the observation records once they are validated and build-bound (a TLS upstream: `--stand-in-tls-cert`/`--stand-in-tls-key` plus the untrusted pair `--stand-in-tls-untrusted-cert`/`--stand-in-tls-untrusted-key` when you use the stand-in — the check drives the refusal half itself); `R9.connect-timer` is the check-hosted pending-connect probe (`--expect-pending-connect`) — SKIP in the fast profile, and in the full profile owed its verdict: without the probe it records UNVERIFIED and the run is INCOMPLETE |
+| R9 | a 302 (with a second listener as the target), an accept-never-answer, the stand-in's port closed then back | 302 → 502 `proxy.upstream_invalid`, target asked 0 times; silence → 504 within the headers deadline; closed → 502, then a normal request succeeds | `R9.redirect`, `R9.no-headers`, `R9.port-closed`; `R9.tls` SKIP in the fast profile, judged in the full profile from the observation records once they are validated and bound to the exact token this run published (not merely a case the manifest names — a forged UUID under a genuine case prefix is refused before any handshake is read; a TLS upstream: `--stand-in-tls-cert`/`--stand-in-tls-key` plus the untrusted pair `--stand-in-tls-untrusted-cert`/`--stand-in-tls-untrusted-key` when you use the stand-in — the check drives the refusal half itself); `R9.connect-timer` is the check-hosted pending-connect probe (`--expect-pending-connect`) — SKIP in the fast profile, and in the full profile owed its verdict: without the probe it records UNVERIFIED and the run is INCOMPLETE; with it, the record is judged under the full evidence discipline (measurement schema first, then the pending lifecycle) before the duration certifies the ceiling |
 | R10 | a drip that outlives the answer deadline; a stream silent after its headers; a stream that writes one frame and falls silent again | each cut within its deadline (+ tolerance), the idle timer re-armed on the last write, not the headers; the 60-second production deadlines run only with `--slow` | `R10.non-stream-total`, `R10.stream-idle`, `R10.idle-reset` |
 | R11 | statuses 400, 403, 404, 409, 429, 500 | the browser sees each status the stand-in sent | `R11.statuses` |
 | R12 | every answer of the run | pass-through headers (`Content-Type`, `Retry-After`, `DP-Correlation-Id`), the set headers (`Cache-Control: no-store, no-transform`, `X-Accel-Buffering: no`, `X-Content-Type-Options: nosniff`), forbidden absent (`Set-Cookie`, `Content-Encoding`, `Content-Length` on the stream) | `R12.pass-headers`, `R12.set-headers`, `R12.forbidden-absent` |
@@ -333,20 +337,28 @@ with `--relay-build`:
    names is one case's token worn under another case's name, and an untokened record must
    carry an empty `case`, since a nonempty case beside a null token names a case nothing can
    bind — both are refused, and both are properties of the record itself, before any
-   run-specific binding. A tokened record whose case this run's manifest never published is
-   likewise refused — so is one written before this
-   run started; the freshness floor is the run's own start, less a 5 s cross-host clock-skew
-   tolerance), to the build (`build` matches `--relay-build`; `relay_port` and `relay_base`
-   name this relay), and to the exchange it actually performed — the token published for that
-   case, the request line the case drives, the route/dashboard/stream of that request, and for
-   API routes the correlation ids the stand-in saw (the driven case is bound the same way,
-   member for member). A record from another run, build, port or relay endpoint, a record
-   describing a different exchange, or one with an empty `events` array is refused. Every
-   event carries its `seq` and `mono_ms`; the sequence numbers must strictly increase, the
-   monotonic clock must never run backwards, and every measurement an event owes (`dial_ms` on
-   `connected`, `bytes`, `retained`, `read_bytes`, `written_bytes`) must be a finite
-   nonnegative number — a record with a missing or ill-typed member is not judgeable
-   (`UNVERIFIED`), never evidence in either direction.
+    run-specific binding. A tokened record whose case this run's manifest never published is
+    likewise refused — and so is a tokened record whose token is not one this run published for
+    that case: the manifest lists the cases that ran, but a case prefix is not a token, and the
+    check's own token ledger is the account of which UUIDs it actually handed out, so a forged
+    UUID worn under a genuine case name is not judgeable in either direction (never a PASS: no
+    run drove that exchange; never a FAIL: it is not the relay's own account of a broken dial
+    either). A record written before this
+    run started is refused the same way; the freshness floor is the run's own start, less a 5 s
+    cross-host clock-skew
+    tolerance), to the build (`build` matches `--relay-build`; `relay_port` and `relay_base`
+    name this relay), and to the exchange it actually performed — the token published for that
+    case, the request line the case drives, the route/dashboard/stream of that request, and for
+    API routes the correlation ids the stand-in saw (the driven case is bound the same way,
+    member for member). A record from another run, build, port or relay endpoint, a record
+    describing a different exchange, or one with an empty `events` array is refused. Every
+    event carries its `seq` and `mono_ms`; the sequence numbers must strictly increase, the
+    monotonic clock must never run backwards, and every measurement an event owes (`dial_ms` on
+    `connected`, `bytes`, `retained`, `read_bytes`, `written_bytes`) must be a finite
+    nonnegative number — a record with a missing or ill-typed member is not judgeable
+    (`UNVERIFIED`), never evidence in either direction. That schema qualifies the record for
+    every consumer: the R18/S5 walk, the TLS walk, and the connect-timer probe all refuse a
+    record whose measurements lie before reading a single lifecycle event.
 5. **The event sequence is the evidence**, not summary numbers: `dial_start`, `connected{dial_ms}`,
     `tls_verified`, `tls_refused{code}`, `headers`, `writer_paused{retained}`,
     `writer_progress{retained}`, `writer_resumed`, `read_requested`, `read_completed{bytes}`,
