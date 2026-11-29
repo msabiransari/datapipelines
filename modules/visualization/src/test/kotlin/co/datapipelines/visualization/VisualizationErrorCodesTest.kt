@@ -20,15 +20,16 @@ class VisualizationErrorCodesTest {
     }
 
     @Test
-    fun `every code is in its family and follows the segmentation scheme - the entity's not_found alone has two segments`() {
+    fun `every code is in its family and follows the segmentation scheme - only the named two-segment codes have two`() {
         listOf(
-            Triple("visualization.", VisualizationErrorCodes.ALL, VisualizationErrorCodes.NOT_FOUND),
-            Triple("dashboard.", DashboardErrorCodes.ALL, DashboardErrorCodes.NOT_FOUND),
-        ).forEach { (prefix, codes, notFound) ->
+            Triple("visualization.", VisualizationErrorCodes.ALL, setOf(VisualizationErrorCodes.NOT_FOUND)),
+            // #1156 — besides the entity's not_found, the embedded client's own action-gate code (client-side, fixed)
+            Triple("dashboard.", DashboardErrorCodes.ALL, setOf(DashboardErrorCodes.NOT_FOUND, DashboardErrorCodes.DISPOSED)),
+        ).forEach { (prefix, codes, twoSegment) ->
             withClue(prefix) {
                 codes.filterNot { it.startsWith(prefix) }.shouldBeEmpty()
                 codes.filterNot { CatalogSections.SEGMENTATION.matches(it) }.shouldBeEmpty()
-                codes.filter { it.count { c -> c == '.' } == 1 }.toSet() shouldBe setOf(notFound)
+                codes.filter { it.count { c -> c == '.' } == 1 }.toSet() shouldBe twoSegment
             }
         }
     }

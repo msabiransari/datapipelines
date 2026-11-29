@@ -56,7 +56,7 @@ the handler judges anything:
 | 405 | `pipeline.execution.aborted` | `reason: method_not_allowed`, `allowed` | no | "<METHOD> is not supported on this endpoint." (the `Allow` header lists the verbs) | "That action isn't available on this address." | host's team — the verb is wrong; the stand-in code is deliberate (§13 has no 405 row) |
 | 406 | `endpoint.not_acceptable` | `produces` | no | "This route cannot produce a representation the request's Accept header admits." | "This address can't answer in the format the request asked for." | host's team — fix the relay's `Accept` |
 | 404 | `pipeline.execution.not_found` | `reason: endpoint_not_found` | no | "No endpoint serves <METHOD> <uri>." | "We couldn't find that address." | host's team — the path is none of the four routes (a misrouted relay or a typo in the path) |
-| 500 | `pipeline.execution.aborted` | `reason: internal_error` | no | "Unexpected server error." | "Something went wrong on our side. Quote the correlation id when reporting this." | operator — the backstop for a fault no handler names; quote `correlation_id` (not provoked: an unexpected fault has no request that stages it) |
+| 500 | `pipeline.execution.aborted` | `reason: internal_error` | no | "Unexpected server error." | "Something went wrong on our side." and a second sentence asking the person to quote the correlation id | operator — the backstop for a fault no handler names; quote `correlation_id` (not provoked: an unexpected fault has no request that stages it) |
 
 The unknown-path 404 above echoes the caller's own method and path — but the example relay never
 reaches it: its own `proxy.not_found` refuses a misrouted call first. A 401 in browser mode ends the session
