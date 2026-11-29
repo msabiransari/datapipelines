@@ -30,6 +30,7 @@ import org.springframework.test.annotation.DirtiesContext
 import org.springframework.test.context.DynamicPropertyRegistry
 import org.springframework.test.context.DynamicPropertySource
 import java.io.BufferedReader
+import java.io.File
 import java.io.InputStream
 import java.io.InputStreamReader
 import java.net.URI
@@ -1779,13 +1780,19 @@ class DashboardErrorReferenceE2eTest {
     fun `the stream table - every cell is the wire the walk observed, both ways`() {
         val rows = StreamTable.parse(reference(), ::cells)
         val report = StreamTable.compare(rows, streamFrames.toList())
+        val root = generateSequence(File("").absoluteFile) { it.parentFile }.first { File(it, "settings.gradle.kts").exists() }
+        val (declaredSentences, unsent) = StreamTable.declaredSentencesNotIn(rows, File(root, REFRESH_ENGINE_SOURCE).readText())
         println(
             "[dashboards-errors stream table] ${rows.size} rows against ${streamFrames.size} frames; " +
-                "${report.items} items: ${report.observed} observed, ${report.declared} declared, ${report.raced} raced; codes observed " +
+                "${report.items} items: ${report.observed} observed, ${report.declared} declared, ${report.raced} raced; " +
+                "$declaredSentences declared sentence(s) held against $REFRESH_ENGINE_SOURCE; codes observed " +
                 rows.associate { row -> row.label() to StreamTable.observedCodes(row, streamFrames.toList()) },
         )
         withClue("the stream table against the wire (${report.failures.size}):\n${report.failures.joinToString("\n")}") {
             report.failures shouldBe emptyList()
+        }
+        withClue("declared sentences the engine no longer writes:\n${unsent.joinToString("\n")}") {
+            unsent shouldBe emptyList()
         }
     }
 
@@ -2338,6 +2345,8 @@ class DashboardErrorReferenceE2eTest {
         // D5 — the markers: a row cell, a selection value, and the keys' own plaintext
         private const val ROW_MARKER = "DBR-ROW-MARKER"
         private const val SELECTION_MARKER = "DBR-SELECTION-MARKER"
+        private const val REFRESH_ENGINE_SOURCE =
+            "modules/application/src/main/kotlin/co/datapipelines/application/dashboards/RefreshEngine.kt"
 
         private val WORKSPACE_ID = UUID.randomUUID().toString()
         private val ADMIN_ID = UUID.randomUUID().toString()

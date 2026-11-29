@@ -489,6 +489,25 @@ internal object DashboardErrorReferenceStreamTable {
         report: Report,
     ) {
         val seen = frames.mapNotNull { f -> codeOf(f)?.let { stageOf(row, f) to it } }.toSet()
+        observedOutsideTheCell(row, seen, report)
+        row.codes.forEach { (stage, items) ->
+            items.forEach { item ->
+                report.item(
+                    (stage to item.text) in seen,
+                    item.declared,
+                    "${row.label()}: code ${item.text}${stage?.let { " at stage $it" } ?: ""}",
+                    race = item.raced,
+                )
+            }
+        }
+    }
+
+    /** An observed code at a stage the cell does not name, or outside a set the cell calls closed. */
+    private fun observedOutsideTheCell(
+        row: Row,
+        seen: Set<Pair<String?, String>>,
+        report: Report,
+    ) {
         seen.forEach { (stage, code) ->
             val listed = row.codes[stage]
             val closed = row.closed[stage] ?: row.closed[null]
@@ -504,16 +523,6 @@ internal object DashboardErrorReferenceStreamTable {
                 }
 
                 else -> {}
-            }
-        }
-        row.codes.forEach { (stage, items) ->
-            items.forEach { item ->
-                report.item(
-                    (stage to item.text) in seen,
-                    item.declared,
-                    "${row.label()}: code ${item.text}${stage?.let { " at stage $it" } ?: ""}",
-                    race = item.raced,
-                )
             }
         }
     }
@@ -553,6 +562,31 @@ internal object DashboardErrorReferenceStreamTable {
     // ------------------------------------------------------------------ the D5 scan
 
     /**
+     * The sentence variants the table declares not provoked whose fixed text is not in [producer]
+     * (the source of the code that writes the reason messages). A declared variant is never on the
+     * wire the walk reads, so its text is held against the sentence the code would send instead: a
+     * reworded sentence, in the cell or in the code, fails here. Each `<placeholder>` part is free;
+     * every fixed piece between them must occur in the source.
+     */
+    fun declaredSentencesNotIn(
+        rows: List<Row>,
+        producer: String,
+    ): Pair<Int, List<String>> {
+        val declared =
+            rows.flatMap { row ->
+                row.sentences.values
+                    .flatten()
+                    .filter { it.declared != null }
+                    .map { row to it }
+            }
+        val missing =
+            declared
+                .filter { (_, item) -> item.text.split(PLACEHOLDER).any { it.isNotEmpty() && it !in producer } }
+                .map { (row, item) -> "${row.label()}: declared variant \"${item.text}\" is not a sentence the code writes" }
+        return declared.size to missing
+    }
+
+    /**
      * A copy of [node] with the nodes at [paths] removed — each path dot-separated from the root,
      * `*` standing for any array element or object key. The allowance is by FIELD: whatever is
      * left is scanned whole.
@@ -574,8 +608,7 @@ internal object DashboardErrorReferenceStreamTable {
         val last = path.size == 1
         when (node) {
             is ObjectNode -> {
-                val keys = if (head == "*") node.properties().map { it.key } else listOf(head)
-                keys.forEach { key -> if (last) node.remove(key) else node.get(key)?.let { remove(it, path.drop(1)) } }
+                removeMembers(node, path)
             }
 
             is ArrayNode -> {
@@ -584,6 +617,17 @@ internal object DashboardErrorReferenceStreamTable {
             }
 
             else -> {}
+        }
+    }
+
+    private fun removeMembers(
+        node: ObjectNode,
+        path: List<String>,
+    ) {
+        val head = path.first()
+        val keys = if (head == "*") node.properties().map { it.key } else listOf(head)
+        keys.forEach { key ->
+            if (path.size == 1) node.remove(key) else node.get(key)?.let { remove(it, path.drop(1)) }
         }
     }
 
