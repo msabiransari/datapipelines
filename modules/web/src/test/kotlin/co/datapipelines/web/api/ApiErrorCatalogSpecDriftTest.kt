@@ -440,8 +440,12 @@ class ApiErrorCatalogSpecDriftTest {
          * `execution.capture.not_found` (404), `execution.capture.expired` (410) and
          * `execution.capture.invalid` (400), each an explicit catalog row landed in the SAME commit
          * as its constant.
+         *
+         * 540 → 541 with #1127 r2: §13.23 gains `dashboard.disposed` (HTTP `—`, the embedded
+         * client's action-gate refusal, listed in NEVER_RETURNED_LIVE; #1156), landed in the SAME
+         * commit as its constants.
          */
-        const val SECTION_13_ROW_COUNT = 540
+        const val SECTION_13_ROW_COUNT = 541
 
         /**
          * §12's distinct validation codes.

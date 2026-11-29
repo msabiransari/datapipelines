@@ -614,6 +614,9 @@ object ApiErrorCatalog {
             // §13.25 (#956) — the profile and pause services have no route before P8.
             PipelineErrorCodes.Lake.PROFILE_INVALID,
             PipelineErrorCodes.Lake.PROFILE_NOT_FOUND,
+            // §13.23 (#1156) — the embedded client's own action-gate code after disposal: the
+            // client answers locally, no route returns it; the served error reference quotes it.
+            PipelineErrorCodes.Dashboard.DISPOSED,
         )
 
     /**

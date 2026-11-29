@@ -154,6 +154,13 @@ object DashboardErrorCodes {
     /** 400 — a dashboard binding's folder prefix fails the folder grammar, or names no folder of the caller's own tree (#191's rule). */
     const val BINDING_PATH_INVALID = "dashboard.binding.path_invalid"
 
+    /**
+     * Client-side (`—`, no route returns it) — the embedded client's action gate after the
+     * dashboard container was disposed (#1156): the gate answers every later request locally.
+     * The fixed sentence the client shows is quoted in the served error reference.
+     */
+    const val DISPOSED = "dashboard.disposed"
+
     /** Every code above — the catalog tests' handle. */
     val ALL: Set<String> =
         DashboardErrorCodes::class.java.declaredFields
