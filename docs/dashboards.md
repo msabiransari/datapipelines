@@ -778,6 +778,17 @@ application's backend holds a `dashboard` key and proxies the runtime routes —
 dashboard. The first-party pages are §7 (L3b, since #400 the workspace); the dashboard draft preview IS here now (#369, §5.2's
 `version` parameter — since #400 a 303 redirect onto the workspace's named-version view).
 
+### 5.9 The error reference (#1127)
+
+Every 400+ answer of the four runtime routes, every failure frame a refresh stream can carry, every code the client
+library and the reference relay can produce on their own — with the status, the `details` members, both texts and what
+each side does with each — is collected in one served reference, the `dashboards-errors` document of the agent skill
+(`docs_get` name `dashboards-errors`), so a client application implementing the backend proxy decides handling from the
+answer itself. The codes §5.2–§5.6 name in passing are each in that reference's tables; nothing here moves. Both
+directions are guarded: an E2E walk (`DashboardErrorReferenceE2eTest`) reads the reference's own tables and provokes
+each row against a running instance, and a scan (`DashboardErrorReferenceCoverageTest`) holds every producible code to
+a row or a place in the reference's cannot-reach list.
+
 ## 6. The client runtime (L3a)
 
 The browser half is one vendored script, `static/js/datapipelines-dashboard.js` — plain ES2019, one IIFE,
@@ -1435,6 +1446,7 @@ change (#426). The templates workspace adopts the helper after #398's rework lan
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-11-28 | v0.87 | 1127 (#1127, the error reference) | **§5.9:** the error reference — one served document (`dashboards-errors`, the agent skill's) collecting every 400+ answer of the four runtime routes, the stream's failure frames, the client library's own codes and the reference relay's codes, with status, `details` members, both texts and the handling per code; guarded both directions by `DashboardErrorReferenceE2eTest` (the walk) and `DashboardErrorReferenceCoverageTest` (the backward scan). No route, tool or permission row. |
 | 2026-11-26 | v0.86 | 1123 (#1123, the client's host hooks) | **§5.3:** the served `timeouts` carries `heartbeat_seconds` for the stall watchdog. **§6.1:** the `host` option and its member table; `options.onStreamEvent` and `options.parameterLockSeconds` documented as not hooks. **§6.5:** relay mode's default `credentials` is `same-origin` (`host.credentials` may choose `include`/`omit`), with the forged-request note. **§6.6:** the codes `transport.stalled`, `transport.bad_answer`, `host.hook_failed`, `host.header_refused`, `host.session_ended` and the members `retryAfterSeconds`, `sessionEnded`, `userMessage`; relay mode shows the person's text or a fixed sentence while session mode keeps each path's own text; a 401 suspends; dispose/pagehide aborts use `keepalive`; the chart engine's text does not follow the hooks. No route, tool or permission row. |
 | 2026-11-26 | v0.85 | 1119 (#1119, the reference relay) | **§6.5:** the reference proxy follows the relay document's rules (R1–R25 and, for the client's files, S1–S6): its own `proxy.*` envelopes for a bad path, a missing sign-in, an over-limit body and a failed or late upstream; the stream and no-store answer headers; a bounded body and memory; the upstream closed when the browser leaves; and the client's public files served behind `RELAY_CLIENT_FILES=on` with no key. No route, tool or permission row. |
 | 2026-11-22 | v0.84 | 1062 (#1062, js-rendered T1) | **§2.1.2:** the scatter family (its schema file served beside the others): one point per row over two continuous positions, `y` quantitative only; `color` a series or a shade; `size` the bubble's diameter, its area following the value, from `range` (default `[6, 40]`); the rows not drawn and their three warnings; a row outside an authored domain drawn at the axis's end; log on both axes, `zero` false by default; the value axis refits on a switch, x does not; at most 1,000 rows drawn. The skeleton's `size` is used. **§6.3:** the scatter's card on hover (the nearest point within 24 px, a ring in its colour). No route, tool or permission row. |

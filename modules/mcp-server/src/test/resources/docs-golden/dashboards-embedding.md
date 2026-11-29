@@ -151,6 +151,10 @@ type, an unknown member, or an invalid `locale`/`timeZone` is `init.invalid` nam
 
 ## What goes wrong
 
+Every code the four runtime routes, the stream, the client library and the reference relay can
+answer — with status, `details`, both texts and what each side does with it — is the
+`dashboards-errors` reference; this section is only the page-level symptoms.
+
 - `init.version_unsupported` — the version is neither `"released"` nor a positive integer.
 - `DashboardAlreadyMounted` — the container already hosts an instance; dispose first.
 - `init.invalid` naming `charts` — remove the option; the client library draws the charts.
