@@ -1,5 +1,6 @@
 package co.datapipelines.mcp
 
+import io.kotest.assertions.fail
 import io.kotest.assertions.withClue
 import io.kotest.matchers.collections.shouldHaveAtLeastSize
 import io.kotest.matchers.shouldBe
@@ -593,6 +594,142 @@ class DashboardErrorReferenceCoverageTest {
         withClue("declared sentences $REFRESH_ENGINE does not write: $unsent") { unsent shouldBe emptyList() }
     }
 
+    /**
+     * The 500 row is declared not provoked (an unexpected fault has no request that stages it), so the walk never
+     * compares its two sentences (r4). They are held here against the one function that sends that answer,
+     * `ApiExceptionHandler.onUnexpected`, read from its signature to its closing brace: the `message =` and the
+     * `userMessage =` it passes must be string literals, and each equals the row's quotation, as whole strings. Scoped
+     * to that function on purpose: the same words stand in a KDoc of the same file, in the catalog and in the UI
+     * handler, none of which builds this answer.
+     */
+    @Test
+    fun `the 500 row's two sentences are the ones ApiExceptionHandler onUnexpected sends`() {
+        val rows = tableRows(USER_MESSAGE_COLUMN).filter { it.cells[STATUS_COLUMN] == "500" }
+        withClue("rows with status 500 in a table with a '$USER_MESSAGE_COLUMN' column: ${rows.map { it.line }}, expected exactly one") {
+            rows.size shouldBe 1
+        }
+        val row = rows.single()
+        val body =
+            functionBody(File(root, API_EXCEPTION_HANDLER).readText(), UNEXPECTED_HANDLER)
+                ?: fail("$API_EXCEPTION_HANDLER: no single function '$UNEXPECTED_HANDLER' found — nothing to hold the 500 row against")
+        val pairs = mapOf(MESSAGE_COLUMN to "message", USER_MESSAGE_COLUMN to "userMessage")
+        val drift =
+            pairs.mapNotNull { (column, argument) ->
+                val quoted = quotation(row, column)
+                val sent = literalArgument(body, argument)
+                "line ${row.line} (the 500 row), '$column' \"$quoted\" versus $UNEXPECTED_HANDLER's $argument = \"$sent\""
+                    .takeIf { quoted != sent }
+            }
+        println("[dashboards-errors 500 row] message and user_message held against ApiExceptionHandler.$UNEXPECTED_HANDLER")
+        withClue("the 500 row's sentences differ from what the handler sends:\n${drift.joinToString("\n")}") { drift shouldBe emptyList() }
+    }
+
+    /** One data row of a table: its line in the reference and its cells by header. */
+    private data class TableRow(
+        val line: Int,
+        val cells: Map<String, String>,
+    )
+
+    /** The data rows of every table whose header has a column [header]. */
+    private fun tableRows(header: String): List<TableRow> {
+        var headers: List<String>? = null
+        val out = mutableListOf<TableRow>()
+        reference.lines().forEachIndexed { i, line ->
+            if (!line.startsWith("|")) {
+                headers = null
+                return@forEachIndexed
+            }
+            val cells = Regex("(?<!\\\\)\\|").split(line.trim().removePrefix("|").removeSuffix("|")).map { it.trim() }
+            val names = headers
+            when {
+                names == null -> {
+                    headers = cells
+                }
+
+                cells.all { it.matches(Regex("-+")) } -> {}
+
+                header in names -> {
+                    out += TableRow(i + 1, names.zip(cells).toMap())
+                }
+            }
+        }
+        return out
+    }
+
+    /** The one double-quoted quotation of [row]'s [column] cell; none or several fails, naming the cell. */
+    private fun quotation(
+        row: TableRow,
+        column: String,
+    ): String {
+        val cell = row.cells[column] ?: fail("line ${row.line}: no '$column' cell")
+        val quotes = Regex("\"([^\"]*)\"").findAll(cell).map { it.groupValues[1] }.toList()
+        if (quotes.size != 1) fail("line ${row.line}: the '$column' cell holds ${quotes.size} quotations, expected one: $cell")
+        return quotes.single()
+    }
+
+    /**
+     * The text of the one function [name] in [source], from `fun name(` to the brace that closes its body (braces
+     * inside string literals skipped); null when the function is absent or declared more than once.
+     */
+    private fun functionBody(
+        source: String,
+        name: String,
+    ): String? {
+        val start =
+            Regex("\\bfun\\s+$name\\(")
+                .findAll(source)
+                .singleOrNull()
+                ?.range
+                ?.first ?: return null
+        val open = source.indexOf('{', closingOf(source, source.indexOf('(', start), '(', ')'))
+        return if (open < 0) null else source.substring(start, closingOf(source, open, '{', '}') + 1)
+    }
+
+    /** The index of the character that closes the [open] character at [at], skipping string literals. */
+    private fun closingOf(
+        source: String,
+        at: Int,
+        open: Char,
+        close: Char,
+    ): Int {
+        var depth = 0
+        var i = at
+        while (i < source.length) {
+            when (source[i]) {
+                '"' -> i = endOfString(source, i)
+                open -> depth++
+                close -> if (--depth == 0) return i
+            }
+            i++
+        }
+        fail("an unclosed '$open' at $at")
+    }
+
+    private fun endOfString(
+        source: String,
+        at: Int,
+    ): Int {
+        var i = at + 1
+        while (i < source.length && source[i] != '"') i += if (source[i] == '\\') 2 else 1
+        return i
+    }
+
+    /** The string literal passed as `[argument] =` inside [body] — exactly one such argument, and a plain literal. */
+    private fun literalArgument(
+        body: String,
+        argument: String,
+    ): String {
+        val at = Regex("\\b$argument\\s*=(?!=)").findAll(body).toList()
+        if (at.size != 1) fail("$UNEXPECTED_HANDLER passes '$argument =' ${at.size} times, expected once")
+        val after = body.substring(at.single().range.last + 1)
+        val literal =
+            Regex("^\\s*\"((?:\\\\.|[^\"\\\\])*)\"\\s*[,)]").find(after)
+                ?: fail("$UNEXPECTED_HANDLER's '$argument =' is not a string literal (moved to a constant?): ${after.take(EXCERPT)}")
+        val text = literal.groupValues[1]
+        if ('$' in text) fail("$UNEXPECTED_HANDLER's '$argument =' is a string template, not a fixed sentence: $text")
+        return text
+    }
+
     /** The data cells of every table column headed [header]. */
     private fun cellsUnder(header: String): List<String> {
         var column: Int? = null
@@ -676,6 +813,12 @@ class DashboardErrorReferenceCoverageTest {
         val HTTP_AND_STREAM_SECTIONS = listOf("Before the stream", "Per route", "Inside the stream")
         val CODE_COLUMNS = setOf("code", "codes it can carry")
         const val STREAM_SENTENCE_COLUMN = "fixed reason message"
+        const val STATUS_COLUMN = "status"
+        const val MESSAGE_COLUMN = "message (as sent)"
+        const val USER_MESSAGE_COLUMN = "user_message (as sent)"
+        const val API_EXCEPTION_HANDLER = "modules/web/src/main/kotlin/co/datapipelines/web/api/ApiExceptionHandler.kt"
+        const val UNEXPECTED_HANDLER = "onUnexpected"
+        const val EXCERPT = 160
         const val REFRESH_ENGINE = "modules/application/src/main/kotlin/co/datapipelines/application/dashboards/RefreshEngine.kt"
         val DECLARED_QUOTE = Regex("\"([^\"]+)\"\\s*\\(not provoked:")
         val PLACEHOLDER = Regex("<[A-Za-z_]+>")
