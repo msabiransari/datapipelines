@@ -110,6 +110,7 @@ class DashboardErrorReferenceE2eTest {
 
     private val docRows: List<Row> by lazy { parseReference() }
 
+    @Suppress("CyclomaticComplexMethod") // the branches are the tables' own grammar — cells, variants, alternation
     private fun parseReference(): List<Row> {
         val rows = mutableListOf<Row>()
         var table: String? = null
@@ -281,7 +282,10 @@ class DashboardErrorReferenceE2eTest {
      * on BOTH sides — the wire's status/code/message/user/details/Retry-After against the
      * expected texts, and the row's quoted variants, placeholder vocabulary, member set and
      * retry column against the wire — so a doc edit and a handler drift both go red here.
+     * The parameter list, length and branching are the comparison itself — every member of
+     * both sides asserted in one place — so splitting it would only scatter the same members.
      */
+    @Suppress("LongParameterList", "LongMethod", "CyclomaticComplexMethod")
     private fun refuse(
         where: String,
         response: Response,
@@ -575,6 +579,7 @@ class DashboardErrorReferenceE2eTest {
 
     @Test
     @Order(2)
+    @Suppress("LongMethod") // one table per test — its rows are the witness and are asserted together
     fun `the any-route table - every row before the handler`() {
         // 401 — no credentials at all
         refuse(
@@ -744,6 +749,7 @@ class DashboardErrorReferenceE2eTest {
 
     @Test
     @Order(3)
+    @Suppress("LongMethod") // one table per test — its rows are the witness and are asserted together
     fun `the config rows - not_found, the version 404, the dependency reasons, the kind refusal`() {
         val unknown = uuid()
         refuse(
@@ -885,6 +891,7 @@ class DashboardErrorReferenceE2eTest {
 
     @Test
     @Order(5)
+    @Suppress("LongMethod") // one table per test — its rows are the witness and are asserted together
     fun `the refresh rows - kind, reused, malformed, 404, stale, selections, shape, targets, dependency`() {
         refuse(
             "refresh kind_refused",
@@ -1073,6 +1080,7 @@ class DashboardErrorReferenceE2eTest {
 
     @Test
     @Order(7)
+    @Suppress("LongMethod") // one table per test — its frames are the witness and are asserted together
     fun `the stream - the failure frames as the reference states them`() {
         // ECHO — the marker-bearing board: the marker travels ONLY in the data frames
         val echo = refresh(ECHO, VIEWER, refreshBody(configurationId(ECHO, VIEWER), uuid()))
