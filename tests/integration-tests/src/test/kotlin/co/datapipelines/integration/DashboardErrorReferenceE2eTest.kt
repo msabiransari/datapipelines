@@ -7,7 +7,6 @@ import com.fasterxml.jackson.databind.ObjectMapper
 import com.fasterxml.jackson.databind.node.ObjectNode
 import io.kotest.assertions.fail
 import io.kotest.assertions.withClue
-import io.kotest.matchers.collections.shouldBeIn
 import io.kotest.matchers.collections.shouldContain
 import io.kotest.matchers.ints.shouldBeGreaterThan
 import io.kotest.matchers.ints.shouldBeGreaterThanOrEqual
@@ -47,6 +46,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
+import co.datapipelines.integration.DashboardErrorReferenceStreamTable as StreamTable
 
 /** The per-minute budget this suite configures — one constant for the annotation below and the throttled key. */
 private const val PER_MINUTE = 1_000_000
@@ -281,11 +281,14 @@ class DashboardErrorReferenceE2eTest {
 
     // ------------------------------------------------------------------ the walk's bookkeeping
 
-    /** Every refusal body the walk collected — the D5 marker scan reads them all. */
-    private val answerBodies = CopyOnWriteArrayList<String>()
+    /** Every refusal body the walk collected, with the provocation that surfaced it — the D5 scan reads them all. */
+    private val answerBodies = CopyOnWriteArrayList<Pair<String, String>>()
 
-    /** Every failure-frame text the streams produced — the D5 scan reads these too. */
-    private val failureTexts = CopyOnWriteArrayList<String>()
+    /** Every frame of every stream the walk opened, whole, with its provocation — the stream table and D5 read them. */
+    private val streamFrames = CopyOnWriteArrayList<StreamTable.Observed>()
+
+    /** Every 200 parameters answer the walk received, with its provocation — D5 reads them minus their typed value fields. */
+    private val parameterAnswers = CopyOnWriteArrayList<Pair<String, JsonNode>>()
 
     /** Row identity (its doc line) → the indices of its message variants this walk observed on the wire. */
     private val observed = mutableMapOf<Int, MutableSet<Int>>()
@@ -387,7 +390,7 @@ class DashboardErrorReferenceE2eTest {
         details: Map<String, Any?> = emptyMap(),
         prefixOnly: Boolean = false, // the malformed row: the parser's own text follows the prefix
     ): JsonNode {
-        answerBodies += "$where: ${response.asString()}" // a leak names the provocation that surfaced it
+        answerBodies += where to response.asString() // a leak names the provocation that surfaced it
         withClue("$where: status") { response.statusCode shouldBe status }
         val error = mapper.readTree(response.asString())["error"] ?: fail("$where: no error envelope")
         withClue("$where: error.code") { error["code"].asText() shouldBe code }
@@ -477,14 +480,29 @@ class DashboardErrorReferenceE2eTest {
 
     private fun config(dashboard: String): String = "/api/v1/dashboards/$dashboard/runtime/config"
 
-    /** A refusal's status and envelope with the caller-supplied [id] replaced and the per-request correlation id removed. */
-    private fun withoutCallerId(
+    /**
+     * A config 404 as a parsed tree: the caller's [id] is replaced only at its documented positions —
+     * `error.details.id`, and the `<id>` part of `error.message` as the row's own pattern places it;
+     * `correlation_id` is handled by name (present and non-blank, then left out). Every other field,
+     * `doc_url` and `schema_version` included, stays as sent. No replacement over serialized text.
+     */
+    private fun answerWithoutCallerId(
         response: Response,
         id: String,
-    ): String {
-        val envelope = mapper.readTree(response.asString()) as ObjectNode
-        envelope.remove("correlation_id")
-        return "${response.statusCode} ${envelope.toString().replace(id, "<id>")}"
+    ): Pair<Int, JsonNode> {
+        val tree = mapper.readTree(response.asString()) as? ObjectNode ?: fail("not a JSON object: ${response.asString().take(EXCERPT)}")
+        withClue("correlation_id is present and non-blank") { tree.path("correlation_id").asText().isNotBlank() shouldBe true }
+        tree.remove("correlation_id")
+        val error = tree.get("error") as? ObjectNode ?: fail("no error object: $tree")
+        (error.get("details") as? ObjectNode)?.takeIf { it.path("id").asText() == id }?.put("id", "<id>")
+        val pattern =
+            httpRows
+                .filter { it.route == "config" && it.status == 404 && it.code == "dashboard.not_found" }
+                .flatMap { variants(it.messageCell) }
+                .single { "<id>" in it.text && "<version>" !in it.text }
+                .text
+        if (error.path("message").asText() == substitute(pattern, mapOf("id" to id))) error.put("message", pattern)
+        return response.statusCode to tree
     }
 
     /**
@@ -603,7 +621,9 @@ class DashboardErrorReferenceE2eTest {
         error("the stream cap never admitted refresh $refreshId after $STREAM_TICK_ATTEMPTS heartbeat ticks")
     }
 
+    /** Runs one refresh to its end; every frame is kept, under [where], for the stream table and the D5 scan. */
     private fun refresh(
+        where: String,
         dashboard: String,
         session: String,
         body: String,
@@ -612,7 +632,8 @@ class DashboardErrorReferenceE2eTest {
         val live = openRefresh(dashboard, session, body)
         live.done(budgetSeconds)
         return live.frames().also {
-            withClue("the stream must end with refresh_completed: ${it.map { f -> f.event }}") {
+            collectFrames(where, it)
+            withClue("$where: the stream must end with refresh_completed: ${it.map { f -> f.event }}") {
                 it.last().event shouldBe "refresh_completed"
             }
         }
@@ -637,11 +658,12 @@ class DashboardErrorReferenceE2eTest {
         """{"configuration_id":"$configurationId","instance_id":"$INSTANCE","refresh_id":"$refreshId","parameter_revision":1,""" +
             """"selections":$selections,"scope":"$scope","targets":$targets}"""
 
-    /** Every error-bearing frame's own text, collected for the D5 scan. */
-    private fun collectFailureTexts(frames: List<Frame>) {
-        frames.filter { it.event == "source_failed" || it.event == "visualization_status" }.forEach {
-            failureTexts += it.data.toString()
-        }
+    /** Every frame of a stream, whole — every event, not only the failure frames. */
+    private fun collectFrames(
+        where: String,
+        frames: List<Frame>,
+    ) {
+        frames.forEach { streamFrames += StreamTable.Observed(where, it.event, it.data) }
     }
 
     // ------------------------------------------------------------------ fixture
@@ -1030,6 +1052,15 @@ class DashboardErrorReferenceE2eTest {
         val unknown = uuid()
         val absent = get(config(unknown), key = KEY.plaintext)
         val outside = get(config(OUTSIDE), key = KEY.plaintext)
+        // Existence never leaks: compared as parsed trees, the caller's id replaced only at its documented positions
+        // and the per-request correlation id handled by name, the two answers are equal field for field — checked
+        // first, so a difference anywhere is named here before any row comparison
+        val (outsideStatus, outsideTree) = answerWithoutCallerId(outside, OUTSIDE)
+        val (absentStatus, absentTree) = answerWithoutCallerId(absent, unknown)
+        withClue("a board outside the key's folder answers exactly as an id that does not exist") {
+            outsideStatus shouldBe absentStatus
+            StreamTable.differences(outsideTree, absentTree) shouldBe emptyList()
+        }
         listOf(Triple("config 404 unknown board", absent, unknown), Triple("config 404 a board outside the key's folder", outside, OUTSIDE))
             .forEach { (where, response, id) ->
                 refuse(
@@ -1045,11 +1076,6 @@ class DashboardErrorReferenceE2eTest {
                     details = mapOf("id" to id),
                 )
             }
-        // Existence never leaks: once the caller's own id is replaced at its positions and the per-request
-        // correlation id is set aside, the two answers are the same bytes, field for field
-        withClue("a board outside the key's folder answers exactly as an id that does not exist") {
-            withoutCallerId(outside, OUTSIDE) shouldBe withoutCallerId(absent, unknown)
-        }
         // config 404 absent version — a session may name one; the query parameter carries it
         val versioned =
             get("/api/v1/dashboards/$ERROR/runtime/config?version=99", session = ADMIN, accept = "application/json")
@@ -1258,7 +1284,7 @@ class DashboardErrorReferenceE2eTest {
         val cid = configurationId(ERROR, VIEWER)
         val echoCid = configurationId(ECHO, VIEWER)
         val echoRefreshId = uuid()
-        refresh(ECHO, VIEWER, refreshBody(echoCid, echoRefreshId))
+        refresh("refresh reused (its first use)", ECHO, VIEWER, refreshBody(echoCid, echoRefreshId))
         refuse(
             "refresh reused id",
             post("/api/v1/dashboards/$ECHO/runtime/visualizations", refreshBody(echoCid, echoRefreshId), session = VIEWER),
@@ -1506,7 +1532,7 @@ class DashboardErrorReferenceE2eTest {
             withClue("an aborted held refresh still ends with refresh_completed") {
                 live.frames().last().event shouldBe "refresh_completed"
             }
-            collectFailureTexts(live.frames())
+            collectFrames("held refresh, aborted", live.frames())
         }
     }
 
@@ -1561,8 +1587,7 @@ class DashboardErrorReferenceE2eTest {
     @Suppress("LongMethod") // one table per test — its frames are the witness and are asserted together
     fun `the stream - the failure frames as the reference states them`() {
         // ECHO — the marker-bearing board: the marker travels ONLY in the data frames
-        val echo = refresh(ECHO, VIEWER, refreshBody(configurationId(ECHO, VIEWER), uuid()))
-        collectFailureTexts(echo)
+        val echo = refresh("stream ECHO", ECHO, VIEWER, refreshBody(configurationId(ECHO, VIEWER), uuid()))
         val echoData = echo.of("visualization_data").single()
         withClue("the authorized row cell reaches the data frames") {
             echoData.data["bindings"]["cells.c"].map { it.asText() } shouldBe listOf(ROW_MARKER)
@@ -1574,8 +1599,7 @@ class DashboardErrorReferenceE2eTest {
             .asText() shouldBe "COMPLETED"
 
         // MIXED — a failed source errors its target, the other is served, the refresh is PARTIAL
-        val mixed = refresh(MIXED, VIEWER, refreshBody(configurationId(MIXED, VIEWER), uuid()))
-        collectFailureTexts(mixed)
+        val mixed = refresh("stream MIXED", MIXED, VIEWER, refreshBody(configurationId(MIXED, VIEWER), uuid()))
         val failed = mixed.of("source_failed").single()
         withClue("source_failed names the source") { failed.data["source"].asText() shouldBe "bad" }
         withClue("source_failed's message is the fixed sentence, never the driver's") {
@@ -1608,8 +1632,7 @@ class DashboardErrorReferenceE2eTest {
             .asText() shouldBe "PARTIAL"
 
         // BIG — the byte cap fails inside the stream, at the budget stage
-        val big = refresh(BIG, VIEWER, refreshBody(configurationId(BIG, VIEWER), uuid()))
-        collectFailureTexts(big)
+        val big = refresh("stream BIG", BIG, VIEWER, refreshBody(configurationId(BIG, VIEWER), uuid()))
         withClue("BIG's source_failed code") {
             big
                 .of("source_failed")
@@ -1629,8 +1652,7 @@ class DashboardErrorReferenceE2eTest {
             .asText() shouldBe "FAILED"
 
         // HUNG — the occurrence's own deadline, at the timeout stage
-        val hung = refresh(HUNG, VIEWER, refreshBody(configurationId(HUNG, VIEWER), uuid()), budgetSeconds = 30)
-        collectFailureTexts(hung)
+        val hung = refresh("stream HUNG", HUNG, VIEWER, refreshBody(configurationId(HUNG, VIEWER), uuid()), budgetSeconds = 30)
         withClue("HUNG's source_failed code") {
             hung
                 .of("source_failed")
@@ -1648,62 +1670,122 @@ class DashboardErrorReferenceE2eTest {
             .single()
             .data["status"]
             .asText() shouldBe "FAILED"
+
+        // NODATA — a source that answers no rows: the target ends no-data, the refresh COMPLETED
+        val empty = refresh("stream NODATA", NODATA, VIEWER, refreshBody(configurationId(NODATA, VIEWER), uuid()))
+        val emptyEnd = empty.of("refresh_completed").single().data
+        withClue("NODATA's target ends no-data, and the refresh COMPLETED") {
+            emptyEnd["targets"]["vn"]["outcome"].asText() shouldBe "no-data"
+            emptyEnd["status"].asText() shouldBe "COMPLETED"
+        }
+
+        // PINNED — the occurrence's pinned template is refused by the evaluation: that stage, its fixed sentence
+        val pinned = refresh("stream PINNED", PINNED, VIEWER, refreshBody(configurationId(PINNED, VIEWER), uuid()))
+        val vt = pinned.of("visualization_status").last()
+        withClue("PINNED's stage and sentence") {
+            vt.data["stage"].asText() shouldBe "transform"
+            vt.data["reason"]["message"].asText() shouldBe "The visualization's transform refused its input."
+        }
+
+        // LATE — the refresh's own deadline passes before the occurrence's: the refresh ends TIMED_OUT
+        val late = refresh("stream LATE", LATE, VIEWER, refreshBody(configurationId(LATE, VIEWER), uuid()), budgetSeconds = 30)
+        withClue("LATE ends TIMED_OUT") {
+            late
+                .of("refresh_completed")
+                .single()
+                .data["status"]
+                .asText() shouldBe "TIMED_OUT"
+        }
     }
 
     @Test
     @Order(10)
-    fun `D5 - no row, no selection value, no credential ever surfaces in a refusal or a failure frame`() {
+    @Suppress("LongMethod") // one board proves both halves together; the scan of everything follows it
+    fun `D5 - no row, no selection value, no credential outside the typed fields that carry them`() {
+        // MARKED pins a set whose options include the selection marker; the card that reads the selection (its
+        // source appends the row marker) is served, the other card fails
+        val cid = configurationId(MARKED, VIEWER)
+        val selection = """{"country":"$SELECTION_MARKER"}"""
+        val answer =
+            post("/api/v1/dashboards/$MARKED/runtime/parameters", parametersBody(cid, selection, intent = "retry"), session = VIEWER)
+        withClue("MARKED parameters: ${answer.asString().take(EXCERPT)}") { answer.statusCode shouldBe 200 }
+        val tree = mapper.readTree(answer.asString())
+        parameterAnswers += "parameters MARKED, the marker selected" to tree
+        withClue("the parameters answer lists the ordinary options and the marker, and the marker as the chosen value") {
+            val state = tree.at("/data/parameters/0/state")
+            state["options"].map { it["value"].asText() } shouldBe listOf("USA", SELECTION_MARKER)
+            state["value"].asText() shouldBe SELECTION_MARKER
+            tree.at("/data/values/country").asText() shouldBe SELECTION_MARKER
+        }
+        val frames = refresh("stream MARKED", MARKED, VIEWER, refreshBody(cid, uuid(), selections = selection))
+        withClue("the failing card fails") {
+            frames
+                .of("visualization_status")
+                .last { it.data["name"].asText() == "vbad" }
+                .data["state"]
+                .asText() shouldBe "error"
+        }
+        withClue("the served card's bindings carry both markers") {
+            val cell =
+                frames
+                    .of("visualization_data")
+                    .single()
+                    .data["bindings"]["cells.c"][0]
+                    .asText()
+            cell shouldBe "$SELECTION_MARKER $ROW_MARKER"
+        }
+        withClue("MARKED ends PARTIAL") {
+            frames
+                .of("refresh_completed")
+                .single()
+                .data["status"]
+                .asText() shouldBe "PARTIAL"
+        }
+
+        // The scan: everything the walk received, whole, minus only the named typed fields
         withClue("the walk refused something") { answerBodies.size shouldBeGreaterThanOrEqual 20 }
-        val scanned = answerBodies + failureTexts
-        withClue("the selection VALUE never surfaces") {
-            scanned.forEach { it shouldNotContain SELECTION_MARKER }
+        val byEvent = streamFrames.groupingBy { it.event }.eachCount()
+        withClue("every frame type was scanned: $byEvent") { byEvent.keys shouldBe STREAM_EVENTS }
+        val markers = mapOf("the selection marker" to SELECTION_MARKER, "the row marker" to ROW_MARKER)
+        val credentials =
+            ALL_KEYS
+                .flatMapIndexed { i, key ->
+                    listOf("key #$i's plaintext" to key.plaintext, "key #$i's secret half" to key.plaintext.substringAfter('.'))
+                }.toMap() + ("the session secret" to E2E_SECRET)
+        val leaks = mutableListOf<String>()
+        answerBodies.forEach { (where, body) ->
+            val node = runCatching { mapper.readTree(body) }.getOrNull() ?: mapper.nodeFactory.textNode(body)
+            leaks += StreamTable.leaks(node, markers + credentials).map { "$where: $it" }
         }
-        withClue("no key's plaintext, and no part of its secret, ever surfaces") {
-            scanned.forEach { body ->
-                ALL_KEYS.forEach { key ->
-                    body shouldNotContain key.plaintext
-                    body shouldNotContain key.plaintext.substringAfter('.')
-                }
-            }
+        streamFrames.forEach { frame ->
+            val allowed = if (frame.event == "visualization_data") DATA_FRAME_FIELDS else emptyList()
+            leaks += StreamTable.leaks(StreamTable.without(frame.data, allowed), markers).map { "${frame.where}: ${frame.event} $it" }
+            leaks += StreamTable.leaks(frame.data, credentials).map { "${frame.where}: ${frame.event} $it" }
         }
-        withClue("the authorized row cell never surfaces in a refusal or failure frame — only in data frames") {
-            scanned.forEach { it shouldNotContain ROW_MARKER }
+        parameterAnswers.forEach { (where, node) ->
+            leaks += StreamTable.leaks(StreamTable.without(node, PARAMETERS_FIELDS), markers).map { "$where: $it" }
+            leaks += StreamTable.leaks(node, credentials).map { "$where: $it" }
         }
+        println(
+            "[dashboards-errors D5] scanned ${answerBodies.size} refusal bodies, ${streamFrames.size} frames $byEvent, " +
+                "${parameterAnswers.size} parameters answers; markers allowed only at $DATA_FRAME_FIELDS (visualization_data) " +
+                "and $PARAMETERS_FIELDS (a 200 parameters answer)",
+        )
+        withClue("a marker or a credential outside its named fields:\n${leaks.joinToString("\n")}") { leaks shouldBe emptyList() }
     }
 
     @Test
     @Order(11)
-    fun `the stream table - its frames, sentences and statuses are the ones the walk observed`() {
-        val streamRow = { frame: String ->
-            reference().lines().firstOrNull { it.startsWith("| `$frame`") }
-                ?: fail("the reference's stream table has no '$frame' row")
-        }
-        val source = streamRow("source_failed")
-        val status = streamRow("visualization_status")
-        val completed = streamRow("refresh_completed")
-
-        withClue("the source_failed row quotes the fixed sentence") {
-            source shouldContain "\"The source did not produce a result.\""
-        }
-        withClue("the closed codes the walk observed are listed") {
-            source shouldContain "pipeline.execution.timeout"
-            source shouldContain "dashboard.refresh.result_too_large"
-        }
-        withClue("the stage sentences are quoted as the walk observed them") {
-            status shouldContain "A source this visualization reads failed (column '<column>')."
-            status shouldContain "The result was larger than this dashboard may hold."
-            status shouldContain "The visualization did not finish in time."
-        }
-        // the payload cell: `status: COMPLETED | PARTIAL | FAILED | ABORTED | TIMED_OUT`, `targets{...}`
-        val statuses =
-            cells(completed)[1]
-                .substringAfter("`")
-                .substringBefore("`")
-                .removePrefix("status: ")
-                .split("|")
-                .map { it.trim() }
-        withClue("the statuses the walk observed are listed: $statuses") {
-            listOf("COMPLETED", "PARTIAL", "FAILED", "TIMED_OUT").forEach { it shouldBeIn statuses }
+    fun `the stream table - every cell is the wire the walk observed, both ways`() {
+        val rows = StreamTable.parse(reference(), ::cells)
+        val report = StreamTable.compare(rows, streamFrames.toList())
+        println(
+            "[dashboards-errors stream table] ${rows.size} rows against ${streamFrames.size} frames; " +
+                "${report.items} items: ${report.observed} observed, ${report.declared} declared, ${report.raced} raced; codes observed " +
+                rows.associate { row -> row.label() to StreamTable.observedCodes(row, streamFrames.toList()) },
+        )
+        withClue("the stream table against the wire (${report.failures.size}):\n${report.failures.joinToString("\n")}") {
+            report.failures shouldBe emptyList()
         }
     }
 
@@ -1811,12 +1893,14 @@ class DashboardErrorReferenceE2eTest {
                     ).post("/api/v1/templates")
             withClue("template $id: ${response.asString().take(EXCERPT)}") { response.statusCode shouldBe 201 }
         }
-        // the selector's template is read by an evaluation, which runs RELEASED templates only
-        sql(
-            "UPDATE template_versions SET status = 'RELEASED', released_at = NOW(), released_by = '$ADMIN_ID' " +
-                "WHERE version = 1 AND template_id = (SELECT id FROM templates WHERE workspace_id = '$WORKSPACE_ID' " +
-                "AND name = '$TEMPLATE_MANY_OPTIONS')",
-        )
+        // the selector's template and the pinned one are read by an evaluation, which runs RELEASED templates only
+        listOf(TEMPLATE_MANY_OPTIONS, TEMPLATE_OK).forEach { name ->
+            sql(
+                "UPDATE template_versions SET status = 'RELEASED', released_at = NOW(), released_by = '$ADMIN_ID' " +
+                    "WHERE version = 1 AND template_id = (SELECT id FROM templates WHERE workspace_id = '$WORKSPACE_ID' " +
+                    "AND name = '$name')",
+            )
+        }
     }
 
     private fun createPipeline(
@@ -1860,7 +1944,7 @@ class DashboardErrorReferenceE2eTest {
     }
 
     private fun createPipelines() {
-        createPipeline(PIPELINE_OK, "dberr/templates/ok.sql")
+        createPipeline(PIPELINE_OK, TEMPLATE_OK)
         createPipeline(PIPELINE_ECHO, "dberr/templates/echo.sql")
         createPipeline(PIPELINE_BOOM, "dberr/templates/boom.sql")
         createPipeline(PIPELINE_CM, "dberr/templates/cm.sql")
@@ -1872,18 +1956,34 @@ class DashboardErrorReferenceE2eTest {
             "dberr/templates/by_country.sql",
             parameters = mapOf("country" to mapOf("type" to "STRING", "required" to true)),
         )
+        createPipeline(PIPELINE_EMPTY, "dberr/templates/empty.sql")
+        createPipeline(
+            PIPELINE_MARKED,
+            "dberr/templates/marked.sql",
+            parameters = mapOf("country" to mapOf("type" to "STRING", "required" to true)),
+        )
     }
 
     private fun releasePipelines() {
-        listOf(PIPELINE_OK, PIPELINE_ECHO, PIPELINE_BOOM, PIPELINE_CM, PIPELINE_HANG, PIPELINE_BIG, PIPELINE_WRITER, PIPELINE_BY_COUNTRY)
-            .forEach { name ->
-                sql(
-                    "UPDATE pipeline_versions SET status = 'RELEASED', released_at = NOW(), released_by = '$ADMIN_ID' " +
-                        "WHERE version = 1 AND pipeline_id = (SELECT id FROM pipelines " +
-                        "WHERE name = '$name' AND workspace_id = '$WORKSPACE_ID')",
-                )
-                sql("UPDATE pipelines SET current_version = 1 WHERE name = '$name' AND workspace_id = '$WORKSPACE_ID'")
-            }
+        listOf(
+            PIPELINE_OK,
+            PIPELINE_ECHO,
+            PIPELINE_BOOM,
+            PIPELINE_CM,
+            PIPELINE_HANG,
+            PIPELINE_BIG,
+            PIPELINE_WRITER,
+            PIPELINE_BY_COUNTRY,
+            PIPELINE_EMPTY,
+            PIPELINE_MARKED,
+        ).forEach { name ->
+            sql(
+                "UPDATE pipeline_versions SET status = 'RELEASED', released_at = NOW(), released_by = '$ADMIN_ID' " +
+                    "WHERE version = 1 AND pipeline_id = (SELECT id FROM pipelines " +
+                    "WHERE name = '$name' AND workspace_id = '$WORKSPACE_ID')",
+            )
+            sql("UPDATE pipelines SET current_version = 1 WHERE name = '$name' AND workspace_id = '$WORKSPACE_ID'")
+        }
     }
 
     private fun seedVisualizations() {
@@ -1891,6 +1991,8 @@ class DashboardErrorReferenceE2eTest {
             VIZ_X to vizBody("x", "INTEGER"),
             VIZ_C to vizBody("c", "STRING"),
             VIZ_DRAFT to vizBody("x", "INTEGER"),
+            // a released SQL template pinned by the visualization: the evaluation refuses it (no script contract)
+            VIZ_T to vizBody("x", "INTEGER", pin = TEMPLATE_OK),
             // VIZ_GONE is deliberately NOT seeded — the GONE board pins a name that no longer
             // exists anywhere, which is what makes the resolver answer "not found".
         ).forEach { (name, body) -> seedArtifact("visualizations", "visualization_versions", "visualization_id", uuid(), name, body) }
@@ -1905,13 +2007,16 @@ class DashboardErrorReferenceE2eTest {
     private fun vizBody(
         column: String,
         type: String,
+        pin: String? = null,
     ): String =
         """{"display_name":"$column","renderer":{"kind":"table","version":"1"},"inputs":{"main":{"columns":[{"name":"$column",""" +
-            """"type":"$type","nullable":false}]}},"config":{},"bindings":{"cells.$column":"$column"}}"""
+            """"type":"$type","nullable":false}]}},"config":{},"bindings":{"cells.$column":"$column"}""" +
+            (pin?.let { ""","transform":{"template":{"name":"$it","version":1},"inputs":{"rows":"main"}}""" } ?: "") + "}"
 
     private fun seedBoards() {
         createParameterSet(PARAMETER_SET, "Country", countryParameter())
         createParameterSet(PARAMETER_SET_MANY, "Many options", manyOptionsParameter())
+        createParameterSet(PARAMETER_SET_MARKED, "Marked", markedParameter())
         board(ERROR, listOf(src("s1", PIPELINE_OK)), listOf(occ("v1", VIZ_X, "s1")))
         board(ECHO, listOf(src("s1", PIPELINE_ECHO)), listOf(occ("v1", VIZ_C, "s1")))
         board(
@@ -1946,6 +2051,17 @@ class DashboardErrorReferenceE2eTest {
         )
         // BIGOPTS pins the set whose selector answers more than the evaluate response budget
         board(BIGOPTS, listOf(src("s1", PIPELINE_OK)), listOf(occ("v1", VIZ_X, "s1")), set = PARAMETER_SET_MANY)
+        // NODATA's source answers no rows; LATE's refresh deadline (3 s) passes before its occurrence's (20 s)
+        board(NODATA, listOf(src("s1", PIPELINE_EMPTY)), listOf(occ("vn", VIZ_X, "s1")))
+        board(PINNED, listOf(src("s1", PIPELINE_OK)), listOf(occ("vt", VIZ_T, "s1")))
+        board(LATE, listOf(src("s1", PIPELINE_HANG)), listOf(occ("vl", VIZ_X, "s1", timeout = 20)), refreshSeconds = 3)
+        // MARKED pins the set whose options carry the selection marker: one card reads the selection, one fails
+        board(
+            MARKED,
+            listOf(src("sel", PIPELINE_MARKED, """{"country":{"parameter":"country"}}"""), src("bad", PIPELINE_BOOM)),
+            listOf(occ("vsel", VIZ_C, "sel"), occ("vbad", VIZ_X, "bad")),
+            set = PARAMETER_SET_MARKED,
+        )
     }
 
     private fun board(
@@ -2001,6 +2117,20 @@ class DashboardErrorReferenceE2eTest {
                 ),
             "presentation" to mapOf("control" to "dropdown"),
         )
+
+    /** The country parameter whose second option's VALUE is the selection marker — a typed field that may carry it. */
+    private fun markedParameter(): Map<String, Any?> =
+        countryParameter() +
+            (
+                "source" to
+                    mapOf(
+                        "constants" to
+                            listOf(
+                                mapOf("value" to "USA", "display_value" to "United States", "is_default" to true),
+                                mapOf("value" to SELECTION_MARKER, "display_value" to "Marked", "is_default" to false),
+                            ),
+                    )
+            )
 
     /** A selector over the scratch source: 200 options of ~300 characters each, far over the evaluate budget. */
     private fun manyOptionsParameter(): Map<String, Any?> =
@@ -2113,7 +2243,8 @@ class DashboardErrorReferenceE2eTest {
     private fun parametersBody(
         configurationId: String = "0".repeat(64),
         selections: String = "{}",
-    ): String = """{"configuration_id":"$configurationId","instance_id":"$INSTANCE","selections":$selections,"intent":"bootstrap"}"""
+        intent: String = "bootstrap",
+    ): String = """{"configuration_id":"$configurationId","instance_id":"$INSTANCE","selections":$selections,"intent":"$intent"}"""
 
     // ------------------------------------------------------------------ SQL
 
@@ -2193,6 +2324,11 @@ class DashboardErrorReferenceE2eTest {
         private const val PIPELINE_BIG = "dberr/pipelines/big"
         private const val PIPELINE_WRITER = "dberr/pipelines/writer"
         private const val PIPELINE_BY_COUNTRY = "dberr/pipelines/by_country"
+        private const val PIPELINE_EMPTY = "dberr/pipelines/empty"
+        private const val TEMPLATE_OK = "dberr/templates/ok.sql"
+        private const val VIZ_T = "dberr/charts/t"
+        private const val PIPELINE_MARKED = "dberr/pipelines/marked"
+        private const val PARAMETER_SET_MARKED = "dberr/sets/marked"
         private const val VIZ_X = "dberr/charts/x"
         private const val VIZ_C = "dberr/charts/c"
         private const val VIZ_DRAFT = "dberr/charts/draft"
@@ -2224,10 +2360,32 @@ class DashboardErrorReferenceE2eTest {
         private val HOLD = UUID.randomUUID().toString()
         private val WIDE = UUID.randomUUID().toString()
         private val BIGOPTS = UUID.randomUUID().toString()
+        private val NODATA = UUID.randomUUID().toString()
+        private val PINNED = UUID.randomUUID().toString()
+        private val LATE = UUID.randomUUID().toString()
+        private val MARKED = UUID.randomUUID().toString()
+
+        /** Every frame a refresh stream sends (RefreshEvents) — the D5 scan must have seen each. */
+        private val STREAM_EVENTS =
+            setOf(
+                "refresh_started",
+                "source_started",
+                "source_completed",
+                "source_failed",
+                "visualization_status",
+                "visualization_data",
+                "refresh_completed",
+            )
+
+        /** The one field of a `visualization_data` frame that may carry a row or a selection the source returned. */
+        private val DATA_FRAME_FIELDS = listOf("bindings")
+
+        /** The typed value fields of a 200 parameters answer that may carry a selection value. */
+        private val PARAMETERS_FIELDS = listOf("data.values.*", "data.parameters.*.state.value", "data.parameters.*.state.options.*.value")
 
         private val TEMPLATES =
             linkedMapOf(
-                "dberr/templates/ok.sql" to "SELECT 1 AS x",
+                TEMPLATE_OK to "SELECT 1 AS x",
                 "dberr/templates/echo.sql" to "SELECT '$ROW_MARKER' AS c",
                 "dberr/templates/boom.sql" to "SELECT 1 / 0 AS x",
                 "dberr/templates/cm.sql" to "SELECT 2 AS y",
@@ -2235,6 +2393,8 @@ class DashboardErrorReferenceE2eTest {
                 "dberr/templates/big.sql" to "SELECT g AS x FROM generate_series(1, 5000) g",
                 "dberr/templates/writer.sql" to "SELECT 1 AS x",
                 "dberr/templates/by_country.sql" to "SELECT CAST(:country AS TEXT) AS c",
+                "dberr/templates/empty.sql" to "SELECT 1 AS x WHERE 1 = 0",
+                "dberr/templates/marked.sql" to "SELECT CAST(:country AS TEXT) || ' $ROW_MARKER' AS c",
                 TEMPLATE_MANY_OPTIONS to
                     "SELECT repeat('o', 300) || g AS value, repeat('d', 200) || g AS display_value, (g = 1) AS is_default " +
                     "FROM generate_series(1, 200) g ORDER BY g",

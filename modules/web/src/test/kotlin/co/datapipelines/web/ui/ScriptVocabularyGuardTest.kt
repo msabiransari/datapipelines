@@ -495,6 +495,12 @@ class ScriptVocabularyGuardTest {
                         "pins no template (the empty leaf) and the visualization body's `transform` key — a node noun stays red",
                 ),
                 Triple(
+                    Regex("integration/DashboardErrorReferenceE2eTest\\.kt$"),
+                    Regex("\"transform\":\\{\"template\"|shouldBe \"transform\"|The visualization's transform refused its input"),
+                    "the error reference walk's pinned-template fixture (#1127): the visualization body's `transform` key, " +
+                        "the refresh stage's wire value and that stage's fixed sentence — never the node noun",
+                ),
+                Triple(
                     Regex("browser/DraftDashboardDependenciesBrowserTest\\.kt$"),
                     Regex("\"transform\"", setOf(IGNORE_CASE)),
                     "the visualization body's `transform` key (the block)",
