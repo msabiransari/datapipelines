@@ -284,6 +284,12 @@ class DashboardErrorReferenceE2eTest {
     /** Every refusal body the walk collected, with the provocation that surfaced it — the D5 scan reads them all. */
     private val answerBodies = CopyOnWriteArrayList<Pair<String, String>>()
 
+    /**
+     * The refusals collected by [attemptRefresh] — the retry loop's door and the limits test's extra attempt —
+     * the very entries of [answerBodies] it added; D5 asserts it scanned at least one of them.
+     */
+    private val retryPathBodies = CopyOnWriteArrayList<Pair<String, String>>()
+
     /** Every frame of every stream the walk opened, whole, with its provocation — the stream table and D5 read them. */
     private val streamFrames = CopyOnWriteArrayList<StreamTable.Observed>()
 
@@ -483,15 +489,25 @@ class DashboardErrorReferenceE2eTest {
     /**
      * A config 404 as a parsed tree: the caller's [id] is replaced only at its documented positions —
      * `error.details.id`, and the `<id>` part of `error.message` as the row's own pattern places it;
-     * `correlation_id` is handled by name (present and non-blank, then left out). Every other field,
-     * `doc_url` and `schema_version` included, stays as sent. No replacement over serialized text.
+     * `correlation_id` is handled by name (a non-blank JSON string, then left out — a JSON null, a number or an
+     * absent member fails, naming [where] and the kind of value). Every other field, `doc_url` and
+     * `schema_version` included, stays as sent. No replacement over serialized text.
      */
     private fun answerWithoutCallerId(
+        where: String,
         response: Response,
         id: String,
     ): Pair<Int, JsonNode> {
         val tree = mapper.readTree(response.asString()) as? ObjectNode ?: fail("not a JSON object: ${response.asString().take(EXCERPT)}")
-        withClue("correlation_id is present and non-blank") { tree.path("correlation_id").asText().isNotBlank() shouldBe true }
+        val correlation = tree.get("correlation_id")
+        val wrong =
+            when {
+                correlation == null -> "an absent member"
+                !correlation.isTextual -> "a JSON ${correlation.nodeType.name.lowercase()} ($correlation)"
+                correlation.asText().isBlank() -> "a blank string"
+                else -> null
+            }
+        withClue("$where: correlation_id must be a non-blank JSON string before it is left out; it was $wrong") { wrong shouldBe null }
         tree.remove("correlation_id")
         val error = tree.get("error") as? ObjectNode ?: fail("no error object: $tree")
         (error.get("details") as? ObjectNode)?.takeIf { it.path("id").asText() == id }?.put("id", "<id>")
@@ -602,23 +618,63 @@ class DashboardErrorReferenceE2eTest {
      * Opens a refresh stream. A finished refresh's stream still counts against the per-person cap until
      * the registry's next heartbeat tick drops it (RefreshStreamRegistry keeps it for the tick to
      * decide), and this suite's cap is two — so a stream-cap 429 is waited out for a few ticks. The
-     * cap is judged before the refresh id is taken, so the same body is sent again. The walk's own
-     * stream-cap provocation never comes through here.
+     * cap is judged before the refresh id is taken, so the same body is sent again. Every refused
+     * attempt's whole body reaches D5 through [attemptRefresh], under [where] and the attempt.
      */
     private fun openRefresh(
+        where: String,
         dashboard: String,
         session: String,
         body: String,
     ): LiveRefresh {
-        val refreshId = mapper.readTree(body)["refresh_id"].asText()
-        repeat(STREAM_TICK_ATTEMPTS) {
-            val response = http.send(refreshRequest(dashboard, session, body), HttpResponse.BodyHandlers.ofInputStream())
-            if (response.statusCode() == 200) return LiveRefresh(refreshId, response)
-            val text = response.body().readNBytes(CLUE_CHARS).decodeToString()
-            if (response.statusCode() != 429 || "concurrent_streams" !in text) error("status ${response.statusCode()}: $text")
+        repeat(STREAM_TICK_ATTEMPTS) { i ->
+            when (val attempt = attemptRefresh(where, i + 1, dashboard, session, body)) {
+                is Attempt.Admitted -> return attempt.live
+                is Attempt.Refused -> check(attempt.streamCap) { "status ${attempt.status}: ${attempt.body.take(CLUE_CHARS)}" }
+            }
             Thread.sleep(STREAM_TICK_PAUSE_MILLIS)
         }
+        val refreshId = mapper.readTree(body)["refresh_id"].asText()
         error("the stream cap never admitted refresh $refreshId after $STREAM_TICK_ATTEMPTS heartbeat ticks")
+    }
+
+    /** What one refresh attempt met: an open stream, or a refusal read to its end. */
+    private sealed interface Attempt {
+        class Admitted(
+            val live: DashboardErrorReferenceE2eTest.LiveRefresh,
+        ) : Attempt
+
+        class Refused(
+            val status: Int,
+            val body: String,
+        ) : Attempt {
+            val streamCap: Boolean get() = status == 429 && "concurrent_streams" in body
+
+            override fun toString(): String = "refused $status: ${body.take(CLUE_CHARS)}"
+        }
+    }
+
+    /**
+     * One refresh attempt — the single door of the retry loop and of the limits test's extra attempt. A refusal
+     * is read WHOLE and goes to [answerBodies] (and [retryPathBodies]) labelled with [where] and [attempt]
+     * before the caller pauses, so the D5 scan reads every retried refusal like any other.
+     */
+    private fun attemptRefresh(
+        where: String,
+        attempt: Int,
+        dashboard: String,
+        session: String,
+        body: String,
+    ): Attempt {
+        val response = http.send(refreshRequest(dashboard, session, body), HttpResponse.BodyHandlers.ofInputStream())
+        val refreshId = mapper.readTree(body)["refresh_id"].asText()
+        if (response.statusCode() == 200) return Attempt.Admitted(LiveRefresh(refreshId, response))
+        val refused = Attempt.Refused(response.statusCode(), response.body().use { it.readAllBytes().decodeToString() })
+        val kind = if (refused.streamCap) "stream-cap refusal" else "refusal ${refused.status}"
+        val entry = "$where: $kind, attempt $attempt" to refused.body
+        answerBodies += entry
+        retryPathBodies += entry
+        return refused
     }
 
     /** Runs one refresh to its end; every frame is kept, under [where], for the stream table and the D5 scan. */
@@ -629,7 +685,7 @@ class DashboardErrorReferenceE2eTest {
         body: String,
         budgetSeconds: Long = STREAM_WAIT_SECONDS,
     ): List<Frame> {
-        val live = openRefresh(dashboard, session, body)
+        val live = openRefresh(where, dashboard, session, body)
         live.done(budgetSeconds)
         return live.frames().also {
             collectFrames(where, it)
@@ -1055,8 +1111,8 @@ class DashboardErrorReferenceE2eTest {
         // Existence never leaks: compared as parsed trees, the caller's id replaced only at its documented positions
         // and the per-request correlation id handled by name, the two answers are equal field for field — checked
         // first, so a difference anywhere is named here before any row comparison
-        val (outsideStatus, outsideTree) = answerWithoutCallerId(outside, OUTSIDE)
-        val (absentStatus, absentTree) = answerWithoutCallerId(absent, unknown)
+        val (outsideStatus, outsideTree) = answerWithoutCallerId("config 404 a board outside the key's folder", outside, OUTSIDE)
+        val (absentStatus, absentTree) = answerWithoutCallerId("config 404 unknown board", absent, unknown)
         withClue("a board outside the key's folder answers exactly as an id that does not exist") {
             outsideStatus shouldBe absentStatus
             StreamTable.differences(outsideTree, absentTree) shouldBe emptyList()
@@ -1481,9 +1537,31 @@ class DashboardErrorReferenceE2eTest {
     fun `the refresh limits - the stream cap and a full instance, both while two refreshes are held`() {
         val held =
             List(STREAM_CAP) {
-                openRefresh(HOLD, STREAMER, refreshBody(configurationId(HOLD, STREAMER), uuid()))
+                openRefresh("refresh limits, held stream ${it + 1}", HOLD, STREAMER, refreshBody(configurationId(HOLD, STREAMER), uuid()))
             }
+        val abort = { live: LiveRefresh ->
+            given()
+                .port(port)
+                .asSession(STREAMER)
+                .contentType(ContentType.JSON)
+                .body("""{"instance_id":"$INSTANCE"}""")
+                .post("/api/v1/dashboards/$HOLD/runtime/refreshes/${live.refreshId}/abort")
+        }
         try {
+            // one further attempt for the streamer through the retry's own door: refused by the stream cap, its body
+            // collected by the very lines a retried refusal goes through — so D5 scans that path in every run
+            val extra =
+                attemptRefresh(
+                    "refresh limits, the stream cap met by the retry's attempt",
+                    1,
+                    HOLD,
+                    STREAMER,
+                    refreshBody(configurationId(HOLD, STREAMER), uuid()),
+                )
+            if (extra is Attempt.Admitted) abort(extra.live)
+            withClue("a third stream for the streamer is refused by the stream cap: $extra") {
+                (extra as? Attempt.Refused)?.streamCap shouldBe true
+            }
             // the streamer's third stream meets the per-user stream cap before anything is looked up
             refuse(
                 "refresh stream cap",
@@ -1518,14 +1596,7 @@ class DashboardErrorReferenceE2eTest {
                 details = mapOf("reason" to "busy", "retry_after_seconds" to 1),
             )
         } finally {
-            held.forEach { live ->
-                given()
-                    .port(port)
-                    .asSession(STREAMER)
-                    .contentType(ContentType.JSON)
-                    .body("""{"instance_id":"$INSTANCE"}""")
-                    .post("/api/v1/dashboards/$HOLD/runtime/refreshes/${live.refreshId}/abort")
-            }
+            held.forEach { abort(it) }
         }
         held.forEach { live ->
             live.done(STREAM_WAIT_SECONDS)
@@ -1744,6 +1815,8 @@ class DashboardErrorReferenceE2eTest {
 
         // The scan: everything the walk received, whole, minus only the named typed fields
         withClue("the walk refused something") { answerBodies.size shouldBeGreaterThanOrEqual 20 }
+        val retried = answerBodies.count { body -> retryPathBodies.any { it === body } }
+        withClue("D5 scans at least one refusal collected on the retry's attempt path") { retried shouldBeGreaterThanOrEqual 1 }
         val byEvent = streamFrames.groupingBy { it.event }.eachCount()
         withClue("every frame type was scanned: $byEvent") { byEvent.keys shouldBe STREAM_EVENTS }
         val markers = mapOf("the selection marker" to SELECTION_MARKER, "the row marker" to ROW_MARKER)
@@ -1767,7 +1840,8 @@ class DashboardErrorReferenceE2eTest {
             leaks += StreamTable.leaks(node, credentials).map { "$where: $it" }
         }
         println(
-            "[dashboards-errors D5] scanned ${answerBodies.size} refusal bodies, ${streamFrames.size} frames $byEvent, " +
+            "[dashboards-errors D5] scanned ${answerBodies.size} refusal bodies ($retried collected on the retry's attempt path), " +
+                "${streamFrames.size} frames $byEvent, " +
                 "${parameterAnswers.size} parameters answers; markers allowed only at $DATA_FRAME_FIELDS (visualization_data) " +
                 "and $PARAMETERS_FIELDS (a 200 parameters answer)",
         )
@@ -1781,7 +1855,9 @@ class DashboardErrorReferenceE2eTest {
         val report = StreamTable.compare(rows, streamFrames.toList())
         println(
             "[dashboards-errors stream table] ${rows.size} rows against ${streamFrames.size} frames; " +
-                "${report.items} items: ${report.observed} observed, ${report.declared} declared, ${report.raced} raced; codes observed " +
+                "${report.items} items: ${report.observed} observed, ${report.declared} declared, ${report.raced} raced; " +
+                "terminal targets by outcome ${report.variants}; ${report.matched} error targets matched to their status frame, " +
+                "${report.normalized} by the abort rule; codes observed " +
                 rows.associate { row -> row.label() to StreamTable.observedCodes(row, streamFrames.toList()) },
         )
         withClue("the stream table against the wire (${report.failures.size}):\n${report.failures.joinToString("\n")}") {
