@@ -580,6 +580,16 @@ class ScriptVocabularyGuardTest {
                     "the skill's dashboards page: a binding names a column of the block's output",
                 ),
                 Triple(
+                    Regex("(?:resources/skill|resources/docs-golden)/dashboards-errors\\.md$"),
+                    Regex(
+                        "stage `transform`: `dashboard\\.runtime\\.dependency_missing`|" +
+                            "source and transform OPEN, budget and timeout closed|" +
+                            "The visualization's transform refused its input",
+                    ),
+                    "the dashboards error reference: the visualization_status frame's stage column and its " +
+                        "fixed sentences name the refresh stage's own stage values (kept sense, #640)",
+                ),
+                Triple(
                     Regex("ui/site/SiteHandTypedCountsGuardTest\\.kt$"),
                     Regex("\"viewBox\", \"transform\""),
                     "the SVG `transform` attribute is layout geometry (kept sense 1)",
@@ -665,6 +675,8 @@ class ScriptVocabularyGuardTest {
                 "docs/ui-screens.md" to "the inputs and their columns, the transform pin with its status and bindings",
                 "modules/dag/src/main/kotlin/co/datapipelines/executor/RefreshAbortFlags.kt" to " * a pending transform, a source",
                 "modules/mcp-server/src/main/resources/skill/dashboards.md" to "(or of the transform's output)",
+                "modules/mcp-server/src/main/resources/skill/dashboards-errors.md" to
+                    "stage `transform`: `dashboard.runtime.dependency_missing`, `pipeline.script.row_shape_mismatch`",
                 "modules/web/src/test/kotlin/co/datapipelines/web/ui/site/SiteHandTypedCountsGuardTest.kt" to
                     "\"d\", \"viewBox\", \"transform\")",
                 "docs/ui-screens.md" to "5. **Motion is `transform` on the drawers and `opacity` on the backdrop**",
