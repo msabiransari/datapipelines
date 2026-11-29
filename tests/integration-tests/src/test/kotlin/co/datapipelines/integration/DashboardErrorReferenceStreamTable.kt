@@ -562,31 +562,6 @@ internal object DashboardErrorReferenceStreamTable {
     // ------------------------------------------------------------------ the D5 scan
 
     /**
-     * The sentence variants the table declares not provoked whose fixed text is not in [producer]
-     * (the source of the code that writes the reason messages). A declared variant is never on the
-     * wire the walk reads, so its text is held against the sentence the code would send instead: a
-     * reworded sentence, in the cell or in the code, fails here. Each `<placeholder>` part is free;
-     * every fixed piece between them must occur in the source.
-     */
-    fun declaredSentencesNotIn(
-        rows: List<Row>,
-        producer: String,
-    ): Pair<Int, List<String>> {
-        val declared =
-            rows.flatMap { row ->
-                row.sentences.values
-                    .flatten()
-                    .filter { it.declared != null }
-                    .map { row to it }
-            }
-        val missing =
-            declared
-                .filter { (_, item) -> item.text.split(PLACEHOLDER).any { it.isNotEmpty() && it !in producer } }
-                .map { (row, item) -> "${row.label()}: declared variant \"${item.text}\" is not a sentence the code writes" }
-        return declared.size to missing
-    }
-
-    /**
      * A copy of [node] with the nodes at [paths] removed — each path dot-separated from the root,
      * `*` standing for any array element or object key. The allowance is by FIELD: whatever is
      * left is scanned whole.

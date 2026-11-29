@@ -577,6 +577,50 @@ class DashboardErrorReferenceCoverageTest {
     }
 
     /**
+     * A sentence the stream table declares not provoked never reaches the wire the walk reads, so
+     * the walk cannot compare it (r3). Its fixed text is held against the source that writes the
+     * stream's reason messages instead: a reworded sentence, in the reference or in the engine,
+     * fails here. Each `<placeholder>` part is free; every fixed piece must occur in the source.
+     */
+    @Test
+    fun `every sentence the stream table declares not provoked is one the engine writes`() {
+        val cells = cellsUnder(STREAM_SENTENCE_COLUMN)
+        withClue("the stream table's '$STREAM_SENTENCE_COLUMN' column was not found") { cells shouldHaveAtLeastSize 1 }
+        val engine = File(root, REFRESH_ENGINE).readText()
+        val declared = cells.flatMap { cell -> DECLARED_QUOTE.findAll(cell).map { it.groupValues[1] } }
+        println("[dashboards-errors declared sentences] ${declared.size} held against $REFRESH_ENGINE")
+        val unsent = declared.filter { text -> text.split(PLACEHOLDER).any { it.isNotEmpty() && it !in engine } }
+        withClue("declared sentences $REFRESH_ENGINE does not write: $unsent") { unsent shouldBe emptyList() }
+    }
+
+    /** The data cells of every table column headed [header]. */
+    private fun cellsUnder(header: String): List<String> {
+        var column: Int? = null
+        var inTable = false
+        val out = mutableListOf<String>()
+        for (line in reference.lines()) {
+            if (!line.startsWith("|")) {
+                inTable = false
+                continue
+            }
+            val cells = Regex("(?<!\\\\)\\|").split(line.trim().removePrefix("|").removeSuffix("|")).map { it.trim() }
+            when {
+                !inTable -> {
+                    inTable = true
+                    column = cells.indexOf(header).takeIf { it >= 0 }
+                }
+
+                cells.all { it.matches(Regex("-+")) } -> {}
+
+                else -> {
+                    column?.takeIf { it < cells.size }?.let { out += cells[it] }
+                }
+            }
+        }
+        return out
+    }
+
+    /**
      * THE row reader (r3): a code has a row only when it stands, as a whole backticked code, in a
      * CODE COLUMN of a table of the page — the column headed `code` (the two HTTP tables, the
      * client's table, the relay's table) or `codes it can carry` (the stream table). A mention in
@@ -631,6 +675,10 @@ class DashboardErrorReferenceCoverageTest {
         const val TABLE_CODE_FLOOR = 30
         val HTTP_AND_STREAM_SECTIONS = listOf("Before the stream", "Per route", "Inside the stream")
         val CODE_COLUMNS = setOf("code", "codes it can carry")
+        const val STREAM_SENTENCE_COLUMN = "fixed reason message"
+        const val REFRESH_ENGINE = "modules/application/src/main/kotlin/co/datapipelines/application/dashboards/RefreshEngine.kt"
+        val DECLARED_QUOTE = Regex("\"([^\"]+)\"\\s*\\(not provoked:")
+        val PLACEHOLDER = Regex("<[A-Za-z_]+>")
         val CODE = Regex("[a-z0-9_]+(?:\\.[a-z0-9_]+)+")
     }
 }
