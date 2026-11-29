@@ -20,9 +20,10 @@ What fills a `<…>` part: `<id>`, `<refresh_id>`, `<version>`, `<workspace>` �
 `<limit>`, `<max>`, `<c>`, `<max_bytes>`, `<timeout_seconds>` — configured numbers; `<bytes>`, `<n>` — a size or count measured;
 `<alg>` — the session token's own algorithm name (only a token signed with this instance's secret gets that far);
 `<kind>`, `<name>`, `<key>`, `<window>` — a kind word, an object name an author or operator chose,
-a setting key, the window's own name. Nothing else ever enters a text, a `details` value or a
-stream reason: no row, no selection, no credential, no driver message. A pinning test replays a
-marker-bearing board and asserts the marker never surfaces.
+a setting key, the window's own name. The malformed-JSON message below also includes a bounded
+parser diagnostic that may quote the caller's request body. Failure diagnostics exclude result
+rows, selection values, credentials and driver messages. The marker-bearing board checks that
+result and selection markers appear only in their typed data fields.
 
 ## Before the stream — any of the four routes first
 
@@ -109,13 +110,15 @@ pre-handler table above.
 
 A refresh answers `200` and then SSE frames: `refresh_started`, `source_started`,
 `source_completed`, `source_failed`, `visualization_status`, `visualization_data`, and
-`refresh_completed` always last. The frames never carry a row, a selection or a SQL text: a
-failure names a code. A relay never reads these (R13); the client and the host's hooks do.
+`refresh_completed` as the terminal event. Failure diagnostics name codes and omit result rows,
+selection values and SQL text. The `bindings` member of `visualization_data` can carry authorized
+result values, including values derived from the current selection. The relay passes the stream
+through (R13). The client and the host's hooks read the events.
 
 | frame | payload | codes it can carry | closed? | fixed reason message |
 | ---- | ---- | ---- | ---- | ---- |
 | `source_failed` | `refresh_id`, `source`, `execution_id?` (not provoked: absent when the delegated start refuses before an execution is recorded — the three refusals below; every source the walk starts is recorded), `error{code, message}` | `pipeline.execution.timeout`, `pipeline.execution.aborted` (not provoked every run: an abort cancels the execution and the refresh's own work at once; the frame goes out only when the execution's end arrives first), `pipeline.execution.instance_lost` (not provoked: the execution record could not be written; the walk's metadata database stays up), `dashboard.runtime.dependency_missing` (not provoked: the source's pipeline version stops being eligible between the refresh's own check and the start, a race), `dashboard.validation.source_not_read_only` (not provoked: a source turned writing between the refresh's own check and the start; the configuration refuses a writing board before any stream), `dashboard.refresh.result_too_large` — plus the propagated code of the delegated read-only execution (the §13 execution, node and validation families; a bind failure is `pipeline.validation.<…>`) | OPEN — whatever the execution throws | "The source did not produce a result." (always this sentence; the code is the handle) |
-| `visualization_status` `error` | `refresh_id`, `name`, `type`, `state`, `stage`, `reason{code, message}` | stage `source`: the source's code, `dashboard.validation.input_contract_mismatch`, `dashboard.validation.input_unbound` (not provoked: no input, or several with no transform, which the validator refuses at save); stage `transform`: `dashboard.runtime.dependency_missing` (not provoked: the transform's template stops being released between the refresh's own check and the evaluation, a race), `pipeline.script.row_shape_mismatch` (not provoked: an output that is not a table, which the binding rules make unreachable for a saved visualization), `template.contract_invalid` (a pinned template with no script contract) and the §13.18 script family (open — whatever the script evaluation throws); stage `budget`: `dashboard.refresh.result_too_large`; stage `timeout`: `pipeline.execution.timeout`; stage `abort`: `pipeline.execution.aborted` (not provoked: only an execution the executor cancels itself, with no abort of this refresh — the refresh's own abort makes the target abort by design, and the executions route never cancels a dashboard's execution) | source and transform OPEN, budget, timeout and abort closed | stage `source`: "A source this visualization reads failed." / "A source this visualization reads failed (column '<column>')."; stage `transform`: "The visualization's transform refused its input."; stage `budget`: "The result was larger than this dashboard may hold."; stage `timeout`: "The visualization did not finish in time."; stage `abort` (an execution the abort cancelled; also any stage not named here): "The visualization could not be produced." (not provoked: as the abort stage's code) |
+| `visualization_status` `error` | `refresh_id`, `name`, `type`, `state`, `stage`, `reason{code, message}` | stage `source`: the source's code, `dashboard.validation.input_contract_mismatch`, `dashboard.validation.input_unbound` (not provoked: no input, or several with no transform, which the validator refuses at save); stage `transform`: `dashboard.runtime.dependency_missing` (not provoked: the transform's template stops being released between the refresh's own check and the evaluation, a race), `pipeline.script.row_shape_mismatch` (not provoked: an output that is not a table, which the binding rules make unreachable for a saved visualization), `template.contract_invalid` (a pinned template with no script contract) and the §13.18 script family (open — whatever the script evaluation throws); stage `budget`: `dashboard.refresh.result_too_large`; stage `timeout`: `pipeline.execution.timeout`; stage `abort`: `pipeline.execution.aborted` (not provoked: the harness stages neither executor-initiated cancellation nor a refresh abort that becomes visible after the error status frame. In the latter case, the refresh can end `ABORTED` with target outcome `abort` in `refresh_completed`) | source and transform OPEN, budget, timeout and abort closed | stage `source`: "A source this visualization reads failed." / "A source this visualization reads failed (column '<column>')."; stage `transform`: "The visualization's transform refused its input."; stage `budget`: "The result was larger than this dashboard may hold."; stage `timeout`: "The visualization did not finish in time."; stage `abort` (the execution ended aborted) and any stage without a dedicated message: "The visualization could not be produced." (not provoked: as the abort stage's code) |
 | `refresh_completed` | `refresh_id`, `status: COMPLETED \| PARTIAL \| FAILED \| ABORTED \| TIMED_OUT`, `targets{<target>{outcome: ok, rows, bytes}}`, `targets{<target>{outcome: error, stage, reason{code}}}`, `targets{<target>{outcome: no-data}}`, `targets{<target>{outcome: abort}}` (one span per outcome: a target carries exactly the members of its own outcome) | — (an error target names its stage and its code, with no message: the stage and code that target's `visualization_status` `error` frame carried in the same refresh; an ok target its rows and bytes; no-data and abort the outcome alone) | closed | — |
 
 `state: abort` and `no-data` carry no reason. Two comment lines, not events: `: heartbeat` (the
@@ -128,52 +131,53 @@ refresh id.
 ## The client's own codes
 
 The client library (`/js/datapipelines-dashboard.js`) fails with `DashboardError{code, message,
-details}` — the same shape as the server's. `host.*` codes pass through as-is. Every HTTP failure
-is logged once to `host.log` as `{level, code, message, userMessage, retryAfterSeconds, status,
-details}` (D11) and published to `onNotification`.
+details}`. For an HTTP refusal, it keeps the server's details under `details.server` and the person's text
+in `userMessage`. `host.*` codes pass through as-is. Every HTTP failure is logged once to
+`host.log` as `{level, code, message, userMessage, retryAfterSeconds, status, details}` (D11).
 
 | code | when | what the person sees | retry offered |
 | ---- | ---- | ---- | ---- |
 | `transport.network` / `transport.stream` / `transport.disconnected` / `transport.stalled` | the fetch, the stream open, the connection, or three heartbeats with no bytes | "the server could not be reached" / "the connection to the refresh was lost" / the stall sentence | yes — content is retained |
 | `transport.bad_answer` | a non-JSON or non-envelope error body — a hop is rewriting answers | "the server answered with an unreadable error" | no — fix the hop |
 | `transport.failed` | a non-DashboardError failure (the fallback code) | the cause's text | case by case |
-| `transport.status_429` | this instance refuses to run a refresh needing more executions than it admits (the client's own admission, never the server's envelope) | the admissions sentence | no — never admissible from this instance |
+| `transport.status_429` | fallback when a never-admissible refresh refusal reaches the interruption handler without a code | the admissions sentence | no — never admissible from this instance |
 | `host.session_ended` | a 401 in browser mode | the sign-in ended notification (deduped once) | `instance.recover("retry")` after re-sign-in |
 | `session.ended` | any request while suspended | "the session ended; recover before sending" | as above |
 | `init.invalid` / `init.version_unsupported` | the host configuration is wrong — `details.member` names it (locale, timeZone, credentials, a doubled hook) — or the dashboard version is neither "released" nor a positive integer | the member sentence / the version sentence | no — fix the host config |
 | `host.hook_failed` / `host.header_refused` | a host hook threw / asked for a forbidden header | warned once per hook per instance | no — fix the hook |
 | `bootstrap.failed` | a bootstrap step failed without its own code | the step's text | fresh `init` on a clean container |
-| `dashboard.disposed` / `actions.not_ready` / `actions.locked` / `parameters.invalid` / `session.ended` | the action gate's refusals, in order — `dashboard.disposed` is the client's own code, catalogued client-side in the platform's error catalog (HTTP `—`, #1156) | the gate's own sentence | no — the gate reopens by itself |
+| `dashboard.disposed` / `session.ended` / `actions.locked` / `actions.not_ready` / `parameters.invalid` | the action gate's refusals, in order — `dashboard.disposed` is the client's own code, catalogued client-side in the platform's error catalog (HTTP `—`, #1156) | the gate's own sentence | the action stays blocked until its gate permits it |
 | `parameters.locked` / `parameters.superseded` / `parameters.lock_timeout` / `parameters.render_failed` / `parameters.failed` | an evaluation is pending / a late answer after its deadline / the lock timed out / the host's render failed / no code | each fixed sentence | superseded and locked need no action |
 | `render.layout_timeout` / `render.timeout` / `render.failed` / `render.status_failed` | the host did not mount, the renderer did not acknowledge, or the render failed | the stage sentence | re-render follows the next refresh |
 | `actions.invalid_scope` / `actions.unknown` / `actions.failed` / `actions.availability_failed` | scope not `all`/`targets` / unknown action / action failed | each fixed sentence | scope is fixed by the caller |
-| `stream.revoked` | the `: revoked` comment arrived | "the session lost its authority to read this refresh" | no — the credential must be fixed |
+| `stream.revoked` | the `: revoked` comment arrived | "the session lost its authority to read this refresh" | yes — content is retained |
 
-The client marks 429/503 with `details.retryAfterSeconds` (from `Retry-After`, whole seconds or
-an HTTP date) and treats 429 as retryable EXCEPT `dashboard.refresh.saturated` with
-`reason: never_admissible` — that one never offers Retry (#771). A 409
+On 429 and 503 the client sets `details.retryAfterSeconds` when it can parse `Retry-After` as
+whole seconds or an HTTP date. It marks valid error envelopes at status 429 or 500 and above
+as retryable, except when the server details say `reason: never_admissible`. That refresh
+refusal has no Retry offer (#771). A 409
 `dashboard.runtime.configuration_stale` additionally sets `configurationStale` on the error.
 
 ## The relay's own codes
 
-The reference relay answers with its own envelope when IT refuses — the same shape, `proxy.*`
-codes, before or without the upstream ever being asked:
+The reference relay emits `proxy.*` errors in the envelope `{error: {code, message, details}}`.
+Some refusals occur before forwarding, and others report an upstream failure.
 
 | status | code | when | who fixes |
 | ---- | ---- | ---- | ---- |
-| 404 | `proxy.not_found` (`reason: not_relayed \| query_string \| not_allowed`) | the path or method is outside the four routes, the id is not a UUID, or any query string is present | host's team — fix the caller |
-| 401 | `proxy.unauthenticated` | `DASHBOARD_KEY` is not configured | operator |
-| 413 | `proxy.body_too_large` (`limit_bytes`) | the body is over `RELAY_MAX_BODY_BYTES` | host's team (or raise the env cap) |
-| 502 | `proxy.upstream_unreachable` / `proxy.upstream_invalid` | connect failed / the upstream answered a redirect (never followed) | operator |
-| 504 | `proxy.upstream_timeout` | `RELAY_CONNECT_MS` or `RELAY_HEADERS_MS` exceeded | operator |
-| 503 | `proxy.busy` (`Retry-After: 1`) | the relay's single-flight slot is taken | retry |
+| 404 | `proxy.not_found` (`reason: not_relayed \| query_string \| not_allowed`) | the route or UUID is invalid, a query string is present, or the dashboard falls outside the relay's allowlist | host's team — correct the request or the allowlist |
+| 401 | `proxy.unauthenticated` | the relay's sign-in check has no caller | the caller signs in through the host |
+| 413 | `proxy.body_too_large` | the body is over `RELAY_MAX_BODY_BYTES` | host's team (or raise the env cap) |
+| 502 | `proxy.upstream_unreachable` / `proxy.upstream_invalid` | the connection failed or exceeded `RELAY_CONNECT_MS` / the upstream answered a redirect the relay does not follow | operator |
+| 504 | `proxy.upstream_timeout` | `RELAY_HEADERS_MS` or the non-stream `RELAY_ANSWER_MS` deadline expired before response headers were sent | operator |
+| 503 | `proxy.busy` (`Retry-After: 1`) | the relay is already serving `RELAY_MAX_STREAMS` refresh streams | retry |
 | 500 | `proxy.failed` | an unexpected relay fault | operator |
 
 ## What to do, by class
 
 | class | decide from | the relay does | the client does | log (status, code, correlation id — never a text or a body) |
 | ---- | ---- | ---- | ---- | ---- |
-| the sign-in ended | 401 | pass the answer once, alert the operator | suspend the session, show the sign-in notification | 401, `auth.<…>`, id |
+| the sign-in ended | 401 | pass the answer once, alert the operator | in browser mode, suspend the session and show the sign-in notification | 401, `auth.<…>`, id |
 | not found or not permitted | 403/404 | pass it, never retry | keep the shell, mark the pane | the code, id |
 | a limit | 429, 503 with `Retry-After` | never retry, pass it | wait `retryAfterSeconds`, then offer Retry (never on `never_admissible`) | the code, id, the seconds |
 | the board is not servable | 409 `dependency_missing`/`configuration_stale`, a draft named by a key | pass it, page the host's team and the author | reload the configuration or show the author's card | the code, id |
@@ -193,10 +197,9 @@ codes, before or without the upstream ever being asked:
 - Sign-in, key minting and promotion codes (`auth.login.*`, `auth.api_key.expiry_invalid`,
   `auth.key_name_taken`, `auth.promotion.key_invalid`) — the app's own surfaces, not these routes.
 - The mcp surface's own codes, and `docs_get` errors — different surfaces entirely.
-- `pipeline.script.*` and the execution/node families reach a caller ONLY inside
-  `source_failed`/`visualization_status` reason fields — never as an HTTP status on these routes
-  (the delegated act runs without a second authorization event; the launch's own codes are the
-  ones named in `source_failed` above).
+- Failures from delegated script, execution and node work are reported in the refresh stream
+  after the HTTP response opens. See `source_failed`, `visualization_status` and the error outcomes
+  of `refresh_completed`. The pre-handler table lists HTTP refusals that reuse execution codes.
 - `workspace.membership_required`: a principal with no workspace is refused first, by the
   permission check, as the `workspace.not_found` row above — before any handler asks.
 - The other route families' malformed-body codes (`template.*`, `datasource.*`, `endpoint.*`,
@@ -207,11 +210,12 @@ codes, before or without the upstream ever being asked:
 
 ## Both directions, held by tests
 
-Forward: `DashboardErrorReferenceE2eTest` walks this page's tables against a running instance —
-every row is provoked and its status, code, `details` members, `Retry-After` and both texts
-compared against that row and no other, each quoted variant of a row observed at least once, with
-a marker-bearing board asserting no text ever carries a row, a selection or a credential. A row
-the walk cannot stage says `not provoked:` and why; at least four rows in five must be provoked.
+Forward: `DashboardErrorReferenceE2eTest` walks the Datapipelines HTTP and stream tables against
+a running instance. It compares each observed HTTP refusal's status, code, `details` members,
+`Retry-After` and both texts with its own row, and compares observed failure frames with the stream
+table. A marker-bearing board checks for data and credential disclosure outside the intended fields.
+The tables explain which cases the walk cannot reliably stage. At least four HTTP rows in five
+must be provoked.
 Backward: `DashboardErrorReferenceCoverageTest` derives the codes the routes' filters, entry
 point, interceptors, handlers and stream code can produce from their own call sites, plus the
 client's script and the example relay — each has a row here or a reason in the list above; a

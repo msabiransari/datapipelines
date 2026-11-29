@@ -785,9 +785,9 @@ library and the reference relay can produce on their own — with the status, th
 each side does with each — is collected in one served reference, the `dashboards-errors` document of the agent skill
 (`docs_get` name `dashboards-errors`), so a client application implementing the backend proxy decides handling from the
 answer itself. The codes §5.2–§5.6 name in passing are each in that reference's tables; nothing here moves. Both
-directions are guarded: an E2E walk (`DashboardErrorReferenceE2eTest`) reads the reference's own tables and provokes
-each row against a running instance, and a scan (`DashboardErrorReferenceCoverageTest`) holds every producible code to
-a row or a place in the reference's cannot-reach list.
+directions are guarded. An E2E walk (`DashboardErrorReferenceE2eTest`) compares observed HTTP refusals and failure
+frames with the reference's tables and enforces a coverage floor for HTTP rows. A scan
+(`DashboardErrorReferenceCoverageTest`) checks producible codes against the reference's tables and cannot-reach list.
 
 ## 6. The client runtime (L3a)
 
