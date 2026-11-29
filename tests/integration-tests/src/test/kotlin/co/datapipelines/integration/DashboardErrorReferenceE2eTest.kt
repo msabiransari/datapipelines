@@ -386,7 +386,7 @@ class DashboardErrorReferenceE2eTest {
         details: Map<String, Any?> = emptyMap(),
         prefixOnly: Boolean = false, // the malformed row: the parser's own text follows the prefix
     ): JsonNode {
-        answerBodies += response.asString()
+        answerBodies += "$where: ${response.asString()}" // a leak names the provocation that surfaced it
         withClue("$where: status") { response.statusCode shouldBe status }
         val error = mapper.readTree(response.asString())["error"] ?: fail("$where: no error envelope")
         withClue("$where: error.code") { error["code"].asText() shouldBe code }

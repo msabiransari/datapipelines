@@ -398,7 +398,8 @@ class DashboardErrorReferenceCoverageTest {
     @Test
     fun `every code the producers raise has a row or a reason`() {
         val computed = sortedMapOf<String, MutableSet<String>>()
-        for (file in trace().first) scan.codesOf(file).forEach { (code, via) -> computed.getOrPut(code) { sortedSetOf() } += via }
+        val producers = trace().first
+        for (file in producers) scan.codesOf(file).forEach { (code, via) -> computed.getOrPut(code) { sortedSetOf() } += via }
         computed.keys shouldHaveAtLeastSize COMPUTED_FLOOR // non-vacuity: the scan saw the real producers
         val rowCodes = tableRowCodes()
         for ((code, via) in computed) {
@@ -418,6 +419,11 @@ class DashboardErrorReferenceCoverageTest {
         }
         val stale = producerCannotReach.keys.filter { k -> computed.keys.none { if (k.endsWith(".")) it.startsWith(k) else it == k } }
         withClue("cannot-reach entries no producer raises any more: $stale") { stale shouldBe emptyList() }
+        val documented = computed.keys.count { it in rowCodes }
+        println(
+            "[dashboards-errors scan] ${producers.size} producer files, ${computed.size} codes computed: " +
+                "$documented with a row, ${computed.size - documented} cannot reach (${producerCannotReach.size} reasons)",
+        )
     }
 
     @Test
