@@ -127,13 +127,24 @@ class DocSetStructureTest {
      * document of the rendered set — narrative AND generated, since a new tool description or
      * catalog row could carry the word too. Falsified at birth: planting the word in a
      * narrative resource turns this red naming the document and line.
+     *
+     * One allowance, scoped to one quotation (#1127): the error reference quotes the 500 answer's
+     * wire sentence exactly, and that sentence ends "when reporting this." In the document
+     * [QUOTED_WIRE_DOC] only, that exact quotation is taken out of a line before the line is
+     * checked — the rest of that line, every other line and every other document stay checked —
+     * and the allowance fails as stale when the quotation is no longer in the document.
      */
     @Test
     fun `no reserved area name appears in any served document`() {
         docSet.docs.size shouldBeGreaterThan 18 // non-vacuity: the scan saw the real set
+        val quotingDoc = docSet.docs.singleOrNull { it.name == QUOTED_WIRE_DOC }
+        withClue("the allowance is stale: $QUOTED_WIRE_DOC.md no longer quotes $QUOTED_WIRE_SENTENCE") {
+            (quotingDoc?.markdown?.contains(QUOTED_WIRE_SENTENCE) ?: false) shouldBe true
+        }
         val offenders =
             docSet.docs.flatMap { doc ->
-                doc.markdown.lines().mapIndexedNotNull { index, line ->
+                doc.markdown.lines().mapIndexedNotNull { index, raw ->
+                    val line = if (doc.name == QUOTED_WIRE_DOC) raw.replace(QUOTED_WIRE_SENTENCE, "") else raw
                     val hits =
                         DocArea.RESERVED_PREFIXES.filter { reserved ->
                             reservedWordRegex(reserved).containsMatchIn(line)
@@ -193,4 +204,12 @@ class DocSetStructureTest {
     ): Int = haystack.split(needle).size - 1
 
     private fun oneLine(text: String): String = text.replace(Regex("\\s+"), " ").trim()
+
+    private companion object {
+        /** The one document allowed to quote [QUOTED_WIRE_SENTENCE]: the dashboard error reference. */
+        const val QUOTED_WIRE_DOC = "dashboards-errors"
+
+        /** The 500 answer's wire sentence (`ApiExceptionHandler`), quoted exactly — quotes included. */
+        const val QUOTED_WIRE_SENTENCE = "\"Something went wrong on our side. Quote the correlation id when reporting this.\""
+    }
 }
