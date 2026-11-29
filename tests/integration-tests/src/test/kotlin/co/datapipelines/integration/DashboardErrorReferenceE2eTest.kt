@@ -4,6 +4,7 @@ import co.datapipelines.DatapipelinesApplication
 import co.datapipelines.integration.E2eSession.asSession
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
+import com.fasterxml.jackson.databind.node.ObjectNode
 import io.kotest.assertions.fail
 import io.kotest.assertions.withClue
 import io.kotest.matchers.collections.shouldBeIn
@@ -475,6 +476,16 @@ class DashboardErrorReferenceE2eTest {
     private fun uuid(): String = UUID.randomUUID().toString()
 
     private fun config(dashboard: String): String = "/api/v1/dashboards/$dashboard/runtime/config"
+
+    /** A refusal's status and envelope with the caller-supplied [id] replaced and the per-request correlation id removed. */
+    private fun withoutCallerId(
+        response: Response,
+        id: String,
+    ): String {
+        val envelope = mapper.readTree(response.asString()) as ObjectNode
+        envelope.remove("correlation_id")
+        return "${response.statusCode} ${envelope.toString().replace(id, "<id>")}"
+    }
 
     /**
      * A session token signed by hand with this suite's secret — for the shapes the shared helper
@@ -1017,18 +1028,28 @@ class DashboardErrorReferenceE2eTest {
     @Suppress("LongMethod") // one table per test — its rows are the witness and are asserted together
     fun `the config rows - not_found, the version 404, the dependency reasons, the kind refusal`() {
         val unknown = uuid()
-        refuse(
-            "config 404 unknown board",
-            get("/api/v1/dashboards/$unknown/runtime/config", key = KEY.plaintext),
-            "route",
-            "config",
-            404,
-            "dashboard.not_found",
-            "Dashboard '$unknown' not found.",
-            "We couldn't find that dashboard.",
-            vars = mapOf("id" to unknown),
-            details = mapOf("id" to unknown),
-        )
+        val absent = get(config(unknown), key = KEY.plaintext)
+        val outside = get(config(OUTSIDE), key = KEY.plaintext)
+        listOf(Triple("config 404 unknown board", absent, unknown), Triple("config 404 a board outside the key's folder", outside, OUTSIDE))
+            .forEach { (where, response, id) ->
+                refuse(
+                    where,
+                    response,
+                    "route",
+                    "config",
+                    404,
+                    "dashboard.not_found",
+                    "Dashboard '$id' not found.",
+                    "We couldn't find that dashboard.",
+                    vars = mapOf("id" to id),
+                    details = mapOf("id" to id),
+                )
+            }
+        // Existence never leaks: once the caller's own id is replaced at its positions and the per-request
+        // correlation id is set aside, the two answers are the same bytes, field for field
+        withClue("a board outside the key's folder answers exactly as an id that does not exist") {
+            withoutCallerId(outside, OUTSIDE) shouldBe withoutCallerId(absent, unknown)
+        }
         // config 404 absent version — a session may name one; the query parameter carries it
         val versioned =
             get("/api/v1/dashboards/$ERROR/runtime/config?version=99", session = ADMIN, accept = "application/json")
@@ -1912,6 +1933,8 @@ class DashboardErrorReferenceE2eTest {
             set = PARAMETER_SET,
         )
         board(DEPEND, listOf(src("s1", PIPELINE_OK)), listOf(occ("v1", VIZ_DRAFT, "s1")))
+        // A servable board under another root: no binding of any walk key covers it
+        board(OUTSIDE, listOf(src("s1", PIPELINE_OK)), listOf(occ("v1", VIZ_X, "s1")), name = "dberx/boards/outside")
         board(GONE, listOf(src("s1", PIPELINE_OK)), listOf(occ("v1", VIZ_GONE, "s1")))
         // HOLD keeps its refresh running (the source sleeps) until the walk aborts it
         board(HOLD, listOf(src("s1", PIPELINE_HANG)), listOf(occ("vh", VIZ_X, "s1", timeout = 20)), refreshSeconds = 25)
@@ -1931,6 +1954,7 @@ class DashboardErrorReferenceE2eTest {
         occurrences: List<String>,
         set: String? = null,
         refreshSeconds: Int? = null,
+        name: String = "dberr/boards/$id",
     ) {
         val body =
             mapper.createObjectNode().apply {
@@ -1941,7 +1965,7 @@ class DashboardErrorReferenceE2eTest {
                 set<JsonNode>("layout", mapper.readTree("{}"))
                 refreshSeconds?.let { set<JsonNode>("timeouts", mapper.readTree("""{"refresh_seconds":$it}""")) }
             }
-        seedArtifact("dashboards", "dashboard_versions", "dashboard_id", id, "dberr/boards/$id", body.toString())
+        seedArtifact("dashboards", "dashboard_versions", "dashboard_id", id, name, body.toString())
     }
 
     private fun src(
@@ -2196,6 +2220,7 @@ class DashboardErrorReferenceE2eTest {
         private val PARAMS = UUID.randomUUID().toString()
         private val DEPEND = UUID.randomUUID().toString()
         private val GONE = UUID.randomUUID().toString()
+        private val OUTSIDE = UUID.randomUUID().toString()
         private val HOLD = UUID.randomUUID().toString()
         private val WIDE = UUID.randomUUID().toString()
         private val BIGOPTS = UUID.randomUUID().toString()
