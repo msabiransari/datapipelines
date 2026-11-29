@@ -30,6 +30,18 @@ import com.fasterxml.jackson.databind.node.ObjectNode
  * - a `(not provoked every run: <reason>)` right after a code marks a code whose frame the walk's
  *   provocation produces only when a race goes one way (the reason names the race): it is counted
  *   apart, as raced, and neither its presence nor its absence fails a run.
+ * - **variants** — a payload member named by more than one span: each span is one variant, written
+ *   `name{<key>{d: v, a, b{c}}}`, whose wildcard object names exactly one member with exactly one
+ *   value (`d: v`, the discriminator; the same member in every variant, a different value in each)
+ *   and no `?` anywhere. Every value of `name` on the wire is held, ALONE, against the variant its
+ *   discriminator names, both ways: a member the variant does not name fails, a member it names and
+ *   the value lacks fails. Each variant is observed or declared (a declaration follows its span); a
+ *   discriminator value no variant names fails. The `refresh_completed` row writes its targets so:
+ *   one span per outcome.
+ *
+ * Beyond the cells, [compare] asks [DashboardErrorReferenceTerminalTargets] two things the rows alone
+ * cannot: every observed frame of E3's three failure classes is described by some row, and an error
+ * target's stage and code are those of the status frame of the same refresh and target.
  */
 internal object DashboardErrorReferenceStreamTable {
     private val HEADER = listOf("frame", "payload", "codes it can carry", "closed?", "fixed reason message")
@@ -45,8 +57,15 @@ internal object DashboardErrorReferenceStreamTable {
         val children: List<Member>?,
         val values: List<String>?,
         val declared: String? = null,
+        val variants: List<Member>? = null,
     ) {
         val wildcard: Boolean get() = name.startsWith("<")
+
+        /** A variant span's wildcard object (`name{<key>{…}}`), or null for a span of another form. */
+        val variantObject: Member? get() = children?.singleOrNull()?.takeIf { it.wildcard }
+
+        /** A variant span's discriminator: the one member of its wildcard object that names exactly one value. */
+        val discriminator: Member? get() = variantObject?.children?.singleOrNull { it.values?.size == 1 }
     }
 
     /** A code or quotation of a cell, with the reason when the reference declares it not provoked. */
@@ -85,6 +104,15 @@ internal object DashboardErrorReferenceStreamTable {
         var observed = 0
         var declared = 0
         var raced = 0
+
+        /** Values held against a variant, by `name discriminator value` — terminal targets per outcome. */
+        val variants = linkedMapOf<String, Int>()
+
+        /** Error targets whose stage and code equal their status frame's, in the same refresh. */
+        var matched = 0
+
+        /** Status-frame errors the engine's abort rule turned into an `abort` target (the refresh ended ABORTED). */
+        var normalized = 0
 
         fun item(
             seen: Boolean,
@@ -303,8 +331,42 @@ internal object DashboardErrorReferenceStreamTable {
                 }
             }
         }
-        return out
+        return grouped(at, out)
     }
+
+    /** Members named by several spans become one member whose spans are its variants (see the grammar). */
+    private fun grouped(
+        at: Int,
+        members: List<Member>,
+    ): List<Member> =
+        members.groupBy { it.name }.map { (name, spans) ->
+            if (spans.size == 1) spans.single() else variantMember(at, name, spans)
+        }
+
+    private fun variantMember(
+        at: Int,
+        name: String,
+        spans: List<Member>,
+    ): Member {
+        val keys =
+            spans.map { span ->
+                val disc = span.discriminator
+                require(disc != null && !span.optional && span.values == null) {
+                    "stream table line $at: '$name' is named by ${spans.size} spans, so each is a variant " +
+                        "`$name{<key>{discriminator: value, …}}`; this one is not: $span"
+                }
+                require(!anyOptional(span.children.orEmpty())) {
+                    "stream table line $at: a variant of '$name' names its members exactly, with no '?': $span"
+                }
+                disc
+            }
+        require(keys.map { it.name }.distinct().size == 1) { "stream table line $at: the variants of '$name' differ in discriminator" }
+        val values = keys.map { it.values.orEmpty().single() }
+        require(values.distinct().size == values.size) { "stream table line $at: two variants of '$name' share a value: $values" }
+        return Member(name, optional = false, children = null, values = null, variants = spans)
+    }
+
+    private fun anyOptional(members: List<Member>): Boolean = members.any { it.optional || anyOptional(it.children.orEmpty()) }
 
     /** `name[?][{members}][?][: A | B]` — recursive. */
     private class MemberParser(
@@ -369,6 +431,7 @@ internal object DashboardErrorReferenceStreamTable {
         frames: List<Observed>,
     ): Report {
         val report = Report()
+        DashboardErrorReferenceTerminalTargets.classes(rows, frames, report)
         rows.forEach { row ->
             val mine = frames.filter { row.describes(it) }
             if (mine.isEmpty()) {
@@ -376,9 +439,11 @@ internal object DashboardErrorReferenceStreamTable {
                 return@forEach
             }
             members(row.label(), row.payload, mine.map { it.data }, report)
+            DashboardErrorReferenceTerminalTargets.byVariant(row, mine, report)
             codes(row, mine, report)
             sentences(row, mine, report)
         }
+        DashboardErrorReferenceTerminalTargets.errorTargetsAgainstStatus(frames, report)
         return report
     }
 
@@ -403,7 +468,8 @@ internal object DashboardErrorReferenceStreamTable {
             val present = objects.mapNotNull { o -> o.get(spec.name)?.takeUnless { it.isNull } }
             val absent = objects.size - present.size
             presence("$where: member ${spec.name}", spec, present.size, absent, report)
-            if (present.isNotEmpty()) value("$where.${spec.name}", spec, present, report)
+            // a member with variants is held value by value, against the frame that carried it, by byVariant
+            if (present.isNotEmpty() && spec.variants == null) value("$where.${spec.name}", spec, present, report)
         }
     }
 
