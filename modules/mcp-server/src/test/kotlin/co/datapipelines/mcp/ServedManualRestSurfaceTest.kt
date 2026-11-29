@@ -196,6 +196,11 @@ class ServedManualRestSurfaceTest {
                     "DP-Upload-Token",
                     "the header NAME of the single-use upload capability: the ONE REST call an agent makes, audited, never a key",
                 ),
+                Allowed(
+                    "dashboards-errors",
+                    "not accepted on API-key requests",
+                    "the error reference quotes workspace.header_forbidden's wire sentence verbatim — a refusal read, no header to set",
+                ),
             )
     }
 }

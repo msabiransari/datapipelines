@@ -15,8 +15,10 @@ between versions, a relay may replace either and drop `doc_url` (D10), and nothi
 wording. This page quotes both as they are today, `<angle-bracketed>` where a variable part sits;
 in relay mode the person reads `user_message` only (D15).
 
-What fills a `<…>` part: `<id>`, `<refresh_id>`, `<version>` — an id the CALLER named; `<path>` —
-the request's own field name; `<limit>`, `<max>`, `<n>`, `<c>`, `<bytes>` — configured numbers;
+What fills a `<…>` part: `<id>`, `<refresh_id>`, `<version>`, `<workspace>` — an id or name the CALLER sent;
+`<METHOD>`, `<uri>` — the caller's own request line; `<path>` — the request's own field name;
+`<limit>`, `<max>`, `<c>`, `<max_bytes>`, `<timeout_seconds>` — configured numbers; `<bytes>`, `<n>` — a size or count measured;
+`<alg>` — the session token's own algorithm name (only a token signed with this instance's secret gets that far);
 `<kind>`, `<name>`, `<key>`, `<window>` — a kind word, an object name an author or operator chose,
 a setting key, the window's own name. Nothing else ever enters a text, a `details` value or a
 stream reason: no row, no selection, no credential, no driver message. A pinning test replays a
@@ -32,18 +34,32 @@ the handler judges anything:
 | 401 | `auth.api_key.missing` | — | no | "No credentials provided" | "You are not signed in. Sign in and try again." | operator — the relay's key is missing from its environment |
 | 401 | `auth.api_key.invalid` | — | no | "API key not recognized or revoked" | "That key is not valid. An MCP key is created on the Keys page; an API key is created there too." | operator — rotate or re-mint the key |
 | 401 | `auth.api_key.expired` | — | no | "API key past expiration" | "That key has expired. Create a new one on the Keys page." | operator |
+| 401 | `auth.principal_deactivated` | — | no | "Account deactivated" | "This account has been deactivated. Contact an administrator." | operator — the key is valid; its owner's account is not (deactivation kills every credential within one liveness window); in browser mode the session's person is deactivated or no longer exists |
+| 404 | `auth.key_workspace_inactive` | `workspace` | no | "The workspace '<name>' this key is pinned to is deactivated" | "This API key's workspace has been deactivated. Contact an administrator." | operator — the key's workspace was deactivated; a 404, not a 403, so the pinned workspace's state is not confirmed to a caller without it |
+| 503 | `auth.secret_verification.unavailable` | — | no | "Secret verification is temporarily unavailable" | "Sign-in is temporarily unavailable on our side. Try again in a moment; if it keeps happening, contact an administrator." | operator — the native Argon2 check itself failed (#847: fail-closed like `rate_limit.unavailable`; nothing is known about the credential, so the client may retry with the same one) |
 | 429 | `rate_limit.exceeded` | `limit`, `window`, `retry_after_seconds` | yes | "Per-user rate limit of <limit> requests per <window> exceeded." | "You're sending requests faster than we allow. Wait a moment and try again." | host's team — one key is one budget; pace or size it |
 | 429 | `rate_limit.unavailable` | `retry_after_seconds` | yes | "The rate limiter could not evaluate this request and refused it." | "We couldn't check your request against our limits just now, so it wasn't run. Try again shortly." | operator — the limiter's own dependency is down (fail-closed by design, 083); the 429 is shared so a `rate_limit.*` back-off needs no change |
 | 413 | `request.body_too_large` | `limit_bytes` | no | "Request body exceeded the <bytes>-byte cap; refused before any parser read it." | "That request is too large. Send less data and try again." | host's team |
-| 403 | `endpoint.key_kind_refused` | `reason: dashboard_key_off_surface \| mcp_key_off_surface \| endpoint_key_off_surface \| server_key_off_surface` | no | "A dashboard key may only call the runtime routes of the dashboards its folder bindings cover — a dashboard with no binding on any ancestor of its name is served to no one." (each kind's own sentence on its own off-surface route) | "This kind of API key can't be used here." | host's team — a `dashboard` key off the runtime routes, or another kind's key on them |
+| 403 | `endpoint.key_kind_refused` | `reason: dashboard_key_off_surface` | no | "A dashboard key may only call the runtime routes of the dashboards its folder bindings cover — a dashboard with no binding on any ancestor of its name is served to no one." | "This kind of API key can't be used here." | host's team — a `dashboard` key used off the runtime routes |
+| 403 | `endpoint.key_kind_refused` | `reason: mcp_key_off_surface` | no | "An MCP key connects an MCP client to /mcp and nothing else; REST and the UI take a signed-in session." | "This kind of API key can't be used here." | operator — the relay holds an MCP key; mint a `dashboard` key |
+| 403 | `endpoint.key_kind_refused` | `reason: endpoint_key_off_surface` | no | "An API key may only call the published endpoints it is bound to, and page the results of the executions it started, under those endpoints' paths." | "This kind of API key can't be used here." | operator — the relay holds a published-endpoint key; mint a `dashboard` key |
+| 403 | `endpoint.key_kind_refused` | `reason: server_key_off_surface` | no | "A server key may only be presented as DP-Promotion-Key on the promotion routes of a receiving deployment." | "This kind of API key can't be used here." | operator — the relay holds a promotion server key; mint a `dashboard` key |
+| 400 | `workspace.header_forbidden` | — | no | "DP-Workspace is not accepted on API-key requests; the key's workspace is pinned at issuance" | "API keys are pinned to one workspace. Remove the DP-Workspace header and try again." | host's team — the relay forwarded a `DP-Workspace` header; a key's workspace is fixed |
+| 401 | `auth.session.invalid` | — | no | "Session JWT malformed or signature invalid" / "Session token has no expiry" / "Unexpected JWT algorithm: <alg>" / "Session subject is not a person" / "Session subject no longer exists" (not provoked: only a person deleted between two reads of one request) | "Your session is no longer valid. Please sign in again." | browser mode only — the session cookie does not verify, or names a key's identity instead of a person; sign in again |
+| 401 | `auth.session.expired` | — | no | "Session JWT past its expiry" | "Your session has expired. Please sign in again." | browser mode only — sign in again |
+| 403 | `auth.csrf.invalid` | `reason: missing \| mismatch` | no | "CSRF token missing or mismatched" | "Your page is out of date. Reload it and try again." | browser mode only — a session POST without the double-submit token; a key is never asked for one |
+| 403 | `auth.password.change_required` | — | no | "Password change is required before any other operation" | "You must set a new password before continuing." | browser mode only — a password session whose person must set a new password first |
+| 404 | `workspace.not_found` | `operation` | no | "No active workspace resolved for this principal" | "We couldn't find that workspace." | browser mode only — the person is a member of no active workspace |
+| 404 | `workspace.not_found` | `workspace` | no | "Workspace '<workspace>' not found." | "We couldn't find that workspace." | browser mode only — the `DP-Workspace` switch names a workspace the person may not use (absent, foreign or deactivated: one answer) |
 | 400 | `dashboard.validation.body_invalid` | `reason: malformed_json` | no | "Request body is not valid JSON: <parser text, at most 200 characters>" (the parser's own diagnostic — it may quote a fragment of the body; a relay may replace the message per D10) | "This dashboard isn't valid yet. Every problem is listed with the field it concerns." | host's team — the body is not JSON |
 | 400 | `pipeline.execution.invalid_parameter_type` | `parameter` | no | "Parameter '<name>' is missing or not of the expected type." | "The pipeline run couldn't be completed." | host's team — the path id is not an id |
 | 405 | `pipeline.execution.aborted` | `reason: method_not_allowed`, `allowed` | no | "<METHOD> is not supported on this endpoint." (the `Allow` header lists the verbs) | "That action isn't available on this address." | host's team — the verb is wrong; the stand-in code is deliberate (§13 has no 405 row) |
 | 406 | `endpoint.not_acceptable` | `produces` | no | "This route cannot produce a representation the request's Accept header admits." | "This address can't answer in the format the request asked for." | host's team — fix the relay's `Accept` |
+| 404 | `pipeline.execution.not_found` | `reason: endpoint_not_found` | no | "No endpoint serves <METHOD> <uri>." | "We couldn't find that address." | host's team — the path is none of the four routes (a misrouted relay or a typo in the path) |
+| 500 | `pipeline.execution.aborted` | `reason: internal_error` | no | "Unexpected server error." | "Something went wrong on our side. Quote the correlation id when reporting this." | operator — the backstop for a fault no handler names; quote `correlation_id` (not provoked: an unexpected fault has no request that stages it) |
 
-An unknown path under `/api` answers `404 pipeline.execution.not_found` (`reason:
-endpoint_not_found`, "No endpoint serves <METHOD> <uri>.") — but a relay never reaches that: its
-own `proxy.not_found` refuses a misrouted call first. A 401 in browser mode ends the session
+The unknown-path 404 above echoes the caller's own method and path — but the example relay never
+reaches it: its own `proxy.not_found` refuses a misrouted call first. A 401 in browser mode ends the session
 (`host.session_ended`); in relay mode it means the RELAY's key, not the person.
 
 ## Per route — the handler's own answers
@@ -58,28 +74,34 @@ refreshes is `refresh_not_found` without `execution.read_all`.
 | config | 404 | `dashboard.not_found` | `id`, `version` | no | "The dashboard '<id>' has no version <version>." | "We couldn't find that dashboard." | host's team — a session caller naming an absent version |
 | config | 409 | `dashboard.runtime.dependency_missing` | `dependency`, `name`, `reason: not_found \| not_released \| not_read_only` | no | "A <kind> this dashboard pins no longer holds." (a gone pin, or a source a refresh may not run) / "A <kind> this dashboard pins is not released — release it first, then try this board again." | "This dashboard changed while it was open. Reload it and try again." | the dashboard's author — re-pin, release, or re-source; nothing a caller retries |
 | config | 403 | `dashboard.key.kind_refused` | `reason: version_is_session_only` | no | "A dashboard key may not name a dashboard version — the version routes are the preview page's, a session's." | "This key can't be used here." | host's team — drop the `?version=` query |
-| parameters | 400 | `dashboard.validation.body_invalid` | `path`, `reason: missing \| wrong_type \| malformed \| too_large \| unknown_value \| unexpected` | no | "The request's '<path>' is not acceptable." | "This dashboard isn't valid yet. Every problem is listed with the field it concerns." | host's team — the body is judged whole before anything is looked up |
+| parameters | 400 | `dashboard.validation.body_invalid` | `path: $ \| intent \| configuration_id \| instance_id \| selections`, `reason: missing \| wrong_type \| malformed \| too_large \| unknown_value` | no | "The request's '<path>' is not acceptable." | "This dashboard isn't valid yet. Every problem is listed with the field it concerns." | host's team — the body is judged whole before anything is looked up |
 | parameters | 409 | `dashboard.runtime.dependency_missing` | `dependency`, `name`, `reason: not_found \| not_released \| not_read_only` | no | (as config — the resolver runs before the parameters evaluation) | (as config) | (as config) |
 | parameters | 409 | `dashboard.runtime.configuration_stale` | `configuration_id` | no | "This dashboard changed while it was open. Reload it and try again." | (same sentence) | the dashboard's author changed it — reload the configuration; the client also flags `configurationStale` |
 | parameters | 404 | `dashboard.not_found` | `id` | no | "Dashboard '<id>' not found." | "We couldn't find that dashboard." | host's team |
+| parameters | 400 | `parameter.evaluate.unknown_parameter` | `unknown` (≤20 of the keys, each ≤64 characters), `count` | no | "selections names <n> key(s) that are no parameter of this set — send exactly the set's parameters." | "These parameter values couldn't be evaluated. The details say why." | host's team — the `unknown` member echoes the selection KEYS the caller sent (never their values); send exactly the set's parameters |
+| parameters | 413 | `parameter.evaluate.response_too_large` | `bytes`, `max_bytes` | no | "The evaluate response would be <bytes> bytes; the limit is <max_bytes> (datapipelines.parameters.max-evaluate-response-bytes) — lower the selectors' rows or the option caps." | "These parameter values couldn't be evaluated. The details say why." | the dashboard's author — the set's selectors answer more than the instance's response budget; lower their rows or option caps (or the operator raises the key). Nothing is truncated |
+| parameters | 504 | `parameter.evaluate.timeout` | `timeout_seconds` | no | "The evaluate did not finish within <timeout_seconds> s (datapipelines.parameters.evaluate-timeout-seconds)." | "These parameter values couldn't be evaluated. The details say why." | operator or author — a selector outlived the evaluate deadline (not provoked: the deadline is reached only by a selector queue held past it, a race against the selector's own statement timeout, and the key is instance-wide) |
 | refresh | 403 | `dashboard.key.kind_refused` | `reason: version_is_session_only` | no | (as config) | "This key can't be used here." | host's team |
-| refresh | 429 | `rate_limit.exceeded` | `limit`, `window: concurrent_streams` | yes | "Per-user limit of <max> concurrent execution streams reached." | "You're sending requests faster than we allow. Wait a moment and try again." | host's team — close a stream first; one key's every visitor shares the cap |
-| refresh | 400 | `dashboard.validation.body_invalid` | `path: refresh_id`, `reason: reused \| malformed` | no | "The request's 'refresh_id' is not acceptable." | "This dashboard isn't valid yet. Every problem is listed with the field it concerns." | host's team — a refresh id is single-use even for a failed start; mint a new one |
+| refresh | 429 | `rate_limit.exceeded` | `limit`, `window: concurrent_streams` | no | "Per-user limit of <max> concurrent execution streams reached." | "You're sending requests faster than we allow. Wait a moment and try again." | host's team — close a stream first; one key's every visitor shares the cap |
+| refresh | 400 | `dashboard.validation.body_invalid` | `path: refresh_id`, `reason: missing \| wrong_type \| malformed \| reused` | no | "The request's 'refresh_id' is not acceptable." | "This dashboard isn't valid yet. Every problem is listed with the field it concerns." | host's team — a refresh id is single-use even for a failed start; mint a new one |
 | refresh | 404 | `dashboard.not_found` | `id` | no | "Dashboard '<id>' not found." | "We couldn't find that dashboard." | host's team |
 | refresh | 409 | `dashboard.runtime.configuration_stale` | `configuration_id` | no | (as parameters) | (same sentence) | reload |
 | refresh | 400 | `dashboard.validation.body_invalid` | `path: selections`, `reason: selections_invalid`, `parameters` (≤20 names) | no | "The selections are not valid for this dashboard's parameters." | "This dashboard isn't valid yet. Every problem is listed with the field it concerns." | host's team — re-fetch the parameter state and re-validate |
-| refresh | 400 | `dashboard.validation.body_invalid` | (path, reason — the scope/targets shape) | no | "The request's '<path>' is not acceptable." | "This dashboard isn't valid yet. Every problem is listed with the field it concerns." | host's team — `scope` and `targets` disagree |
+| refresh | 400 | `parameter.evaluate.unknown_parameter` | `unknown` (≤20 of the keys, each ≤64 characters), `count` | no | (as parameters) | (as parameters) | host's team — a refresh evaluates its selections first; the same refusal as the parameters route |
+| refresh | 413 | `parameter.evaluate.response_too_large` | `bytes`, `max_bytes` | no | "The evaluate response would be <bytes> bytes; the limit is <max_bytes> (datapipelines.parameters.max-evaluate-response-bytes) — lower the selectors' rows or the option caps." | "These parameter values couldn't be evaluated. The details say why." | the author — a refresh evaluates the selections first; same budget as the parameters route |
+| refresh | 504 | `parameter.evaluate.timeout` | `timeout_seconds` | no | "The evaluate did not finish within <timeout_seconds> s (datapipelines.parameters.evaluate-timeout-seconds)." | "These parameter values couldn't be evaluated. The details say why." | operator or author (not provoked: as the parameters row) |
+| refresh | 400 | `dashboard.validation.body_invalid` | `path: $ \| parameter_revision \| scope \| selections \| configuration_id \| instance_id \| targets`, `reason: missing \| wrong_type \| malformed \| too_large \| unknown_value \| unexpected` | no | "The request's '<path>' is not acceptable." | "This dashboard isn't valid yet. Every problem is listed with the field it concerns." | host's team — the body is judged whole, field by field in this order, before anything is looked up; `targets` must be empty when `scope` is `all` (`$` — the body is not an object) |
 | refresh | 400 | `dashboard.validation.empty_targets` | `field: targets` | no | "A refresh with scope 'targets' must name at least one visualization." | "This dashboard isn't valid yet. Every problem is listed with the field it concerns." | host's team |
 | refresh | 400 | `dashboard.validation.target_not_visualization` | `field: targets`, `name` (≤120 chars) | no | "A refresh target must be a visualization occurrence of this dashboard." | "This dashboard isn't valid yet. Every problem is listed with the field it concerns." | host's team — a target names no occurrence of this board |
 | refresh | 409 | `dashboard.runtime.dependency_missing` | (as config) | no | (as config) | "This dashboard changed while it was open. Reload it and try again." | the author |
-| refresh | 429 | `dashboard.refresh.saturated` | `retry_after_seconds`, `reason: busy` | yes | "This instance has no room for another refresh right now. Try again shortly." | "This dashboard couldn't be refreshed right now. Try again in a moment." | operator — room frees itself; retry after `Retry-After` (only this row and the two 429s above set the header) |
-| refresh | 429 | `dashboard.refresh.saturated` | `+ reason: never_admissible`, `invocations`, `ceiling`, `key` | yes | "This dashboard needs <n> distinct executions per refresh, and this instance admits at most <c> (<key>). It is never admissible here until an operator raises that setting." | "This dashboard couldn't be refreshed right now. Try again in a moment." | operator — DO NOT retry; raise the named setting. The client offers no Retry on this one |
-| abort | 400 | `dashboard.validation.body_invalid` | `path`, `reason: missing` | no | "The request's 'instance_id' is not acceptable." | "This dashboard isn't valid yet. Every problem is listed with the field it concerns." | host's team — `instance_id` is required |
+| refresh | 429 | `dashboard.refresh.saturated` | `retry_after_seconds`, `reason: busy` | yes | "This instance has no room for another refresh right now. Try again shortly." | "This dashboard couldn't be refreshed right now. Try again in a moment." | operator — room frees itself; retry after `Retry-After` (only the two saturated rows and Table A's two 429s set the header; the stream-cap 429 does not, see #1160) |
+| refresh | 429 | `dashboard.refresh.saturated` | `retry_after_seconds`, `reason: never_admissible`, `invocations`, `ceiling`, `key` | yes | "This dashboard needs <n> distinct executions per refresh, and this instance admits at most <c> (<key>). It is never admissible here until an operator raises that setting." | "This dashboard couldn't be refreshed right now. Try again in a moment." | operator — DO NOT retry; raise the named setting. The client offers no Retry on this one |
+| abort | 400 | `dashboard.validation.body_invalid` | `path: $ \| instance_id`, `reason: missing \| wrong_type \| malformed` | no | "The request's '<path>' is not acceptable." | "This dashboard isn't valid yet. Every problem is listed with the field it concerns." | host's team — `instance_id` is required |
 | abort | 404 | `dashboard.refresh.not_found` | `refresh_id` | no | "Refresh '<refresh_id>' not found." | "This dashboard couldn't be refreshed right now. Try again in a moment." | nothing — the refresh already ended, never started, or is another caller's |
 | abort | 404 | `dashboard.not_found` | `id`, `version` | no | "The dashboard '<id>' has no version <version>." | "We couldn't find that dashboard." | host's team — the preview page named a version that no longer serves; re-open it from the list |
 
 
-A failed parameter evaluation is not an HTTP error on `POST /runtime/parameters`: the answer is `200` with `valid: false` and each parameter's own error list — the client renders those inline. The 400 above is the route's BODY shape refusals (`intent`, `configuration_id`, `instance_id`, `selections`).
+A parameter that fails to evaluate is not an HTTP error on `POST /runtime/parameters`: the answer is `200` with `valid: false` and each parameter's own `state.errors` (`parameter.evaluate.*` codes such as `required_missing` or `selectors_saturated`, and `pipeline.execution.datasource_unreachable`) — the client renders those inline. Only the WHOLE evaluation fails as HTTP: the unknown-key 400, the 413 and the 504 rows above. The 400 above is the route's BODY shape refusals (`intent`, `configuration_id`, `instance_id`, `selections`).
 The refresh reads (`GET /refreshes`, `GET /refreshes/{id}`) answer only the 404s and the
 pre-handler table above.
 
@@ -165,21 +187,32 @@ codes, before or without the upstream ever being asked:
   `dashboard.authoring.*`, `dashboard.binding.*` — the runtime routes never author; they answer
   through the resolver only. `dashboard.key.kind_refused` reaches a runtime caller only as
   `version_is_session_only`; off-surface it is `endpoint.key_kind_refused`.
-- The auth families beyond the key's 401s — `auth.login.*`, `auth.csrf.*`, `auth.role_required`,
-  key-minting, promotion — those surfaces are the app's own, not the runtime's. `auth.session.*`
-  reaches a runtime caller in browser mode; a relay's key never sessions.
+- `auth.role_required` and `auth.key_issuer_role_lost`: every member role and the `dashboard` key
+  role hold `dashboard.execute`, and every other key kind is refused by kind first.
+  `auth.permission.undeclared`: the four routes declare their permission (a build guard holds it).
+- Sign-in, key minting and promotion codes (`auth.login.*`, `auth.api_key.expiry_invalid`,
+  `auth.key_name_taken`, `auth.promotion.key_invalid`) — the app's own surfaces, not these routes.
 - The mcp surface's own codes, and `docs_get` errors — different surfaces entirely.
 - `pipeline.script.*` and the execution/node families reach a caller ONLY inside
   `source_failed`/`visualization_status` reason fields — never as an HTTP status on these routes
-  (the delegated act runs without a second authorization event; a failure of the launch itself is
-  the closed set in `source_failed` above).
+  (the delegated act runs without a second authorization event; the launch's own codes are the
+  ones named in `source_failed` above).
+- `workspace.membership_required`: a principal with no workspace is refused first, by the
+  permission check, as the `workspace.not_found` row above — before any handler asks.
+- The other route families' malformed-body codes (`template.*`, `datasource.*`, `endpoint.*`,
+  `visualization.*`, `parameter.validation.*`) and the screenshot upload cap
+  (`visualization.test.screenshot_too_large`): the same filter and advice answer them only under
+  their own route prefixes; these four routes get `dashboard.validation.body_invalid` and
+  `request.body_too_large`.
 
 ## Both directions, held by tests
 
 Forward: `DashboardErrorReferenceE2eTest` walks this page's tables against a running instance —
-every row it names is provoked and its status, code, `details` members and both texts compared
-against the table, with a marker-bearing board asserting no text ever carries a row, a selection
-or a credential; rows it cannot stage name the sibling test that proves them. Backward:
-`DashboardErrorReferenceCoverageTest` scans this page — every code the runtime's code, the
-client's script and the example relay can produce has a row here or a place in the list above,
-with the reason; a code added later without either fails by its name.
+every row is provoked and its status, code, `details` members, `Retry-After` and both texts
+compared against that row and no other, each quoted variant of a row observed at least once, with
+a marker-bearing board asserting no text ever carries a row, a selection or a credential. A row
+the walk cannot stage says `not provoked:` and why; at least four rows in five must be provoked.
+Backward: `DashboardErrorReferenceCoverageTest` derives the codes the routes' filters, entry
+point, interceptors, handlers and stream code can produce from their own call sites, plus the
+client's script and the example relay — each has a row here or a reason in the list above; a
+code added later without either fails by its name.

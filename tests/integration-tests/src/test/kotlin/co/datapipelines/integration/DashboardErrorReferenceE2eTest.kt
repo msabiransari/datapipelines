@@ -11,6 +11,7 @@ import io.kotest.matchers.collections.shouldContain
 import io.kotest.matchers.ints.shouldBeGreaterThan
 import io.kotest.matchers.ints.shouldBeGreaterThanOrEqual
 import io.kotest.matchers.longs.shouldBeGreaterThan
+import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldNotContain
@@ -35,12 +36,19 @@ import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
+import java.security.SecureRandom
 import java.sql.DriverManager
 import java.time.Instant
+import java.util.Base64
 import java.util.UUID
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
+import javax.crypto.Mac
+import javax.crypto.spec.SecretKeySpec
+
+/** The per-minute budget this suite configures — one constant for the annotation below and the throttled key. */
+private const val PER_MINUTE = 1_000_000
 
 /**
  * E7 of the dashboard-embedding record, forward direction: the served error reference
@@ -48,8 +56,13 @@ import java.util.concurrent.TimeUnit
  * provokes every row of its two HTTP tables against a running instance and compares the answer
  * with the row: status, `error.code`, the `details` members (as a SET, both directions), the
  * Retry-After column, and both quoted texts with their `<placeholder>` parts substituted by the
- * values this walk supplied. Rows the walk cannot stage name the sibling test that proves them;
- * the failure frames inside the stream are compared against the stream table's fixed sentences;
+ * values this walk supplied. Rows sharing a table, route, status and code never credit one another:
+ * each answer must match exactly ONE row completely, and the message variant it matched is recorded
+ * against that row. A row or variant the walk cannot stage carries `(not provoked: <why>)` in the
+ * reference itself; the floor test fails on any row neither provoked nor declared, on any declared
+ * one the walk DID provoke, and below four provoked rows in five, overall and per table — the counts
+ * are computed and printed, never narrated. No row is proved by naming another test.
+ * The failure frames inside the stream are compared against the stream table's fixed sentences;
  * and a marker-bearing board asserts D5 — no row, no selection value, no credential ever
  * surfaces in any refusal or failure frame.
  *
@@ -66,7 +79,7 @@ import java.util.concurrent.TimeUnit
     webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
     properties = [
         "datapipelines.rate-limit.requests-per-second=100000",
-        "datapipelines.rate-limit.requests-per-minute=1000000",
+        "datapipelines.rate-limit.requests-per-minute=$PER_MINUTE",
     ],
 )
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
@@ -91,7 +104,19 @@ class DashboardErrorReferenceE2eTest {
         val retry: Boolean,
         val messageCell: String,
         val userCell: String,
-        val at: Int, // the doc line, so a failure names the row
+        val whoCell: String,
+        val at: Int, // the doc line — the row's identity, so a failure names the row
+    ) {
+        /** The row says, in its last column, why the walk cannot stage it. */
+        val declared: Boolean get() = NOT_PROVOKED in whoCell
+
+        fun label(): String = "line $at: ${route ?: "(any)"} $status $code"
+    }
+
+    /** One quoted variant of a text cell; [declared] when the reference marks it `(not provoked: …)` right after it. */
+    private data class Variant(
+        val text: String,
+        val declared: Boolean,
     )
 
     private fun reference(): String {
@@ -145,111 +170,104 @@ class DashboardErrorReferenceE2eTest {
             }
             if (table == null || c.all { it.matches(Regex("-+")) }) return@forEachIndexed
             if (table == "any") {
-                rows += Row("any", null, c[0].toInt(), codeOf(c[1]), c[2], c[3] == "yes", c[4], c[5], i + 1)
+                rows += Row("any", null, c[0].toInt(), codeOf(c[1]), c[2], c[3] == "yes", c[4], c[5], c[6], i + 1)
             } else if (table == "route") {
-                rows += Row("route", c[0], c[1].toInt(), codeOf(c[2]), c[3], c[4] == "yes", c[5], c[6], i + 1)
+                rows += Row("route", c[0], c[1].toInt(), codeOf(c[2]), c[3], c[4] == "yes", c[5], c[6], c[7], i + 1)
             }
         }
         withClue("the reference's two HTTP tables parsed") { rows.size shouldBeGreaterThanOrEqual 30 }
         return rows
     }
 
-    private fun docRow(
-        table: String,
-        route: String?,
-        status: Int,
-        code: String,
-        message: String? = null,
-        vars: Map<String, String> = emptyMap(),
-    ): Row? {
-        val candidates = docRows.filter { it.table == table && it.route == route && it.status == status && it.code == code }
-        // Two rows of one route can share status and code — the config 404s differ only by their
-        // sentence; prefer the row whose substituted message IS the message this walk received.
-        return candidates.firstOrNull { row ->
-            message != null &&
-                quoted(row.messageCell).any { raw ->
-                    runCatching { substitute(raw, vars, "") == message }.getOrDefault(false)
-                }
-        } ?: candidates.firstOrNull()
-    }
+    private val httpRows: List<Row> get() = docRows.filter { it.table == "any" || it.table == "route" }
 
+    /** The ONE row a cross-reference names — a reference that matches none or several is a doc defect. */
     private fun docRowOr(
         table: String,
         route: String,
         status: Int,
         code: String,
-    ): Row = docRow(table, route, status, code) ?: fail("no $route row for $code $status — the doc's line for it")
+    ): Row {
+        val candidates = docRows.filter { it.table == table && it.route == route && it.status == status && it.code == code }
+        return candidates.singleOrNull()
+            ?: fail("a cross-reference must name exactly one $route row for $code $status; it names ${candidates.map { it.at }}")
+    }
 
-    /** The quoted variants of a cell — `"…"` segments, in order. */
-    private fun quoted(cell: String): List<String> = Regex("\"([^\"]+)\"").findAll(cell).map { it.groupValues[1] }.toList()
+    /**
+     * The quoted variants of a cell — `"…"` segments, in order — each with whether the text right
+     * after it (up to the next quote) opens with `(not provoked:`.
+     */
+    private fun variants(cell: String): List<Variant> =
+        Regex("\"([^\"]+)\"([^\"]*)")
+            .findAll(cell)
+            .map { Variant(it.groupValues[1], it.groupValues[2].trimStart().startsWith(NOT_PROVOKED)) }
+            .toList()
+
+    /** The placeholders of [variant] this walk supplied no value for (empty when every one is supplied). */
+    private fun unsupplied(
+        variant: String,
+        vars: Map<String, String>,
+    ): List<String> =
+        PLACEHOLDER
+            .findAll(variant)
+            .map { it.groupValues[1] }
+            .filter { it !in vars }
+            .toList()
 
     /** Replace every single-word `<placeholder>` with the value this walk supplied for it. */
     private fun substitute(
         variant: String,
         vars: Map<String, String>,
-        where: String,
-    ): String {
-        val missing = Regex("<([A-Za-z_]+)>").findAll(variant).map { it.groupValues[1] }.filter { it !in vars }
-        withClue("$where: the row names a placeholder this walk does not supply a value for") {
-            missing.toList() shouldBe emptyList()
-        }
-        return Regex("<([A-Za-z_]+)>").replace(variant) { vars[it.groupValues[1]]!! }
-    }
+    ): String = PLACEHOLDER.replace(variant) { vars.getValue(it.groupValues[1]) }
 
     /**
      * A cell that refers to another row's cell — `(as config)`, `(as parameters)`, `(same as
-     * above)` — resolves to that row's own cell of the same kind. The reference states these
-     * once instead of repeating a sentence; the walk resolves them exactly.
+     * above)`, `(same sentence)` — resolves to that row's own cell of the same kind. The reference
+     * states these once instead of repeating a sentence; the walk resolves them exactly, and a
+     * reference that names no single row fails.
      */
     private fun resolveCell(
-        cell: String,
         row: Row,
         kind: String, // "message" or "user"
     ): String {
+        val cell = if (kind == "message") row.messageCell else row.userCell
         if (!cell.startsWith("(")) return cell
-        val target: Row? =
+        if (kind == "user" && cell.startsWith("(same sentence)")) return resolveCell(row, "message")
+        val target: Row =
             when {
                 cell.contains("as config") -> {
-                    docRow("route", "config", row.status, row.code)
+                    docRowOr("route", "config", row.status, row.code)
                 }
 
                 cell.contains("as parameters") -> {
-                    docRow("route", "parameters", row.status, row.code)
+                    docRowOr("route", "parameters", row.status, row.code)
                 }
 
                 cell.contains("same as above") || cell == "(same)" -> {
-                    docRows
-                        .filter { it.table == row.table }
-                        .takeWhile { it !== row }
-                        .lastOrNull()
+                    docRows.filter { it.table == row.table }.takeWhile { it !== row }.lastOrNull()
+                        ?: fail("${row.label()}: '(same as above)' with no row above")
                 }
 
                 else -> {
-                    null
+                    fail("${row.label()}: unresolvable cell reference '$cell' (kind=$kind)")
                 }
             }
-        return target?.let { resolveCell(it.cell(kind), it, kind) }
-            ?: fail("line ${row.at}: unresolvable cell reference '$cell' (kind=$kind)")
+        return resolveCell(target, kind)
     }
-
-    private fun Row.cell(kind: String): String = if (kind == "message") messageCell else userCell
 
     /**
      * The details members a row claims: a map name → (null: presence, String: exact value,
-     * Set<String>: one of these alternatives). `(as config)` resolves to that row's members;
-     * the scope/targets annotation is the open path+reason pair.
+     * Set<String>: one of these alternatives), one per backticked segment of the cell; `(as
+     * config)` resolves to that row's members.
      */
     private fun docMembers(row: Row): Map<String, Any?> {
         var cell = row.detailsCell
         if (cell.startsWith("(") && cell.contains("as config")) cell = docRowOr("route", "config", row.status, row.code).detailsCell
         if (cell == "—") return emptyMap()
-        if (cell.startsWith("(") && cell.contains("path, reason")) return mapOf("path" to null, "reason" to null)
-        return cell
-            .split(", ")
-            .map { raw ->
-                var token = raw
-                if (token.startsWith("+ ")) token = token.removePrefix("+ ")
-                token = token.replace(Regex(" \\([^)]*\\)$"), "").trim('`')
+        return Regex("`([^`]+)`")
+            .findAll(cell)
+            .map { it.groupValues[1] }
+            .associate { token ->
                 if (!token.contains(":")) {
                     token to null
                 } else {
@@ -257,7 +275,7 @@ class DashboardErrorReferenceE2eTest {
                     val value = token.substringAfter(":").trim()
                     if (value.contains("|")) name to value.split("|").map { it.trim() }.toSet() else name to value
                 }
-            }.toMap()
+            }
     }
 
     // ------------------------------------------------------------------ the walk's bookkeeping
@@ -268,24 +286,93 @@ class DashboardErrorReferenceE2eTest {
     /** Every failure-frame text the streams produced — the D5 scan reads these too. */
     private val failureTexts = CopyOnWriteArrayList<String>()
 
-    private val provoked = mutableMapOf<String, String>() // rowKey -> where
+    /** Row identity (its doc line) → the indices of its message variants this walk observed on the wire. */
+    private val observed = mutableMapOf<Int, MutableSet<Int>>()
 
-    /** Rows the walk cannot stage, with the sibling test that proves them. */
-    private val provedElsewhere =
-        mapOf(
-            "rate_limit.exceeded" to "PerUserRateLimitE2eTest (any-route row) and CrossFamilySseCapE2eTest (the stream cap row)",
-            "dashboard.refresh.saturated" to "DashboardRuntimeE2eTest (saturation, both reasons)",
-        )
+    /** What one wire refusal carried — the side [mismatches] compares a row against. */
+    private data class Wire(
+        val message: String,
+        val user: String,
+        val retry: Boolean,
+        val details: JsonNode,
+    )
 
     /**
-     * THE comparison: the wire refusal against the reference's row for it. Every part is checked
-     * on BOTH sides — the wire's status/code/message/user/details/Retry-After against the
-     * expected texts, and the row's quoted variants, placeholder vocabulary, member set and
-     * retry column against the wire — so a doc edit and a handler drift both go red here.
-     * The parameter list, length and branching are the comparison itself — every member of
-     * both sides asserted in one place — so splitting it would only scatter the same members.
+     * Why [row] does NOT describe [wire] (empty: it does), and the index of the message variant
+     * that matched. Every part is compared: the message variants (exact after substitution, or the
+     * text before the first open placeholder when [prefixOnly]), the user text, the Retry-After
+     * column, the details member SET in both directions, and each member's documented value.
      */
-    @Suppress("LongParameterList", "LongMethod", "CyclomaticComplexMethod")
+    @Suppress("CyclomaticComplexMethod") // one branch per compared part — the comparison itself
+    private fun mismatches(
+        row: Row,
+        wire: Wire,
+        vars: Map<String, String>,
+        prefixOnly: Boolean,
+    ): Pair<Int?, List<String>> {
+        val out = mutableListOf<String>()
+        val messageVariants = variants(resolveCell(row, "message"))
+        if (messageVariants.isEmpty()) out += "the message cell quotes nothing"
+        val index =
+            messageVariants.indexOfFirst { v ->
+                if (prefixOnly) {
+                    val prefix = v.text.substringBefore('<')
+                    prefix.isNotBlank() && wire.message.startsWith(prefix)
+                } else {
+                    unsupplied(v.text, vars).isEmpty() && substitute(v.text, vars) == wire.message
+                }
+            }
+        if (index < 0) {
+            val open = messageVariants.flatMap { unsupplied(it.text, vars) }.distinct()
+            out += "message '${wire.message}' is none of ${messageVariants.map { it.text }}" +
+                if (open.isEmpty() || prefixOnly) "" else " (placeholders this walk did not supply: $open)"
+        }
+        val userVariants = variants(resolveCell(row, "user"))
+        if (userVariants.none { unsupplied(it.text, vars).isEmpty() && substitute(it.text, vars) == wire.user }) {
+            out += "user_message '${wire.user}' is none of ${userVariants.map { it.text }}"
+        }
+        if (row.retry !=
+            wire.retry
+        ) {
+            out +=
+                "Retry-After: the row says ${if (row.retry) "yes" else "no"}, the wire ${if (wire.retry) "sent one" else "sent none"}"
+        }
+        val members = docMembers(row)
+        val wireKeys =
+            wire.details
+                .fieldNames()
+                .asSequence()
+                .toSet()
+        if (wireKeys != members.keys) out += "details members: the row lists ${members.keys}, the wire sent $wireKeys"
+        members.forEach { (name, expected) ->
+            val value = wire.details.get(name)?.takeUnless { it.isNull }
+            when {
+                value == null -> {
+                    out += "details.$name is absent or null"
+                }
+
+                expected is String && value.asText() != expected -> {
+                    out += "details.$name is '${value.asText()}', the row says '$expected'"
+                }
+
+                expected is Set<*> && value.asText() !in expected -> {
+                    out +=
+                        "details.$name is '${value.asText()}', the row says one of $expected"
+                }
+            }
+        }
+        return (index.takeIf { it >= 0 }) to out
+    }
+
+    /**
+     * THE comparison: the wire refusal against the reference. Among the rows that share its table,
+     * route, status and code, exactly ONE must describe the answer completely — so rows that share
+     * route/status/code can never credit one another, and the variant it matched is recorded
+     * against that row alone. None → the failure names the closest row's every mismatch and its
+     * doc line; several → the rows are indistinguishable, a doc defect. The call site's own
+     * [message], [user] and [details] are this walk's independent expectation of the same wire.
+     */
+    @Suppress("LongParameterList", "CyclomaticComplexMethod") // the comparison's parts — every member of both sides in one place
     private fun refuse(
         where: String,
         response: Response,
@@ -297,103 +384,51 @@ class DashboardErrorReferenceE2eTest {
         user: String,
         vars: Map<String, String> = emptyMap(),
         details: Map<String, Any?> = emptyMap(),
-        retryAfter: Boolean = false,
         prefixOnly: Boolean = false, // the malformed row: the parser's own text follows the prefix
-        loose: Boolean = false, // the row is provoked but only its code is pinned (another kind's own sentence)
     ): JsonNode {
         answerBodies += response.asString()
         withClue("$where: status") { response.statusCode shouldBe status }
         val error = mapper.readTree(response.asString())["error"] ?: fail("$where: no error envelope")
         withClue("$where: error.code") { error["code"].asText() shouldBe code }
-
-        val row =
-            docRow(table, route, status, code, message, vars)
-                ?: fail("$where: the reference has no row for code=$code status=$status route=${route ?: "(any)"}")
-        val rowKey = "$table|$route|$status|$code"
-        provoked[rowKey] = where
-
-        if (prefixOnly) {
-            withClue("$where: message prefix") { error["message"].asText() shouldStartWith message }
-        } else if (!loose) {
-            withClue("$where: message") { error["message"].asText() shouldBe message }
+        val wire =
+            Wire(
+                error["message"].asText(),
+                error["user_message"].asText(),
+                response.header("Retry-After") != null,
+                error["details"]?.takeUnless { it.isNull } ?: mapper.createObjectNode(),
+            )
+        withClue("$where: message (this walk's own expectation)") {
+            if (prefixOnly) wire.message shouldStartWith message else wire.message shouldBe message
         }
-        if (!loose) {
-            withClue("$where: user_message") { error["user_message"].asText() shouldBe user }
+        withClue("$where: user_message (this walk's own expectation)") { wire.user shouldBe user }
+
+        val candidates = docRows.filter { it.table == table && it.route == route && it.status == status && it.code == code }
+        if (candidates.isEmpty()) fail("$where: the reference has no row for code=$code status=$status route=${route ?: "(any)"}")
+        val verdicts = candidates.map { row -> row to mismatches(row, wire, vars, prefixOnly) }
+        val matching = verdicts.filter { it.second.second.isEmpty() }
+        if (matching.isEmpty()) {
+            val (closest, verdict) = verdicts.minBy { it.second.second.size }
+            fail("$where: no row describes the wire answer; the closest, ${closest.label()}, differs: ${verdict.second.joinToString("; ")}")
         }
+        if (matching.size > 1) fail("$where: indistinguishable rows all describe one answer: ${matching.map { it.first.label() }}")
+        val (row, verdict) = matching.single()
+        observed.getOrPut(row.at) { mutableSetOf() } += requireNotNull(verdict.first) { "a matching row matched a variant" }
 
-        withClue("$where: Retry-After (row at line ${row.at} says ${if (row.retry) "yes" else "no"})") {
-            (response.header("Retry-After") != null) shouldBe (row.retry || retryAfter)
-        }
-        if (retryAfter) {
-            withClue("$where: Retry-After parses as seconds") { response.header("Retry-After")!!.toLong() shouldBeGreaterThan 0L }
-        }
-
-        if (!loose) {
-            val messageCell = resolveCell(row.messageCell, row, "message")
-            val variants = quoted(messageCell).ifEmpty { listOf(messageCell) }
-            val substituted = variants.map { substitute(it, vars, "$where (message row at line ${row.at})") }
-            if (prefixOnly) {
-                withClue("$where: the row's variant carries the quoted prefix (line ${row.at})") {
-                    substituted.any { it.startsWith(message) } shouldBe true
-                }
-            } else {
-                withClue("$where: the row's message variants (line ${row.at}): $substituted") {
-                    substituted.any { it == message } shouldBe true
-                }
-            }
-
-            val userCell =
-                if (row.userCell.startsWith("(same sentence)")) messageCell else resolveCell(row.userCell, row, "user")
-            val userVariants = quoted(userCell).ifEmpty { listOf(userCell) }
-            if (!row.userCell.startsWith("(") || row.userCell.startsWith("(same sentence)")) {
-                val subs = userVariants.map { substitute(it, vars, "$where (user_message row at line ${row.at})") }
-                withClue("$where: the row's user_message (line ${row.at}): $subs") { subs.any { it == user } shouldBe true }
-            }
-        }
-
-        val members = docMembers(row)
-        val wire = error["details"] ?: mapper.createObjectNode()
-        val wireKeys = wire.fieldNames().asSequence().toSet()
-        withClue("$where: details members — the row at line ${row.at} lists ${members.keys}, the wire sent $wireKeys") {
-            wireKeys shouldBe members.keys
-        }
-        members.forEach { (name, expected) ->
-            val value = wire.get(name)
-            withClue("$where: details.$name is present") { (value == null || value.isNull) shouldBe false }
-            when (expected) {
-                is String -> {
-                    withClue("$where: details.$name == '$expected'") {
-                        (value == null || value.isNull || value.asText() != expected) shouldBe false
-                    }
-                }
-
-                is Set<*> -> {
-                    withClue("$where: details.$name in $expected") {
-                        (value == null || value.isNull || !expected.contains(value.asText())) shouldBe false
-                    }
-                }
-
-                else -> {}
+        if (wire.retry) {
+            withClue("$where: Retry-After parses as whole seconds > 0") {
+                response.header("Retry-After").toLong() shouldBeGreaterThan 0L
             }
         }
         details.forEach { (name, expected) ->
-            when (expected) {
-                is String -> {
-                    withClue("$where: details.$name (this walk's own expectation)") {
-                        wire.path(name).asText() shouldBe expected
-                    }
+            withClue("$where: details.$name (this walk's own expectation)") {
+                when (expected) {
+                    is Int -> wire.details.path(name).asInt() shouldBe expected
+                    is List<*> -> wire.details.path(name).map { it.asText() } shouldBe expected
+                    else -> wire.details.path(name).asText() shouldBe expected.toString()
                 }
-
-                is Int -> {
-                    withClue("$where: details.$name (this walk's own expectation)") {
-                        wire.path(name).asInt() shouldBe expected
-                    }
-                }
-
-                else -> {}
             }
         }
-        return wire
+        return wire.details
     }
 
     // ------------------------------------------------------------------ requests
@@ -438,6 +473,37 @@ class DashboardErrorReferenceE2eTest {
             .post(path)
 
     private fun uuid(): String = UUID.randomUUID().toString()
+
+    private fun config(dashboard: String): String = "/api/v1/dashboards/$dashboard/runtime/config"
+
+    /**
+     * A session token signed by hand with this suite's secret — for the shapes the shared helper
+     * never makes: another HMAC algorithm, no expiry, an expiry in the past.
+     */
+    private fun handMinted(
+        subject: String,
+        alg: String = "HS256",
+        expiresAt: Long? = Instant.now().epochSecond + HOUR,
+    ): String {
+        val jca = mapOf("HS256" to "HmacSHA256", "HS512" to "HmacSHA512").getValue(alg)
+        val header = b64("""{"alg":"$alg","typ":"JWT"}""".toByteArray())
+        val expiry = expiresAt?.let { ""","exp":$it""" }.orEmpty()
+        val payload =
+            b64(
+                (
+                    """{"sub":"$subject","email":"viewer@dberr.test","name":"E2E User","iss":"datapipelines",""" +
+                        """"iat":${Instant.now().epochSecond - 2 * HOUR}$expiry,"active_workspace":"$WORKSPACE"}"""
+                ).toByteArray(),
+            )
+        val signature =
+            Mac.getInstance(jca).run {
+                init(SecretKeySpec(Base64.getDecoder().decode(E2E_SECRET), jca))
+                b64(doFinal("$header.$payload".toByteArray()))
+            }
+        return "$header.$payload.$signature"
+    }
+
+    private fun b64(bytes: ByteArray): String = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
 
     // ------------------------------------------------------------------ the stream
 
@@ -503,15 +569,27 @@ class DashboardErrorReferenceE2eTest {
             .POST(HttpRequest.BodyPublishers.ofString(body))
             .build()
 
+    /**
+     * Opens a refresh stream. A finished refresh's stream still counts against the per-person cap until
+     * the registry's next heartbeat tick drops it (RefreshStreamRegistry keeps it for the tick to
+     * decide), and this suite's cap is two — so a stream-cap 429 is waited out for a few ticks. The
+     * cap is judged before the refresh id is taken, so the same body is sent again. The walk's own
+     * stream-cap provocation never comes through here.
+     */
     private fun openRefresh(
         dashboard: String,
         session: String,
         body: String,
     ): LiveRefresh {
         val refreshId = mapper.readTree(body)["refresh_id"].asText()
-        val response = http.send(refreshRequest(dashboard, session, body), HttpResponse.BodyHandlers.ofInputStream())
-        if (response.statusCode() != 200) error("status ${response.statusCode()}: ${response.body().readNBytes(600).decodeToString()}")
-        return LiveRefresh(refreshId, response)
+        repeat(STREAM_TICK_ATTEMPTS) {
+            val response = http.send(refreshRequest(dashboard, session, body), HttpResponse.BodyHandlers.ofInputStream())
+            if (response.statusCode() == 200) return LiveRefresh(refreshId, response)
+            val text = response.body().readNBytes(CLUE_CHARS).decodeToString()
+            if (response.statusCode() != 429 || "concurrent_streams" !in text) error("status ${response.statusCode()}: $text")
+            Thread.sleep(STREAM_TICK_PAUSE_MILLIS)
+        }
+        error("the stream cap never admitted refresh $refreshId after $STREAM_TICK_ATTEMPTS heartbeat ticks")
     }
 
     private fun refresh(
@@ -614,38 +692,98 @@ class DashboardErrorReferenceE2eTest {
             "API key past expiration",
             "That key has expired. Create a new one on the Keys page.",
         )
-        // 403 — a dashboard key off the runtime routes
-        val offSurface = get("/api/v1/pipelines", key = KEY.plaintext)
-        val offDetails =
+        // 403 — a key of each kind off its surface: the dashboard key off the runtime routes, and
+        // the three other kinds ON them. One row per kind, each told apart by its details.reason.
+        val kindUser = "This kind of API key can't be used here."
+        listOf(
+            Triple("dashboard key off the runtime routes", get("/api/v1/pipelines", key = KEY.plaintext), "dashboard_key_off_surface"),
+            Triple("mcp key on the runtime routes", get(config(ERROR), key = MCP_KEY.plaintext), "mcp_key_off_surface"),
+            Triple("endpoint key on the runtime routes", get(config(ERROR), key = ENDPOINT_KEY.plaintext), "endpoint_key_off_surface"),
+            Triple("server key on the runtime routes", get(config(ERROR), key = SERVER_KEY.plaintext), "server_key_off_surface"),
+        ).forEach { (where, response, reason) ->
             refuse(
-                "403 dashboard key off-surface",
-                offSurface,
+                "403 $where",
+                response,
                 "any",
                 null,
                 403,
                 "endpoint.key_kind_refused",
-                "",
-                "",
-                loose = true,
+                OFF_SURFACE_MESSAGES.getValue(reason),
+                kindUser,
+                details = mapOf("reason" to reason),
             )
-        // 403 — an MCP key ON the runtime routes (the other arm: reason per kind)
-        val mcpArm = get("/api/v1/dashboards/$ERROR/runtime/config", key = MCP_KEY.plaintext)
-        val mcpDetails =
-            refuse(
-                "403 mcp key on the runtime routes",
-                mcpArm,
-                "any",
-                null,
-                403,
-                "endpoint.key_kind_refused",
-                "",
-                "",
-                loose = true,
-            )
-        withClue("the off-surface reason is per key kind") {
-            offDetails["reason"].asText() shouldBe "dashboard_key_off_surface"
-            mcpDetails["reason"].asText() shouldBe "mcp_key_off_surface"
         }
+        // 401 / 404 — the liveness predicate: the key is valid, its identity or its workspace is not
+        refuse(
+            "401 the key's identity is deactivated",
+            get(config(ERROR), key = DEACTIVATED.plaintext),
+            "any",
+            null,
+            401,
+            "auth.principal_deactivated",
+            "Account deactivated",
+            "This account has been deactivated. Contact an administrator.",
+        )
+        refuse(
+            "404 the key's workspace is deactivated",
+            get(config(ERROR), key = INACTIVE.plaintext),
+            "any",
+            null,
+            404,
+            "auth.key_workspace_inactive",
+            "The workspace '$INACTIVE_WORKSPACE' this key is pinned to is deactivated",
+            "This API key's workspace has been deactivated. Contact an administrator.",
+            vars = mapOf("name" to INACTIVE_WORKSPACE),
+            details = mapOf("workspace" to INACTIVE_WORKSPACE),
+        )
+        // 503 — the native Argon2 check cannot answer: the stored hash is not an Argon2 encoding,
+        // so the verifier returns a decoding fault, neither OK nor MISMATCH
+        refuse(
+            "503 secret verification unavailable",
+            get(config(ERROR), key = BROKEN.plaintext),
+            "any",
+            null,
+            503,
+            "auth.secret_verification.unavailable",
+            "Secret verification is temporarily unavailable",
+            "Sign-in is temporarily unavailable on our side. Try again in a moment; if it keeps happening, contact an administrator.",
+        )
+        // 400 — a key request that names a workspace
+        refuse(
+            "400 DP-Workspace on a key request",
+            given()
+                .port(port)
+                .header("DP-API-Key", KEY.plaintext)
+                .header("DP-Workspace", WORKSPACE)
+                .get(config(ERROR)),
+            "any",
+            null,
+            400,
+            "workspace.header_forbidden",
+            "DP-Workspace is not accepted on API-key requests; the key's workspace is pinned at issuance",
+            "API keys are pinned to one workspace. Remove the DP-Workspace header and try again.",
+        )
+        // 429 — the per-user budget spent: the throttled key's identity's minute counter is seeded
+        // past the configured limit (current minute AND the next, so a boundary-straddling request
+        // still meets a spent window); the limiter's own INCR then refuses as it would in production
+        val minuteNow = Instant.now().epochSecond / 60
+        listOf(minuteNow, minuteNow + 1).forEach { bucket ->
+            val seeded =
+                redis.execInContainer("redis-cli", "SET", "dp:rl:${THROTTLED.ownerId}:m:$bucket", "$SPENT_BUDGET", "EX", "180")
+            withClue("seeding the spent minute counter $bucket") { seeded.stdout.trim() shouldBe "OK" }
+        }
+        refuse(
+            "429 per-user rate limit",
+            get(config(ERROR), key = THROTTLED.plaintext),
+            "any",
+            null,
+            429,
+            "rate_limit.exceeded",
+            "Per-user rate limit of $PER_MINUTE requests per m exceeded.",
+            "You're sending requests faster than we allow. Wait a moment and try again.",
+            vars = mapOf("limit" to "$PER_MINUTE", "window" to "m"),
+            details = mapOf("limit" to PER_MINUTE, "window" to "m"),
+        )
         // 429 — the limiter's own outage (fail-closed, 083): the marker user's minute counter is
         // seeded with a WRONGTYPE value, so the production INCR fails exactly as an outage would.
         // The current minute AND the next are seeded, so a request straddling the boundary still hits
@@ -668,7 +806,6 @@ class DashboardErrorReferenceE2eTest {
             "The rate limiter could not evaluate this request and refused it.",
             "We couldn't check your request against our limits just now, so it wasn't run. Try again shortly.",
             details = mapOf("retry_after_seconds" to 1),
-            retryAfter = true,
         )
         // 413 — over the request cap (this suite caps it at the legal minimum)
         val oversized = "x".repeat(70_000)
@@ -745,10 +882,138 @@ class DashboardErrorReferenceE2eTest {
         withClue("details.produces carries the route's own media types") {
             produces["produces"].map { it.asText() } shouldContain "application/json"
         }
+        // 404 — a path none of the routes serves (the caller's own method and path are echoed)
+        val nowhere = "/api/v1/dashboards/$ERROR/runtime/nowhere"
+        refuse(
+            "404 unknown path",
+            get(nowhere, session = VIEWER),
+            "any",
+            null,
+            404,
+            "pipeline.execution.not_found",
+            "No endpoint serves GET $nowhere.",
+            "We couldn't find that address.",
+            vars = mapOf("METHOD" to "GET", "uri" to nowhere),
+            details = mapOf("reason" to "endpoint_not_found"),
+        )
     }
 
     @Test
     @Order(3)
+    @Suppress("LongMethod") // one table per test — its rows are the witness and are asserted together
+    fun `the any-route table - browser mode, a session's own refusals`() {
+        val invalid = "Your session is no longer valid. Please sign in again."
+        listOf(
+            "a cookie that is no token" to ("not-a-session-token" to "Session JWT malformed or signature invalid"),
+            "a signed token with no expiry" to (handMinted(VIEWER_ID, expiresAt = null) to "Session token has no expiry"),
+            "a token signed with another HMAC algorithm" to (handMinted(VIEWER_ID, alg = "HS512") to "Unexpected JWT algorithm: HS512"),
+            "a token naming a key's identity" to
+                (
+                    E2eSession.jwt(
+                        E2E_SECRET,
+                        requireNotNull(KEY.ownerId),
+                        "key@keys.invalid",
+                        WORKSPACE,
+                    ) to "Session subject is not a person"
+                ),
+        ).forEach { (where, case) ->
+            refuse(
+                "401 session: $where",
+                given().port(port).cookie(E2eSession.COOKIE, case.first).get(config(ERROR)),
+                "any",
+                null,
+                401,
+                "auth.session.invalid",
+                case.second,
+                invalid,
+                vars = mapOf("alg" to "HS512"),
+            )
+        }
+        refuse(
+            "401 session expired",
+            given()
+                .port(
+                    port,
+                ).cookie(E2eSession.COOKIE, handMinted(VIEWER_ID, expiresAt = Instant.now().epochSecond - HOUR))
+                .get(config(ERROR)),
+            "any",
+            null,
+            401,
+            "auth.session.expired",
+            "Session JWT past its expiry",
+            "Your session has expired. Please sign in again.",
+        )
+        refuse(
+            "401 a session whose person no longer exists",
+            get(config(ERROR), session = E2eSession.jwt(E2E_SECRET, uuid(), "gone@dberr.test", WORKSPACE)),
+            "any",
+            null,
+            401,
+            "auth.principal_deactivated",
+            "Account deactivated",
+            "This account has been deactivated. Contact an administrator.",
+        )
+        // 403 — a session POST without the double-submit token, and with the wrong one
+        listOf("missing" to null, "mismatch" to "not-the-page-token").forEach { (reason, header) ->
+            refuse(
+                "403 csrf $reason",
+                given()
+                    .port(port)
+                    .cookie(E2eSession.COOKIE, VIEWER)
+                    .cookie(E2eSession.CSRF_COOKIE, E2eSession.CSRF_TOKEN)
+                    .let { if (header != null) it.header(E2eSession.CSRF_HEADER, header) else it }
+                    .contentType(ContentType.JSON)
+                    .body(parametersBody())
+                    .post("/api/v1/dashboards/$ERROR/runtime/parameters"),
+                "any",
+                null,
+                403,
+                "auth.csrf.invalid",
+                "CSRF token missing or mismatched",
+                "Your page is out of date. Reload it and try again.",
+                details = mapOf("reason" to reason),
+            )
+        }
+        refuse(
+            "403 password change required",
+            get(config(ERROR), session = PASSWORD_PENDING),
+            "any",
+            null,
+            403,
+            "auth.password.change_required",
+            "Password change is required before any other operation",
+            "You must set a new password before continuing.",
+        )
+        refuse(
+            "404 a person with no active workspace",
+            get(config(ERROR), session = LONER),
+            "any",
+            null,
+            404,
+            "workspace.not_found",
+            "No active workspace resolved for this principal",
+            "We couldn't find that workspace.",
+        )
+        refuse(
+            "404 a DP-Workspace switch to a workspace the person may not use",
+            given()
+                .port(port)
+                .asSession(VIEWER)
+                .header("DP-Workspace", INACTIVE_WORKSPACE)
+                .get(config(ERROR)),
+            "any",
+            null,
+            404,
+            "workspace.not_found",
+            "Workspace '$INACTIVE_WORKSPACE' not found.",
+            "We couldn't find that workspace.",
+            vars = mapOf("workspace" to INACTIVE_WORKSPACE),
+            details = mapOf("workspace" to INACTIVE_WORKSPACE),
+        )
+    }
+
+    @Test
+    @Order(4)
     @Suppress("LongMethod") // one table per test — its rows are the witness and are asserted together
     fun `the config rows - not_found, the version 404, the dependency reasons, the kind refusal`() {
         val unknown = uuid()
@@ -830,7 +1095,8 @@ class DashboardErrorReferenceE2eTest {
     }
 
     @Test
-    @Order(4)
+    @Order(5)
+    @Suppress("LongMethod") // one table per test — its rows are the witness and are asserted together
     fun `the parameters rows - shape, dependency, stale, not_found`() {
         // The body's own shape: intent is judged first
         refuse(
@@ -857,6 +1123,18 @@ class DashboardErrorReferenceE2eTest {
             "This dashboard changed while it was open. Reload it and try again.",
             vars = mapOf("kind" to "source"),
             details = mapOf("dependency" to "source", "name" to "w", "reason" to "not_read_only"),
+        )
+        refuse(
+            "parameters dependency not_released (a draft visualization)",
+            post("/api/v1/dashboards/$DEPEND/runtime/parameters", parametersBody(), session = VIEWER),
+            "route",
+            "parameters",
+            409,
+            "dashboard.runtime.dependency_missing",
+            "A visualization this dashboard pins is not released — release it first, then try this board again.",
+            "This dashboard changed while it was open. Reload it and try again.",
+            vars = mapOf("kind" to "visualization"),
+            details = mapOf("dependency" to "visualization", "name" to "v1", "reason" to "not_released"),
         )
         val cid = configurationId(ERROR, VIEWER)
         refuse(
@@ -887,10 +1165,60 @@ class DashboardErrorReferenceE2eTest {
             vars = mapOf("id" to unknown),
             details = mapOf("id" to unknown),
         )
+        // 400 — a selection key that names no parameter of the set refuses the whole evaluation;
+        // the key is echoed in details.unknown, the VALUE (the marker) never is
+        val stray = """{"country":{"value":"USA"},"nope":{"value":"$SELECTION_MARKER"}}"""
+        refuse(
+            "parameters unknown selection key",
+            post(
+                "/api/v1/dashboards/$PARAMS/runtime/parameters",
+                parametersBody(configurationId(PARAMS, VIEWER), selections = stray),
+                session = VIEWER,
+            ),
+            "route",
+            "parameters",
+            400,
+            "parameter.evaluate.unknown_parameter",
+            "selections names 1 key(s) that are no parameter of this set — send exactly the set's parameters.",
+            "These parameter values couldn't be evaluated. The details say why.",
+            vars = mapOf("n" to "1"),
+            details = mapOf("unknown" to listOf("nope"), "count" to 1),
+        )
+        // 413 — the set's selector answers more than the instance's evaluate response budget
+        val oversized =
+            post("/api/v1/dashboards/$BIGOPTS/runtime/parameters", parametersBody(configurationId(BIGOPTS, VIEWER)), session = VIEWER)
+        val measured = measuredBytes(oversized)
+        refuse(
+            "parameters evaluate response too large",
+            oversized,
+            "route",
+            "parameters",
+            413,
+            "parameter.evaluate.response_too_large",
+            "The evaluate response would be $measured bytes; the limit is $EVALUATE_BUDGET " +
+                "(datapipelines.parameters.max-evaluate-response-bytes) — lower the selectors' rows or the option caps.",
+            "These parameter values couldn't be evaluated. The details say why.",
+            vars = mapOf("bytes" to measured, "max_bytes" to "$EVALUATE_BUDGET"),
+            details = mapOf("max_bytes" to EVALUATE_BUDGET),
+        )
     }
 
+    /** The size the evaluator measured — read off the answer, the one value the walk cannot know beforehand. */
+    private fun measuredBytes(response: Response): String =
+        mapper
+            .readTree(response.asString())
+            .path("error")
+            .path("details")
+            .path("bytes")
+            .asText()
+            .also {
+                withClue("details.bytes is a size over the budget: ${response.statusCode} ${response.asString().take(CLUE_CHARS)}") {
+                    it.toLongOrNull().shouldNotBeNull() shouldBeGreaterThan EVALUATE_BUDGET.toLong()
+                }
+            }
+
     @Test
-    @Order(5)
+    @Order(6)
     @Suppress("LongMethod") // one table per test — its rows are the witness and are asserted together
     fun `the refresh rows - kind, reused, malformed, 404, stale, selections, shape, targets, dependency`() {
         refuse(
@@ -1030,10 +1358,139 @@ class DashboardErrorReferenceE2eTest {
             vars = mapOf("kind" to "source"),
             details = mapOf("dependency" to "source", "name" to "w", "reason" to "not_read_only"),
         )
+        refuse(
+            "refresh dependency not_released (a draft visualization)",
+            post("/api/v1/dashboards/$DEPEND/runtime/visualizations", refreshBody("0".repeat(64), uuid()), session = VIEWER),
+            "route",
+            "refresh",
+            409,
+            "dashboard.runtime.dependency_missing",
+            "A visualization this dashboard pins is not released — release it first, then try this board again.",
+            "This dashboard changed while it was open. Reload it and try again.",
+            vars = mapOf("kind" to "visualization"),
+            details = mapOf("dependency" to "visualization", "name" to "v1", "reason" to "not_released"),
+        )
+        // 400 — the same stray selection key on a refresh: its selections are evaluated first
+        refuse(
+            "refresh unknown selection key",
+            post(
+                "/api/v1/dashboards/$PARAMS/runtime/visualizations",
+                refreshBody(
+                    configurationId(PARAMS, VIEWER),
+                    uuid(),
+                    selections = """{"country":{"value":"USA"},"nope":{"value":"$SELECTION_MARKER"}}""",
+                ),
+                session = VIEWER,
+            ),
+            "route",
+            "refresh",
+            400,
+            "parameter.evaluate.unknown_parameter",
+            "selections names 1 key(s) that are no parameter of this set — send exactly the set's parameters.",
+            "These parameter values couldn't be evaluated. The details say why.",
+            vars = mapOf("n" to "1"),
+            details = mapOf("unknown" to listOf("nope"), "count" to 1),
+        )
+        // 413 — a refresh of the board whose selector overruns the evaluate budget
+        val oversized =
+            post(
+                "/api/v1/dashboards/$BIGOPTS/runtime/visualizations",
+                refreshBody(configurationId(BIGOPTS, VIEWER), uuid()),
+                session = VIEWER,
+            )
+        val measured = measuredBytes(oversized)
+        refuse(
+            "refresh evaluate response too large",
+            oversized,
+            "route",
+            "refresh",
+            413,
+            "parameter.evaluate.response_too_large",
+            "The evaluate response would be $measured bytes; the limit is $EVALUATE_BUDGET " +
+                "(datapipelines.parameters.max-evaluate-response-bytes) — lower the selectors' rows or the option caps.",
+            "These parameter values couldn't be evaluated. The details say why.",
+            vars = mapOf("bytes" to measured, "max_bytes" to "$EVALUATE_BUDGET"),
+            details = mapOf("max_bytes" to EVALUATE_BUDGET),
+        )
+        // 429 never_admissible — four distinct executions against a per-refresh ceiling of three
+        refuse(
+            "refresh never admissible",
+            post("/api/v1/dashboards/$WIDE/runtime/visualizations", refreshBody(configurationId(WIDE, VIEWER), uuid()), session = VIEWER),
+            "route",
+            "refresh",
+            429,
+            "dashboard.refresh.saturated",
+            "This dashboard needs 4 distinct executions per refresh, and this instance admits at most $PER_REFRESH " +
+                "($PER_REFRESH_KEY). It is never admissible here until an operator raises that setting.",
+            "This dashboard couldn't be refreshed right now. Try again in a moment.",
+            vars = mapOf("n" to "4", "c" to "$PER_REFRESH", "key" to PER_REFRESH_KEY),
+            details = mapOf("reason" to "never_admissible", "invocations" to 4, "ceiling" to PER_REFRESH, "key" to PER_REFRESH_KEY),
+        )
     }
 
     @Test
-    @Order(6)
+    @Order(7)
+    @Suppress("LongMethod") // one scenario: the held streams are the witness of both limits
+    fun `the refresh limits - the stream cap and a full instance, both while two refreshes are held`() {
+        val held =
+            List(STREAM_CAP) {
+                openRefresh(HOLD, STREAMER, refreshBody(configurationId(HOLD, STREAMER), uuid()))
+            }
+        try {
+            // the streamer's third stream meets the per-user stream cap before anything is looked up
+            refuse(
+                "refresh stream cap",
+                post(
+                    "/api/v1/dashboards/$ERROR/runtime/visualizations",
+                    refreshBody(configurationId(ERROR, STREAMER), uuid()),
+                    session = STREAMER,
+                ),
+                "route",
+                "refresh",
+                429,
+                "rate_limit.exceeded",
+                "Per-user limit of $STREAM_CAP concurrent execution streams reached.",
+                "You're sending requests faster than we allow. Wait a moment and try again.",
+                vars = mapOf("max" to "$STREAM_CAP"),
+                details = mapOf("limit" to STREAM_CAP, "window" to "concurrent_streams"),
+            )
+            // the workspace's two refresh places are held: another person's refresh waits max-wait-seconds, then is busy
+            refuse(
+                "refresh busy",
+                post(
+                    "/api/v1/dashboards/$ERROR/runtime/visualizations",
+                    refreshBody(configurationId(ERROR, VIEWER), uuid()),
+                    session = VIEWER,
+                ),
+                "route",
+                "refresh",
+                429,
+                "dashboard.refresh.saturated",
+                "This instance has no room for another refresh right now. Try again shortly.",
+                "This dashboard couldn't be refreshed right now. Try again in a moment.",
+                details = mapOf("reason" to "busy", "retry_after_seconds" to 1),
+            )
+        } finally {
+            held.forEach { live ->
+                given()
+                    .port(port)
+                    .asSession(STREAMER)
+                    .contentType(ContentType.JSON)
+                    .body("""{"instance_id":"$INSTANCE"}""")
+                    .post("/api/v1/dashboards/$HOLD/runtime/refreshes/${live.refreshId}/abort")
+            }
+        }
+        held.forEach { live ->
+            live.done(STREAM_WAIT_SECONDS)
+            withClue("an aborted held refresh still ends with refresh_completed") {
+                live.frames().last().event shouldBe "refresh_completed"
+            }
+            collectFailureTexts(live.frames())
+        }
+    }
+
+    @Test
+    @Order(8)
     fun `the abort rows - shape, refresh_not_found, the version 404`() {
         refuse(
             "abort shape",
@@ -1079,7 +1536,7 @@ class DashboardErrorReferenceE2eTest {
     }
 
     @Test
-    @Order(7)
+    @Order(9)
     @Suppress("LongMethod") // one table per test — its frames are the witness and are asserted together
     fun `the stream - the failure frames as the reference states them`() {
         // ECHO — the marker-bearing board: the marker travels ONLY in the data frames
@@ -1173,18 +1630,19 @@ class DashboardErrorReferenceE2eTest {
     }
 
     @Test
-    @Order(8)
+    @Order(10)
     fun `D5 - no row, no selection value, no credential ever surfaces in a refusal or a failure frame`() {
         withClue("the walk refused something") { answerBodies.size shouldBeGreaterThanOrEqual 20 }
         val scanned = answerBodies + failureTexts
         withClue("the selection VALUE never surfaces") {
             scanned.forEach { it shouldNotContain SELECTION_MARKER }
         }
-        withClue("the key's plaintext never surfaces") {
-            scanned.forEach {
-                it shouldNotContain KEY.plaintext
-                it shouldNotContain EXPIRED.plaintext
-                it shouldNotContain MCP_KEY.plaintext
+        withClue("no key's plaintext, and no part of its secret, ever surfaces") {
+            scanned.forEach { body ->
+                ALL_KEYS.forEach { key ->
+                    body shouldNotContain key.plaintext
+                    body shouldNotContain key.plaintext.substringAfter('.')
+                }
             }
         }
         withClue("the authorized row cell never surfaces in a refusal or failure frame — only in data frames") {
@@ -1193,7 +1651,7 @@ class DashboardErrorReferenceE2eTest {
     }
 
     @Test
-    @Order(9)
+    @Order(11)
     fun `the stream table - its frames, sentences and statuses are the ones the walk observed`() {
         val streamRow = { frame: String ->
             reference().lines().firstOrNull { it.startsWith("| `$frame`") }
@@ -1229,24 +1687,71 @@ class DashboardErrorReferenceE2eTest {
     }
 
     @Test
-    @Order(10)
-    fun `the floor - every row of the two HTTP tables is provoked here or named where it is proved`() {
-        val unproved =
-            docRows
-                .filter { it.table == "any" || it.table == "route" }
-                .filter { provoked["${it.table}|${it.route}|${it.status}|${it.code}"] == null }
-                .filter { it.code !in provedElsewhere }
+    @Order(12)
+    fun `the floor - every row provoked here or declared not provoked, every variant observed, four of five provoked`() {
+        val rows = httpRows
+        val declared = rows.filter { it.declared }
+        val provokedRows = rows.filter { it.at in observed }
         withClue(
-            "rows the walk neither provoked nor named a sibling test for (by doc line): " +
-                unproved.joinToString("; ") { "line ${it.at}: ${it.route ?: "(any)"} ${it.status} ${it.code}" },
-        ) { unproved shouldBe emptyList() }
+            "rows declared 'not provoked' that the walk DID provoke — the declaration is stale: ${provokedRows.filter {
+                it.declared
+            }.map {
+                it
+                    .label()
+            }}",
+        ) {
+            provokedRows.filter { it.declared } shouldBe emptyList()
+        }
+        val unaccounted = rows.filter { it.at !in observed && !it.declared }
+        withClue("rows the walk neither provoked nor declared 'not provoked': ${unaccounted.map { it.label() }}") {
+            unaccounted shouldBe emptyList()
+        }
+        val unobservedVariants = mutableListOf<String>()
+        val staleVariants = mutableListOf<String>()
+        provokedRows.forEach { row ->
+            val seen = observed.getValue(row.at)
+            variants(resolveCell(row, "message")).forEachIndexed { i, v ->
+                if (!v.declared && i !in seen) unobservedVariants += "${row.label()}: \"${v.text}\""
+                if (v.declared && i in seen) staleVariants += "${row.label()}: \"${v.text}\""
+            }
+        }
+        withClue("message variants of provoked rows the walk never observed: $unobservedVariants") {
+            unobservedVariants shouldBe emptyList()
+        }
+        withClue("variants declared 'not provoked' that the walk DID observe: $staleVariants") { staleVariants shouldBe emptyList() }
+
+        val byTable = rows.groupBy { it.table }
+        val summary =
+            byTable.entries.joinToString("; ") { (table, members) ->
+                "$table: ${members.count { it.at in observed }} provoked / ${members.size} rows, ${members.count { it.declared }} declared"
+            }
+        println("[dashboards-errors walk] provoked ${provokedRows.size} / ${rows.size} rows, declared ${declared.size} — $summary")
+        withClue("the walk itself provokes at least four of every five rows ($summary)") {
+            provokedRows.size * FLOOR_DENOMINATOR shouldBeGreaterThanOrEqual rows.size * FLOOR_NUMERATOR
+        }
+        byTable.forEach { (table, members) ->
+            withClue("table '$table' alone: at least four of every five rows provoked ($summary)") {
+                members.count { it.at in observed } * FLOOR_DENOMINATOR shouldBeGreaterThanOrEqual members.size * FLOOR_NUMERATOR
+            }
+        }
     }
 
     // ------------------------------------------------------------------ seeding
 
     private fun seedPeople() {
         sql("INSERT INTO workspaces (id, name, display_name) VALUES ('$WORKSPACE_ID', '$WORKSPACE', 'Error Reference')")
-        listOf(ADMIN_ID to "admin", VIEWER_ID to "viewer").forEach { (id, slug) ->
+        // A deactivated workspace: a key pinned to it, and a session's DP-Workspace switch to it
+        sql(
+            "INSERT INTO workspaces (id, name, display_name, deactivated_at) VALUES " +
+                "('$INACTIVE_WORKSPACE_ID', '$INACTIVE_WORKSPACE', 'Error Reference (deactivated)', NOW())",
+        )
+        // The loner is a person with no membership at all — the one session no workspace resolves for
+        sql(
+            "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES " +
+                "('$LONER_ID', 'loner@dberr.test', 'loner', 'test', 'dberr-loner-sub', TRUE, FALSE)",
+        )
+        val members = listOf(ADMIN_ID to "admin", VIEWER_ID to "viewer", STREAMER_ID to "streamer", PASSWORD_PENDING_ID to "pending")
+        members.forEach { (id, slug) ->
             sql(
                 "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES " +
                     "('$id', '$slug@dberr.test', '$slug', 'test', 'dberr-$slug-sub', TRUE, ${slug == "admin"})",
@@ -1256,6 +1761,7 @@ class DashboardErrorReferenceE2eTest {
                     "('$WORKSPACE_ID', '$id', ${if (slug == "admin") "'workspace_admin'" else "'viewer'"})",
             )
         }
+        sql("UPDATE users SET must_change_password = TRUE WHERE id = '$PASSWORD_PENDING_ID'")
     }
 
     private fun registerDatasource() {
@@ -1284,6 +1790,12 @@ class DashboardErrorReferenceE2eTest {
                     ).post("/api/v1/templates")
             withClue("template $id: ${response.asString().take(EXCERPT)}") { response.statusCode shouldBe 201 }
         }
+        // the selector's template is read by an evaluation, which runs RELEASED templates only
+        sql(
+            "UPDATE template_versions SET status = 'RELEASED', released_at = NOW(), released_by = '$ADMIN_ID' " +
+                "WHERE version = 1 AND template_id = (SELECT id FROM templates WHERE workspace_id = '$WORKSPACE_ID' " +
+                "AND name = '$TEMPLATE_MANY_OPTIONS')",
+        )
     }
 
     private fun createPipeline(
@@ -1377,7 +1889,8 @@ class DashboardErrorReferenceE2eTest {
             """"type":"$type","nullable":false}]}},"config":{},"bindings":{"cells.$column":"$column"}}"""
 
     private fun seedBoards() {
-        val setId = createParameterSet()
+        createParameterSet(PARAMETER_SET, "Country", countryParameter())
+        createParameterSet(PARAMETER_SET_MANY, "Many options", manyOptionsParameter())
         board(ERROR, listOf(src("s1", PIPELINE_OK)), listOf(occ("v1", VIZ_X, "s1")))
         board(ECHO, listOf(src("s1", PIPELINE_ECHO)), listOf(occ("v1", VIZ_C, "s1")))
         board(
@@ -1396,10 +1909,20 @@ class DashboardErrorReferenceE2eTest {
             PARAMS,
             listOf(src("s1", PIPELINE_BY_COUNTRY, """{"country":{"parameter":"country"}}""")),
             listOf(occ("vc", VIZ_C, "s1")),
-            set = setId,
+            set = PARAMETER_SET,
         )
         board(DEPEND, listOf(src("s1", PIPELINE_OK)), listOf(occ("v1", VIZ_DRAFT, "s1")))
         board(GONE, listOf(src("s1", PIPELINE_OK)), listOf(occ("v1", VIZ_GONE, "s1")))
+        // HOLD keeps its refresh running (the source sleeps) until the walk aborts it
+        board(HOLD, listOf(src("s1", PIPELINE_HANG)), listOf(occ("vh", VIZ_X, "s1", timeout = 20)), refreshSeconds = 25)
+        // WIDE needs four distinct executions per refresh — one more than this instance admits
+        board(
+            WIDE,
+            listOf(src("a", PIPELINE_OK), src("b", PIPELINE_ECHO), src("c", PIPELINE_CM), src("d", PIPELINE_BIG)),
+            listOf(occ("va", VIZ_X, "a"), occ("vb", VIZ_C, "b"), occ("vc", VIZ_X, "c"), occ("vd", VIZ_X, "d")),
+        )
+        // BIGOPTS pins the set whose selector answers more than the evaluate response budget
+        board(BIGOPTS, listOf(src("s1", PIPELINE_OK)), listOf(occ("v1", VIZ_X, "s1")), set = PARAMETER_SET_MANY)
     }
 
     private fun board(
@@ -1412,7 +1935,7 @@ class DashboardErrorReferenceE2eTest {
         val body =
             mapper.createObjectNode().apply {
                 put("display_name", id)
-                set?.let { set<JsonNode>("parameter_set", mapper.readTree("""{"name":"$PARAMETER_SET","version":1}""")) }
+                set?.let { set<JsonNode>("parameter_set", mapper.readTree("""{"name":"$it","version":1}""")) }
                 set<JsonNode>("sources", mapper.readTree(sources.joinToString(",", "[", "]")))
                 set<JsonNode>("visualizations", mapper.readTree(occurrences.joinToString(",", "[", "]")))
                 set<JsonNode>("layout", mapper.readTree("{}"))
@@ -1436,34 +1959,46 @@ class DashboardErrorReferenceE2eTest {
         """{"name":"$name","type":"visualization","visualization":{"name":"$visualization","version":1},"""" +
             """inputs":{"main":{"source":"$source"}}""" + (timeout?.let { ""","timeout_seconds":$it""" } ?: "") + "}"
 
-    private fun createParameterSet(): String {
-        val body =
-            mapper.writeValueAsString(
+    private fun countryParameter(): Map<String, Any?> =
+        mapOf(
+            "name" to "country",
+            "label" to "Country",
+            "type" to "STRING",
+            "kind" to "SELECT",
+            "cardinality" to "SINGLE",
+            "required" to true,
+            "source" to
                 mapOf(
-                    "name" to PARAMETER_SET,
-                    "display_name" to "Country",
-                    "description" to "",
-                    "parameters" to
+                    "constants" to
                         listOf(
-                            mapOf(
-                                "name" to "country",
-                                "label" to "Country",
-                                "type" to "STRING",
-                                "kind" to "SELECT",
-                                "cardinality" to "SINGLE",
-                                "required" to true,
-                                "source" to
-                                    mapOf(
-                                        "constants" to
-                                            listOf(
-                                                mapOf("value" to "USA", "display_value" to "United States", "is_default" to true),
-                                                mapOf("value" to "CAN", "display_value" to "Canada", "is_default" to false),
-                                            ),
-                                    ),
-                                "presentation" to mapOf("control" to "dropdown"),
-                            ),
+                            mapOf("value" to "USA", "display_value" to "United States", "is_default" to true),
+                            mapOf("value" to "CAN", "display_value" to "Canada", "is_default" to false),
                         ),
                 ),
+            "presentation" to mapOf("control" to "dropdown"),
+        )
+
+    /** A selector over the scratch source: 200 options of ~300 characters each, far over the evaluate budget. */
+    private fun manyOptionsParameter(): Map<String, Any?> =
+        mapOf(
+            "name" to "option",
+            "label" to "Option",
+            "type" to "STRING",
+            "kind" to "SELECT",
+            "cardinality" to "SINGLE",
+            "source" to mapOf("template" to mapOf("id" to TEMPLATE_MANY_OPTIONS, "version" to 1), "datasource" to "dberr-src"),
+            "presentation" to mapOf("control" to "dropdown"),
+        )
+
+    /** Creates the set through the API (so the save-time validation runs) and releases its version 1. */
+    private fun createParameterSet(
+        name: String,
+        displayName: String,
+        parameter: Map<String, Any?>,
+    ) {
+        val body =
+            mapper.writeValueAsString(
+                mapOf("name" to name, "display_name" to displayName, "description" to "", "parameters" to listOf(parameter)),
             )
         val created =
             given()
@@ -1472,39 +2007,53 @@ class DashboardErrorReferenceE2eTest {
                 .contentType(ContentType.JSON)
                 .body(body)
                 .post("/api/v1/parameter-sets")
-        withClue(created.asString().take(EXCERPT)) { created.statusCode shouldBe 201 }
+        withClue("set $name: ${created.asString().take(EXCERPT)}") { created.statusCode shouldBe 201 }
         sql(
             "UPDATE parameter_set_versions SET status = 'RELEASED', released_at = NOW(), released_by = '$ADMIN_ID' " +
                 "WHERE version = 1 AND parameter_set_id = (SELECT id FROM parameter_sets " +
-                "WHERE name = '$PARAMETER_SET' AND workspace_id = '$WORKSPACE_ID')",
+                "WHERE name = '$name' AND workspace_id = '$WORKSPACE_ID')",
         )
-        return rows("SELECT id::text AS i FROM parameter_sets WHERE name = '$PARAMETER_SET' AND workspace_id = '$WORKSPACE_ID'")
-            .single()["i"]!!
     }
 
     private fun seedKeys() {
-        // The key owners: synthetic service users, exactly as the sibling key suite seeds them
-        // (api_keys.user_id carries a foreign key — the rows must exist).
-        listOf(KEY, EXPIRED, MCP_KEY, LIMITED).forEach { key ->
+        // The key identities: synthetic service users, exactly as the sibling key suite seeds them
+        // (api_keys.user_id carries a foreign key — the rows must exist). DEACTIVATED's identity is not active.
+        ALL_KEYS.forEach { key ->
             sql(
                 "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin, kind) VALUES " +
-                    "('${key.ownerId}', '${key.id.lowercase()}@keys.invalid', '${key.name}', 'key', '${key.id}', TRUE, FALSE, 'service')",
+                    "('${key.ownerId}', '${key.id.lowercase()}@keys.invalid', '${key.name}', 'key', '${key.id}', " +
+                    "${key != DEACTIVATED}, FALSE, 'service')",
             )
         }
         listOf(
-            Triple(KEY, "dashboard", "dashboard_viewer"),
-            Triple(EXPIRED, "dashboard", "dashboard_viewer"),
-            Triple(MCP_KEY, "mcp", "author"),
-            Triple(LIMITED, "dashboard", "dashboard_viewer"),
-        ).forEach { (key, kind, role) ->
+            KeySeed(KEY, "dashboard", "dashboard_viewer"),
+            KeySeed(EXPIRED, "dashboard", "dashboard_viewer"),
+            KeySeed(MCP_KEY, "mcp", "author"),
+            KeySeed(LIMITED, "dashboard", "dashboard_viewer"),
+            KeySeed(THROTTLED, "dashboard", "dashboard_viewer"),
+            KeySeed(ENDPOINT_KEY, "endpoint", "api_caller"),
+            KeySeed(SERVER_KEY, "server", "promotion_receiver"),
+            KeySeed(DEACTIVATED, "dashboard", "dashboard_viewer"),
+            KeySeed(INACTIVE, "dashboard", "dashboard_viewer", workspaceId = INACTIVE_WORKSPACE_ID),
+            // the stored hash is no Argon2 encoding: the native verifier answers a decoding fault
+            KeySeed(BROKEN, "dashboard", "dashboard_viewer", hash = "not-an-argon2-encoding"),
+        ).forEach { seed ->
             sql(
                 "INSERT INTO api_keys (id, user_id, created_by, name, key_hash, workspace_id, kind, role) " +
-                    "VALUES ('${key.id}', '${key.ownerId}', '$ADMIN_ID', '${key.name}', '${key.hash}', " +
-                    "'$WORKSPACE_ID', '$kind', '$role')",
+                    "VALUES ('${seed.key.id}', '${seed.key.ownerId}', '$ADMIN_ID', '${seed.key.name}', '${seed.hash ?: seed.key.hash}', " +
+                    "'${seed.workspaceId}', '${seed.kind}', '${seed.role}')",
             )
         }
         sql("UPDATE api_keys SET expires_at = NOW() - INTERVAL '1 hour' WHERE id = '${EXPIRED.id}'")
     }
+
+    private data class KeySeed(
+        val key: E2eAuth.SeededKey,
+        val kind: String,
+        val role: String,
+        val workspaceId: String = WORKSPACE_ID,
+        val hash: String? = null,
+    )
 
     private fun bindKeys() {
         listOf(KEY, EXPIRED, LIMITED).forEach { key ->
@@ -1537,8 +2086,10 @@ class DashboardErrorReferenceE2eTest {
         )
     }
 
-    private fun parametersBody(configurationId: String = "0".repeat(64)): String =
-        """{"configuration_id":"$configurationId","instance_id":"$INSTANCE","selections":{},"intent":"bootstrap"}"""
+    private fun parametersBody(
+        configurationId: String = "0".repeat(64),
+        selections: String = "{}",
+    ): String = """{"configuration_id":"$configurationId","instance_id":"$INSTANCE","selections":$selections,"intent":"bootstrap"}"""
 
     // ------------------------------------------------------------------ SQL
 
@@ -1570,11 +2121,46 @@ class DashboardErrorReferenceE2eTest {
         private const val REFERENCE_NAME = "dashboards-errors"
         private const val EXCERPT = 600
         private const val STREAM_WAIT_SECONDS = 60L
+        private const val STREAM_TICK_ATTEMPTS = 10
+        private const val STREAM_TICK_PAUSE_MILLIS = 500L
         private const val REQUEST_CAP = 65_536
         private const val INSTANCE = "11111111-1111-4111-8111-111111111111"
         private const val V1_UUID = "00000000-0000-1000-8000-000000000000"
+        private const val HOUR = 3600L
+        private const val CLUE_CHARS = 600
+        private const val NOT_PROVOKED = "(not provoked:"
+        private val PLACEHOLDER = Regex("<([A-Za-z_]+)>")
+
+        // The walk's own floor: four of every five HTTP rows provoked by the walk itself (brief D4)
+        private const val FLOOR_NUMERATOR = 4
+        private const val FLOOR_DENOMINATOR = 5
+
+        // The limits this suite configures small, so each refusal is one request away
+        private const val SPENT_BUDGET = 2 * PER_MINUTE
+        private const val STREAM_CAP = 2
+        private const val PER_REFRESH = 3
+        private const val PER_REFRESH_KEY = "datapipelines.dashboards.admission.max-executions-per-refresh"
+        private const val EVALUATE_BUDGET = 65_536
+
+        /** ScopeInterceptor's per-kind off-surface sentences, by details.reason — this walk's own expectation. */
+        private val OFF_SURFACE_MESSAGES =
+            mapOf(
+                "dashboard_key_off_surface" to
+                    "A dashboard key may only call the runtime routes of the dashboards its folder bindings cover — " +
+                    "a dashboard with no binding on any ancestor of its name is served to no one.",
+                "mcp_key_off_surface" to
+                    "An MCP key connects an MCP client to /mcp and nothing else; REST and the UI take a signed-in session.",
+                "endpoint_key_off_surface" to
+                    "An API key may only call the published endpoints it is bound to, and page the results of the " +
+                    "executions it started, under those endpoints' paths.",
+                "server_key_off_surface" to
+                    "A server key may only be presented as DP-Promotion-Key on the promotion routes of a receiving deployment.",
+            )
 
         private const val WORKSPACE = "dberr"
+        private const val INACTIVE_WORKSPACE = "dberr-closed"
+        private const val TEMPLATE_MANY_OPTIONS = "dberr/templates/many_options.sql"
+        private const val PARAMETER_SET_MANY = "dberr/sets/many"
         private const val PIPELINE_OK = "dberr/pipelines/ok"
         private const val PIPELINE_ECHO = "dberr/pipelines/echo"
         private const val PIPELINE_BOOM = "dberr/pipelines/boom"
@@ -1596,6 +2182,10 @@ class DashboardErrorReferenceE2eTest {
         private val WORKSPACE_ID = UUID.randomUUID().toString()
         private val ADMIN_ID = UUID.randomUUID().toString()
         private val VIEWER_ID = UUID.randomUUID().toString()
+        private val STREAMER_ID = UUID.randomUUID().toString()
+        private val PASSWORD_PENDING_ID = UUID.randomUUID().toString()
+        private val LONER_ID = UUID.randomUUID().toString()
+        private val INACTIVE_WORKSPACE_ID = UUID.randomUUID().toString()
 
         private val ERROR = UUID.randomUUID().toString()
         private val ECHO = UUID.randomUUID().toString()
@@ -1606,6 +2196,9 @@ class DashboardErrorReferenceE2eTest {
         private val PARAMS = UUID.randomUUID().toString()
         private val DEPEND = UUID.randomUUID().toString()
         private val GONE = UUID.randomUUID().toString()
+        private val HOLD = UUID.randomUUID().toString()
+        private val WIDE = UUID.randomUUID().toString()
+        private val BIGOPTS = UUID.randomUUID().toString()
 
         private val TEMPLATES =
             linkedMapOf(
@@ -1617,9 +2210,19 @@ class DashboardErrorReferenceE2eTest {
                 "dberr/templates/big.sql" to "SELECT g AS x FROM generate_series(1, 5000) g",
                 "dberr/templates/writer.sql" to "SELECT 1 AS x",
                 "dberr/templates/by_country.sql" to "SELECT CAST(:country AS TEXT) AS c",
+                TEMPLATE_MANY_OPTIONS to
+                    "SELECT repeat('o', 300) || g AS value, repeat('d', 200) || g AS display_value, (g = 1) AS is_default " +
+                    "FROM generate_series(1, 200) g ORDER BY g",
             )
 
-        private val E2E_SECRET = E2eSession.newSecret()
+        /**
+         * This suite's session-signing secret: 64 random bytes, not the shared helper's 32, so a
+         * token HS512-signed with it verifies and reaches the pinned-algorithm refusal — with a
+         * 32-byte key the HS512 token is refused as malformed first, and that variant would be
+         * unreachable.
+         */
+        private val E2E_SECRET: String = Base64.getEncoder().encodeToString(ByteArray(SECRET_BYTES).also { SecureRandom().nextBytes(it) })
+        private const val SECRET_BYTES = 64
 
         /**
          * The fail-closed 429's marker user: the walk seeds this user's minute counter in Redis
@@ -1633,6 +2236,13 @@ class DashboardErrorReferenceE2eTest {
         private val EXPIRED = E2eAuth.generateKey("expired key", UUID.randomUUID().toString())
         private val MCP_KEY = E2eAuth.generateKey("mcp key", UUID.randomUUID().toString())
         private val LIMITED = E2eAuth.generateKey("limiter key", LIMITER_USER.toString())
+        private val THROTTLED = E2eAuth.generateKey("throttled key", UUID.randomUUID().toString())
+        private val ENDPOINT_KEY = E2eAuth.generateKey("endpoint key", UUID.randomUUID().toString())
+        private val SERVER_KEY = E2eAuth.generateKey("server key", UUID.randomUUID().toString())
+        private val DEACTIVATED = E2eAuth.generateKey("deactivated key", UUID.randomUUID().toString())
+        private val INACTIVE = E2eAuth.generateKey("inactive workspace key", UUID.randomUUID().toString())
+        private val BROKEN = E2eAuth.generateKey("broken hash key", UUID.randomUUID().toString())
+        private val ALL_KEYS = listOf(KEY, EXPIRED, MCP_KEY, LIMITED, THROTTLED, ENDPOINT_KEY, SERVER_KEY, DEACTIVATED, INACTIVE, BROKEN)
 
         private val source = SharedE2e.scratchDatabase("dberr_source")
         private val postgres get() = SharedE2e.postgres
@@ -1660,10 +2270,20 @@ class DashboardErrorReferenceE2eTest {
             registry.add("datapipelines.dashboards.results.max-bytes-per-source") { "4096" }
             registry.add("datapipelines.dashboards.results.max-bytes-per-refresh") { "16384" }
             registry.add("datapipelines.sse.heartbeat-interval-seconds") { "1" }
+            // The limits, small: two streams per person, two refreshes per workspace, a one-second
+            // admission wait, three executions per refresh, the evaluate budget at its legal minimum
+            registry.add("datapipelines.sse.max-streams-per-user") { "$STREAM_CAP" }
+            registry.add("datapipelines.dashboards.admission.max-concurrent-refreshes-per-workspace") { "2" }
+            registry.add("datapipelines.dashboards.admission.max-wait-seconds") { "1" }
+            registry.add(PER_REFRESH_KEY) { "$PER_REFRESH" }
+            registry.add("datapipelines.parameters.max-evaluate-response-bytes") { "$EVALUATE_BUDGET" }
         }
 
         // Sessions: a workspace admin (authors the fixture) and a viewer (walks the routes)
         private val ADMIN get() = E2eSession.jwt(E2E_SECRET, ADMIN_ID, "admin@dberr.test", WORKSPACE)
         private val VIEWER get() = E2eSession.jwt(E2E_SECRET, VIEWER_ID, "viewer@dberr.test", WORKSPACE)
+        private val STREAMER get() = E2eSession.jwt(E2E_SECRET, STREAMER_ID, "streamer@dberr.test", WORKSPACE)
+        private val PASSWORD_PENDING get() = E2eSession.jwt(E2E_SECRET, PASSWORD_PENDING_ID, "pending@dberr.test", WORKSPACE)
+        private val LONER get() = E2eSession.jwt(E2E_SECRET, LONER_ID, "loner@dberr.test", null)
     }
 }
