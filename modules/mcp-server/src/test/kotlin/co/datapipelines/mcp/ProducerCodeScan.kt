@@ -3,28 +3,44 @@ package co.datapipelines.mcp
 import java.io.File
 
 /**
- * The source reader behind [DashboardErrorReferenceCoverageTest]'s backward scan (#1127 r2): it
- * computes, from the producers' own call sites, which catalogued error codes a set of Kotlin
- * files can raise. Repo-tree text, never the classpath — the producers live in modules this
- * module's tests cannot load.
+ * The source reader behind [DashboardErrorReferenceCoverageTest]'s backward scan (#1127 r2, r3): it
+ * computes, from the producers' own call sites, which error codes a set of Kotlin files can raise.
+ * Repo-tree text, never the classpath — the producers live in modules this module's tests cannot
+ * load.
  *
- * What one file contributes (comments stripped first, string contents kept):
+ * What one file contributes to [codesOf] (comments stripped first, string contents kept):
  * - a qualified reference to a catalog constant (`AuthErrorCodes.API_KEY_MISSING`,
  *   `PipelineErrorCodes.Execution.TIMEOUT`, `DashboardErrorCodes.REFRESH_SATURATED`, with or
  *   without its package) — a reference whose root is a catalog object but whose constant does not
  *   exist is recorded in [unresolved], never dropped;
- * - a string literal whose value is a catalogued code (an audit event name is not one);
- * - a construction `XException(` of an exception class whose super call passes a catalog
- *   constant first (`class ApiKeyMissingException : AuthException(AuthErrorCodes.API_KEY_MISSING`);
+ * - a string literal whose value is a catalogued code;
+ * - a dotted literal no catalogue defines, where it is EMITTED: the first argument of an
+ *   `XException(` construction, or a named `code = "…"` argument (r3: a code literal raised before
+ *   anyone catalogued it still makes the file a producer);
+ * - a construction `XException(` of an exception class whose super call passes a code first
+ *   (`class ApiKeyMissingException : AuthException(AuthErrorCodes.API_KEY_MISSING`), catalogued
+ *   constant or literal;
  * - a call of a code-making helper: `ApiErrors.<fn>(` resolves to the codes in that function's
  *   body, `ArtifactFamily.<ENTRY>.<fn>(` to the enum entry's `<x>Code =` argument the function
  *   reads. A helper that resolves to nothing is recorded in [unresolved].
  *
- * What it cannot see: a code computed at run time from data (a script's or driver's own code), a
- * code passed through a variable from another file, a class declared in a file of another name
- * (the collaborator walk indexes files by name), and which METHOD of a collaborator a caller
- * reaches — a traced file contributes every code it names. Those limits are why the test's
- * cannot-reach list carries a reason per code.
+ * [literalsOf] is wider: EVERY dotted lower-case string literal of a file. The coverage test reads
+ * it for the producer files only, where each such literal is a code or a named non-code (an audit
+ * event or metric name) — so a code cannot be missed by the form of the call that raises it.
+ *
+ * Limits of this evidence (what the reader cannot see, and therefore what a green scan does not
+ * prove):
+ * - a code computed from data at run time (a script's or a driver's own code, a string template);
+ * - a code that reaches a producer through a variable or parameter declared in a file the walk
+ *   does not reach, and an uncatalogued literal outside an emission site in a file the walk only
+ *   passes through (permission names, metric names and configuration prefixes live in such files,
+ *   so their literals are not read as codes there);
+ * - a class declared in a file of another name (the collaborator walk indexes files by name);
+ * - a call through an interface whose implementation no file on the path names;
+ * - which METHOD of a collaborator a caller reaches: the walk's edges are TYPE NAMES a file
+ *   mentions, not calls, so a traced file contributes every code it names. That over-reach is
+ *   why the test's cannot-reach list carries a reason per code, and why a collaborator is
+ *   classified by hand from the code that calls it.
  */
 internal class ProducerCodeScan(
     private val root: File,
@@ -77,11 +93,7 @@ internal class ProducerCodeScan(
                 unresolved += "$where: $ref"
             }
         }
-        CODE_LITERAL
-            .findAll(text)
-            .map { it.groupValues[1] }
-            .filter { it in catalogValues }
-            .forEach { add(it, where) }
+        literalCodes(text, where).forEach { (code, via) -> add(code, via) }
         for (m in CONSTRUCTION.findAll(text)) exceptionCodes[m.groupValues[1]]?.let { add(it, "$where: ${m.groupValues[1]}") }
         for (m in API_ERRORS_CALL.findAll(text)) {
             val codes = apiErrorsCodes(m.groupValues[1])
@@ -96,6 +108,30 @@ internal class ProducerCodeScan(
         return found
     }
 
+    /** The literal codes of [text], each with how it was found: catalogued anywhere, or uncatalogued where it is emitted. */
+    private fun literalCodes(
+        text: String,
+        where: String,
+    ): List<Pair<String, String>> =
+        CODE_LITERAL
+            .findAll(text)
+            .map { it.groupValues[1] }
+            .filter { it in catalogValues }
+            .map { it to where }
+            .toList() +
+            EMITTED_LITERAL
+                .findAll(text)
+                .map { it.groupValues[1] }
+                .filter { it !in catalogValues }
+                .map { it to "$where: emitted literal" }
+
+    /** Every dotted lower-case string literal of [file] — a code, an audit event name, a metric name alike. */
+    fun literalsOf(file: File): Set<String> =
+        CODE_LITERAL
+            .findAll(code(file))
+            .map { it.groupValues[1] }
+            .toSet()
+
     /** The type names [file] mentions that name a main source file (the collaborator walk's edges). */
     fun referencedSources(file: File): Set<String> =
         TYPE_NAME
@@ -105,7 +141,7 @@ internal class ProducerCodeScan(
             .toSet()
 
     private fun resolve(ref: String): String? {
-        if (ref.startsWith("\"")) return ref.trim('"').takeIf { it in catalogValues }
+        if (ref.startsWith("\"")) return ref.trim('"').takeIf { CODE_VALUE.matches(it) }
         val parts = ref.split('.')
         return parts.indices.firstNotNullOfOrNull { dictionary[parts.drop(it).joinToString(".")] }
     }
@@ -178,6 +214,10 @@ internal class ProducerCodeScan(
         private val QUALIFIED = Regex("""\b([A-Z][A-Za-z0-9]*(?:\.[A-Z][A-Za-z0-9_]*)*\.[A-Z][A-Z0-9_]+)\b""")
         private val CODE_LITERAL = Regex("\"([a-z0-9_]+(?:\\.[a-z0-9_]+)+)\"")
         private val CODE_VALUE = Regex("[a-z0-9_]+(?:\\.[a-z0-9_]+)+")
+
+        /** An uncatalogued code where it is raised: `XException("a.b"` or `code = "a.b"`. */
+        private val EMITTED_LITERAL =
+            Regex("""(?:\b\w+Exception\(\s*(?:code\s*=\s*)?|\bcode\s*=\s*)"([a-z0-9_]+(?:\.[a-z0-9_]+)+)"""")
         private val CONSTRUCTION = Regex("""\b(\w+Exception)\(""")
         private val API_ERRORS_CALL = Regex("""\bApiErrors\.(\w+)\(""")
         private val ARTIFACT_CALL = Regex("""\bArtifactFamily\.([A-Z_]+)\.(\w+)\(""")

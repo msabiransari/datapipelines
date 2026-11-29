@@ -3,7 +3,6 @@ package co.datapipelines.mcp
 import io.kotest.assertions.withClue
 import io.kotest.matchers.collections.shouldHaveAtLeastSize
 import io.kotest.matchers.shouldBe
-import io.kotest.matchers.string.shouldContain
 import org.junit.jupiter.api.Test
 import java.io.File
 
@@ -101,19 +100,20 @@ class DashboardErrorReferenceCoverageTest {
                 .filter { it.startsWith("dashboard.") }
                 .toList()
         constants shouldHaveAtLeastSize 40 // non-vacuity: the scan saw the real catalog
+        val rowCodes = codeColumnCodes()
         for (code in constants) {
             val cannotReach =
                 catalogCannotReach.entries.firstOrNull { code.startsWith(it.key) } != null ||
                     code in saveTimeDocument
             when {
-                code in reference -> {
+                code in rowCodes -> {
                     withClue("$code is documented AND cannot-reach — the prefix list is stale, narrow it") {
                         cannotReach shouldBe false
                     }
                 }
 
                 else -> {
-                    withClue("$code is neither documented in the reference nor on a cannot-reach list") {
+                    withClue("$code has no row (no code column of the reference names it) and is on no cannot-reach list") {
                         cannotReach shouldBe true
                     }
                 }
@@ -148,15 +148,16 @@ class DashboardErrorReferenceCoverageTest {
                 .filter { code -> families.any { code == it || code.startsWith("$it.") } }
                 .toSet()
         literals shouldHaveAtLeastSize 30 // non-vacuity: the scan saw the real bundle
+        val rowCodes = codeColumnCodes()
         for (code in literals.sorted()) {
             if (code in clientCannotReach) {
-                withClue("$code is documented in the reference AND on the client cannot-reach list — stale") {
-                    (code in reference) shouldBe false
+                withClue("$code has a row in the reference AND is on the client cannot-reach list — stale") {
+                    (code in rowCodes) shouldBe false
                 }
                 continue
             }
-            withClue("the client bundle surfaces $code but the reference documents it nowhere") {
-                reference shouldContain code
+            withClue("the client bundle surfaces $code but no code column of the reference names it") {
+                (code in rowCodes) shouldBe true
             }
         }
     }
@@ -170,9 +171,10 @@ class DashboardErrorReferenceCoverageTest {
                 .filter { it.startsWith("proxy.") }
                 .toSet()
         literals shouldHaveAtLeastSize 8 // non-vacuity: the scan saw the real relay
+        val rowCodes = codeColumnCodes()
         for (code in literals.sorted()) {
-            withClue("the relay answers $code but the reference documents it nowhere") {
-                reference shouldContain code
+            withClue("the relay answers $code but no code column of the reference names it") {
+                (code in rowCodes) shouldBe true
             }
         }
     }
@@ -228,7 +230,9 @@ class DashboardErrorReferenceCoverageTest {
      * Collaborators a traced file references whose own source raises codes. TRACED ones are
      * scanned and walked further; the rest stop the walk with the reason. A newly referenced
      * collaborator that raises codes fails until it is classified — that is what makes the set
-     * derived: a reachable producer cannot join the path silently.
+     * derived: a reachable producer cannot join the path silently. A referenced file that raises
+     * NOTHING is walked THROUGH (r3) to whatever it names, unless it is on [stopped]; so a producer
+     * behind a forwarding helper is still met.
      */
     private val traced: Map<String, String> =
         mapOf(
@@ -271,6 +275,83 @@ class DashboardErrorReferenceCoverageTest {
             "SelectorRows" to "an evaluation's per-parameter state: what it raises lands in state.errors of the 200 answer",
             "ExpressionParser" to "parses a RELEASED set's expressions, validated at save; per-parameter state otherwise",
             "RecordedEvaluation" to "the evaluation's history record — bookkeeping, not an answer",
+            // r3: met once the walk passes through files that raise nothing. The delegated execution first:
+            // RecordingSourceStarter.run catches every DatapipelinesException its runner, its binder and its
+            // admission throw and hands back the code alone as a source outcome — the stream's source_failed,
+            // whose code set the stream table names OPEN ("whatever the execution throws").
+            "PipelineExecutor" to DELEGATED_EXECUTION,
+            "WritebackRunner" to DELEGATED_EXECUTION + " (and the admission refuses a writeback source first)",
+            "CancellationRegistry" to DELEGATED_EXECUTION,
+            "ExecutionRepository" to
+                DELEGATED_EXECUTION + "; the execution stream's authority reads it too, which is the execution " +
+                "route family's, not these routes' (RefreshStreamRegistry asks that registry only for its stream count)",
+            "IdempotencyStore" to DELEGATED_EXECUTION + " (RecordingExecutionRunner's record path; a refresh never aliases)",
+            "CallerNodeResolver" to DELEGATED_EXECUTION,
+            "DmlSpec" to DELEGATED_EXECUTION,
+            "StagingErrorCodes" to DELEGATED_EXECUTION,
+            "H2EgressMapper" to DELEGATED_EXECUTION,
+            "TemplateEngine" to DELEGATED_EXECUTION,
+            "LocalWriteTransaction" to DELEGATED_EXECUTION + " (named as a type by ExecuteRequest; a refresh's request is read-only)",
+            "TypeMappingWarning" to
+                "ExecuteRequest names the type; its two type_mapping codes are execution WARNINGS on the execution's " +
+                "own events, never a refusal and never a stream frame",
+            "TemplateRepository" to
+                "TemplateService's store: the resolver, the transformer and the draft check call findVersionStatus / " +
+                "findVersion, which read; it raises only on the save verbs (mappingDuplicateName, mappingDraftRace)",
+            "PresentationCatalogue" to
+                "EvaluateResponse calls derivedControl, which returns a control; its codes are check()'s, the set's " +
+                "save-time validation",
+            "SearchNeedle" to
+                "UserService.search's needle — the member administration listing; the session filter calls only " +
+                "UserService.snapshot",
+            "ParameterEvaluationRequests" to
+                "the observed-evaluation stream's own request reader (another route); RefreshStreamRegistry is handed " +
+                "only that registry's activeStreamsFor, for the shared per-user stream cap",
+            "ParameterEvaluationEventProjection" to
+                "the observed-evaluation stream's frames (another route), reached the same way as its request reader",
+        )
+
+    /**
+     * Files that raise nothing and where the walk stops on purpose, each with its reason (r3). An
+     * entry that raises a code, or that nothing reaches any more, fails.
+     */
+    private val stopped: Map<String, String> =
+        mapOf(
+            "WebSurfaceConfiguration" to
+                "bean wiring of the whole web surface — it names every launcher, cursor and streamer as a constructor " +
+                "type; the runtime's own wiring names only the scope type from it, and the calls these routes make are " +
+                "traced from the classes that make them",
+            "PublicPaths" to
+                "the table of unauthenticated paths ScopeInterceptor and the filters consult; it names other routes' " +
+                "types (the visualization test's capabilities) for their paths, and calls none of them",
+        )
+
+    /**
+     * Dotted lower-case literals of the producer files that are not error codes, each with its
+     * reason (r3). Every other such literal in a producer file IS a code — catalogued or not — and
+     * needs a row or a cannot-reach reason. An entry no producer file carries any more fails.
+     */
+    private val notCodes: Map<String, String> =
+        mapOf(
+            "auth.api_key.rejected" to AUDIT_EVENT + " (ApiKeyFilter: a refused key)",
+            "auth.api_key.used" to AUDIT_EVENT + " (ApiKeyFilter: a key's use)",
+            "auth.scope.denied" to AUDIT_EVENT + " (ApiKeyFilter, ScopeInterceptor: a refused permission)",
+            "auth.workspace.header_rejected" to AUDIT_EVENT + " (WorkspaceResolutionFilter)",
+            "auth.super_admin_acting" to AUDIT_EVENT + " (ScopeInterceptor)",
+            "auth.api_key.created" to AUDIT_EVENT + " (ApiKeyService's minting)",
+            "auth.api_key.revoked" to AUDIT_EVENT + " (ApiKeyService's revocation)",
+            "dashboard.exported" to AUDIT_EVENT + " (DashboardAuditEvents)",
+            "dashboard.imported" to AUDIT_EVENT + " (DashboardAuditEvents)",
+            "dashboard.refresh" to AUDIT_EVENT + " (DashboardAuditEvents: the refresh's own audit row)",
+            "dashboard.key_bound" to AUDIT_EVENT + " (DashboardKeyService)",
+            "dashboard.key_unbound" to AUDIT_EVENT + " (DashboardKeyService)",
+            "datapipelines.web.request_body_drain" to METRIC + " (RequestBodyCapFilter)",
+            "datapipelines.auth.secret_verification.failed" to METRIC + " (SecretHasher)",
+            "datapipelines.dashboard.executions.reserved" to METRIC + " (DashboardMetrics)",
+            "datapipelines.dashboard.refresh.duration" to METRIC + " (DashboardMetrics)",
+            "datapipelines.dashboard.refresh.refused" to METRIC + " (DashboardMetrics)",
+            "datapipelines.dashboard.refreshes" to METRIC + " (DashboardMetrics)",
+            "datapipelines.dashboard.refreshes.active" to METRIC + " (DashboardMetrics)",
         )
 
     /**
@@ -281,7 +362,9 @@ class DashboardErrorReferenceCoverageTest {
     private val producerCannotReach: Map<String, String> =
         mapOf(
             "auth.role_required" to
-                "every member role and the dashboard key role hold dashboard.execute; ApiKeyService raises it only when minting",
+                "ScopeMatrix raises it when a role cell lacks the route's permission, and ApiKeyService when minting: " +
+                "every member role and the dashboard key role hold dashboard.execute (the role cells), and every other " +
+                "key kind is refused by kind first (endpoint.key_kind_refused, the key-kind order)",
             "auth.key_issuer_role_lost" to "the issuer's role would have to lack dashboard.execute, which every member role holds",
             "auth.permission.undeclared" to "the four routes declare @RequiredScope (ScopeMatrixSpecDriftTest holds it)",
             "auth.key_name_taken" to "ApiKeyService's minting verb; these routes only validate a key",
@@ -358,50 +441,103 @@ class DashboardErrorReferenceCoverageTest {
         withClue("on AND off the path: ${onPath.keys intersect offPath.keys}") { (onPath.keys intersect offPath.keys) shouldBe emptySet() }
     }
 
-    /** The trace: roots, then every classified-traced collaborator reachable from them; the unclassified ones it met. */
-    private fun trace(): Pair<List<File>, Map<String, String>> {
+    /** What one walk found: the producer files, the files it passed through, the unclassified ones met, every name it met. */
+    private data class Trace(
+        val producers: List<File>,
+        val passedThrough: List<File>,
+        val unclassified: Map<String, String>,
+        val met: Set<String>,
+    )
+
+    /**
+     * The trace: roots, then every collaborator their files name. A name that raises codes is
+     * traced (scanned and walked further) or not traced (the walk stops) by its entry; one that
+     * raises nothing is walked THROUGH to whatever it names, unless [stopped] stops it. A
+     * code-raising name with no entry is recorded with the file it was reached from and its codes.
+     */
+    private fun trace(): Trace {
         val participants = discoveredParticipants()
         val roots =
             onPath.keys.map { participants.getValue(it) } +
                 handlerDirectories.flatMap { File(root, it).walkTopDown().filter { f -> f.isFile && f.extension == "kt" }.toList() }
-        val files = roots.toMutableList()
-        val seen = (files.map { it.nameWithoutExtension } + ProducerCodeScan.CATALOGS.map { File(it).nameWithoutExtension }).toMutableSet()
+        val producers = roots.toMutableList()
+        val passedThrough = mutableListOf<File>()
+        val queue = roots.toMutableList()
+        val seen = (roots.map { it.nameWithoutExtension } + ProducerCodeScan.CATALOGS.map { File(it).nameWithoutExtension }).toMutableSet()
+        val met = mutableSetOf<String>()
         val unclassified = linkedMapOf<String, String>()
         var i = 0
-        while (i < files.size) {
-            val from = files[i++]
+        while (i < queue.size) {
+            val from = queue[i++]
             for (name in scan.referencedSources(from).sorted()) {
                 if (!seen.add(name)) continue
-                val candidates = scan.sourcesByName.getValue(name).filter { scan.codesOf(it).isNotEmpty() }
+                met += name
+                val files = scan.sourcesByName.getValue(name)
+                val candidates = files.filter { scan.codesOf(it).isNotEmpty() }
                 when {
-                    candidates.isEmpty() || name in notTraced || name in offPath -> Unit
-                    name in traced -> files += candidates
-                    else -> unclassified[name] = from.nameWithoutExtension
+                    // a named stop: not traced, off the path, or stopped on purpose — the walk ends here
+                    name in notTraced || name in offPath || name in stopped -> {}
+
+                    candidates.isEmpty() -> {
+                        passedThrough += files
+                        queue += files
+                    }
+
+                    name in traced -> {
+                        producers += candidates
+                        queue += candidates
+                    }
+
+                    else -> {
+                        val codes = candidates.flatMap { scan.codesOf(it).keys }.toSortedSet()
+                        unclassified[name] = "reached from ${from.nameWithoutExtension}, raises $codes"
+                    }
                 }
             }
         }
-        return files to unclassified
+        return Trace(producers, passedThrough, unclassified, met)
     }
 
     @Test
     fun `every collaborator the producers reach is classified`() {
-        val (files, unclassified) = trace()
-        withClue("collaborators that raise codes, reached from (value), with no traced/not-traced entry: $unclassified") {
-            unclassified shouldBe emptyMap()
+        val walk = trace()
+        withClue("collaborators that raise codes with no traced/not-traced entry (name -> where from, its codes): ${walk.unclassified}") {
+            walk.unclassified shouldBe emptyMap()
         }
-        val reached = files.map { it.nameWithoutExtension }.toSet()
+        val reached = walk.producers.map { it.nameWithoutExtension }.toSet()
         val staleTraced = traced.keys - reached
         withClue("traced collaborators the walk no longer reaches: $staleTraced") { staleTraced shouldBe emptySet() }
+        val staleNotTraced = notTraced.keys - walk.met
+        withClue("not-traced collaborators the walk no longer reaches: $staleNotTraced") { staleNotTraced shouldBe emptySet() }
+        val staleStopped = stopped.keys - walk.met
+        withClue("stop-list entries the walk no longer reaches: $staleStopped") { staleStopped shouldBe emptySet() }
+        val raising = stopped.keys.filter { name -> scan.sourcesByName.getValue(name).any { scan.codesOf(it).isNotEmpty() } }
+        withClue("stop-list entries that raise codes — classify them traced or not traced instead: $raising") {
+            raising shouldBe emptyList()
+        }
+        withClue(
+            "on more than one list: ${(traced.keys intersect notTraced.keys) + ((traced.keys + notTraced.keys) intersect stopped.keys)}",
+        ) {
+            ((traced.keys intersect notTraced.keys) + ((traced.keys + notTraced.keys) intersect stopped.keys)) shouldBe emptySet()
+        }
         withClue("helper or catalog references that resolve to nothing: ${scan.unresolved}") { scan.unresolved shouldBe emptyList() }
     }
 
     @Test
     fun `every code the producers raise has a row or a reason`() {
         val computed = sortedMapOf<String, MutableSet<String>>()
-        val producers = trace().first
-        for (file in producers) scan.codesOf(file).forEach { (code, via) -> computed.getOrPut(code) { sortedSetOf() } += via }
+        val walk = trace()
+        val literals = mutableSetOf<String>()
+        for (file in walk.producers) {
+            scan.codesOf(file).forEach { (code, via) -> computed.getOrPut(code) { sortedSetOf() } += via }
+            // every dotted literal of a producer is a code unless it is a named non-code (r3)
+            scan.literalsOf(file).forEach { literal ->
+                literals += literal
+                if (literal !in notCodes) computed.getOrPut(literal) { sortedSetOf() } += "${file.nameWithoutExtension}: literal"
+            }
+        }
         computed.keys shouldHaveAtLeastSize COMPUTED_FLOOR // non-vacuity: the scan saw the real producers
-        val rowCodes = tableRowCodes()
+        val rowCodes = codeColumnCodes()
         for ((code, via) in computed) {
             val reason = producerCannotReach.entries.firstOrNull { (k, _) -> if (k.endsWith(".")) code.startsWith(k) else code == k }
             when {
@@ -419,38 +555,82 @@ class DashboardErrorReferenceCoverageTest {
         }
         val stale = producerCannotReach.keys.filter { k -> computed.keys.none { if (k.endsWith(".")) it.startsWith(k) else it == k } }
         withClue("cannot-reach entries no producer raises any more: $stale") { stale shouldBe emptyList() }
+        val staleNotCodes = notCodes.keys - literals
+        withClue("not-a-code entries no producer file carries any more: $staleNotCodes") { staleNotCodes shouldBe emptySet() }
+        val codedNotCodes = notCodes.keys intersect computed.keys
+        withClue("named non-codes that a producer also raises as a code: $codedNotCodes") { codedNotCodes shouldBe emptySet() }
         val documented = computed.keys.count { it in rowCodes }
         println(
-            "[dashboards-errors scan] ${producers.size} producer files, ${computed.size} codes computed: " +
-                "$documented with a row, ${computed.size - documented} cannot reach (${producerCannotReach.size} reasons)",
+            "[dashboards-errors scan] ${walk.producers.size} producer files, ${walk.passedThrough.size} files passed through, " +
+                "${computed.size} codes computed: $documented with a row, ${computed.size - documented} cannot reach " +
+                "(${producerCannotReach.size} reasons); ${notCodes.size} literals that are not codes; " +
+                "${notTraced.size} not traced, ${traced.size} traced, ${stopped.size} stopped",
         )
     }
 
     @Test
     fun `every code in the HTTP and stream tables is catalogued`() {
-        val codes = tableRowCodes(sections = HTTP_AND_STREAM_SECTIONS)
+        val codes = codeColumnCodes(sections = HTTP_AND_STREAM_SECTIONS)
         codes shouldHaveAtLeastSize TABLE_CODE_FLOOR
         val unknown = codes - scan.catalogValues
         withClue("table rows name codes no catalog defines (a typo): $unknown") { unknown shouldBe emptySet() }
     }
 
-    /** Backticked dotted codes on TABLE ROW lines (prose mentions do not count), optionally only under some sections. */
-    private fun tableRowCodes(sections: List<String>? = null): Set<String> {
+    /**
+     * THE row reader (r3): a code has a row only when it stands, as a whole backticked code, in a
+     * CODE COLUMN of a table of the page — the column headed `code` (the two HTTP tables, the
+     * client's table, the relay's table) or `codes it can carry` (the stream table). A mention in
+     * any other cell, or in prose, is not a row. Optionally only the tables under some sections.
+     */
+    private fun codeColumnCodes(sections: List<String>? = null): Set<String> {
         var section = ""
+        var columns: List<Int>? = null
         val out = mutableSetOf<String>()
         for (line in reference.lines()) {
             if (line.startsWith("## ")) section = line.removePrefix("## ")
-            if (!line.startsWith("|") || (sections != null && sections.none { section.startsWith(it) })) continue
-            Regex("`([a-z0-9_]+(?:\\.[a-z0-9_]+)+)`").findAll(line).forEach { out += it.groupValues[1] }
+            if (!line.startsWith("|")) {
+                columns = null
+                continue
+            }
+            val cells = Regex("(?<!\\\\)\\|").split(line.trim().removePrefix("|").removeSuffix("|")).map { it.trim() }
+            when {
+                columns == null -> {
+                    columns = cells.indices.filter { cells[it] in CODE_COLUMNS }
+                }
+
+                // the separator row under the header carries no code
+                cells.all { it.matches(Regex("-+")) } -> {}
+
+                sections == null || sections.any { section.startsWith(it) } -> {
+                    columns.filter { it < cells.size }.forEach { out += wholeCodes(cells[it]) }
+                }
+            }
         }
         return out
     }
 
+    /** The backticked tokens of one cell that are whole codes (a `reason: …` or a `<…>` part is not). */
+    private fun wholeCodes(cell: String): List<String> =
+        Regex("`([^`]+)`")
+            .findAll(cell)
+            .map { it.groupValues[1] }
+            .filter { CODE.matches(it) }
+            .toList()
+
     private companion object {
         const val PER_PARAMETER =
-            "a per-parameter error inside the 200 parameters answer's state.errors (the note under the per-route table)"
+            "not an HTTP row: the parameters route returns it inside a 200 answer (a parameter's state.errors, the " +
+                "note under the per-route table), and a refresh folds it into dashboard.validation.body_invalid " +
+                "(reason selections_invalid)"
+        const val DELEGATED_EXECUTION =
+            "the delegated execution: RecordingSourceStarter catches every DatapipelinesException and carries its code " +
+                "as source_failed's OPEN code (the stream table names the execution, node, staging and validation families)"
+        const val AUDIT_EVENT = "an audit event name written to the audit sink, never an answer's code"
+        const val METRIC = "a Micrometer meter name, never an answer's code"
         const val COMPUTED_FLOOR = 45
         const val TABLE_CODE_FLOOR = 30
         val HTTP_AND_STREAM_SECTIONS = listOf("Before the stream", "Per route", "Inside the stream")
+        val CODE_COLUMNS = setOf("code", "codes it can carry")
+        val CODE = Regex("[a-z0-9_]+(?:\\.[a-z0-9_]+)+")
     }
 }
