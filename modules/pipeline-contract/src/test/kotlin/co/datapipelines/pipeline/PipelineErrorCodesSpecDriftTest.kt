@@ -180,6 +180,9 @@ class PipelineErrorCodesSpecDriftTest {
                 // 123 — the introspector's table-level not-found/forbidden, same two-segment shape.
                 PipelineErrorCodes.Datasource.TABLE_NOT_FOUND,
                 PipelineErrorCodes.Datasource.TABLE_FORBIDDEN,
+                // #1156 — the embedded client's own action-gate code, fixed by the shipped client: the
+                // disposed thing is the client instance, not an entity the caller named.
+                PipelineErrorCodes.Dashboard.DISPOSED,
                 // #818 — "managed" is a property of the datasource row itself, no entity dimension under it.
                 PipelineErrorCodes.Datasource.MANAGED,
                 // #818 §13.25 — the managed lake as a whole is what is unavailable; its table sibling has three.

@@ -2381,6 +2381,12 @@ object PipelineErrorCodes {
          * of the caller's own tree (#191's rule).
          */
         const val BINDING_PATH_INVALID = "dashboard.binding.path_invalid"
+
+        /**
+         * §13.23 — client-side (`—`, no route returns it): the embedded client's action gate
+         * after the dashboard container was disposed (#1156).
+         */
+        const val DISPOSED = "dashboard.disposed"
     }
 
     /**

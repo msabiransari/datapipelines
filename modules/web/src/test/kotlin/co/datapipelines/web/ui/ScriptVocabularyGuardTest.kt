@@ -495,6 +495,12 @@ class ScriptVocabularyGuardTest {
                         "pins no template (the empty leaf) and the visualization body's `transform` key — a node noun stays red",
                 ),
                 Triple(
+                    Regex("integration/DashboardErrorReferenceE2eTest\\.kt$"),
+                    Regex("\"transform\":\\{\"template\"|shouldBe \"transform\"|The visualization's transform refused its input"),
+                    "the error reference walk's pinned-template fixture (#1127): the visualization body's `transform` key, " +
+                        "the refresh stage's wire value and that stage's fixed sentence — never the node noun",
+                ),
+                Triple(
                     Regex("browser/DraftDashboardDependenciesBrowserTest\\.kt$"),
                     Regex("\"transform\"", setOf(IGNORE_CASE)),
                     "the visualization body's `transform` key (the block)",
@@ -578,6 +584,16 @@ class ScriptVocabularyGuardTest {
                     Regex("(?:resources/skill|resources/docs-golden)/dashboards\\.md$"),
                     Regex("the transform's output"),
                     "the skill's dashboards page: a binding names a column of the block's output",
+                ),
+                Triple(
+                    Regex("(?:resources/skill|resources/docs-golden)/dashboards-errors\\.md$"),
+                    Regex(
+                        "stage `transform`: `dashboard\\.runtime\\.dependency_missing`|" +
+                            "source and transform OPEN, budget and timeout closed|" +
+                            "The visualization's transform refused its input",
+                    ),
+                    "the dashboards error reference: the visualization_status frame's stage column and its " +
+                        "fixed sentences name the refresh stage's own stage values (kept sense, #640)",
                 ),
                 Triple(
                     Regex("ui/site/SiteHandTypedCountsGuardTest\\.kt$"),
@@ -665,6 +681,8 @@ class ScriptVocabularyGuardTest {
                 "docs/ui-screens.md" to "the inputs and their columns, the transform pin with its status and bindings",
                 "modules/dag/src/main/kotlin/co/datapipelines/executor/RefreshAbortFlags.kt" to " * a pending transform, a source",
                 "modules/mcp-server/src/main/resources/skill/dashboards.md" to "(or of the transform's output)",
+                "modules/mcp-server/src/main/resources/skill/dashboards-errors.md" to
+                    "stage `transform`: `dashboard.runtime.dependency_missing`, `pipeline.script.row_shape_mismatch`",
                 "modules/web/src/test/kotlin/co/datapipelines/web/ui/site/SiteHandTypedCountsGuardTest.kt" to
                     "\"d\", \"viewBox\", \"transform\")",
                 "docs/ui-screens.md" to "5. **Motion is `transform` on the drawers and `opacity` on the backdrop**",

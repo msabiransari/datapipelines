@@ -59,6 +59,8 @@ class DashboardErrorCodesSpecDriftTest {
         documented[DashboardErrorCodes.REFRESH_RESULT_TOO_LARGE] shouldBe "422"
         documented[DashboardErrorCodes.REFRESH_NOT_FOUND] shouldBe "404"
         documented[DashboardErrorCodes.KEY_KIND_REFUSED] shouldBe "403"
+        // #1156 — the one client-side row: no route returns it, so §13.23's HTTP column is the em dash.
+        documented[DashboardErrorCodes.DISPOSED] shouldBe "—"
     }
 
     private companion object {

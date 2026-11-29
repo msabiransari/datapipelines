@@ -1847,6 +1847,7 @@ The dashboard artifact's refusals (#10; the implementation spec §3.2, §8, §9,
 | `dashboard.refresh.not_found` | 404 | an abort or read of a refresh that does not exist, is not the caller's, or already finished |
 | `dashboard.key.kind_refused` | 403 | a `dashboard` API key presented outside the runtime and refresh routes, or on `/mcp` |
 | `dashboard.binding.path_invalid` | 400 | a dashboard binding's `name_prefix` is not a legal folder of the name grammar (1–9 segments, or the root `/`), or names no folder at or above a dashboard the CALLER's workspace has — the #191 rule: whether another workspace has dashboards at the prefix is exactly what the refusal must not reveal; `details.name_prefix`. Asked on the binding routes and the Keys page's binding editor (L5) |
+| `dashboard.disposed` | — | the embedded client's own action-gate refusal: the dashboard container was disposed, and the gate answers every later request locally, without a network round-trip. Client-side — no route returns it (#1156); the fixed sentence the client shows is quoted in the served error reference (dashboards-errors.md, #1127) |
 
 ### 13.24 Navigation trees
 
@@ -2192,6 +2193,7 @@ Out of scope for v1.1, tracked for future:
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-11-29 | v1.115 | 1127 r2 (#1127) | **§13.23 gains `dashboard.disposed`** (HTTP `—`): the embedded client's action-gate refusal after the dashboard was disposed — client-side, never returned by a route, listed in `ApiErrorCatalog.NEVER_RETURNED_LIVE` (§13 row count 540 → 541; #1156). Landed in the SAME commit as the `DashboardErrorCodes` / `PipelineErrorCodes.Dashboard` constants and the drift-test updates. |
 | 2026-11-22 | v1.114 | 1043 (#1043) | New **§13.27 Runtime capture**: `execution.capture.already_active` (409), `execution.capture.not_found` (404), `execution.capture.expired` (410) and `execution.capture.invalid` (400). Landed in the SAME commit as the constants and `ApiErrorCatalog` rows (§13 row count 536 → 540). |
 | 2026-11-22 | v1.113 | 1040 (#1040) | §13.14 `endpoint.promotion.method_unsupported` narrowed: a method route now travels exactly pinned (REST §18.2), so the code refuses only what cannot travel exactly — on the sender a target that does not advertise `endpoint_capabilities` for the route (`details.target_advertises` added beside `unsupported_routes`), on the receiver an entry lacking its pin, hash or a known body mode, or carrying node bindings. No code added or removed; the catalog's status is unchanged (§13 row count unchanged). |
 | 2026-11-21 | v1.112 | 1036 r2 (#1036) | **§4.4 qualification (additive):** an insert is also refused `dml_insert_unqualified` when its declared key type was not measured on the dialect (`details.key_type`); PostgreSQL measured `INTEGER`, `BIGINTEGER` and `STRING`. The error catalog row names the new detail. No new code, status or field. |
