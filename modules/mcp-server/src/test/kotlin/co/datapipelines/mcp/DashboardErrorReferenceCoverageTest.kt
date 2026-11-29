@@ -113,23 +113,28 @@ class DashboardErrorReferenceCoverageTest {
             "pipeline.script.row_shape_mismatch",
         )
 
-    private val CODE = Regex("\"([a-z0-9_]+(?:\\.[a-z0-9_]+)+)\"")
+    private val codeRegex = Regex("\"([a-z0-9_]+(?:\\.[a-z0-9_]+)+)\"")
 
     @Test
     fun `every catalog constant is documented or cannot-reach`() {
-        val constants = CODE.findAll(dashboardCatalog).map { it.groupValues[1] }
-            .filter { it.startsWith("dashboard.") }
-            .toList()
+        val constants =
+            codeRegex
+                .findAll(dashboardCatalog)
+                .map { it.groupValues[1] }
+                .filter { it.startsWith("dashboard.") }
+                .toList()
         constants shouldHaveAtLeastSize 40 // non-vacuity: the scan saw the real catalog
         for (code in constants) {
-            val cannotReach = catalogCannotReach.entries.firstOrNull { code.startsWith(it.key) } != null ||
-                code in saveTimeDocument
+            val cannotReach =
+                catalogCannotReach.entries.firstOrNull { code.startsWith(it.key) } != null ||
+                    code in saveTimeDocument
             when {
                 code in reference -> {
                     withClue("$code is documented AND cannot-reach — the prefix list is stale, narrow it") {
                         cannotReach shouldBe false
                     }
                 }
+
                 else -> {
                     withClue("$code is neither documented in the reference nor on a cannot-reach list") {
                         cannotReach shouldBe true
@@ -143,13 +148,28 @@ class DashboardErrorReferenceCoverageTest {
     fun `every client bundle code literal is documented`() {
         val families =
             listOf(
-                "dashboard", "endpoint", "proxy", "rate_limit", "auth", "request", "pipeline",
-                "actions", "parameters", "session", "transport", "host", "init", "bootstrap",
-                "render", "stream",
+                "dashboard",
+                "endpoint",
+                "proxy",
+                "rate_limit",
+                "auth",
+                "request",
+                "pipeline",
+                "actions",
+                "parameters",
+                "session",
+                "transport",
+                "host",
+                "init",
+                "bootstrap",
+                "render",
+                "stream",
             )
-        val literals = clientBundle.flatMap { f -> CODE.findAll(f.readText()).map { it.groupValues[1] } }
-            .filter { code -> families.any { code == it || code.startsWith("$it.") } }
-            .toSet()
+        val literals =
+            clientBundle
+                .flatMap { f -> codeRegex.findAll(f.readText()).map { it.groupValues[1] } }
+                .filter { code -> families.any { code == it || code.startsWith("$it.") } }
+                .toSet()
         literals shouldHaveAtLeastSize 30 // non-vacuity: the scan saw the real bundle
         for (code in literals.sorted()) {
             if (code in clientCannotReach) {
@@ -166,9 +186,12 @@ class DashboardErrorReferenceCoverageTest {
 
     @Test
     fun `every relay code is documented`() {
-        val literals = CODE.findAll(relay).map { it.groupValues[1] }
-            .filter { it.startsWith("proxy.") }
-            .toSet()
+        val literals =
+            codeRegex
+                .findAll(relay)
+                .map { it.groupValues[1] }
+                .filter { it.startsWith("proxy.") }
+                .toSet()
         literals shouldHaveAtLeastSize 8 // non-vacuity: the scan saw the real relay
         for (code in literals.sorted()) {
             withClue("the relay answers $code but the reference documents it nowhere") {

@@ -125,15 +125,21 @@ class DashboardErrorReferenceE2eTest {
                     table = "stream"
                     return@forEachIndexed
                 }
+
                 c.size == 7 && c[0] == "status" && c[2] == "details members" -> {
                     table = "any"
                     return@forEachIndexed
                 }
+
                 c.size == 8 && c[0] == "route" && c[1] == "status" -> {
                     table = "route"
                     return@forEachIndexed
                 }
-                c.size !in 7..8 || c[0] == "status" || c[0] == "route" -> return@forEachIndexed
+
+                c.size !in 7..8 || c[0] == "status" || c[0] == "route" -> {
+                    return@forEachIndexed
+                }
+
                 else -> {}
             }
             if (table == null || c.all { it.matches(Regex("-+")) }) return@forEachIndexed
@@ -202,14 +208,24 @@ class DashboardErrorReferenceE2eTest {
         if (!cell.startsWith("(")) return cell
         val target: Row? =
             when {
-                cell.contains("as config") -> docRow("route", "config", row.status, row.code)
-                cell.contains("as parameters") -> docRow("route", "parameters", row.status, row.code)
-                cell.contains("same as above") || cell == "(same)" ->
+                cell.contains("as config") -> {
+                    docRow("route", "config", row.status, row.code)
+                }
+
+                cell.contains("as parameters") -> {
+                    docRow("route", "parameters", row.status, row.code)
+                }
+
+                cell.contains("same as above") || cell == "(same)" -> {
                     docRows
                         .filter { it.table == row.table }
                         .takeWhile { it !== row }
                         .lastOrNull()
-                else -> null
+                }
+
+                else -> {
+                    null
+                }
             }
         return target?.let { resolveCell(it.cell(kind), it, kind) }
             ?: fail("line ${row.at}: unresolvable cell reference '$cell' (kind=$kind)")
@@ -227,18 +243,20 @@ class DashboardErrorReferenceE2eTest {
         if (cell.startsWith("(") && cell.contains("as config")) cell = docRowOr("route", "config", row.status, row.code).detailsCell
         if (cell == "—") return emptyMap()
         if (cell.startsWith("(") && cell.contains("path, reason")) return mapOf("path" to null, "reason" to null)
-        return cell.split(", ").map { raw ->
-            var token = raw
-            if (token.startsWith("+ ")) token = token.removePrefix("+ ")
-            token = token.replace(Regex(" \\([^)]*\\)$"), "").trim('`')
-            if (!token.contains(":")) {
-                token to null
-            } else {
-                val name = token.substringBefore(":").trim()
-                val value = token.substringAfter(":").trim()
-                if (value.contains("|")) name to value.split("|").map { it.trim() }.toSet() else name to value
-            }
-        }.toMap()
+        return cell
+            .split(", ")
+            .map { raw ->
+                var token = raw
+                if (token.startsWith("+ ")) token = token.removePrefix("+ ")
+                token = token.replace(Regex(" \\([^)]*\\)$"), "").trim('`')
+                if (!token.contains(":")) {
+                    token to null
+                } else {
+                    val name = token.substringBefore(":").trim()
+                    val value = token.substringAfter(":").trim()
+                    if (value.contains("|")) name to value.split("|").map { it.trim() }.toSet() else name to value
+                }
+            }.toMap()
     }
 
     // ------------------------------------------------------------------ the walk's bookkeeping
@@ -339,30 +357,34 @@ class DashboardErrorReferenceE2eTest {
             val value = wire.get(name)
             withClue("$where: details.$name is present") { (value == null || value.isNull) shouldBe false }
             when (expected) {
-                is String ->
+                is String -> {
                     withClue("$where: details.$name == '$expected'") {
                         (value == null || value.isNull || value.asText() != expected) shouldBe false
                     }
+                }
 
-                is Set<*> ->
+                is Set<*> -> {
                     withClue("$where: details.$name in $expected") {
                         (value == null || value.isNull || !expected.contains(value.asText())) shouldBe false
                     }
+                }
 
                 else -> {}
             }
         }
         details.forEach { (name, expected) ->
             when (expected) {
-                is String ->
+                is String -> {
                     withClue("$where: details.$name (this walk's own expectation)") {
                         wire.path(name).asText() shouldBe expected
                     }
+                }
 
-                is Int ->
+                is Int -> {
                     withClue("$where: details.$name (this walk's own expectation)") {
                         wire.path(name).asInt() shouldBe expected
                     }
+                }
 
                 else -> {}
             }
@@ -556,33 +578,64 @@ class DashboardErrorReferenceE2eTest {
     fun `the any-route table - every row before the handler`() {
         // 401 — no credentials at all
         refuse(
-            "401 missing", get("/api/v1/dashboards/$ERROR/runtime/config"), "any", null, 401,
-            "auth.api_key.missing", "No credentials provided", "You are not signed in. Sign in and try again.",
+            "401 missing",
+            get("/api/v1/dashboards/$ERROR/runtime/config"),
+            "any",
+            null,
+            401,
+            "auth.api_key.missing",
+            "No credentials provided",
+            "You are not signed in. Sign in and try again.",
         )
         // 401 — a key that is not one
         refuse(
-            "401 invalid", get("/api/v1/dashboards/$ERROR/runtime/config", key = "dpk_ABCDEFGHIJKL.wrong-secret"), "any", null, 401,
-            "auth.api_key.invalid", "API key not recognized or revoked",
+            "401 invalid",
+            get("/api/v1/dashboards/$ERROR/runtime/config", key = "dpk_ABCDEFGHIJKL.wrong-secret"),
+            "any",
+            null,
+            401,
+            "auth.api_key.invalid",
+            "API key not recognized or revoked",
             "That key is not valid. An MCP key is created on the Keys page; an API key is created there too.",
         )
         // 401 — a real, bound key past its expiration
         refuse(
-            "401 expired", get("/api/v1/dashboards/$ERROR/runtime/config", key = EXPIRED.plaintext), "any", null, 401,
-            "auth.api_key.expired", "API key past expiration", "That key has expired. Create a new one on the Keys page.",
+            "401 expired",
+            get("/api/v1/dashboards/$ERROR/runtime/config", key = EXPIRED.plaintext),
+            "any",
+            null,
+            401,
+            "auth.api_key.expired",
+            "API key past expiration",
+            "That key has expired. Create a new one on the Keys page.",
         )
         // 403 — a dashboard key off the runtime routes
         val offSurface = get("/api/v1/pipelines", key = KEY.plaintext)
         val offDetails =
             refuse(
-                "403 dashboard key off-surface", offSurface, "any", null, 403,
-                "endpoint.key_kind_refused", "", "", loose = true,
+                "403 dashboard key off-surface",
+                offSurface,
+                "any",
+                null,
+                403,
+                "endpoint.key_kind_refused",
+                "",
+                "",
+                loose = true,
             )
         // 403 — an MCP key ON the runtime routes (the other arm: reason per kind)
         val mcpArm = get("/api/v1/dashboards/$ERROR/runtime/config", key = MCP_KEY.plaintext)
         val mcpDetails =
             refuse(
-                "403 mcp key on the runtime routes", mcpArm, "any", null, 403,
-                "endpoint.key_kind_refused", "", "", loose = true,
+                "403 mcp key on the runtime routes",
+                mcpArm,
+                "any",
+                null,
+                403,
+                "endpoint.key_kind_refused",
+                "",
+                "",
+                loose = true,
             )
         withClue("the off-surface reason is per key kind") {
             offDetails["reason"].asText() shouldBe "dashboard_key_off_surface"
@@ -601,43 +654,71 @@ class DashboardErrorReferenceE2eTest {
             }
         }
         refuse(
-            "429 limiter unavailable", get("/api/v1/dashboards/$ERROR/runtime/config", key = LIMITED.plaintext),
-            "any", null, 429, "rate_limit.unavailable",
+            "429 limiter unavailable",
+            get("/api/v1/dashboards/$ERROR/runtime/config", key = LIMITED.plaintext),
+            "any",
+            null,
+            429,
+            "rate_limit.unavailable",
             "The rate limiter could not evaluate this request and refused it.",
             "We couldn't check your request against our limits just now, so it wasn't run. Try again shortly.",
-            details = mapOf("retry_after_seconds" to 1), retryAfter = true,
+            details = mapOf("retry_after_seconds" to 1),
+            retryAfter = true,
         )
         // 413 — over the request cap (this suite caps it at the legal minimum)
         val oversized = "x".repeat(70_000)
         refuse(
-            "413 over the request cap", post("/api/v1/dashboards/$ERROR/runtime/parameters", oversized, key = KEY.plaintext),
-            "any", null, 413, "request.body_too_large",
+            "413 over the request cap",
+            post("/api/v1/dashboards/$ERROR/runtime/parameters", oversized, key = KEY.plaintext),
+            "any",
+            null,
+            413,
+            "request.body_too_large",
             "Request body exceeded the $REQUEST_CAP-byte cap; refused before any parser read it.",
             "That request is too large. Send less data and try again.",
-            vars = mapOf("bytes" to "$REQUEST_CAP"), details = mapOf("limit_bytes" to REQUEST_CAP),
+            vars = mapOf("bytes" to "$REQUEST_CAP"),
+            details = mapOf("limit_bytes" to REQUEST_CAP),
         )
         // 400 — the body is not JSON at all
         refuse(
-            "400 malformed", post("/api/v1/dashboards/$ERROR/runtime/visualizations", "{nope", key = KEY.plaintext),
-            "any", null, 400, "dashboard.validation.body_invalid",
+            "400 malformed",
+            post("/api/v1/dashboards/$ERROR/runtime/visualizations", "{nope", key = KEY.plaintext),
+            "any",
+            null,
+            400,
+            "dashboard.validation.body_invalid",
             "Request body is not valid JSON: ",
             "This dashboard isn't valid yet. Every problem is listed with the field it concerns.",
-            details = mapOf("reason" to "malformed_json"), prefixOnly = true,
+            details = mapOf("reason" to "malformed_json"),
+            prefixOnly = true,
         )
         // 400 — the path id is not an id
         refuse(
-            "400 not a uuid", get("/api/v1/dashboards/not-a-uuid/runtime/config", key = KEY.plaintext), "any", null, 400,
-            "pipeline.execution.invalid_parameter_type", "Parameter 'id' is missing or not of the expected type.",
+            "400 not a uuid",
+            get("/api/v1/dashboards/not-a-uuid/runtime/config", key = KEY.plaintext),
+            "any",
+            null,
+            400,
+            "pipeline.execution.invalid_parameter_type",
+            "Parameter 'id' is missing or not of the expected type.",
             "The pipeline run couldn't be completed.",
-            vars = mapOf("name" to "id"), details = mapOf("parameter" to "id"),
+            vars = mapOf("name" to "id"),
+            details = mapOf("parameter" to "id"),
         )
         // 405 — the verb
         val method = delete("/api/v1/dashboards/$ERROR/runtime/config", key = KEY.plaintext)
         val allowed =
             refuse(
-                "405 method", method, "any", null, 405, "pipeline.execution.aborted",
-                "DELETE is not supported on this endpoint.", "That action isn't available on this address.",
-                vars = mapOf("METHOD" to "DELETE"), details = mapOf("reason" to "method_not_allowed"),
+                "405 method",
+                method,
+                "any",
+                null,
+                405,
+                "pipeline.execution.aborted",
+                "DELETE is not supported on this endpoint.",
+                "That action isn't available on this address.",
+                vars = mapOf("METHOD" to "DELETE"),
+                details = mapOf("reason" to "method_not_allowed"),
             )
         withClue("the Allow header lists the verbs, and details.allowed mirrors it") {
             method.header("Allow") shouldContain "GET"
@@ -647,7 +728,12 @@ class DashboardErrorReferenceE2eTest {
         val accept = get("/api/v1/dashboards/$ERROR/runtime/config", key = KEY.plaintext, accept = "text/plain")
         val produces =
             refuse(
-                "406 not acceptable", accept, "any", null, 406, "endpoint.not_acceptable",
+                "406 not acceptable",
+                accept,
+                "any",
+                null,
+                406,
+                "endpoint.not_acceptable",
                 "This route cannot produce a representation the request's Accept header admits.",
                 "This address can't answer in the format the request asked for.",
             )
@@ -661,22 +747,41 @@ class DashboardErrorReferenceE2eTest {
     fun `the config rows - not_found, the version 404, the dependency reasons, the kind refusal`() {
         val unknown = uuid()
         refuse(
-            "config 404 unknown board", get("/api/v1/dashboards/$unknown/runtime/config", key = KEY.plaintext),
-            "route", "config", 404, "dashboard.not_found", "Dashboard '$unknown' not found.",
-            "We couldn't find that dashboard.", vars = mapOf("id" to unknown), details = mapOf("id" to unknown),
+            "config 404 unknown board",
+            get("/api/v1/dashboards/$unknown/runtime/config", key = KEY.plaintext),
+            "route",
+            "config",
+            404,
+            "dashboard.not_found",
+            "Dashboard '$unknown' not found.",
+            "We couldn't find that dashboard.",
+            vars = mapOf("id" to unknown),
+            details = mapOf("id" to unknown),
         )
         // config 404 absent version — a session may name one; the query parameter carries it
         val versioned =
             get("/api/v1/dashboards/$ERROR/runtime/config?version=99", session = ADMIN, accept = "application/json")
         refuse(
-            "config 404 absent version", versioned, "route", "config", 404, "dashboard.not_found",
-            "The dashboard '$ERROR' has no version 99.", "We couldn't find that dashboard.",
-            vars = mapOf("id" to ERROR, "version" to "99"), details = mapOf("id" to ERROR, "version" to 99),
+            "config 404 absent version",
+            versioned,
+            "route",
+            "config",
+            404,
+            "dashboard.not_found",
+            "The dashboard '$ERROR' has no version 99.",
+            "We couldn't find that dashboard.",
+            vars = mapOf("id" to ERROR, "version" to "99"),
+            details = mapOf("id" to ERROR, "version" to 99),
         )
         // The three dependency reasons, one board each
         refuse(
-            "config dependency not_read_only (a writer source)", get("/api/v1/dashboards/$UNSAFE/runtime/config", key = KEY.plaintext),
-            "route", "config", 409, "dashboard.runtime.dependency_missing", "A source this dashboard pins no longer holds.",
+            "config dependency not_read_only (a writer source)",
+            get("/api/v1/dashboards/$UNSAFE/runtime/config", key = KEY.plaintext),
+            "route",
+            "config",
+            409,
+            "dashboard.runtime.dependency_missing",
+            "A source this dashboard pins no longer holds.",
             "This dashboard changed while it was open. Reload it and try again.",
             vars = mapOf("kind" to "source"),
             details = mapOf("dependency" to "source", "name" to "w", "reason" to "not_read_only"),
@@ -684,15 +789,23 @@ class DashboardErrorReferenceE2eTest {
         refuse(
             "config dependency not_released (a draft visualization)",
             get("/api/v1/dashboards/$DEPEND/runtime/config", key = KEY.plaintext),
-            "route", "config", 409, "dashboard.runtime.dependency_missing",
+            "route",
+            "config",
+            409,
+            "dashboard.runtime.dependency_missing",
             "A visualization this dashboard pins is not released — release it first, then try this board again.",
             "This dashboard changed while it was open. Reload it and try again.",
             vars = mapOf("kind" to "visualization"),
             details = mapOf("dependency" to "visualization", "name" to "v1", "reason" to "not_released"),
         )
         refuse(
-            "config dependency not_found (a pin whose visualization no longer exists)", get("/api/v1/dashboards/$GONE/runtime/config", key = KEY.plaintext),
-            "route", "config", 409, "dashboard.runtime.dependency_missing", "A visualization this dashboard pins no longer holds.",
+            "config dependency not_found (a pin whose visualization no longer exists)",
+            get("/api/v1/dashboards/$GONE/runtime/config", key = KEY.plaintext),
+            "route",
+            "config",
+            409,
+            "dashboard.runtime.dependency_missing",
+            "A visualization this dashboard pins no longer holds.",
             "This dashboard changed while it was open. Reload it and try again.",
             vars = mapOf("kind" to "visualization"),
             details = mapOf("dependency" to "visualization", "name" to "v1", "reason" to "not_found"),
@@ -700,9 +813,13 @@ class DashboardErrorReferenceE2eTest {
         refuse(
             "config kind_refused (a key may not name a version)",
             get("/api/v1/dashboards/$ERROR/runtime/config?version=1", key = KEY.plaintext),
-            "route", "config", 403, "dashboard.key.kind_refused",
+            "route",
+            "config",
+            403,
+            "dashboard.key.kind_refused",
             "A dashboard key may not name a dashboard version — the version routes are the preview page's, a session's.",
-            "This key can't be used here.", details = mapOf("reason" to "version_is_session_only"),
+            "This key can't be used here.",
+            details = mapOf("reason" to "version_is_session_only"),
         )
     }
 
@@ -711,16 +828,25 @@ class DashboardErrorReferenceE2eTest {
     fun `the parameters rows - shape, dependency, stale, not_found`() {
         // The body's own shape: intent is judged first
         refuse(
-            "parameters shape", post("/api/v1/dashboards/$ERROR/runtime/parameters", "{}", session = VIEWER),
-            "route", "parameters", 400, "dashboard.validation.body_invalid",
+            "parameters shape",
+            post("/api/v1/dashboards/$ERROR/runtime/parameters", "{}", session = VIEWER),
+            "route",
+            "parameters",
+            400,
+            "dashboard.validation.body_invalid",
             "The request's 'intent' is not acceptable.",
             "This dashboard isn't valid yet. Every problem is listed with the field it concerns.",
-            vars = mapOf("path" to "intent"), details = mapOf("path" to "intent", "reason" to "missing"),
+            vars = mapOf("path" to "intent"),
+            details = mapOf("path" to "intent", "reason" to "missing"),
         )
         // The resolver runs before the evaluation
         refuse(
-            "parameters dependency", post("/api/v1/dashboards/$UNSAFE/runtime/parameters", parametersBody(), session = VIEWER),
-            "route", "parameters", 409, "dashboard.runtime.dependency_missing",
+            "parameters dependency",
+            post("/api/v1/dashboards/$UNSAFE/runtime/parameters", parametersBody(), session = VIEWER),
+            "route",
+            "parameters",
+            409,
+            "dashboard.runtime.dependency_missing",
             "A source this dashboard pins no longer holds.",
             "This dashboard changed while it was open. Reload it and try again.",
             vars = mapOf("kind" to "source"),
@@ -731,18 +857,29 @@ class DashboardErrorReferenceE2eTest {
             "parameters stale",
             post(
                 "/api/v1/dashboards/$ERROR/runtime/parameters",
-                parametersBody(configurationId = "0".repeat(64)), session = VIEWER,
+                parametersBody(configurationId = "0".repeat(64)),
+                session = VIEWER,
             ),
-            "route", "parameters", 409, "dashboard.runtime.configuration_stale",
+            "route",
+            "parameters",
+            409,
+            "dashboard.runtime.configuration_stale",
             "This dashboard changed while it was open. Reload it and try again.",
             "This dashboard changed while it was open. Reload it and try again.",
             details = mapOf("configuration_id" to cid),
         )
         val unknown = uuid()
         refuse(
-            "parameters 404", post("/api/v1/dashboards/$unknown/runtime/parameters", parametersBody(), session = VIEWER),
-            "route", "parameters", 404, "dashboard.not_found", "Dashboard '$unknown' not found.",
-            "We couldn't find that dashboard.", vars = mapOf("id" to unknown), details = mapOf("id" to unknown),
+            "parameters 404",
+            post("/api/v1/dashboards/$unknown/runtime/parameters", parametersBody(), session = VIEWER),
+            "route",
+            "parameters",
+            404,
+            "dashboard.not_found",
+            "Dashboard '$unknown' not found.",
+            "We couldn't find that dashboard.",
+            vars = mapOf("id" to unknown),
+            details = mapOf("id" to unknown),
         )
     }
 
@@ -750,10 +887,15 @@ class DashboardErrorReferenceE2eTest {
     @Order(5)
     fun `the refresh rows - kind, reused, malformed, 404, stale, selections, shape, targets, dependency`() {
         refuse(
-            "refresh kind_refused", post("/api/v1/dashboards/$ERROR/runtime/visualizations?version=1", refreshBody("0".repeat(64), uuid()), key = KEY.plaintext),
-            "route", "refresh", 403, "dashboard.key.kind_refused",
+            "refresh kind_refused",
+            post("/api/v1/dashboards/$ERROR/runtime/visualizations?version=1", refreshBody("0".repeat(64), uuid()), key = KEY.plaintext),
+            "route",
+            "refresh",
+            403,
+            "dashboard.key.kind_refused",
             "A dashboard key may not name a dashboard version — the version routes are the preview page's, a session's.",
-            "This key can't be used here.", details = mapOf("reason" to "version_is_session_only"),
+            "This key can't be used here.",
+            details = mapOf("reason" to "version_is_session_only"),
         )
         // A GOOD refresh first — its id is then single-use (the good refresh and the reuse are
         // the SAME board, or the reuse would be a plain unknown-id 404)
@@ -762,29 +904,52 @@ class DashboardErrorReferenceE2eTest {
         val echoRefreshId = uuid()
         refresh(ECHO, VIEWER, refreshBody(echoCid, echoRefreshId))
         refuse(
-            "refresh reused id", post("/api/v1/dashboards/$ECHO/runtime/visualizations", refreshBody(echoCid, echoRefreshId), session = VIEWER),
-            "route", "refresh", 400, "dashboard.validation.body_invalid", "The request's 'refresh_id' is not acceptable.",
+            "refresh reused id",
+            post("/api/v1/dashboards/$ECHO/runtime/visualizations", refreshBody(echoCid, echoRefreshId), session = VIEWER),
+            "route",
+            "refresh",
+            400,
+            "dashboard.validation.body_invalid",
+            "The request's 'refresh_id' is not acceptable.",
             "This dashboard isn't valid yet. Every problem is listed with the field it concerns.",
-            vars = mapOf("path" to "refresh_id"), details = mapOf("path" to "refresh_id", "reason" to "reused"),
+            vars = mapOf("path" to "refresh_id"),
+            details = mapOf("path" to "refresh_id", "reason" to "reused"),
         )
         refuse(
             "refresh malformed id (a v1 UUID is not a client-minted v4)",
             post("/api/v1/dashboards/$ERROR/runtime/visualizations", refreshBody(cid, V1_UUID), session = VIEWER),
-            "route", "refresh", 400, "dashboard.validation.body_invalid", "The request's 'refresh_id' is not acceptable.",
+            "route",
+            "refresh",
+            400,
+            "dashboard.validation.body_invalid",
+            "The request's 'refresh_id' is not acceptable.",
             "This dashboard isn't valid yet. Every problem is listed with the field it concerns.",
-            vars = mapOf("path" to "refresh_id"), details = mapOf("path" to "refresh_id", "reason" to "malformed"),
+            vars = mapOf("path" to "refresh_id"),
+            details = mapOf("path" to "refresh_id", "reason" to "malformed"),
         )
         val unknown = uuid()
         refuse(
-            "refresh 404", post("/api/v1/dashboards/$unknown/runtime/visualizations", refreshBody(cid, uuid()), session = VIEWER),
-            "route", "refresh", 404, "dashboard.not_found", "Dashboard '$unknown' not found.",
-            "We couldn't find that dashboard.", vars = mapOf("id" to unknown), details = mapOf("id" to unknown),
+            "refresh 404",
+            post("/api/v1/dashboards/$unknown/runtime/visualizations", refreshBody(cid, uuid()), session = VIEWER),
+            "route",
+            "refresh",
+            404,
+            "dashboard.not_found",
+            "Dashboard '$unknown' not found.",
+            "We couldn't find that dashboard.",
+            vars = mapOf("id" to unknown),
+            details = mapOf("id" to unknown),
         )
         refuse(
-            "refresh stale", post("/api/v1/dashboards/$ERROR/runtime/visualizations", refreshBody("0".repeat(64), uuid()), session = VIEWER),
-            "route", "refresh", 409, "dashboard.runtime.configuration_stale",
+            "refresh stale",
+            post("/api/v1/dashboards/$ERROR/runtime/visualizations", refreshBody("0".repeat(64), uuid()), session = VIEWER),
+            "route",
+            "refresh",
+            409,
+            "dashboard.runtime.configuration_stale",
             "This dashboard changed while it was open. Reload it and try again.",
-            "This dashboard changed while it was open. Reload it and try again.", details = mapOf("configuration_id" to cid),
+            "This dashboard changed while it was open. Reload it and try again.",
+            details = mapOf("configuration_id" to cid),
         )
         // The selection's VALUE is the marker — it must never surface. An unknown value would be
         // silently reset (the selector's priority), so the marker rides a WRONG-TYPED value — the
@@ -796,7 +961,10 @@ class DashboardErrorReferenceE2eTest {
                 refreshBody(configurationId(PARAMS, VIEWER), uuid(), selections = """{"country":{"value":"$SELECTION_MARKER"}}"""),
                 session = VIEWER,
             ),
-            "route", "refresh", 400, "dashboard.validation.body_invalid",
+            "route",
+            "refresh",
+            400,
+            "dashboard.validation.body_invalid",
             "The selections are not valid for this dashboard's parameters.",
             "This dashboard isn't valid yet. Every problem is listed with the field it concerns.",
             details = mapOf("path" to "selections", "reason" to "selections_invalid", "parameters" to listOf("country")),
@@ -805,16 +973,25 @@ class DashboardErrorReferenceE2eTest {
             "refresh scope/targets disagree (scope all names targets)",
             post(
                 "/api/v1/dashboards/$ERROR/runtime/visualizations",
-                refreshBody(cid, uuid(), scope = "all", targets = """["v1"]"""), session = VIEWER,
+                refreshBody(cid, uuid(), scope = "all", targets = """["v1"]"""),
+                session = VIEWER,
             ),
-            "route", "refresh", 400, "dashboard.validation.body_invalid", "The request's 'targets' is not acceptable.",
+            "route",
+            "refresh",
+            400,
+            "dashboard.validation.body_invalid",
+            "The request's 'targets' is not acceptable.",
             "This dashboard isn't valid yet. Every problem is listed with the field it concerns.",
-            vars = mapOf("path" to "targets"), details = mapOf("path" to "targets", "reason" to "unexpected"),
+            vars = mapOf("path" to "targets"),
+            details = mapOf("path" to "targets", "reason" to "unexpected"),
         )
         refuse(
             "refresh empty targets",
             post("/api/v1/dashboards/$ERROR/runtime/visualizations", refreshBody(cid, uuid(), scope = "targets"), session = VIEWER),
-            "route", "refresh", 400, "dashboard.validation.empty_targets",
+            "route",
+            "refresh",
+            400,
+            "dashboard.validation.empty_targets",
             "A refresh with scope 'targets' must name at least one visualization.",
             "This dashboard isn't valid yet. Every problem is listed with the field it concerns.",
             details = mapOf("field" to "targets"),
@@ -823,16 +1000,25 @@ class DashboardErrorReferenceE2eTest {
             "refresh target is not an occurrence",
             post(
                 "/api/v1/dashboards/$ERROR/runtime/visualizations",
-                refreshBody(cid, uuid(), scope = "targets", targets = """["nope"]"""), session = VIEWER,
+                refreshBody(cid, uuid(), scope = "targets", targets = """["nope"]"""),
+                session = VIEWER,
             ),
-            "route", "refresh", 400, "dashboard.validation.target_not_visualization",
+            "route",
+            "refresh",
+            400,
+            "dashboard.validation.target_not_visualization",
             "A refresh target must be a visualization occurrence of this dashboard.",
             "This dashboard isn't valid yet. Every problem is listed with the field it concerns.",
             details = mapOf("field" to "targets", "name" to "nope"),
         )
         refuse(
-            "refresh dependency", post("/api/v1/dashboards/$UNSAFE/runtime/visualizations", refreshBody("0".repeat(64), uuid()), session = VIEWER),
-            "route", "refresh", 409, "dashboard.runtime.dependency_missing", "A source this dashboard pins no longer holds.",
+            "refresh dependency",
+            post("/api/v1/dashboards/$UNSAFE/runtime/visualizations", refreshBody("0".repeat(64), uuid()), session = VIEWER),
+            "route",
+            "refresh",
+            409,
+            "dashboard.runtime.dependency_missing",
+            "A source this dashboard pins no longer holds.",
             "This dashboard changed while it was open. Reload it and try again.",
             vars = mapOf("kind" to "source"),
             details = mapOf("dependency" to "source", "name" to "w", "reason" to "not_read_only"),
@@ -843,24 +1029,44 @@ class DashboardErrorReferenceE2eTest {
     @Order(6)
     fun `the abort rows - shape, refresh_not_found, the version 404`() {
         refuse(
-            "abort shape", post("/api/v1/dashboards/$ERROR/runtime/refreshes/${uuid()}/abort", "{}", session = VIEWER),
-            "route", "abort", 400, "dashboard.validation.body_invalid", "The request's 'instance_id' is not acceptable.",
+            "abort shape",
+            post("/api/v1/dashboards/$ERROR/runtime/refreshes/${uuid()}/abort", "{}", session = VIEWER),
+            "route",
+            "abort",
+            400,
+            "dashboard.validation.body_invalid",
+            "The request's 'instance_id' is not acceptable.",
             "This dashboard isn't valid yet. Every problem is listed with the field it concerns.",
-            vars = mapOf("path" to "instance_id"), details = mapOf("path" to "instance_id", "reason" to "missing"),
+            vars = mapOf("path" to "instance_id"),
+            details = mapOf("path" to "instance_id", "reason" to "missing"),
         )
         val unknown = uuid()
         refuse(
             "abort refresh_not_found",
             post("/api/v1/dashboards/$ERROR/runtime/refreshes/$unknown/abort", """{"instance_id":"$INSTANCE"}""", session = VIEWER),
-            "route", "abort", 404, "dashboard.refresh.not_found", "Refresh '$unknown' not found.",
+            "route",
+            "abort",
+            404,
+            "dashboard.refresh.not_found",
+            "Refresh '$unknown' not found.",
             "This dashboard couldn't be refreshed right now. Try again in a moment.",
-            vars = mapOf("refresh_id" to unknown), details = mapOf("refresh_id" to unknown),
+            vars = mapOf("refresh_id" to unknown),
+            details = mapOf("refresh_id" to unknown),
         )
         refuse(
             "abort 404 absent version",
-            post("/api/v1/dashboards/$ERROR/runtime/refreshes/${uuid()}/abort?version=99", """{"instance_id":"$INSTANCE"}""", session = VIEWER),
-            "route", "abort", 404, "dashboard.not_found", "The dashboard '$ERROR' has no version 99.",
-            "We couldn't find that dashboard.", vars = mapOf("id" to ERROR, "version" to "99"),
+            post(
+                "/api/v1/dashboards/$ERROR/runtime/refreshes/${uuid()}/abort?version=99",
+                """{"instance_id":"$INSTANCE"}""",
+                session = VIEWER,
+            ),
+            "route",
+            "abort",
+            404,
+            "dashboard.not_found",
+            "The dashboard '$ERROR' has no version 99.",
+            "We couldn't find that dashboard.",
+            vars = mapOf("id" to ERROR, "version" to "99"),
             details = mapOf("id" to ERROR, "version" to 99),
         )
     }
@@ -875,7 +1081,11 @@ class DashboardErrorReferenceE2eTest {
         withClue("the authorized row cell reaches the data frames") {
             echoData.data["bindings"]["cells.c"].map { it.asText() } shouldBe listOf(ROW_MARKER)
         }
-        echo.of("refresh_completed").single().data["status"].asText() shouldBe "COMPLETED"
+        echo
+            .of("refresh_completed")
+            .single()
+            .data["status"]
+            .asText() shouldBe "COMPLETED"
 
         // MIXED — a failed source errors its target, the other is served, the refresh is PARTIAL
         val mixed = refresh(MIXED, VIEWER, refreshBody(configurationId(MIXED, VIEWER), uuid()))
@@ -905,33 +1115,53 @@ class DashboardErrorReferenceE2eTest {
             vcm.data["reason"]["message"].asText() shouldBe
                 "A source this visualization reads failed (column 'x')."
         }
-        mixed.of("refresh_completed").single().data["status"].asText() shouldBe "PARTIAL"
+        mixed
+            .of("refresh_completed")
+            .single()
+            .data["status"]
+            .asText() shouldBe "PARTIAL"
 
         // BIG — the byte cap fails inside the stream, at the budget stage
         val big = refresh(BIG, VIEWER, refreshBody(configurationId(BIG, VIEWER), uuid()))
         collectFailureTexts(big)
         withClue("BIG's source_failed code") {
-            big.of("source_failed").single().data["error"]["code"].asText() shouldBe "dashboard.refresh.result_too_large"
+            big
+                .of("source_failed")
+                .single()
+                .data["error"]["code"]
+                .asText() shouldBe "dashboard.refresh.result_too_large"
         }
         val vbig = big.of("visualization_status").last()
         withClue("BIG's stage") { vbig.data["stage"].asText() shouldBe "budget" }
         withClue("the budget sentence") {
             vbig.data["reason"]["message"].asText() shouldBe "The result was larger than this dashboard may hold."
         }
-        big.of("refresh_completed").single().data["status"].asText() shouldBe "FAILED"
+        big
+            .of("refresh_completed")
+            .single()
+            .data["status"]
+            .asText() shouldBe "FAILED"
 
         // HUNG — the occurrence's own deadline, at the timeout stage
         val hung = refresh(HUNG, VIEWER, refreshBody(configurationId(HUNG, VIEWER), uuid()), budgetSeconds = 30)
         collectFailureTexts(hung)
         withClue("HUNG's source_failed code") {
-            hung.of("source_failed").single().data["error"]["code"].asText() shouldBe "pipeline.execution.timeout"
+            hung
+                .of("source_failed")
+                .single()
+                .data["error"]["code"]
+                .asText() shouldBe "pipeline.execution.timeout"
         }
         val vh = hung.of("visualization_status").last()
         withClue("HUNG's stage") { vh.data["stage"].asText() shouldBe "timeout" }
         withClue("the timeout sentence") {
             vh.data["reason"]["message"].asText() shouldBe "The visualization did not finish in time."
         }
-        hung.of("refresh_completed").single().data["status"].asText() shouldBe "FAILED"
+        hung
+            .of("refresh_completed")
+            .single()
+            .data["status"]
+            .asText() shouldBe "FAILED"
     }
 
     @Test
@@ -1097,7 +1327,8 @@ class DashboardErrorReferenceE2eTest {
         createPipeline(PIPELINE_BIG, "dberr/templates/big.sql")
         createPipeline(PIPELINE_WRITER, "dberr/templates/writer.sql", writeBack = true)
         createPipeline(
-            PIPELINE_BY_COUNTRY, "dberr/templates/by_country.sql",
+            PIPELINE_BY_COUNTRY,
+            "dberr/templates/by_country.sql",
             parameters = mapOf("country" to mapOf("type" to "STRING", "required" to true)),
         )
     }
@@ -1193,8 +1424,9 @@ class DashboardErrorReferenceE2eTest {
         visualization: String,
         source: String,
         timeout: Int? = null,
-    ): String = """{"name":"$name","type":"visualization","visualization":{"name":"$visualization","version":1},"""" +
-        """inputs":{"main":{"source":"$source"}}""" + (timeout?.let { ""","timeout_seconds":$it""" } ?: "") + "}"
+    ): String =
+        """{"name":"$name","type":"visualization","visualization":{"name":"$visualization","version":1},"""" +
+            """inputs":{"main":{"source":"$source"}}""" + (timeout?.let { ""","timeout_seconds":$it""" } ?: "") + "}"
 
     private fun createParameterSet(): String {
         val body =
@@ -1233,9 +1465,11 @@ class DashboardErrorReferenceE2eTest {
                 .body(body)
                 .post("/api/v1/parameter-sets")
         withClue(created.asString().take(EXCERPT)) { created.statusCode shouldBe 201 }
-        sql("UPDATE parameter_set_versions SET status = 'RELEASED', released_at = NOW(), released_by = '$ADMIN_ID' " +
-            "WHERE version = 1 AND parameter_set_id = (SELECT id FROM parameter_sets " +
-            "WHERE name = '$PARAMETER_SET' AND workspace_id = '$WORKSPACE_ID')")
+        sql(
+            "UPDATE parameter_set_versions SET status = 'RELEASED', released_at = NOW(), released_by = '$ADMIN_ID' " +
+                "WHERE version = 1 AND parameter_set_id = (SELECT id FROM parameter_sets " +
+                "WHERE name = '$PARAMETER_SET' AND workspace_id = '$WORKSPACE_ID')",
+        )
         return rows("SELECT id::text AS i FROM parameter_sets WHERE name = '$PARAMETER_SET' AND workspace_id = '$WORKSPACE_ID'")
             .single()["i"]!!
     }
