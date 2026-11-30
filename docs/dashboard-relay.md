@@ -41,10 +41,10 @@ by your own sign-in, who may open which dashboard.
 - **Browser → relay:** the request body and `Accept` the client sends, plus your own sign-in (a cookie, or a header
   your page adds).
 - **Relay → Datapipelines:** the same body, the key in the header `DP-API-Key`, and a few fixed headers (R7).
-- **Datapipelines → relay → browser:** the status, three headers and the body, unchanged. One route answers with a
-  live stream of events.
+- **Datapipelines → relay → browser:** the status, three headers and the body, unchanged. One route, the refresh
+  (`POST B/api/v1/dashboards/{id}/runtime/visualizations`), answers with a live stream of events (section 4).
 - **Where the key lives:** in your server's secret configuration, read by the relay when it starts (R6).
-- **What the browser never sees:** the key, the Datapipelines address (unless you choose S1 way (a)), and any other
+- **What the browser never sees:** the key, the Datapipelines address (unless you load the client's files from it, S1 way (a) in section 3.8), and any other
   header Datapipelines sends.
 
 ## 2. Before you start
@@ -91,7 +91,7 @@ of their own. "You:" means a person checks it.
 
 | Rule | What the relay does | Why | How to check |
 |---|---|---|---|
-| R1 | The relay serves exactly four routes: `GET B/api/v1/dashboards/{id}/runtime/config`, `POST B/api/v1/dashboards/{id}/runtime/parameters`, `POST B/api/v1/dashboards/{id}/runtime/visualizations`, `POST B/api/v1/dashboards/{id}/runtime/refreshes/{refresh}/abort`. `{id}` and `{refresh}` are UUID text (8-4-4-4-12 hexadecimal digits). The upstream address is `DP` followed by the path after `B`, unchanged. | These four are all the client needs. Any other Datapipelines route would let a browser use the key for something it was not given for. | Tool: `PASS R1` (`R1.config`, `R1.parameters`, `R1.visualizations`, `R1.abort`). |
+| R1 | The relay serves exactly four routes: `GET B/api/v1/dashboards/{id}/runtime/config`, `POST B/api/v1/dashboards/{id}/runtime/parameters`, `POST B/api/v1/dashboards/{id}/runtime/visualizations`, `POST B/api/v1/dashboards/{id}/runtime/refreshes/{refresh}/abort`. `{id}` and `{refresh}` are UUID text (8-4-4-4-12 hexadecimal digits). Datapipelines writes them in lower case and the reference relay accepts only lower case, so keep each id as Datapipelines shows it. The upstream address is `DP` followed by the path after `B`, unchanged. | These four are all the client needs. Any other Datapipelines route would let a browser use the key for something it was not given for. The list of refreshes is left out on purpose: Datapipelines keeps a key's refreshes under the key, not under the person, so relaying it would show one person another's refreshes and, with their ids, let them abort those; build your own per-person history if you want one. | Tool: `PASS R1` (`R1.config`, `R1.parameters`, `R1.visualizations`, `R1.abort`). |
 | R2 | Any other path or method, an id that is not UUID text, or any query string is answered by the relay itself with 404 `proxy.not_found`, and Datapipelines is not called. | A fifth path must never reach Datapipelines with the key on it. `..` and encoded slashes are other paths too. | Tool, MANUAL line: `MANUAL R2`. Write a test that sends another method, a fifth path, a query string, a non-UUID id, `..` and `%2F`, and asserts 404 and no upstream call. |
 
 ### 3.2 Who may call
@@ -203,7 +203,7 @@ The envelope's full shape, from the REST API (§4.2):
 and depends on the code, and `doc_url` links to the public documents ([REST API §4.2](rest-api.md#42-error-envelope)).
 
 **Every answer the four routes can give**, with its status, its `details`, both texts and what each side does with it,
-is in the error reference `dashboards-errors` (served at `/skill/dashboards-errors.md`, no key needed). Use its table
+is in the error reference `dashboards-errors`, served by Datapipelines at `DP/skill/dashboards-errors.md` (Markdown, no key needed). Use its table
 of classes to write your branches: one branch per class, not per code. A class that says "retry" is where your page
 waits for `Retry-After`; a class that says "sign in" is where your page signs the person in again; every other class is
 shown as it is. Read it before you write the relay's error branches, and before you write the page's handling.
@@ -240,7 +240,8 @@ then load the files from the Datapipelines address.
 
 ## 4. The stream in detail
 
-**What an event stream is.** The refresh route answers with `Content-Type: text/event-stream`: one long answer made of
+**What an event stream is.** The refresh route, `POST B/api/v1/dashboards/{id}/runtime/visualizations`, answers with
+`Content-Type: text/event-stream`: one long answer made of
 small text frames, each ending with an empty line. Datapipelines writes a frame each time a chart's data is ready, and
 the answer ends when the refresh ends.
 
@@ -304,7 +305,7 @@ on request(method, path, query, headers, body):
   if method is POST:
       body = read_at_most(262144 + 1)                           # R8
       if size(body) > 262144: return own_error(413, "proxy.body_too_large")
-  if route is refresh and open_streams >= your_limit:           # R19
+  if route is visualizations and open_streams >= your_limit:    # R19: the stream
       return own_error(503, "proxy.busy", retry_after = 1)
   up_headers = { DP-API-Key: KEY,                               # R6, R7
                  Accept-Encoding: identity,
@@ -333,8 +334,8 @@ on request(method, path, query, headers, body):
                 bytes, correlation id, browser left
 ```
 
-`own_error(status, code)` writes `{"error": {"code": code, "message": "…", "details": {}}}` with `Content-Type:
-application/json` and the three headers the relay sets (R12, R21). For a plain route the 60 s whole-answer timer (R10)
+`own_error(status, code)` writes `{"error": {"code": code, "message": "…", "details": {}}}`, the message a short
+text of your own for a developer (never the key or a body), with `Content-Type: application/json` and the three headers the relay sets (R12, R21). For a plain route the 60 s whole-answer timer (R10)
 runs from "send method"; if it fires before you sent your headers, answer 504 `proxy.upstream_timeout`; after, cut.
 
 ## 6. Build it in ten steps
@@ -405,7 +406,7 @@ was not confirmed is not listed. Check the version you use: defaults change.
 | Django under WSGI | "Streaming responses will tie a worker process for the entire duration of the response." | Run the relay under ASGI with an async iterator; under ASGI, "If the client disconnects during a streaming response, Django will cancel the coroutine". | [Request and response objects](https://docs.djangoproject.com/en/5.2/ref/request-response/) |
 | Django `GZipMiddleware` | Compresses unless, among others, "The response has already set the Content-Encoding header". | Leave it out of the relay's routes. | [Middleware](https://docs.djangoproject.com/en/5.2/ref/middleware/) |
 | gunicorn | `timeout` "Default: 30 Workers silent for more than this many seconds are killed and restarted"; "Only set this noticeably higher if you're sure of the repercussions for sync workers." | Do not serve the stream route from sync workers; use an async worker or an ASGI server (R19). | [Settings](https://gunicorn.org/reference/settings/) |
-| httpx | "raise a `TimeoutException` after 5 seconds of network inactivity"; "does **not follow redirects by default**"; gzip and deflate "will automatically be decoded". | Set `timeout=httpx.Timeout(60.0, connect=5.0)`, use `client.stream(...)` and `iter_raw()`, and send `Accept-Encoding: identity` yourself (R7). | [Timeouts](https://www.python-httpx.org/advanced/timeouts/), [Compatibility](https://www.python-httpx.org/compatibility/), [Quickstart](https://www.python-httpx.org/quickstart/) |
+| httpx | "raise a `TimeoutException` after 5 seconds of network inactivity"; "does **not follow redirects by default**"; gzip and deflate "will automatically be decoded". | Set `timeout=httpx.Timeout(60.0, connect=5.0)`, use `client.stream(...)` and `iter_raw()`, and send `Accept-Encoding: identity` yourself (R7). The 60 s for a whole plain answer (R10) is a timer of your own. | [Timeouts](https://www.python-httpx.org/advanced/timeouts/), [Compatibility](https://www.python-httpx.org/compatibility/), [Quickstart](https://www.python-httpx.org/quickstart/) |
 | requests | "By default, requests do not time out"; "By default Requests will perform location redirection for all verbs except HEAD". | `timeout=(5, 60)`, `allow_redirects=False`, `stream=True`; read raw chunks. Blocking: one thread per stream (R19). | [Advanced usage](https://requests.readthedocs.io/en/latest/user/advanced/), [Quickstart](https://requests.readthedocs.io/en/latest/user/quickstart/) |
 | aiohttp client | "300 seconds (5min) total timeout"; `auto_decompress=True`; `allow_redirects=True`. | `ClientTimeout(total=None, connect=5, sock_read=60)` for the stream, `auto_decompress=False`, `allow_redirects=False`. | [Client reference](https://docs.aiohttp.org/en/stable/client_reference.html) |
 
@@ -564,7 +565,7 @@ and cannot tell a person when to try again.
 
 ## 11. When it goes wrong
 
-First open the error reference `dashboards-errors`: every code the four routes, the stream, the client and the relay
+First open the error reference `dashboards-errors` (section 3.7 says where): every code the four routes, the stream, the client and the relay
 can give, with what to do. Then this table, for what a code cannot show.
 
 | What you see | Likely cause | Rule | Where to look |
@@ -600,10 +601,18 @@ A reviewer ticks each line.
 
 ## 13. The two worked examples and the tool
 
+All three are in the Datapipelines source repository,
+[github.com/msabiransari/datapipelines](https://github.com/msabiransari/datapipelines), under `examples/`.
+
 - **The reference relay:** `examples/dashboard-proxy/` (Node 18 or later, no dependency). Run it with
   `DP_BASE_URL=<DP> DASHBOARD_KEY=<the dashboard key, from your secret store> RELAY_SIGN_IN=header
   RELAY_ALLOWED_DASHBOARDS=<the dashboard id> node examples/dashboard-proxy/proxy.mjs`. Its README names every
   setting and its default.
+- **The reference relay's own tests:** `modules/web/src/test/js/dashboard-proxy.test.mjs` drives `proxy.mjs` against a
+  stand-in upstream (the bytes passed unchanged, the header sets, the four-route fence, the stream's timing, the
+  answers that are not a success, the relay's own answers and the timers) and fails on a relay that holds the stream;
+  `tests/integration-tests/src/test/kotlin/co/datapipelines/integration/DashboardKeyE2eTest.kt` runs the script against
+  the real application with a real key. They test the reference relay; your relay's tests are your own (section 6).
 - **The page:** `examples/dashboard-embed/` (`index.html` and `embed.js`): the two files, the two data attributes and
   `init` against the relay.
 - **The checking tool:** `examples/dashboard-relay-check/` (Node, no dependency). `node check.mjs --print-setup`

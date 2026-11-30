@@ -195,7 +195,7 @@ not start, a `dpk_`-shaped value was given.
 
 ## The rule-to-check table
 
-The rules are the relay document `docs/dashboard-relay.md`, once that document lands (#1120). What
+The rules are the relay document [`docs/dashboard-relay.md`](../../docs/dashboard-relay.md). What
 each check sends, observes and prints:
 
 | Rule | What is sent | What is observed | The line it prints |
