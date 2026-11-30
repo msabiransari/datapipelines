@@ -131,7 +131,11 @@ object RendererConfigValidators {
         if (node == null) return
         val text = if (node.isTextual) node.asText() else null
         if (text != null && text in KPI_FORMATS) return
-        val code = text?.let { ChartSaveRules.CURRENCY.matchEntire(it)?.groupValues?.get(1) }
+        val code =
+            text
+                ?.let { ChartSaveRules.CURRENCY.matchEntire(it) }
+                ?.groupValues
+                ?.get(1)
         if (code != null) {
             if (code !in ChartSaveRules.CURRENCIES) {
                 problems += ConfigProblem("format", "not_allowed", "The currency code '$code' is not an ISO 4217 code this server knows.")
