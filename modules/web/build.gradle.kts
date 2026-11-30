@@ -143,6 +143,9 @@ tasks.named<ProcessResources>("processResources") {
             "calculators.md",
             "configuration.md",
             "dag-executor.md",
+            // #1120 — the relay contract a host builds from, in any language: the dashboard
+            // document's companion, public like it (it holds no secret and names no deployment).
+            "dashboard-relay.md",
             // #10 L1a — the two dashboard documents and their lifecycle (the implementation spec §15).
             "dashboards.md",
             "datasources.md",
