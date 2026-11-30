@@ -711,6 +711,98 @@ test("the kpi renderer renders a zero, formats, carries the unit and the compari
   }
 });
 
+test("#1126: currency(XXX) writes that currency and the comparison follows it", async () => {
+  installDom();
+  try {
+    const runtime = require(resolveStatic("datapipelines-dashboard.js"));
+    require(resolveStatic("datapipelines-dashboard-kpi.js")).register(runtime);
+    const host = fakeElement("div");
+    const en = runtime._internal.hostSeam({ locale: "en-US" }, null);
+    const handle = runtime._internal.renderers().kpi.create({
+      host,
+      format: { number: en.formatNumber, date: en.formatDate },
+      occurrence: {
+        name: "k",
+        config: { value: "v", format: "currency(EUR)", comparison: { label: "vs", value: "c" } },
+      },
+    });
+    await handle.renderData({ name: "k" }, 1, { v: [9876.54], c: [1234.5] });
+    assert.equal(
+      host.querySelector(".dp-dashboard-kpi-number").textContent,
+      (9876.54).toLocaleString("en-US", { style: "currency", currency: "EUR" }),
+      "currency(EUR) writes euros",
+    );
+    assert.equal(
+      host.querySelector(".dp-dashboard-kpi-comparison-value").textContent,
+      (1234.5).toLocaleString("en-US", { style: "currency", currency: "EUR" }),
+      "the comparison follows the same currency",
+    );
+  } finally {
+    uninstallDom();
+  }
+});
+
+test("#1126: currency(JPY) writes yen, and the bare currency stays today's US dollar text byte for byte", async () => {
+  installDom();
+  try {
+    const runtime = require(resolveStatic("datapipelines-dashboard.js"));
+    require(resolveStatic("datapipelines-dashboard-kpi.js")).register(runtime);
+    const en = runtime._internal.hostSeam({ locale: "en-US" }, null);
+
+    const jpyHost = fakeElement("div");
+    const jpy = runtime._internal.renderers().kpi.create({
+      host: jpyHost,
+      format: { number: en.formatNumber, date: en.formatDate },
+      occurrence: { name: "k", config: { value: "v", format: "currency(JPY)" } },
+    });
+    await jpy.renderData({ name: "k" }, 1, { v: [9876] });
+    assert.equal(
+      jpyHost.querySelector(".dp-dashboard-kpi-number").textContent,
+      (9876).toLocaleString("en-US", { style: "currency", currency: "JPY" }),
+      "currency(JPY) writes yen",
+    );
+
+    const usdHost = fakeElement("div");
+    const usd = runtime._internal.renderers().kpi.create({
+      host: usdHost,
+      format: { number: en.formatNumber, date: en.formatDate },
+      occurrence: { name: "k", config: { value: "v", format: "currency" } },
+    });
+    await usd.renderData({ name: "k" }, 1, { v: [9876.54] });
+    assert.equal(
+      usdHost.querySelector(".dp-dashboard-kpi-number").textContent,
+      (9876.54).toLocaleString("en-US", { style: "currency", currency: "USD" }),
+      "the bare currency stays US dollars",
+    );
+  } finally {
+    uninstallDom();
+  }
+});
+
+test("#1126: the KPI passes { style: 'currency', currency } to the formatNumber hook", async () => {
+  installDom();
+  try {
+    const runtime = require(resolveStatic("datapipelines-dashboard.js"));
+    require(resolveStatic("datapipelines-dashboard-kpi.js")).register(runtime);
+    const host = fakeElement("div");
+    const seen = [];
+    const seam = runtime._internal.hostSeam(
+      { formatNumber: (value, spec) => { seen.push(spec); return "HOST"; } },
+      null,
+    );
+    const handle = runtime._internal.renderers().kpi.create({
+      host,
+      format: { number: seam.formatNumber, date: seam.formatDate },
+      occurrence: { name: "k", config: { value: "v", format: "currency(EUR)" } },
+    });
+    await handle.renderData({ name: "k" }, 1, { v: [42] });
+    assert.deepEqual(seen, [{ style: "currency", currency: "EUR" }], "the card passes the code to the formatter");
+    assert.equal(host.querySelector(".dp-dashboard-kpi-number").textContent, "HOST", "the host's text is used");
+  } finally {
+    uninstallDom();
+  }
+});
+
 test("#475: a stored KPI with a legacy label renders without its own label row", async () => {
   installDom();
   try {
