@@ -27,7 +27,8 @@ GATE_CRASH_WEAK=(NoSuchFileException EOFException OutOfMemoryError)
 # The brief's 1.5x formula (36124 -> 36 GB) refuses the machine the run was measured on —
 # its quiet start had MemAvailable 28530 MiB — so it would never fire here; the owner set
 # the default to the measured footprint (2026-11-13): a quiet box admits four forks, a
-# busy one runs the repository default with a header line saying so.
+# busy one runs the repository default with a header line saying so. A machine with
+# far more memory gets the wide tier (#1165, the last block of this file).
 GATE_E2E_FORKS_DEFAULT=4
 GATE_E2E_MEM_FLOOR_DEFAULT_MB=24576
 
@@ -339,4 +340,61 @@ gate_e2e_fork_args() {
   fi
   echo " integration forks: ${forks} (MemAvailable $(gate_e2e_gb "$mem") GB, floor $(gate_e2e_gb "$floor") GB)" >&2
   printf -- '-Pdp.test.forks.e2e=%s\n' "$forks"
+}
+
+# ---- #1165: the wide tier --------------------------------------------------------------
+# When MemAvailable at the gate's start holds the measured footprint of the wide run
+# (2026-11-29T23:18Z on 21c2572c0, PASS build cycle: highest java + containers line, net
+# of what ran before the gate, 45297 MiB -> 45 GB), the exclusive gate also raises the
+# ordinary modules' forks and Gradle's workers, and gives the integration suite eight forks.
+GATE_WIDE_E2E_FORKS=8
+GATE_WIDE_FORKS=6
+GATE_WIDE_WORKERS=12
+GATE_WIDE_MEM_FLOOR_DEFAULT_MB=46080
+
+# gate_wide_mem_floor_mb — prints the wide tier's floor in MB; garbage falls back to the
+# default with one stderr line (the shape of gate_e2e_mem_floor_mb).
+gate_wide_mem_floor_mb() {
+  local raw="${GATE_WIDE_MEM_FLOOR_MB-}"
+  if [ -z "$raw" ]; then
+    printf '%s\n' "$GATE_WIDE_MEM_FLOOR_DEFAULT_MB"
+  elif [[ "$raw" =~ ^[0-9]{1,9}$ ]]; then
+    printf '%s\n' "$((10#$raw))"
+  else
+    echo "gate: GATE_WIDE_MEM_FLOOR_MB='$raw' is not an integer of at most 9 digits; using the default ${GATE_WIDE_MEM_FLOOR_DEFAULT_MB} MB" >&2
+    printf '%s\n' "$GATE_WIDE_MEM_FLOOR_DEFAULT_MB"
+  fi
+}
+
+# gate_parallel_args <mem_available_mb> <floor_mb> <wide_floor_mb> <raw_forks> [caller args...]
+# Pure: prints zero to three Gradle arguments, one per line, and two header lines on stderr.
+# The integration line is gate_e2e_fork_args' own; the wide tier only changes the count and
+# the floor it is called with. Each caller-set value suppresses only the argument it names.
+gate_parallel_args() {
+  local mem="$1" floor="$2" wide_floor="$3" raw="$4"; shift 4
+  local top="$wide_floor"
+  [ "$((10#$floor))" -gt "$((10#$wide_floor))" ] && top="$floor"
+  local wide=0
+  if [[ "$mem" =~ ^[0-9]{1,9}$ ]] && [ "$((10#$mem))" -ge "$((10#$top))" ]; then wide=1; fi
+  if [ "$wide" -eq 1 ] && [ -z "$raw" ]; then
+    gate_e2e_fork_args "$mem" "$top" "$GATE_WIDE_E2E_FORKS" "$@"
+  else
+    gate_e2e_fork_args "$mem" "$floor" "$raw" "$@"
+  fi
+  if [[ ! "$mem" =~ ^[0-9]{1,9}$ ]]; then
+    echo " module forks and workers: repository default (MemAvailable unreadable, floor $(gate_e2e_gb "$top") GB)" >&2
+    return 0
+  fi
+  if [ "$wide" -eq 0 ]; then
+    echo " module forks and workers: repository default (MemAvailable $(gate_e2e_gb "$mem") GB below floor $(gate_e2e_gb "$top") GB)" >&2
+    return 0
+  fi
+  local arg forks_word="$GATE_WIDE_FORKS" workers_word="$GATE_WIDE_WORKERS"
+  for arg in "$@"; do
+    [[ "$arg" == *-Pdp.test.forks=* ]] && forks_word=caller-set
+    [[ "$arg" == --max-workers* || "$arg" == *org.gradle.workers.max=* ]] && workers_word=caller-set
+  done
+  echo " module forks: ${forks_word}, workers: ${workers_word} (MemAvailable $(gate_e2e_gb "$mem") GB, floor $(gate_e2e_gb "$top") GB)" >&2
+  [ "$forks_word" = caller-set ] || printf -- '-Pdp.test.forks=%s\n' "$GATE_WIDE_FORKS"
+  [ "$workers_word" = caller-set ] || printf -- '--max-workers=%s\n' "$GATE_WIDE_WORKERS"
 }

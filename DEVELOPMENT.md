@@ -1295,7 +1295,9 @@ GATE_GRADLE_ARGS="-Pdp.test.forks=6 -Pdp.test.forks.e2e=4 --max-workers=12" ./sc
 By the budget above that is roughly 45 GB at peak — one such gate, not two, on 64 GB. Only `-P`
 works for the fork knobs: a `-D` system property or an `ORG_GRADLE_PROJECT_*` variable loses to the
 repo's `gradle.properties` (measured 2026-09-19 with an init-script probe), so the profile is
-arguments, not environment.
+arguments, not environment. Since #1165 the gate chooses numbers of this kind by itself when
+the machine has the memory (the wide tier, below); the command line remains the way to force
+them or to choose others.
 
 **The gate picks its own integration forks (#974).** A gate is exclusive (#485), and
 `scripts/gate.sh` spends that exclusivity: it appends `-Pdp.test.forks.e2e=4` for the integration
@@ -1308,6 +1310,20 @@ runs the repository default (`dp.test.forks.e2e=2`) instead and prints a header 
 short machine gives a slower gate, never a red one. `GATE_E2E_FORKS` overrides the count upward or
 downward (garbage or a value below 1 falls back to 4 with one stderr line). The header always
 names what was chosen.
+
+**The wide tier (#1165).** When `MemAvailable` at the gate's start is at least
+`GATE_WIDE_MEM_FLOOR_MB` — default 46080 MB (45 GB), the measured footprint of the run below
+rounded up to the GB, by the same rule as the four-fork floor — the gate gives the integration
+suite eight forks instead of four and also appends `-Pdp.test.forks=6` and `--max-workers=12`.
+When the four-fork floor is set above the wide floor, the larger of the two governs both. Below
+the wide floor nothing changes: four integration forks from 24 GB, the repository default below
+that. The caller still wins, one argument at a time: `-Pdp.test.forks.e2e=`, `-Pdp.test.forks=`
+and `--max-workers` (or `org.gradle.workers.max=`) in `GATE_GRADLE_ARGS` each suppress only the
+argument they name. `GATE_E2E_FORKS` keeps its meaning: that count, judged against the four-fork
+floor, and garbage falls back to 4 on a wide machine too — a step down, never up. The header
+carries a second line, ` module forks: 6, workers: 12 (MemAvailable 104 GB, floor 45 GB)` (a
+caller-set value reads `caller-set`), or ` module forks and workers: repository default (…)`
+with the reason. The pregate, the repository defaults in `gradle.properties` and CI are unchanged.
 
 Measured on the lane (#974, 2026-11-14): all three runs passed at four integration forks
 (M1 pinned by the caller; M2 and M3 chose four automatically and printed the new header).
@@ -1325,8 +1341,21 @@ from starts of 27–34 GB; they do not guarantee 8 GB of headroom at the 24 GB a
 Since #982 the managed-read suite is four classes; their suite times in one one-fork focused run
 on 2026-11-15 were `ManagedLakeReadsE2eTest` 282.0 s, `ManagedLakeReadsTrickleE2eTest` 207.1 s,
 `ManagedLakeReadsPausedMetadataE2eTest` 141.5 s and `ManagedLakeReadsStuckCloseE2eTest` 111.9 s.
-The four-fork integration wall time after the split is not measured yet; more than four forks
-were not measured. Do not lower the owner-selected floor without re-measuring.
+The four-fork integration wall time after the split is not measured yet. Eight forks were
+measured once (below); more than eight were not. Do not lower either floor without re-measuring.
+
+Measured for the wide tier (#1165, 2026-11-29, one gate on `21c2572c0`, the box at 123 GiB, the
+three values passed by the caller): the build step took 24 min 33 s, against 50 min 15 s for the
+same code at two integration forks (the gate of 2026-11-27, which started with 17 GB available
+and fell back). 1787 result files, 16222 tests, 0 failures, 0 errors, 16 skipped. The integration
+task ran 14.0 min of wall time for 73.6 suite-minutes (175 classes, 1275 tests) and started
+10.0 min into the build step. The highest java + containers line, net of what ran before the
+gate, was 45297 MiB; `MemAvailable` fell from 103.9 GB to 59.5 GB at its lowest. Highest 1-minute
+load 42, CPU in use at most 68 %, memory pressure 0, no out-of-memory kill. The whole gate took
+35 min 7 s and ended FAIL on the pregate self-test alone (#1164, fixed since). Not measured: more
+than eight forks; eight integration forks with the module forks and workers left at their
+defaults (the run changed all three, so the saving is not split between them); a four-fork gate
+on this code.
 
 **The pre-gate's build cache (#480).** Only `scripts/pregate.sh` uses it (§9.4). It is Gradle's
 local directory cache, `~/.gradle/caches/build-cache-1` (under `GRADLE_USER_HOME` when that is set),
