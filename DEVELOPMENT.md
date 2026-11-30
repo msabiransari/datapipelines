@@ -1352,10 +1352,22 @@ task ran 14.0 min of wall time for 73.6 suite-minutes (175 classes, 1275 tests) 
 10.0 min into the build step. The highest java + containers line, net of what ran before the
 gate, was 45297 MiB; `MemAvailable` fell from 103.9 GB to 59.5 GB at its lowest. Highest 1-minute
 load 42, CPU in use at most 68 %, memory pressure 0, no out-of-memory kill. The whole gate took
-35 min 7 s and ended FAIL on the pregate self-test alone (#1164, fixed since). Not measured: more
-than eight forks; eight integration forks with the module forks and workers left at their
-defaults (the run changed all three, so the saving is not split between them); a four-fork gate
-on this code.
+35 min 7 s and ended FAIL on the pregate self-test alone (#1164, fixed since).
+
+The gate choosing the tier by itself (2026-11-30, no environment, on the commit that added the
+tier, started with 91 GB available): GATE A PASS in 37 min 9 s, build step 27 min 35 s, the same
+1787 result files and 16222 tests, 0 failures, 0 errors. `MemAvailable` fell from 90.3 GB to
+58.4 GB at its lowest; highest 1-minute load 50, CPU in use at most 69 %, memory pressure 0, no
+out-of-memory kill. Its java + containers figure is not a footprint: Gradle daemons left by the
+run before it were already counted at the start, so the floor stays on the 45297 MiB reading.
+That run before it, also at the automatic choice, went red on one assertion of the scripting
+breach suite (`array-fill 1e9`, #846), which passed in the same gate's incremental cycle and in
+the repeat.
+
+Not measured: more than eight forks; eight integration forks with the module forks and workers
+left at their defaults (the runs changed all three, so the saving is not split between them); a
+four-fork gate on this code; whether the wide tier makes the #846 assertion fail more often (one
+failure in three wide runs is not a rate).
 
 **The pre-gate's build cache (#480).** Only `scripts/pregate.sh` uses it (§9.4). It is Gradle's
 local directory cache, `~/.gradle/caches/build-cache-1` (under `GRADLE_USER_HOME` when that is set),
