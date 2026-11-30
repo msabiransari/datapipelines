@@ -93,6 +93,35 @@ class ServedManualRestSurfaceTest {
         assertEach(ignored) { SURFACE.containsMatchIn(it) shouldBe false }
     }
 
+    /**
+     * #1120 D8: the relay reference may name the key header and the four runtime route templates the host's relay
+     * implements, and nothing else. The allowance is per literal: a shared prefix, another dashboard route, another
+     * family's route, a curl recipe and a bearer line stay refused even inside that document.
+     */
+    @Test
+    fun `the relay reference's allowances admit the key header and the four runtime routes - no prefix, no recipe`() {
+        val relay = ALLOWLIST.filter { it.document == RELAY_DOC }
+        relay.map { it.literal }.toSet() shouldBe RELAY_LITERALS
+        val residue = { line: String -> relay.fold(line) { rest, entry -> rest.replace(entry.literal, "") } }
+        val refused =
+            listOf(
+                "the relay serves `B/api/v1/dashboards/{id}/runtime/`",
+                "GET /api/v1/dashboards/{id}/versions",
+                "GET /api/v1/executions/{id}",
+                "curl -H \"DP-API-Key: x\" https://dp.example/api/v1/dashboards/{id}/runtime/config",
+                "Authorization: Bearer x",
+                "x-api-key: abc",
+            )
+        assertEach(refused) { SURFACE.containsMatchIn(residue(it)) shouldBe true }
+        val admitted =
+            listOf(
+                "- R7: exactly these headers: `DP-API-Key`; `Accept`",
+                "`GET /api/v1/dashboards/{id}/runtime/config`, `POST /api/v1/dashboards/{id}/runtime/parameters`,",
+                "`POST /api/v1/dashboards/{id}/runtime/refreshes/{refresh}/abort`; `{id}`, `{refresh}` are UUID text",
+            )
+        assertEach(admitted) { SURFACE.containsMatchIn(residue(it)) shouldBe false }
+    }
+
     private fun assertEach(
         samples: List<String>,
         check: (String) -> Unit,
@@ -108,6 +137,19 @@ class ServedManualRestSurfaceTest {
     private companion object {
         const val MIN_DOCUMENTS = 15
         const val MAX_QUOTE = 90
+
+        /** The agent's relay reference (#1120 D8). */
+        const val RELAY_DOC = "dashboards-relay"
+
+        /** The relay reference's whole allowance: the key header's name and the four complete R1 templates. */
+        val RELAY_LITERALS =
+            setOf(
+                "DP-API-Key",
+                "/api/v1/dashboards/{id}/runtime/config",
+                "/api/v1/dashboards/{id}/runtime/parameters",
+                "/api/v1/dashboards/{id}/runtime/visualizations",
+                "/api/v1/dashboards/{id}/runtime/refreshes/{refresh}/abort",
+            )
 
         /**
          * What teaches a REST call or a credential, case-insensitively: `curl`, an `Authorization: Bearer` line, a key
@@ -200,6 +242,31 @@ class ServedManualRestSurfaceTest {
                     "dashboards-errors",
                     "not accepted on API-key requests",
                     "the error reference quotes workspace.header_forbidden's wire sentence verbatim — a refusal read, no header to set",
+                ),
+                Allowed(
+                    RELAY_DOC,
+                    "DP-API-Key",
+                    "a relay rule names the header the host's backend sends; the agent writes the code and never holds the key",
+                ),
+                Allowed(
+                    RELAY_DOC,
+                    "/api/v1/dashboards/{id}/runtime/config",
+                    "R1: the configuration read the host's relay implements and forwards — a route the host serves, not a call",
+                ),
+                Allowed(
+                    RELAY_DOC,
+                    "/api/v1/dashboards/{id}/runtime/parameters",
+                    "R1: the parameter evaluation the host's relay implements and forwards — a route the host serves, not a call",
+                ),
+                Allowed(
+                    RELAY_DOC,
+                    "/api/v1/dashboards/{id}/runtime/visualizations",
+                    "R1: the refresh stream the host's relay implements and forwards — a route the host serves, not a call",
+                ),
+                Allowed(
+                    RELAY_DOC,
+                    "/api/v1/dashboards/{id}/runtime/refreshes/{refresh}/abort",
+                    "R1: the refresh abort the host's relay implements and forwards — a route the host serves, not a call",
                 ),
             )
     }

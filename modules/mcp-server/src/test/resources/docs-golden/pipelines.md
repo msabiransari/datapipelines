@@ -6,6 +6,8 @@ rule), `display_name`, `description`, `parameters` (typed input map) and `nodes`
 `id`, `version`, `owner` and timestamps are server-assigned. Nodes pin exact template and child pipeline versions. Draft dependencies are mutable during authoring;
 released versions are immutable. A draft dependency edit affects the next run without changing its number.
 Release and import require released dependencies.
+A parameter a browser or caller chooses is a request, never proof: when rows depend on the person, check it
+against a value the host's backend sends (the core's who-is-asking rule).
 Create lands v1 as a DRAFT — executable at once (the core's draft-and-release rule). One node
 may ship rows to the caller (at most one caller node; zero is legal); the others stage into
 tempdb, the execution's own in-memory H2.

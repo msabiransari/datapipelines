@@ -1,0 +1,170 @@
+
+# Build the relay for an embedded dashboard
+
+The relay is a small part of the host application's backend. It carries the dashboard's four runtime
+requests from the browser to Datapipelines and adds the dashboard key on the way, so the key never
+reaches the page. The relay is what the option `proxyBaseUrl` and the `proxy.*` codes call the proxy;
+a reverse proxy, load balancer or content delivery network in front is a hop, never "the proxy".
+The full text, with the reasons, the stack and hop tables and a real run, is `/docs/dashboard-relay`
+(served by the product, no key needed). Read it with this.
+
+## Who does what
+
+- **You (the agent)** write the relay's code in the host's own language and framework, its tests, and the
+  NAMES of the settings a person fills (for example `DASHBOARD_KEY`, `DP_BASE_URL`, the dashboard id per
+  environment). You never see, hold or write down the key.
+- **The person** mints the `dashboard` key, binds it to the dashboard's folder, puts it into the host's
+  secret configuration, and deploys.
+- The dashboard id is a UUID: the person reads it in the address bar of the dashboard's page
+  (`/dashboards/<id>`), you read it from `dashboards_get` or the listing. Import and promotion keep the id;
+  a dashboard authored separately on another instance has another id. Keep it as a setting per environment.
+
+## The rules
+
+`B` is the relay's base path (may be empty). `DP` is the Datapipelines base address.
+
+**Routes.**
+- R1: exactly four routes under `B`: `GET /api/v1/dashboards/{id}/runtime/config`,
+  `POST /api/v1/dashboards/{id}/runtime/parameters`, `POST /api/v1/dashboards/{id}/runtime/visualizations`,
+  `POST /api/v1/dashboards/{id}/runtime/refreshes/{refresh}/abort`; `{id}`, `{refresh}` are UUID text; upstream
+  is `DP` plus the path after `B`, unchanged.
+- R2: any other path or method, a non-UUID id, any query string → the relay's own 404 `proxy.not_found`, nothing
+  sent upstream (`..` and encoded slashes included).
+
+**Who may call.**
+- R3: the host's own sign-in is checked before any upstream call; nobody signed in → 401 `proxy.unauthenticated`.
+- R4: the host's own rule decides per person and per dashboard id; no → 404 `proxy.not_found`, nothing upstream.
+- R5: with a cookie sign-in, every POST carries the host's usual anti-forgery check.
+- R6: the key is read from secret configuration at start (refuse to start without it); never in a page, answer,
+  error or log; one key per host application and environment.
+
+**The request to Datapipelines.**
+- R7: exactly these headers: `DP-API-Key`; `Accept` and, on a POST, `Content-Type` as the browser sent them;
+  `Accept-Encoding: identity`; `DP-Correlation-Id` (a fresh v4 UUID, or the host's request id when it is one).
+  Nothing else travels: no `Cookie`, `Authorization`, anti-forgery header, `Origin`, `Referer`, forwarding
+  header, `Last-Event-ID`, or `DP-` header from the browser.
+- R8: a POST body passes byte for byte, never parsed; above 262,144 bytes → 413 `proxy.body_too_large` before any
+  upstream call.
+- R9: verify the certificate; never follow a redirect (3xx → 502 `proxy.upstream_invalid`); 5 s to connect, 60 s
+  for the answer's headers; cannot connect → 502 `proxy.upstream_unreachable`; headers too late → 504
+  `proxy.upstream_timeout`; keep serving after either.
+- R10: the three plain routes have 60 s for the whole answer; the stream has no total limit, only 60 s of
+  upstream silence (four missed heartbeats), which is R17's cut.
+
+**The answer to the browser.**
+- R11: the upstream status, unchanged.
+- R12: pass `Content-Type`, `Retry-After`, `DP-Correlation-Id`; set `Cache-Control: no-store, no-transform`,
+  `X-Accel-Buffering: no`, `X-Content-Type-Options: nosniff`; nothing else (no `Set-Cookie`, no
+  `Content-Encoding`, no `Content-Length` on the stream).
+- R13: the body is the upstream's bytes in order, never parsed, re-framed, compressed or added to.
+- R14: on the stream, send the headers when they arrive and flush every piece as it arrives.
+- R15: nothing between the relay and the socket holds or wraps these answers (compression, caching, entity-tag
+  filters, body-capturing loggers, error wrappers).
+- R16: when the browser leaves, close upstream within 1 s; a stack that learns of it only on a failed write
+  closes at the latest at the second write after it (two heartbeats, 30 s).
+- R17: upstream ends normally → end normally; upstream breaks or R10's silence passes after the start → cut the
+  browser's connection, write nothing more, never an error body into a started stream.
+- R18: when the browser reads slowly, stop reading upstream; what one stream holds is bounded (1 MiB is ample).
+- R19: an open stream does not hold a scarce worker (non-blocking I/O, or a pool sized for the streams); beyond
+  the relay's own limit → 503 `proxy.busy` with `Retry-After`.
+- R20: an answer that is not a success passes with its status, `Content-Type`, `Retry-After` and body; the relay
+  may replace `error.message` and `error.user_message` and remove `error.doc_url`, nothing else; it never
+  retries and never changes the status.
+- R21: the relay's own answers are `{"error": {"code": …, "message": …, "details": {…}}}` with the eight codes
+  below (`user_message` and host members may be added).
+- R22: a sign-in that ends during a stream does not cut it; the next request meets R3.
+- R23: the abort route is answered while a stream of the same person is open.
+- R24: one log line per request: route, dashboard id, status, duration, bytes sent, correlation id, whether the
+  browser left; never the key, a body, a selection or the upstream's message text.
+- R25: a page on another origin: answer the preflight with the exact origin (never `*` with cookies),
+  `Access-Control-Allow-Methods: GET, POST`, the allowed request headers by name, `Access-Control-Allow-Credentials:
+  true` when cookies are used, `Access-Control-Expose-Headers: Retry-After, DP-Correlation-Id`, `Vary: Origin`; the
+  real answers carry the same origin, credentials when used, `Expose-Headers` and `Vary: Origin`.
+
+**The relay's codes.** `proxy.not_found` 404; `proxy.unauthenticated` 401; `proxy.body_too_large` 413;
+`proxy.busy` 503; `proxy.upstream_unreachable` 502; `proxy.upstream_invalid` 502; `proxy.upstream_timeout` 504;
+`proxy.failed` 500.
+
+**The client's files** (the script `/js/datapipelines.js`, the stylesheet `/css/datapipelines.css`, themes
+`/css/datapipelines-theme-<name>.css`, fonts at `../vendor/fonts/<family>/<file>` relative to the stylesheet).
+- S1: per deployment, the page loads them (a) from `DP`, named in the page's content security policy, or (b) through
+  the host under `B`; never copied into the host's build.
+- S2: for (b), answer `GET` and `HEAD` only for `B/js/datapipelines.js`, `B/css/datapipelines.css`,
+  `B/css/datapipelines-theme-<name>.css` (1 to 40 lower-case letters), `B/vendor/fonts/<family>/<file>` (each
+  segment 1 to 100 of letters, digits, `.`, `_`, `-`, not `.` or `..`); anything else is R2's 404.
+- S3: upstream carries `Accept`, `Accept-Encoding: identity` and `If-None-Match` when sent, and NO key.
+- S4: pass status 200, 304 or 404 and `Content-Type`, `Content-Length`, `ETag`, `Cache-Control`; set nosniff; a
+  304 has no body.
+- S5: R9, R10, R18 and R24 hold; the stream rules do not.
+- S6: sign-in for the files is the host's choice; they hold no data.
+
+**The hops in front** (each is checked by a person on the deployed address).
+- H1: no hop holds the stream. H2: no hop compresses it. H3: every hop's silence limit is 60 s or more.
+- H4: every hop's whole-request limit is above the dashboard's refresh limit (600 s by default, 900 s at most), or
+  `timeouts.refresh_seconds` is set below it.
+- H5: the browser reaches the relay over HTTP/2 or HTTP/3. H6: a platform that cannot stream, or cannot meet H3
+  or H4, cannot host the relay. H7: H1 to H4 hold between the relay and `DP` too.
+
+## The standing rule: who is asking
+
+A value chosen in a browser is a request, never proof. When rows depend on the person, the query checks the
+request against a value the host's backend sets, and returns no rows otherwise. A dashboard cannot receive such a
+value from the relay in this version, so an embedded dashboard shows only data that every person allowed to open
+it may see. A dashboard whose rows must differ per person is not embedded until the dashboard can take the
+person's id from the host's backend (planned; not available in this version).
+
+## Errors
+
+Every answer the four routes, the stream and the client can give, with what each side does, is the
+`dashboards-errors` reference. Read it before you write the relay's error branches: one branch per class in its
+class table, not per code.
+
+## The algorithm
+
+```text
+match the path under B to one of the four routes (R1); else 404 proxy.not_found (R2)
+for a client file under B: relay it by S2 to S5, without the key
+person = host sign-in; none -> 401 proxy.unauthenticated (R3)
+host rule refuses person for this id -> 404 proxy.not_found (R4)
+cookie sign-in and POST: check anti-forgery (R5)
+POST: read at most 262,145 bytes; more than 262,144 -> 413 proxy.body_too_large (R8)
+stream route and at the relay's limit -> 503 proxy.busy, Retry-After (R19)
+headers = key header, Accept, Content-Type on POST, Accept-Encoding identity, new correlation id (R6, R7)
+connect with certificate check within 5 s; fail -> 502 proxy.upstream_unreachable (R9)
+send; headers within 60 s; late -> 504 proxy.upstream_timeout (R9)
+3xx -> 502 proxy.upstream_invalid (R9)
+send status and the R12 headers now; flush (R11, R12, R14)
+loop: read a piece (R10 timers); end -> end normally; break or timer -> cut (R17)
+      write and flush (R13, R14); write not done -> stop reading until it is (R18)
+browser gone at any point -> close upstream within 1 s (R16)
+log one R24 line
+```
+
+The timers: connect 5 s from dial start; headers 60 s from connection; a plain answer 60 s from the request's
+start; stream silence 60 s from the headers or the last byte, counted only while reading; while paused for a
+slow browser, 60 s without write progress cuts, and each completed write restarts it.
+
+## Build it in ten steps
+
+Each step ends with an automated test that fails when the step is wrong.
+
+1. The four routes and the 404 (R1, R2).
+2. Sign-in and the allow decision: 401 and 404 with nothing upstream (R3, R4, R5).
+3. The upstream request with its exact headers; a test upstream asserts the set (R7).
+4. The three plain routes end to end: statuses, the three passed and three set headers, the body bytes (R8, R11 to
+   R13, R20).
+5. The stream, unbuffered, through the real middleware stack: each frame within 150 ms (R14, R15).
+6. Leaving, cut and silence (R16, R17, R10).
+7. Back-pressure: a reader that stops; the stream's memory stays under 1 MiB (R18).
+8. Limits and the relay's own errors (R8, R9, R19, R21).
+9. Logging: the key and a body marker are in no log line (R6, R24).
+10. Run the checking tool, then the hop check against the deployed address.
+
+## The checking tool
+
+`examples/dashboard-relay-check/check.mjs` (Node, no dependency) checks a running relay against a stand-in for
+Datapipelines with a fake key. `--print-setup` prints the stand-in's address, the fake key and the dashboard ids;
+point the relay at them, then run it with `--relay`, a test sign-in, `--log` and `--slow`. Run the checking tool and
+paste its result in your handback. The exit code is 0 only when every mandatory check passed, 1 when one failed or
+could not be judged, 2 for a usage or setup error. `MANUAL` lines are a person's checks: name them in the handback
+with the test that covers each. `--through-hops` against the public address is the hop check (H3).

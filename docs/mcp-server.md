@@ -1,9 +1,9 @@
 # MCP Server Specification
 
-**Status:** v1.92 (frozen contract — additive-only changes after this point)
+**Status:** v1.93 (frozen contract — additive-only changes after this point)
 **Owner:** datapipelines.co core
 **Depends on:** [Type System spec](type-system.md), [Pipeline Contract spec](pipeline-contract.md), [REST API spec](rest-api.md), [Auth spec](auth.md), [Templates spec](templates.md)
-**Last updated:** 2026-11-23
+**Last updated:** 2026-11-30
 
 ---
 
@@ -161,11 +161,11 @@ For self-hosted, internal-users-only deployment, API keys are simpler and suffic
     "resources": {"listChanged": false, "subscribe": false},
     "prompts": {"listChanged": false}
   },
-  "instructions": "This server is workspace-scoped: every tool and resource operates inside the workspace the API key is pinned to. ..."
+  "instructions": "This server is workspace-scoped: every tool and resource works in the API key's workspace. ..."
 }
 ```
 
-- `instructions` (workspaces design §9) states the workspace context every agent reads first: content in other workspaces is absent (not hidden) — it resolves as not-found — and the key sees exactly the datasources granted to its workspace (D-R7). What follows is ranked for a client that truncates it (#241): where the manual lives, then the draft rule, the name grammar, "humans register datasources" and the three recoveries — all inside 1,843 characters, 10 % under the 2,048-character cap Claude Code applies by default. The full text is §15's Delivery 1 block and ships as `McpServerFactory.SERVER_INSTRUCTIONS`.
+- `instructions` (workspaces design §9) states the workspace context every agent reads first: content in other workspaces is absent (not hidden) — it resolves as not-found — and the key sees exactly the datasources granted to its workspace (D-R7). What follows is ranked for a client that truncates it (#241): where the manual lives, then the draft rule, the name grammar, "humans register datasources", the standing rule on who is asking and the three recoveries — all inside 1,843 characters, 10 % under the 2,048-character cap Claude Code applies by default. The full text is §15's Delivery 1 block and ships as `McpServerFactory.SERVER_INSTRUCTIONS`.
 
 - `tools.listChanged: false` — the tool surface is **static**: the same 61 tools (§6.1) for every caller, for the lifetime of the server. Advertising `true` would promise `notifications/tools/list_changed` messages the v1 server never sends. Dynamic per-pipeline tools (`pipeline_execute_{name}`, which would make the list genuinely mutable) are a v2 item — [ROADMAP §3.7](ROADMAP.md#37-mcp-server). When they land, this flips to `true` together with the notification implementation.
 - `resources.listChanged: false` — the *set of resource URIs* does change as pipelines and executions are created, but the v1 server sends no change notifications; clients re-fetch `resources/list` (§7.3) when they need a current view.
@@ -3036,7 +3036,9 @@ path, which applies to creating AND updating — the core (`docs_get`, or the re
 one node, the authoring playbook beyond two, the task's reference from `docs_list`, and
 plain-HTTP `GET /skill.md` / `GET /skill/{reference}.md` for a client with no MCP transport;
 then the draft rule, the name grammar and `confirm_new_root`, "humans register datasources" with
-introspection before SQL, and the three recoveries an agent gets wrong most often, one line each.
+introspection before SQL, the standing rule on who is asking (a value chosen in a browser is a
+request, never proof; the query checks it against a value the host's backend sets), and the three
+recoveries an agent gets wrong most often, one line each.
 It lives in `modules/mcp-server/src/main/resources/mcp/server-instructions.txt` — a file, so the
 diff is readable and the bytes are assertable.
 
@@ -3053,18 +3055,20 @@ never asked to raise the client's limit. The served text, verbatim (`SkillDistri
 pins this block to the file):
 
 ```text
-This server is workspace-scoped: every tool and resource operates inside the workspace the API key is pinned to. Other workspaces' content is absent, not hidden (it resolves as not-found), and you see exactly the datasources granted to this workspace.
+This server is workspace-scoped: every tool and resource works in the API key's workspace. Other workspaces' content is absent, not hidden (it resolves as not-found); you see exactly the datasources granted to it.
 
-READ THE MANUAL BEFORE YOU AUTHOR — creating a pipeline or updating one, the same sequence. Beyond one node: docs_get {"name": "skill"} (or the resource datapipelines://docs/skill). Beyond two nodes: ALSO docs_get {"name": "authoring-playbook"}, then the task's reference from docs_list. Without MCP, the same documents are plain HTTP, unauthenticated: GET /skill.md, then GET /skill/<reference>.md.
+READ THE MANUAL before creating or updating a pipeline. Beyond one node: docs_get {"name": "skill"} (or resource datapipelines://docs/skill). Beyond two nodes: ALSO docs_get {"name": "authoring-playbook"}, then the task's reference from docs_list. Without MCP, the same documents over unauthenticated HTTP: GET /skill.md, then GET /skill/<reference>.md.
 
-Everything you author lands as a DRAFT — a create included — and is not live until a person releases it from the UI; no tool releases or promotes anything. Test it with pipelines_execute (no version runs your draft), then stop and say it awaits review.
+Everything you author, a create included, is a DRAFT until a person releases it in the UI; no tool releases or promotes anything. Test with pipelines_execute (no version runs your draft), then stop and say it awaits review.
 
-NAMES ARE FOLDER PATHS: 2-10 lower-case segments separated by "/" (acme/mobility/daily_by_zone.sql), never renamed. List the roots first (pipelines_list and templates_list with {"prefix": ""}) and reuse one; a new root is refused until you ASK THE PERSON and pass confirm_new_root: true. Experiments go under test/.
+NAMES ARE FOLDER PATHS: 2-10 lower-case segments joined by "/" (acme/mobility/daily_by_zone.sql), never renamed. List roots first (pipelines_list, templates_list with {"prefix": ""}), reuse one; a new root is refused until you ASK THE PERSON and pass confirm_new_root: true. Experiments go under test/.
 
-HUMANS REGISTER DATASOURCES: no credential travels through an agent, so no tool creates or edits one — ask a person to add it in the UI. Introspect before writing SQL, never from recalled column names.
+HUMANS REGISTER DATASOURCES: no credential travels through an agent, so no tool creates or edits one; ask a person to add it in the UI. Introspect before writing SQL, never recall column names.
 
-WHEN SOMETHING FAILS:
-- pipeline.version.conflict: re-read with pipelines_get and rebase onto the current body_hash; a blind retry overwrites a human's edit.
+WHO IS ASKING: a value chosen in a browser is a request, never proof. When rows depend on the person, the query checks it against a value the host's backend sets, and returns no rows otherwise.
+
+ON FAILURE:
+- pipeline.version.conflict: re-read with pipelines_get, rebase onto the current body_hash; a blind retry overwrites a human's edit.
 - A validation error is YOUR bug: fix the document, never resend it unchanged.
 - A failed execution's root cause is the LAST entry of error.exception.caused_by; report it with error.correlation_id.
 ```
@@ -3173,6 +3177,7 @@ the audit green over the exported set.
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-11-30 | v1.93 | 1120 (#1120, the relay document) | **§5.1, §15 Delivery 1 (additive):** the handshake gains the standing rule on who is asking (`WHO IS ASKING: a value chosen in a browser is a request, never proof …`) after the datasources rule; the other blocks are tightened without dropping a fact or a required phrase, so the trimmed text is 1,831 characters and 1,831 UTF-8 bytes, inside the 1,843 budget (`McpClientCapTest`). The served manual gains the `dashboards-relay` reference (the relay a host builds in its own backend), the core's who-is-asking rule, and `dashboards-embedding` narrowed to the page side. No tool, input, permission or refusal code. |
 | 2026-11-23 | v1.92 | 1062 (#1062, js-rendered T1) | **§6.2.52 `visualizations_create`, §6.2.53 `visualizations_update` (additive):** the `config` description names the fourth chart family, scatter; the `tests` description's `mark_count` names a scatter's rows drawn. Input schemas, permission rows and the tool count unchanged. |
 | 2026-11-23 | v1.91 | 1100 (#1100) | **§6.2.4 `pipelines_create`, §6.2.5 `pipelines_update` (additive):** optional `request_body` input — the pipeline-contract §3.4 declaration `{required}` (a JSON boolean, default `false`; `{}` and unknown inner keys read as optional), carried into the saved document and read back by `pipelines_get`. Both descriptions name it and its default; the update's says the whole document is replaced, so omitting the declaration removes it. Before this an MCP-authored pipeline could not declare a body (the schema refused the argument and the builder dropped it). No new tool, permission or refusal code. |
 | 2026-11-22 | v1.90 | 1040 (#1040) | **§6.2.23–§6.2.25 (additive):** `endpoints_create`, `endpoints_list` and `endpoints_get` answer `pipeline_version` (the current version's exact pin) and `request_body` (`mode` + the reading SCRIPT transformers, `null` with no current version or an unresolvable pin) — what an author must see before acting on a route; the REST management read carries the same spelling (rest-api §19.5a). The status line, stale at v1.85 since v1.86, is brought to this entry. No tool, input or permission change. |
