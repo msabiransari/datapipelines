@@ -50,6 +50,26 @@ class RendererConfigValidatorsTest {
     }
 
     @Test
+    fun `kpi - a currency(XXX) format admits a known ISO code and refuses an unknown or malformed one`() {
+        problems(RendererKind.KPI, """{"value":null,"format":"currency(EUR)"}""") shouldBe emptyList()
+        problems(RendererKind.KPI, """{"value":null,"format":"currency(JPY)"}""") shouldBe emptyList()
+        problems(RendererKind.KPI, """{"value":null,"format":"currency"}""") shouldBe emptyList()
+        problems(RendererKind.KPI, """{"value":null,"format":"currency(ZZZ)"}""") shouldBe listOf("format" to "not_allowed")
+        problems(RendererKind.KPI, """{"value":null,"format":"currency(eur)"}""") shouldBe listOf("format" to "not_allowed")
+        problems(RendererKind.KPI, """{"value":null,"format":"currency()"}""") shouldBe listOf("format" to "not_allowed")
+        problems(RendererKind.KPI, """{"value":null,"format":"currency(EURO)"}""") shouldBe listOf("format" to "not_allowed")
+        problems(RendererKind.KPI, """{"value":null,"format":"currency (EUR)"}""") shouldBe listOf("format" to "not_allowed")
+    }
+
+    @Test
+    fun `kpi - an unknown currency code names the code in its refusal`() {
+        val config = ArtifactJson.mapper.readTree("""{"value":null,"format":"currency(ZZZ)"}""") as ObjectNode
+        val problems = validator.validate(RendererKind.KPI, config)
+        problems.map { it.path to it.reason } shouldBe listOf("format" to "not_allowed")
+        problems.single().message shouldBe "The currency code 'ZZZ' is not an ISO 4217 code this server knows."
+    }
+
+    @Test
     fun `kpi - a label is refused as an unknown key`() {
         problems(RendererKind.KPI, """{"label":"Total","value":null}""") shouldBe listOf("label" to "unknown_key")
     }
