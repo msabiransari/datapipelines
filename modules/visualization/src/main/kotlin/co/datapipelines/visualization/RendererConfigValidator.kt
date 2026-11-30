@@ -17,7 +17,7 @@ fun interface RendererConfigValidator {
     ): List<ConfigProblem>
 }
 
-/** One schema problem inside `config`: where, why (`details.reason`), and a message that echoes no value. */
+/** One schema problem inside `config`: where, why (`details.reason`), and a message safe to return to the caller. */
 data class ConfigProblem(
     val path: String,
     val reason: String,
