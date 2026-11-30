@@ -25,7 +25,8 @@ data class ChartSaveVerdict(
  * derived map exactly (`chart.bindings.mismatch`).
  */
 object ChartSaveRules {
-    private val CURRENCY = Regex("^currency\\(([A-Z]{3})\\)$")
+    /** `currency(XXX)`, three capital letters — the one spelling a chart and a KPI share (D2, #1126). */
+    internal val CURRENCY = Regex("^currency\\(([A-Z]{3})\\)$")
 
     /** ISO 4217 codes the JVM knows — the server-side twin of the reference's `Intl.supportedValuesOf('currency')`. */
     val CURRENCIES: Set<String> = Currency.getAvailableCurrencies().map { it.currencyCode }.toSet()

@@ -7,15 +7,15 @@
  * created from the card's OWN document (D14), so the client works inside a frame it was not loaded in.
  *
  * ## The configuration (Dashboards §2.1.2's kpi schema)
- * `value` (the path the binding fills), optional `format` (`number|integer|percent|currency`),
- * optional `unit` (≤ 16 chars, the schema's bound) and optional `comparison` (`{label, value}` — the
- * comparison value is bound through the SAME map). A zero KPI renders (a zero is a value, not
- * `no-data`).
+ * `value` (the path the binding fills), optional `format` (`number|integer|percent|currency`, or
+ * `currency(XXX)` with an ISO 4217 code), optional `unit` (≤ 16 chars, the schema's bound) and
+ * optional `comparison` (`{label, value}` — the comparison value is bound through the SAME map). A
+ * zero KPI renders (a zero is a value, not `no-data`).
  *
  * ## Formatting (D6)
- * A number is written by the runtime's seam (`context.format.number`), never by this file; the
- * `"USD"` here is where the KPI passes its currency today (#1126 changes where it comes from, not this
- * lane).
+ * A number is written by the runtime's seam (`context.format.number`), never by this file. The
+ * currency code is read from the format: `currency(XXX)` passes that code, and the bare `currency`
+ * passes the named `BARE_CURRENCY_CODE` constant (`"USD"`), its meaning for older documents (#1126).
  */
 (function () {
   "use strict";
@@ -30,6 +30,15 @@
     var doc = (host && host.ownerDocument) || (typeof document !== "undefined" ? document : null);
     var root = null;
 
+    var BARE_CURRENCY_CODE = "USD";
+    var CURRENCY_FORM = /^currency\(([A-Z]{3})\)$/;
+
+    function currencyCode(format) {
+      if (typeof format !== "string") return null;
+      var match = CURRENCY_FORM.exec(format);
+      return match ? match[1] : null;
+    }
+
     function format(value, format) {
       if (value === null || value === undefined || value === "") return "";
       switch (format) {
@@ -38,9 +47,14 @@
         case "percent":
           return fmt ? fmt.number(value, { style: "percent" }) : String(value);
         case "currency":
-          return fmt ? fmt.number(value, { style: "currency", currency: "USD" }) : String(value);
-        default:
+          return fmt ? fmt.number(value, { style: "currency", currency: BARE_CURRENCY_CODE }) : String(value);
+        default: {
+          var code = currencyCode(format);
+          if (code) {
+            return fmt ? fmt.number(value, { style: "currency", currency: code }) : String(value);
+          }
           return fmt ? fmt.number(value, { style: "number" }) : String(value);
+        }
       }
     }
 

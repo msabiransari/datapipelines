@@ -236,7 +236,9 @@ each as `{field: [values]}` (§2.1.2).
   `number`, `integer`, `percent`, `date`, `datetime`, `align` one of `left`, `center`, `right`; `page_size` an
   integer 1–1000.
 - **`kpi`** — `value` (the placeholder a binding fills), optional `format` one of `number`, `integer`,
-  `percent`, `currency`, optional `unit` (at most 16 characters), optional `comparison` `{label, value}`.
+  `percent`, `currency`, or `currency(XXX)` (three capital letters, an ISO 4217 code — the chart's form; the
+  bare `currency` is kept for older documents and means `currency(USD)`), optional `unit` (at most 16
+  characters), optional `comparison` `{label, value}`.
   A KPI has no label of its own: its card heading titles it (the occurrence's `presentation.title`, else the
   pinned visualization's `display_name`); `comparison.label` still names the comparison line (#475, owner ruling).
   A stored KPI body carrying `label` keeps rendering with that key ignored, but is refused at its next write or
@@ -1052,7 +1054,8 @@ renderer shows the resolved value" for this case only).
   - **Motion.** The dimming fades over `--chart-ease`; under `prefers-reduced-motion` it does not fade.
 - **Table.** `columns[]` (`label`, `values` — the path the binding fills, `format`, `align`),
   `page_size` capping the rows. Every cell is `textContent`.
-- **KPI.** `value` (the bound path), `format` (`number|integer|percent|currency`), `unit`,
+- **KPI.** `value` (the bound path), `format` (`number|integer|percent|currency`, or `currency(XXX)` —
+  an ISO 4217 code; the bare `currency` means `currency(USD)`), `unit`,
   and an optional `comparison` bound through the same map. A KPI has no label of its own: the card heading
   titles it (the occurrence's `presentation.title`, else the pinned visualization's `display_name`).
   `comparison.label` names the comparison line. A zero renders — a zero is a value, not `no-data`.
@@ -1446,6 +1449,7 @@ change (#426). The templates workspace adopts the helper after #398's rework lan
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-11-29 | v0.88 | 1126 (#1126, the KPI card's currency) | **§2.1.2:** a KPI's `format` gains `currency(XXX)` — three capital letters, an ISO 4217 code the server knows, the chart's form — refused at save at `format` when the code is unknown, naming the code; the bare `currency` stays valid and keeps meaning `currency(USD)` for older documents. **§6.3:** the KPI card reads the code from the format and passes `{ style: "currency", currency }` to the formatter hook, with the bare word's US-dollar meaning in one named constant. No route, tool or permission row. |
 | 2026-11-28 | v0.87 | 1127 (#1127, the error reference) | **§5.9:** the error reference — one served document (`dashboards-errors`, the agent skill's) collecting every 400+ answer of the four runtime routes, the stream's failure frames, the client library's own codes and the reference relay's codes, with status, `details` members, both texts and the handling per code; guarded both directions by `DashboardErrorReferenceE2eTest` (the walk) and `DashboardErrorReferenceCoverageTest` (the backward scan). No route, tool or permission row. |
 | 2026-11-26 | v0.86 | 1123 (#1123, the client's host hooks) | **§5.3:** the served `timeouts` carries `heartbeat_seconds` for the stall watchdog. **§6.1:** the `host` option and its member table; `options.onStreamEvent` and `options.parameterLockSeconds` documented as not hooks. **§6.5:** relay mode's default `credentials` is `same-origin` (`host.credentials` may choose `include`/`omit`), with the forged-request note. **§6.6:** the codes `transport.stalled`, `transport.bad_answer`, `host.hook_failed`, `host.header_refused`, `host.session_ended` and the members `retryAfterSeconds`, `sessionEnded`, `userMessage`; relay mode shows the person's text or a fixed sentence while session mode keeps each path's own text; a 401 suspends; dispose/pagehide aborts use `keepalive`; the chart engine's text does not follow the hooks. No route, tool or permission row. |
 | 2026-11-26 | v0.85 | 1119 (#1119, the reference relay) | **§6.5:** the reference proxy follows the relay document's rules (R1–R25 and, for the client's files, S1–S6): its own `proxy.*` envelopes for a bad path, a missing sign-in, an over-limit body and a failed or late upstream; the stream and no-store answer headers; a bounded body and memory; the upstream closed when the browser leaves; and the client's public files served behind `RELAY_CLIENT_FILES=on` with no key. No route, tool or permission row. |

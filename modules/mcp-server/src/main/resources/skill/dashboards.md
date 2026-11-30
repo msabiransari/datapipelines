@@ -37,7 +37,9 @@ Build in this order — each step's refusal names the path to fix.
 3. **Create the visualization** with `visualizations_create`: `renderer`, `inputs` (the columns you will
    feed it), `config`, and at least one test case. A chart's `config` and rules are "Charts" below; its
    `bindings` are derived from its encoding — omit them. A table or KPI binds a path that `config` already holds (`"values": []`) to a
-   column of the single input (or of the transform's output). It lands as a
+   column of the single input (or of the transform's output). A KPI's `format` is `number`, `integer`,
+   `percent` or `currency(XXX)` (three capital letters, an ISO 4217 code — e.g. `currency(EUR)`); the bare
+   `currency` is kept for older documents and means `currency(USD)`. It lands as a
    DRAFT.
 4. **Create the dashboard** with `dashboards_create`: `sources`, one `visualizations` occurrence per chart
    with every input mapped to a source, and a `layout.grid` that places each occurrence exactly once. A

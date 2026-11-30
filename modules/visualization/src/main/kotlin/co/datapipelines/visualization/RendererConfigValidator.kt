@@ -103,7 +103,7 @@ object RendererConfigValidators {
     ) {
         unknownKeys(config, KPI_KEYS, "", problems)
         if (!config.has("value")) problems += ConfigProblem("value", "missing", "A KPI's value is the path a binding fills.")
-        literal(config.get("format"), "format", KPI_FORMATS, problems)
+        kpiFormat(config.get("format"), problems)
         config.get("unit")?.let { unit ->
             if (!unit.isTextual || unit.asText().length > MAX_UNIT_CHARS) {
                 problems += ConfigProblem("unit", "wrong_type", "unit is a string of at most $MAX_UNIT_CHARS characters.")
@@ -117,6 +117,32 @@ object RendererConfigValidators {
                 label(comparison.get("label"), "comparison.label", required = false, problems)
             }
         }
+    }
+
+    /**
+     * A KPI's `format`: one of [KPI_FORMATS] (the bare `currency` among them — it keeps meaning US dollars, D3),
+     * or `currency(XXX)` with three capital letters naming a code [ChartSaveRules.CURRENCIES] knows (D1, D2). An
+     * unknown code is refused at the `format` path naming the code, in the validator's `literal` form.
+     */
+    private fun kpiFormat(
+        node: JsonNode?,
+        problems: MutableList<ConfigProblem>,
+    ) {
+        if (node == null) return
+        val text = if (node.isTextual) node.asText() else null
+        if (text != null && text in KPI_FORMATS) return
+        val code =
+            text
+                ?.let { ChartSaveRules.CURRENCY.matchEntire(it) }
+                ?.groupValues
+                ?.get(1)
+        if (code != null) {
+            if (code !in ChartSaveRules.CURRENCIES) {
+                problems += ConfigProblem("format", "not_allowed", "The currency code '$code' is not an ISO 4217 code this server knows.")
+            }
+            return
+        }
+        problems += ConfigProblem("format", "not_allowed", "'format' is one of $KPI_FORMATS, or currency(XXX) with a known ISO 4217 code.")
     }
 
     private fun label(

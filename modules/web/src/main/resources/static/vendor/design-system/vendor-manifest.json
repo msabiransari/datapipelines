@@ -193,7 +193,7 @@
       "js/datapipelines-chart-interactions.js": "fb2b68b846269244093c2c0195bfd3cfa27e1a8f1d7830bd9eb0358850bb27c3",
       "js/datapipelines-dashboard-chart.js": "ca3adabea63c305fb6cab92a9dd9c8d57675b85510474e8eac5f84f06006ce71",
       "js/datapipelines-dashboard-table.js": "6ddbdb96fe5e1ed91443e674e8d2d5dede41a85ded14532040fe84fe6b2e25f7",
-      "js/datapipelines-dashboard-kpi.js": "bf53244545f19a3d668ef116713af0d1962e16eead0f87016d8f7155ed984c3d"
+      "js/datapipelines-dashboard-kpi.js": "46bc5afef681448a0ca7d7bd9b44c9c085fbe2ce8ce8b5018595ca879045d542"
     },
     "source": "modules/web/src/main/resources/static/js/ (built by no one — hand-authored ES2019 IIFEs)",
     "license": "AGPL-3.0-only",
