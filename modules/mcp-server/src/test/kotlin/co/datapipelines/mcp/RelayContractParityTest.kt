@@ -49,18 +49,23 @@ class RelayContractParityTest {
     fun `the eight relay codes and their statuses agree in all five sources`() {
         val docCodes = docTableRows("| Code | Status | When |").associate { cells -> unticked(cells[0]) to cells[1].trim() }
         val refCodes =
-            Regex("`(proxy\\.[a-z_]+)` (\\d{3})").findAll(section(reference.text, "**The relay's codes.**", "\n\n"))
+            Regex("`(proxy\\.[a-z_]+)` (\\d{3})")
+                .findAll(section(reference.text, "**The relay's codes.**", "\n\n"))
                 .associate { it.groupValues[1] to it.groupValues[2] }
         val exampleCodes =
             Regex("\\b(\\d{3}),\\s*\"(proxy\\.[a-z_]+)\"").findAll(example.text).associate { it.groupValues[2] to it.groupValues[1] }
         val toolCodes =
-            Regex("\"(proxy\\.[a-z_]+)\":\\s*(\\d{3})").findAll(section(tool.text, "const codes = {", "}"))
+            Regex("\"(proxy\\.[a-z_]+)\":\\s*(\\d{3})")
+                .findAll(section(tool.text, "const codes = {", "}"))
                 .associate { it.groupValues[1] to it.groupValues[2] }
         val errorCodes =
-            section(errors.text, "## The relay's own codes", "\n## ").lines().filter { STATUS_ROW.containsMatchIn(it) }.flatMap { row ->
-                val cells = row.split("|")
-                Regex("proxy\\.[a-z_]+").findAll(cells[2]).map { it.value to cells[1].trim() }.toList()
-            }.toMap()
+            section(errors.text, "## The relay's own codes", "\n## ")
+                .lines()
+                .filter { STATUS_ROW.containsMatchIn(it) }
+                .flatMap { row ->
+                    val cells = row.split("|")
+                    Regex("proxy\\.[a-z_]+").findAll(cells[2]).map { it.value to cells[1].trim() }.toList()
+                }.toMap()
         withClue("the document's code table") { docCodes.keys shouldContainAtLeast EIGHT_CODES }
         val problems =
             listOf(reference to refCodes, example to exampleCodes, tool to toolCodes, errors to errorCodes)
@@ -109,16 +114,23 @@ class RelayContractParityTest {
     @Test
     fun `the limits agree in the document, the reference and the example's defaults`() {
         val docLimits =
-            docTableRows("| Limit | Value | Rule |").mapNotNull { cells ->
-                LIMIT_LABELS[cells[0].trim()]?.let { key -> key to millisOrBytes(cells[1]) }
-            }.toMap()
+            docTableRows("| Limit | Value | Rule |")
+                .mapNotNull { cells ->
+                    LIMIT_LABELS[cells[0].trim()]?.let { key -> key to millisOrBytes(cells[1]) }
+                }.toMap()
         val text = oneLine(reference.text)
         val referenceLimits =
-            LIMIT_PATTERNS.mapNotNull { (key, pattern) -> pattern.find(text)?.let { key to millisOrBytes(it.groupValues[1]) } }.toMap()
+            LIMIT_PATTERNS
+                .mapNotNull { (key, pattern) ->
+                    pattern.find(text)?.let { key to millisOrBytes(it.groupValues[1]) }
+                }.toMap()
         val exampleLimits =
-            EXAMPLE_DEFAULTS.mapNotNull { (key, env) ->
-                Regex("const $env = process\\.env\\.$env \\|\\| \"(\\d+)\"").find(example.text)?.let { key to it.groupValues[1].toLong() }
-            }.toMap()
+            EXAMPLE_DEFAULTS
+                .mapNotNull { (key, env) ->
+                    Regex(
+                        "const $env = process\\.env\\.$env \\|\\| \"(\\d+)\"",
+                    ).find(example.text)?.let { key to it.groupValues[1].toLong() }
+                }.toMap()
         val toolLimits =
             Regex("r16AtOnce: (\\d+), r16Cap")
                 .findAll(tool.text)
@@ -168,7 +180,13 @@ class RelayContractParityTest {
         val lines = doc.text.lines()
         val start = lines.indexOfFirst { it.trim() == header }
         require(start >= 0) { "${doc.name} has no table headed $header" }
-        return lines.drop(start + 2).takeWhile { it.startsWith("|") }.map { it.trim().removePrefix("|").removeSuffix("|").split("|") }
+        return lines.drop(start + 2).takeWhile { it.startsWith("|") }.map {
+            it
+                .trim()
+                .removePrefix("|")
+                .removeSuffix("|")
+                .split("|")
+        }
     }
 
     /** The reference's three lists: R7's sent headers (before "Nothing else"), R12's passed and set headers. */
@@ -193,7 +211,8 @@ class RelayContractParityTest {
                 .findAll(section(example.text, "const PASS_RESPONSE_HEADERS = [", "];"))
                 .associate { it.groupValues[1] to null }
         val set =
-            Regex("\"([a-z-]+)\":\\s*\"([^\"]*)\"").findAll(section(example.text, "const SET_RUNTIME_HEADERS = {", "};"))
+            Regex("\"([a-z-]+)\":\\s*\"([^\"]*)\"")
+                .findAll(section(example.text, "const SET_RUNTIME_HEADERS = {", "};"))
                 .associate { it.groupValues[1] to it.groupValues[2] }
         return mapOf(SENT to sent, PASSED to passed, SET to set)
     }

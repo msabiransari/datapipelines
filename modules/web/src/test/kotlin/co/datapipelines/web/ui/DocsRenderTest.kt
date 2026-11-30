@@ -92,7 +92,12 @@ class DocsRenderTest {
      */
     @Test
     fun `the relay doc is packaged beside the dashboards doc and renders its sections as text`() {
-        val contracts = catalog.index().single { it.name == "Contracts" }.docs.map { it.slug }
+        val contracts =
+            catalog
+                .index()
+                .single { it.name == "Contracts" }
+                .docs
+                .map { it.slug }
         contracts.indexOf("dashboard-relay") shouldBe contracts.indexOf("dashboards") + 1
         val doc = catalog.render("dashboard-relay") ?: error("dashboard-relay.md must be packaged (#1120)")
 
