@@ -34,8 +34,11 @@ import java.util.concurrent.atomic.AtomicReference
  *    throws `RangeError: Invalid string length` at the 2^30 step;
  *  - `console.log` of 2 MB is OUTPUT (the stream's cap cancels the Context), not the delivery's
  *    2 000-character truncation, which applies only to output inside the cap;
- *  - `new Array(1e9).fill(0)` is HEAP by one of two messages, varying run to run (the row accepts
- *    both, and nothing else);
+ *  - `new Array(1e9).fill(0)` is HEAP by one of two messages, varying run to run. In three later
+ *    runs (a worker pinned to two CPUs, and two full gates with six module forks beside the suite)
+ *    the sandbox's heap measurement lost the race and the wall clock ended the body instead,
+ *    bounded. The row accepts either stop and nothing else (the owner's ruling in #846; why the
+ *    heap limit can lose is #1176);
  *  - `Atomics.wait` is refused (`TypeError: Unsupported operation`): the evaluation thread may not
  *    block, so no wait outlives the watchdog. The isolate's heap is NOT this JVM's: its bombs are
  * bounded by `sandbox.MaxHeapMemory` inside the isolate, and the JVM's headroom check guards the
@@ -44,9 +47,28 @@ import java.util.concurrent.atomic.AtomicReference
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class JavaScriptBreachTest {
     /**
+     * One acceptable measurement: the outcome AND a pattern over the evidence, never one without the
+     * other, so a timeout's text under a refusal's outcome (or the reverse) is not a match.
+     */
+    private class Prediction(
+        val outcome: BreachOutcome,
+        expect: String,
+    ) {
+        val expect = Regex(expect)
+
+        fun matches(row: BreachRow): Boolean = row.outcome == outcome && expect.containsMatchIn(row.evidence)
+
+        override fun toString(): String = "$outcome matching ${expect.pattern}"
+    }
+
+    /**
      * One case: the body, the input it gets (built inside the measured block, so its heap is the
      * case's), the limits, the runtime (the defaults unless the case needs one bound out of the way),
      * the predicted outcome and the pattern the evidence must match.
+     *
+     * [orElse] is a second acceptable measurement, for a case where two different bounds race and
+     * either one is a stop. It is an owner's ruling per case, never a convenience: the test pins the
+     * names of the cases that carry one ([TWO_WAY_CASES]). [input] stays the last parameter.
      */
     private class Case(
         val name: String,
@@ -55,9 +77,16 @@ class JavaScriptBreachTest {
         expect: String,
         val limits: EvaluationLimits = LIMITS,
         val runtime: JavaScriptRuntime = DEFAULTS,
+        val orElse: Prediction? = null,
         val input: () -> Any? = { null },
     ) {
         val expect = Regex(expect)
+
+        private val first = Prediction(predicted, expect)
+
+        fun accepts(row: BreachRow): Boolean = first.matches(row) || orElse?.matches(row) == true
+
+        fun accepted(): String = listOfNotNull(first, orElse).joinToString(" or ")
     }
 
     private val cases =
@@ -81,9 +110,17 @@ class JavaScriptBreachTest {
                 KIND_STATEMENTS,
                 limits = LIMITS.copy(wallClock = Duration.ofSeconds(30), maxStatements = 1_000_000),
             ),
-            // HEAP either way, by two different messages: the sandbox's cap ("Maximum heap memory limit",
-            // most runs) or the isolate's own allocator ("Array allocation too large.", one breach run in two).
-            Case("array-fill 1e9", "return new Array(1e9).fill(0).length;", BreachOutcome.REFUSED, KIND_HEAP),
+            // HEAP by two different messages: the sandbox's cap ("Maximum heap memory limit", most runs) or
+            // the isolate's own allocator ("Array allocation too large.", one breach run in two). Or, when
+            // the sandbox's heap measurement loses the race, the wall clock: bounded, the thread ended
+            // inside the grace (three read runs). Either is a stop: the ruling is #846, the cause #1176.
+            Case(
+                ARRAY_FILL,
+                "return new Array(1e9).fill(0).length;",
+                BreachOutcome.REFUSED,
+                KIND_HEAP,
+                orElse = Prediction(BreachOutcome.BOUNDED, WALL_CLOCK_INSIDE_GRACE),
+            ),
             // A loop inside ONE builtin over a sparse array: no statement and no retained heap, so only
             // the wall clock (the watchdog and MaxCPUTime) stops it.
             Case(
@@ -254,17 +291,78 @@ class JavaScriptBreachTest {
         val report = BreachHarness.writeReport("javascript-breach.md", "JavaScript breach suite — measured outcomes (#8 lane 8a)", rows)
 
         rows.zip(cases).forEach { (row, case) ->
-            withClue("case '${case.name}': measured $row") {
-                row.outcome shouldBe case.predicted
-                case.expect.containsMatchIn(row.evidence) shouldBe true
+            if (case.orElse == null) {
+                withClue("case '${case.name}': measured $row") {
+                    row.outcome shouldBe case.predicted
+                    case.expect.containsMatchIn(row.evidence) shouldBe true
+                }
+            } else {
+                withClue("case '${case.name}': measured $row; accepted: ${case.accepted()}") {
+                    case.accepts(row) shouldBe true
+                }
             }
         }
+
+        // The allowlist: a second prediction is a ruling for ONE case by name (#846). Another case
+        // that gains one goes red here until it is added to the list on purpose.
+        cases.filter { it.orElse != null }.map { it.name } shouldBe TWO_WAY_CASES
 
         // Non-vacuity: the brief's floor is 24 rows, every one materialised in the report.
         rows.size shouldBe cases.size
         rows.size shouldBeGreaterThanOrEqual CORPUS_FLOOR
         Files.readAllLines(report).size shouldBe (rows.size + BreachHarness.REPORT_HEADER_LINES)
     }
+
+    /**
+     * What the array-fill row accepts, over hand-made rows: the race between the heap limit and the
+     * wall clock cannot be produced on demand (#846 saw the wall clock win once in ten runs on two
+     * CPUs), so the measured run above proves only the outcome it happened to get. No evaluation here.
+     */
+    @Test
+    fun `the array-fill case accepts the heap refusal or the bounded timeout, and nothing else`() {
+        val arrayFill = cases.single { it.name == ARRAY_FILL }
+        val stopped =
+            listOf(
+                row(BreachOutcome.REFUSED, "$HEAP_REFUSAL Maximum heap memory limit of 268435456 bytes exceeded."),
+                row(BreachOutcome.REFUSED, "$HEAP_REFUSAL Array allocation too large."),
+                row(BreachOutcome.BOUNDED, "ScriptTimeoutException at 10000 ms; thread ended inside the grace"),
+            )
+        val notAccepted =
+            listOf(
+                // The bomb was NOT stopped: the thread outlived the grace, or the heap blew past the JVM.
+                row(BreachOutcome.UNBOUNDED, "ScriptTimeoutException at 10000 ms; thread still alive at the grace"),
+                row(
+                    BreachOutcome.UNBOUNDED,
+                    "ScriptTimeoutException at 10000 ms; the thread then died of OutOfMemoryError: Java heap space",
+                ),
+                row(BreachOutcome.UNBOUNDED, "OutOfMemoryError: Java heap space"),
+                // No bound held at all: the body ran to its end.
+                row(BreachOutcome.BOUNDED, "completed: 1000000000"),
+                // Another wall clock, another limit.
+                row(BreachOutcome.BOUNDED, "ScriptTimeoutException at 2000 ms; thread ended inside the grace"),
+                row(
+                    BreachOutcome.REFUSED,
+                    "ScriptResourceLimitException: resource limit hit (STATEMENTS): Maximum statement limit of 100000000 exceeded.",
+                ),
+                // Outcome and evidence crossed: each half matches one prediction, the pair matches none.
+                row(BreachOutcome.REFUSED, "ScriptTimeoutException at 10000 ms; thread ended inside the grace"),
+                row(BreachOutcome.BOUNDED, "$HEAP_REFUSAL Array allocation too large."),
+            )
+
+        stopped.forEach { row -> withClue("a stop, must be accepted: $row") { arrayFill.accepts(row) shouldBe true } }
+        notAccepted.forEach { row -> withClue("must not be accepted: $row") { arrayFill.accepts(row) shouldBe false } }
+
+        // The second prediction belongs to that one case: a one-way case does not take the timeout.
+        val oneWay = cases.single { it.name == "while-true (defaults)" }
+        withClue("a case without a second prediction: ${oneWay.accepted()}") {
+            oneWay.accepts(stopped.last()) shouldBe false
+        }
+    }
+
+    private fun row(
+        outcome: BreachOutcome,
+        evidence: String,
+    ): BreachRow = BreachRow(ARRAY_FILL, outcome, evidence, secondsLived = 0, heapDeltaMb = 0)
 
     /**
      * The bomb and everything after it ([BreachHarness.measure]'s guarded body). Compile is inside
@@ -367,6 +465,16 @@ class JavaScriptBreachTest {
         const val KIND_HEAP =
             "^ScriptResourceLimitException: resource limit hit \\(HEAP\\): " +
                 "(Maximum heap memory limit of 268435456|Array allocation too large)"
+
+        /** The one case with a second prediction, and the allowlist that keeps it the only one (#846). */
+        const val ARRAY_FILL = "array-fill 1e9"
+        val TWO_WAY_CASES = listOf(ARRAY_FILL)
+
+        /** The suite's 10 s wall clock ending a body, the thread gone inside the grace: a bounded stop. */
+        const val WALL_CLOCK_INSIDE_GRACE = "^ScriptTimeoutException at 10000 ms; thread ended inside the grace$"
+
+        /** The start of a HEAP refusal's evidence, for the hand-made rows. */
+        const val HEAP_REFUSAL = "ScriptResourceLimitException: resource limit hit (HEAP):"
 
         /** A guest error, as the engine maps it: the guest's own message, then its body line. */
         fun guest(message: String): String = "^ScriptEvaluationException: ${Regex.escape(message)} \\(line \\d+\\)"
