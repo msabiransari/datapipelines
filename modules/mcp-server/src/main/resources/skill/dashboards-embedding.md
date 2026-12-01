@@ -1,18 +1,17 @@
 ---
 area: dashboards
 layer: reference
-purpose: Embedding a released dashboard in a host page outside this app — the dashboard key, the proxy, the client library's one script and one stylesheet, the theme, the fonts and the lifecycle.
+purpose: Embedding a released dashboard in a host page outside this app — the dashboard key, the page, the datapipelines-dashboard client's one script and one stylesheet, the theme, the fonts, the host hooks and the lifecycle.
 ---
 
 # Embed a dashboard in a page you own
 
-An embedded dashboard is your page loading the client library — one script and one stylesheet —
-from this app's origin, while the data flows through a server-side `dashboard` key — never through
-the page. The working example is `examples/dashboard-embed/` (static HTML plus
-`embed.js`); the reference relay is `examples/dashboard-proxy/proxy.mjs`. Embedding is the step
-AFTER a release: the authoring loop ends at "GREEN tests, awaiting review", and nothing here changes
-what you author. The agent writes the dashboard, the host-page files and the proxy's run line; the
-person releases the dashboard and holds the key.
+An embedded dashboard is your page loading the datapipelines-dashboard client — one script and one
+stylesheet — while the data flows through the host's own relay, which holds a `dashboard` key on the
+server — never in the page. This reference is the page side; the relay is the `dashboards-relay`
+reference. The working example is `examples/dashboard-embed/` (static HTML plus `embed.js`).
+Embedding is the step AFTER a release: the authoring loop ends at "GREEN tests, awaiting review", and
+nothing here changes what you author.
 
 ## The key and the folders
 
@@ -28,14 +27,17 @@ person releases the dashboard and holds the key.
 
 ## The transport
 
-- The key lives behind your own backend, never in the page. The reference proxy relays the four
-  runtime routes — the configuration read, the parameter evaluation, the refresh stream, the abort —
-  with the key attached server-side, streams the SSE body as a stream, strips cookies and the CSRF
-  header, passes error envelopes verbatim, and refuses every other path with its own 404. Copy it
-  behind your own authentication; the runtime in proxy mode sends `credentials: "same-origin"` and no
-  CSRF header of its own, so it sends your relay's own origin's cookies and nothing else. One key is
-  one budget: the SSE stream cap and the rate limit are shared by every visitor
-  behind it, so one key per host application, sized for that traffic.
+The page talks only to the host's relay, under the relay's base path; the relay adds the key and talks to
+Datapipelines. In relay mode the client sends `credentials: "same-origin"` and no anti-forgery header of its own,
+so the host adds its sign-in through the host hooks below. Build the relay by the `dashboards-relay` reference,
+which holds its rules, its algorithm and the checking tool.
+
+## Who is asking
+
+A value chosen in a browser is a request, never proof. An embedded dashboard shows only data that every person
+allowed to open it may see: the relay decides who may open it, and every viewer behind one key sees the same rows.
+A dashboard whose rows must differ per person is not embedded until the dashboard can take the person's id from
+the host's backend (planned; not available in this version).
 
 ## Theme and stylesheet
 
@@ -46,7 +48,7 @@ Read this before you write the host page.
   runtime (`container`, `parametersContainer`), which the runtime marks with the class `dp-scope`:
   the host's own elements, fonts, margins and custom properties are not touched, and no token is
   defined outside those elements.
-- Another theme: add `/css/datapipelines-theme-<name>.css` after the library's stylesheet (the
+- Another theme: add `/css/datapipelines-theme-<name>.css` after the client's stylesheet (the
   names: `auto`, `dark`, `forest`, `healthcare`, `minimal`, `ocean`, `professional`, `saas`) and
   set `data-theme="<name>"` on EACH element handed to the runtime. The sheet does nothing without
   the attribute, so the theme changes at run time by changing the attribute alone (load the sheet
@@ -55,22 +57,25 @@ Read this before you write the host page.
 - The container itself takes the theme's background, text colour and font. For your own
   background, write a rule on your element by its id.
 - Sizes inside the dashboard are in px: your page's root font size does not change it.
-- Your page's rules still reach in where the library sets nothing: a rule on a bare element name
+- Your page's rules still reach in where the client sets nothing: a rule on a bare element name
   (`table`, `td`, `svg`, `span`, `label`, `select`, `input`, `button`) or on `*` also applies inside
   the dashboard. Scope such rules to your own containers.
 - Two font family names (`Noto Sans`, `JetBrains Mono`) and three animation names
   (`app-progress-slide`, `app-enter`, `dp-card-busy`) are defined for the whole page; do not reuse
   them for something else.
 - The fonts are served from the datapipelines origin with the header that lets any page use them:
-  the host hosts no font file. A page with a Content-Security-Policy adds the datapipelines origin
-  to `font-src` beside `script-src` and `style-src`; no `'unsafe-inline'` is needed.
+  the host hosts no font file. The stylesheet names them by addresses relative to itself, so a page
+  that loads the files through the relay gets them through the relay too. A page with a
+  Content-Security-Policy names the origin it loads the files from in `font-src` beside `script-src`
+  and `style-src`; no `'unsafe-inline'` is needed.
 - Browsers: Chrome 123, Firefox 120, Safari 17.5 or later.
 
 ## The page
 
-- Two files from the datapipelines origin (public `/js/**`, `/css/**`): the stylesheet
-  `/css/datapipelines.css` in the page's head, and the script `/js/datapipelines.js` as one plain
-  script tag before your boot code. The script is the whole client library: the chart engine that
+- Two files, public (no key, no sign-in), loaded from the datapipelines origin or through the relay
+  under its base path (the relay's rule S1): the stylesheet `/css/datapipelines.css` in the page's
+  head, and the script `/js/datapipelines.js` as one plain script tag before your boot code. Never
+  copy them into the host's build. The script is the whole client: the chart engine that
   draws every chart, the runtime `DatapipelinesDashboard`, the charts' interaction layer (tooltip,
   highlight, legend switch, keyboard) and the `chart`, `table` and `kpi` kinds' adapters, each
   registering its kind at load, before init. A new chart type arrives inside the same file: the
@@ -82,7 +87,7 @@ Read this before you write the host page.
 - A host that does not load `/css/datapipelines.css` at all and brings its own stylesheet must
   define at least `--dashboard-row-unit` (the composite's row unit); a `--chart-*` token it leaves
   undeclared draws its default, and a value that token may not hold draws its default with a
-  `chart.token-refused` warning naming it. With the library's stylesheet loaded, a host may set its
+  `chart.token-refused` warning naming it. With the client's stylesheet loaded, a host may set its
   own `--chart-*` tokens on the board container.
 - Two elements: the board container and — when the dashboard has a parameter set — a parameters
   pane. Build the composite adapter and init:
@@ -90,7 +95,7 @@ Read this before you write the host page.
   ```js
   var adapter = DatapipelinesDashboard.adapters(container, { parametersContainer: paramsEl });
   var instance = DatapipelinesDashboard.init({
-    server: { baseUrl: "https://your-proxy.example", credentials: { proxyBaseUrl: "https://your-proxy.example" } },
+    server: { credentials: { proxyBaseUrl: "https://app.example/dp" } },  // the relay's origin and base path
     dashboard: { id: DASHBOARD_ID, version: "released" },
     container: container,
     adapter: adapter,
@@ -103,16 +108,17 @@ Read this before you write the host page.
   await instance.ready;
   ```
 
-  `credentials` is `"session"` or `{ proxyBaseUrl }`; in proxy mode the proxy base is the only base
+  `credentials` is `"session"` or `{ proxyBaseUrl }`; in relay mode the relay's base is the only base
   used, and `baseUrl` may be omitted. There is no `charts` option: `init` given one throws
   `init.invalid` ("charts is no longer an option: charts are drawn by the datapipelines client
   library"). `init` refuses `init.version_unsupported` (the version is
   neither `"released"` nor a positive integer) and throws `DashboardAlreadyMounted` when the
   container already hosts an instance — never init twice on one container. `dispose()` on teardown;
   after disposal the same container may host a fresh init.
-- The host page carries exactly two values as data attributes: `data-dp-proxy-base` (your proxy's
-  base URL) and `data-dp-dashboard-id` — the dashboard's `id` from `dashboards_get` (or the
-  listing), a UUID, never the name.
+- The host page carries exactly two values as data attributes: `data-dp-proxy-base` (the relay's
+  origin and base path) and `data-dp-dashboard-id` — the dashboard's `id` from `dashboards_get` (or
+  the listing), a UUID, never the name. Import and promotion keep the id, so the host keeps it as a
+  setting per environment.
 - The composite adapter is the default and is enough for most hosts. Write your own only when you
   need your own grid, controls or renderer — `init` refuses an adapter missing any of the twelve
   functions: `mountLayout` (build the grid), `mountVisualization` (place one card),
@@ -122,13 +128,13 @@ Read this before you write the host page.
   `notify` (deliver a notification), `resize` (respond to layout changes), `dispose` (unmount all
   of it). A custom renderer kind registers before init with
   `DatapipelinesDashboard.registerRenderer({ kind, version, create })`.
-- The client library is DOM-only — one script, no dependencies, a container element. In React, Angular,
+- The client is DOM-only — one script, no dependencies, a container element. In React, Angular,
   Vue or server-rendered HTML: init when the component mounts, `dispose()` when it unmounts, keep
   the container element stable between the two, and never re-render the container's children
   yourself.
-- A page with a Content-Security-Policy names the datapipelines origin in `script-src`, `style-src`
-  and `font-src`, and your proxy's origin in `connect-src`; nothing else. The library writes no
-  inline style and no markup string, so no `'unsafe-inline'` is needed.
+- A page with a Content-Security-Policy names the origin it loads the two files from in `script-src`,
+  `style-src` and `font-src`, and the relay's origin in `connect-src`; nothing else. The client writes
+  no inline style and no markup string, so no `'unsafe-inline'` is needed.
 
 ## Host hooks
 
@@ -156,13 +162,14 @@ type, an unknown member, or an invalid `locale`/`timeZone` is `init.invalid` nam
 
 ## What goes wrong
 
-Every code the four runtime routes, the stream, the client library and the reference relay can
-answer — with status, `details`, both texts and what each side does with it — is the
-`dashboards-errors` reference; this section is only the page-level symptoms.
+Every code the four runtime routes, the stream, the client and the relay can answer — with status,
+`details`, both texts and what each side does with it — is the `dashboards-errors` reference; this
+section is only the page-level symptoms. What the relay itself can get wrong is the `dashboards-relay`
+reference.
 
 - `init.version_unsupported` — the version is neither `"released"` nor a positive integer.
 - `DashboardAlreadyMounted` — the container already hosts an instance; dispose first.
-- `init.invalid` naming `charts` — remove the option; the client library draws the charts.
+- `init.invalid` naming `charts` — remove the option; the client draws the charts.
 - `renderer.unsupported` / `renderer.version_mismatch` — fix the script tag, not the code: load
   `/js/datapipelines.js` before init.
 - A chart card in error, with a browser console line saying the chart engine is not loaded — the
@@ -175,11 +182,12 @@ answer — with status, `details`, both texts and what each side does with it �
   `code`, `message`, `retryable`, `recover`, `configurationStale }` — to the `onNotification`
   option, which the example does not install; a failed bootstrap disposes the instance, so a retry
   is a fresh `init` on a clean container.
-- The proxy's own 404 — the request was outside the four routes; fix the caller, not the proxy.
+- The relay's own 404 (`proxy.not_found`) — the path is outside the four routes, the id is not the
+  dashboard's id, or the host's rule refuses this person.
 - A server 404 on a valid route — the key's folder binding does not cover this dashboard; an
   unbound dashboard is served to no key.
-- Streams failing under load — the shared budget: every visitor behind one key shares its stream
-  cap.
+- Streams failing under load — one key is one budget: every visitor behind it shares its stream cap
+  and rate limit, so one key per host application.
 - `host.session_ended` — a route answered 401; the sign-in ended. Sign the person in again and call
   `instance.recover("retry")`.
 - `transport.stalled` — a stream delivered nothing for three heartbeats; a hop between the page and
@@ -193,7 +201,7 @@ answer — with status, `details`, both texts and what each side does with it �
 
 | Side | Does |
 | ---- | ---- |
-| The agent | authors and validates the dashboard, runs its visualization tests to GREEN, writes the host page (the two data attributes, the library's stylesheet and script) and the proxy's run line with placeholders, and names the folder to bind. |
-| The person | releases the dashboard, mints and binds the `dashboard` key, deploys the proxy with the key in its environment behind their own authentication. |
+| The agent | authors and validates the dashboard, runs its visualization tests to GREEN, writes the host page (the two data attributes, the client's stylesheet and script), builds the relay in the host application's backend by the `dashboards-relay` reference, with its tests, and names the settings a person must fill and the folder to bind. |
+| The person | releases the dashboard, mints and binds the key, puts it into the host's secret configuration, and deploys. |
 
 The agent never calls its own work live.

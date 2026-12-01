@@ -1,7 +1,7 @@
 # The embedded-dashboard example
 
 `index.html` is a static host page that embeds one RELEASED dashboard: the page
-loads the client library — one stylesheet and one script — from the
+loads the datapipelines-dashboard client — one stylesheet and one script — from the
 datapipelines origin, while the data flows to a relay you run — never from the
 browser to this app, and never with a key in the page.
 
@@ -63,7 +63,7 @@ relay's origin in `connect-src`; no `'unsafe-inline'` is needed.
 
 ## Any framework
 
-The client library is DOM-only — one script, no dependencies. In React, Angular, Vue
+The client is DOM-only — one script, no dependencies. In React, Angular, Vue
 or server-rendered HTML: call the boot glue when the component mounts,
 `dispose()` when it unmounts, keep the container element stable between the
 two, and never re-render the container's children yourself.

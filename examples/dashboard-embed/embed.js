@@ -4,7 +4,7 @@
  *
  * Plain ES2019, one IIFE, no module syntax: it loads in any browser and under
  * `node --test`'s fake DOM via `require`. It expects, in this order:
- *   1. the client library's script, /js/datapipelines.js (the chart engine, the
+ *   1. the datapipelines-dashboard client's script, /js/datapipelines.js (the chart engine, the
  *      runtime publishing window.DatapipelinesDashboard, and the chart, table and
  *      KPI adapters),
  *   2. this file — it mounts every [data-dp-embed] container automatically.
@@ -29,7 +29,7 @@
 
   function boot(container) {
     var DP = window.DatapipelinesDashboard;
-    if (!DP) throw new Error("datapipelines-dashboard.js must load before embed.js");
+    if (!DP) throw new Error("the datapipelines-dashboard client (/js/datapipelines.js) must load before embed.js");
 
     var proxyBase = container.getAttribute("data-dp-proxy-base");
     var dashboardId = container.getAttribute("data-dp-dashboard-id");

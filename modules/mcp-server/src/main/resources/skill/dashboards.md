@@ -64,7 +64,8 @@ Build in this order — each step's refusal names the path to fix.
    promotion lands artifacts through the promotion wire, never through the import route. When the
    tests are GREEN, tell the person the visualization and the dashboard are ready for review. If the
    dashboard is headed for a page outside this app, the `dashboards-embedding` reference is the step
-   after that release: the host page, the relay and the key.
+   after that release (the host page and the key), and the `dashboards-relay` reference is the relay
+   you build in the host's backend.
 9. **Clean up** a draft you abandoned with `visualizations_purge_draft` / `dashboards_purge_draft`
    (`expected_hash` required). A visualization draft a live dashboard pins is refused
    `visualization.version.pinned` — the refusal names the dashboards.
@@ -390,3 +391,6 @@ renderer before you hand the work over:
 - The server stores `config` verbatim and never executes it; `presentation.tokens` (table and KPI)
   names theme tokens, never colours.
 - Validation is exhaustive: fix every failure the list names, then write once.
+- A value chosen in a browser is a request, never proof. An embedded dashboard shows only data that every person
+  allowed to open it may see; a dashboard whose rows must differ per person is not embedded until the dashboard
+  can take the person's id from the host's backend (planned; not available in this version).

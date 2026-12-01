@@ -96,4 +96,4 @@ The backpressure tests read the relay's retained-buffer telemetry through the te
 request with the retained buffer's high-water mark. It is a test instrument, not a deployment setting.
 
 The rules this relay implements are written in the relay document
-`docs/dashboard-relay.md`, once that document lands (#1120).
+[`docs/dashboard-relay.md`](../../docs/dashboard-relay.md).

@@ -61,6 +61,11 @@ interpolated form around a declared parameter (`template.validation.parameter_in
 Never put secrets in templates or descriptions — credentials live encrypted on the datasource
 entity, and SQL bodies are visible to everyone with read.
 
+**Who is asking.** A value chosen in a browser is a request, never proof. When rows depend on the
+person, the query checks the request against a value the host's backend sets and returns no rows
+otherwise: a parent picks a student, the request is changed to another student, and the query
+joins the selection to the caller's own children, so it returns no rows.
+
 **Error recovery.** Every failure carries a catalogued code — `core-error-codes` says what each
 calls for. A validation error is YOUR bug: fix the document, never resend it unchanged.
 Reachability and TTL errors are the world's state: probe, then retry once. A failed execution's

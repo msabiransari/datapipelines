@@ -347,6 +347,9 @@ class DocsCatalog(
                         // #10 L1a — the visualization and dashboard documents: a contract, written into versioned,
                         // exported, promoted bodies like a pipeline's.
                         "dashboards",
+                        // #1120 — the relay contract: what a host's backend does to carry the four runtime routes, read
+                        // beside the dashboard document it completes.
+                        "dashboard-relay",
                         "rest-api",
                         "type-system",
                         "enums",

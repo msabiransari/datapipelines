@@ -1,10 +1,13 @@
-// The host-seam guard (#1123, A.2 / REC §4.3 C2): the client library's 35 files reach `fetch`,
+// The host-seam guard (#1123, A.2 / REC §4.3 C2): the client library's files reach `fetch`,
 // `location`, `navigator`, `document.cookie`, `toLocale*`, `Intl`, `window.open`, storage, the
 // clipboard, dialogs and a bare `document`/`window` ONLY inside the one seam section of the runtime.
 // It builds the file list exactly as the page is served (the engine's LOAD-ORDER.txt, then the vendor
 // manifest's runtime block), strips comments and string literals, and fails on any use outside the
 // seam that its allow-list does not name — an entry whose use is gone fails too, so neither a miss nor
-// a removed guard can pass. It fails when it scanned fewer than 35 files or found no seam section.
+// a removed guard can pass. It fails when it scanned fewer than FILE_FLOOR files, when the engine's
+// load order and the engine's folder name different files, or when it found no seam section. The count
+// is a floor, not a pin: the chart engine gains a file with every chart type, and a new file is scanned
+// because the list is read, not written here.
 //
 // Each allow-list entry ANCHORS its occurrences to the exact approved expressions (the module export
 // and the api.register), so a replacement access in the same file is a violation, and every pattern is
@@ -13,8 +16,8 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { readdirSync, readFileSync } from "node:fs";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { ENGINE_DIR, engineFiles } from "./support/js-rendered.mjs";
@@ -130,6 +133,24 @@ const ALLOW = {
   ],
 };
 
+/**
+ * The fewest files a whole scan reads: the engine's 41 and the runtime's 5 when this floor was last
+ * raised. A scan below it lost a file; a scan above it is a library that grew (raise the floor then).
+ */
+const FILE_FLOOR = 46;
+
+/** Every `.js` file under the engine's folder, `types/` included, as LOAD-ORDER.txt names them, sorted. */
+function engineFolderFiles() {
+  const found = [];
+  (function walk(dir) {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (entry.isDirectory()) walk(join(dir, entry.name));
+      else if (entry.name.endsWith(".js")) found.push(relative(ENGINE_DIR, join(dir, entry.name)).split(sep).join("/"));
+    }
+  })(ENGINE_DIR);
+  return found.sort();
+}
+
 /** The runtime's file basename — the only file whose marked seam section is excluded. */
 const RUNTIME_FILE = "datapipelines-dashboard.js";
 
@@ -243,10 +264,15 @@ function anchoredAt(anchor, stripped, index) {
   return sticky.test(stripped);
 }
 
-test("the guard scans all 35 files and finds exactly one ordered runtime seam section", () => {
+test("the guard scans the whole client library and finds exactly one ordered runtime seam section", () => {
   const { all } = files();
-  assert.ok(all.length >= 35, `scanned ${all.length} files (floor 35)`);
-  assert.equal(all.length, 35, "the library is the engine's 30 files plus the runtime's 5");
+  assert.deepEqual(
+    engineFiles().map((f) => f.trim()).sort(),
+    engineFolderFiles(),
+    "the engine's load order names every .js file of the engine's folder, and no other",
+  );
+  assert.equal(new Set(all).size, all.length, "no file is scanned twice");
+  assert.ok(all.length >= FILE_FLOOR, `scanned ${all.length} files (floor ${FILE_FLOOR})`);
   const rt = readFileSync(resolve(STATIC_ROOT, "js/datapipelines-dashboard.js"), "utf8");
   const { begins, ends } = seamMarkers(rt);
   assert.equal(begins.length, 1, "the runtime has exactly one host-seam:begin marker");

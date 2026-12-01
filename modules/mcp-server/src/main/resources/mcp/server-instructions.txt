@@ -1,14 +1,16 @@
-This server is workspace-scoped: every tool and resource operates inside the workspace the API key is pinned to. Other workspaces' content is absent, not hidden (it resolves as not-found), and you see exactly the datasources granted to this workspace.
+This server is workspace-scoped: every tool and resource works in the API key's workspace. Other workspaces' content is absent, not hidden (it resolves as not-found); you see exactly the datasources granted to it.
 
-READ THE MANUAL BEFORE YOU AUTHOR — creating a pipeline or updating one, the same sequence. Beyond one node: docs_get {"name": "skill"} (or the resource datapipelines://docs/skill). Beyond two nodes: ALSO docs_get {"name": "authoring-playbook"}, then the task's reference from docs_list. Without MCP, the same documents are plain HTTP, unauthenticated: GET /skill.md, then GET /skill/<reference>.md.
+READ THE MANUAL before creating or updating a pipeline. Beyond one node: docs_get {"name": "skill"} (or resource datapipelines://docs/skill). Beyond two nodes: ALSO docs_get {"name": "authoring-playbook"}, then the task's reference from docs_list. Without MCP, the same documents over unauthenticated HTTP: GET /skill.md, then GET /skill/<reference>.md.
 
-Everything you author lands as a DRAFT — a create included — and is not live until a person releases it from the UI; no tool releases or promotes anything. Test it with pipelines_execute (no version runs your draft), then stop and say it awaits review.
+Everything you author, a create included, is a DRAFT until a person releases it in the UI; no tool releases or promotes anything. Test with pipelines_execute (no version runs your draft), then stop and say it awaits review.
 
-NAMES ARE FOLDER PATHS: 2-10 lower-case segments separated by "/" (acme/mobility/daily_by_zone.sql), never renamed. List the roots first (pipelines_list and templates_list with {"prefix": ""}) and reuse one; a new root is refused until you ASK THE PERSON and pass confirm_new_root: true. Experiments go under test/.
+NAMES ARE FOLDER PATHS: 2-10 lower-case segments joined by "/" (acme/mobility/daily_by_zone.sql), never renamed. List roots first (pipelines_list, templates_list with {"prefix": ""}), reuse one; a new root is refused until you ASK THE PERSON and pass confirm_new_root: true. Experiments go under test/.
 
-HUMANS REGISTER DATASOURCES: no credential travels through an agent, so no tool creates or edits one — ask a person to add it in the UI. Introspect before writing SQL, never from recalled column names.
+HUMANS REGISTER DATASOURCES: no credential travels through an agent, so no tool creates or edits one; ask a person to add it in the UI. Introspect before writing SQL, never recall column names.
 
-WHEN SOMETHING FAILS:
-- pipeline.version.conflict: re-read with pipelines_get and rebase onto the current body_hash; a blind retry overwrites a human's edit.
+WHO IS ASKING: a value chosen in a browser is a request, never proof. When rows depend on the person, the query checks it against a value the host's backend sets, and returns no rows otherwise.
+
+ON FAILURE:
+- pipeline.version.conflict: re-read with pipelines_get, rebase onto the current body_hash; a blind retry overwrites a human's edit.
 - A validation error is YOUR bug: fix the document, never resend it unchanged.
 - A failed execution's root cause is the LAST entry of error.exception.caused_by; report it with error.correlation_id.

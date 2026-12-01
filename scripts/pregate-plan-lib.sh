@@ -199,6 +199,7 @@ GUARDS[":modules:mcp-server"]+=" co.datapipelines.mcp.DuckDbCoreRenderTest"  # i
 GUARDS[":modules:mcp-server"]+=" co.datapipelines.mcp.McpKeysV2ProseDriftTest"  # inventory 995: reads docs/mcp-server.md
 GUARDS[":modules:mcp-server"]+=" co.datapipelines.mcp.DashboardErrorReferenceCoverageTest"  # inventory 995: reads the dashboards reference and the catalog/client/relay sources it pins (#1127)
 GUARDS[":modules:mcp-server"]+=" co.datapipelines.mcp.PregateGuardInventoryTest"  # inventory 995: the completeness check itself (reads the tree, the registry and the exemptions)
+GUARDS[":modules:mcp-server"]+=" co.datapipelines.mcp.RelayContractParityTest"  # #1120: reads docs/dashboard-relay.md, the relay reference, examples/dashboard-proxy/proxy.mjs, examples/dashboard-relay-check/check.mjs and the error reference
 GUARDS[":modules:parameters"]="co.datapipelines.parameters.ParameterEnumsSpecDriftTest"  # inventory 995: reads docs/enums.md
 GUARDS[":modules:parameters"]+=" co.datapipelines.parameters.ParameterErrorCodesSpecDriftTest"  # inventory 995: reads docs/pipeline-contract.md
 GUARDS[":modules:parameters"]+=" co.datapipelines.parameters.ParametersConfigKeysSpecDriftTest"  # inventory 995: reads docs/configuration.md modules/app/src/main/kotlin/co/datapipelines/config/ParametersRules.kt

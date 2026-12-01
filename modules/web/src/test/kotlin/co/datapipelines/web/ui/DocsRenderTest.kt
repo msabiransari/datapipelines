@@ -53,7 +53,7 @@ class DocsRenderTest {
      * `processResources` used to take `include("*.md")` minus five excludes, so a new
      * Markdown file under `docs` was published — to the world, at `/docs/<slug>`, on the public site's
      * sitemap — the moment it landed, and the only thing between a contributor note and
-     * that was somebody remembering to add an exclude. The Gradle block now names its 25
+     * that was somebody remembering to add an exclude. The Gradle block now names its 26
      * files; this pins the COUNT, so both directions are visible: a doc added to the build
      * file without a decision here, and a doc silently dropped from packaging (which is how
      * an in-product link goes dead).
@@ -62,7 +62,7 @@ class DocsRenderTest {
      * on what actually shipped rather than on what the build file says.
      */
     @Test
-    fun `exactly the 25 allowlisted docs are packaged`() {
+    fun `exactly the 26 allowlisted docs are packaged`() {
         val packaged = catalog.index().flatMap { it.docs }.map { it.slug }
 
         packaged.size shouldBe PACKAGED_DOCS
@@ -88,6 +88,34 @@ class DocsRenderTest {
         operations.docs.map { it.slug } shouldContain "scheduler"
         val doc = catalog.render("scheduler") ?: error("scheduler.md must be packaged (#699)")
         doc.html shouldContain "TODAY"
+    }
+
+    /**
+     * #1120 — the relay contract is packaged AND read beside the dashboard document under Contracts: the agent manual,
+     * the handshake and the error reference send a host's builder to `/docs/dashboard-relay`, so a dropped include is a
+     * dead link in every one of them. It renders its fourteen numbered sections, its two `html` code samples stay text
+     * (the page lines are escaped, never markup), and the source carries no tracker number for a reader to chase.
+     */
+    @Test
+    fun `the relay doc is packaged beside the dashboards doc and renders its sections as text`() {
+        val contracts =
+            catalog
+                .index()
+                .single { it.name == "Contracts" }
+                .docs
+                .map { it.slug }
+        contracts.indexOf("dashboard-relay") shouldBe contracts.indexOf("dashboards") + 1
+        val doc = catalog.render("dashboard-relay") ?: error("dashboard-relay.md must be packaged (#1120)")
+
+        (1..RELAY_SECTIONS).forEach { n -> doc.html shouldContain Regex("<h2[^>]*>$n\\. ") }
+        doc.html shouldNotContain "<script"
+        doc.html shouldNotContain "<link "
+        doc.html shouldContain "&lt;script src="
+        val source =
+            checkNotNull(javaClass.classLoader.getResource("docs/dashboard-relay.md")) {
+                "dashboard-relay.md is not on the classpath"
+            }.readText()
+        Regex("""(?<![\w/-])#\d{2,}\b""").findAll(source).map { it.value }.toList() shouldBe emptyList()
     }
 
     @Test
@@ -219,8 +247,11 @@ class DocsRenderTest {
         ).withRoles().apply { fillLayoutChrome() }
 
     private companion object {
-        /** The 25 filenames modules/web/build.gradle.kts names, one per deliberate publish (25 since #699's scheduler.md). */
-        const val PACKAGED_DOCS = 25
+        /** The 26 filenames modules/web/build.gradle.kts names, one per deliberate publish (the 26th: #1120). */
+        const val PACKAGED_DOCS = 26
+
+        /** The relay document's numbered sections, the design record's fourteen in order. */
+        const val RELAY_SECTIONS = 14
 
         val COMMENTS = Regex("<!--[\\s\\S]*?-->")
     }
