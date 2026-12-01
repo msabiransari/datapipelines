@@ -93,10 +93,10 @@ class ServedManualRestSurfaceTest {
     }
 
     /**
-     * #1120 D8, r2 C5: the relay reference may name the key header and the four runtime route templates the host's relay
-     * implements, and nothing else. Each allowance holds the WHOLE literal only: a template continued or preceded by a
-     * path character, or the header name preceded by a name character, is another token and stays refused. Every
-     * control goes through [residue], the function the scan of the rendered set uses.
+     * #1120 D8, r2 C5, r3 C5: the relay reference may name the key header and the four runtime route templates the host's
+     * relay implements, and nothing else. Each allowance holds the WHOLE literal only, by [TOKEN_BEFORE] and
+     * [TOKEN_AFTER]: a literal with any other neighbour is another token and stays refused. Every control goes through
+     * [residue], the function the scan of the rendered set uses.
      */
     @Test
     fun `the relay reference's allowances admit the five whole literals and refuse every token that extends one`() {
@@ -128,9 +128,35 @@ class ServedManualRestSurfaceTest {
                 "`POST /api/v1/dashboards/{id}/runtime/refreshes/{refresh}/abort`; `{id}`, `{refresh}` are UUID text",
             ) +
                 RELAY_LITERALS.flatMap { literal ->
-                    listOf("`$literal`", "POST $literal here", "the route is $literal", "$literal; next", "$literal, next")
+                    listOf(
+                        "`$literal`",
+                        "POST $literal here",
+                        "the route is $literal",
+                        "$literal; next",
+                        "$literal, next",
+                        "the route is $literal.",
+                    )
                 }
         assertEach(admitted) { SURFACE.containsMatchIn(residue(RELAY_DOC, it)) shouldBe false }
+    }
+
+    /**
+     * #1120 r3 C5: the boundary is a list of what may stand beside a token, so no path character (RFC 3986 §3.3, plus the
+     * `/ ? # { }` that delimit or template a path) and no header-name character (RFC 9110 §5.6.2) can be missing from
+     * it. Every template continued or preceded by each path character, and the header name preceded by each header-name
+     * character, is refused through [residue].
+     */
+    @Test
+    fun `the relay reference's allowances refuse each path and header-name character beside a literal`() {
+        val templates = RELAY_LITERALS.filter { it.startsWith("/") }
+        templates.size shouldBe TEMPLATE_COUNT
+        val refused =
+            templates.flatMap { template ->
+                PATH_CHARACTERS.flatMap { c -> listOf("$template${c}x", "x$c$template") }
+            } +
+                NAME_CHARACTERS.map { c -> "X$c$KEY_HEADER" } +
+                listOf("${KEY_HEADER}_x", "$KEY_HEADER: x")
+        assertEach(refused) { SURFACE.containsMatchIn(residue(RELAY_DOC, it)) shouldBe true }
     }
 
     /** What is left of [line] of [document] once that document's allowed occurrences are removed: the scan's one fold. */
@@ -146,8 +172,8 @@ class ServedManualRestSurfaceTest {
 
     /**
      * One allowlisted literal: the document that carries it, the text itself, and why an agent may read it. A
-     * [wholeToken] entry admits the literal only where nothing continues it: a path template with no path character
-     * before or after it, a header name with no name character before it. Other entries admit any occurrence.
+     * [wholeToken] entry admits the literal only where both neighbours are token boundaries ([TOKEN_BEFORE],
+     * [TOKEN_AFTER]). Other entries admit any occurrence.
      */
     private data class Allowed(
         val document: String,
@@ -157,10 +183,10 @@ class ServedManualRestSurfaceTest {
     ) {
         /** The occurrences of [literal] this entry admits. */
         val occurrence: Regex =
-            when {
-                !wholeToken -> Regex(Regex.escape(literal))
-                literal.startsWith("/") -> Regex(PATH_BEFORE + Regex.escape(literal) + PATH_AFTER)
-                else -> Regex(NAME_BEFORE + Regex.escape(literal))
+            if (wholeToken) {
+                Regex(TOKEN_BEFORE + Regex.escape(literal) + TOKEN_AFTER)
+            } else {
+                Regex(Regex.escape(literal))
             }
     }
 
@@ -171,22 +197,39 @@ class ServedManualRestSurfaceTest {
         /** The agent's relay reference (#1120 D8). */
         const val RELAY_DOC = "dashboards-relay"
 
-        /** No path character before a template: a letter, a digit, `/`, a brace, `.`, `_`, `~`, `%`, `-`, `:` or `@`. */
-        const val PATH_BEFORE = "(?<![A-Za-z0-9/{}._~%:@-])"
+        /**
+         * The token boundary before a whole literal: the start of the line, white space, or a backtick. Every other
+         * neighbour continues the token. `*` and `_` are path and header-name characters, so emphasis marks beside a
+         * literal are refused; the backtick is the one Markdown delimiter the reference uses there.
+         */
+        const val TOKEN_BEFORE = "(?<![^\\s`])"
 
         /**
-         * No path character after a template (`:` and `@` included: a segment may carry them), and no `.` that starts an
-         * extension; a sentence's `.`, `;` or `,` ends it.
+         * The token boundary after a whole literal: the end of the line, white space, or a backtick; or one of `.`, `,`
+         * and `;` that is itself followed by white space or the end of the line (a sentence's mark). Every other
+         * neighbour continues the token.
          */
-        const val PATH_AFTER = "(?![A-Za-z0-9/{}_~%?#=&+:@\$*-])(?!\\.[A-Za-z0-9])"
+        const val TOKEN_AFTER = "(?=[\\s`]|[.,;](?:\\s|$)|$)"
 
-        /** No header-name character before the key header's name (`X-DP-API-Key` is another header). */
-        const val NAME_BEFORE = "(?<![A-Za-z0-9_-])"
+        /** The key header's name, the one header literal the relay reference may carry. */
+        const val KEY_HEADER = "DP-API-Key"
+
+        /** The four R1 route templates among [RELAY_LITERALS]. */
+        const val TEMPLATE_COUNT = 4
+
+        /**
+         * One of each kind of path character (RFC 3986 §3.3: a letter, a digit, `- . _ ~`, a percent escape's `%`,
+         * `! $ & ' ( ) * + , ; =`, `:` and `@`) and the `/ ? # { }` that delimit or template a path.
+         */
+        val PATH_CHARACTERS = listOf("a", "Z", "0", "9") + "-._~%!$&'()*+,;=:@/?#{}".map { it.toString() }
+
+        /** One of each kind of header-name character except the backtick (RFC 9110 §5.6.2's `tchar`). */
+        val NAME_CHARACTERS = listOf("a", "Z", "0", "9") + "!#$%&'*+-.^_|~".map { it.toString() }
 
         /** The relay reference's whole allowance: the key header's name and the four complete R1 templates. */
         val RELAY_LITERALS =
             setOf(
-                "DP-API-Key",
+                KEY_HEADER,
                 "/api/v1/dashboards/{id}/runtime/config",
                 "/api/v1/dashboards/{id}/runtime/parameters",
                 "/api/v1/dashboards/{id}/runtime/visualizations",
