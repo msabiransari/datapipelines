@@ -127,31 +127,37 @@ In this order; each line names its rule.
 ```text
 path not B or under B, or a query string -> 404 proxy.not_found (R1, R2)
 OPTIONS: allowed other origin, Origin equals it, a route's path -> 204 preflight, else 404 (R25)
-files served, GET or HEAD, an S2 path -> relay_file, never the key (S2, S3, S4, S5)
+files served through B, GET or HEAD, an S2 path -> relay_file, never the key (S1, S2, S3, S4, S5)
 match method and path to the four routes (R1); else 404 proxy.not_found (R2)
 person = host sign-in, once; none -> 401 proxy.unauthenticated (R3, R22)
 host rule refuses person for this id -> 404 proxy.not_found (R4)
-cookie sign-in and POST: check anti-forgery (R5)
+cookie sign-in and POST: anti-forgery check refuses -> the framework's answer, nothing upstream, end (R5)
 stream route: check the limit and take a place in one step; full -> 503 proxy.busy, Retry-After (R19)
 POST: read at most 262,145 bytes; more than 262,144 -> 413 proxy.body_too_large (R8)
 headers = key header, Accept, Content-Type on POST, Accept-Encoding identity, new correlation id (R6, R7)
+not the stream: whole-answer clock, 60 s from here, the start of the upstream request, the dial included (R10)
+      it ends: before the relay's headers -> 504 proxy.upstream_timeout; after them -> cut (R10, R17)
 connect with certificate check within 5 s; fail -> 502 proxy.upstream_unreachable (R9)
 send; headers within 60 s; late -> 504 proxy.upstream_timeout (R9)
 3xx -> 502 proxy.upstream_invalid (R9)
 send status, the R12 headers and the cross-origin answer headers now; flush (R11, R12, R14, R25)
 loop: read a piece (R10 timers); end -> end normally; break or timer -> cut (R17)
-      write and flush (R13, R14); write not done -> stop reading until it is (R18)
+      write and flush (R13, R14); write not done -> stop reading and the silence clock until it is (R18)
+      paused 60 s with no write progress -> cut; each completed write restarts that clock (R18, R17)
 browser gone at any point -> close upstream: within 1 s of being told, else at the failed write (R16)
-relay_file: no key; 304 passes with no body, other 3xx -> 502; pass the S4 headers; 60 s (S3, S4, S5)
+relay_file: no key, no R25 headers; connect, headers, whole-answer clocks; 304 passes, no body; S4 headers (S3, S4)
+relay_file fails: proxy.upstream_unreachable, proxy.upstream_timeout, other 3xx -> proxy.upstream_invalid (S5)
 every relay-made answer: the envelope, the R12 headers (R21); after the headers are sent, cut instead (R17)
-end, exactly once on every ending: give back a stream place, close upstream, one log line (R19, R24)
+R25 headers: a runtime route's answers; none before a route matched or on any answer of a file request (R25)
+end, exactly once on every ending, two at once too: give back a held place, close upstream, one log line (R19, R24)
 ```
 
 The timers: connect 5 s from dial start; headers 60 s from connection; a plain or file answer 60 s from the
-request's start; stream silence 60 s from the headers or the last byte, counted only while reading; while paused
-for a slow browser, 60 s without write progress cuts; each completed write restarts it. R19's "one step": nothing
-awaited between the check and the count (an atomic counter or a lock), so two starts at the last free place get
-one place and one 503.
+start of the upstream request, the dial included: 504 before the relay's headers, a cut after; stream silence 60 s
+from the headers or the last byte, counted only while reading; while paused for a slow browser, 60 s without write
+progress cuts, each completed write restarts it. The browser's body upload is on none of them. R19's "one step":
+nothing awaited between the check and the count (an atomic counter or a lock), so two starts at the last free place
+get one place and one 503.
 
 ## Build it in ten steps
 

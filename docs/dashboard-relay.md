@@ -290,54 +290,62 @@ within R16's bounds.
 ## 5. The reference algorithm
 
 One request, from arrival to end, in the order the steps must run. Translate it into your language. Each step
-names its rule. The main block comes first; the four helpers it calls follow it.
+names its rule. The main block comes first; the five helpers it calls follow it.
 
 ```text
-on request(method, path, headers, body):
+on request(method, path, headers, body):                          # R24: from arrival to end()
   entry = a new log entry; entry.start = now                      # R24: every request gets one line
-  if path is not B or under B: return refuse(404, "proxy.not_found")        # R1, R2
-  rel = path without B
+  if path is not B or under B: return refuse(404, "proxy.not_found")        # R1, R2: no R25 headers
+  rel = path without B                                           # R1: the upstream path
   if the request has a query string: return refuse(404, "proxy.not_found") # R2
   if method is OPTIONS:                                           # R25: the preflight, before any method check
-      if another origin is allowed, Origin equals it and rel has the shape of an R1 route:
+      if another origin is allowed, Origin equals it and rel has the shape of an R1 route:   # R25
           return preflight()                                      # R25: no sign-in, nothing upstream
       return refuse(404, "proxy.not_found")                       # R2
-  if you serve the client's files and method is GET or HEAD and rel is an S2 path:
+  if you serve the client's files and method is GET or HEAD and rel is an S2 path:   # S1, S2
       return relay_file(rel)                                      # S2, S3, S4, S5: never the key
   route = match(method, rel)                                      # R1: four routes, UUID ids
   if route is none: return refuse(404, "proxy.not_found")         # R2
+  xo = cors()                                                     # R25: on the relay's answers from here on
   person = your_sign_in(headers)                                  # R3: once, at arrival; R22
-  if person is none: return refuse(401, "proxy.unauthenticated")  # R3
+  if person is none: return refuse(401, "proxy.unauthenticated", xo)       # R3
   if not your_rule_allows(person, route.dashboard_id):            # R4
-      return refuse(404, "proxy.not_found")
-  if sign-in is a cookie and method is POST:                      # R5
-      check_anti_forgery(headers)                                 # R5: your framework's own refusal
+      return refuse(404, "proxy.not_found", xo)                  # R4: the same 404 as an unknown id
+  if sign-in is a cookie and method is POST and your anti-forgery check refuses:       # R5
+      your framework's own answer; nothing upstream; return end() # R5, R24
   if route is visualizations:                                     # R19: check and take in one step
-      if not take_stream_place(): return refuse(503, "proxy.busy", Retry-After: 1)
-  if method is POST:
+      if not take_stream_place(): return refuse(503, "proxy.busy", Retry-After: 1, xo)   # R19
+  if method is POST:                                              # R8
       body = read_at_most(262144 + 1)                             # R8
-      if size(body) > 262144: return refuse(413, "proxy.body_too_large")
+      if size(body) > 262144: return refuse(413, "proxy.body_too_large", xo)   # R8
   up = { DP-API-Key: KEY, Accept-Encoding: identity,              # R6, R7
-         DP-Correlation-Id: new_uuid_v4() }
+         DP-Correlation-Id: new_uuid_v4() }                       # R7
   copy Accept; on POST copy Content-Type                          # R7: nothing else
-  connect to DP with certificate check, within 5 s of the dial    # R9
-      on failure: return refuse(502, "proxy.upstream_unreachable")
+  if route is not visualizations:                                 # R10: the whole-answer clock
+      start it: 60 s from here, the start of the upstream request # R10: the dial included
+      when it ends: refuse(504, "proxy.upstream_timeout", xo)     # R10: 504 before your headers, a cut after
+  connect to DP with certificate check, within 5 s of the dial    # R9: the connect clock
+      on failure: return refuse(502, "proxy.upstream_unreachable", xo)   # R9
   send method, DP + rel, up, body                                 # R1, R8
-  wait for the answer's headers, within 60 s of the connection    # R9
-      on timeout: return refuse(504, "proxy.upstream_timeout")
-  if status is 3xx: return refuse(502, "proxy.upstream_invalid")  # R9: never follow it
+  wait for the answer's headers, within 60 s of the connection    # R9: the headers clock
+      on timeout: return refuse(504, "proxy.upstream_timeout", xo)       # R9
+  if status is 3xx: return refuse(502, "proxy.upstream_invalid", xo)       # R9: never follow it
   out = pass(Content-Type, Retry-After, DP-Correlation-Id)        # R12
         + Cache-Control: no-store, no-transform                   # R12
         + X-Accel-Buffering: no + X-Content-Type-Options: nosniff # R12
-        + cors()                                                  # R25: on the real answers
+        + xo                                                      # R25: on the real answers
   send status and out now; flush                                  # R11, R14
+  if route is visualizations: start the silence clock             # R10: 60 s from the upstream's headers
   loop:                                                           # R13: the bytes as they come
-      chunk = read upstream                                       # R10: the timers of section 4
+      chunk = read upstream                                       # R10: each byte restarts the silence clock
       if chunk is end: end the answer normally; break             # R17
-      if upstream broke or a timer fired: cut; break              # R17: never an error body
+      if upstream broke or the silence clock ended: cut; break    # R17: never an error body
       write chunk; flush                                          # R13, R14
-      if the write did not complete:                              # R18
-          stop reading; wait for the write (paused-writer timer)
+      if the write did not complete:                              # R18: stop reading upstream
+          stop the silence clock; start the paused-writer clock   # R10, R18: 60 s from the pause
+          wait for the write; each completed write restarts it    # R18
+          if it ends first: cut; break                            # R18, R17: 60 s with no write progress
+          stop it; restart the silence clock from zero            # R10: reading again
   return end()                                                    # R24
 on the browser gone, at any step: close upstream; end(left)       # R16: the two cases below
 ```
@@ -348,18 +356,18 @@ The helpers:
 refuse(status, code, extra headers):                              # R21: an answer the relay makes
   if your answer's headers are already sent: cut; return end()    # R17: no body into a started answer
   send status, Content-Type: application/json, the three of R12,  # R12
-       extra (proxy.busy: Retry-After), cors()                    # R19, R25
+       the extra headers: Retry-After on proxy.busy; xo when given  # R19, R25: xo after a route matched
        and {"error": {"code": code, "message": "…", "details": {}}}   # R21
   return end()                                                    # R24
 
-cors():                                                           # R25: only when another origin is allowed
-  if Origin is not the allowed origin: add nothing                # R25
-  add Access-Control-Allow-Origin: <the allowed origin>           # R25: never *
-  add Access-Control-Allow-Credentials: true, when sign-in is a cookie   # R25
-  add Access-Control-Expose-Headers: Retry-After, DP-Correlation-Id      # R25
-  add Vary: Origin                                                # R25
+cors():                                                           # R25: a runtime route's answers
+  if no other origin is allowed or Origin is not it: return none  # R25
+  return Access-Control-Allow-Origin: <the allowed origin>        # R25: never *
+       + Access-Control-Allow-Credentials: true, when sign-in is a cookie   # R25
+       + Access-Control-Expose-Headers: Retry-After, DP-Correlation-Id      # R25
+       + Vary: Origin                                             # R25
 
-preflight():                                                      # R25
+preflight():                                                      # R25: 204, no body
   send 204 with cors() + Access-Control-Allow-Methods: GET, POST  # R25
        + Access-Control-Allow-Headers: <the headers your page sends>     # R25
   return end()                                                    # R24
@@ -368,18 +376,24 @@ preflight():                                                      # R25
 ```text
 relay_file(rel):                                                  # S2: the path is already checked
   up = Accept, If-None-Match when sent, Accept-Encoding: identity # S3: no DP-API-Key, no Cookie
-  connect, send and wait for headers as in the main block         # S5: R9's 5 s and 60 s
+  start the whole-answer clock: 60 s from here, the start of the upstream request   # S5: R10
+      when it ends: refuse(504, "proxy.upstream_timeout")         # R10: 504 before your headers, a cut after
+  connect to DP with certificate check, within 5 s of the dial    # S5: R9
+      on failure: return refuse(502, "proxy.upstream_unreachable")       # S5: R9, no xo
+  send method, DP + rel, up; wait for the headers, within 60 s of the connection   # S5: R9
+      on timeout: return refuse(504, "proxy.upstream_timeout")           # S5: R9, no xo
   if status is 304: send 304 and the S4 headers, no body; return end()   # S4: a cache answer
   if status is another 3xx: return refuse(502, "proxy.upstream_invalid") # S5: R9
   out = pass(Content-Type, Content-Length, ETag, Cache-Control)    # S4: nothing else
         + X-Content-Type-Options: nosniff                         # S4: no R25 headers on files
   send status and out; copy the body as it arrives (none on HEAD) # S4, S5: R18's pause
-  the whole answer has 60 s from the request's start              # S5: R10
-  return end()                                                    # S5: R24
+  return end()                                                    # S5: R24; no xo on any answer here
+```
 
+```text
 end(left = false):                                                # R24: runs once per request
   if this request already ended: return                           # R19, R24: exactly once
-  stop every timer; close the upstream request if it is open      # R9, R10, R16
+  stop every clock; close the upstream request if it is open      # R9, R10, R16, R18
   if this request holds a stream place: give it back              # R19
   log one line: route, dashboard id, status, duration, bytes,     # R24
                 correlation id, left                            # R24: never the key or a body
@@ -400,16 +414,38 @@ upstream failure, the browser gone, and a refusal after it was taken (413, for e
 route a 304 is the answer to the browser's `If-None-Match`: it passes, with no body. Every other 3xx is 502 there too.
 
 **The whole-answer timer (R10).** On a plain route and a file route the 60 s run from the start of the upstream
-request, the dial included (§4). When they end before you sent your headers, answer 504 `proxy.upstream_timeout`;
-after, cut.
+request: after the browser's body was read, before the dial, so the dial is inside them (section 4). When they end
+before you sent your headers, answer 504 `proxy.upstream_timeout`; after, cut. The time the browser takes to send its
+body is on none of the relay's clocks: your server's own limits for a slow request apply to it.
+
+**The paused writer (R18).** While a write to the browser has not completed, you do not read the upstream, the
+silence clock stands still, and the paused-writer clock counts. Each completed write starts it again. When it reaches
+60 s with no write progress, cut. When reading resumes, the silence clock starts again from zero.
 
 **The browser gone (R16).** A stack that is told the browser left (an event, a cancelled task) closes the upstream
 request within 1 s of being told. A stack that learns it only when a write fails closes it at that write: at the
 latest the second write after the browser left, which is two heartbeats, 30 s. Either way `end()` runs once, with
 `left` set.
 
+**One ending (R19, R24).** `end()` runs exactly once for every request: the preflight, the early refusals, R5's
+refusal and the file requests included. It stops every clock, closes the upstream request if one is open, gives a
+held stream place back, and writes the one log line. When two endings arrive together (the browser leaves while a
+clock ends), the second call finds the request ended and does nothing, so the place is given back once and there is
+one log line.
+
 **What `refuse` writes.** `message` is a short text of your own for a developer, never the key or a body. The answer
-carries `Content-Type: application/json` and the three headers the relay sets (R12, R21).
+carries `Content-Type: application/json` and the three headers the relay sets (R12, R21). Which answers also carry
+R25's headers:
+
+| The answer | R25's headers |
+|---|---|
+| The preflight (204, no body) | Its own set: `cors()` plus the methods and the request-header names. |
+| A refusal before a route matched (not under `B`, a query string, an `OPTIONS` that is not an allowed preflight, no route) | None. |
+| A runtime route's answer, forwarded from Datapipelines | `cors()`. |
+| A runtime route's answer the relay makes after the route matched (401, R4's 404, 503, 413, 500, 502, 504) | `cors()`. |
+| R5's refusal | Your framework's own answer. The contract asks only that nothing is sent upstream and that `end()` runs. |
+| A client file, forwarded (200, 304 with no body, 404) | None: S4's four headers and `nosniff` only. |
+| A client file request's failure (cannot connect, headers too late, a 3xx other than 304, the 60 s) | None. The envelope before your headers are sent; a cut after them. |
 
 ## 6. Build it in ten steps
 
@@ -460,14 +496,26 @@ relay and build it ran against.
 
 These are defaults of common frameworks and HTTP clients that buffer, compress, wrap or limit an answer (R15) or hold
 a worker (R19). Every row was read in the product's own documentation on 2026-11-30, or measured where it says so;
-the link is in the row. What was not confirmed is not listed. Check the version you use: defaults change.
+the timeout cells of the nine HTTP-client rows were read again on 2026-12-01, in the documentation and, where a row
+names a version, in the library's source. The link is in the row. What was not confirmed is not listed. Check the
+version you use: defaults change.
 
 **Read a client's timeouts against §4's clocks.** The contract has five: connect, counted from the dial; headers,
-counted from the connection, one deadline; a plain answer's whole time, one deadline; stream silence, counted only
-while you read; and no write progress while you pause. A row names the clock each setting gives. "Per read" means the
-library limits the time between two pieces of data; none of the documents below says that limit stops while you pause
-reading, so the stream's silence timer (R10), which stops then, stays your own. A clock no setting gives is a timer of
-your own that cancels the call.
+counted from the completed connection; a plain answer's whole time, counted from the start of the upstream request
+(before the dial) to the answer's last byte; stream silence, counted only while you read; and the paused writer,
+counted while you wait for a write to the browser. A row names a setting as one of these clocks only where its source
+shows that the setting starts and ends where the clock does. Otherwise the row says what the setting measures, and the
+clock is a timer of your own that cancels the call. A timer of your own is always a right answer. Three things hold
+for every client below:
+
+- No client gives the paused-writer clock: it is about your write to the browser, so it is always your own timer.
+- "Per read" means the library limits the time between two pieces of data. No source below shows that such a timer
+  stops while you pause reading. A read timer that runs during a pause cuts a browser that is slow but still taking
+  bytes, which the contract lets finish (R18). So on the stream route each row turns its read timer off, and the
+  silence clock (R10) is your own timer.
+- Where a library does not report the completed connection, start your headers timer when the call starts. With a
+  5 s connect limit, a 60 s timer then ends the wait for headers no later than R9's limit, and earlier by the time
+  the connection took.
 
 ### 7.1 JavaScript and TypeScript
 
@@ -477,8 +525,8 @@ your own that cancels the call.
 | Fastify with `@fastify/compress` | "The global compression hook is enabled by default." | Set `compress: false` on the relay's routes, or register it with `{ global: false }`. | [README](https://github.com/fastify/fastify-compress) |
 | Fastify | `bodyLimit` defaults to 1 MiB. | Your own 262,144-byte limit still applies (R8). | [Server reference](https://fastify.dev/docs/latest/Reference/Server/) |
 | Next.js | "By default, Next.js uses gzip to compress rendered content and static files when using next start or a custom server." | Turn `compress` off for the server that runs the relay, or run the relay outside it. | [compress](https://nextjs.org/docs/app/api-reference/config/next-config-js/compress) |
-| `fetch` in Node.js | Follows redirects. Measured on Node.js 24.21.0 (undici 7.29.1), 2026-11-30: a 302 was followed to its target; with `redirect: "manual"` the answer kept status 302 and its `Location`. Node's `fetch` "is based upon undici"; undici's `headersTimeout` ("the parser waits to receive the complete HTTP headers") and `bodyTimeout` ("Monitors the time between body chunks") each default to 300 s. | Pass `redirect: "manual"` and turn a 3xx into 502 `proxy.upstream_invalid` (R9). `bodyTimeout` is per read. Connect, headers and the plain answer's whole time are timers of your own that abort the call. | [Node.js globals](https://nodejs.org/docs/latest-v24.x/api/globals.html), [undici Dispatcher](https://github.com/nodejs/undici/blob/main/docs/docs/api/Dispatcher.md); measured |
-| axios (Node) | `decompress: true`; `maxRedirects: 21`; `timeout` "default is `0` (no timeout)": "If the request takes longer than `timeout`, Axios aborts it." | `responseType: "stream"`, `maxRedirects: 0` ("Axios follows no redirects"), `decompress: false`. `timeout` is one deadline for the request; the README does not say where it starts or ends, so keep it `0` and run the four clocks yourself through `signal`. | [README](https://github.com/axios/axios#request-config) |
+| `fetch` in Node.js | Follows redirects. Measured on Node.js 24.21.0 (undici 7.29.1), 2026-11-30: a 302 was followed to its target; with `redirect: "manual"` the answer kept status 302 and its `Location`. Node's `fetch` "is based upon undici"; undici's `headersTimeout` ("the parser waits to receive the complete HTTP headers") and `bodyTimeout` ("Monitors the time between body chunks") each default to 300 s. | Pass `redirect: "manual"` and turn a 3xx into 502 `proxy.upstream_invalid` (R9). Neither undici timeout is one of §4's clocks: the documentation does not say where `headersTimeout` starts, and `bodyTimeout` is per read. Connect, headers and the plain answer's whole time are timers of your own that abort the call through its `signal`. On the stream, turn `bodyTimeout` off ("Use `0` to disable it entirely"): use undici's own `fetch` with an `Agent` whose `bodyTimeout` is `0`, set with `setGlobalDispatcher` as undici's README shows; silence is your own timer. | [Node.js globals](https://nodejs.org/docs/latest-v24.x/api/globals.html), [undici Dispatcher](https://github.com/nodejs/undici/blob/main/docs/docs/api/Dispatcher.md), [undici README](https://github.com/nodejs/undici#readme); measured |
+| axios (Node) | `decompress: true`; `maxRedirects: 21`; `timeout` "default is `0` (no timeout)": "If the request takes longer than `timeout`, Axios aborts it." | `responseType: "stream"`, `maxRedirects: 0` ("Axios follows no redirects"), `decompress: false`. Keep `timeout` at `0` and run the clocks yourself through `signal`. The README does not say where `timeout` starts or ends. In the Node adapter of axios 1.21.1, a `timeout` above 0 sets two timers: with `maxRedirects: 0`, one from the start of the request until the answer's headers arrive; and Node's socket inactivity timeout (`req.setTimeout`), which keeps running while the body is read, also while you pause. Neither is one of §4's clocks. | [README](https://github.com/axios/axios#request-config), [lib/adapters/http.js at v1.21.1](https://github.com/axios/axios/blob/v1.21.1/lib/adapters/http.js) |
 
 ### 7.2 Java and Kotlin
 
@@ -488,8 +536,8 @@ your own that cancels the call.
 | Spring MVC async answers (`ResponseBodyEmitter`, `SseEmitter`, `StreamingResponseBody`) | "The default timeout value for async requests depends on the underlying Servlet container"; Tomcat's is "30000 (30 seconds)". | Set the timeout for the stream route above the dashboard's refresh limit (section 10), or to none, and rely on R10's silence timer. | [Spring MVC async](https://docs.spring.io/spring-framework/reference/web/webmvc/mvc-ann-async.html), [Tomcat connector](https://tomcat.apache.org/tomcat-10.1-doc/config/http.html) |
 | Spring `WebClient` on Reactor Netty | Codecs buffer "By default those are set to 256KB". `CONNECT_TIMEOUT_MILLIS` "Default: 30s"; "By default, responseTimeout is not specified". | Read the stream as a flux of buffers and write each one; never collect the body. Connect: `ChannelOption.CONNECT_TIMEOUT_MILLIS` at 5,000. Headers, the plain answer's whole time and silence are timers of your own. | [WebClient configuration](https://docs.spring.io/spring-framework/reference/web/webflux-webclient/client-builder.html), [Reactor Netty HTTP client](https://projectreactor.io/docs/netty/release/reference/http-client.html) |
 | Ktor server Compression | "By default, Ktor doesn't compress specific content types, such as audio, video, image, and text/event-stream." | Keep that exclusion if you install Compression. | [Compression](https://ktor.io/docs/server-compression.html) |
-| Ktor client `HttpTimeout` | `requestTimeoutMillis` is "a timeout for a whole HTTP call, from sending a request to receiving a response"; `connectTimeoutMillis` "for establishing a connection"; `socketTimeoutMillis` "the maximum time in between two data packets". | Connect: `connectTimeoutMillis` 5,000. Plain routes: `requestTimeoutMillis` 60,000, one deadline from the send (R10). The stream: no request timeout; `socketTimeoutMillis` is per read. Headers within 60 s of the connection: your own timer. | [Timeout](https://ktor.io/docs/client-timeout.html) |
-| `java.net.http.HttpClient` | Redirects: "a default redirection policy of NEVER". `connectTimeout`: "if the connection cannot be established within the given duration" the call fails. `HttpRequest.Builder.timeout`: "If the response is not received within the specified timeout"; unset, it waits forever. | Keep NEVER. Connect: `connectTimeout` 5 s. Headers: the request `timeout` at 60 s, which ends when the answer's headers arrive (R9). Read the body as a stream and write as you read; silence and the plain answer's whole time are timers of your own. | [HttpClient.Builder](https://docs.oracle.com/en/java/javase/21/docs/api/java.net.http/java/net/http/HttpClient.Builder.html), [HttpRequest.Builder](https://docs.oracle.com/en/java/javase/21/docs/api/java.net.http/java/net/http/HttpRequest.Builder.html) |
+| Ktor client `HttpTimeout` | `requestTimeoutMillis` is "a timeout for a whole HTTP call, from sending a request to receiving a response"; `connectTimeoutMillis` "for establishing a connection"; `socketTimeoutMillis` "the maximum time in between two data packets". | Connect: `connectTimeoutMillis` 5,000. The documentation does not say whether "receiving a response" means the headers or the body's last byte, so `requestTimeoutMillis` is none of §4's clocks: headers within 60 s of the connection and the plain answer's 60 s are timers of your own. The stream: no request timeout, and `socketTimeoutMillis` (per read) set to `HttpTimeoutConfig.INFINITE_TIMEOUT_MS` (Ktor 3.6.2's own message: "for infinite timeout use HttpTimeoutConfig.INFINITE_TIMEOUT_MS"); silence is your own timer. | [Timeout](https://ktor.io/docs/client-timeout.html), [HttpTimeout.kt at 3.6.2](https://github.com/ktorio/ktor/blob/3.6.2/ktor-client/ktor-client-core/common/src/io/ktor/client/plugins/HttpTimeout.kt) |
+| `java.net.http.HttpClient` | Redirects: "a default redirection policy of NEVER". `connectTimeout`: "if the connection cannot be established within the given duration" the call fails. `HttpRequest.Builder.timeout`: "If the response is not received within the specified timeout"; unset, it waits forever. | Keep NEVER. Connect: `connectTimeout` 5 s. The request `timeout` is not R9's headers clock. In OpenJDK 21 its timer is registered before the exchange starts and cancelled when the answer's headers have arrived (`MultiExchange.responseAsyncImpl`), so the time to connect is inside it; JDK 25's documentation has the same words as 21's. The `HttpClient` and `HttpRequest.Builder` documentation offers no callback for the completed connection. So a deadline from the start of the exchange is what it offers: with `connectTimeout` 5 s, a `timeout` of 60 s ends the wait for headers no later than R9's limit, and earlier by the time the connection took. From JDK 26 the documentation says the built-in implementation runs the timeout "to the instant the response body is consumed": there, on the plain routes, `timeout` 60 s counts from the start of the request, connection included, to the body's end, which is R10's clock; on the stream route leave it unset and time the headers yourself. Read the body as a stream and write as you read; silence is your own timer, and on JDK 21 to 25 so is the plain answer's whole time. | [HttpClient.Builder](https://docs.oracle.com/en/java/javase/21/docs/api/java.net.http/java/net/http/HttpClient.Builder.html), [HttpRequest.Builder (21)](https://docs.oracle.com/en/java/javase/21/docs/api/java.net.http/java/net/http/HttpRequest.Builder.html), [HttpRequest.Builder (26)](https://docs.oracle.com/en/java/javase/26/docs/api/java.net.http/java/net/http/HttpRequest.Builder.html), [MultiExchange (21)](https://github.com/openjdk/jdk21u/blob/master/src/java.net.http/share/classes/jdk/internal/net/http/MultiExchange.java) |
 
 ### 7.3 Python
 
@@ -499,9 +547,9 @@ your own that cancels the call.
 | Django under WSGI | "Streaming responses will tie a worker process for the entire duration of the response." | Run the relay under ASGI with an async iterator; under ASGI, "If the client disconnects during a streaming response, Django will cancel the coroutine". | [Request and response objects](https://docs.djangoproject.com/en/5.2/ref/request-response/) |
 | Django `GZipMiddleware` | Compresses unless, among others, "The response has already set the Content-Encoding header". | Leave it out of the relay's routes. | [Middleware](https://docs.djangoproject.com/en/5.2/ref/middleware/) |
 | gunicorn | `timeout` "Default: 30 Workers silent for more than this many seconds are killed and restarted"; "Only set this noticeably higher if you're sure of the repercussions for sync workers." | Do not serve the stream route from sync workers; use an async worker or an ASGI server (R19). | [Settings](https://gunicorn.org/reference/settings/) |
-| httpx | "raise a `TimeoutException` after 5 seconds of network inactivity"; "does **not follow redirects by default**"; gzip and deflate "will automatically be decoded". The connect timeout waits "until a socket connection to the requested host is established"; the read timeout is "the maximum duration to wait for a chunk of data to be received". | `timeout=httpx.Timeout(60.0, connect=5.0)`: connect is R9's connect clock; read is per read. Use `client.stream(...)` and `iter_raw()`, and send `Accept-Encoding: identity` yourself (R7). Headers within 60 s of the connection and the plain answer's 60 s (R10) are timers of your own around the call. | [Timeouts](https://www.python-httpx.org/advanced/timeouts/), [Compatibility](https://www.python-httpx.org/compatibility/), [Quickstart](https://www.python-httpx.org/quickstart/) |
-| requests | "By default, requests do not time out"; "By default Requests will perform location redirection for all verbs except HEAD". The read timeout is "the number of seconds that the client will wait between bytes sent from the server". | `timeout=(5, 60)`: connect, then per read. `allow_redirects=False`, `stream=True`; read raw chunks. Headers within 60 s and the plain answer's 60 s are timers of your own. Blocking: one thread per stream (R19). | [Advanced usage](https://requests.readthedocs.io/en/latest/user/advanced/), [Quickstart](https://requests.readthedocs.io/en/latest/user/quickstart/) |
-| aiohttp client | "300 seconds (5min) total timeout, 30 seconds socket connect timeout by default"; `auto_decompress=True`; `allow_redirects=True`. `total` is "for the whole request"; `sock_connect` for "connecting to a peer for a new connection"; `sock_read` for "reading a portion of data from a peer". | `auto_decompress=False`, `allow_redirects=False`. Plain routes: `ClientTimeout(total=60, sock_connect=5)`. The stream: `ClientTimeout(total=None, sock_connect=5, sock_read=60)`; `sock_read` is per read. Headers within 60 s of the connection: your own timer. | [Client reference](https://docs.aiohttp.org/en/stable/client_reference.html) |
+| httpx | "raise a `TimeoutException` after 5 seconds of network inactivity"; "does **not follow redirects by default**"; gzip and deflate "will automatically be decoded". The connect timeout waits "until a socket connection to the requested host is established"; the read timeout is "the maximum duration to wait for a chunk of data to be received". | Connect: `connect=5.0`, R9's connect clock. Plain routes: `httpx.Timeout(60.0, connect=5.0)`; read is per read, not the whole answer. The stream: `httpx.Timeout(None, connect=5.0)` ("5s timeout on connect, no other timeouts", httpx 0.29.0's own docstring), so no read timer runs while you pause. Headers within 60 s of the connection, the plain answer's 60 s (R10) and silence are timers of your own around the call. For the headers timer, the `trace` extension reports `connection.start_tls.complete` (`connection.connect_tcp.complete` without TLS); a reused connection reports neither, so start the timer at the call then. "The exact set of trace events may be subject to change": pin `httpcore`. Use `client.stream(...)` and `iter_raw()`, and send `Accept-Encoding: identity` yourself (R7). | [Timeouts](https://www.python-httpx.org/advanced/timeouts/), [Extensions](https://www.python-httpx.org/advanced/extensions/), [_config.py at 0.29.0](https://github.com/encode/httpx/blob/0.29.0/httpx/_config.py), [Compatibility](https://www.python-httpx.org/compatibility/), [Quickstart](https://www.python-httpx.org/quickstart/) |
+| requests | "By default, requests do not time out"; "By default Requests will perform location redirection for all verbs except HEAD". The read timeout is "the number of seconds that the client will wait between bytes sent from the server". | The tuple's first value is connect, 5: "to establish a connection to a remote machine". Its second is per read, not the plain answer's whole time. Plain routes: `timeout=(5, 60)`. The stream: `timeout=(5, None)` (requests 2.34.2 passes the tuple on as connect and read; `None` waits forever), so no read timer runs while you pause. `allow_redirects=False`, `stream=True`; read raw chunks. Headers within 60 s, the plain answer's 60 s and silence are timers of your own. Blocking: one thread per stream (R19). | [Advanced usage](https://requests.readthedocs.io/en/latest/user/advanced/), [adapters.py at v2.34.2](https://github.com/psf/requests/blob/v2.34.2/src/requests/adapters.py), [Quickstart](https://requests.readthedocs.io/en/latest/user/quickstart/) |
+| aiohttp client | "300 seconds (5min) total timeout, 30 seconds socket connect timeout by default"; `auto_decompress=True`; `allow_redirects=True`. `total` is "for the whole request"; `sock_connect` for "connecting to a peer for a new connection"; `sock_read` for "reading a portion of data from a peer". | `auto_decompress=False`, `allow_redirects=False`. Plain routes: `ClientTimeout(total=60, sock_connect=5)`. In aiohttp 3.14.5 `total` is "The maximal number of seconds for the whole operation including connection establishment, request sending and response reading": R10's clock. A timeout of 5 s or more is rounded up to the next whole second, so it may end up to 1 s late. The stream: `ClientTimeout(total=None, sock_connect=5)`: "None or 0 disables a particular timeout check", and `sock_read`, per read, stays off. Headers within 60 s of the connection and silence are timers of your own. | [Client reference](https://docs.aiohttp.org/en/stable/client_reference.html), [Client quickstart: Timeouts](https://docs.aiohttp.org/en/stable/client_quickstart.html#timeouts) |
 
 ### 7.4 Go
 
@@ -510,7 +558,7 @@ your own that cancels the call.
 | `net/http` server | `WriteTimeout` "is the maximum duration before timing out writes of the response"; zero means none. A `ResponseWriter` flushes through `http.Flusher`: "ResponseWriter wrappers may not" support it. | Keep `WriteTimeout` at zero, or above the refresh limit, on the server that runs the stream route: it is one deadline for the whole answer. Check `http.Flusher` at run time; a middleware whose wrapper drops it holds the stream (R14). | [net/http](https://pkg.go.dev/net/http) |
 | chi middleware | `Compress(level, types...)` compresses the types it is given; with none, its default list includes `application/json` (not `text/event-stream`). `Timeout` "cancels ctx after a given timeout and return a 504". | Mount neither on the relay's routes. | [middleware](https://pkg.go.dev/github.com/go-chi/chi/v5/middleware), [compress.go](https://github.com/go-chi/chi/blob/master/middleware/compress.go) |
 | `net/http/httputil.ReverseProxy` | "The FlushInterval is ignored when ReverseProxy recognizes a response as a streaming response, or if its ContentLength is -1". | Fine for the stream; you still enforce R7's header set and R10's timers yourself. | [httputil](https://pkg.go.dev/net/http/httputil) |
-| `net/http` client | `Client.Timeout` "includes connection time, any redirects, and reading the response body"; the redirect policy is "to stop after 10 consecutive requests"; the Transport asks for gzip "when the Request contains no existing Accept-Encoding value"; the default dialer waits 30 s. `Transport.ResponseHeaderTimeout` waits "for a server's response headers after fully writing the request". | No `Client.Timeout` on the stream; a `CheckRedirect` that returns `http.ErrUseLastResponse`, then turn the 3xx into 502 (R9); `Accept-Encoding: identity` (R7). Connect: a `net.Dialer` with `Timeout` 5 s. Headers: `ResponseHeaderTimeout` 60 s, counted from the written request, a little after the connection. The plain answer's whole time: `Client.Timeout` 60 s on the plain routes. Silence: your own timer. | [net/http](https://pkg.go.dev/net/http) |
+| `net/http` client | `Client.Timeout` "includes connection time, any redirects, and reading the response body"; the redirect policy is "to stop after 10 consecutive requests"; the Transport asks for gzip "when the Request contains no existing Accept-Encoding value"; the default dialer waits 30 s. `Transport.ResponseHeaderTimeout` waits "for a server's response headers after fully writing the request (including its body, if any)". | No `Client.Timeout` on the stream; a `CheckRedirect` that returns `http.ErrUseLastResponse`, then turn the 3xx into 502 (R9); `Accept-Encoding: identity` (R7). Connect: a `net.Dialer` with `Timeout` 5 s. Headers: `ResponseHeaderTimeout` starts after the request is written, later than the completed connection, so it is not R9's clock. Use a timer of your own: start it in the `httptrace.ClientTrace` hook `GotConn` ("called after a successful connection is obtained"; in Go 1.27.4 it runs after the TLS handshake, and for a reused connection too), cancel the request's context when 60 s pass without headers, and stop it when `Do` returns. The plain answer's whole time: `Client.Timeout` 60 s on a client used only for the plain routes; Go 1.27.4 takes its deadline when the call starts, and it "will interrupt reading of the Response.Body". Silence: your own timer that cancels the context. | [net/http](https://pkg.go.dev/net/http), [net/http/httptrace](https://pkg.go.dev/net/http/httptrace), [client.go and transport.go at go1.27.4](https://github.com/golang/go/tree/go1.27.4/src/net/http) |
 
 ## 8. The hops in front
 
@@ -806,7 +854,13 @@ SHA-256 of `proxy.mjs`. Its round "A.1 full profile" runs that copy at the produ
 with both pairs, with `--slow` and `--observations`: there `R9.tls`, `R18.retained`, `R18.release` and
 `S5.pause-resume` pass, and `R9.connect-timer` stays unverified. Its round "R9.connect-timer" measures the connect
 limit with `--expect-pending-connect` on the same copy, at the fast profile's 100 ms. Each result belongs to that
-build and that run. A team proves the five for its own relay the same way, or by its own tests of R9 and R18.
+build and that run. So four of the five passed at the production timers on that build. `R9.connect-timer` was
+measured only on the fast build, at its 100 ms limit, and stayed unverified in the production-timer round: this
+document shows no measurement of a 5 s connect limit. A result at a shortened timer covers the shortened build only.
+A team proves `R9.tls` and the three memory subchecks for its own relay with the same setups, or by its own tests of
+R9 and R18. A claim about its relay's connect limit needs an exchange that measures the limit that relay is configured
+with, where it runs: `--expect-pending-connect` against that build with its configured timers, or the team's own test
+at that value.
 
 **A real run.** The reference relay at its defaults (5 s, 60 s, 60 s, 60 s), header sign-in, the client's files on,
 one allowed origin; the tool in the full profile with `--slow`, `--origin` and `--log`, run on 2026-11-30 (Node
@@ -905,7 +959,10 @@ RESULT: 20 rules PASS, 0 FAIL, 7 MANUAL, 3 SKIP — INCOMPLETE: R18.retained is 
 Exit 1, with no rule failed: five subchecks are unverified without the setups above, so the run is incomplete. The
 `RESULT` line gives six reasons for the five (`R9.tls` twice: once for the missing records, once as not passed).
 `SKIP R9`, `SKIP R18` and `SKIP S5` are rule lines whose judged subchecks passed while one stayed `UNVERIFIED`. The
-`MANUAL` lines are listed apart. The same configuration, run again at once with `--json`, wrote a document with
+`MANUAL` lines are listed apart. The words after each `MANUAL` line's dash are the tool's own. For `MANUAL R22`, the
+reference relay's test suite covers the sign-in when a request arrives (R3); it has no case yet for a sign-in that
+ends while a stream is open, so that case is not shown for the reference. A team writes that test for its own relay,
+as R22's row in section 3 says. The same configuration, run again at once with `--json`, wrote a document with
 the same outcome for every rule and subcheck printed above, the same six reasons under `incomplete_reasons`, and
 `"exit_code": 1`, and the process exited 1. The document also lists `H3` with the status `—` and no subchecks: the
 hop rule is judged only in a `--through-hops` run (section 8).
