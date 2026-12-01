@@ -546,6 +546,22 @@ object SitePages {
         )
 
     /**
+     * 855 — the services page: the owner's professional help beside the software's $0 price.
+     * Fixed-price setup, monthly care and agent-safe access, how an engagement runs, who asks
+     * for it, and one contact address. The FAQ renders from [SiteFaqs.SERVICES].
+     */
+    val SERVICES =
+        SitePage(
+            path = "/services",
+            title = "Services: professional help from the founder | datapipelines.co",
+            // 855's register row, ≤ 155 (SiteSeoMetaTest's pin).
+            description =
+                "Fixed-price setup, monthly care and agent-safe access to your data, from the person " +
+                    "who builds it. On your own infrastructure; the software stays free.",
+            view = "site/services",
+        )
+
+    /**
      * 119 §B — the learned semantic layer: the category term buyers and engineers search,
      * answered honestly. Ours is not a model somebody writes — it is facts the agent
      * records with the query that proved them, read back inline where it is looking.
@@ -813,6 +829,7 @@ object SitePages {
                 HOW_IT_WORKS,
                 DEMO_DATA,
                 PRICING,
+                SERVICES,
                 SEMANTIC_LAYER,
                 USE_CASES,
                 EXPLORE,

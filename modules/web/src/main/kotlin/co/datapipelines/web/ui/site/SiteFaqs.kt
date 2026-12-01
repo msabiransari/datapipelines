@@ -395,6 +395,40 @@ object SiteFaqs {
         )
 
     /**
+     * The services page's four questions (855 §D.1). Rendered on /services through the layout's
+     * FAQ fragment; deliberately not a /faq group, so the FAQ page stays as 115 set it.
+     */
+    val SERVICES: List<FaqEntry> =
+        listOf(
+            FaqEntry(
+                "Is the software still free if I pay for help?",
+                "Yes. The licence does not change and nothing is unlocked by paying: every feature is in the free " +
+                    "self-hosted product. You pay for a person's time, not for software (docs/deployment.md §10).",
+                "docs/deployment.md §10",
+            ),
+            FaqEntry(
+                "Do you need access to my production database?",
+                "Only what the work needs, and never through an AI agent. A person registers each datasource in the UI " +
+                    "with read-only credentials where possible, and the server, not the agent, holds them " +
+                    "(docs/datasources.md §3). Workspaces keep each team to its own connections (docs/auth.md §5.6).",
+                "docs/datasources.md §3, docs/auth.md §5.6",
+            ),
+            FaqEntry(
+                "Who owns the pipelines and dashboards you build?",
+                "You do. They are documents stored in your own server's database, under a licence that lets you run, " +
+                    "change and redistribute them. A released version is immutable and stays yours after the " +
+                    "engagement ends (docs/versioning.md §3).",
+                "docs/versioning.md §3",
+            ),
+            FaqEntry(
+                "Can my own AI tools keep working after the engagement?",
+                "Yes. The agent connection is part of the product: an agent authors a draft, runs it and stops for a " +
+                    "person to review, and that loop is yours to keep using (docs/mcp-server.md §6.2.4).",
+                "docs/mcp-server.md §6.2.4",
+            ),
+        )
+
+    /**
      * The learned semantic layer's five questions (119 §B.10). Every answer names the doc
      * it rests on; the "poison" answer carries the trust-and-conflict rule, which is the
      * whole reason a wrong fact cannot silently win.

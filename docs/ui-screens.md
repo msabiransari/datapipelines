@@ -1,9 +1,9 @@
 # UI Screens Inventory
 
-**Status:** v1.245
+**Status:** v1.246
 **Owner:** datapipelines.co core
 **Depends on:** [Pipeline Editor](pipeline-editor.md), [Design System](pipeline-editor.md#34-design-system-acmedesign-tokens), [REST API](rest-api.md), [Auth & Security](auth.md), [Templates](templates.md), [Configuration Reference](configuration.md)
-**Last updated:** 2026-11-22
+**Last updated:** 2026-12-01
 ---
 
 ## 1. Purpose
@@ -1922,6 +1922,7 @@ Content: a single static page (`templates/site/index.html` + `static/site/**`), 
 | `/how-it-works` | `site/how-it-works.html` | The tutorial page (174): `/how-it-works` is the product's step-by-step guide — run it locally, mint the agent's key, connect Claude Code / Cursor / Copilot over MCP (the client blocks are one fragment shared with `/add-mcp-server-to-claude-code`, so the two pages cannot drift), watch the agent author and execute a federated pipeline over the demo data, release it, publish the endpoint, scope a key to it and call it — every command, output block and capture executed on a real deployment before it was written. 169's `#application` gallery stays; the 115 engineering depth (mechanism, engine strip, "What's in the box", security teaser) follows under its own opener — where every term the buyer's home page keeps below the fold now lives — and `SiteFaqsHub.HOW_IT_WORKS` closes it. The agent-loop section the depth used to open with is retired: the executed tutorial IS the loop |
 | `/demo-data` | `site/demo-data.html` | The demo data, table by table (116): what the three published sample-data families hold, where each came from, what to ask it, and the licence each ships under |
 | `/pricing` | `site/pricing.html` | The pricing page (119 §C.4): there is no price — AGPL-3.0, self-hosted, every feature; what free costs you honestly; the no-paid-tier promise under the roadmap's dated `status` markup (the freshness guard covers it, so the page carries a `data-roadmap-updated` dateline); AGPL in two sentences; the owner's contact offer from `CONTACT_EMAIL`; `SiteFaqs.PRICING` |
+| `/services` | `site/services.html` | The services intent page (855): the owner's professional help beside the software's $0 price — three fixed-scope offers (setup and the first data product, monthly care, agent-safe access to your data), how an engagement runs in four written steps, who asks for it, and one contact address from `CONTACT_EMAIL`; `SiteFaqs.SERVICES` |
 | `/semantic-layer` | `site/semantic-layer.html` | The learned semantic layer (119 §B): the category term answered honestly — the learn-with-evidence loop, the two scopes, the trust ladder, drift at read, today/next in the dated `status` markup, the dbt/Cube comparison, the three `semantics_*` tools and the twelve-kind table rendered verbatim from `docs/enums.md` §19 (`SiteSemanticLayerGuardsTest` holds page and doc to one truth), with the real `facts[]` wire example quoted from 118's E2E capture; `SiteFaqs.SEMANTIC_LAYER` |
 
 Chrome is shared: `templates/site/_layout.html` owns the `<head>`, the header and the footer site map, and the homepage uses its header/footer fragments — two copies of a nav is how one of them stops linking a page that exists. The footer's engine column is built from the registry, so a new engine page is linked from every page the moment its row lands.
@@ -3244,6 +3245,7 @@ reachability gap this round left open and the one-line fix it needs.
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-01 | v1.246 | #855 the services page | **§4.15:** the marketing-site register gains `/services` (`site/services.html`), a new public route: the owner's fixed-price help beside the software's $0 price, with `SiteFaqs.SERVICES`; the header, phone menu and footer gain the Services link. The home page keeps its URL: its hero intro is reworded to say what the product is, its workflow grows from four steps to eight, and §4.15 gains the Since-855 paragraph on what the fold may say. |
 | 2026-11-22 | v1.245 | 1043 (#1043, runtime capture) | New **§4.18c** the API versions page's Runtime capture card (administrators, mutation routes only: disabled/active, remaining time, optional exact correlation UUID, start, stop by window id, the personal-data warning, recent windows with their captured executions) and **§4.18d** the captured execution diagnostic view (escaped text values, omission chips, capture status, no-store, audited). |
 | 2026-11-22 | v1.244 | 1040 (#1040, authoring published mutations) | **§4.18b:** the versions page names its route's method; the version card shows the selected version's request-body mode and reading transformers; the key list is labelled by method; the draft dialog shows the method as fixed and each option's body. **§4.19:** method grants on the Keys page (one checkbox per POST/PUT/DELETE route, offered-only delta on `api_key.bind`); the create and delete redraws fill the same pickers as the page. No route or permission added. |
 | 2026-11-15 | v1.243 | 990 (#990, js-rendered F6) | **§4.21, §4.22, §4.24** the JS rows: the chart interaction layer `datapipelines-chart-interactions.js` loads directly before the chart adapter (dashboards §6.3). |
