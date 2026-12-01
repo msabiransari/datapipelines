@@ -337,13 +337,49 @@ download).
 deliberate, in the same commit as the lockfile update:
 
 ```bash
-GRADLE_USER_HOME=$(mktemp -d) ./gradlew --write-verification-metadata sha256 --write-locks \
-  resolveAndLockAll :buildSrc:resolveAndLockAll help :modules:app:bootJar resolveDependencyVerificationSurface
+COLD_HOME="$PWD/build/verification-cold/writer"   # on disk under build/, never /tmp
+rm -rf -- "$COLD_HOME" && mkdir -p "$COLD_HOME"   # one cold home at a time, and it starts empty
+(
+  source scripts/lib/verification-lock.sh
+  verification::lock verification-writer "$PWD" || exit $?
+  GRADLE_USER_HOME="$COLD_HOME" ./gradlew --write-verification-metadata sha256 --write-locks \
+    resolveAndLockAll :buildSrc:resolveAndLockAll help :modules:app:bootJar \
+    resolveDependencyVerificationSurface 9>&- &&
+  GRADLE_USER_HOME="$COLD_HOME" ./gradlew --write-verification-metadata sha256 -Pmysql \
+    :modules:app:bootJar :modules:app:generateThirdPartyNotices --rerun 9>&- &&
+  GRADLE_USER_HOME="$COLD_HOME" ./gradlew --write-verification-metadata sha256 -Poracle \
+    :modules:app:bootJar :modules:app:generateThirdPartyNotices --rerun 9>&- &&
+  GRADLE_USER_HOME="$COLD_HOME" ./gradlew --write-verification-metadata sha256 -Pmysql -Poracle \
+    :modules:app:generateThirdPartyNotices --rerun 9>&-
+); echo "exit=$?"   # read it: a non-zero exit means the metadata is incomplete
+# Stop the Gradle and Kotlin daemons whose command line names a directory, and only those:
+# never `./gradlew --stop`, which stops the daemons of every checkout on the machine.
+stop_home_daemons() {
+  ps -u "$(id -u)" -ww -o pid=,args= | awk -v home="${1%/}/" '$2 ~ /(^|\/)java$/ &&
+    index($0, home) && / (org\.gradle\.launcher\.daemon\.bootstrap\.GradleDaemon|org\.jetbrains\.kotlin\.daemon\.KotlinCompileDaemon)( |$)/ {
+    print $1 }' | while read -r pid; do echo "stopping daemon $pid"; kill "$pid"; done
+}
+stop_home_daemons "$COLD_HOME" && rm -rf -- "$COLD_HOME"
 ```
 
-This resolves every configuration (the point of `resolveAndLockAll`) and
-records each artifact's checksum. **Run it against a COLD `GRADLE_USER_HOME`** (the
-`mktemp -d` above) with the same surface tasks CI's cold-verify job runs: a warm cache
+The four commands run in the lock subshell of §9.4 ("Focused iteration with existing tasks")
+and share one home, so what one downloads is recorded once. The first resolves every
+configuration (the point of `resolveAndLockAll`) and records each artifact's checksum; it is
+the only one that writes locks and the only one that asks every project. The other three ask
+for the documented driver builds, the jar (`./gradlew -Pmysql :modules:app:bootJar`,
+`./gradlew -Poracle bootJar`, [deployment.md](docs/deployment.md)) and the notices task with
+both flags (§10, "Third-party notices"), and nothing wider. MySQL is on the default test runtime, so the first
+command already records the driver; its own pass adds what the MySQL JAR's runtime graph and
+its notices walk need. Oracle exists only under its flag, so a regeneration without its pass
+drops the driver from the file. A flag never goes on the all-project surface
+(`resolveDependencyVerificationSurface`, `resolveAndLockAll`): the drivers are excluded from
+lock validation only in `modules/app` and `modules/datasources` (MySQL also in `modules/dag`
+and `tests/integration-tests`), so in every other project that depends on
+`:modules:datasources` a flagged resolution meets a strict lock that does not hold the driver:
+it fails there, or under `--write-locks` writes the driver into that lockfile.
+
+**Run it against a COLD `GRADLE_USER_HOME`** (the
+empty `$COLD_HOME` above) with the same surface tasks CI's cold-verify job runs: a warm cache
 already holds parent POMs Gradle reads off the metadata graph, so the writer never
 records them and only CI's cold job finds the gap (2026-09-29, the jackson 2.21.6 bump:
 `jackson-modules-java8-2.21.6.pom` was missing on every CI job while the laptop was green). Review the diff like the lockfile diff:
@@ -353,9 +389,95 @@ test runtime included: #8's test-only isolate aggregator records all four platfo
 
 On a DuckDB bump this command runs after [deployment.md §3.1](docs/deployment.md#31-docker-image)'s
 steps 3–5, never between the catalog edit and the Dockerfile `ARG`: its `:modules:app:bootJar`
-runs the notices task, which refuses a catalog core ahead of the `ARG` (#936). The writer adds
-new components and keeps the ones nothing resolves any more (the old driver's block stayed in
-#936): remove those by hand and say so in the review.
+runs the notices task, which refuses a catalog core ahead of the `ARG` (#936).
+
+The writer adds new components and keeps the ones nothing resolves any more (the old driver's
+block stayed in #936). Removing those is a second operation, never mixed with the first:
+
+- A **bump** adds checksums. The writer adds, and you review the additions as above; it is
+  committed with its lockfiles.
+- A **prune** adds nothing. It runs against the committed, reviewed result of a bump, as
+  "Pruning" below says, and only deletes.
+
+Never delete an old version by name, or because no lockfile lists it any more: several versions
+of one library resolve at once (buildSrc's lockfile holds five `kotlin-stdlib` versions on
+different classpaths), the build tools resolve parent and platform POMs no lockfile lists, and only a
+cold resolution shows that nothing asks for one.
+
+#### Pruning
+
+The report `python3 -I scripts/verification-metadata-unlocked.py` tags what to look at; it
+decides nothing. Section (a) lists every component no tracked `gradle.lockfile` or
+`settings-gradle.lockfile` names, (b) the Kotlin 2.4.20-RC / RC3 components, (c) the part of (a)
+whose `group:name` is locked at another version. The sections overlap, and every one of them can
+hold an entry the build needs (an unlocked tool classpath, a profile driver, a parent or platform
+POM). It only reports and always exits 0; a `REPORT INCOMPLETE` line on stderr means there is
+no report, whatever the exit code.
+
+1. Start from a clean tree whose metadata and lockfiles are committed. Save the committed file
+   and empty its `<components>`, keeping the lines above it and the two closing lines:
+   ```bash
+   cp gradle/verification-metadata.xml build/verification-committed.xml
+   { sed -n '1,/^   <components>$/p' build/verification-committed.xml
+     tail -n 2 build/verification-committed.xml; } > gradle/verification-metadata.xml
+   ```
+2. Run the four writer commands of "Updating the metadata" on an empty home, exactly as printed,
+   and read the exit. `git status --porcelain` must then list `gradle/verification-metadata.xml`
+   and nothing else: a changed lockfile means the committed locks are not what this tree
+   resolves, so the inventory describes another graph; restore the lockfiles and prune nothing.
+   Copy the writer's output to `build/verification-inventory.xml` and put the committed file
+   back (`cp build/verification-committed.xml gradle/verification-metadata.xml`). The writer's
+   output is an inventory: it is never committed.
+3. Compare the inventory with the committed file, artifact by artifact (component coordinate
+   and artifact file name). An inventory artifact the committed file lacks, or holds with another
+   sha256, is a **STOP**: a prune approves nothing, so that artifact belongs to a bump and its
+   review, never to this change.
+4. Delete from the committed file only the `<artifact>` blocks the inventory lacks, and each
+   `<component>` block left without an artifact, whole. Keep every artifact of the components in
+   the hand-verified table below. Nothing is added, reordered or rewritten.
+5. Review it mechanically: `git diff --numstat -- gradle/verification-metadata.xml` prints `0` as
+   its first field (no added line), and the diff touches no line above `<components>` (the XML
+   declaration, the namespaces and the two policy lines).
+6. Replay it strictly on a NEW empty home, with cold TestKit caches and no `--write-*` argument
+   anywhere. Save this init script as `build/resolve-all.init.gradle.kts` (buildSrc has no task
+   that resolves all of its configurations without `--write-locks`):
+   ```kotlin
+   allprojects {
+       tasks.register("resolveEveryConfiguration") {
+           notCompatibleWithConfigurationCache("resolves at execution time")
+           doLast { configurations.filter { it.isCanBeResolved }.forEach { it.resolve() } }
+       }
+   }
+   ```
+   Then run each line below as `GRADLE_USER_HOME="$COLD_HOME" ./gradlew <arguments>` inside the
+   same lock subshell, reading every exit:
+   ```bash
+   COLD_HOME="$PWD/build/verification-cold/replay"
+   rm -rf -- "$COLD_HOME" buildSrc/build/tmp/test/work/.gradle-test-kit build/703-probes/gradle-user-home
+   mkdir -p "$COLD_HOME"
+   # help :modules:app:bootJar :modules:app:generateThirdPartyNotices --rerun resolveDependencyVerificationSurface
+   # -Pmysql :modules:app:bootJar :modules:app:generateThirdPartyNotices --rerun
+   # -Poracle :modules:app:bootJar :modules:app:generateThirdPartyNotices --rerun
+   # -Pmysql -Poracle :modules:app:generateThirdPartyNotices --rerun
+   # -I build/resolve-all.init.gradle.kts :buildSrc:resolveEveryConfiguration
+   # :buildSrc:ktlintCheck :buildSrc:detekt --rerun-tasks
+   # :buildSrc:cleanTest :buildSrc:test    then ./scripts/test-recount.sh buildSrc/build/test-results/test
+   ```
+   The first line is CI's cold-verify surface with the notices walk forced; the next three are
+   the driver builds of the writer; the last three are buildSrc's whole graph, its lint tools and
+   its TestKit probes (each probe verifies against this file, so a probe-only artifact shows
+   here). A `Third-party notices:` line in each of the first four logs says the walk ran.
+7. A red replay whose `Dependency verification failed` block names an artifact missing from the
+   file: copy that `<artifact>` block back from the committed history
+   (`git show HEAD:gradle/verification-metadata.xml`), never from a download, and name it in the
+   commit message with the replay line that needed it. A changed checksum, or an artifact the
+   committed file never had, is the STOP of step 3; any other red (a compile error, a lock
+   refusal, a test failure) is diagnosed, not restored. After ANY repair the whole replay runs
+   again from a new empty home: a replay repaired on the way proves nothing about the final file.
+8. Stop the daemons of the replay home and of both TestKit caches, and remove the three
+   directories (`stop_home_daemons` above, once per directory). Run
+   `./gradlew verifyVerificationMetadataDocs`, run the report again, and commit the deletion on its
+   own, listing the components it removes.
 
 #### Hand-verified entries
 
