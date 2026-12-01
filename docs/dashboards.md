@@ -1,6 +1,6 @@
 # Dashboards
 
-**Status:** v0.84 — a scatter draws one point per row over two continuous axes, coloured by series or by value, with an optional bubble size (§2.1.2, §6.3, #1062) beside an embedding host loads the client library, one script `/js/datapipelines.js` and one stylesheet `/css/datapipelines.css` that the application joins from the source files the product's pages load, and the font files allow any origin (§6, §6.4, #1064) beside a bar's shade may be two-sided, `scale: "diverging"` around `mid` with the same distance on both sides and the legend's two numbers (§2.1.2, #1053) beside a bar may be coloured by value (`color` as a `shade`: a seven-step sequential ramp and its legend), and the skeleton defines the `size`, `count` and `level` shapes for types that come later (§2.1.2, #1050) beside a chart that carries a legend switch is a group for assistive technology, its switches buttons that answer a press, and a chart without one stays an image (§6.3, #1010) beside every render warning code the chart engine has carries its own fixed sentence on the page (§6.1, #1008) beside a chart answers the pointer, a legend click and the keyboard through one shared interaction layer (the tooltip card that shows what fits, hover dimming, the crosshair, the legend switch, one tab stop and a focus ring, the cut-text card), and the picture carries its own accessible description (§6.3, §6.4, §6.6, #990) beside the line and area chart families, a continuous position axis, and `fields`, `unit`, `tooltip`, `scale.type: "log"` and `scale.zero` on the shapes (§2.1.2, §6.1, #989) beside §6.6 no longer describes the removed vendored bundles' source patches and no line above the Change Log names a chart library (§2.1, §2.1.2, §6.6, #988) beside the pages draw charts with the product's own chart engine, its files loaded from one list, `init` refuses a `charts` option and the chart tokens are the look contract's, set once in `app.css` (§6.1–§6.4, §6.6, §7, #987) beside the mechanical check judges a chart case from the chart engine's canonical render at 640 × 400, a chart save has two layers and never draws, its write answers no `warnings`, and the retired kind is refused as any unknown kind (§2.1, §2.1.2, §3.4, §6.1, #986) beside the Release dialogs render the shared release plan and a bare `release_pinned_*` is refused 428 (§3.1, §3.2, §7, #876) beside the dashboards and visualizations workspaces gain a Dependencies tab (§7, #876) beside the explicit action buttons are unavailable while the action gate is closed, `aria-disabled` and described by one sentence per refusal (visible for invalid parameters only), through the optional `renderActionAvailability` hook, and an in-flight refresh does not close the gate (§6.2, #548) beside a 2-row chart with both axis titles is held to a 40% plot-area floor, #386's half kept for untitled axes (§6.3, #870) beside `renderData` has one signature, the mounted handle's `(occurrenceRef, rows, bindings)`, and the composite's adapter-level function forwards exactly those three (§6.2, #852) beside the activity dock's toggle reads Expand while the dock is collapsed and Collapse while it is open (§7, #842) beside a refresh and a draft preview send a read-only request, so each source's DQL runs in the per-lease read-only mode where the database enforces it (§5.1, #463) beside the `chart` kind (the chart document v1, its served schema and three save layers) replaces the retired kind, a chart occurrence's configuration carries its encoded fields' `columns`, `init` takes `charts`, and the runtime's mount refusals are tabled (§2.1, §3.4, §5.2, §5.3, §6.1–§6.4, §7, #860) beside the activity dock starts collapsed on short windows until a first gesture, and both docks use one handle class (§7, #800/#801) beside a never-admissible refresh refusal is published with no Retry offer and a fixed sentence naming the configuration key to raise, while a busy refusal keeps its Retry offer (§5.5, #771) beside a board taller than its region scrolls inside it with the activity dock kept in main, and the dock's height is the shared splitter's, remembered across tab switches, Back and reload (§7, #783) beside a refresh needing more distinct executions than the instance can ever admit is refused at once with `details.reason = never_admissible`, and startup refuses or warns on the ceilings that would cause it (§5.5, #762) beside a refresh sent for an older selection may render its result but never clears a later commit's stale mark (§6.6, #550) beside the Board tab flexes its panes into a full-height column so the activity dock stays visible without scrolling main (§7, #612) beside a 1280 px window with the resource browser shown already puts the board region under the filters' 820 px drawer threshold, and a resize of the browser at a fixed viewport crosses it (§7, #573) beside small chart cards keep a drawable body and renderer rejections leave a bounded browser diagnostic (§6.6, #536); committed parameter changes mark their affected cards stale after parent re-evaluation or immediately for leaves, and retain the mark through success settling (§6.6, #542) beside a stale card's border is the warning accent, not #536's gray (§6.6, #544) beside the card's border carries every state and the status chip is never shown: one class vocabulary shared by the runtime and the sheet, an animated loading edge, green success for three seconds, a stale border, red error and abort in both phases (§6.2, §6.6, #536) beside explicit action-control buttons in the filters pane (§6.2/§7, #543) beside a draft-only workspace opens its admitted draft directly, labelled (§7, #537) beside the default heatmap’s pixelated rendering hint is a CSSOM write under the enforced policy (§6.6, #531) beside the colorbar fills are reset by removing the style attribute, so a colorbar draws under the enforced policy and the collector has no exception left (§6.4, §6.6, #525) beside the missing-marker fallback creates a CSP-compliant template marker (§6.6, #526) beside the host marker precedes bundle load and CSP refusals are collected by provenance (§6.6, #456) beside the parameters pane's error row wraps its sentence as prose and its code chip stays inside the panel (§6.2, §7, #507) beside the drawer's Close heads the form and a rejected typed value stays in its field beside its error while the last valid value travels (§6.2, §7, #496/#497) beside the parameters pane's error row speaks the design system's field error and every checkbox or radio option is one row (§6.2, §7, #498/#499) beside the KPI has no label of its own and its card heading titles it (§2.1.2, §6.3, #475, owner ruling) beside the filters drawer follows the board region at 820 px (§7, #492) beside the compact chart card: the chip on the heading line, the message over the body's lower edge (§6.2, §6.6, #501) beside the board presentation's filters panel, chart cards and activity dock (§6.1's `parametersContainer`, §6.2's card wrap and pane mount target, §6.6's border-speaks-the-state, §7's Board tab, #473) beside renderer-aware binding types and nullable transform output (§3.4, #458/#457) beside the board-width breakpoint on the composite host, with a 640 px default (#412) beside a target the refresh's own abort cancelled reports `abort` whichever side of the race wins (§6.6, #435) beside the declarative read-only rule (§5.1, #463), then draft dashboard dependencies (#459), then the Release dialogs post the draft hash they read (§7, #416) beside numeric bound-value assertion feasibility (§3.4, #377) beside the visualizations workspace's tab switches on the shared history helper, the parameter-set decision (§7, #426) beside the pipeline editor runs the shared tab core (§7, #420) beside the Versions tables' created/released relative with the UTC stamp on hover (§7, #422) beside Back/Forward across the dashboards workspace's tab switches (§7, #402) beside the visualizations workspace (§7, #399) beside the dashboards workspace (§5.2's `version`, §7's workspace, #400; #409 closes with it) beside the
+**Status:** v0.103 — a KPI card accepts an ISO currency code (§2.1.2, #1126), the dashboard runtime has a served error reference (§5.9, #1127), the client exposes host hooks (§6.1, #1123), and the reference proxy implements the relay rules (§6.5, #1119) beside a chart refuses a draw whose occupied category-band marks run under one CSS pixel, naming the axis and counts, recoverable in a larger frame (§2.1.2, #1117) beside a gauge's bands and target are checked at save (§2.1.2, #1103) beside radar compares series over category spokes with one zero-based scale (#1077) beside sparkline draws one trend on a bare frame with a fitted last value and selected-point card (#1076) beside histogram distributions use nice bins and whole count ticks (#1071) beside combo layers share a category axis with one or two value axes (#1069) beside a count value axis on a linear scale marks whole numbers only (#1102) beside a line or area's number x writes its unit after the axis title and the tooltip's x value, never a tick (#1094) beside treemap draws nested rectangles sized by value (#1078) beside gauge draws one aggregate on a required range with optional tone bands and a target (#1075) beside waterfall draws running changes and a closing total (#1073) beside box draws quartiles and whiskers per category (#1072) beside heatmap draws one shaded cell per pair of categories (#1070) beside pie and donut draw parts of a whole (#1068) beside a scatter draws one point per row over two continuous axes, coloured by series or by value, with an optional bubble size (§2.1.2, §6.3, #1062) beside an embedding host loads the client library, one script `/js/datapipelines.js` and one stylesheet `/css/datapipelines.css` that the application joins from the source files the product's pages load, and the font files allow any origin (§6, §6.4, #1064) beside a bar's shade may be two-sided, `scale: "diverging"` around `mid` with the same distance on both sides and the legend's two numbers (§2.1.2, #1053) beside a bar may be coloured by value (`color` as a `shade`: a seven-step sequential ramp and its legend), and the skeleton defines the `size`, `count` and `level` shapes for types that come later (§2.1.2, #1050) beside a chart that carries a legend switch is a group for assistive technology, its switches buttons that answer a press, and a chart without one stays an image (§6.3, #1010) beside every render warning code the chart engine has carries its own fixed sentence on the page (§6.1, #1008) beside a chart answers the pointer, a legend click and the keyboard through one shared interaction layer (the tooltip card that shows what fits, hover dimming, the crosshair, the legend switch, one tab stop and a focus ring, the cut-text card), and the picture carries its own accessible description (§6.3, §6.4, §6.6, #990) beside the line and area chart families, a continuous position axis, and `fields`, `unit`, `tooltip`, `scale.type: "log"` and `scale.zero` on the shapes (§2.1.2, §6.1, #989) beside §6.6 no longer describes the removed vendored bundles' source patches and no line above the Change Log names a chart library (§2.1, §2.1.2, §6.6, #988) beside the pages draw charts with the product's own chart engine, its files loaded from one list, `init` refuses a `charts` option and the chart tokens are the look contract's, set once in `app.css` (§6.1–§6.4, §6.6, §7, #987) beside the mechanical check judges a chart case from the chart engine's canonical render at 640 × 400, a chart save has two layers and never draws, its write answers no `warnings`, and the retired kind is refused as any unknown kind (§2.1, §2.1.2, §3.4, §6.1, #986) beside the Release dialogs render the shared release plan and a bare `release_pinned_*` is refused 428 (§3.1, §3.2, §7, #876) beside the dashboards and visualizations workspaces gain a Dependencies tab (§7, #876) beside the explicit action buttons are unavailable while the action gate is closed, `aria-disabled` and described by one sentence per refusal (visible for invalid parameters only), through the optional `renderActionAvailability` hook, and an in-flight refresh does not close the gate (§6.2, #548) beside a 2-row chart with both axis titles is held to a 40% plot-area floor, #386's half kept for untitled axes (§6.3, #870) beside `renderData` has one signature, the mounted handle's `(occurrenceRef, rows, bindings)`, and the composite's adapter-level function forwards exactly those three (§6.2, #852) beside the activity dock's toggle reads Expand while the dock is collapsed and Collapse while it is open (§7, #842) beside a refresh and a draft preview send a read-only request, so each source's DQL runs in the per-lease read-only mode where the database enforces it (§5.1, #463) beside the `chart` kind (the chart document v1, its served schema and three save layers) replaces the retired kind, a chart occurrence's configuration carries its encoded fields' `columns`, `init` takes `charts`, and the runtime's mount refusals are tabled (§2.1, §3.4, §5.2, §5.3, §6.1–§6.4, §7, #860) beside the activity dock starts collapsed on short windows until a first gesture, and both docks use one handle class (§7, #800/#801) beside a never-admissible refresh refusal is published with no Retry offer and a fixed sentence naming the configuration key to raise, while a busy refusal keeps its Retry offer (§5.5, #771) beside a board taller than its region scrolls inside it with the activity dock kept in main, and the dock's height is the shared splitter's, remembered across tab switches, Back and reload (§7, #783) beside a refresh needing more distinct executions than the instance can ever admit is refused at once with `details.reason = never_admissible`, and startup refuses or warns on the ceilings that would cause it (§5.5, #762) beside a refresh sent for an older selection may render its result but never clears a later commit's stale mark (§6.6, #550) beside the Board tab flexes its panes into a full-height column so the activity dock stays visible without scrolling main (§7, #612) beside a 1280 px window with the resource browser shown already puts the board region under the filters' 820 px drawer threshold, and a resize of the browser at a fixed viewport crosses it (§7, #573) beside small chart cards keep a drawable body and renderer rejections leave a bounded browser diagnostic (§6.6, #536); committed parameter changes mark their affected cards stale after parent re-evaluation or immediately for leaves, and retain the mark through success settling (§6.6, #542) beside a stale card's border is the warning accent, not #536's gray (§6.6, #544) beside the card's border carries every state and the status chip is never shown: one class vocabulary shared by the runtime and the sheet, an animated loading edge, green success for three seconds, a stale border, red error and abort in both phases (§6.2, §6.6, #536) beside explicit action-control buttons in the filters pane (§6.2/§7, #543) beside a draft-only workspace opens its admitted draft directly, labelled (§7, #537) beside the default heatmap’s pixelated rendering hint is a CSSOM write under the enforced policy (§6.6, #531) beside the colorbar fills are reset by removing the style attribute, so a colorbar draws under the enforced policy and the collector has no exception left (§6.4, §6.6, #525) beside the missing-marker fallback creates a CSP-compliant template marker (§6.6, #526) beside the host marker precedes bundle load and CSP refusals are collected by provenance (§6.6, #456) beside the parameters pane's error row wraps its sentence as prose and its code chip stays inside the panel (§6.2, §7, #507) beside the drawer's Close heads the form and a rejected typed value stays in its field beside its error while the last valid value travels (§6.2, §7, #496/#497) beside the parameters pane's error row speaks the design system's field error and every checkbox or radio option is one row (§6.2, §7, #498/#499) beside the KPI has no label of its own and its card heading titles it (§2.1.2, §6.3, #475, owner ruling) beside the filters drawer follows the board region at 820 px (§7, #492) beside the compact chart card: the chip on the heading line, the message over the body's lower edge (§6.2, §6.6, #501) beside the board presentation's filters panel, chart cards and activity dock (§6.1's `parametersContainer`, §6.2's card wrap and pane mount target, §6.6's border-speaks-the-state, §7's Board tab, #473) beside renderer-aware binding types and nullable transform output (§3.4, #458/#457) beside the board-width breakpoint on the composite host, with a 640 px default (#412) beside a target the refresh's own abort cancelled reports `abort` whichever side of the race wins (§6.6, #435) beside the declarative read-only rule (§5.1, #463), then draft dashboard dependencies (#459), then the Release dialogs post the draft hash they read (§7, #416) beside numeric bound-value assertion feasibility (§3.4, #377) beside the visualizations workspace's tab switches on the shared history helper, the parameter-set decision (§7, #426) beside the pipeline editor runs the shared tab core (§7, #420) beside the Versions tables' created/released relative with the UTC stamp on hover (§7, #422) beside Back/Forward across the dashboards workspace's tab switches (§7, #402) beside the visualizations workspace (§7, #399) beside the dashboards workspace (§5.2's `version`, §7's workspace, #400; #409 closes with it) beside the
 board's small-slot margins and its breakpoint collapse (§6.2, §6.3, #386/#387), 328's release-record judgement (§4.3)
 permissions (§4, lane L1b); the transfer routes and their limits' honest contract (§3.3, lanes L1c/L1c-b/L1c-c: the
 import's atomicity, the RELEASE rules on a landing, the aggregate count ceiling, the wire's per-family arms); the server
@@ -15,7 +15,7 @@ page, the screenshot upload and the two test tools — §3.4.1 (lane L4b, #353).
 [MCP Server](mcp-server.md) (§6.2.50–§6.2.62 — the tools), [Auth](auth.md) (§7.6 — the permissions)
 **Design:** the [dashboard implementation spec](superpowers/specs/2026-09-28-dashboard-implementation-spec.md) and
 the [design record](superpowers/specs/2026-09-25-dashboard-authoring-design-draft.md) (decisions D1–D63)
-**Last updated:** 2026-11-22
+**Last updated:** 2026-12-01
 
 A dashboard presents pipeline results. Draft development admits draft dependencies; published boards require released dependencies. It is built from two versioned artifacts: **visualizations** —
 a chart, table or KPI bound to named inputs, reusable across dashboards — and **dashboards**, which pin exact pipeline versions as sources, map their results onto visualization inputs, and arrange visualizations, groups, actions and
@@ -102,15 +102,16 @@ each as `{field: [values]}` (§2.1.2).
 
 - **`chart`** — the chart document v1 (`renderer.version` `"1"`; #860, design record 2026-11-06 §4). Its contract is
   the JSON Schema the product serves, public and unauthenticated:
-  `GET /schemas/chart/1/<family>.schema.json` — `bar`, `line`, `area` and `scatter` — each of which `allOf`s
+  `GET /schemas/chart/1/<family>.schema.json` — `bar`, `line`, `area`, `scatter`, `pie`, `combo`, `heatmap`, `histogram`, `box`, `waterfall`, `funnel`, `gauge`, `sparkline`, `radar` and `treemap` — each of which `allOf`s
   `/schemas/chart/1/skeleton.schema.json` ([Auth §8.3](auth.md)); the save judges a document by the file its
   `config.mark.type` names. The served
   bytes ARE the save path's schema; where this text and the schema disagree, the schema wins. `config` is one family's
-  configuration; v1 has the bar, line, area and scatter families. The bar family:
+  configuration; v1 has the bar, line, area, scatter, pie, combo, heatmap, histogram, box, waterfall, funnel, gauge, sparkline, radar and treemap families. The bar family:
   `{title?: {text, subtitle?}, mark: {type: "bar", labels?: "none" | "values"}, encoding: {x, y, color?, tooltip?}}`. One of
   `x`/`y` is the band — `type` `nominal`, `ordinal` or `temporal`, `sort` required (`ascending`, `descending`, by the
   category's total `y`/`-y`/`x`/`-x`, `null` for input order, or an explicit list) — and the other the value —
   `type: "quantitative"`, `aggregate` required (`sum`, `mean`, `min`, `max`, or `count`, which takes no field).
+  A `count` value axis on a linear scale marks whole numbers only (0, 1, 2 …), also inside a `scale.domain` whose two ends are whole numbers; a `scale.domain` with an end that is not a whole number is drawn as written, a log scale keeps its own ticks, and a `normalize` share keeps its percent ticks.
   `y` quantitative draws vertical bars, `x` quantitative horizontal ones. `color` has two forms, chosen by its
   `type`. As a **series** (`nominal` or `ordinal`) it names the series column, and then the value's `stack` is
   required: `"zero"` stacked, `"normalize"` (shares; `percent` format) or `null` grouped.
@@ -146,13 +147,25 @@ each as `{field: [values]}` (§2.1.2).
   plain text: no control characters, at most 200 characters, `<` and `>` drawn as text. The objects are closed: no
   theme, colour, font, size, URL or library option — the host's tokens style the chart (§6.3).
 
+  **Category-axis density (#1117).** At render a picture whose occupied category bands run out of room refuses the
+  draw: when a mark's final category-band allocation — after grouping and gaps, before coordinate rounding — is under
+  one CSS pixel, the engine refuses with `chart.rule.category-density`, naming the displayed axis, the number of
+  categories and the number of groups sharing the slot ("Too many categories to draw along the x-axis (20,000
+  categories, 8 groups). Widen the frame or aggregate in the query."). A grouped bar's allocation is its post-gap
+  width, a stack's its group width, a line's or an area's its band step (a continuous position axis is excluded), a
+  box's and a waterfall's their bar width, a combo's each visible bar layer's split width and a heatmap's each axis's
+  cell independently. Exactly one pixel passes, and the same document draws in a larger frame; the row and mark caps
+  are judged first. This is a rendering refusal, not a save rule: ordinary save validation is unchanged.
+
   **Line and area (#989).** A line draws one line per series; an area fills each series down to zero, or stacks it
   on the series below. `{title?, mark: {type: "line", curve?, points?, labels?} | {type: "area", curve?},
   encoding: {x, y, color?, tooltip?}}`. `y` is the value (as the bar's); `x` is either a band (`nominal` or
   `ordinal`, as the bar's) or a **position** — `{field, type: "quantitative" | "temporal", title?, format?, unit?,
   scale?, axis?}`, a continuous axis. A temporal `x` has ONE form, the position: a `temporal` band is refused on line
   and area by the schema. A temporal position takes `date`, `month`, `year` or `datetime` (UTC) and no `scale` or
-  `unit`; a quantitative position takes a number format. `curve` is `smooth` (the default: the curve never leaves
+  `unit`; a quantitative position takes a number format. Its `unit` follows the x axis title (`Distance (km)`;
+  `title: null` writes neither title nor unit) and the tooltip's x value (`5 km`), never a tick.
+  `curve` is `smooth` (the default: the curve never leaves
   the range of the two points it joins), `step` or `linear`; `points` is `end` (the default: a dot on each line's last
   point), `markers` or `none`; `labels` is `none` (the default) or `last` (the last point's value at the line's end).
   A null value is a gap. With 2 to 4 series and no `legend` written, the series' names are written at the lines'
@@ -180,27 +193,233 @@ each as `{field: [values]}` (§2.1.2).
   after the value on the card, never on a tick. At most 1,000 rows drawn (`chart.too_many_marks` above); aggregate in
   the query when there are more.
 
+  **Pie and donut (#1068).** Parts of a whole, one slice per series value: `{title?, mark: {type: "pie",
+  inner?, labels?, max_slices?}, encoding: {theta, color}}`. `theta` is one value (`type: "quantitative"`,
+  `aggregate` required, `field` except under `count`, optional `format` and `unit`); `color` is a series
+  (`field`, `type: "nominal" | "ordinal"`, `sort`, optional `legend`). No axes, scales, stack, `fields`, channel
+  titles or authored tooltip. `inner` ranges from 0 to 0.8 (default 0.6, a ring; 0 a disc); `labels` is `none`,
+  `percent` (default, whole percentages rounded half-even), or `value`; `max_slices` is 2 to 8 (default 8).
+  Slices start at 12 o'clock and run clockwise in series order. When there are too many, the greatest
+  `max_slices - 1` aggregates stay (ties keep the earlier slice), in series order, and the smallest parts sum
+  into Other, drawn last with the next colour; the limit counts Other. Null categories are dropped with one
+  `chart.rule.null-category`; null aggregates are gaps, non-finite aggregates or sums give one
+  `chart.rule.non-finite` (an overflowing total leaves no data); a negative aggregate refuses the chart with
+  `chart.rule.negative-part`. Zero slices keep their legend entry but draw no mark. Slices under 0.02° have
+  no mark or lookup entry, but remain in the shown total used by every percentage and the hole's total.
+  Labels appear only inside a slice where they fit, never at minimal; the hole shows the shown total and
+  unit only where they fit, never at minimal. Two or more series have a switch legend; switching a slice off
+  re-proportions the remaining slices without changing their colours. At most eight slices are drawn.
+  The card heads with the chart title, then one row: the slice name and its value with unit and finer share.
+
+  **Combo (#1069).** Use an amount beside a rate on one category band: `{mark: {type: "combo"},
+  encoding: {x, layers, tooltip?}}`. Required `x` is a band; `layers` holds two to four closed objects
+  `{mark: "bar" | "line" | "area" | "point", y, axis?: "left" | "right", title?}`. Each `y` is one
+  numeric value with an aggregate, optional title, unit, format and scale; no `fields`, stacking or colour channel.
+  At least one layer uses the left axis (the default). Each axis has at most one authored scale and one format,
+  inherited by all its layers, including when the declaring layer is hidden. An axis with a bar or area is linear,
+  includes zero, refuses `zero: false` and requires an authored domain to contain zero. Line/point-only axes may
+  use log or a raised domain. The first explicit y title names its axis. Empty layers do not extend the axis;
+  hiding the last populated layer retains its range. Bars draw behind areas, lines and points; layer order sets
+  colours, legend keys and card rows. Every line point has a dot; an area has its end dot. A legend switch hides
+  that layer. The crosshair card heads with the category, then each visible non-null layer and its unit; a pointer
+  inside a bar selects the bar layer (unless within a dot's reach) and its row is kept when space is short.
+  Limits: 10,000 input rows, 1,000 bars or points per layer; line and area layers are thinned by their own caps.
+
+  **Heatmap (#1070).** A measure over two categories: `{title?, mark: {type: "heatmap", labels?: "none" | "values"},
+  encoding: {x, y, color}}`. Both `x` and `y` are bands (`nominal`, `ordinal` or `temporal`), each with a required
+  `sort`: `null` preserves first appearance among rows with non-null categories; `ascending`, `descending` or a list
+  sets an order. The first y is at the top. `sort: "y"` and `"-y"`, `axis`, `encoding.title`, `tooltip` and a shade
+  `unit` are refused. Put a chart title at `config.title`. Required `color` is a quantitative shade over one field,
+  with `aggregate: "sum" | "mean" | "min" | "max" | "count"`, `scale: "sequential" | "diverging"`, optional `mid`
+  on diverging (default 0), and `legend` at top (default), bottom, left, right or `null` for none. The legend has seven
+  colour steps and the scale's two end values; nothing is switched off.
+
+  Rows sharing the typed x and y pair form one cell, aggregated over non-null shade values. A missing pair or an
+  all-null group is empty under every aggregate, including count; zero is a cell. Null x or y drops a row with one
+  `chart.rule.null-category` warning; a non-finite aggregate drops a cell with one `chart.rule.non-finite` warning.
+  All cells absent means no data. At most 1,000 cells and 20,000 input rows; aggregate in the query above those limits.
+  `labels` defaults to `none`; `values` writes each cell's formatted value when it fits, using the higher-contrast
+  on-fill ink, at full and compact levels. Minimal draws cells only.
+
+  A cell's whole slot, gap included, opens its card: heading `y, x`, then one row naming the shade field and its
+  aggregated value, with a ring in the cell's colour. Empty slots have no card (at domains too dense for their frame,
+  rounded or floored boxes can overlap; the last containing box wins). Left/Right walk a row, Up/Down the nearest
+  cell in the adjacent occupied row, Home/End the row's ends, skipping empty cells. Right at a row's end can reach a
+  shortened text; Left from the first shortened text returns to the first row's last cell.
+
+  **Histogram (#1071).** The distribution of one numeric column: `{title?, mark: {type: "histogram", bins?}, encoding: {x, y, color?}}`. Required `x` is a quantitative position (field, optional title, format, unit and axis grid). Required `y` is only `{aggregate: "count" | "share"}`, with no field. Optional `color` is a nominal or ordinal series with a sort. A temporal or nominal x is refused. Every explicit x.scale (linear, domain or log) is refused: the bins' edges alone set the horizontal range. A shade color, authored tooltip, value labels and unequal-width bins are refused.
+
+  Null series and null x rows are dropped with one `chart.rule.null-category` and `chart.rule.null-position` warning respectively; non-finite x values give one `chart.rule.non-finite`. Numeric text is read as a number. No counted rows means no data. By default the target is Sturges' ceil(log2(rows)) + 1, bounded to 5–50. An integer `bins` from 5 to 50 overrides the target. Nice edges may give fewer bins; the last bin includes its upper edge. All series set the edges, including hidden ones. Count ticks are whole numbers; share divides by all shown rows. At most 20,000 rows, eight series and 50 bins; nothing is thinned. `mark_count` counts drawn series/bin segments.
+
+  Bins have gaps and stack in series order, rounding only the outermost segment. The card heads with “from … to …”, with the unit after each edge, then each shown series' count or share, top first; the hovered row is kept when space is short. The full bin interval, gap included, is a pointer target. Left/Right walk nonempty bins in a series, Up/Down adjacent drawn series, Home/End the series' ends. Switches hide series and refit the count axis without moving the edges or changing colours. With no drawn switch (minimal size or a null legend), hidden ids are ignored.
+
+  **Box (#1072).** The spread of one number in each category: `{title?, mark: {type: "box",
+  outliers?: "none" | "points"}, encoding: {x?, y}}`. `x` is an optional band (nominal, ordinal or temporal),
+  with required `sort` (ascending, descending, null or an explicit list). Without `x`, one box is named after
+  the `y` field. `y` is one quantitative position (`field`, optional format, unit, title, axis and scale),
+  without aggregation. No color, fields or authored tooltip. A null category drops its row with one
+  `chart.rule.null-category`; a null value is a gap, a non-finite value is dropped with one
+  `chart.rule.non-finite`, and a nonpositive value on a log scale with one `chart.rule.log-nonpositive`.
+  Categories with no values left draw nothing; all absent means no data.
+
+  Each box shows type-7 linearly interpolated quartiles and median. Whiskers end at the lowest and highest
+  values inside the inclusive fences 1.5 times the quartile range beyond each quartile. Beyond them,
+  `outliers: "points"` (default) draws at most 200 points per box, the farthest first; the card counts all of
+  them. `none` draws no points and fits the value axis to the whiskers. Exact columns retain exact statistics.
+  An authored domain holds coordinates to its edges without changing card values. At most 50 boxes and
+  1,000 drawn outside points across them; above either, `chart.too_many_marks` refuses the chart.
+  `mark_count` counts boxes. One series has no legend. The card heads with the category, then Highest inside,
+  Upper quarter, Middle, Lower quarter, Lowest inside and Outside points when nonzero; Middle is kept in a small
+  card. The pointer on an outside point leads with This point. Left/Right walk boxes, Home/End their ends;
+  Up/Down stay. Left stays at the first box. Right after the last box reaches the first shortened-text
+  target, showing its full label, when one exists; otherwise it stays at the last box.
+  Outside points are pointer targets only.
+
+  **Waterfall (#1073).** Each bar starts where the previous ended. Required `x` is a band (`sort: null`
+  keeps first appearance; ascending, descending or an explicit list are also admitted, never by value).
+  Required `y` is one quantitative value with `aggregate`; no `fields`, `stack`, `color` or `tooltip`.
+  `mark.total` is `end` (default) or `none`; `mark.labels` is `values` (default) or `none`.
+  Repeated categories form one aggregate step. Null categories are dropped with one `chart.rule.null-category`;
+  all-null measures drop silently; zero steps keep their bars. A non-finite aggregate is dropped; a running level
+  beyond float64 ends the sequence before that step, suppresses the total and raises one `chart.rule.non-finite`.
+  The opening and total stand on zero in the total colour; rises and falls use the positive and negative theme
+  colours, with thin connectors. Labels show each step's own short value with unit only when they fit the bar
+  plus 6 px, the plot and earlier labels. The axis always holds zero; log and `zero: false` are refused.
+  An authored domain clamps drawing, preserving card values. At most 50 bars, including the total, counted
+  before an overflow cut. The three legend keys explain colours and never hide bars. A rise/fall card heads
+  with the category, then Increase/Decrease and Running total; opening/total cards have one row.
+
+  **Funnel (#1074).** `mark.type: "funnel"` draws up to twelve stages top to bottom as centred rounded bars
+  in series 1, with no legend. Required channels: `stage: {field, type: "nominal" | "ordinal", sort}` and
+  `value: {field?, type: "quantitative", aggregate, title?, format?, unit?}`. `count` needs no field.
+  Stage sort is ascending, descending, null (input order), or an explicit list. Temporal stages, stage title/axis,
+  value fields/stack/scale/axis, x/y/color/tooltip and unknown mark keys are refused by the schema.
+  Rows sharing a stage aggregate; null stage names are omitted with one `chart.rule.null-category`, all-null
+  aggregates silently omitted, non-finite aggregates omitted with one `chart.rule.non-finite`. A negative
+  aggregate refuses the whole chart; zero remains a stage. Thirteen stages refuse with `chart.too_many_marks`.
+  Every width is `max(min(6, full), full × (value / largest))`, where full is the span between names and shares;
+  when all stages are zero they all take the least width. Names are cut to the smaller of 12 em and half the plot.
+  `mark.labels` chooses `"percent_of_first"` (default), `"percent_of_previous"`, or `"value"` (no share).
+  Shares round to a whole percent; a nonzero share rounded to zero reads `<1%`. A zero denominator has no
+  share text or card row. A quotient beyond the number range has neither and warns `chart.rule.non-finite`;
+  a positive quotient too small to be a number reads `<1%` on the picture and card. Wide shares remain in the card.
+  Values sit inside bars with 12 px spare width, otherwise after them if room holds them, otherwise in the card.
+  At minimal size only bars remain; short rows suppress text. The card heads with the uncut stage name, then
+  its value (named by the value title), Of the first step, and Of the step before where defined; the value is kept
+  when the card shrinks. There is one pointer target across each whole row, including its name and share.
+
+  **Gauge (#1075).** One aggregate against a required range: `{title?, mark: {type: "gauge", target?,
+  bands?: [{to, tone}]}, encoding: {value}}`. `value` is quantitative, with required `aggregate` (`sum`,
+  `mean`, `min`, `max`, `count`) and `scale: {domain: [lo, hi]}`; `field` is required except for `count`.
+  Optional `format` and `unit`; no `fields`, `stack`, channel title, axis, `color` or authored tooltip.
+  The 240° arc is open at the bottom, in series 1, over a faint track. An out-of-range value is drawn at
+  the end, with its true number in the centre and card. Null aggregates and empty data draw no arc.
+  Non-finite aggregates or an overflowing domain span draw no data and warn once (`chart.rule.non-finite`).
+  Up to four bands use `good`, `warn` or `bad`, reading Good, Watch or Bad. Their ring follows the document's
+  order, from the greatest previous `to` to this `to`, clipped to the domain; empty intervals are skipped.
+  Bands may stop short of the end. The first band whose `to` is at least the clamped value supplies the
+  word below the number: a border belongs to the lower band. A target draws a line at its clamped value.
+  The save refuses a band whose `to` is not above the scale's low end and at most its high end, a `to` not
+  greater than every earlier `to` inside the domain, and a `target` outside the domain. Bands that stop short
+  of the end are valid: a value past the last `to` has no zone and no word. The legend is keys only, including
+  Target even without bands: no switches or keyboard stops.
+  At small frames the ring and target drop if their fitted radius would be below 16 px; minimal has no text.
+  The card heads with the chart title and rows Now, optional Target, then every band's word and `to` value,
+  units once per value; a reduced card keeps Now. The pointer finds it over the arc's picture box and the
+  full drawn end labels, bounded by the plot. One semantic mark, not a measured cap.
+
+  **Radar (#1077).** Compare series on 3 to 12 category axes, clockwise from 12 o'clock, using one
+  radial scale from zero: `{title?, mark: {type: "radar", fill?: boolean}, encoding: {theta, r, color?}}`.
+  `theta` is a band (`field`, nominal/ordinal/temporal `type`, required `sort`: null, ascending,
+  descending or explicit list; optional temporal `format`). `r` is one value (`aggregate`, `field`
+  except with count, optional `format` and `unit`). `color` is an optional series with required `sort`
+  and optional `legend` (top, bottom, left, right, or null). No channel title, axis, wide `fields`,
+  stack, authored scale or tooltip. Use a bar for more axes or series, or negative values.
+  Rows aggregate per (axis, series). Null axes or series are skipped with one `chart.rule.null-category`;
+  null cells have no point, and non-finite aggregates are omitted with one `chart.rule.non-finite`.
+  An all-null axis remains a spoke. Missing points join their neighbours. Three or more points have
+  a polygon fill at 14% and an outline; two have a line; one has its dot. `fill: false` removes fills.
+  The model refuses, in order: a negative aggregate (including hidden series), `chart.rule.negative-part`
+  — “This chart cannot show negative values.”; over six series, `chart.too_many_series`
+  — “Too many series to draw (N, the limit is 6). Group the smaller ones in the query.”; fewer than
+  three or over twelve axes, `chart.rule.radar-axes` — “A radar needs 3 to 12 axes, and this one has N.”
+  No axes or no non-null cells is no data. The semantic cap is 72 points (not measured), unreachable
+  beyond those earlier refusals; the shared 20,000-row cap applies before aggregation.
+  A switch legend appears for multiple series. Hidden series keep their colours and entries; the rings
+  refit to visible values. At minimal, all series draw without a legend. The card heads with the axis
+  and lists visible series with a value there, in data order; the hovered row is bold and kept when
+  space is short. There are no value labels.
+
+  **Treemap (#1078).** A whole broken into nested parts by size: `{title?, mark: {type: "treemap",
+  labels?: "none" | "names" | "names_values"}, encoding: {path, size, color?}}`. `path` is one to three
+  `{field}` levels, each a non-null column; numeric levels use their plain string as the name. `size` is
+  one quantitative value with required `aggregate` (`sum`, `mean`, `min`, `max`, `count`), `field` except
+  for count, optional `format` and `unit`. No axes, scales, stack, `fields`, channel titles or authored tooltip.
+  Rows sharing a typed path form a leaf; with series colour, each distinct colour value splits that path.
+  Null path or series values are left out with one `chart.rule.null-category`; all-null measures silently
+  leave no leaf. Non-finite aggregates are left out with one `chart.rule.non-finite`. A negative aggregate
+  refuses the whole chart (`chart.rule.negative-part`: "This chart cannot show negative values."). Zero
+  leaves keep their series and colour but draw no cell; all zero or absent leaves mean no data.
+
+  Nested squarified rectangles run largest first, ties by name, with no headings or inset between levels.
+  Neighbouring cells have the theme gap. Every positive leaf keeps at least a one-pixel cell; in dense small
+  frames these can overlap and consume the gap. ArrowRight reaches every leaf even when pointer space is shared.
+  Without `color`, the first level's values supply series colours in first-appearance order. A series `color`
+  (`field`, `type: "nominal" | "ordinal"`, `sort`, optional `legend`) colours leaves by that field; a shade
+  (`field`, `type: "quantitative"`, `aggregate`, sequential or diverging `scale`, optional `mid`, `legend`)
+  colours each leaf by its aggregate of that measure. A null shade has the faint grid colour. At most eight
+  series and 500 positive leaves, inherited rather than measured here; 20,000 input rows as for other types.
+  The series legend explains colours and never switches or takes keyboard focus; shade shows the scale legend.
+
+  `labels` defaults to `names_values`: whole names and formatted values with unit, only when each fits its cell
+  with the specified room; `names` omits values, `none` omits both. Minimal has no labels. A cell's card heads
+  with the levels above it joined by ` / ` (no heading with one level), then the leaf's name and value, then
+  Share of all and the true percentage across positive leaves. The layout floor never changes that share;
+  a positive ratio that underflows reads `<1%`. A reduced card keeps the value row. Hover or focus rings the
+  drawn cell and dims other series. Clear gaps have no target; overlapping cells give the last containing box.
+  Left/Right walk all cells in layout order, Home/End their ends, Up/Down stay. Right after the last cell
+  reaches shortened text if present, otherwise stays.
+
+  **Sparkline (#1076).** One measure over ordered `x`, without axes, title or legend at any size:
+  `{mark: {type: "sparkline", last?: "none" | "dot" | "value", fill?: boolean}, encoding: {x, y}}`.
+  `x` is the line's band or position, without `title`, `axis` or `scale`; `y` is one value, without
+  `fields`, `stack`, `title` or `axis`. There is no `color` or `tooltip` channel. Defaults are `last: value`
+  and `fill: true`: a fade under the line, an end dot and the last value after it. `dot` omits the text;
+  `none` omits both. A null y is a gap; a null x or non-finite value is not a point, with one warning per kind.
+  Rows at the same x aggregate by y's aggregate. Marks count the non-null points.
+  The first and last non-null points span the plot's edges; one point sits at the right edge, without a line.
+  The value scale spans the data's lowest to highest; a flat series sits at the middle. An authored domain
+  is used exactly, `zero: true` includes zero, and a log scale uses the line's scale (values at or below zero
+  are not drawn). The last value is written only when the frame is one text line high and the line retains
+  at least half the frame width after the value and its gap. The dot remains at every size, smaller when
+  the frame cannot hold the theme's dot. The value starts clear of the dot's ring.
+  A value's unit follows the value; a number x's unit follows x in the card heading, nowhere else.
+  The crosshair follows the nearest x, or the point selected by the arrow keys. Its card shows that x,
+  the selected value, Last, Highest and Lowest; a reduced card keeps the selected value. Inherited limits:
+  10,000 rows, 2,000 points in full and then thinned (not measured for sparkline); thinning preserves gaps
+  and each pixel column's first, lowest, highest and last point.
+
   **On every family's shapes, except where an item names its families (#989):**
   - `y.fields`, on bar, line and area only (the bar's value channel likewise): 2 to 8 `{field, title?, unit?}`, each
     field a series in the list's order; it replaces `field`, and `color` is then refused (the fields are the series).
-    With `aggregate: "count"` neither is written. Scatter's `y` is a position: one `field`, no `fields`, no
+    With `aggregate: "count"` neither is written. Scatter's and a box's `y` are positions: one `field`, no `fields`, no
     `aggregate`.
   - `unit`: at most 16 characters, written after a value (`3.7K kWh`); on the value, on a field entry, on a
-    quantitative position (scatter's `x` and `y` among them) and on a tooltip detail.
-  - `encoding.tooltip`: at most 6 details `{field, title?, format?, unit?}`, carried on each mark for the tooltip to
-    show.
-  - `scale: {domain?, type?: "linear" | "log", zero?}` on the value and on a quantitative position. `zero: true`
-    makes the axis hold zero; a bar's and an area's value always holds it (`zero: false` is refused by their
-    schema), a line's does not by default, nor either axis of a scatter. `type: "log"` is admitted on an unstacked bar,
-    on a line and on both axes of a scatter; a value at or below zero is then not drawn (`chart.rule.log-nonpositive`,
+    quantitative position (scatter's `x` and `y`, and a box's `y`, among them) on a pie's `theta`, on a radar's `r`, and on a tooltip detail.
+    On a sparkline it follows only values and the card's number x. On a value axis or a number axis it also follows that axis's title, never a tick.
+  - `encoding.tooltip` (bar, line, area, scatter and combo only): at most 6 details `{field, title?, format?, unit?}`, carried on each mark for the tooltip to
+    show (not on a funnel or gauge; not on a treemap or radar: their cards are the type's own).
+  - `scale: {domain?, type?: "linear" | "log", zero?}` (not on a pie, a histogram's x, a sparkline's x or a radar's r) on the value and on a quantitative position (not on a funnel's value or a treemap's `size`; a gauge requires only `{domain: [lo, hi]}`). `zero: true`
+    makes the axis hold zero; a bar's, an area's and a waterfall's value always holds it (`zero: false` is refused by their
+    schema), a line's does not by default, nor either axis of a scatter nor a box's value. `type: "log"` is admitted on an unstacked bar,
+    on a line or a sparkline's value, on both axes of a scatter and on a box's value; a value at or below zero is then not drawn (`chart.rule.log-nonpositive`,
     §6.1). A shape inside a layer object is judged by that layer's mark (bar and area hold zero, line and point do
     not; log is refused on an area), any other by the chart's family.
 
-  **The skeleton's shapes (#1050):** `shade` (above) and three shapes used by types that come later: `size`
+  **The skeleton's shapes (#1050):** `shade` (above) and the other channel shapes: `size`
   `{field, range?}` (a mark's diameter by a numeric field, `range` two numbers from 4 to 64, increasing:
   `chart.size.range_invalid`), `count` `{aggregate: "count" | "share"}` (no field) and `level` `{field}` (a column
-  that is not nullable: `chart.category.nullable`). Scatter uses `size` (#1062); no family's schema uses `count` or
-  `level` yet.
+  that is not nullable: `chart.category.nullable`). Scatter uses `size` (#1062), treemap uses `level` (#1078); no family's schema uses `count` yet.
 
   The save judges a chart in two layers, in order; a document that fails one is not judged by the next. Each
   refusal is `visualization.validation.config_schema_invalid` with `details.renderer` `chart`, and its message never
@@ -223,10 +442,13 @@ each as `{field: [values]}` (§2.1.2).
   | `chart.category.type_mismatch` | save rules | a `temporal` band or position on a column that is not DATE or TIMESTAMP |
   | `chart.category.nullable` / `chart.color.nullable` | save rules | a nullable band or `level` / series column |
   | `chart.scale.domain_normalize` / `chart.scale.domain_invalid` | save rules | a `scale.domain` on a normalized stack / not increasing or not finite, or without zero where the axis holds zero (a bar's or an area's value, or `zero: true`) |
-  | `chart.scale.log_unsupported` | save rules | `scale.type: "log"` on an area, on a stacked or normalized value, or beside `scale.zero` (fix: a linear scale, or an unstacked bar, a line or a scatter) |
+  | `chart.scale.log_unsupported` | save rules | `scale.type: "log"` on an area or waterfall, on a stacked or normalized value, or beside `scale.zero` (fix: a linear scale, or an unstacked bar, a line, a sparkline or a scatter) |
   | `chart.scale.domain_log` | save rules | a log scale whose `domain` is not greater than 0, increasing and finite |
   | `chart.shade.mid_invalid` | save rules | a `shade`'s `mid` that is not a finite number (`1e400` reads as infinity) |
   | `chart.size.range_invalid` | save rules | a `size`'s `range` that is not increasing |
+  | `chart.bands.outside_domain` | save rules | a band's `to` not above the scale's low end and at most its high end (`1e400` reads as infinity; an end at the low end covers no span) |
+  | `chart.bands.not_ascending` | save rules | a band's `to` not greater than every earlier band's `to` inside the domain (equal included) |
+  | `chart.target.outside_domain` | save rules | a `target` below the scale's low end or above its high end (an end is allowed) |
   | `chart.format.normalize_percent` / `chart.format.currency_unknown` | save rules | a normalized stack whose format is not `percent` / an unknown currency code |
   | `chart.bindings.mismatch` | save rules | `bindings` present and not the derived map |
 
@@ -865,8 +1087,8 @@ drawn by the datapipelines client library"; the message never echoes the host's 
 
 While drawing, a chart publishes render warnings — `{ scope: "render", severity: "warning", code, name, refreshId }`,
 each code once per occurrence per refresh, superseded by the next refresh's frame: `chart.rule.null-category` (rows
-with a null category or series were left out), `chart.rule.non-finite` (a value too large to draw was left out),
-`chart.rule.null-position` (rows of a line or an area whose position is null, is a time that cannot be read or is not
+with a null category or series were left out), `chart.rule.non-finite` (a value too large to draw was left out; a gauge also uses it for an overflowing domain span),
+`chart.rule.negative-part` (a pie, funnel or treemap with a negative aggregate): "This chart cannot show negative values."; `chart.rule.null-position` (rows of a line, an area or a sparkline whose position is null, is a time that cannot be read or is not
 a finite number were left out), `chart.rule.log-nonpositive` (on a log axis of any chart type a value at or below
 zero was not drawn), `chart.frame-too-small`, `chart.text.width-missing`, and `chart.token-refused` — once per
 refused token, naming it — when the page's value of a `--chart-*` token is not one that token may hold and its
@@ -1030,7 +1252,8 @@ renderer shows the resolved value" for this case only).
     point. On a scatter the point nearest the pointer within 24 px gets a ring in its colour and a card: the series
     as its heading when coloured by series, then the x and the y rows (the y row with the point's key), then the size
     and the shade rows where the chart has them, then its detail fields; of two points at one place the pointer shows
-    the first, and the keys reach each in the rows' order.
+    the first, and the keys reach each in the rows' order. On a pie the held slice moves outward by 5 px,
+    with its own card; the hole and the outside hold no slice.
   - **The card shows what fits (look contract L8).** The card is drawn inside the picture, beside the pointer
     (right and above, flipped to the other side when it would cross the frame, else clamped to it). When the whole
     card does not fit, it keeps the hovered series first, then as many rows as fit, and ends with "+n more"; when
@@ -1050,7 +1273,9 @@ renderer shows the resolved value" for this case only).
     and the card; leaving the chart clears both. After a redraw the ring stays on the same mark, entry or text when
     it is still drawn. On a scatter each point is a row of its own, in the data's order (#1062): Up and Down walk the
     points (two at one place are each reached), Left, Home and End stay on the point, and Right goes on as past a
-    series' last mark.
+    series' last mark. On a pie Left and Right walk the slices, Home and End reach the first and last,
+    and Up and Down stay on the slice. On a funnel each stage is a row of its own: Up and Down walk the stages, Left, Home and End stay, and Right goes on as past a series' last mark.
+
   - **Motion.** The dimming fades over `--chart-ease`; under `prefers-reduced-motion` it does not fade.
 - **Table.** `columns[]` (`label`, `values` — the path the binding fills, `format`, `align`),
   `page_size` capping the rows. Every cell is `textContent`.
@@ -1059,6 +1284,12 @@ renderer shows the resolved value" for this case only).
   and an optional `comparison` bound through the same map. A KPI has no label of its own: the card heading
   titles it (the occurrence's `presentation.title`, else the pinned visualization's `display_name`).
   `comparison.label` names the comparison line. A zero renders — a zero is a value, not `no-data`.
+
+On a waterfall a bar's card heads with its category, then Increase or Decrease with its value and
+Running total; the opening and total have one row. Left/Right walk the bars, Home/End go to the first/last,
+and Up/Down stay on the bar. Right from the last bar selects the first shortened text when present
+and otherwise stays on that bar; Left from the first shortened text returns to the last bar.
+Every bar has keyboard row 0; the legend is a key only.
 
 ### 6.4 The chart engine on the page
 
@@ -1449,10 +1680,25 @@ change (#426). The templates workspace adopts the helper after #398's rework lan
 
 | Date | Version | Author | Change |
 |---|---|---|---|
-| 2026-11-29 | v0.88 | 1126 (#1126, the KPI card's currency) | **§2.1.2:** a KPI's `format` gains `currency(XXX)` — three capital letters, an ISO 4217 code the server knows, the chart's form — refused at save at `format` when the code is unknown, naming the code; the bare `currency` stays valid and keeps meaning `currency(USD)` for older documents. **§6.3:** the KPI card reads the code from the format and passes `{ style: "currency", currency }` to the formatter hook, with the bare word's US-dollar meaning in one named constant. No route, tool or permission row. |
-| 2026-11-28 | v0.87 | 1127 (#1127, the error reference) | **§5.9:** the error reference — one served document (`dashboards-errors`, the agent skill's) collecting every 400+ answer of the four runtime routes, the stream's failure frames, the client library's own codes and the reference relay's codes, with status, `details` members, both texts and the handling per code; guarded both directions by `DashboardErrorReferenceE2eTest` (the walk) and `DashboardErrorReferenceCoverageTest` (the backward scan). No route, tool or permission row. |
-| 2026-11-26 | v0.86 | 1123 (#1123, the client's host hooks) | **§5.3:** the served `timeouts` carries `heartbeat_seconds` for the stall watchdog. **§6.1:** the `host` option and its member table; `options.onStreamEvent` and `options.parameterLockSeconds` documented as not hooks. **§6.5:** relay mode's default `credentials` is `same-origin` (`host.credentials` may choose `include`/`omit`), with the forged-request note. **§6.6:** the codes `transport.stalled`, `transport.bad_answer`, `host.hook_failed`, `host.header_refused`, `host.session_ended` and the members `retryAfterSeconds`, `sessionEnded`, `userMessage`; relay mode shows the person's text or a fixed sentence while session mode keeps each path's own text; a 401 suspends; dispose/pagehide aborts use `keepalive`; the chart engine's text does not follow the hooks. No route, tool or permission row. |
-| 2026-11-26 | v0.85 | 1119 (#1119, the reference relay) | **§6.5:** the reference proxy follows the relay document's rules (R1–R25 and, for the client's files, S1–S6): its own `proxy.*` envelopes for a bad path, a missing sign-in, an over-limit body and a failed or late upstream; the stream and no-store answer headers; a bounded body and memory; the upstream closed when the browser leaves; and the client's public files served behind `RELAY_CLIENT_FILES=on` with no key. No route, tool or permission row. |
+| 2026-11-29 | v0.103 | 1126 (#1126, the KPI card's currency) | **§2.1.2:** a KPI's `format` gains `currency(XXX)` — three capital letters, an ISO 4217 code the server knows, the chart's form — refused at save at `format` when the code is unknown, naming the code; the bare `currency` stays valid and keeps meaning `currency(USD)` for older documents. **§6.3:** the KPI card reads the code from the format and passes `{ style: "currency", currency }` to the formatter hook, with the bare word's US-dollar meaning in one named constant. No route, tool or permission row. |
+| 2026-11-28 | v0.102 | 1127 (#1127, the error reference) | **§5.9:** the error reference — one served document (`dashboards-errors`, the agent skill's) collecting every 400+ answer of the four runtime routes, the stream's failure frames, the client library's own codes and the reference relay's codes, with status, `details` members, both texts and the handling per code; guarded both directions by `DashboardErrorReferenceE2eTest` (the walk) and `DashboardErrorReferenceCoverageTest` (the backward scan). No route, tool or permission row. |
+| 2026-11-26 | v0.101 | 1123 (#1123, the client's host hooks) | **§5.3:** the served `timeouts` carries `heartbeat_seconds` for the stall watchdog. **§6.1:** the `host` option and its member table; `options.onStreamEvent` and `options.parameterLockSeconds` documented as not hooks. **§6.5:** relay mode's default `credentials` is `same-origin` (`host.credentials` may choose `include`/`omit`), with the forged-request note. **§6.6:** the codes `transport.stalled`, `transport.bad_answer`, `host.hook_failed`, `host.header_refused`, `host.session_ended` and the members `retryAfterSeconds`, `sessionEnded`, `userMessage`; relay mode shows the person's text or a fixed sentence while session mode keeps each path's own text; a 401 suspends; dispose/pagehide aborts use `keepalive`; the chart engine's text does not follow the hooks. No route, tool or permission row. |
+| 2026-11-26 | v0.100 | 1119 (#1119, the reference relay) | **§6.5:** the reference proxy follows the relay document's rules (R1–R25 and, for the client's files, S1–S6): its own `proxy.*` envelopes for a bad path, a missing sign-in, an over-limit body and a failed or late upstream; the stream and no-store answer headers; a bounded body and memory; the upstream closed when the browser leaves; and the client's public files served behind `RELAY_CLIENT_FILES=on` with no key. No route, tool or permission row. |
+| 2026-11-27 | v0.99 | 1117 (#1117) | **§2.1.2:** A chart whose occupied category-band marks run under one CSS pixel refuses the draw with `chart.rule.category-density` (axis, categories, groups), recoverable in a larger frame; the row and mark caps win. |
+| 2026-11-27 | v0.98 | 1103 (#1103) | **§2.1.2:** Refuse gauge bands outside the domain or not ascending and a target outside it at save; bands may stop short of the end. |
+| 2026-11-27 | v0.97 | 1077 (#1077) | Radar: category spokes, shared radial scale, polygons and selected-point cards. |
+| 2026-11-27 | v0.96 | 1076 (#1076) | Sparkline: one measure, bare frame, last-value fit and selected-point card. |
+| 2026-11-27 | v0.95 | 1071 (#1071) | **§2.1.2:** Histogram distributions, nice target bins, whole count ticks, share, cards and keyboard navigation. |
+| 2026-11-27 | v0.94 | 1069 (#1069) | **§2.1.2:** Combo layers, shared axis scales, per-layer caps, card and bar hover. |
+| 2026-11-27 | v0.93 | 1102 (#1102) — renumbered after #1094’s v0.92 | **§2.1.2:** Linear count value axes mark whole numbers, including domains with whole ends; fractional authored domains, log scales and normalized shares keep their ticks. |
+| 2026-11-26 | v0.92 | 1094 (#1094) | **§2.1.2:** A line or area's number x writes its unit after the axis title and the tooltip's x value, never a tick. |
+| 2026-11-26 | v0.91 | 1078 (#1078) | **§2.1.2:** Treemap channels, leaves, colours, caps, fitted labels, cards and keyboard access. |
+| 2026-11-26 | v0.90 | 1075 (#1075) | **§2.1.2:** Add gauge: one aggregate on a 240° arc, tone bands, target and key-only legend. |
+| 2026-11-26 | v0.89 | 1074 (#1074) | **§2.1.2, §6.1, §6.3:** Add funnel stages, labels, width and share rules, fixed twelve-stage cap, cards and keyboard navigation. |
+| 2026-11-26 | v0.88 | 1073 (#1073) | Add waterfall running changes, total, fitted labels and key-only legend. |
+| 2026-11-25 | v0.87 | 1072 (#1072) | Add box distributions and their fixed cards. |
+| 2026-11-24 | v0.86 | 1070 (#1070) | Add heatmap: two category axes, shaded cells, optional fitted value labels and a fixed card. |
+| 2026-11-24 | v0.85 | 1068 (#1068) | Add the pie family: parts of a whole, one value split by series, a ring or disc, at most eight slices. |
 | 2026-11-22 | v0.84 | 1062 (#1062, js-rendered T1) | **§2.1.2:** the scatter family (its schema file served beside the others): one point per row over two continuous positions, `y` quantitative only; `color` a series or a shade; `size` the bubble's diameter, its area following the value, from `range` (default `[6, 40]`); the rows not drawn and their three warnings; a row outside an authored domain drawn at the axis's end; log on both axes, `zero` false by default; the value axis refits on a switch, x does not; at most 1,000 rows drawn. The skeleton's `size` is used. **§6.3:** the scatter's card on hover (the nearest point within 24 px, a ring in its colour). No route, tool or permission row. |
 | 2026-11-22 | v0.83 | 1064 (#1064, js-rendered T13) | **§6:** an embedding host loads the runtime inside the client library. **§6.4:** the client library — `/js/datapipelines.js` (the engine's files in load order, then the manifest's five runtime files) and `/css/datapipelines.css` (the six sheets, the light theme among them), each source followed by one newline, joined by the application once per process and served under every script's rule; another theme loaded after it; the font files allow any origin. Decided by the js-rendered charts record (§4.11, O-10, §8 A6/A12) and the owner's ruling of 2026-11-21 (the light theme in the stylesheet). |
 | 2026-11-21 | v0.82 | 1053 (#1053, js-rendered G5) | **§2.1.2:** the bar's `shade` takes `scale: "diverging"`: `mid`, zero where left out; seven steps, the same distance from the middle on both sides reaching the same step, the farthest shade setting the reach of both arms; the legend's two numbers (the end a drawn shade stands at in its exact text, the other its mirror around the middle); no legend when an end is not finite. The engine's render refusal for a diverging scale is taken out; the look contract's thirteen tokens (waterfall, gauge tones, the two-sided ramp) are set in `app.css`. No route, tool or permission row. |

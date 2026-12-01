@@ -10,7 +10,7 @@ const R = engine();
 const ROWS = R.tables.cap("rows");
 const MARKS = R.tables.cap("bar.marks");
 const doc = (color) => ({ display_name: "c", config: { mark: { type: "bar" }, encoding: Object.assign({ x: { field: "k", type: "nominal", title: null }, y: { field: "v", type: "quantitative", aggregate: "sum", title: null } }, color ? { color: { field: "c", type: "nominal" } } : {}) } });
-const input = (columns, color) => ({ type: "bar", document: doc(color), columns, types: { k: "STRING", v: "DOUBLE", c: "STRING" }, frame: { w: 960, h: 540 }, theme: "light", measure: null, hidden: [] });
+const input = (columns, color, frame = [960, 540]) => ({ type: "bar", document: doc(color), columns, types: { k: "STRING", v: "DOUBLE", c: "STRING" }, frame: { w: frame[0], h: frame[1] }, theme: "light", measure: null, hidden: [] });
 
 /** n rows aggregating to `groups` categories. */
 function rows(n, groups) {
@@ -34,7 +34,7 @@ function counted(edit) {
 
 test("the cap table: every entry has a kind, a limit, a basis and a note; the bar and line-family needs are there", () => {
   const caps = R.tables.CAPS;
-  assert.deepEqual(Object.keys(caps).sort(), ["area.points", "area.rows", "bar.marks", "line.points", "line.rows", "rows", "scatter.marks", "series"]);
+  assert.deepEqual(Object.keys(caps).sort(), ["area.points", "area.rows", "bar.marks", "box.marks", "box.outliers", "box.outliers_each", "combo.layers", "combo.rows", "funnel.marks", "gauge.marks", "heatmap.marks", "histogram.marks", "line.points", "line.rows", "pie.marks", "radar.marks", "rows", "scatter.marks", "series", "sparkline.points", "sparkline.rows", "treemap.marks", "waterfall.marks"]);
   for (const [name, c] of Object.entries(caps)) {
     assert.ok(["row", "mark", "semantic"].includes(c.kind), name);
     assert.ok(Number.isInteger(c.limit) && c.limit > 0, name);
@@ -50,7 +50,7 @@ test("the cap table: every entry has a kind, a limit, a basis and a note; the ba
     ["area.points", 1000, "measured"],
     ["area.rows", 10000, "inherited"],
   ]);
-  assert.throws(() => R.tables.cap("pie.marks"), /no cap-table entry pie\.marks/);
+  assert.throws(() => R.tables.cap("not_a_type.marks"), /no cap-table entry not_a_type\.marks/);
 });
 
 test("exactly the row cap, aggregating to 60 marks, draws", () => {
@@ -84,14 +84,19 @@ test("5,000 groups all null is no-data, not a refusal", () => {
 });
 
 test("the mark cap: exactly the cap draws; one non-null cell over it is refused with chart.too_many_marks", () => {
-  const at = R.render(input(rows(MARKS, MARKS)));
+  // At 960 × 540 each of 1,000 bars gets 0.69 px, so the cap is drawn in a frame that gives each bar a whole pixel.
+  const at = R.render(input(rows(MARKS, MARKS), false, [1920, 540]));
   assert.equal(at.state, "rendered");
   assert.equal(at.summary.marks, MARKS);
+  // The same 1,000 bars at 960 × 540 refuse on category-axis density (#1117), not on the cap.
+  const dense = R.render(input(rows(MARKS, MARKS)));
+  assert.equal(dense.state, "refused");
+  assert.deepEqual(JSON.parse(JSON.stringify(dense.summary.refusal)), { code: "chart.rule.category-density", details: { axis: "x", categories: MARKS, groups: 1 } });
   const k = Array.from({ length: MARKS + 1 }, (_, i) => "g" + i), v = Array.from({ length: MARKS + 1 }, () => 1);
   const over = R.render(input({ k, v }));
   assert.equal(over.state, "refused");
   assert.deepEqual(JSON.parse(JSON.stringify(over.summary.refusal)), { code: "chart.too_many_marks", details: { marks: MARKS + 1, limit: MARKS } });
-  const nulls = R.render(input({ k: k.concat(["extra"]), v: v.slice(0, MARKS).concat([null, null]) }));
+  const nulls = R.render(input({ k: k.concat(["extra"]), v: v.slice(0, MARKS).concat([null, null]) }, false, [1920, 540]));
   assert.equal(nulls.state, "rendered", "a null cell is not a mark: 1,000 non-null of 1,002 groups draws");
 });
 
@@ -112,4 +117,17 @@ test("the refusal order: rows before series before marks", () => {
   assert.equal(R.render(input(many, true)).summary.refusal.code, "chart.too_many_rows");
   const seriesAndMarks = { k: Array.from({ length: 2000 }, (_, i) => "g" + i), c: Array.from({ length: 2000 }, (_, i) => "s" + (i % 9)), v: new Array(2000).fill(1) };
   assert.equal(R.render(input(seriesAndMarks, true)).summary.refusal.code, "chart.too_many_series");
+});
+
+test("radar's 72-point cap is semantic, fixed, not measured, and enforced on a 73-mark stand-in", () => {
+  const cap = R.tables.CAPS["radar.marks"];
+  assert.deepEqual([cap.kind, cap.limit, cap.basis, cap.unit], ["semantic", 72, "fixed", "points"]);
+  assert.match(cap.note, /not measured/); assert.match(cap.note, /§4\.5 row radar/);
+  const E = engine(s => {
+    const anchor = "function model(doc, columns, types) {";
+    assert.equal(s["types/radar.js"].split(anchor).length, 2);
+    s["types/radar.js"] = s["types/radar.js"].replace(anchor, anchor + ' return {series: [], markCount: 73, warnings: []};');
+  });
+  const i = input({ k: [], v: [] }); i.type = "radar"; i.document.config.mark.type = "radar";
+  assert.deepEqual(JSON.parse(JSON.stringify(E.render(i).summary.refusal)), { code: "chart.too_many_marks", details: { marks: 73, limit: 72 } });
 });

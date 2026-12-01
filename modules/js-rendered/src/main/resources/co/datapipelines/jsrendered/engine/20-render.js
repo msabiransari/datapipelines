@@ -46,8 +46,14 @@
     "chart.too_many_series": function (d) {
       return "Too many series to draw (" + d.series + ", the limit is " + d.limit + "). Group the smaller ones in the query.";
     },
+    "chart.rule.radar-axes": function (d) {
+      return "A radar needs " + d.min + " to " + d.max + " axes, and this one has " + d.axes + ".";
+    },
     "chart.rule.negative-part": function () {
       return "This chart cannot show negative values.";
+    },
+    "chart.rule.category-density": function (d) {
+      return "Too many categories to draw along the " + d.axis + "-axis (" + d.categories + (d.categories === "1" ? " category" : " categories") + ", " + d.groups + (d.groups === "1" ? " group" : " groups") + "). Widen the frame or aggregate in the query.";
     },
   };
 
@@ -56,7 +62,9 @@
     var f = SENTENCES[refusal.code];
     if (f === undefined) throw new Error("no sentence for " + refusal.code);
     var d = {};
-    for (var k in refusal.details) if (Object.prototype.hasOwnProperty.call(refusal.details, k)) d[k] = R.text.value(refusal.details[k], "integer");
+    for (var k in refusal.details) if (Object.prototype.hasOwnProperty.call(refusal.details, k)) {
+      d[k] = typeof refusal.details[k] === "number" ? R.text.value(refusal.details[k], "integer") : refusal.details[k];
+    }
     return f(d);
   }
 
@@ -214,6 +222,10 @@
     // visible series every data point's {at, datum, tip} as lists, which the index holds, and count = their number,
     // which summary.marks is (§4.9: thinning never changes either); ends = [{id, y}] of each drawn series' last point.
     var drawn = reg.marks(m, hand, h);
+    // The category-axis density decision (owner 2026-11-24, #1117): a type's marks writes its final occupied band
+    // allocations to hand.density; an allocation below one CSS pixel refuses before the index and primitives are kept.
+    var dens = R.cartesian.density(hand);
+    if (dens !== null) return refuse(out, "chart.rule.category-density", { axis: dens.axis, categories: dens.categories, groups: dens.groups });
     var marks = Array.isArray(drawn) ? drawn : drawn.primitives;
     var after = typeof geo.after === "function" ? geo.after(drawn) : [];
     // 7. The primitives in their order, then the index.
@@ -339,14 +351,40 @@
 
   /**
    * The data index of the line family: per series every point's x (sorted by the template), datum and tip lines. drawn
-   * = the template's [{series, at, datum, tip}] of the series it drew; a series it did not draw has empty lists.
+   * = the template's [{series, at, datum, tip}] of the series it drew; a series it did not draw has empty lists. A
+   * series whose marks are bars may add `spans` (spansOf): the bars' own boxes, which the interaction layer reads.
    */
   function pointIndex(plot, series, visible, drawn) {
     var by = new Map(), out = { axis: "x", plot: plot, series: [] };
     for (var d = 0; d < drawn.length; d++) by.set(drawn[d].series, drawn[d]);
     for (var s = 0; s < series.length; s++) {
       var q = by.get(series[s].id);
-      out.series.push({ id: series[s].id, on: visible[series[s].id] === true, at: q ? q.at : [], datum: q ? q.datum : [], tip: q ? q.tip : [] });
+      var e = { id: series[s].id, on: visible[series[s].id] === true, at: q ? q.at : [], datum: q ? q.datum : [], tip: q ? q.tip : [] };
+      if (q && q.spans !== undefined) e.spans = spansOf(q.spans, e.at.length, series[s].id);
+      out.series.push(e);
+    }
+    return out;
+  }
+
+  /**
+   * A bar layer's `spans` (#1101): one entry per mark, in the order of `at`, either null (a mark that is no bar) or the
+   * bar's box as drawn, {x, w, foot, end}: x and w its left edge and width, foot the y where it starts (the zero line,
+   * or the plot's edge when the scale does not hold zero), end the y of its value (the top of a bar that grows up, the
+   * bottom of one that grows down). Checked whole before anything is kept; every number finite, w not below 0.
+   */
+  function spansOf(list, count, id) {
+    if (!Array.isArray(list) || list.length !== count) throw new Error("render: series " + id + ": spans is not a list of one entry per mark");
+    var out = [];
+    for (var i = 0; i < list.length; i++) {
+      var b = list[i];
+      if (b === null) {
+        out.push(null);
+        continue;
+      }
+      if (b === undefined || typeof b !== "object" || !(b.w >= 0)) throw new Error("render: series " + id + ": spans[" + i + "] is not null or a box with a width of 0 or more");
+      var names = ["x", "w", "foot", "end"];
+      for (var n = 0; n < 4; n++) if (typeof b[names[n]] !== "number" || b[names[n]] - b[names[n]] !== 0) throw new Error("render: series " + id + ": spans[" + i + "]." + names[n] + " is not a finite number");
+      out.push({ x: b.x, w: b.w, foot: b.foot, end: b.end });
     }
     return out;
   }

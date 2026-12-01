@@ -323,6 +323,21 @@ garbage="$(DATAPIPELINES_VERIFICATION_MEM_FLOOR_MB=12x verification::_mem_floor_
 [ "$garbage" = "$VERIFICATION_MEM_FLOOR_DEFAULT_MB" ] && grep -q "'12x' is not an integer" "$T/garbage" || fail 'garbage floor'
 [ "$(DATAPIPELINES_VERIFICATION_MEM_FLOOR_MB= verification::_mem_floor_mb 2>&1)" = "$VERIFICATION_MEM_FLOOR_DEFAULT_MB" ] || fail 'empty floor'
 ok 'cases 9-10: the floor refuses gate and pregate before any record; 0 admits; garbage reads the default'
+# #1095: keep the recorded resident-memory estimate tied to the actual test heap.
+[ "$(grep -c '^[[:space:]]*PG_COMMON=(' "$ROOT/scripts/pregate-plan-lib.sh")" -eq 1 ] || fail 'floor: expected exactly one PG_COMMON=( line (#1095)'
+pregate_heap="$(sed -n '/^[[:space:]]*PG_COMMON=(/s/.* -Pdp.test.heap=\([^ )]*\).*/\1/p' "$ROOT/scripts/pregate-plan-lib.sh")"
+[ "$pregate_heap" = "$VERIFICATION_PREGATE_TEST_HEAP" ] || fail "floor: measured test heap $VERIFICATION_PREGATE_TEST_HEAP differs from pregate heap $pregate_heap; measure the test JVM again (#1095)"
+[ "${#VERIFICATION_PREGATE_PEAK_MB[@]}" -eq 3 ] || fail 'floor: expected three recorded JVM peaks (#1095)'
+peak_sum=0
+for peak in "${VERIFICATION_PREGATE_PEAK_MB[@]}"; do
+  [[ "$peak" =~ ^[0-9]+$ ]] && [ "$((10#$peak))" -gt 0 ] || fail "floor: peak must be a positive integer: $peak (#1095)"
+  peak_sum=$((peak_sum + 10#$peak))
+done
+[ "$((VERIFICATION_MEM_FLOOR_DEFAULT_MB % 1024))" -eq 0 ] &&
+  [ "$VERIFICATION_MEM_FLOOR_DEFAULT_MB" -ge "$peak_sum" ] &&
+  [ "$((VERIFICATION_MEM_FLOOR_DEFAULT_MB - peak_sum))" -lt 1024 ] || fail "floor: default $VERIFICATION_MEM_FLOOR_DEFAULT_MB MB is not sum $peak_sum MB rounded up to the GB (#1095)"
+[ "$(grep -c "default ${VERIFICATION_MEM_FLOOR_DEFAULT_MB} MB" "$ROOT/DEVELOPMENT.md")" -eq 1 ] || fail "floor: DEVELOPMENT.md must state default $VERIFICATION_MEM_FLOOR_DEFAULT_MB MB exactly once (#1095)"
+ok "the floor is the estimate from the recorded JVM peaks at the pregate's test heap, and DEVELOPMENT.md states it (#1095)"
 echo '  resource safety self-test: PASS'
 
 # #479: the production wrappers, planner and evidence reducer, with no real tools.
@@ -1030,13 +1045,14 @@ fe_check F7b 36 "$(gate_e2e_gb 36864)"
 fe_check F7c 1 "$(gate_e2e_gb 1023)"
 fe_check F7d 0 "$(gate_e2e_gb 0)"
 
-# The wiring itself: gate.sh reads MemAvailable, calls the function, and appends the
-# result into GATE_EXTRA_ARGS — in that order, AFTER the lib is sourced, so the cycles'
-# run() calls below read the array with the fork argument in it (C18-style source check).
+# The wiring itself: gate.sh reads MemAvailable, calls the function (since #1165 through
+# gate_parallel_args, which calls gate_e2e_fork_args), and appends the result into
+# GATE_EXTRA_ARGS — in that order, AFTER the lib is sourced, so the cycles' run() calls
+# below read the array with the fork argument in it (C18-style source check).
 wiring="$(awk '
   /lib\/gate-stages\.sh/ && /^source/ { s = NR }
   /MemAvailable:/ { r = NR }
-  /gate_e2e_fork_args "\$mem_avail"/ { c = NR }
+  /gate_parallel_args "\$mem_avail"/ { c = NR }
   /GATE_EXTRA_ARGS\+=/ { a = NR }
   END { print ((s && r && c && a && s < r && r < c && c < a) ? "wired" : "unwired") }' "$ROOT/scripts/gate.sh")"
 fe_check W1 wired "$wiring"
@@ -1045,6 +1061,80 @@ fe_ran="$(printf '%s\n' $fe_ids | sort -u | wc -l | tr -d ' ')"
 [ "$fe_red" -eq 0 ] || fail "#974: $fe_red case(s) RED"
 [ "$fe_ran" -ge 8 ] || fail "#974: only $fe_ran of 8 cases ran"
 ok "#974: $fe_ran cases — caller wins first, garbage forks falls back once, a short machine falls back loudly, memory admits four forks"
+
+# ---- #1165: gate_parallel_args: the wide tier of the exclusive gate ---------------------
+# At or above the LARGER of the two floors the gate gives the integration suite eight
+# forks and also appends -Pdp.test.forks= and --max-workers=; below it #974's behaviour
+# stands unchanged. Each caller-set value suppresses only the argument it names. Two
+# header lines, always. Every branch returns 0. Every case runs; the block fails at its
+# end on any RED or when fewer than 22 cases ran.
+we_ids=''; we_red=0
+we_check() { # we_check <case> <expected> <actual>
+  we_ids="$we_ids $1"
+  if [ "$2" = "$3" ]; then ok "#1165 $1: ${2//$'\n'/ / }"; else echo "  RED  #1165 $1: expected ${2//$'\n'/ / }, got ${3//$'\n'/ / }" >&2; we_red=$((we_red + 1)); fi
+}
+we_case() { # we_case <case> <expected args, space-joined> <expected stderr> <mem> <floor> <wide floor> <raw forks> [caller args...]
+  local id="$1" want_args="$2" want_err="$3" rc; shift 3
+  gate_parallel_args "$@" 2> "$T/we-stderr" > "$T/we-stdout"; rc=$?
+  we_check "$id" "rc=0 args=[$want_args]"$'\n'"$want_err" \
+    "rc=$rc args=[$(tr '\n' ' ' < "$T/we-stdout" | sed 's/ $//')]"$'\n'"$(cat "$T/we-stderr")"
+}
+we_all='-Pdp.test.forks.e2e=8 -Pdp.test.forks=6 --max-workers=12'
+we_wide_e2e=' integration forks: 8 (MemAvailable 104 GB, floor 45 GB)'
+we_wide_mod=' module forks: 6, workers: 12 (MemAvailable 104 GB, floor 45 GB)'
+we_pinned_e2e=' integration forks: caller-set (GATE_GRADLE_ARGS pins dp.test.forks.e2e)'
+
+we_case T1 "$we_all" "$we_wide_e2e"$'\n'"$we_wide_mod" 106000 24576 46080 ''
+we_case T2 "$we_all" ' integration forks: 8 (MemAvailable 45 GB, floor 45 GB)'$'\n'' module forks: 6, workers: 12 (MemAvailable 45 GB, floor 45 GB)' 46080 24576 46080 ''
+we_case T3 '-Pdp.test.forks.e2e=4' ' integration forks: 4 (MemAvailable 45 GB, floor 24 GB)'$'\n'' module forks and workers: repository default (MemAvailable 45 GB below floor 45 GB)' 46079 24576 46080 ''
+we_case T4 '-Pdp.test.forks.e2e=4' ' integration forks: 4 (MemAvailable 24 GB, floor 24 GB)'$'\n'' module forks and workers: repository default (MemAvailable 24 GB below floor 45 GB)' 24576 24576 46080 ''
+we_case T5 '' ' integration forks: repository default (MemAvailable 24 GB below floor 24 GB)'$'\n'' module forks and workers: repository default (MemAvailable 24 GB below floor 45 GB)' 24575 24576 46080 ''
+we_case T6 '' ' integration forks: repository default (MemAvailable unreadable, floor 24 GB)'$'\n'' module forks and workers: repository default (MemAvailable unreadable, floor 45 GB)' '' 24576 46080 ''
+# GATE_E2E_FORKS keeps its meaning on a wide machine: the caller's count against the
+# four-fork floor; garbage steps DOWN to 4 with the one existing stderr line.
+we_case T7 '-Pdp.test.forks.e2e=4 -Pdp.test.forks=6 --max-workers=12' ' integration forks: 4 (MemAvailable 104 GB, floor 24 GB)'$'\n'"$we_wide_mod" 106000 24576 46080 4
+we_case T8 '-Pdp.test.forks.e2e=4 -Pdp.test.forks=6 --max-workers=12' "gate: GATE_E2E_FORKS='abc' is not an integer of at least 1; using the default 4"$'\n'' integration forks: 4 (MemAvailable 104 GB, floor 24 GB)'$'\n'"$we_wide_mod" 106000 24576 46080 abc
+# The caller wins one argument at a time.
+we_case T9 '-Pdp.test.forks=6 --max-workers=12' "$we_pinned_e2e"$'\n'"$we_wide_mod" 106000 24576 46080 '' -Pdp.test.forks.e2e=3
+we_case T10 '-Pdp.test.forks.e2e=8 --max-workers=12' "$we_wide_e2e"$'\n'' module forks: caller-set, workers: 12 (MemAvailable 104 GB, floor 45 GB)' 106000 24576 46080 '' -Pdp.test.forks=2
+we_case T11 '-Pdp.test.forks.e2e=8 -Pdp.test.forks=6' "$we_wide_e2e"$'\n'' module forks: 6, workers: caller-set (MemAvailable 104 GB, floor 45 GB)' 106000 24576 46080 '' --max-workers=4
+we_case T12 '-Pdp.test.forks.e2e=8 -Pdp.test.forks=6' "$we_wide_e2e"$'\n'' module forks: 6, workers: caller-set (MemAvailable 104 GB, floor 45 GB)' 106000 24576 46080 '' --max-workers 4
+we_case T13 '' "$we_pinned_e2e"$'\n'' module forks: caller-set, workers: caller-set (MemAvailable 104 GB, floor 45 GB)' 106000 24576 46080 '' -Pdp.test.forks=6 -Pdp.test.forks.e2e=4 --max-workers=12
+# A four-fork floor set ABOVE the wide floor governs both tiers.
+we_case T14 '' ' integration forks: repository default (MemAvailable 49 GB below floor 59 GB)'$'\n'' module forks and workers: repository default (MemAvailable 49 GB below floor 59 GB)' 50000 60000 46080 ''
+we_case T15 "$we_all" ' integration forks: 8 (MemAvailable 60 GB, floor 59 GB)'$'\n'' module forks: 6, workers: 12 (MemAvailable 60 GB, floor 59 GB)' 61000 60000 46080 ''
+we_case T16 '' "$we_pinned_e2e"$'\n'' module forks and workers: repository default (MemAvailable 30 GB below floor 45 GB)' 30000 24576 46080 '' -Pdp.test.forks.e2e=3
+
+# The wide floor's reader: the default, an override, and text that must never reach
+# arithmetic (bash evaluates a command substitution inside $(( ))).
+we_check T17 46080 "$(unset GATE_WIDE_MEM_FLOOR_MB; gate_wide_mem_floor_mb 2>/dev/null)"
+we_check T18 5000 "$(GATE_WIDE_MEM_FLOOR_MB=5000 gate_wide_mem_floor_mb 2>/dev/null)"
+GATE_WIDE_MEM_FLOOR_MB='a[$(id)]' gate_wide_mem_floor_mb > "$T/we-stdout" 2> "$T/we-stderr"
+we_check T19 '46080 stderr-lines=1 uid=0' "$(cat "$T/we-stdout") stderr-lines=$(wc -l < "$T/we-stderr" | tr -d ' ') uid=$(cat "$T/we-stdout" "$T/we-stderr" | grep -c 'uid=')"
+
+# The call site: gate.sh's OWN lines, from the mapfile to the loop's end, run here with
+# MemAvailable given. Each printed argument must become its own element — a command
+# substitution appended whole would be ONE element holding newlines.
+we_block="$(sed -n '/^mapfile -t parallel_args < <(gate_parallel_args /,/^done$/p' "$ROOT/scripts/gate.sh")"
+we_elements() { # we_elements [caller args...] → the element count of GATE_EXTRA_ARGS after gate.sh's block
+  (
+    unset GATE_E2E_FORKS GATE_E2E_MEM_FLOOR_MB GATE_WIDE_MEM_FLOOR_MB
+    GATE_EXTRA_ARGS=("$@"); mem_avail=106000
+    [ -n "$we_block" ] || { echo no-block; exit 0; }
+    eval "$we_block" 2>/dev/null
+    printf '%s' "${#GATE_EXTRA_ARGS[@]}"
+  )
+}
+we_check E1 3 "$(we_elements)"
+we_check E2 3 "$(we_elements --max-workers=4)"
+
+# The documented floor is the constant: a whole number of GB, stated exactly once.
+we_check D1 'gb-multiple=yes stated=1' "gb-multiple=$([ "$((GATE_WIDE_MEM_FLOOR_DEFAULT_MB % 1024))" -eq 0 ] && echo yes || echo no) stated=$(grep -c "default ${GATE_WIDE_MEM_FLOOR_DEFAULT_MB} MB" "$ROOT/DEVELOPMENT.md")"
+
+we_ran="$(printf '%s\n' $we_ids | sort -u | wc -l | tr -d ' ')"
+[ "$we_red" -eq 0 ] || fail "#1165: $we_red case(s) RED"
+[ "$we_ran" -ge 22 ] || fail "#1165: only $we_ran of 22 cases ran"
+ok "#1165: $we_ran cases — the wide tier at its floor, #974 unchanged below it, the caller wins one argument at a time, one element per argument"
 echo '  fork-decision self-test: PASS'
 
 # #669: browser reports are rooted at build/, gate reports at modules/.
