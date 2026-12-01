@@ -775,15 +775,16 @@ dashboard she can read but holds no `execution.read`, so her refresh names no ex
 ### 5.8 What is not here
 
 The visualization tests' remaining human surfaces (L4). The `dashboard` key kind IS here now (L5, #367): an external
-application's backend holds a `dashboard` key and proxies the runtime routes — §6.5 is the wire contract and
+application's backend holds a `dashboard` key and proxies the runtime routes — the relay's wire contract is
+[the relay document](dashboard-relay.md), §6.5 the two credential modes as the client sees them, and
 [Auth §7.7](auth.md#77-key-kinds-and-published-endpoint-bindings) the kind's specification. No MCP tool refreshes a
 dashboard. The first-party pages are §7 (L3b, since #400 the workspace); the dashboard draft preview IS here now (#369, §5.2's
 `version` parameter — since #400 a 303 redirect onto the workspace's named-version view).
 
 ### 5.9 The error reference (#1127)
 
-Every 400+ answer of the four runtime routes, every failure frame a refresh stream can carry, every code the client
-library and the reference relay can produce on their own — with the status, the `details` members, both texts and what
+Every 400+ answer of the four runtime routes, every failure frame a refresh stream can carry, every code the
+datapipelines-dashboard client and the reference relay can produce on their own — with the status, the `details` members, both texts and what
 each side does with each — is collected in one served reference, the `dashboards-errors` document of the agent skill
 (`docs_get` name `dashboards-errors`), so a client application implementing the backend proxy decides handling from the
 answer itself. The codes §5.2–§5.6 name in passing are each in that reference's tables; nothing here moves. Both
@@ -1444,7 +1445,7 @@ change (#426). The templates workspace adopts the helper after #398's rework lan
 
 | Date | Version | Author | Change |
 |---|---|---|---|
-| 2026-11-30 | v0.89 | 1120 (#1120, the relay document) | **§6.5:** the relay's wire contract moves to the new relay document `dashboard-relay.md` (one paragraph and a link); the section keeps the two credential modes as the client sees them, fixture mode and one key one budget (shortened); the reference relay's bullet keeps its settings and points to that document's section 13, which now lists its tests and why the list of refreshes is not relayed. **§6, §6.1, §6.4, the Status line and the v0.83 and v0.87 rows:** the browser library is named the datapipelines-dashboard client (the runtime's quoted sentence "charts are drawn by the datapipelines client library" is unchanged). No route, tool or permission row. |
+| 2026-11-30 | v0.89 | 1120 (#1120, the relay document) | **§6.5:** the relay's wire contract moves to the new relay document `dashboard-relay.md` (one paragraph and a link); the section keeps the two credential modes as the client sees them, fixture mode and one key one budget (shortened); the reference relay's bullet keeps its settings and points to that document's section 13, which now lists its tests and why the list of refreshes is not relayed. **§6, §6.1, §6.4, the Status line and the v0.83 and v0.87 rows:** the browser library is named the datapipelines-dashboard client (the runtime's quoted sentence "charts are drawn by the datapipelines client library" is unchanged). **§5.8:** the sentence on the `dashboard` key points to the relay document for the wire contract and keeps §6.5 for the two credential modes. **§5.9:** the client's name across a line break. No route, tool or permission row. |
 | 2026-11-29 | v0.88 | 1126 (#1126, the KPI card's currency) | **§2.1.2:** a KPI's `format` gains `currency(XXX)` — three capital letters, an ISO 4217 code the server knows, the chart's form — refused at save at `format` when the code is unknown, naming the code; the bare `currency` stays valid and keeps meaning `currency(USD)` for older documents. **§6.3:** the KPI card reads the code from the format and passes `{ style: "currency", currency }` to the formatter hook, with the bare word's US-dollar meaning in one named constant. No route, tool or permission row. |
 | 2026-11-28 | v0.87 | 1127 (#1127, the error reference) | **§5.9:** the error reference — one served document (`dashboards-errors`, the agent skill's) collecting every 400+ answer of the four runtime routes, the stream's failure frames, the datapipelines-dashboard client's own codes and the reference relay's codes, with status, `details` members, both texts and the handling per code; guarded both directions by `DashboardErrorReferenceE2eTest` (the walk) and `DashboardErrorReferenceCoverageTest` (the backward scan). No route, tool or permission row. |
 | 2026-11-26 | v0.86 | 1123 (#1123, the client's host hooks) | **§5.3:** the served `timeouts` carries `heartbeat_seconds` for the stall watchdog. **§6.1:** the `host` option and its member table; `options.onStreamEvent` and `options.parameterLockSeconds` documented as not hooks. **§6.5:** relay mode's default `credentials` is `same-origin` (`host.credentials` may choose `include`/`omit`), with the forged-request note. **§6.6:** the codes `transport.stalled`, `transport.bad_answer`, `host.hook_failed`, `host.header_refused`, `host.session_ended` and the members `retryAfterSeconds`, `sessionEnded`, `userMessage`; relay mode shows the person's text or a fixed sentence while session mode keeps each path's own text; a 401 suspends; dispose/pagehide aborts use `keepalive`; the chart engine's text does not follow the hooks. No route, tool or permission row. |

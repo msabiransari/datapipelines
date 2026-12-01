@@ -145,6 +145,29 @@ class RelayContractParityTest {
         withClue("the limits disagree:\n${problems.joinToString("\n")}") { problems.shouldBeEmpty() }
     }
 
+    /**
+     * #1120 r2 C1 — the public algorithm and the agent's algorithm are translated by different readers, so they cite the
+     * same rules, and that set holds the steps a relay most often leaves out: the preflight (R25), the stream place
+     * (R19), the log line on every ending (R24) and the client's files (S2, S4).
+     */
+    @Test
+    fun `the two algorithms cite the same rules, the preflight, the stream place, the log and the files among them`() {
+        val docCode = algorithmCode(doc, "## 5. The reference algorithm", "\n## 6.")
+        val referenceCode = algorithmCode(reference, "## The algorithm", "\n## ")
+        val docIds = ruleIds(docCode)
+        val referenceIds = ruleIds(referenceCode)
+        val floor =
+            listOf(Triple(doc, docCode, docIds), Triple(reference, referenceCode, referenceIds)).flatMap { (source, code, ids) ->
+                (ALGORITHM_FLOOR - ids).map { "algorithm rule $it: ${source.name} does not cite it" } +
+                    listOfNotNull(
+                        "algorithm rule R25: ${source.name} has no OPTIONS step citing it (the preflight)"
+                            .takeUnless { PREFLIGHT_STEP.containsMatchIn(code) },
+                    )
+            }
+        val problems = setDiff("algorithm rule", doc to docIds, reference to referenceIds) + floor
+        withClue("the two algorithms disagree:\n${problems.joinToString("\n")}") { problems.shouldBeEmpty() }
+    }
+
     /** A.5 — the standing rule's key phrase in every place D4 puts it, so a later edit that drops it is red. */
     @Test
     fun `the standing rule's phrase is in the handshake, the core, the dashboards guide and both relay texts`() {
@@ -174,6 +197,16 @@ class RelayContractParityTest {
     /** The rule ids the reference's "The rules" section defines (`R7:`, `H1:` …), in order, repeats kept. */
     private fun referenceRuleIds(): List<String> =
         Regex("(?<![\\w.])([RSH]\\d+):").findAll(section(reference.text, "## The rules", "\n## ")).map { it.groupValues[1] }.toList()
+
+    /** The `text` code blocks of the section of [source] between [from] and [until], joined: the algorithm itself. */
+    private fun algorithmCode(
+        source: Source,
+        from: String,
+        until: String,
+    ): String = CODE_BLOCK.findAll(section(source.text, from, until)).joinToString("\n") { it.groupValues[1] }
+
+    /** The rule ids cited in [code]. */
+    private fun ruleIds(code: String): Set<String> = RULE_ID.findAll(code).map { it.groupValues[1] }.toSet()
 
     /** The data rows of the document table whose header line is [header], split into cells (the outer bars removed). */
     private fun docTableRows(header: String): List<List<String>> {
@@ -306,6 +339,16 @@ class RelayContractParityTest {
         val HEADER_PARTS = listOf(SENT, PASSED, SET)
 
         val RULE_ROW = Regex("^\\| ([RSH]\\d+) \\|")
+
+        /** A fenced `text` block (an algorithm), and a rule id inside it (`R25`, `S4`), never part of a longer word. */
+        val CODE_BLOCK = Regex("```text\\n(.*?)```", RegexOption.DOT_MATCHES_ALL)
+        val RULE_ID = Regex("(?<![\\w.])([RSH]\\d+)\\b")
+
+        /** The preflight step: one algorithm line that handles `OPTIONS` and cites R25. */
+        val PREFLIGHT_STEP = Regex("^.*\\bOPTIONS\\b.*\\bR25\\b.*$", RegexOption.MULTILINE)
+
+        /** The rules both algorithms must cite (#1120 r2 C1). */
+        val ALGORITHM_FLOOR = setOf("R25", "R19", "R24", "S2", "S4")
 
         /** A subcheck call in the tool: `sub("R14", "R14.frame-latency", <status expression>, …`. */
         val SUB_CALL = Regex("""sub\(\s*"([RSH]\d+)"\s*,\s*([^,]+?)\s*,\s*([^,]+?)\s*,""")

@@ -109,7 +109,7 @@ of their own. "You:" means a person checks it.
 |---|---|---|---|
 | R7 | The upstream request carries exactly these headers: `DP-API-Key` (the key); `Accept` and, on a POST, `Content-Type`, both as the browser sent them; `Accept-Encoding: identity`; `DP-Correlation-Id`, a fresh version-4 UUID (or the host's own request id when that is one). Nothing else the browser sent travels: no `Cookie`, no `Authorization`, no anti-forgery header, no `Origin`, no `Referer`, no forwarding header, no `Last-Event-ID`, and never a `DP-` header from the browser. | Datapipelines trusts only the key. A header from the browser could carry your users' cookies to another server, or pretend to be something only your relay may say. `identity` keeps the stream uncompressed. | Tool: `PASS R7` (`R7.closed-set`). The full list is the table in section 3.6. |
 | R8 | A POST body is passed byte for byte: not parsed, not rewritten. A body above 262,144 bytes is refused with 413 `proxy.body_too_large` before any upstream call. | Parsing and writing again changes bytes (numbers, key order) that Datapipelines checks. The bound stops one request from filling the relay's memory. | Tool: `PASS R8` (`R8.at-limit-declared`, `R8.at-limit-chunked`); its `MANUAL R8.over-limit` line: send 262,145 bytes, with `Content-Length` and without it, and see 413 and no upstream call. |
-| R9 | The upstream call verifies the certificate, never follows a redirect (a 3xx answer becomes 502 `proxy.upstream_invalid`), waits 5 s at most to connect and 60 s at most for the answer's headers. Cannot connect: 502 `proxy.upstream_unreachable`. Headers too late: 504 `proxy.upstream_timeout`. The relay keeps serving after either. | A redirect could send the key to another address. Without the two limits, a dead Datapipelines would hold the browser's request open forever. | Tool: `PASS R9` (`R9.redirect`, `R9.no-headers`, `R9.port-closed`; `R9.tls` and `R9.connect-timer` need the setups in section 13). |
+| R9 | The upstream call verifies the certificate, never follows a redirect (a 3xx answer becomes 502 `proxy.upstream_invalid`; the one exception is a 304 on a client-file route, S4), waits 5 s at most to connect and 60 s at most for the answer's headers. Cannot connect: 502 `proxy.upstream_unreachable`. Headers too late: 504 `proxy.upstream_timeout`. The relay keeps serving after either. | A redirect could send the key to another address. Without the two limits, a dead Datapipelines would hold the browser's request open forever. | Tool: `R9.redirect`, `R9.no-headers` and `R9.port-closed` from outside. `R9.tls` and `R9.connect-timer` need the setups in section 13; while either is `UNVERIFIED` the rule line reads `SKIP R9`, even with the other three passed, and the run is incomplete. |
 | R10 | On the three routes that are not the stream, the whole answer has 60 s. On the stream there is **no** limit on the whole answer; the only limit is silence: 60 s without one byte from upstream (four missed heartbeats) is a broken upstream, R17. | A refresh may run for many minutes (section 10) and sends a heartbeat every 15 s, so silence, not length, shows that it is broken. | Tool: `PASS R10` (`R10.non-stream-total`, `R10.stream-idle`, `R10.idle-reset`). Section 4 has the exact timers. |
 
 ### 3.4 The answer to the browser
@@ -121,7 +121,7 @@ of their own. "You:" means a person checks it.
 | R13 | The body is the upstream's bytes, in order, unchanged: never parsed, re-framed, compressed or added to. The one exception is section 3.7: the two texts and the `doc_url` of an error envelope. | The client reads the stream frame by frame; a changed byte breaks a frame. | Tool: `PASS R13` (`R13.stream-hash`). |
 | R14 | On the stream, the answer's headers are sent when the upstream's headers arrive, and each piece of the body is written and flushed when it arrives. A frame is never held for the next one. | A held frame is a chart that does not move. The tool allows 150 ms from the moment Datapipelines writes a frame. | Tool: `PASS R14` (`R14.headers-first`, `R14.frame-latency`). |
 | R15 | Nothing in the host's stack between the relay's code and the socket may hold or wrap the answers of these routes: compression, caching and entity-tag filters, loggers that capture a body, error wrappers. | Each of these holds bytes or rewrites the body. Section 7 lists the usual ones per framework. | Tool: `PASS R15` (`R15.report`, by R14 and R12). |
-| R16 | When the browser leaves, the relay closes the upstream request: within one second on a stack that is told of a closed connection as it happens; on a stack that learns of it only when a write fails, at the latest at the second write after it (two heartbeats, 30 s). A relay prefers the first kind of stack. | A refresh nobody watches still runs queries and holds one of the key's streams (section 10). | Tool: `PASS R16` (`R16.heartbeat-arrival` and a line saying which of the two kinds it saw). |
+| R16 | When the browser leaves, the relay closes the upstream request: within one second on a stack that is told of a closed connection as it happens; on a stack that learns of it only when a write fails, at the latest at the second write after it (two heartbeats, 30 s). A relay prefers the first kind of stack. | A refresh nobody watches still runs queries and holds one of the key's streams (section 10). | Tool: `PASS R16` (`R16.heartbeat-arrival` and a line saying which of the two kinds it saw). The tool's stand-in sends a heartbeat every second in the full profile, and the tool waits at most 10 s (3 s in the fast profile) for the upstream to close; its README has the numbers. |
 | R17 | When the upstream ends normally, the answer ends normally. When the upstream breaks, or R10's silence limit passes, after the answer has started, the relay cuts the browser's connection without a normal end and writes nothing more. An error body is never written into a started stream. | After the status line is sent, the only way to say "broken" is to cut. A body written into the stream would look like data. The client shows a cut stream as a lost connection. | Tool: `PASS R17` (`R17.upstream-break`, `R17.normal-end`). |
 | R18 | When the browser reads slowly, the relay stops reading the upstream until the browser has taken what it holds. What one stream may hold in memory is bounded (1 MiB is ample). | Without this, one slow phone makes the relay hold a whole refresh in memory, and many make it run out. | Tool: `PASS R18` (`R18.backpressure`, `R18.ordered-completion`; `R18.retained` and `R18.release` need the instrumented round, section 13). |
 | R19 | An open stream does not occupy a scarce worker. The relay uses non-blocking I/O, or a pool sized for the number of streams it expects at once. It may refuse beyond its own limit with 503 `proxy.busy` and `Retry-After`. | A stream stays open for the whole refresh. Twenty open streams on twenty workers of a pool of twenty stop every other page of your application. | Tool, MANUAL line: `MANUAL R19` (it reports how many of 20 streams it held at once). Check your server's worker model in section 7. |
@@ -130,7 +130,7 @@ of their own. "You:" means a person checks it.
 | R22 | A sign-in that ends while a stream is open does not cut the stream (it ends by itself within the refresh limit); the next request is answered by R3. | Cutting a running refresh gains nothing: its data was allowed when it started. | Tool, MANUAL line: `MANUAL R22`. A test: end the sign-in during a stream; the stream completes; the next request gets 401. |
 | R23 | The abort route is relayed like the others and is answered while a stream of the same person is open. | The client posts an abort when a person changes a filter or leaves. A relay that runs one request per person at a time never answers it. | Tool: `PASS R23` (`R23.abort-open-stream`). |
 | R24 | One log line per request: the route's name, the dashboard id, the status, the duration, the bytes sent, the correlation id, whether the browser left. Never the key, a body, a selection or the upstream's message text. | These seven fields answer "what happened to this request"; the rest is a secret or a person's data. | Tool: `PASS R24` (`R24.log-hygiene`, when you pass `--log`). |
-| R25 | A page on another origin than the relay is supported but not recommended. Then the relay answers the preflight for the four paths: the exact allowed origin (never `*` with cookies), `Access-Control-Allow-Methods: GET, POST`, the allowed request headers by name, `Access-Control-Allow-Credentials: true` when cookies are used, `Access-Control-Expose-Headers: Retry-After, DP-Correlation-Id`, `Vary: Origin`. The real answers carry the same allowed origin, `Access-Control-Allow-Credentials` when cookies are used, `Access-Control-Expose-Headers` and `Vary: Origin`. | Without `Expose-Headers` the page cannot read `Retry-After`. Another origin also means cross-site cookies and an extra round trip for every POST. | Tool: `PASS R25` (`R25.preflight`, `R25.real-answers`, `R25.wildcard-credentials`, when you pass `--origin`). |
+| R25 | A page on another origin than the relay is supported but not recommended. Then the relay answers the preflight for the four paths: the exact allowed origin (never `*` with cookies), `Access-Control-Allow-Methods: GET, POST`, the allowed request headers by name, `Access-Control-Allow-Credentials: true` when cookies are used, `Access-Control-Expose-Headers: Retry-After, DP-Correlation-Id`, `Vary: Origin`. The real answers of the four routes, forwarded or made by the relay, carry the same allowed origin, `Access-Control-Allow-Credentials` when cookies are used, `Access-Control-Expose-Headers` and `Vary: Origin`. The methods and the request-header names are the preflight's: the browser reads them there. The client's files carry none of these. | Without `Expose-Headers` the page cannot read `Retry-After`. Another origin also means cross-site cookies and an extra round trip for every POST. | Tool: `PASS R25` (`R25.preflight`, `R25.real-answers`, `R25.wildcard-credentials`, when you pass `--origin`). |
 
 **The standing rule on who is asking.** A value chosen in a browser is a request, never proof. When the rows a person
 may see depend on who the person is, a query checks the request against a value the host's backend sets, and returns
@@ -203,10 +203,11 @@ The envelope's full shape, from the REST API (§4.2):
 and depends on the code, and `doc_url` links to the public documents ([REST API §4.2](rest-api.md#42-error-envelope)).
 
 **Every answer the four routes can give**, with its status, its `details`, both texts and what each side does with it,
-is in the error reference `dashboards-errors`, served by Datapipelines at `DP/skill/dashboards-errors.md` (Markdown, no key needed). Use its table
-of classes to write your branches: one branch per class, not per code. A class that says "retry" is where your page
-waits for `Retry-After`; a class that says "sign in" is where your page signs the person in again; every other class is
-shown as it is. Read it before you write the relay's error branches, and before you write the page's handling.
+is in the error reference `dashboards-errors`, served by Datapipelines at `DP/skill/dashboards-errors.md` (Markdown,
+no key needed). Its table "What to do, by class" gives, for each class of answer, what the relay does, what the client
+does and what to log. Write one branch per class in that table, as its columns say, not one per code. This document
+does not repeat the table. Read it before you write the relay's error branches, and before you write the page's
+handling.
 
 ### 3.8 The client's files
 
@@ -219,8 +220,8 @@ The client is one script, `/js/datapipelines.js`, and one stylesheet, `/css/data
 | S1 | A page gets the client's files in one of two ways, chosen per deployment: (a) from the Datapipelines address, which the browser must then reach and the page's content security policy must name for scripts, styles and fonts; (b) through the host, under the relay's base `B`. The files are never copied into the host's build or repository. | A copied file stops matching the server on its next update. Way (b) keeps the Datapipelines address away from the browser. | You: choose a way per deployment; section 9 has the page lines for each. |
 | S2 | For way (b) the host answers `GET` and `HEAD` for exactly these: `B/js/datapipelines.js`; `B/css/datapipelines.css`; `B/css/datapipelines-theme-<name>.css`, `<name>` of 1 to 40 lower-case letters; `B/vendor/fonts/<family>/<file>`, each of the two segments of 1 to 100 characters from letters, digits, `.`, `_`, `-`, and neither `.` nor `..`. Any other path is R2's 404, with no upstream request. | An exact list keeps the file routes from becoming a way to reach anything else on Datapipelines. | Tool: `PASS S2` (`S2.allowed-paths`). |
 | S3 | The upstream request is the same path without `B`, with the headers `Accept`, `Accept-Encoding: identity` and, when the browser sent it, `If-None-Match`. **It carries no `DP-API-Key`**: the files are public, and a key sent where none is needed is a key exposed for nothing. | — | Tool: `PASS S3` (`S3.file-headers`). |
-| S4 | The answer passes the status (200, 304, 404) and the headers `Content-Type`, `Content-Length`, `ETag`, `Cache-Control`; the relay sets `X-Content-Type-Options: nosniff`; nothing else passes. A 304 has no body. | `ETag` and `Cache-Control` let the browser keep the files and ask only "has it changed?". | Tool: `PASS S4` (`S4.conditional`, `S4.upstream-404`). |
-| S5 | R9 (limits, no redirects), R10 (the answer's 60 s), R18 (bounded memory: the file is passed on as it arrives) and R24 (the log line) hold. The stream rules do not apply; a hop in front may compress these answers. | The script is a few megabytes; holding it whole in memory for many browsers at once adds up. | Tool: `PASS S5` (`S5.completeness`; `S5.pause-resume` needs the instrumented round). |
+| S4 | The answer passes the status (200, 304, 404) and the headers `Content-Type`, `Content-Length`, `ETag`, `Cache-Control`; the relay sets `X-Content-Type-Options: nosniff`; nothing else passes. A 304 has no body. A 304 is not a redirect: it passes, while every other 3xx is R9's 502. | `ETag` and `Cache-Control` let the browser keep the files and ask only "has it changed?". | Tool: `PASS S4` (`S4.conditional`, `S4.upstream-404`). |
+| S5 | R9 (limits; no redirects: a 3xx other than 304 is 502 `proxy.upstream_invalid`), R10 (the answer's 60 s), R18 (bounded memory: the file is passed on as it arrives) and R24 (the log line) hold. The stream rules do not apply; a hop in front may compress these answers. | The script is a few megabytes; holding it whole in memory for many browsers at once adds up. | Tool: `PASS S5` (`S5.completeness`; `S5.pause-resume` needs the instrumented round). |
 | S6 | Sign-in for these files is the host's choice; they hold no data and are the same for everyone. The examples serve them without sign-in, behind a setting that is off by default. | — | Tool, MANUAL line: `MANUAL S6`. |
 
 The checking tool prints `SKIP` for S2 to S5 when `B/js/datapipelines.js` answers the relay's own 404: the page must
@@ -235,7 +236,7 @@ then load the files from the Datapipelines address.
 | Wait for the answer's headers | 60 s | R9 |
 | Whole answer, three plain routes | 60 s | R10 |
 | Silence on the stream | 60 s | R10 |
-| Close upstream after the browser leaves | 1,000 ms | R16 |
+| Close upstream after the browser leaves | 1,000 ms after the stack is told; at the latest the second write (30 s) on a stack told only by a failed write | R16 |
 | Memory one stream may hold | 1 MiB | R18 |
 
 ## 4. The stream in detail
@@ -288,65 +289,144 @@ within R16's bounds.
 
 ## 5. The reference algorithm
 
-One request, from arrival to end. Translate it into your language. Each step names its rule.
+One request, from arrival to end, in the order the steps must run. Translate it into your language. Each step
+names its rule. The main block comes first; the four helpers it calls follow it.
 
 ```text
-on request(method, path, query, headers, body):
-  route = match(path without B)                                 # R1: four routes, UUID ids
-  if route is none or query is not empty or method is wrong:
-      return own_error(404, "proxy.not_found")                  # R2
-  if route is a client file:                                    # S2; only when you serve them
-      return relay_file(route, headers)                         # S3, S4, S5
-  person = your_sign_in(headers)                                # R3
-  if person is none: return own_error(401, "proxy.unauthenticated")
-  if not your_rule_allows(person, route.dashboard_id):          # R4
-      return own_error(404, "proxy.not_found")
-  check_anti_forgery(method, headers)                           # R5, cookie sign-in only
+on request(method, path, headers, body):
+  entry = a new log entry; entry.start = now                      # R24: every request gets one line
+  if path is not B or under B: return refuse(404, "proxy.not_found")        # R1, R2
+  rel = path without B
+  if the request has a query string: return refuse(404, "proxy.not_found") # R2
+  if method is OPTIONS:                                           # R25: the preflight, before any method check
+      if another origin is allowed, Origin equals it and rel has the shape of an R1 route:
+          return preflight()                                      # R25: no sign-in, nothing upstream
+      return refuse(404, "proxy.not_found")                       # R2
+  if you serve the client's files and method is GET or HEAD and rel is an S2 path:
+      return relay_file(rel)                                      # S2, S3, S4, S5: never the key
+  route = match(method, rel)                                      # R1: four routes, UUID ids
+  if route is none: return refuse(404, "proxy.not_found")         # R2
+  person = your_sign_in(headers)                                  # R3: once, at arrival; R22
+  if person is none: return refuse(401, "proxy.unauthenticated")  # R3
+  if not your_rule_allows(person, route.dashboard_id):            # R4
+      return refuse(404, "proxy.not_found")
+  if sign-in is a cookie and method is POST:                      # R5
+      check_anti_forgery(headers)                                 # R5: your framework's own refusal
+  if route is visualizations:                                     # R19: check and take in one step
+      if not take_stream_place(): return refuse(503, "proxy.busy", Retry-After: 1)
   if method is POST:
-      body = read_at_most(262144 + 1)                           # R8
-      if size(body) > 262144: return own_error(413, "proxy.body_too_large")
-  if route is visualizations and open_streams >= your_limit:    # R19: the stream
-      return own_error(503, "proxy.busy", retry_after = 1)
-  up_headers = { DP-API-Key: KEY,                               # R6, R7
-                 Accept-Encoding: identity,
-                 DP-Correlation-Id: new_uuid_v4() }
-  copy Accept; on POST copy Content-Type                        # R7: nothing else
-  connect to DP with certificate check, within 5 s              # R9
-      on failure: return own_error(502, "proxy.upstream_unreachable")
-  send method, DP + path without B, up_headers, body            # R1, R8
-  wait for answer headers, within 60 s of connect               # R9
-      on timeout: return own_error(504, "proxy.upstream_timeout")
-  if status is 3xx: return own_error(502, "proxy.upstream_invalid")   # R9: no redirect
-  answer_headers = pass(Content-Type, Retry-After, DP-Correlation-Id) # R12
-                   + Cache-Control: no-store, no-transform
-                   + X-Accel-Buffering: no
-                   + X-Content-Type-Options: nosniff
-  send status and answer_headers now; flush                     # R11, R14
-  loop:
-      chunk = read upstream                                     # R10 timers run here
-      if chunk is end: end the answer normally; break           # R17
-      if upstream broke or a timer fired: cut the connection; break   # R17: no error body
-      write chunk; flush                                        # R13, R14
-      if the write did not complete:                            # R18
+      body = read_at_most(262144 + 1)                             # R8
+      if size(body) > 262144: return refuse(413, "proxy.body_too_large")
+  up = { DP-API-Key: KEY, Accept-Encoding: identity,              # R6, R7
+         DP-Correlation-Id: new_uuid_v4() }
+  copy Accept; on POST copy Content-Type                          # R7: nothing else
+  connect to DP with certificate check, within 5 s of the dial    # R9
+      on failure: return refuse(502, "proxy.upstream_unreachable")
+  send method, DP + rel, up, body                                 # R1, R8
+  wait for the answer's headers, within 60 s of the connection    # R9
+      on timeout: return refuse(504, "proxy.upstream_timeout")
+  if status is 3xx: return refuse(502, "proxy.upstream_invalid")  # R9: never follow it
+  out = pass(Content-Type, Retry-After, DP-Correlation-Id)        # R12
+        + Cache-Control: no-store, no-transform                   # R12
+        + X-Accel-Buffering: no + X-Content-Type-Options: nosniff # R12
+        + cors()                                                  # R25: on the real answers
+  send status and out now; flush                                  # R11, R14
+  loop:                                                           # R13: the bytes as they come
+      chunk = read upstream                                       # R10: the timers of section 4
+      if chunk is end: end the answer normally; break             # R17
+      if upstream broke or a timer fired: cut; break              # R17: never an error body
+      write chunk; flush                                          # R13, R14
+      if the write did not complete:                              # R18
           stop reading; wait for the write (paused-writer timer)
-  on browser gone at any point: close the upstream request      # R16, within 1 s
-  log one line: route, dashboard id, status, duration,          # R24
-                bytes, correlation id, browser left
+  return end()                                                    # R24
+on the browser gone, at any step: close upstream; end(left)       # R16: the two cases below
 ```
 
-`own_error(status, code)` writes `{"error": {"code": code, "message": "…", "details": {}}}`, the message a short
-text of your own for a developer (never the key or a body), with `Content-Type: application/json` and the three headers the relay sets (R12, R21). For a plain route the 60 s whole-answer timer (R10)
-runs from "send method"; if it fires before you sent your headers, answer 504 `proxy.upstream_timeout`; after, cut.
+The helpers:
+
+```text
+refuse(status, code, extra headers):                              # R21: an answer the relay makes
+  if your answer's headers are already sent: cut; return end()    # R17: no body into a started answer
+  send status, Content-Type: application/json, the three of R12,  # R12
+       extra (proxy.busy: Retry-After), cors()                    # R19, R25
+       and {"error": {"code": code, "message": "…", "details": {}}}   # R21
+  return end()                                                    # R24
+
+cors():                                                           # R25: only when another origin is allowed
+  if Origin is not the allowed origin: add nothing                # R25
+  add Access-Control-Allow-Origin: <the allowed origin>           # R25: never *
+  add Access-Control-Allow-Credentials: true, when sign-in is a cookie   # R25
+  add Access-Control-Expose-Headers: Retry-After, DP-Correlation-Id      # R25
+  add Vary: Origin                                                # R25
+
+preflight():                                                      # R25
+  send 204 with cors() + Access-Control-Allow-Methods: GET, POST  # R25
+       + Access-Control-Allow-Headers: <the headers your page sends>     # R25
+  return end()                                                    # R24
+```
+
+```text
+relay_file(rel):                                                  # S2: the path is already checked
+  up = Accept, If-None-Match when sent, Accept-Encoding: identity # S3: no DP-API-Key, no Cookie
+  connect, send and wait for headers as in the main block         # S5: R9's 5 s and 60 s
+  if status is 304: send 304 and the S4 headers, no body; return end()   # S4: a cache answer
+  if status is another 3xx: return refuse(502, "proxy.upstream_invalid") # S5: R9
+  out = pass(Content-Type, Content-Length, ETag, Cache-Control)    # S4: nothing else
+        + X-Content-Type-Options: nosniff                         # S4: no R25 headers on files
+  send status and out; copy the body as it arrives (none on HEAD) # S4, S5: R18's pause
+  the whole answer has 60 s from the request's start              # S5: R10
+  return end()                                                    # S5: R24
+
+end(left = false):                                                # R24: runs once per request
+  if this request already ended: return                           # R19, R24: exactly once
+  stop every timer; close the upstream request if it is open      # R9, R10, R16
+  if this request holds a stream place: give it back              # R19
+  log one line: route, dashboard id, status, duration, bytes,     # R24
+                correlation id, left                            # R24: never the key or a body
+```
+
+**The order matters.** The preflight is answered before any method or route check, because a browser sends it with
+`OPTIONS`, which is none of R1's methods. The client's files come next: their paths are not R1's, and sign-in for them
+is your choice (S6). Sign-in is checked once, at arrival: a sign-in that ends while the stream runs does not cut it,
+and the next request meets R3 (R22).
+
+**Taking a stream place (R19).** `take_stream_place()` compares the count of open streams with your limit and adds
+one in the same step, with nothing awaited between: an atomic counter, a lock, or (on a single-threaded event loop)
+no `await` between the two. Then two refreshes that arrive together at the last free place get one place and one
+503. The place is taken before the body is read, and `end()` gives it back on every ending: a normal end, a cut, an
+upstream failure, the browser gone, and a refusal after it was taken (413, for example).
+
+**Redirects and a 304 (R9, S4).** On the four routes every 3xx answer is 502 `proxy.upstream_invalid`. On a file
+route a 304 is the answer to the browser's `If-None-Match`: it passes, with no body. Every other 3xx is 502 there too.
+
+**The whole-answer timer (R10).** On a plain route and a file route the 60 s run from the start of the upstream
+request, the dial included (§4). When they end before you sent your headers, answer 504 `proxy.upstream_timeout`;
+after, cut.
+
+**The browser gone (R16).** A stack that is told the browser left (an event, a cancelled task) closes the upstream
+request within 1 s of being told. A stack that learns it only when a write fails closes it at that write: at the
+latest the second write after the browser left, which is two heartbeats, 30 s. Either way `end()` runs once, with
+`left` set.
+
+**What `refuse` writes.** `message` is a short text of your own for a developer, never the key or a body. The answer
+carries `Content-Type: application/json` and the three headers the relay sets (R12, R21).
 
 ## 6. Build it in ten steps
 
 Each step ends with a check that fails when the step is wrong. Keep the checks as automated tests.
 
+**Who proves what.** The refusals and the access decisions are proven by your own automated tests, on your own
+fixture, in your own build: R2's 404s, R3's 401, R4's refusal, R5, R8's 413 and S2's refusals (the rows the checking
+tool's README marks "fixture-owned"). The checking tool, pointed at a relay you configured, reports the transport
+outcomes it observes and prints the rest as `MANUAL`. A `MANUAL` line is never a pass, and a result is about the one
+relay and build it ran against.
+
 1. **The four routes and the 404.** Match the four paths under `B`, with UUID ids, and refuse everything else with
-   `proxy.not_found`. *Check:* a test sends each of R2's cases and asserts 404 and no upstream call.
-2. **Sign-in and the allow decision.** Use your sign-in; apply your rule per dashboard id. *Check:* no sign-in → 401;
-   a person not allowed → 404; both with no upstream call (R3, R4). With cookies: a POST without the anti-forgery
-   token is refused (R5).
+   `proxy.not_found`. *Check:* your own test sends each of R2's cases and asserts 404 and no upstream call. The tool
+   prints `MANUAL R2` for this.
+2. **Sign-in and the allow decision.** Use your sign-in; apply your rule per dashboard id. *Check:* your own tests:
+   no sign-in → 401; a person not allowed → 404; both with no upstream call (R3, R4). With cookies: a POST without
+   the anti-forgery token is refused (R5). The tool prints `MANUAL` lines for R3, R4 and R5.
 3. **The upstream request with its exact headers.** Build the header set from section 3.6 only. *Check:* a test
    upstream records the headers and asserts the exact set; a browser `Cookie` and a `DP-` header do not arrive (R7).
 4. **The three plain routes end to end.** Config, parameters and abort, with the body passed byte for byte and the
@@ -356,36 +436,49 @@ Each step ends with a check that fails when the step is wrong. Keep the checks a
 5. **The stream, unbuffered.** Send the headers when they arrive and flush every chunk. *Check:* the test upstream
    writes one frame every 250 ms; each arrives within 150 ms of being written (R14). Run it through your real
    middleware stack, not around it (R15).
-6. **Leaving, cut and silence.** *Check:* close the browser side mid-stream → the upstream connection closes within
-   1 s (R16); break the upstream mid-stream → the browser's connection ends without a normal end and with no extra
-   bytes (R17); upstream silent for 60 s → cut (R10).
+6. **Leaving, cut and silence.** *Check:* close the browser side mid-stream. On a stack that is told the browser
+   left, the upstream connection closes within 1 s of being told; on a stack that learns it only from a failed
+   write, it closes at the latest at the second write after the browser left, with heartbeats every 15 s (R16). The
+   test asserts the case of your own stack. Break the upstream mid-stream → the browser's connection ends without a
+   normal end and with no extra bytes (R17); upstream silent for 60 s → cut (R10).
 7. **Back-pressure.** *Check:* the browser side stops reading while the upstream writes many megabytes; the relay's
    memory for that stream stays under 1 MiB, and the upstream is not read while the writer is paused (R18).
-8. **Limits and the relay's own errors.** *Check:* a 262,145-byte body → 413 before any upstream call; a closed
-   upstream port → 502; no headers for 60 s → 504; a 302 → 502 and the redirect target is never asked; more open
-   streams than your limit → 503 with `Retry-After` (R8, R9, R19, R21).
+8. **Limits and the relay's own errors.** *Check:* your own tests: a 262,145-byte body → 413 before any upstream call
+   (the tool prints `MANUAL R8.over-limit`); more open streams than your limit → 503 with `Retry-After`, and two
+   refreshes at the last free place get one place and one 503 (R19). The tool also checks these: a closed upstream
+   port → 502; no headers for 60 s → 504; a 302 → 502 and the redirect target is never asked (R9, R21).
 9. **Logging.** *Check:* after a run, search the log for the key and for a marker text you put in a body: neither is
    there; each request has one line with the seven fields (R6, R24).
-10. **Run the checking tool, then the hop check.** Run the tool against your relay on your own machine (section 13)
-   until it reports no `FAIL`, and paste its result in your review. Then deploy, and run it with `--through-hops`
-   against the public address, to check every hop in front (section 8).
+10. **The checking tool, the hop check, the hop settings.** In this order:
+    1. Run the tool against your relay and its stand-in on your own machine (section 13) until no line says `FAIL`
+       and every reason for an incomplete run is one your own tests or the full-profile setups of section 13
+       cover. Paste its result in your review.
+    2. Run the hop check on a test deployment you own (section 8). Read its lines as observations of that one path.
+    3. A person reads every hop's settings for H3 and H4 (section 8's table) and writes them down.
 
 ## 7. What in your stack will break it
 
 These are defaults of common frameworks and HTTP clients that buffer, compress, wrap or limit an answer (R15) or hold
-a worker (R19). Every row was read in the product's own documentation on 2026-11-30; the link is in the row. What
-was not confirmed is not listed. Check the version you use: defaults change.
+a worker (R19). Every row was read in the product's own documentation on 2026-11-30, or measured where it says so;
+the link is in the row. What was not confirmed is not listed. Check the version you use: defaults change.
+
+**Read a client's timeouts against §4's clocks.** The contract has five: connect, counted from the dial; headers,
+counted from the connection, one deadline; a plain answer's whole time, one deadline; stream silence, counted only
+while you read; and no write progress while you pause. A row names the clock each setting gives. "Per read" means the
+library limits the time between two pieces of data; none of the documents below says that limit stops while you pause
+reading, so the stream's silence timer (R10), which stops then, stays your own. A clock no setting gives is a timer of
+your own that cancels the call.
 
 ### 7.1 JavaScript and TypeScript
 
 | Product | What it does by default | What to do instead | Source |
 |---|---|---|---|
-| Express with the `compression` middleware | Buffers to compress: "this module does not work out of the box with server-sent events". | Do not apply it to the relay's routes, or call `res.flush()` after every write. | [README](https://github.com/expressjs/compression#server-sent-events) |
+| Express with the `compression` middleware | Buffers to compress: "this module does not work out of the box with server-sent events". | Keep the relay's four routes out of it: mount it only on your other routes, or give it a `filter` that returns `false` for paths under `B` ("A function to decide if the response should be considered for compression"). | [README](https://github.com/expressjs/compression#server-sent-events) |
 | Fastify with `@fastify/compress` | "The global compression hook is enabled by default." | Set `compress: false` on the relay's routes, or register it with `{ global: false }`. | [README](https://github.com/fastify/fastify-compress) |
 | Fastify | `bodyLimit` defaults to 1 MiB. | Your own 262,144-byte limit still applies (R8). | [Server reference](https://fastify.dev/docs/latest/Reference/Server/) |
 | Next.js | "By default, Next.js uses gzip to compress rendered content and static files when using next start or a custom server." | Turn `compress` off for the server that runs the relay, or run the relay outside it. | [compress](https://nextjs.org/docs/app/api-reference/config/next-config-js/compress) |
-| `fetch` (browser standard, also in Node) | `redirect` "Defaults to follow". | Pass `redirect: "manual"` and treat a 3xx as `proxy.upstream_invalid` (R9). | [MDN RequestInit](https://developer.mozilla.org/en-US/docs/Web/API/RequestInit) |
-| axios (Node) | `decompress: true` by default; `timeout` "default is `0` (no timeout)"; following redirects "buffers the entire stream in RAM". | Use `responseType: "stream"`, `maxRedirects: 0`, `decompress: false`, and your own R9/R10 timers. | [README](https://github.com/axios/axios#request-config) |
+| `fetch` in Node.js | Follows redirects. Measured on Node.js 24.21.0 (undici 7.29.1), 2026-11-30: a 302 was followed to its target; with `redirect: "manual"` the answer kept status 302 and its `Location`. Node's `fetch` "is based upon undici"; undici's `headersTimeout` ("the parser waits to receive the complete HTTP headers") and `bodyTimeout` ("Monitors the time between body chunks") each default to 300 s. | Pass `redirect: "manual"` and turn a 3xx into 502 `proxy.upstream_invalid` (R9). `bodyTimeout` is per read. Connect, headers and the plain answer's whole time are timers of your own that abort the call. | [Node.js globals](https://nodejs.org/docs/latest-v24.x/api/globals.html), [undici Dispatcher](https://github.com/nodejs/undici/blob/main/docs/docs/api/Dispatcher.md); measured |
+| axios (Node) | `decompress: true`; `maxRedirects: 21`; `timeout` "default is `0` (no timeout)": "If the request takes longer than `timeout`, Axios aborts it." | `responseType: "stream"`, `maxRedirects: 0` ("Axios follows no redirects"), `decompress: false`. `timeout` is one deadline for the request; the README does not say where it starts or ends, so keep it `0` and run the four clocks yourself through `signal`. | [README](https://github.com/axios/axios#request-config) |
 
 ### 7.2 Java and Kotlin
 
@@ -393,10 +486,10 @@ was not confirmed is not listed. Check the version you use: defaults change.
 |---|---|---|---|
 | Spring Boot response compression | Off by default (`server.compression.enabled` is `false`); when on, it compresses the listed types. | Leave it off, or keep `text/event-stream` out of `server.compression.mime-types`. | [Application properties](https://docs.spring.io/spring-boot/appendix/application-properties/index.html) |
 | Spring MVC async answers (`ResponseBodyEmitter`, `SseEmitter`, `StreamingResponseBody`) | "The default timeout value for async requests depends on the underlying Servlet container"; Tomcat's is "30000 (30 seconds)". | Set the timeout for the stream route above the dashboard's refresh limit (section 10), or to none, and rely on R10's silence timer. | [Spring MVC async](https://docs.spring.io/spring-framework/reference/web/webmvc/mvc-ann-async.html), [Tomcat connector](https://tomcat.apache.org/tomcat-10.1-doc/config/http.html) |
-| Spring `WebClient` | Codecs buffer "By default those are set to 256KB". | Read the stream as a flux of buffers and write each one; never collect the body. | [WebClient configuration](https://docs.spring.io/spring-framework/reference/web/webflux-webclient/client-builder.html) |
+| Spring `WebClient` on Reactor Netty | Codecs buffer "By default those are set to 256KB". `CONNECT_TIMEOUT_MILLIS` "Default: 30s"; "By default, responseTimeout is not specified". | Read the stream as a flux of buffers and write each one; never collect the body. Connect: `ChannelOption.CONNECT_TIMEOUT_MILLIS` at 5,000. Headers, the plain answer's whole time and silence are timers of your own. | [WebClient configuration](https://docs.spring.io/spring-framework/reference/web/webflux-webclient/client-builder.html), [Reactor Netty HTTP client](https://projectreactor.io/docs/netty/release/reference/http-client.html) |
 | Ktor server Compression | "By default, Ktor doesn't compress specific content types, such as audio, video, image, and text/event-stream." | Keep that exclusion if you install Compression. | [Compression](https://ktor.io/docs/server-compression.html) |
-| Ktor client `HttpTimeout` | `requestTimeoutMillis` is "a timeout for a whole HTTP call"; `socketTimeoutMillis` is "the maximum time in between two data packets". | For the stream, no request timeout; socket timeout 60 s (R10). For the other routes, request timeout 60 s. | [Timeout](https://ktor.io/docs/client-timeout.html) |
-| `java.net.http.HttpClient` | Redirects: "a default redirection policy of NEVER". | Keep it; read the body as a stream (an input stream or a subscriber) and write as you read. | [HttpClient.Builder](https://docs.oracle.com/en/java/javase/21/docs/api/java.net.http/java/net/http/HttpClient.Builder.html) |
+| Ktor client `HttpTimeout` | `requestTimeoutMillis` is "a timeout for a whole HTTP call, from sending a request to receiving a response"; `connectTimeoutMillis` "for establishing a connection"; `socketTimeoutMillis` "the maximum time in between two data packets". | Connect: `connectTimeoutMillis` 5,000. Plain routes: `requestTimeoutMillis` 60,000, one deadline from the send (R10). The stream: no request timeout; `socketTimeoutMillis` is per read. Headers within 60 s of the connection: your own timer. | [Timeout](https://ktor.io/docs/client-timeout.html) |
+| `java.net.http.HttpClient` | Redirects: "a default redirection policy of NEVER". `connectTimeout`: "if the connection cannot be established within the given duration" the call fails. `HttpRequest.Builder.timeout`: "If the response is not received within the specified timeout"; unset, it waits forever. | Keep NEVER. Connect: `connectTimeout` 5 s. Headers: the request `timeout` at 60 s, which ends when the answer's headers arrive (R9). Read the body as a stream and write as you read; silence and the plain answer's whole time are timers of your own. | [HttpClient.Builder](https://docs.oracle.com/en/java/javase/21/docs/api/java.net.http/java/net/http/HttpClient.Builder.html), [HttpRequest.Builder](https://docs.oracle.com/en/java/javase/21/docs/api/java.net.http/java/net/http/HttpRequest.Builder.html) |
 
 ### 7.3 Python
 
@@ -406,23 +499,18 @@ was not confirmed is not listed. Check the version you use: defaults change.
 | Django under WSGI | "Streaming responses will tie a worker process for the entire duration of the response." | Run the relay under ASGI with an async iterator; under ASGI, "If the client disconnects during a streaming response, Django will cancel the coroutine". | [Request and response objects](https://docs.djangoproject.com/en/5.2/ref/request-response/) |
 | Django `GZipMiddleware` | Compresses unless, among others, "The response has already set the Content-Encoding header". | Leave it out of the relay's routes. | [Middleware](https://docs.djangoproject.com/en/5.2/ref/middleware/) |
 | gunicorn | `timeout` "Default: 30 Workers silent for more than this many seconds are killed and restarted"; "Only set this noticeably higher if you're sure of the repercussions for sync workers." | Do not serve the stream route from sync workers; use an async worker or an ASGI server (R19). | [Settings](https://gunicorn.org/reference/settings/) |
-| httpx | "raise a `TimeoutException` after 5 seconds of network inactivity"; "does **not follow redirects by default**"; gzip and deflate "will automatically be decoded". | Set `timeout=httpx.Timeout(60.0, connect=5.0)`, use `client.stream(...)` and `iter_raw()`, and send `Accept-Encoding: identity` yourself (R7). The 60 s for a whole plain answer (R10) is a timer of your own. | [Timeouts](https://www.python-httpx.org/advanced/timeouts/), [Compatibility](https://www.python-httpx.org/compatibility/), [Quickstart](https://www.python-httpx.org/quickstart/) |
-| requests | "By default, requests do not time out"; "By default Requests will perform location redirection for all verbs except HEAD". | `timeout=(5, 60)`, `allow_redirects=False`, `stream=True`; read raw chunks. Blocking: one thread per stream (R19). | [Advanced usage](https://requests.readthedocs.io/en/latest/user/advanced/), [Quickstart](https://requests.readthedocs.io/en/latest/user/quickstart/) |
-| aiohttp client | "300 seconds (5min) total timeout"; `auto_decompress=True`; `allow_redirects=True`. | `ClientTimeout(total=None, connect=5, sock_read=60)` for the stream, `auto_decompress=False`, `allow_redirects=False`. | [Client reference](https://docs.aiohttp.org/en/stable/client_reference.html) |
+| httpx | "raise a `TimeoutException` after 5 seconds of network inactivity"; "does **not follow redirects by default**"; gzip and deflate "will automatically be decoded". The connect timeout waits "until a socket connection to the requested host is established"; the read timeout is "the maximum duration to wait for a chunk of data to be received". | `timeout=httpx.Timeout(60.0, connect=5.0)`: connect is R9's connect clock; read is per read. Use `client.stream(...)` and `iter_raw()`, and send `Accept-Encoding: identity` yourself (R7). Headers within 60 s of the connection and the plain answer's 60 s (R10) are timers of your own around the call. | [Timeouts](https://www.python-httpx.org/advanced/timeouts/), [Compatibility](https://www.python-httpx.org/compatibility/), [Quickstart](https://www.python-httpx.org/quickstart/) |
+| requests | "By default, requests do not time out"; "By default Requests will perform location redirection for all verbs except HEAD". The read timeout is "the number of seconds that the client will wait between bytes sent from the server". | `timeout=(5, 60)`: connect, then per read. `allow_redirects=False`, `stream=True`; read raw chunks. Headers within 60 s and the plain answer's 60 s are timers of your own. Blocking: one thread per stream (R19). | [Advanced usage](https://requests.readthedocs.io/en/latest/user/advanced/), [Quickstart](https://requests.readthedocs.io/en/latest/user/quickstart/) |
+| aiohttp client | "300 seconds (5min) total timeout, 30 seconds socket connect timeout by default"; `auto_decompress=True`; `allow_redirects=True`. `total` is "for the whole request"; `sock_connect` for "connecting to a peer for a new connection"; `sock_read` for "reading a portion of data from a peer". | `auto_decompress=False`, `allow_redirects=False`. Plain routes: `ClientTimeout(total=60, sock_connect=5)`. The stream: `ClientTimeout(total=None, sock_connect=5, sock_read=60)`; `sock_read` is per read. Headers within 60 s of the connection: your own timer. | [Client reference](https://docs.aiohttp.org/en/stable/client_reference.html) |
 
 ### 7.4 Go
 
 | Product | What it does by default | What to do instead | Source |
 |---|---|---|---|
+| `net/http` server | `WriteTimeout` "is the maximum duration before timing out writes of the response"; zero means none. A `ResponseWriter` flushes through `http.Flusher`: "ResponseWriter wrappers may not" support it. | Keep `WriteTimeout` at zero, or above the refresh limit, on the server that runs the stream route: it is one deadline for the whole answer. Check `http.Flusher` at run time; a middleware whose wrapper drops it holds the stream (R14). | [net/http](https://pkg.go.dev/net/http) |
+| chi middleware | `Compress(level, types...)` compresses the types it is given; with none, its default list includes `application/json` (not `text/event-stream`). `Timeout` "cancels ctx after a given timeout and return a 504". | Mount neither on the relay's routes. | [middleware](https://pkg.go.dev/github.com/go-chi/chi/v5/middleware), [compress.go](https://github.com/go-chi/chi/blob/master/middleware/compress.go) |
 | `net/http/httputil.ReverseProxy` | "The FlushInterval is ignored when ReverseProxy recognizes a response as a streaming response, or if its ContentLength is -1". | Fine for the stream; you still enforce R7's header set and R10's timers yourself. | [httputil](https://pkg.go.dev/net/http/httputil) |
-| `net/http` `Client` | `Timeout` "includes connection time, any redirects, and reading the response body"; the default redirect policy is "to stop after 10 consecutive requests"; the Transport asks for gzip unless the request has its own `Accept-Encoding`. | No `Client.Timeout` on the stream; a `CheckRedirect` that returns `http.ErrUseLastResponse`; set `Accept-Encoding: identity` (R7). | [net/http](https://pkg.go.dev/net/http) |
-
-### 7.5 C\#
-
-| Product | What it does by default | What to do instead | Source |
-|---|---|---|---|
-| ASP.NET Core response compression | "specifies a set of default MIME types that it can encode". | Do not apply it to the relay's routes. | [Response compression](https://learn.microsoft.com/en-us/aspnet/core/performance/response-compression?view=aspnetcore-9.0) |
-| `HttpClient` | `Timeout` "The default value is 100,000 milliseconds (100 seconds)"; `AllowAutoRedirect` "The default value is true". | `HttpCompletionOption.ResponseHeadersRead` ("the timeout applies only up to where the headers end"), `AllowAutoRedirect = false`, your own silence timer. | [Timeout](https://learn.microsoft.com/en-us/dotnet/api/system.net.http.httpclient.timeout?view=net-9.0), [AllowAutoRedirect](https://learn.microsoft.com/en-us/dotnet/api/system.net.http.httpclienthandler.allowautoredirect?view=net-9.0), [HttpCompletionOption](https://learn.microsoft.com/en-us/dotnet/api/system.net.http.httpcompletionoption?view=net-9.0) |
+| `net/http` client | `Client.Timeout` "includes connection time, any redirects, and reading the response body"; the redirect policy is "to stop after 10 consecutive requests"; the Transport asks for gzip "when the Request contains no existing Accept-Encoding value"; the default dialer waits 30 s. `Transport.ResponseHeaderTimeout` waits "for a server's response headers after fully writing the request". | No `Client.Timeout` on the stream; a `CheckRedirect` that returns `http.ErrUseLastResponse`, then turn the 3xx into 502 (R9); `Accept-Encoding: identity` (R7). Connect: a `net.Dialer` with `Timeout` 5 s. Headers: `ResponseHeaderTimeout` 60 s, counted from the written request, a little after the connection. The plain answer's whole time: `Client.Timeout` 60 s on the plain routes. Silence: your own timer. | [net/http](https://pkg.go.dev/net/http) |
 
 ## 8. The hops in front
 
@@ -444,13 +532,14 @@ Every source was read on 2026-11-30, except the two rows marked measured.
 |---|---|---|---|---|---|---|
 | nginx | Yes: `proxy_buffering on` | `X-Accel-Buffering: no` from the relay (R12), or `proxy_buffering off` | Only if you add `text/event-stream` to `gzip_types`; measured (1.30.7, 2026-11-23): it still compresses under `no-transform` | 60 s between reads (`proxy_read_timeout`) | none for the whole answer | [proxy](https://nginx.org/en/docs/http/ngx_http_proxy_module.html), [gzip](https://nginx.org/en/docs/http/ngx_http_gzip_module.html); measured |
 | Caddy | No: flushed at once for `text/event-stream` | — | No when `no-transform` is set (measured 2.10.2, 2026-11-23) | none by default (`read_timeout`) | none by default | [reverse_proxy](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy), [encode](https://caddyserver.com/docs/caddyfile/directives/encode); measured |
-| Apache httpd 2.4 | Yes: `flushpackets off` | `flushpackets=on` on the `ProxyPass` | Only for types you configure in `mod_deflate` | 60 s (`ProxyTimeout`, default `Timeout 60`) | not confirmed | [mod_proxy](https://httpd.apache.org/docs/2.4/mod/mod_proxy.html), [core](https://httpd.apache.org/docs/2.4/mod/core.html), [mod_deflate](https://httpd.apache.org/docs/2.4/mod/mod_deflate.html) |
+| Apache httpd 2.4, HTTP proxy (`mod_proxy_http`) | not confirmed: `flushpackets` "is in effect only for mod_proxy_ajp and mod_proxy_fcgi" | — | Only for types you configure in `mod_deflate` | `ProxyTimeout`, "Network timeout for proxied requests" (default: the value of `TimeOut`, 60 s) | not confirmed | [mod_proxy](https://httpd.apache.org/docs/2.4/mod/mod_proxy.html), [mod_proxy_http](https://httpd.apache.org/docs/2.4/mod/mod_proxy_http.html), [core](https://httpd.apache.org/docs/2.4/mod/core.html), [mod_deflate](https://httpd.apache.org/docs/2.4/mod/mod_deflate.html) |
 | HAProxy 3.2 | not confirmed | — | Only when `compression` is configured | `timeout server` and `timeout client` (inactivity; unset is infinite, with a warning) | — | [configuration](https://docs.haproxy.org/3.2/configuration.html) |
 | Envoy | not confirmed | — | Only with the compressor filter; it skips `no-transform` | 5 min (`stream_idle_timeout`) | 15 s per route (`timeout`; 0 turns it off) | [route](https://www.envoyproxy.io/docs/envoy/latest/api-v3/config/route/v3/route_components.proto), [timeouts FAQ](https://www.envoyproxy.io/docs/envoy/latest/faq/configuration/timeouts), [compressor](https://www.envoyproxy.io/docs/envoy/latest/configuration/http/http_filters/compressor_filter) |
 | Traefik | No: streaming answers are flushed at once | — | Only with the compress middleware; use `excludedContentTypes` | none by default (`forwardingTimeouts.readTimeout` 0s) | none by default (entry point `writeTimeout` 0s) | [service](https://doc.traefik.io/traefik/reference/routing-configuration/http/load-balancing/service/), [serversTransport](https://doc.traefik.io/traefik/reference/routing-configuration/http/load-balancing/serverstransport/), [entry points](https://doc.traefik.io/traefik/reference/install-configuration/entrypoints/), [compress](https://doc.traefik.io/traefik/reference/routing-configuration/http/middlewares/compress/) |
 | Kubernetes ingress-nginx | No: `proxy-buffering` is `off` | — | No: `use-gzip` is `false` | 60 s (`proxy-read-timeout`) | none for the whole answer | [ConfigMap](https://github.com/kubernetes/ingress-nginx/blob/main/docs/user-guide/nginx-configuration/configmap.md) |
 | AWS Application Load Balancer | not confirmed | — | not confirmed | 60 s (idle timeout attribute) | — | [attributes](https://docs.aws.amazon.com/elasticloadbalancing/latest/application/edit-load-balancer-attributes.html) |
-| AWS API Gateway | REST: yes, transfer mode `BUFFERED` by default | REST: transfer mode `STREAM` | not confirmed | REST streaming: 5 min (regional), 30 s (edge-optimized) | HTTP API: 30 s maximum integration timeout | [transfer mode](https://docs.aws.amazon.com/apigateway/latest/developerguide/response-transfer-mode.html), [HTTP API quotas](https://docs.aws.amazon.com/apigateway/latest/developerguide/http-api-quotas.html) |
+| AWS API Gateway, HTTP API | not confirmed | — | not confirmed | — | 30 s maximum integration timeout, a hard limit ("Can be increased: No") | [HTTP API quotas](https://docs.aws.amazon.com/apigateway/latest/developerguide/http-api-quotas.html) |
+| AWS API Gateway, REST API | Yes: the transfer mode is `BUFFERED` by default | Transfer mode `STREAM` (REST APIs only, proxy integrations) | not confirmed | In `STREAM`: 5 min idle (Regional or private endpoint), 30 s (edge-optimized); no setting documented | In `STREAM`: 15 minutes at most | [transfer mode](https://docs.aws.amazon.com/apigateway/latest/developerguide/response-transfer-mode.html) |
 | AWS CloudFront | not confirmed | — | No: `text/event-stream` is not in its list of compressed types | 30 s (origin response timeout) | not confirmed | [origin settings](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/DownloadDistValuesOrigin.html), [compression](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/ServingCompressedFiles.html) |
 | Google Cloud Application Load Balancer | not confirmed | — | not confirmed | — | 30 s for the whole response (backend service timeout) | [timeouts](https://cloud.google.com/load-balancing/docs/https/request-distribution) |
 | Google Cloud Run | not confirmed | — | not confirmed | — | 5 min by default, 60 min at most (request timeout) | [request timeout](https://cloud.google.com/run/docs/configuring/request-timeout) |
@@ -462,24 +551,70 @@ Every source was read on 2026-11-30, except the two rows marked measured.
 | Azure Functions | not confirmed | — | — | — | 230 s for an HTTP-triggered function | [scale and hosting](https://learn.microsoft.com/en-us/azure/azure-functions/functions-scale) |
 | Vercel Functions | not confirmed | — | — | — | 300 s by default | [duration](https://vercel.com/docs/functions/configuring-functions/duration) |
 
-What this means in practice: the defaults of Google Cloud's load balancer (30 s), Azure Application Gateway (20 s),
-Envoy (15 s), API Gateway's HTTP API (30 s) and Fastly (15 s between bytes) cut a refresh; each needs its setting
-raised (H3, H4) before it can carry the stream. An AWS Lambda stream is not stopped when the browser leaves ("streamed
-responses are not interrupted or stopped when the invoking client connection is broken"), so it cannot meet R16.
+What this means in practice. The table holds two kinds of limit. A **setting** you can change: the defaults of
+Google Cloud's load balancer (30 s), Azure Application Gateway (20 s), Envoy (15 s) and Fastly (15 s between bytes) cut
+a refresh until you raise them (H3, H4). A **hard limit** you cannot change, so the product either fits or cannot
+host the relay (H6). API Gateway's HTTP API ends every integration at 30 s: it cannot host the relay. API Gateway's
+REST API can stream only in `STREAM` mode, for at most 15 minutes: use a Regional or private endpoint (an
+edge-optimized endpoint's 30 s idle limit is below H3's 60 s) and keep the dashboard's refresh limit below
+15 minutes (H4). An AWS Lambda stream is not stopped when the browser leaves ("streamed responses are not interrupted
+or stopped when the invoking client connection is broken"), so it cannot meet R16.
 
-**For a product not listed.** Run the checking tool's hop check against the public address:
-`node check.mjs --relay https://your-app.example/dp --through-hops`. Or watch the arrival times yourself: a stream
-that arrives in pieces every 15 s or faster passes H1 to H3; one that arrives all at once, or ends at a round number of
-seconds, fails.
+**Checking the hops yourself.** For a product not listed, and to see your own chain, run the hop check. It runs on
+a **test deployment you own**: your relay behind its real hops, wired to the checking tool's stand-in for
+Datapipelines, with the fake key and a test sign-in. Never point it at a relay that holds a real key or shows real
+data.
+
+1. Start a test deployment of your relay with the same hops in front as production. Give it the fake key
+   `relay-check-fake-key` that `node check.mjs --print-setup` prints, and set its Datapipelines address to the
+   stand-in's address that the same command prints. Allow the stand-in's dashboard ids, and create a test sign-in.
+2. Run the tool where the relay can reach the stand-in. The tool starts the stand-in itself, on `127.0.0.1` unless
+   you pass `--stand-in-host`. It listens on the loopback by default because it accepts any key and answers any
+   dashboard id. So run the tool on the machine the test relay runs on. If the relay runs elsewhere, pass
+   `--stand-in-host` with an address on a private network that only the test relay reaches.
+3. Run the hop check against the test deployment's public address. `--relay` takes the address without a path; the
+   mount path `B` goes in `--base-path`:
 
 ```text
-curl -N -s -H 'Accept: text/event-stream' -H 'Content-Type: application/json' \
-  -H '<your sign-in header>' --data-binary @refresh-body.json \
-  https://your-app.example/dp/api/v1/dashboards/<the dashboard id>/runtime/visualizations \
-  | while IFS= read -r line; do printf '%s %s\n' "$(date +%T.%N)" "$line"; done
+node examples/dashboard-relay-check/check.mjs --through-hops \
+  --relay 'https://test-app.example' --base-path '/dp' \
+  --sign-in-header 'X-Your-Test-Sign-In: test-person-1'
 ```
 
-`refresh-body.json` is the body the client sends for a refresh: copy it from the browser's network panel.
+**What the result means.** The hop check runs only the exchanges a hop can change, and its run is partial by design:
+it always exits 1. Its lines are observations of this one path: the frames as they arrive (R14), the answer's headers
+(R12: no `Content-Encoding`, the three set headers), the browser leaving (R16), and the heartbeats of a stream that
+stays open for 90 s in the full profile (`H3.heartbeat-arrival`). The `H3` line itself stays `MANUAL`. Heartbeats
+that arrive do not show that a hop allows 60 s of silence: each heartbeat resets the hop's silence timer, so a hop
+whose limit is 20 s passes them all. Judge H3 and H4 from each hop's settings (the table above). The 90 s window
+adds one fact: no hop on this path ended the stream within 90 s. The run does not see the hops between your relay
+and Datapipelines (H7): the stand-in sits beside the relay.
+
+**Watching the arrival times by hand.** This script prints each line of the stream with the time it arrived, the
+answer's headers first. It needs bash 5 or later (for `EPOCHREALTIME`) and curl 7.76 or later (for
+`--fail-with-body`), on Linux or macOS. Fill in the four values. Against the test deployment, `DASHBOARD_ID` is the
+"main answer and 20-frame stream" id that `--print-setup` prints, and the body may be `{}`.
+
+```bash
+#!/usr/bin/env bash
+set -euo pipefail
+[ "${BASH_VERSINFO[0]}" -ge 5 ] || { echo "needs bash 5 or later" >&2; exit 2; }
+RELAY='https://test-app.example/dp'
+DASHBOARD_ID='<the dashboard id>'
+SIGN_IN='X-Your-Test-Sign-In: test-person-1'
+BODY_FILE='refresh-body.json'
+curl --no-buffer --silent --show-error --include --fail-with-body \
+  --header 'Accept: text/event-stream' --header 'Content-Type: application/json' \
+  --header "$SIGN_IN" --data-binary "@$BODY_FILE" \
+  "$RELAY/api/v1/dashboards/$DASHBOARD_ID/runtime/visualizations" |
+  while IFS= read -r line || [ -n "$line" ]; do printf '%s %s\n' "$EPOCHREALTIME" "$line"; done
+```
+
+The first lines are the status and the headers: H2 is read there (no `content-encoding`). Then each frame and each
+heartbeat has its own time. Lines that arrive in steps, as they are written, show that this path does not hold the
+stream (H1). One block of lines at the end shows a hop that holds it. A status of 400 or more, a refused connection or
+a cut stream ends the script with a non-zero exit. This shows H1 and H2 on this one path. It does not show H3 or H4:
+read those from each hop's settings.
 
 ## 9. The browser side
 
@@ -490,9 +625,10 @@ curl -N -s -H 'Accept: text/event-stream' -H 'Content-Type: application/json' \
 <script src="https://datapipelines.example/js/datapipelines.js"></script>
 ```
 
-Content security policy for way (a): `script-src https://datapipelines.example; style-src
-https://datapipelines.example; font-src https://datapipelines.example; connect-src 'self'` (the relay's origin, when
-the page is on the same origin as the relay).
+Content security policy for way (a): `script-src 'self' https://datapipelines.example; style-src
+https://datapipelines.example; font-src https://datapipelines.example; connect-src 'self'`. `'self'` in `script-src`
+is for your own initialization script (below), served as a file from your page's origin; `connect-src 'self'` is the
+relay's origin when the page is on the same origin as the relay.
 
 Way (b), through your relay under `B` (S2):
 
@@ -502,14 +638,21 @@ Way (b), through your relay under `B` (S2):
 ```
 
 Content security policy for way (b): `script-src 'self'; style-src 'self'; font-src 'self'; connect-src 'self'`. No
-`'unsafe-inline'` is needed in either way.
+`'unsafe-inline'` is needed in either way, as long as your initialization code is a file. Written inline in the page,
+it needs a nonce or a hash in `script-src` ([MDN script-src](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Content-Security-Policy/script-src),
+read 2026-11-30: "a nonce-source or a hash-source that matches the inline block").
+
+Way (b) suits a page on the relay's own origin. The relay answers the files without cross-origin headers (S4), and a
+browser loads fonts from another origin only with them ([MDN CORS](https://developer.mozilla.org/en-US/docs/Web/HTTP/Guides/CORS),
+read 2026-11-30, lists "CSS: Web Fonts via @font-face" among the requests that use it), so a page on another origin
+would have its fonts refused. Such a page takes the files by way (a).
 
 **Theme sheets and fonts.** Add a theme sheet after the stylesheet (`/css/datapipelines-theme-dark.css`, or under `B`
 in way (b)) and set `data-theme="dark"` on each element you hand to the client. The stylesheet asks for its fonts at
 `../vendor/fonts/<family>/<file>`, relative to its own address. So a stylesheet served at `B/css/datapipelines.css`
-asks for its fonts at `B/vendor/fonts/…`, which S2 serves; in way (a) they come from the Datapipelines address, which
-allows any origin to use them. The full list of themes and the stylesheet's rules are in
-[Dashboards §6.4](dashboards.md#64-the-chart-engine-on-the-page).
+asks for its fonts at `B/vendor/fonts/…`, which S2 serves; in way (a) they come from the Datapipelines address, whose
+successful font answers carry `Access-Control-Allow-Origin: *`, so a page of any origin may use them. The full list
+of themes and the stylesheet's rules are in [Dashboards §6.4](dashboards.md#64-the-chart-engine-on-the-page).
 
 **`init` with `proxyBaseUrl`.** `proxyBaseUrl` is the relay's origin followed by `B`. The client sends the four routes
 to `{proxyBaseUrl}/api/v1/dashboards/{id}/runtime/…`.
@@ -535,15 +678,21 @@ await instance.ready;
 - `host.credentials` — `"same-origin"` by default: the browser sends the relay's own origin's cookies. `"include"`
   sends cookies to another origin (R25); `"omit"` sends none.
 - `host.requestHeaders(request)` — returns extra headers for each request: your anti-forgery header (R5) or a header
-  sign-in. A name that starts with `dp-`, `Accept` or `Content-Type` is refused (`host.header_refused`).
+  sign-in. A name that starts with `dp-`, or is `Accept` or `Content-Type`, is refused (`host.header_refused`).
 - `host.onSessionEnded(info)` — called once when any route answers 401: sign the person in again, then call
   `instance.recover("retry")`.
 - `host.reload()` — what the client does where it would reload the page; the default is `location.reload()`.
 
 **Another origin (R25).** The page's `connect-src` names the relay's origin. Set `host.credentials: "include"` if your
-sign-in is a cookie; the cookie then needs `SameSite=None; Secure`. The relay sends
-`Access-Control-Expose-Headers: Retry-After, DP-Correlation-Id`; without it the client cannot read `Retry-After`
-and cannot tell a person when to try again.
+sign-in is a cookie, and send `Access-Control-Allow-Credentials: true` from the relay. When the page and the relay are
+on different sites, not only different origins, the cookie needs `SameSite=None; Secure`: such a cookie is sent "with
+both cross-site and same-site requests", and "The Secure attribute must also be set"
+([MDN Set-Cookie](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Set-Cookie), read 2026-11-30).
+Every header your `host.requestHeaders` adds (an anti-forgery or sign-in header) must be named in the preflight's
+`Access-Control-Allow-Headers`. The relay sends `Access-Control-Expose-Headers: Retry-After, DP-Correlation-Id`:
+"Only the CORS-safelisted response headers are exposed by default"
+([MDN](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Access-Control-Expose-Headers),
+read 2026-11-30), so without it the client cannot read `Retry-After` and cannot tell a person when to try again.
 
 ## 10. Sizing and limits
 
@@ -628,27 +777,47 @@ mandatory subcheck passed; 1 when one failed or could not be judged (the run is 
 setup error. `MANUAL` lines are the obligations a person checks (section 3 says how); they are listed apart and do not
 change the exit code. A run limited with `--only` is partial and always exits 1.
 
-**What a run cannot see from outside.** Three subchecks need more than the plain run, and are `UNVERIFIED` without it:
+**The kinds of run and line.** A baseline run (the sign-in option and `--log`, in the default full profile) is quick
+and incomplete: the four 60-second checks print `SKIP` and the run says so. The full run adds `--slow` and takes about
+4 minutes. A scoped run (`--only`, or `--through-hops` in section 8) runs part of the rules; it is partial and always
+exits 1. Some checks run only when their option is given: `--origin` for R25 and `--expect-client-files` for the
+client's files. A `MANUAL` line is either a refusal your own tests prove on your own fixture (section 6) or a
+person's check; neither becomes a pass. The `fast` profile shrinks every timer for a quick test and cannot certify
+the 60-second ones.
 
-- the relay's certificate check and connect timer (`R9.tls`, `R9.connect-timer`): run against a TLS stand-in
-  (`--stand-in-tls-cert`, `--stand-in-tls-key`, and an untrusted second pair), and `--expect-pending-connect <port>`;
-- the memory one stream holds and its release (`R18.retained`, `R18.release`) and a file passed on as it arrives
-  (`S5.pause-resume`): an instrumented build of the relay that writes the tool's observation records
-  (`--observations <dir> --relay-build <sha256>`).
+**What a run cannot see from outside.** Five subchecks need more than the full run, and stay `UNVERIFIED` without
+it:
 
-The reference relay passes these in the tool's own self-test, which builds the instrumented relay. A team proves them
-for its own relay the same way, or by its own tests of R9 and R18.
+- `R9.tls`, the relay's certificate check: a TLS stand-in with a pair your relay trusts (`--stand-in-tls-cert`,
+  `--stand-in-tls-key`) and a second pair it does not (`--stand-in-tls-untrusted-cert`,
+  `--stand-in-tls-untrusted-key`), and in the full profile the instrumented build below, whose records show the
+  handshakes;
+- `R9.connect-timer`, the 5 s connect limit: its own run with `--expect-pending-connect <port>`, your relay's
+  upstream pointed at a listener the tool keeps pending, and the instrumented build. That run measures the one limit,
+  reports it and stops; it is not the full run;
+- `R18.retained`, `R18.release` and `S5.pause-resume`, the memory one stream holds, its release when the browser
+  leaves, and a file passed on as it arrives: an instrumented build of the relay that writes the tool's observation
+  records (`--observations <dir> --relay-build <sha256>`).
+
+**Where the reference relay's result for these five comes from.** The tool's own self-test in the full profile,
+`RELAY_CHECK_PROFILE=full node --test modules/web/src/test/js/dashboard-relay-check.test.mjs` (about 14 minutes),
+builds an instrumented copy of the reference relay and names its build `ref-` and the first 12 hex digits of the
+SHA-256 of `proxy.mjs`. Its round "A.1 full profile" runs that copy at the production timers behind a TLS stand-in
+with both pairs, with `--slow` and `--observations`: there `R9.tls`, `R18.retained`, `R18.release` and
+`S5.pause-resume` pass, and `R9.connect-timer` stays unverified. Its round "R9.connect-timer" measures the connect
+limit with `--expect-pending-connect` on the same copy, at the fast profile's 100 ms. Each result belongs to that
+build and that run. A team proves the five for its own relay the same way, or by its own tests of R9 and R18.
 
 **A real run.** The reference relay at its defaults (5 s, 60 s, 60 s, 60 s), header sign-in, the client's files on,
-one allowed origin; the tool in its full profile with the four slow timers, run on 2026-11-30 (Node 24.21.0). This
-is the whole output, with two edits: the log file's path is written `relay.log`, and the tool's references to
-internal records are left out (one shown as `…`).
+one allowed origin; the tool in the full profile with `--slow`, `--origin` and `--log`, run on 2026-11-30 (Node
+24.21.0). This is the whole output, with two kinds of edit: the log file's path is written `relay.log`, and the
+tool's references to internal records are left out (one shown as `…`).
 
 ```text
 PASS R1
   PASS R1.config the sign-in you gave: GET config answered 200; the stand-in saw GET /api/v1/dashboards/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa01/runtime/config
   PASS R1.parameters the sign-in you gave: POST parameters answered 200; the body passed byte for byte
-  PASS R1.abort the sign-in you gave: POST abort answered 200; the stand-in saw POST /api/v1/dashboards/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa01/runtime/refreshes/cad38201-6b20-423c-accb-0372821cd4a2/abort
+  PASS R1.abort the sign-in you gave: POST abort answered 200; the stand-in saw POST /api/v1/dashboards/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa01/runtime/refreshes/631118e2-5d5d-4504-8538-71b3eb037985/abort
   PASS R1.visualizations POST visualizations answered 200; the stand-in saw the request
 MANUAL R2
   MANUAL R2 another method, a fifth path, a query string, a non-UUID id, `..` and encoded separators are refused with 404 proxy.not_found and nothing upstream — the fixture regression suite (modules/web/src/test/js/dashboard-proxy.test.mjs) checks this on the reference; a person checks their own build's behavior
@@ -670,14 +839,14 @@ PASS R8
   MANUAL R8.over-limit a body above 262,144 bytes is refused with 413 proxy.body_too_large before any upstream call — checked by the fixture regression suite, not this CLI
 SKIP R9
   PASS R9.redirect the stand-in answered 302; the relay must not follow it — browser saw 502 proxy.upstream_invalid; the redirect target was asked 0 times
-  PASS R9.no-headers the stand-in accepted and never answered; the relay cut at 60004.27692 ms (expected 60000 ± 100/1000) with 504 proxy.upstream_timeout
+  PASS R9.no-headers the stand-in accepted and never answered; the relay cut at 60003.719979 ms (expected 60000 ± 100/1000) with 504 proxy.upstream_timeout
   PASS R9.port-closed with the stand-in's port closed: 502 proxy.upstream_unreachable, and after it returned the relay answered 200
   UNVERIFIED R9.tls no --observations given: the TLS handshake is not visible to the browser side
   UNVERIFIED R9.connect-timer no --observations given and no --expect-pending-connect: the connect deadline is not visible to the browser side
 PASS R10
-  PASS R10.non-stream-total a drip that outlives the total-answer deadline: the read ended error at 60000.84368500001 ms (expected 60000 ± 100/1000); 32 bytes arrived
-  PASS R10.stream-idle a stream that goes silent after its headers: the read ended error at 60007.272151 ms after the headers (expected 60000 ± 100/1000)
-  PASS R10.idle-reset a stream that writes one frame and falls silent: the read ended error at 60002.73519000001 ms after the last write (expected 60000 ± 100/1000; a relay that armed the timer on the headers alone would cut about 100.4456239999854 ms early)
+  PASS R10.non-stream-total a drip that outlives the total-answer deadline: the read ended error at 60001.890687 ms (expected 60000 ± 100/1000); 32 bytes arrived
+  PASS R10.stream-idle a stream that goes silent after its headers: the read ended error at 60001.74374799999 ms after the headers (expected 60000 ± 100/1000)
+  PASS R10.idle-reset a stream that writes one frame and falls silent: the read ended error at 60002.124866 ms after the last write (expected 60000 ± 100/1000; a relay that armed the timer on the headers alone would cut about 100.51841300001252 ms early)
 PASS R11
   PASS R11.statuses the stand-in answered 400, 403, 404, 409, 429, 500; the browser saw the same
 PASS R12
@@ -687,7 +856,7 @@ PASS R12
 PASS R13
   PASS R13.stream-hash the main stream's byte hash matches on both sides (frames, the split frame, the coalesced pair and the comment line; 857 bytes)
 PASS R14
-  PASS R14.headers-first headers reached the browser at 1 ms (within 300); the first body byte at 502 ms (the stand-in sent it at 500)
+  PASS R14.headers-first headers reached the browser at 3 ms (within 300); the first body byte at 503 ms (the stand-in sent it at 500)
   PASS R14.frame-latency 20 frames (seq 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19); 0 of them arrived more than 150 ms after the stand-in wrote them
 PASS R15
   PASS R15.report R14 passed and R12 passed; what usually breaks it: a hop or server that buffers, compresses or caches the answers of these routes (proxy buffering, gzip, entity-tag filters, loggers that capture a body)
@@ -698,7 +867,7 @@ PASS R17
   PASS R17.upstream-break the upstream socket broke mid-stream: the read ended error after 3 frames, no error body written into the stream
   PASS R17.normal-end the upstream ended normally: the read ended end after 5 frames; the hash matches on both sides
 SKIP R18
-  PASS R18.backpressure the reader blocked 3000 ms; the relay took 11534336 bytes upstream in that window (bound 33554432)
+  PASS R18.backpressure the reader blocked 3000 ms; the relay took 11599872 bytes upstream in that window (bound 33554432)
   PASS R18.ordered-completion after the block the stream completed: read ended end with 50331648 of 50331648 bytes; the hash matches both the stand-in and the independent pattern
   UNVERIFIED R18.retained retained bytes need the instrumented build (--observations with --relay-build); run the self-test's instrumented round
   UNVERIFIED R18.release after the browser left mid-stream the stand-in's socket closed at 2 ms (cap 10000 ms); but the release's ownership half is unverified without the relay's observation record (the observation run is absent, stale or unclaimable)
@@ -710,7 +879,7 @@ PASS R21
 MANUAL R22
   MANUAL R22 a sign-in that ends while a stream is open does not cut the stream (it ends by itself within the refresh limit); the next request is answered by R3 — the fixture holds this
 PASS R23
-  PASS R23.abort-open-stream with a stream of the same caller open, the abort was answered in 4 ms (limit 2000); the stream was still open
+  PASS R23.abort-open-stream with a stream of the same caller open, the abort was answered in 5 ms (limit 2000); the stream was still open
 PASS R24
   PASS R24.log-hygiene the fake key and the marker text are in no line of relay.log
 PASS R25
@@ -733,10 +902,13 @@ MANUAL S6
 RESULT: 20 rules PASS, 0 FAIL, 7 MANUAL, 3 SKIP — INCOMPLETE: R18.retained is unverified without --observations; R18.release is unverified without a claimable observation run; S5.pause-resume is unverified without --observations; R9.tls needs --observations in the full profile; R9.tls did not pass (UNVERIFIED) — a complete verdict requires it; R9.connect-timer did not pass (UNVERIFIED) — a complete verdict requires it
 ```
 
-Exit 1, and that is the honest result for a run from outside: the certificate, connect-timer and memory subchecks
-are unverified without the setups above, so the run is incomplete. No rule failed. The `MANUAL` lines are the
-person's obligations of section 3, listed apart. The same session in the fast profile with `--json` exited 1 too, and
-its document said `"exit_code": 1` with the same reasons under `incomplete_reasons`: the two verdicts agree.
+Exit 1, with no rule failed: five subchecks are unverified without the setups above, so the run is incomplete. The
+`RESULT` line gives six reasons for the five (`R9.tls` twice: once for the missing records, once as not passed).
+`SKIP R9`, `SKIP R18` and `SKIP S5` are rule lines whose judged subchecks passed while one stayed `UNVERIFIED`. The
+`MANUAL` lines are listed apart. The same configuration, run again at once with `--json`, wrote a document with
+the same outcome for every rule and subcheck printed above, the same six reasons under `incomplete_reasons`, and
+`"exit_code": 1`, and the process exited 1. The document also lists `H3` with the status `—` and no subchecks: the
+hop rule is judged only in a `--through-hops` run (section 8).
 
 ## 14. What this contract does not cover
 

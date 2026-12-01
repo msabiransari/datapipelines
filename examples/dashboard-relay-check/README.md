@@ -17,6 +17,16 @@ address other than `--relay` and its own listeners.
 
 ## How a team uses it
 
+**Who proves what.** The refusals and access decisions (the rows the rule-to-check table below
+marks fixture-owned: R2, the rejections of R3, R4, R8's over-limit 413, S2's negatives) are
+proven by the team's own automated tests, on its own fixture. Run against a configured relay,
+the tool reports the transport outcomes it observes and prints the rest as `MANUAL`; a `MANUAL`
+line is never a pass. That holds in every profile. A run's result is about the one relay and
+build it ran against.
+
+A relay mounted under a path `B`: pass the address without the path in `--relay` and the path
+in `--base-path`; the tool builds every request path from `--base-path`.
+
 Three steps, in this order.
 
 **1. Print the setup.** `node check.mjs --print-setup` prints the stand-in's address, the fake
@@ -290,7 +300,20 @@ RELAY_ANSWER_MS=60000 RELAY_SILENCE_MS=60000` for full, `100/300/300/300` for fa
 
 ## The hop check
 
-`node check.mjs --relay <public address> --through-hops` runs only the hop-relevant exchanges —
+Run it against a **test deployment you own**: your relay behind its real hops, wired to the
+stand-in with the fake key that `--print-setup` prints, and a test sign-in. Never against a relay
+that holds a real key or shows real data. The stand-in listens on `127.0.0.1` unless you pass
+`--stand-in-host`, because it accepts any key and answers any dashboard id: so run the tool on
+the machine the test relay runs on, or pass `--stand-in-host` with an address on a private
+network that only the test relay reaches.
+
+```
+node check.mjs --through-hops \
+  --relay 'https://test-app.example' --base-path '/dp' \
+  --sign-in-header 'X-Your-Test-Sign-In: test-person-1'
+```
+
+The run goes through the deployment's public address and its hops; it runs only the hop-relevant exchanges —
 the routes (R1), the main stream (R13), the statuses (R11 and R20), the upstream-timing rounds
 (R9, R10, R21), the frame pacing (R14, R15), the heartbeat disconnect case (R16) and a
 heartbeat-only stream of its own (H3.heartbeat-arrival: a stream that stays open for the whole
@@ -310,7 +333,10 @@ and its window, that a checker on loopback cannot certify a hop a real browser s
 that the slow-gated cutoffs need a second run with `--slow` in the full profile
 (R10.stream-idle among them). The run is partial by definition (the RESULT line says so, the
 exit code is 1): it reports hop evidence, certifying neither the hops nor the relay — both
-verdicts stay a person's.
+verdicts stay a person's. Heartbeats that arrive do not show that a hop allows 60 s of silence:
+each one resets the hop's silence timer (the stand-in's hop stream beats every second in the
+full profile; Datapipelines every 15 s). Judge H3 and H4 from each hop's settings; the
+long window adds one fact, that no hop on this path ended the stream within it.
 
 ## The observation interchange
 

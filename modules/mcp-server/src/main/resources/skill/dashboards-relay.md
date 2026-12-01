@@ -11,7 +11,7 @@ requests from the browser to Datapipelines and adds the dashboard key on the way
 reaches the page. The relay is what the option `proxyBaseUrl` and the `proxy.*` codes call the proxy;
 a reverse proxy, load balancer or content delivery network in front is a hop, never "the proxy".
 The full text, with the reasons, the stack and hop tables and a real run, is `/docs/dashboard-relay`
-(served by the product, no key needed). Read it with this.
+(served by the product, no key needed).
 
 ## Who does what
 
@@ -50,9 +50,9 @@ The full text, with the reasons, the stack and hop tables and a real run, is `/d
   header, `Last-Event-ID`, or `DP-` header from the browser.
 - R8: a POST body passes byte for byte, never parsed; above 262,144 bytes → 413 `proxy.body_too_large` before any
   upstream call.
-- R9: verify the certificate; never follow a redirect (3xx → 502 `proxy.upstream_invalid`); 5 s to connect, 60 s
-  for the answer's headers; cannot connect → 502 `proxy.upstream_unreachable`; headers too late → 504
-  `proxy.upstream_timeout`; keep serving after either.
+- R9: verify the certificate; never follow a redirect (3xx → 502 `proxy.upstream_invalid`; only a 304 on a file
+  route passes, S4); 5 s to connect, 60 s for the answer's headers; cannot connect → 502
+  `proxy.upstream_unreachable`; headers too late → 504 `proxy.upstream_timeout`; keep serving after either.
 - R10: the three plain routes have 60 s for the whole answer; the stream has no total limit, only 60 s of
   upstream silence (four missed heartbeats), which is R17's cut.
 
@@ -65,8 +65,8 @@ The full text, with the reasons, the stack and hop tables and a real run, is `/d
 - R14: on the stream, send the headers when they arrive and flush every piece as it arrives.
 - R15: nothing between the relay and the socket holds or wraps these answers (compression, caching, entity-tag
   filters, body-capturing loggers, error wrappers).
-- R16: when the browser leaves, close upstream within 1 s; a stack that learns of it only on a failed write
-  closes at the latest at the second write after it (two heartbeats, 30 s).
+- R16: when the browser leaves, close upstream within 1 s of being told; a stack that learns of it only on a
+  failed write closes at the latest at the second write after it (two heartbeats, 30 s).
 - R17: upstream ends normally → end normally; upstream breaks or R10's silence passes after the start → cut the
   browser's connection, write nothing more, never an error body into a started stream.
 - R18: when the browser reads slowly, stop reading upstream; what one stream holds is bounded (1 MiB is ample).
@@ -84,7 +84,8 @@ The full text, with the reasons, the stack and hop tables and a real run, is `/d
 - R25: a page on another origin: answer the preflight with the exact origin (never `*` with cookies),
   `Access-Control-Allow-Methods: GET, POST`, the allowed request headers by name, `Access-Control-Allow-Credentials:
   true` when cookies are used, `Access-Control-Expose-Headers: Retry-After, DP-Correlation-Id`, `Vary: Origin`; the
-  real answers carry the same origin, credentials when used, `Expose-Headers` and `Vary: Origin`.
+  real answers of the four routes (forwarded and the relay's own) carry the same origin, credentials when used,
+  `Expose-Headers` and `Vary: Origin`; methods and request-header names are the preflight's; files carry none.
 
 **The relay's codes.** `proxy.not_found` 404; `proxy.unauthenticated` 401; `proxy.body_too_large` 413;
 `proxy.busy` 503; `proxy.upstream_unreachable` 502; `proxy.upstream_invalid` 502; `proxy.upstream_timeout` 504;
@@ -99,11 +100,11 @@ The full text, with the reasons, the stack and hop tables and a real run, is `/d
   segment 1 to 100 of letters, digits, `.`, `_`, `-`, not `.` or `..`); anything else is R2's 404.
 - S3: upstream carries `Accept`, `Accept-Encoding: identity` and `If-None-Match` when sent, and NO key.
 - S4: pass status 200, 304 or 404 and `Content-Type`, `Content-Length`, `ETag`, `Cache-Control`; set nosniff; a
-  304 has no body.
-- S5: R9, R10, R18 and R24 hold; the stream rules do not.
+  304 has no body and is not a redirect.
+- S5: R9 (any other 3xx → 502), R10, R18 and R24 hold; the stream rules do not.
 - S6: sign-in for the files is the host's choice; they hold no data.
 
-**The hops in front** (each is checked by a person on the deployed address).
+**The hops in front** (a person checks each from the hops' settings; the hop check adds observations).
 - H1: no hop holds the stream. H2: no hop compresses it. H3: every hop's silence limit is 60 s or more.
 - H4: every hop's whole-request limit is above the dashboard's refresh limit (600 s by default, 900 s at most), or
   `timeouts.refresh_seconds` is set below it.
@@ -126,32 +127,42 @@ class table, not per code.
 
 ## The algorithm
 
+In this order; each line names its rule.
+
 ```text
-match the path under B to one of the four routes (R1); else 404 proxy.not_found (R2)
-for a client file under B: relay it by S2 to S5, without the key
-person = host sign-in; none -> 401 proxy.unauthenticated (R3)
+path not B or under B, or a query string -> 404 proxy.not_found (R1, R2)
+OPTIONS: allowed other origin, Origin equals it, a route's path -> 204 preflight, else 404 (R25)
+files served, GET or HEAD, an S2 path -> relay_file, never the key (S2, S3, S4, S5)
+match method and path to the four routes (R1); else 404 proxy.not_found (R2)
+person = host sign-in, once; none -> 401 proxy.unauthenticated (R3, R22)
 host rule refuses person for this id -> 404 proxy.not_found (R4)
 cookie sign-in and POST: check anti-forgery (R5)
+stream route: check the limit and take a place in one step; full -> 503 proxy.busy, Retry-After (R19)
 POST: read at most 262,145 bytes; more than 262,144 -> 413 proxy.body_too_large (R8)
-stream route and at the relay's limit -> 503 proxy.busy, Retry-After (R19)
 headers = key header, Accept, Content-Type on POST, Accept-Encoding identity, new correlation id (R6, R7)
 connect with certificate check within 5 s; fail -> 502 proxy.upstream_unreachable (R9)
 send; headers within 60 s; late -> 504 proxy.upstream_timeout (R9)
 3xx -> 502 proxy.upstream_invalid (R9)
-send status and the R12 headers now; flush (R11, R12, R14)
+send status, the R12 headers and the cross-origin answer headers now; flush (R11, R12, R14, R25)
 loop: read a piece (R10 timers); end -> end normally; break or timer -> cut (R17)
       write and flush (R13, R14); write not done -> stop reading until it is (R18)
-browser gone at any point -> close upstream within 1 s (R16)
-log one R24 line
+browser gone at any point -> close upstream: within 1 s of being told, else at the failed write (R16)
+relay_file: no key; 304 passes with no body, other 3xx -> 502; pass the S4 headers; 60 s (S3, S4, S5)
+every relay-made answer: the envelope, the R12 headers (R21); after the headers are sent, cut instead (R17)
+end, exactly once on every ending: give back a stream place, close upstream, one log line (R19, R24)
 ```
 
-The timers: connect 5 s from dial start; headers 60 s from connection; a plain answer 60 s from the request's
-start; stream silence 60 s from the headers or the last byte, counted only while reading; while paused for a
-slow browser, 60 s without write progress cuts, and each completed write restarts it.
+The timers: connect 5 s from dial start; headers 60 s from connection; a plain or file answer 60 s from the
+request's start; stream silence 60 s from the headers or the last byte, counted only while reading; while paused
+for a slow browser, 60 s without write progress cuts; each completed write restarts it. R19's "one step": nothing
+awaited between the check and the count (an atomic counter or a lock), so two starts at the last free place get
+one place and one 503.
 
 ## Build it in ten steps
 
-Each step ends with an automated test that fails when the step is wrong.
+Each step ends with an automated test that fails when the step is wrong. The refusals and access decisions (R2,
+R3, R4, R5, R8's 413, S2's refusals) are proven by the host's own tests on its own fixture; the checking tool
+reports transport outcomes and prints those as `MANUAL`.
 
 1. The four routes and the 404 (R1, R2).
 2. Sign-in and the allow decision: 401 and 404 with nothing upstream (R3, R4, R5).
@@ -159,17 +170,22 @@ Each step ends with an automated test that fails when the step is wrong.
 4. The three plain routes end to end: statuses, the three passed and three set headers, the body bytes (R8, R11 to
    R13, R20).
 5. The stream, unbuffered, through the real middleware stack: each frame within 150 ms (R14, R15).
-6. Leaving, cut and silence (R16, R17, R10).
+6. Leaving, cut and silence (R16, R17, R10): the test asserts the stack's own R16 case, within 1 s of being told
+   or at the second write after the browser left.
 7. Back-pressure: a reader that stops; the stream's memory stays under 1 MiB (R18).
 8. Limits and the relay's own errors (R8, R9, R19, R21).
 9. Logging: the key and a body marker are in no log line (R6, R24).
-10. Run the checking tool, then the hop check against the deployed address.
+10. In this order: the checking tool against the relay and its stand-in until no line says `FAIL` and every reason
+    for an incomplete run is covered by the host's own tests or the full-profile setups; then the hop check on a
+    test deployment the host owns, read as observations; then a person reads every hop's settings for H3 and H4.
 
 ## The checking tool
 
 `examples/dashboard-relay-check/check.mjs` (Node, no dependency) checks a running relay against a stand-in for
 Datapipelines with a fake key. `--print-setup` prints the stand-in's address, the fake key and the dashboard ids;
-point the relay at them, then run it with `--relay`, a test sign-in, `--log` and `--slow`. Run the checking tool and
-paste its result in your handback. The exit code is 0 only when every mandatory check passed, 1 when one failed or
-could not be judged, 2 for a usage or setup error. `MANUAL` lines are a person's checks: name them in the handback
-with the test that covers each. `--through-hops` against the public address is the hop check (H3).
+point the relay at them, then run it with `--relay`, `--base-path`, a test sign-in, `--log` and `--slow`. Run the
+checking tool and paste its result in your handback. The exit code is 0 only when every mandatory check passed, 1
+when one failed or could not be judged, 2 for a usage or setup error. `MANUAL` lines are the host's own tests or a
+person's checks: name the test that covers each in the handback. The hop check (`--through-hops`) runs on a test
+deployment the host owns, behind its real hops, wired to the stand-in with the fake key and a test sign-in, never
+on a relay that holds a real key; it is partial and exits 1, and its `H3` line stays `MANUAL`.
