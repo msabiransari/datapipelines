@@ -1360,14 +1360,19 @@ tier, started with 91 GB available): GATE A PASS in 37 min 9 s, build step 27 mi
 58.4 GB at its lowest; highest 1-minute load 50, CPU in use at most 69 %, memory pressure 0, no
 out-of-memory kill. Its java + containers figure is not a footprint: Gradle daemons left by the
 run before it were already counted at the start, so the floor stays on the 45297 MiB reading.
-That run before it, also at the automatic choice, went red on one assertion of the scripting
-breach suite (`array-fill 1e9`, #846), which passed in the same gate's incremental cycle and in
-the repeat.
+The run before it and a later one (2026-11-30, 22:56 UTC), both at the automatic choice, went red
+on one assertion of the scripting breach suite (`array-fill 1e9`, #846): the wall clock ended the
+bomb where the test predicted the heap limit. That is two reds in four gates with six module
+forks, each stopping its build step after about 21 minutes. Since #846 the suite accepts either
+stop for that one case; why the heap limit can lose under load is #1176.
 
-Not measured: more than eight forks; eight integration forks with the module forks and workers
-left at their defaults (the runs changed all three, so the saving is not split between them); a
-four-fork gate on this code; whether the wide tier makes the #846 assertion fail more often (one
-failure in three wide runs is not a rate).
+Eight integration forks with the module forks and workers left at their defaults (2026-11-30,
+`GATE_E2E_FORKS=8` alone, before #846): GATE A PASS in 41 min 51 s, build step 31 min 23 s, the
+same 1787 result files and 16222 tests. So the integration forks carry most of the saving, and
+six module forks with twelve workers are worth about four to seven minutes of the build step.
+
+Not measured: more than eight forks; a four-fork gate on this code, so what eight integration
+forks add over four is not known.
 
 **The pre-gate's build cache (#480).** Only `scripts/pregate.sh` uses it (§9.4). It is Gradle's
 local directory cache, `~/.gradle/caches/build-cache-1` (under `GRADLE_USER_HOME` when that is set),
