@@ -145,19 +145,19 @@ not the stream: whole-answer clock, 60 s from here, the start of the upstream re
 connect with certificate check within 5 s; fail -> 502 proxy.upstream_unreachable (R9)
 send; headers within 60 s; late -> 504 proxy.upstream_timeout (R9)
 3xx -> 502 proxy.upstream_invalid (R9)
-send status, the R12 headers and the cross-origin answer headers now; flush (R11, R12, R14, R25)
-loop: read a piece (R10 timers); end -> end normally; break or timer -> cut (R17)
+if still open: send status, the R12 headers and cross-origin headers now; flush (R11, R12, R14, R24, R25)
+loop: read a piece (R10 timers); EOF -> finish via end; break or timer -> cut via end (R17)
       write and flush (R13, R14); write not done -> stop reading and the silence clock until it is,
       then the silence clock starts again from zero (R18, R10)
-      paused 60 s with no write progress -> cut; each completed write restarts that clock (R18, R17)
+      paused 60 s with no write progress -> cut via end; each completed write restarts that clock (R18, R17)
 browser gone at any point -> end, which closes upstream: within 1 s of being told, else at the failed write (R16)
 relay_file: no key, no R25 headers; connect, headers, whole-answer clocks; 304 passes, no body; S4 headers (S3, S4)
 relay_file fails: proxy.upstream_unreachable, proxy.upstream_timeout, other 3xx -> proxy.upstream_invalid (S5)
-every relay-made answer: the envelope, the R12 headers (R21); after the headers are sent, cut instead (R17);
-      after the end, nothing (R24)
+relay-made errors: end checks headers, then sends the envelope with R12 headers or cuts if sent (R17, R21, R24)
 R25 headers: a runtime route's answers; none before a route matched or on any answer of a file request (R25)
-end, exactly once on every ending, two at once too: first check and mark the request ended in one step, so a
-      second end returns; then stop the clocks, close upstream, give back a held place, one log line (R19, R24)
+end: serialize the check, mark, decision and start of a terminal response with header commitment (R24)
+      already ended -> return. Mark ended, then initiate the action. Browser departure supplies none (R16, R24)
+      winner always stops the clocks, closes upstream, gives back a held place and logs once (R19, R24)
 ```
 
 The timers: connect 5 s from dial start; headers 60 s from connection; a plain or file answer 60 s from the start of
@@ -165,7 +165,8 @@ the upstream request, the dial included: 504 before the relay's headers, a cut a
 headers or the last byte, counted only while reading, from zero when reading resumes; while paused for a slow browser,
 60 s without write progress cuts, each completed write restarts it. The browser's body upload is on none of them.
 R19's "one step": nothing awaited between the check and the count (an atomic counter or a lock), so two starts at the
-last free place get one place and one 503; the end's mark is set the same way, before any cleanup.
+last free place get one place and one 503. Serialize end with a per-request lock or one uninterrupted event-loop
+turn. Wait for I/O outside that step.
 
 ## Build it in ten steps
 
