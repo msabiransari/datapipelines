@@ -131,8 +131,10 @@ fi
 # ORG_GRADLE_PROJECT_* env vars lose to the repo's gradle.properties (measured
 # 2026-09-19). Word-split on purpose; quote nothing that needs a space.
 # The gate also appends its own -Pdp.test.forks.e2e= argument for the integration
-# suite (below, #974) unless an argument here already sets one — a value in
-# GATE_GRADLE_ARGS beats the gate's automatic choice.
+# suite (below, #974) and, when the machine has the memory for the wide tier (#1165),
+# its own -Pdp.test.forks= and --max-workers= — each one unless an argument here
+# already sets it: a value in GATE_GRADLE_ARGS beats the gate's automatic choice, one
+# argument at a time.
 # (`-Pdp.browser.ciPatience=true` is no longer appended: the browser suite does not
 # run in this gate; pregate.sh still passes it for the browser classes it selects.)
 read -r -a GATE_EXTRA_ARGS <<< "${GATE_GRADLE_ARGS:-}"
@@ -176,15 +178,21 @@ fails=0; crashes=0; skips=0
 # sourced so the branches are drivable by fixtures without running the gate.
 source "$ROOT/scripts/lib/gate-stages.sh"
 
-# The integration-suite fork count (#974): the gate is exclusive (#485), so it picks
+# The gate's own parallelism (#974, #1165): the gate is exclusive (#485), so it picks
 # its own -Pdp.test.forks.e2e= for :tests:integration-tests unless GATE_GRADLE_ARGS
-# already pins one (the check above wins first). Four forks need memory: when
-# MemAvailable at this point is below the floor (GATE_E2E_MEM_FLOOR_MB, default derived
-# from the #974 run — see gate-stages.sh) the gate runs the repository default and says
-# so in a header line: a short machine gives a slower gate, never a red one.
+# already pins one. Four forks need memory: when MemAvailable at this point is below the
+# floor (GATE_E2E_MEM_FLOOR_MB, default derived from the #974 run — see gate-stages.sh)
+# the gate runs the repository default and says so in a header line: a short machine
+# gives a slower gate, never a red one. At or above the wide floor (GATE_WIDE_MEM_FLOOR_MB,
+# default derived from the #1165 run) it gives the integration suite eight forks and
+# also appends -Pdp.test.forks= and --max-workers=, each unless the caller pinned it.
+# The function prints one argument per line; each line becomes its OWN array element —
+# a command substitution appended whole would hand Gradle one argument with newlines.
 mem_avail="$(awk '/^MemAvailable:/{print int($2/1024); exit}' /proc/meminfo 2>/dev/null)"
-fork_arg="$(gate_e2e_fork_args "$mem_avail" "$(gate_e2e_mem_floor_mb)" "${GATE_E2E_FORKS:-}" "${GATE_EXTRA_ARGS[@]}")"
-[ -n "$fork_arg" ] && GATE_EXTRA_ARGS+=("$fork_arg")
+mapfile -t parallel_args < <(gate_parallel_args "$mem_avail" "$(gate_e2e_mem_floor_mb)" "$(gate_wide_mem_floor_mb)" "${GATE_E2E_FORKS:-}" "${GATE_EXTRA_ARGS[@]}")
+for parallel_arg in "${parallel_args[@]}"; do
+  [ -n "$parallel_arg" ] && GATE_EXTRA_ARGS+=("$parallel_arg")
+done
 
 for i in $(seq 1 "$CYCLES"); do
   c=$(run "$LOGDIR/cycle${i}-1-clean.log" clean)
