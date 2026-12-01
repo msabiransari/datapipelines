@@ -415,7 +415,12 @@
       var e = ix[s];
       if (!e.on || e.at.length === 0) continue;
       var marks = [];
-      for (var k = 0; k < e.at.length; k++) marks.push({ datum: e.datum[k], at: e.at[k], tip: e.tip[k] });
+      for (var k = 0; k < e.at.length; k++) {
+        var mk = { datum: e.datum[k], at: e.at[k], tip: e.tip[k] };
+        // A bar layer's own box (brief 1101, the engine's `spans`): only a series that carries it gets the member.
+        if (Array.isArray(e.spans) && e.spans[k]) mk.span = e.spans[k];
+        marks.push(mk);
+      }
       model.series.push({ id: e.id, marks: marks });
     }
     return model;
@@ -513,7 +518,21 @@
     return null;
   }
 
-  /** The point a mark is anchored at: a bar's centre; a line point on its line. */
+  /**
+   * The y a mark of a layer is nearest by (brief 1101): a bar's `end` (its top, or its bottom when it grows down), else a line
+   * point's y on its drawn line; null when it has none.
+   */
+  function refY(model, id, mark) {
+    return mark.span ? mark.span.end : pointY(model, id, mark.at);
+  }
+
+  /** The box of a bar's span, {x, y, w, h}, whichever way the bar grows. */
+  function spanBox(span) {
+    var top = Math.min(span.foot, span.end);
+    return { x: span.x, y: top, w: span.w, h: Math.max(span.foot, span.end) - top };
+  }
+
+  /** The point a mark is anchored at: a bar's centre; a line point on its line; a bar layer's bar, at its end. */
   function anchorOf(model, id, datum) {
     if (model.marks) {
       var n = markAt(model, id, datum);
@@ -526,8 +545,8 @@
       var b = model.bars[id + "\u0000" + datum];
       return b ? { x: b.x + b.w / 2, y: b.y + b.h / 2 } : null;
     }
-    var y = pointY(model, id, m.at);
-    return { x: m.at, y: y === null ? model.plot.y + model.plot.h / 2 : y };
+    var y = refY(model, id, m);
+    return { x: m.span ? m.span.x + m.span.w / 2 : m.at, y: y === null ? model.plot.y + model.plot.h / 2 : y };
   }
 
   /**
@@ -566,7 +585,7 @@
       if (d <= bestD + ONE_PLACE) best.push({ id: model.series[s].id, datum: r.datum, at: r.at });
     }
     if (best.length === 0) return hit;
-    hit.mark = model.crosshair ? pointUnder(model, best, pos) : barUnder(model, best, pos);
+    hit.mark = model.crosshair ? pointUnder(R, model, best, pos) : barUnder(model, best, pos);
     return hit;
   }
 
@@ -590,8 +609,9 @@
     return { id: pick.id, datum: pick.datum };
   }
 
-  function pointUnder(model, best, pos) {
+  function pointUnder(R, model, best, pos) {
     var datum = best[0].datum;
+    if (hasSpans(model, datum)) return layerUnder(R, model, datum, pos);
     var pick = null;
     var pickD = Infinity;
     for (var s = 0; s < model.series.length; s++) {
@@ -606,6 +626,65 @@
       }
     }
     return { id: pick, datum: datum };
+  }
+
+  /** Whether a series of the draw has a bar at datum (the draw then mixes bars with points: layerUnder decides). */
+  function hasSpans(model, datum) {
+    for (var s = 0; s < model.series.length; s++) {
+      var k = markOf(model.series[s], datum);
+      if (k >= 0 && model.series[s].marks[k].span) return true;
+    }
+    return false;
+  }
+
+  /**
+   * The layer under the pointer where bars and points share one crosshair (brief 1101), at datum: (1) a point (a line's, an
+   * area's edge, a dot's) the pointer is on, that is within the radius of its crosshair dot, the nearest; else (2) the
+   * bar whose box holds the pointer (the one whose end is nearest when boxes overlap); else (3) the layer whose
+   * reference y (refY) is nearest. Ties within SAME go to the first in the series' order, as for a plain line.
+   */
+  function layerUnder(R, model, datum, pos) {
+    var reach = model.theme.n("--chart-point") + R.tables.look("crosshairDot");
+    var seen = [];
+    for (var s = 0; s < model.series.length; s++) {
+      var ser = model.series[s];
+      var k = markOf(ser, datum);
+      if (k < 0) continue;
+      var mk = ser.marks[k];
+      seen.push({ id: ser.id, at: mk.at, span: mk.span || null, y: refY(model, ser.id, mk) });
+    }
+    var pick = null;
+    var pickD = Infinity;
+    var i;
+    for (i = 0; i < seen.length; i++) {
+      if (seen[i].span !== null || seen[i].y === null) continue;
+      var dx = seen[i].at - pos.x;
+      var dy = seen[i].y - pos.y;
+      var d = Math.sqrt(dx * dx + dy * dy);
+      if (d <= reach + EPS && (pick === null || d < pickD - SAME)) {
+        pick = seen[i].id;
+        pickD = d;
+      }
+    }
+    if (pick !== null) return { id: pick, datum: datum };
+    for (i = 0; i < seen.length; i++) {
+      if (seen[i].span === null || !inside(spanBox(seen[i].span), pos)) continue;
+      var near = Math.abs(seen[i].y - pos.y);
+      if (pick === null || near < pickD - SAME) {
+        pick = seen[i].id;
+        pickD = near;
+      }
+    }
+    if (pick !== null) return { id: pick, datum: datum };
+    for (i = 0; i < seen.length; i++) {
+      if (seen[i].y === null) continue;
+      var away = Math.abs(seen[i].y - pos.y);
+      if (pick === null || away < pickD - SAME) {
+        pick = seen[i].id;
+        pickD = away;
+      }
+    }
+    return { id: pick === null ? seen[0].id : pick, datum: datum };
   }
 
   /**
@@ -927,8 +1006,30 @@
     return at.y + m.p + (i + 0.5) * m.h + ((m.ascent - m.descent) / 2) * m.s;
   }
 
+  /**
+   * The guide dot's radius and ring that fit inside the frame (the owner's ruling of 2026-11-24, issue 1132): the dot stays
+   * centered on its data point and its whole ink (its radius and half its ring) stays inside the frame. The fit is
+   * judged at the emitted precision (the center and the radius to hundredths, the ring as a number): a dot whose emitted
+   * radius and half ring already fit keeps its size; one that does not is scaled by available ÷ asked (asked = radius +
+   * ring ÷ 2), the ring kept at the scaled value and the radius rounded DOWN to a hundredth, bounded by the available
+   * reach minus half the scaled ring, so the emitted circle (whose radius is rounded to hundredths) never leaves the
+   * frame. At zero room both are zero.
+   */
+  function dotFit(R, frame, cx, cy, r, ring) {
+    var x = R.scales.r2(cx);
+    var y = R.scales.r2(cy);
+    var rr = R.scales.r2(r);
+    var available = Math.max(0, Math.min(x, y, frame.w - x, frame.h - y));
+    if (rr + ring / 2 <= available) return { r: r, ring: ring };
+    if (available <= 0) return { r: 0, ring: 0 };
+    var share = available / (r + ring / 2);
+    var scaledRing = ring * share;
+    var radius = Math.floor(100 * Math.max(0, Math.min(r * share, available - scaledRing / 2))) / 100;
+    return { r: radius, ring: scaledRing };
+  }
+
   /** The crosshair (D3): one vertical guide at x across the plot, and a dot on every visible series' point there. */
-  function crosshairPrims(R, model, datum, m) {
+  function crosshairPrims(R, model, datum, m, frame) {
     var P = R.prim;
     var t = m.theme;
     var out = [];
@@ -942,7 +1043,8 @@
       var y = pointY(model, ser.id, x);
       var c = model.colours[ser.id];
       if (y === null || !c) continue;
-      dots.push(P.circle({ role: "guide", cx: x, cy: y, r: m.dot, fill: c.token, color: c.css, stroke: "--chart-canvas", strokeColor: t.css("--chart-canvas"), strokeWidth: t.n("--chart-gap"), series: ser.id }));
+      var fit = dotFit(R, frame, x, y, m.dot, t.n("--chart-gap"));
+      dots.push(P.circle({ role: "guide", cx: x, cy: y, r: fit.r, fill: c.token, color: c.css, stroke: "--chart-canvas", strokeColor: t.css("--chart-canvas"), strokeWidth: fit.ring, series: ser.id }));
     }
     if (x === null) return out;
     out.push(P.line({ role: "guide", x1: x, y1: model.plot.y, x2: x, y2: model.plot.y + model.plot.h, stroke: "--chart-axis", strokeColor: t.css("--chart-axis"), strokeWidth: t.n("--chart-stroke") }));
@@ -980,6 +1082,9 @@
       return n < 0 ? null : model.marks[n].box;
     }
     if (!model.crosshair) return model.bars[target.id + "\u0000" + target.datum] || null;
+    var ts = model.series[seriesOf(model, target.id)];
+    var tm = ts ? ts.marks[markOf(ts, target.datum)] : null;
+    if (tm && tm.span) return spanBox(tm.span);
     var a = anchorOf(model, target.id, target.datum);
     return a === null ? null : { x: a.x - m.dot, y: a.y - m.dot, w: 2 * m.dot, h: 2 * m.dot };
   }
@@ -1035,7 +1140,8 @@
   }
 
   /**
-   * What is shown for one state, pure: {prims, active, move}. focus = the keyboard's target; last = "key" | "pointer" | null;
+   * What is shown for one state, pure: {prims, active, activeMark, move}. activeMark holds the primitive positions of a
+   * selected mark without a series; active holds a selected series. focus = the keyboard's target; last = "key" | "pointer" | null;
    * hit = the pointer's lookup; pointer = its place. The card follows the input that acted last (D2a).
    */
   function scene(R, model, draw, m, width, state) {
@@ -1043,6 +1149,7 @@
     var under = [];
     var card = [];
     var active = null;
+    var activeMark = null;
     var move = null;
     var show = null;
     if (state.last === "key" && state.target !== null) show = { what: state.target, anchor: null };
@@ -1053,12 +1160,12 @@
       var entryT = what.kind === "entry" ? what.id : what.entry !== undefined ? what.entry : null;
       var cutT = what.kind === "cut" ? what.n : what.cut !== undefined ? what.cut : null;
       if (markT && model.marks) {
-        // A draw by mark (brief 1052 D6, D7): the mark's own card, its series (none for a mark without one) and its
-        // ring or move; no crosshair.
+        // A draw by mark: its own card and ring or move; highlight its series, or its own primitives when it has none.
         var n = markAt(model, markT.id, markT.datum);
         if (n >= 0) {
           var mk = model.marks[n];
           active = mk.series;
+          if (mk.series === null) activeMark = model.held[n];
           var mc = markCard(R, width, markLines(model, n), null, frame, m);
           var ma = show.anchor || mk.anchor;
           if (mc !== null) card = cardPrims(R, mc, place(mc.box, ma, frame, m.dist), m, false);
@@ -1068,7 +1175,7 @@
       } else if (markT) {
         active = markT.id;
         var lines = cardLines(model, markT.id, markT.datum);
-        if (model.crosshair) under = crosshairPrims(R, model, markT.datum, m);
+        if (model.crosshair) under = crosshairPrims(R, model, markT.datum, m, frame);
         var c = lines === null ? null : markCard(R, width, lines, markT.id, frame, m);
         var anchor = show.anchor || anchorOf(model, markT.id, markT.datum);
         if (c !== null && anchor !== null) card = cardPrims(R, c, place(c.box, anchor, frame, m.dist), m, false);
@@ -1084,7 +1191,7 @@
       }
     }
     var ring = focusPrims(R, model, state.target, m, frame);
-    return { prims: under.concat(ring, card), active: active, move: move };
+    return { prims: under.concat(ring, card), active: active, activeMark: activeMark, move: move };
   }
 
   // ===================================================================================== the DOM half
@@ -1207,6 +1314,7 @@
       made = [];
       marked.forEach(function (el) {
         setClass(el, "dp-active", false);
+        setClass(el, "dp-inactive", false);
       });
       marked = [];
       moved.forEach(function (el) {
@@ -1221,14 +1329,22 @@
       if (detached || st.model === null) return;
       if (st.last === "pointer" && st.pointer !== null) st.hit = lookup(R, st.model, st.pointer);
       var sc = scene(R, st.model, st.draw, st.m, st.width, st);
-      if (sc.active !== null) {
+      if (sc.active !== null || sc.activeMark !== null) {
         var prims = st.draw.output.primitives;
         var els = elementsOf(svg, prims.length);
         for (var i = 0; i < prims.length && i < els.length; i++) {
           var p = prims[i];
-          if (p.k === "group" && p.series === sc.active && (p.role === "mark" || p.role === "legend")) {
+          if (sc.active !== null && p.k === "group" && p.series === sc.active && (p.role === "mark" || p.role === "legend")) {
             setClass(els[i], "dp-active", true);
             marked.push(els[i]);
+          } else if (sc.activeMark !== null && p.series === null && p.role === "mark" && p.k !== "group" && p.k !== "text") {
+            var selected = sc.activeMark.indexOf(i) >= 0;
+            // A mark group owns its value label too (issue 1139). Fade once at that group, retaining the leaf's
+            // datum for lookup/ring geometry; unrelated guides outside it keep their normal opacity.
+            var owner = els[i];
+            while (owner.parentNode !== svg && classes(owner.parentNode).indexOf("dp-mark") >= 0) owner = owner.parentNode;
+            setClass(owner, selected ? "dp-active" : "dp-inactive", true);
+            marked.push(owner);
           }
         }
         setClass(svg, "dp-dimmed", true);
@@ -1376,6 +1492,7 @@
       ringPrims: ringPrims,
       moveOf: moveOf,
       targetBox: targetBox,
+      dotFit: dotFit,
       MORE: MORE,
       PLUS: PLUS,
     },

@@ -720,10 +720,17 @@ pgres::self_test() {
   # Hermetic: the retention cases must see the default unless they set the override.
   unset PREGATE_KEEP_RUNS
 
+  # #1164: a fixture that stands for a FINISHED run carries a process number no live process
+  # can have. prune_runs keeps any run whose number is alive, so a number inside the
+  # kernel's range (9004 was a boot-time service on the dev box) turns the retention counts
+  # red on that machine. Linux allocates process numbers below pid_max, and pid_max is at
+  # most 2^22 = 4194304; every such fixture is written as this base plus a small offset.
+  # The one fixture that must be alive keeps "$$".
+  local dead_pid_base=90000000
   seed_runs() { # seed_runs <runs-dir> <count> → <count> valid run dirs, ascending stamps
     local dir="$1" n="$2" i id
     for i in $(seq 1 "$n"); do
-      id="$(printf '20260101T%06dZ-abcdef1-%d' "$i" "$((9000 + i))")"
+      id="$(printf '20260101T%06dZ-abcdef1-%d' "$i" "$((dead_pid_base + 9000 + i))")"
       mkdir -p "$dir/$id"; : > "$dir/$id/MANIFEST.txt"
     done
   }
@@ -999,6 +1006,17 @@ pgres::self_test() {
   ck_contains "prov-missing-log-noted" "$(cat "$T/prov-missing/PROVENANCE.txt")" 'is absent'
   ck_eq "prov-missing-log-annotates-all" "4" "$(grep -c 'NO-STATUS-LINE' "$T/prov-missing/PROVENANCE.txt")"
 
+  # ---- retention fixtures: a finished run's number belongs to no live process (#1164) --
+  # The first check is the theorem (above the largest number the kernel can allocate), the
+  # second probes the lowest and highest number the fixtures below use.
+  local pid_max_here=4194304 dead_lo dead_hi
+  if [ -r /proc/sys/kernel/pid_max ]; then pid_max_here="$(cat /proc/sys/kernel/pid_max)"; fi
+  no_such_process() { ! [ -d "/proc/$1" ] && ! kill -0 "$1" 2>/dev/null; }
+  fixture_numbers_dead() { no_such_process "$dead_lo" && no_such_process "$dead_hi"; }
+  ck_ok "retention-fixture-numbers-above-max" test "$dead_pid_base" -gt 4194304 -a "$dead_pid_base" -gt "$pid_max_here"
+  dead_lo=$((dead_pid_base + 5000)); dead_hi=$((dead_pid_base + 9015))
+  ck_ok "retention-fixture-numbers-dead" fixture_numbers_dead
+
   # ---- 6. retention: bound, order, protection, symlinks, invalid input --------
   local K1 kr1
   K1="$T/keep-default"; kr1="$K1/runs"; mkdir -p "$kr1"
@@ -1008,8 +1026,8 @@ pgres::self_test() {
     echo "  ok   prune-default-runs"
   else echo "  FAIL prune-default-runs (non-zero)"; fails=$((fails + 1)); fi
   ck_eq "prune-default-keeps-10" "10" "$(count_runs "$kr1")"
-  ck_ok "prune-default-keeps-newest" test -d "$kr1/20260101T000015Z-abcdef1-9015"
-  ck_ok "prune-default-drops-oldest" test ! -d "$kr1/20260101T000001Z-abcdef1-9001"
+  ck_ok "prune-default-keeps-newest" test -d "$kr1/20260101T000015Z-abcdef1-$((dead_pid_base + 9015))"
+  ck_ok "prune-default-drops-oldest" test ! -d "$kr1/20260101T000001Z-abcdef1-$((dead_pid_base + 9001))"
   ck_ok "prune-keeps-unrelated-dir" test -d "$kr1/not-a-run-dir"
   ck_ok "prune-keeps-unrelated-file" test -f "$kr1/loose-file"
 
@@ -1017,34 +1035,34 @@ pgres::self_test() {
   K2="$T/keep-override"; kr2="$K2/runs"; mkdir -p "$kr2"; seed_runs "$kr2" 6
   PREGATE_KEEP_RUNS=2 pgres::prune_runs "$K2" "" >/dev/null 2>&1; unset PREGATE_KEEP_RUNS
   ck_eq "prune-override-keeps-2" "2" "$(count_runs "$kr2")"
-  ck_ok "prune-override-keeps-newest" test -d "$kr2/20260101T000006Z-abcdef1-9006"
-  ck_ok "prune-override-drops-third" test ! -d "$kr2/20260101T000004Z-abcdef1-9004"
+  ck_ok "prune-override-keeps-newest" test -d "$kr2/20260101T000006Z-abcdef1-$((dead_pid_base + 9006))"
+  ck_ok "prune-override-drops-third" test ! -d "$kr2/20260101T000004Z-abcdef1-$((dead_pid_base + 9004))"
 
   local K3 kr3
   K3="$T/keep-current"; kr3="$K3/runs"; mkdir -p "$kr3"; seed_runs "$kr3" 5
-  PREGATE_KEEP_RUNS=2 pgres::prune_runs "$K3" "20260101T000001Z-abcdef1-9001" >/dev/null 2>&1; unset PREGATE_KEEP_RUNS
-  ck_ok "prune-protects-current-old" test -d "$kr3/20260101T000001Z-abcdef1-9001"
-  ck_ok "prune-current-excess-kept" test -d "$kr3/20260101T000005Z-abcdef1-9005"
+  PREGATE_KEEP_RUNS=2 pgres::prune_runs "$K3" "20260101T000001Z-abcdef1-$((dead_pid_base + 9001))" >/dev/null 2>&1; unset PREGATE_KEEP_RUNS
+  ck_ok "prune-protects-current-old" test -d "$kr3/20260101T000001Z-abcdef1-$((dead_pid_base + 9001))"
+  ck_ok "prune-current-excess-kept" test -d "$kr3/20260101T000005Z-abcdef1-$((dead_pid_base + 9005))"
   ck_eq "prune-current-excess-count" "3" "$(count_runs "$kr3")"
 
   local K4 kr4
   K4="$T/keep-active"; kr4="$K4/runs"; mkdir -p "$kr4"
   mkdir -p "$kr4/20260101T000000Z-abcdef1-$$" \
-           "$kr4/20260101T000001Z-abcdef1-7101" \
-           "$kr4/20260101T000002Z-abcdef1-7102"
+           "$kr4/20260101T000001Z-abcdef1-$((dead_pid_base + 7101))" \
+           "$kr4/20260101T000002Z-abcdef1-$((dead_pid_base + 7102))"
   PREGATE_KEEP_RUNS=2 pgres::prune_runs "$K4" "" >/dev/null 2>&1; unset PREGATE_KEEP_RUNS
   ck_ok "prune-protects-live-pid" test -d "$kr4/20260101T000000Z-abcdef1-$$"
   ck_eq "prune-active-excess-count" "3" "$(count_runs "$kr4")"
 
   local K5 kr5
   K5="$T/keep-ties"; kr5="$K5/runs"; mkdir -p "$kr5"
-  mkdir -p "$kr5/20260101T000000Z-abcdef1-5000" \
-           "$kr5/20260101T000000Z-abcdef1-5000-2" \
-           "$kr5/20260101T000000Z-abcdef1-5000-3"
+  mkdir -p "$kr5/20260101T000000Z-abcdef1-$((dead_pid_base + 5000))" \
+           "$kr5/20260101T000000Z-abcdef1-$((dead_pid_base + 5000))-2" \
+           "$kr5/20260101T000000Z-abcdef1-$((dead_pid_base + 5000))-3"
   PREGATE_KEEP_RUNS=1 pgres::prune_runs "$K5" "" >/dev/null 2>&1; unset PREGATE_KEEP_RUNS
   ck_eq "prune-collision-keeps-1" "1" "$(count_runs "$kr5")"
-  ck_ok "prune-collision-keeps-suffixed" test -d "$kr5/20260101T000000Z-abcdef1-5000-3"
-  ck_ok "prune-collision-drops-base" test ! -d "$kr5/20260101T000000Z-abcdef1-5000"
+  ck_ok "prune-collision-keeps-suffixed" test -d "$kr5/20260101T000000Z-abcdef1-$((dead_pid_base + 5000))-3"
+  ck_ok "prune-collision-drops-base" test ! -d "$kr5/20260101T000000Z-abcdef1-$((dead_pid_base + 5000))"
 
   local K6 kr6 bad
   K6="$T/keep-invalid"; kr6="$K6/runs"; mkdir -p "$kr6"; seed_runs "$kr6" 4
@@ -1059,23 +1077,23 @@ pgres::self_test() {
   local K7 kr7
   K7="$T/keep-symlink"; kr7="$K7/runs"; mkdir -p "$kr7"
   mkdir -p "$T/ext-sentinel"; : > "$T/ext-sentinel/keepme.txt"
-  ln -s "$T/ext-sentinel" "$kr7/20260101T000000Z-abcdef1-6000"
-  mkdir -p "$kr7/20260101T000001Z-abcdef1-6001" "$kr7/20260101T000002Z-abcdef1-6002"
+  ln -s "$T/ext-sentinel" "$kr7/20260101T000000Z-abcdef1-$((dead_pid_base + 6000))"
+  mkdir -p "$kr7/20260101T000001Z-abcdef1-$((dead_pid_base + 6001))" "$kr7/20260101T000002Z-abcdef1-$((dead_pid_base + 6002))"
   PREGATE_KEEP_RUNS=1 pgres::prune_runs "$K7" "" >/dev/null 2>&1; unset PREGATE_KEEP_RUNS
-  ck_ok "prune-candidate-symlink-kept" test -L "$kr7/20260101T000000Z-abcdef1-6000"
+  ck_ok "prune-candidate-symlink-kept" test -L "$kr7/20260101T000000Z-abcdef1-$((dead_pid_base + 6000))"
   ck_ok "prune-symlink-target-untouched" test -f "$T/ext-sentinel/keepme.txt"
-  ck_ok "prune-deletes-old-real" test ! -d "$kr7/20260101T000001Z-abcdef1-6001"
-  ck_ok "prune-keeps-newest-real" test -d "$kr7/20260101T000002Z-abcdef1-6002"
+  ck_ok "prune-deletes-old-real" test ! -d "$kr7/20260101T000001Z-abcdef1-$((dead_pid_base + 6001))"
+  ck_ok "prune-keeps-newest-real" test -d "$kr7/20260101T000002Z-abcdef1-$((dead_pid_base + 6002))"
 
   local K8
-  K8="$T/keep-rootlink"; mkdir -p "$K8" "$T/ext-runs/20260101T000000Z-abcdef1-8000"
+  K8="$T/keep-rootlink"; mkdir -p "$K8" "$T/ext-runs/20260101T000000Z-abcdef1-$((dead_pid_base + 8000))"
   : > "$T/ext-runs/keepme.txt"
   ln -s "$T/ext-runs" "$K8/runs"
   if PREGATE_KEEP_RUNS=1 pgres::prune_runs "$K8" "" >/dev/null 2>&1; then
     echo "  FAIL prune-symlink-root-refused (exit was 0)"; fails=$((fails + 1))
   else echo "  ok   prune-symlink-root-refused"; fi
   unset PREGATE_KEEP_RUNS
-  ck_ok "prune-symlink-root-no-delete" test -d "$T/ext-runs/20260101T000000Z-abcdef1-8000"
+  ck_ok "prune-symlink-root-no-delete" test -d "$T/ext-runs/20260101T000000Z-abcdef1-$((dead_pid_base + 8000))"
   ck_ok "prune-symlink-root-sentinel" test -f "$T/ext-runs/keepme.txt"
 
   # ---- 7. production wiring: the REAL pregate prunes and propagates failure -----
@@ -1086,7 +1104,7 @@ pgres::self_test() {
   seed_runs "$W/.pregate-logs/runs" 13
   ck_ok "wiring-pregate-green" pgres::_run_fixture "$W"
   ck_eq "wiring-bounded-to-default" "10" "$(count_runs "$W/.pregate-logs/runs")"
-  ck_ok "wiring-dropped-oldest" test ! -d "$W/.pregate-logs/runs/20260101T000001Z-abcdef1-9001"
+  ck_ok "wiring-dropped-oldest" test ! -d "$W/.pregate-logs/runs/20260101T000001Z-abcdef1-$((dead_pid_base + 9001))"
   ck_ok "wiring-prune-flag-zero" grep -q 'prune=0' "$W/.pregate-logs/0-verdict.log"
 
   local W2

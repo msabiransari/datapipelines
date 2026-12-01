@@ -41,7 +41,23 @@ class ChartSchemaValidatorTest {
     @Test
     fun `a family's refusal names its own schema's problems and never another family's registry branch`() {
         val unknownKey = setOf(ChartSchemaProblem("additionalProperties", "/config"), ChartSchemaProblem("oneOf", "/config"))
-        for (file in listOf("valid/bar-log.json", "valid/line-log.json", "valid/area-stacked.json", "valid/scatter-plain.json")) {
+        for (file in listOf(
+            "valid/bar-log.json",
+            "valid/line-log.json",
+            "valid/area-stacked.json",
+            "valid/scatter-plain.json",
+            "valid/combo-bar-line-right.json",
+            "valid/waterfall-plain.json",
+            "valid/box-plain.json",
+            "valid/pie-plain.json",
+            "valid/heatmap-plain.json",
+            "valid/histogram-plain.json",
+            "valid/funnel-plain.json",
+            "valid/gauge-plain.json",
+            "valid/sparkline-plain.json",
+            "valid/radar-plain.json",
+            "valid/treemap-plain.json",
+        )) {
             val body = example(file)
             withClue("$file conforms") { ChartSchemaValidator().validate(body).shouldBeEmpty() }
             (body.path("config") as com.fasterxml.jackson.databind.node.ObjectNode).put("bogus_attr", 1)

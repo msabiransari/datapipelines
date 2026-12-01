@@ -249,13 +249,17 @@
       var text = labelsOpt === "last" && last !== null ? withUnit(T.value(last.exact !== null ? last.exact : last.num, format || look("lastLabelFormat")), measures[s.measure].unit) : null;
       return { id: s.id, value: text };
     });
+    // G6: a number x carries its unit in the tooltip and axis title; time and band x take none.
+    var xUnit = position && !temporal && typeof x.unit === "string" && x.unit !== "" ? x.unit : null;
     var xFull = function (xe) {
-      return temporal ? T.temporalFull(xe.raw, gran) : position ? T.value(xe.at, x.format) : String(xe.raw);
+      return temporal ? T.temporalFull(xe.raw, gran) : position ? withUnit(T.value(xe.at, x.format), xUnit) : String(xe.raw);
     };
     var minAt = xs.length > 0 && position ? xs[0].at : 0, maxAt = xs.length > 0 && position ? xs[xs.length - 1].at : 0;
     var vt = fields ? null : titleOf(y, y.field ? y.aggregate.charAt(0).toUpperCase() + y.aggregate.slice(1) + " of " + y.field : "Count");
     if (fields && y.title !== undefined) vt = y.title;
     if (vt !== null && !fields && typeof y.unit === "string" && y.unit !== "") vt = vt + " (" + y.unit + ")";
+    var bt = titleOf(x, x.field);
+    if (bt !== null && xUnit !== null) bt = bt + " (" + xUnit + ")";
     var curveOpt = cfg.mark.curve === undefined ? look("curveDefault") : cfg.mark.curve;
     var pointsOpt = opts.area === true ? look("pointsDefault") : cfg.mark.points === undefined ? look("pointsDefault") : cfg.mark.points;
     var zero = opts.area === true || scaleY.zero === true;
@@ -286,12 +290,13 @@
         }),
         x: position ? { kind: temporal ? "time" : logX ? "log" : "linear", lo: temporal ? R.time.domain(minAt, maxAt, gran)[0] : minAt, hi: temporal ? R.time.domain(minAt, maxAt, gran)[1] : maxAt, gran: gran, format: x.format, domain: scaleX.domain || null, zero: scaleX.zero === true } : null,
         log: logY,
-        bandTitle: titleOf(x, x.field),
+        bandTitle: bt,
         valueTitle: vt,
         bandGrid: x.axis ? x.axis.grid : undefined,
         valueGrid: y.axis ? y.axis.grid : undefined,
         format: format,
         domain: scaleY.domain || null,
+        whole: agg === "count" && !normalize,
         endLabels: null,
         reach: function (h) {
           return pointsOpt === "none" ? h.theme.n("--chart-line") / 2 : h.theme.n("--chart-point") + h.theme.n("--chart-gap") / 2;
@@ -364,7 +369,7 @@
   /**
    * The marks of the visible series: per series one group (role mark) holding, for an area, its faded fill under its
    * line; the line (a stroke of --chart-line, round joins and ends); and its dots (the end dot by default: --chart-point
-   * with a --chart-gap ring in the canvas colour). Over the drawing cap a series is thinned (§4.9) before its curve is
+   * with a --chart-gap ring in the canvas colour, drawn smaller where the frame kept less than its reach). Over the drawing cap a series is thinned (§4.9) before its curve is
    * fitted; a stack keeps one set of x positions for all its series. Returns {primitives, points, ends}.
    */
   function marks(m, plot, hp) {
@@ -495,8 +500,16 @@
         }
       }
       if (m.points === "end" && lastPt !== null) dots.push(lastPt);
+      // A dot the frame cannot hold is drawn smaller, with its ring, by the share the frame kept (L10, #1128); where
+      // the frame holds the whole reach the two tokens are written as they are.
+      var keep = plot.reach, share = keep && keep.asked > 0 ? keep.kept / keep.asked : 1;
+      var dotR = theme.n("--chart-point"), ring = theme.n("--chart-gap");
+      if (share < 1) {
+        dotR = S.r2(dotR * share);
+        ring = S.r2(ring * share);
+      }
       for (var dd = 0; dd < dots.length; dd++) {
-        kids.push(P.circle({ role: "mark", cx: dots[dd].x, cy: dots[dd].y, r: theme.n("--chart-point"), fill: colour.token, color: colour.css, stroke: "--chart-canvas", strokeColor: theme.css("--chart-canvas"), strokeWidth: theme.n("--chart-gap"), series: ser.id }));
+        kids.push(P.circle({ role: "mark", cx: dots[dd].x, cy: dots[dd].y, r: dotR, fill: colour.token, color: colour.css, stroke: "--chart-canvas", strokeColor: theme.css("--chart-canvas"), strokeWidth: ring, series: ser.id }));
       }
       if (lastPt !== null) ends.push({ id: ser.id, y: lastPt.y });
       P.group(out, { role: "mark", series: ser.id, label: ser.title }, kids);
@@ -514,6 +527,9 @@
       count += ix.at.length;
       index.push(ix);
     }
+    // The final occupied band allocation (owner 2026-11-24, #1117): a nominal or ordinal x uses the whole band slot
+    // (never a glyph radius); a continuous position x is excluded, and a picture with no visible point reserves none.
+    if (!plot.x && count > 0) plot.density = [{ axis: "x", categories: m.xs.length, groups: 1, width: plot.band.step }];
     return { primitives: out, index: index, count: count, ends: ends };
   }
 
