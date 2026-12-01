@@ -3,7 +3,7 @@
 **Status:** v1.52 (revised — see Change Log)
 **Owner:** datapipelines.co core
 **Depends on:** [Pipeline Contract spec](pipeline-contract.md), [Templates spec](templates.md), [Datasources spec](datasources.md), [Staging spec](staging.md)
-**Last updated:** 2026-11-21
+**Last updated:** 2026-12-01
 
 ---
 
@@ -659,6 +659,9 @@ node lands (7c). What is already true and binding:
 - **JSONata has no in-process heap bound** (`boundsHeap = false`, `interruptible = false`);
   JavaScript bounds heap softly and supports cancellation via `close(true)` (`interruptible = true`).
   Both engines run through the same admission pool; capabilities state the measured bounds.
+  A JavaScript body that allocates far past the heap limit is always stopped: usually as a
+  `resource_limit` refusal of kind HEAP, and sometimes, when the sandbox's own heap measurement
+  loses the race, as a timeout at the wall clock (#846; the cause is tracked in #1176).
 
 | Script bound | JSONata | JavaScript isolate (#8, 8a measurements; 8b wiring) |
 |---|---|---|
@@ -1999,6 +2002,7 @@ downgrade runs as independent commits again (§16.2).
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-01 | v1.52 (no bump) | 846 (#846) | §5.3's heap bullet: a JavaScript body far past the heap limit is always stopped, usually as a HEAP refusal and sometimes as a timeout at the wall clock, when the sandbox's heap measurement loses the race (three measured runs of the breach suite's array-fill case; the suite accepts either stop for that one case; the cause is #1176). No behaviour changed. |
 | 2026-11-21 | v1.52 | 1036 r2 (#1036) | **§16.6 (R2):** the matrix carries the measured key type per insert row (`LocalWriteQualification.insertStatus`/`qualifiedKeyTypes`), DML admission and the node backstop refuse an unmeasured key type with `dml_insert_unqualified` (`details.key_type`) before any business statement, and the new "Measured key types" table links every admitted type to its real-driver evidence — PostgreSQL `STRING` (`text`, `varchar`, `uuid`) added by `DmlKeyTypeQualificationIntegrationTest`; `char(n)` and an upper-case UUID are stated limits. **§16.7 (R1):** the offline report reads a pre-V65 store (legacy routes reported as `GET`) as well as the current schema, held by `LocalWriteCompatibilityPackagedIntegrationTest` (packaged command, V64 then current schema). The wrapper script also honours `DATAPIPELINES_REPORT_JAVA_OPTS` for extra JVM options. |
 | 2026-11-21 | v1.51 | 1036 (#1036) | **§16.6 Engine qualification:** the runtime qualification matrix (engine, pinned driver, server, storage, operation, key mode, status, reason — `LocalWriteQualification.ROWS`, held to this table by `LocalWriteQualificationSpecDriftTest`) and the admission rules that read it: `unqualified_transactional_target` (Oracle, unavailable), `unqualified_write_operation`, and the enlist re-check; what the real-server evidence observed on PostgreSQL, MySQL and SQL Server; MySQL/SQL Server inserts and non-transactional MySQL storage stay refused. **§16.7 Operating the transaction:** no opt-in, the execution timeout, the offline compatibility report (`scripts/local-write-compatibility-report.sh`: current, schedule-pinned and API-pinned versions through the same planner, read-only, no customer connection), investigating an unknown outcome, and draining before an executor rollback. §16.4 points at both. |
 | 2026-11-21 | v1.50 | 1035 r5 (#1035) | **§16.5** the confirmed row: the Redis store judges a result by the rows its read returned — a range the header counts rows in that reads back empty or short (rows lost between the existence check and the row read) is absent, so the read-back reports `result_unavailable` and withholds `data_ready`; pages beyond the end and zero-row results are unchanged. |
