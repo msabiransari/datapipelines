@@ -142,22 +142,25 @@ send; headers within 60 s; late -> 504 proxy.upstream_timeout (R9)
 3xx -> 502 proxy.upstream_invalid (R9)
 send status, the R12 headers and the cross-origin answer headers now; flush (R11, R12, R14, R25)
 loop: read a piece (R10 timers); end -> end normally; break or timer -> cut (R17)
-      write and flush (R13, R14); write not done -> stop reading and the silence clock until it is (R18)
+      write and flush (R13, R14); write not done -> stop reading and the silence clock until it is,
+      then the silence clock starts again from zero (R18, R10)
       paused 60 s with no write progress -> cut; each completed write restarts that clock (R18, R17)
-browser gone at any point -> close upstream: within 1 s of being told, else at the failed write (R16)
+browser gone at any point -> end, which closes upstream: within 1 s of being told, else at the failed write (R16)
 relay_file: no key, no R25 headers; connect, headers, whole-answer clocks; 304 passes, no body; S4 headers (S3, S4)
 relay_file fails: proxy.upstream_unreachable, proxy.upstream_timeout, other 3xx -> proxy.upstream_invalid (S5)
-every relay-made answer: the envelope, the R12 headers (R21); after the headers are sent, cut instead (R17)
+every relay-made answer: the envelope, the R12 headers (R21); after the headers are sent, cut instead (R17);
+      after the end, nothing (R24)
 R25 headers: a runtime route's answers; none before a route matched or on any answer of a file request (R25)
-end, exactly once on every ending, two at once too: give back a held place, close upstream, one log line (R19, R24)
+end, exactly once on every ending, two at once too: first check and mark the request ended in one step, so a
+      second end returns; then stop the clocks, close upstream, give back a held place, one log line (R19, R24)
 ```
 
-The timers: connect 5 s from dial start; headers 60 s from connection; a plain or file answer 60 s from the
-start of the upstream request, the dial included: 504 before the relay's headers, a cut after; stream silence 60 s
-from the headers or the last byte, counted only while reading; while paused for a slow browser, 60 s without write
-progress cuts, each completed write restarts it. The browser's body upload is on none of them. R19's "one step":
-nothing awaited between the check and the count (an atomic counter or a lock), so two starts at the last free place
-get one place and one 503.
+The timers: connect 5 s from dial start; headers 60 s from connection; a plain or file answer 60 s from the start of
+the upstream request, the dial included: 504 before the relay's headers, a cut after; stream silence 60 s from the
+headers or the last byte, counted only while reading, from zero when reading resumes; while paused for a slow browser,
+60 s without write progress cuts, each completed write restarts it. The browser's body upload is on none of them.
+R19's "one step": nothing awaited between the check and the count (an atomic counter or a lock), so two starts at the
+last free place get one place and one 503; the end's mark is set the same way, before any cleanup.
 
 ## Build it in ten steps
 

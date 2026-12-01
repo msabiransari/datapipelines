@@ -347,13 +347,14 @@ on request(method, path, headers, body):                          # R24: from ar
           if it ends first: cut; break                            # R18, R17: 60 s with no write progress
           stop it; restart the silence clock from zero            # R10: reading again
   return end()                                                    # R24
-on the browser gone, at any step: close upstream; end(left)       # R16: the two cases below
+on the browser gone, at any step: end(left)                       # R16: end() closes upstream; the two cases below
 ```
 
 The helpers:
 
 ```text
 refuse(status, code, extra headers):                              # R21: an answer the relay makes
+  if this request is marked ended: return                         # R24: a clock after the end writes nothing
   if your answer's headers are already sent: cut; return end()    # R17: no body into a started answer
   send status, Content-Type: application/json, the three of R12,  # R12
        the extra headers: Retry-After on proxy.busy; xo when given  # R19, R25: xo after a route matched
@@ -392,7 +393,7 @@ relay_file(rel):                                                  # S2: the path
 
 ```text
 end(left = false):                                                # R24: runs once per request
-  if this request already ended: return                           # R19, R24: exactly once
+  if marked ended: return; else mark it ended, in one step        # R19, R24: the claim, before any cleanup
   stop every clock; close the upstream request if it is open      # R9, R10, R16, R18
   if this request holds a stream place: give it back              # R19
   log one line: route, dashboard id, status, duration, bytes,     # R24
@@ -428,10 +429,14 @@ latest the second write after the browser left, which is two heartbeats, 30 s. E
 `left` set.
 
 **One ending (R19, R24).** `end()` runs exactly once for every request: the preflight, the early refusals, R5's
-refusal and the file requests included. It stops every clock, closes the upstream request if one is open, gives a
-held stream place back, and writes the one log line. When two endings arrive together (the browser leaves while a
-clock ends), the second call finds the request ended and does nothing, so the place is given back once and there is
-one log line.
+refusal and the file requests included. Its first step is the claim: it checks whether the request is marked ended
+and, if not, marks it, in one step and before any cleanup. "One step" means what it means for `take_stream_place()`:
+nothing awaited between the check and the mark (an atomic flag, a lock, or no `await` on a single-threaded event
+loop). Only the call that set the mark does the rest: it stops every clock, closes the upstream request if one is
+open, gives a held stream place back, and writes the one log line. So the browser-gone step calls `end(left)` and
+does not close the upstream itself, and `refuse` returns at once when the request is marked ended: a clock that ends
+after the ending writes nothing. When two endings arrive together (the browser leaves while a clock ends), the second
+call finds the mark and does nothing, so the place is given back once and there is one log line.
 
 **What `refuse` writes.** `message` is a short text of your own for a developer, never the key or a body. The answer
 carries `Content-Type: application/json` and the three headers the relay sets (R12, R21). Which answers also carry
