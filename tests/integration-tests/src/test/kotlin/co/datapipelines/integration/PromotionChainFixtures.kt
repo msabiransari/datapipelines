@@ -271,8 +271,7 @@ internal class PromotionChainFixtures(
         nodes: List<Map<String, Any?>>,
     ) {
         val id = jdbc.scalar("SELECT id::text FROM pipelines WHERE name = '$name'")
-        val hash = jdbc.scalar("SELECT v.body_hash FROM pipeline_versions v JOIN pipelines p ON p.id = v.pipeline_id" +
-            " WHERE p.name = '$name' AND v.version = p.current_version")
+        val hash = currentHash(jdbc, Family.PIPELINE, name)
         val body =
             mapper.writeValueAsString(
                 mapOf(
@@ -562,6 +561,13 @@ internal class PromotionChainFixtures(
             ).associate { (key, name) -> key to getter(applied, name) }
         }
 
+        /**
+         * The reflective call, unwrapped. `InvocationTargetException` is reflection's envelope and
+         * carries nothing of its own: its `targetException` IS the failure, kept whole as the cause
+         * of [Refused] or rethrown as itself — the exemplar's `throw e.targetException`, which
+         * detekt cannot follow through [refusalOf].
+         */
+        @Suppress("SwallowedException")
         private fun invoke(
             method: java.lang.reflect.Method,
             vararg args: Any,
@@ -569,11 +575,14 @@ internal class PromotionChainFixtures(
             try {
                 method.invoke(service, *args)
             } catch (e: java.lang.reflect.InvocationTargetException) {
-                val target = e.targetException
-                val code = runCatching { target.javaClass.getMethod("getCode").invoke(target) as String }.getOrNull()
-                if (code == null) throw target
-                throw Refused(code, runCatching { target.javaClass.getMethod("getDetails").invoke(target) }.getOrNull(), target)
+                throw refusalOf(e.targetException)
             }
+
+        /** A catalogued refusal (it carries a CODE) as [Refused]; anything else — a bug, not a refusal — as itself. */
+        private fun refusalOf(target: Throwable): Throwable {
+            val code = runCatching { target.javaClass.getMethod("getCode").invoke(target) as String }.getOrNull() ?: return target
+            return Refused(code, runCatching { target.javaClass.getMethod("getDetails").invoke(target) }.getOrNull(), target)
+        }
 
         @Suppress("UNCHECKED_CAST")
         private fun rows(

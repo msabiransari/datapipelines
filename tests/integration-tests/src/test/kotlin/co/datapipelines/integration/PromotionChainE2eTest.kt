@@ -164,7 +164,13 @@ class PromotionChainE2eTest {
         assertAll(
             { assertEquals("uat", audit["env"], "prod's accepted audit row names uat as source_env") },
             { assertEquals(false, audit.getValue("whole").contains(PROD_KEY), "the audit row carried the credential") },
-            { assertEquals("system", createdByProvider(prodJdbc, PARENT), "a row received through the configured key is the System actor's") },
+            {
+                assertEquals(
+                    "system",
+                    createdByProvider(prodJdbc, PARENT),
+                    "a row received through the configured key is the System actor's",
+                )
+            },
         )
     }
 
