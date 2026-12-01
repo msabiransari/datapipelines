@@ -190,7 +190,7 @@ class PromotionChainE2eTest {
     @Order(40)
     fun `a second CHILD version travels both hops alone - each receiver's operator switches`() {
         val childV1Hash = fixtures.hashOf(devJdbc, Family.PIPELINE, CHILD, 1)
-        fixtures.bumpAndReleaseOn(portDev, devJdbc, CHILD)
+        fixtures.bumpAndReleaseOn(portDev, devJdbc, CHILD, listOf(calculatorNode()))
         val devV2Hash = fixtures.hashOf(devJdbc, Family.PIPELINE, CHILD, 2)
         assertEquals(true, devV2Hash != childV1Hash, "version 2 of the CHILD has a changed body")
         assertEquals(1, pinnedChildVersion(devJdbc), "the PARENT still runs CHILD version 1")
@@ -234,9 +234,9 @@ class PromotionChainE2eTest {
                 Family.VISUALIZATION to VIZ,
                 Family.DASHBOARD to DASH,
             )
-        val sameVersionAndHash =
+        val sameVersionAndHash: List<() -> Unit> =
             objects.flatMap { (family, name) ->
-                listOf(
+                listOf<() -> Unit>(
                     {
                         assertEquals(
                             fixtures.currentVersion(devJdbc, family, name),
@@ -363,13 +363,13 @@ class PromotionChainE2eTest {
             "depends_on" to emptyList<String>(),
         )
 
+    /** The PARENT runs the CHILD at version 1; no `output` block, because the CHILD answers no caller (§12.9). */
     private fun runChildNode(): Map<String, Any?> =
         mapOf(
             "id" to "run_child",
             "description" to "promotion chain child run",
             "type" to "PIPELINE",
             "pipeline" to mapOf("name" to CHILD, "version" to 1),
-            "output" to mapOf("target" to "tempdb", "table" to "stg_promo_chain_child"),
             "depends_on" to emptyList<String>(),
         )
 

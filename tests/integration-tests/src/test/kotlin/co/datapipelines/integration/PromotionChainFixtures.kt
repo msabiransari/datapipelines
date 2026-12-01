@@ -3,7 +3,6 @@ package co.datapipelines.integration
 import co.datapipelines.DatapipelinesApplication
 import co.datapipelines.integration.E2eSession.asSession
 import com.fasterxml.jackson.databind.ObjectMapper
-import com.fasterxml.jackson.databind.node.ObjectNode
 import io.restassured.RestAssured.given
 import io.restassured.http.ContentType
 import org.springframework.boot.builder.SpringApplicationBuilder
@@ -260,38 +259,41 @@ internal class PromotionChainFixtures(
     }
 
     /**
-     * The exemplar's `bumpAndRelease`: a draft whose DESCRIPTION changes — content, so the new
-     * version's body hash differs — released as the next version.
+     * The exemplar's `bumpAndRelease`, writing the pipeline's own [nodes] back under a revised
+     * DESCRIPTION — content, so the new version's body hash differs — released as the next version.
+     * The exemplar round-trips the GET body; a CALCULATOR node's read-back is not a valid write
+     * body (measured: 400 on the draft PUT), so the fixture sends the body it authored.
      */
     fun bumpAndReleaseOn(
         port: Int,
         jdbc: Jdbc,
         name: String,
+        nodes: List<Map<String, Any?>>,
     ) {
         val id = jdbc.scalar("SELECT id::text FROM pipelines WHERE name = '$name'")
-        val full =
-            given()
-                .port(port)
-                .asSession(session())
-                .`when`()
-                .get("/api/v1/pipelines/$id")
-                .then()
-                .extract()
-        val tree = mapper.readTree(full.body().asString()).path("data") as ObjectNode
-        val hash = tree.path("body_hash").asText()
-        tree.put("description", "Promotion chain E2E, revised ${UUID.randomUUID()}")
-        listOf("id", "version", "owner", "created_at", "updated_at", "status", "body_hash", "released_at", "current_version", "draft")
-            .forEach(tree::remove)
+        val hash = jdbc.scalar("SELECT v.body_hash FROM pipeline_versions v JOIN pipelines p ON p.id = v.pipeline_id" +
+            " WHERE p.name = '$name' AND v.version = p.current_version")
+        val body =
+            mapper.writeValueAsString(
+                mapOf(
+                    "schema_version" to 1,
+                    "name" to name,
+                    "display_name" to name,
+                    "description" to "Promotion chain E2E, revised ${UUID.randomUUID()}",
+                    "nodes" to nodes,
+                ),
+            )
         given()
             .port(port)
             .contentType(ContentType.JSON)
             .asSession(session())
             .header("If-Match", hash)
-            .body(mapper.writeValueAsString(tree))
+            .body(body)
             .`when`()
             .put("/api/v1/pipelines/$id")
             .then()
-            .statusCode(200)
+            .extract()
+            .let { require(it.statusCode() == 200) { "pipeline '$name' draft failed ${it.statusCode()}: ${it.body().asString()}" } }
         val draftHash =
             given()
                 .port(port)
@@ -302,14 +304,7 @@ internal class PromotionChainFixtures(
                 .extract()
                 .jsonPath()
                 .getString("data.body_hash")
-        given()
-            .port(port)
-            .asSession(session())
-            .header("If-Match", draftHash)
-            .`when`()
-            .post("/api/v1/pipelines/$id/release")
-            .then()
-            .statusCode(200)
+        releasePipelineOn(port, name, id, draftHash)
     }
 
     /** The exemplar's `createReleasedSetOn`: a constants-only parameter set, released. */
