@@ -1,9 +1,9 @@
 # Environments — naming them, and telling the product how careful to be
 
-**Status:** v1.5 (normative)
+**Status:** v1.6 (normative)
 **Owner:** datapipelines.co core
 **Depends on:** [Configuration](configuration.md) · [Deployment](deployment.md) · [Auth](auth.md)
-**Last updated:** 2026-11-10
+**Last updated:** 2026-12-01
 
 ---
 
@@ -264,7 +264,7 @@ The datasource-credential encryption key can come from a cloud key store instead
 
 ## 7. Promotion between environments
 
-Content is built in one environment and pushed to exactly one higher environment: a sender holds the target's URL and a pre-shared key; the receiver holds the same key and, by default under `hardened`, has authoring switched off. The label you gave each deployment is what a receiver records as the source of what it received, which is why the names chain the way your environments do.
+Content is built in one environment and pushed to exactly one higher environment: a sender holds the target's URL and a pre-shared key; the receiver holds the same key and, by default under `hardened`, has authoring switched off. The label you gave each deployment is what a receiver records as the source of what it received, which is why the names chain the way your environments do. A receiver can also send: each server points at the next one as its one target, so uat receives from dev and promotes onward to prod with its own authoring off ([Versioning §10.1](versioning.md#101-policy)).
 
 The credential is a **server key, not a user**: no account, no scope, no API key, and rotating it is "set the new value on both, restart both". [Deployment §6.3A](deployment.md#63a-promotion-a-receiver-deployment-055) is the receiver's configuration, and [Versioning §10](versioning.md#10-promotion-ui-driven-separate-use-case) is what promotion moves and what it refuses.
 
@@ -345,6 +345,7 @@ To evaluate the product instead, on a laptop, the whole thing is one line — `.
 
 | Date | Version | Change |
 |---|---|---|
+| 2026-12-01 | v1.6 | §7 (#1152): a receiver can also send — a chain is each server pointing at the next as its one target; links versioning §10.1. |
 | 2026-11-10 | v1.5 | §2 (#786, record R3 — owner ruling 2026-11-05): `hardened` with authoring enabled is now a **refusal** at boot, not a supported override; the "Turning a hardened deployment into an authoring one" subsection is replaced by "A hardened deployment does not author". |
 | 2026-09-21 | v1.4 | §2: the posture table gains the passwordless-Redis row (188, #189) — under `hardened`, an empty `DATAPIPELINES_REDIS_PASSWORD` with a non-loopback Redis host is refused at boot, where `development` warns. Six refusals now. |
 | 2026-09-14 | v1.3 | §2: the posture table gains the outbound-mail row (137) — under `hardened`, with mail configured, STARTTLS must be on and a username needs a password; inert while mail is unconfigured. Five refusals now. |
