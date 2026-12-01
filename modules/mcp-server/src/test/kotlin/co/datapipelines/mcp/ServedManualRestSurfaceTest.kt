@@ -1,5 +1,6 @@
 package co.datapipelines.mcp
 
+import io.kotest.assertions.assertSoftly
 import io.kotest.assertions.withClue
 import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.ints.shouldBeGreaterThan
@@ -28,10 +29,8 @@ class ServedManualRestSurfaceTest {
 
         val unexpected =
             docs.flatMap { doc ->
-                val entries = ALLOWLIST.filter { it.document == doc.name }
                 doc.markdown.lines().mapIndexedNotNull { index, line ->
-                    val residue = entries.fold(line) { rest, entry -> rest.replace(entry.literal, "") }
-                    val found = SURFACE.findAll(residue).map { it.value }.toList()
+                    val found = SURFACE.findAll(residue(doc.name, line)).map { it.value }.toList()
                     if (found.isEmpty()) {
                         null
                     } else {
@@ -50,7 +49,7 @@ class ServedManualRestSurfaceTest {
         val byName = docSet.docs.associateBy { it.name }
         val missing =
             ALLOWLIST.filter { entry ->
-                byName[entry.document]?.markdown?.contains(entry.literal) != true
+                byName[entry.document]?.markdown?.let { entry.occurrence.containsMatchIn(it) } != true
             }
         withClue("an allowlisted literal vanished from its document: delete the entry or restore the sentence") {
             missing.map { "${it.document}.md: ${it.literal}" }.shouldBeEmpty()
@@ -94,17 +93,26 @@ class ServedManualRestSurfaceTest {
     }
 
     /**
-     * #1120 D8: the relay reference may name the key header and the four runtime route templates the host's relay
-     * implements, and nothing else. The allowance is per literal: a shared prefix, another dashboard route, another
-     * family's route, a curl recipe and a bearer line stay refused even inside that document.
+     * #1120 D8, r2 C5: the relay reference may name the key header and the four runtime route templates the host's relay
+     * implements, and nothing else. Each allowance holds the WHOLE literal only: a template continued or preceded by a
+     * path character, or the header name preceded by a name character, is another token and stays refused. Every
+     * control goes through [residue], the function the scan of the rendered set uses.
      */
     @Test
-    fun `the relay reference's allowances admit the key header and the four runtime routes - no prefix, no recipe`() {
+    fun `the relay reference's allowances admit the five whole literals and refuse every token that extends one`() {
         val relay = ALLOWLIST.filter { it.document == RELAY_DOC }
         relay.map { it.literal }.toSet() shouldBe RELAY_LITERALS
-        val residue = { line: String -> relay.fold(line) { rest, entry -> rest.replace(entry.literal, "") } }
+        relay.filterNot { it.wholeToken }.map { it.literal }.shouldBeEmpty()
         val refused =
             listOf(
+                "`GET /api/v1/dashboards/{id}/runtime/configuration`",
+                "`GET /api/v1/dashboards/{id}/runtime/config/raw`",
+                "`POST /api/v1/dashboards/{id}/runtime/config:export`",
+                "`POST /api/v1/dashboards/{id}/runtime/parameters/{name}`",
+                "`POST /api/v1/dashboards/{id}/runtime/visualizations/{vid}`",
+                "`POST /api/v1/dashboards/{id}/runtime/refreshes/{refresh}/abort-all`",
+                "`GET /internal/api/v1/dashboards/{id}/runtime/config`",
+                "send `X-DP-API-Key` upstream",
                 "the relay serves `B/api/v1/dashboards/{id}/runtime/`",
                 "GET /api/v1/dashboards/{id}/versions",
                 "GET /api/v1/executions/{id}",
@@ -112,27 +120,49 @@ class ServedManualRestSurfaceTest {
                 "Authorization: Bearer x",
                 "x-api-key: abc",
             )
-        assertEach(refused) { SURFACE.containsMatchIn(residue(it)) shouldBe true }
+        assertEach(refused) { SURFACE.containsMatchIn(residue(RELAY_DOC, it)) shouldBe true }
         val admitted =
             listOf(
                 "- R7: exactly these headers: `DP-API-Key`; `Accept`",
                 "`GET /api/v1/dashboards/{id}/runtime/config`, `POST /api/v1/dashboards/{id}/runtime/parameters`,",
                 "`POST /api/v1/dashboards/{id}/runtime/refreshes/{refresh}/abort`; `{id}`, `{refresh}` are UUID text",
-            )
-        assertEach(admitted) { SURFACE.containsMatchIn(residue(it)) shouldBe false }
+            ) +
+                RELAY_LITERALS.flatMap { literal ->
+                    listOf("`$literal`", "POST $literal here", "the route is $literal", "$literal; next", "$literal, next")
+                }
+        assertEach(admitted) { SURFACE.containsMatchIn(residue(RELAY_DOC, it)) shouldBe false }
     }
+
+    /** What is left of [line] of [document] once that document's allowed occurrences are removed: the scan's one fold. */
+    private fun residue(
+        document: String,
+        line: String,
+    ): String = ALLOWLIST.filter { it.document == document }.fold(line) { rest, entry -> entry.occurrence.replace(rest, "") }
 
     private fun assertEach(
         samples: List<String>,
         check: (String) -> Unit,
-    ) = samples.forEach { sample -> withClue("sample: $sample") { check(sample) } }
+    ) = assertSoftly { samples.forEach { sample -> withClue("sample: $sample") { check(sample) } } }
 
-    /** One allowlisted literal: the document that carries it, the text itself, and why an agent may read it. */
+    /**
+     * One allowlisted literal: the document that carries it, the text itself, and why an agent may read it. A
+     * [wholeToken] entry admits the literal only where nothing continues it: a path template with no path character
+     * before or after it, a header name with no name character before it. Other entries admit any occurrence.
+     */
     private data class Allowed(
         val document: String,
         val literal: String,
         val why: String,
-    )
+        val wholeToken: Boolean = false,
+    ) {
+        /** The occurrences of [literal] this entry admits. */
+        val occurrence: Regex =
+            when {
+                !wholeToken -> Regex(Regex.escape(literal))
+                literal.startsWith("/") -> Regex(PATH_BEFORE + Regex.escape(literal) + PATH_AFTER)
+                else -> Regex(NAME_BEFORE + Regex.escape(literal))
+            }
+    }
 
     private companion object {
         const val MIN_DOCUMENTS = 15
@@ -140,6 +170,18 @@ class ServedManualRestSurfaceTest {
 
         /** The agent's relay reference (#1120 D8). */
         const val RELAY_DOC = "dashboards-relay"
+
+        /** No path character before a template: a letter, a digit, `/`, a brace, `.`, `_`, `~`, `%`, `-`, `:` or `@`. */
+        const val PATH_BEFORE = "(?<![A-Za-z0-9/{}._~%:@-])"
+
+        /**
+         * No path character after a template (`:` and `@` included: a segment may carry them), and no `.` that starts an
+         * extension; a sentence's `.`, `;` or `,` ends it.
+         */
+        const val PATH_AFTER = "(?![A-Za-z0-9/{}_~%?#=&+:@\$*-])(?!\\.[A-Za-z0-9])"
+
+        /** No header-name character before the key header's name (`X-DP-API-Key` is another header). */
+        const val NAME_BEFORE = "(?<![A-Za-z0-9_-])"
 
         /** The relay reference's whole allowance: the key header's name and the four complete R1 templates. */
         val RELAY_LITERALS =
@@ -247,26 +289,31 @@ class ServedManualRestSurfaceTest {
                     RELAY_DOC,
                     "DP-API-Key",
                     "a relay rule names the header the host's backend sends; the agent writes the code and never holds the key",
+                    wholeToken = true,
                 ),
                 Allowed(
                     RELAY_DOC,
                     "/api/v1/dashboards/{id}/runtime/config",
                     "R1: the configuration read the host's relay implements and forwards — a route the host serves, not a call",
+                    wholeToken = true,
                 ),
                 Allowed(
                     RELAY_DOC,
                     "/api/v1/dashboards/{id}/runtime/parameters",
                     "R1: the parameter evaluation the host's relay implements and forwards — a route the host serves, not a call",
+                    wholeToken = true,
                 ),
                 Allowed(
                     RELAY_DOC,
                     "/api/v1/dashboards/{id}/runtime/visualizations",
                     "R1: the refresh stream the host's relay implements and forwards — a route the host serves, not a call",
+                    wholeToken = true,
                 ),
                 Allowed(
                     RELAY_DOC,
                     "/api/v1/dashboards/{id}/runtime/refreshes/{refresh}/abort",
                     "R1: the refresh abort the host's relay implements and forwards — a route the host serves, not a call",
+                    wholeToken = true,
                 ),
             )
     }
