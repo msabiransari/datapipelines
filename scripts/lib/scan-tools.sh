@@ -156,12 +156,17 @@ scan_tools_download() {
 # scan_tools_publish_binary <script> <src> <dest> (828b D2)
 # Publish a binary (typically tar-extracted) so it is RUNNABLE AT PUBLICATION:
 # chmod 0755 on the source, derive a `<src>.sha256` sidecar in sha256sum text
-# format ("hash␉␉basename" — what scan_tools_verify_sha256's field match reads),
-# then rename binary and sidecar into place. Callers extract into a private
-# temp dir and publish from there, so nothing under the tool dir is ever
-# observable half-written, and nothing is published non-executable. The
-# sidecar gives every later run a per-binary verification input that pairs the
-# hash with THIS binary (a shared unversioned manifest cannot).
+# format ("hash␉␉basename" — what scan_tools_verify_sha256's field match reads)
+# whose basename is the PUBLISHED file's (828 r4 D3: the name
+# scan_tools_verify_sidecar asks for — gitleaks and trivy extract `gitleaks` /
+# `trivy` and publish a versioned name), then rename binary and sidecar into
+# place: two renames, so the pair is not atomic; a reader is protected by
+# going through scan_tools_ready, which verifies inside the per-tool hold.
+# Callers extract into a private temp dir and publish from there, so nothing
+# under the tool dir is ever observable half-written, and nothing is published
+# non-executable. The sidecar gives every later run a per-binary verification
+# input that pairs the hash with THIS binary (a shared unversioned manifest
+# cannot).
 scan_tools_publish_binary() {
   local script="$1" src="$2" dest="$3"
   if ! chmod 0755 "$src"; then
@@ -173,7 +178,7 @@ scan_tools_publish_binary() {
     echo "$script: no verdict — cannot hash the extracted binary $src" >&2
     exit "$SCAN_EXIT_BROKEN"
   }
-  printf '%s  %s\n' "${hash%% *}" "${src##*/}" > "$sidecar"
+  printf '%s  %s\n' "${hash%% *}" "${dest##*/}" > "$sidecar"
   if ! mv -f "$src" "$dest"; then
     echo "$script: no verdict — cannot publish $dest" >&2
     exit "$SCAN_EXIT_BROKEN"
