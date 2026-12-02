@@ -76,10 +76,10 @@ class PromotionReceiveLakeWarningsTest {
     private val peer =
         AuthenticatedPrincipal(
             userId = WORKSPACE,
-            email = "dpk_peer@keys.invalid",
+            email = "peer@keys.invalid",
             displayName = "peer",
             authMethod = AuthMethod.PROMOTION,
-            keyId = "dpk_PEER00000001",
+            keyId = "PEER00000001",
             keyKind = ApiKeyKind.SERVER,
             keyRole = KeyRole.PROMOTION_RECEIVER,
         )
