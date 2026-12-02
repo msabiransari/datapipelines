@@ -657,17 +657,22 @@ class PromotionSenderIntegrationTest {
         return response.body()
     }
 
-    /** A press refused before the first push, with the floor: exactly one more inventory GET and no POST after it. */
+    /**
+     * A press refused before the first push, with the floor: exactly one more inventory GET and no POST after it. The
+     * three are read together (assertSoftly), so a press that was accepted reports its push count beside its redirect.
+     */
     private fun refusedBefore(
         user: User,
         vararg form: Pair<String, String>,
         state: String,
     ): Press {
         val press = press(user, form.toList())
-        withClue("$state: ${press.block}") {
-            press.location shouldContain "error="
-            press.gets shouldBe 1
-            press.pushes shouldBe 0
+        assertSoftly {
+            withClue("$state: ${press.block}") {
+                press.location shouldContain "error="
+                press.gets shouldBe 1
+                withClue("zero push requests") { press.pushes shouldBe 0 }
+            }
         }
         return press
     }
