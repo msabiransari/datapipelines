@@ -61,6 +61,19 @@ import java.util.concurrent.atomic.AtomicBoolean
  *   2 — needs a second boot and is `PromotionTwoDeploymentE2eTest` Order 5 at the real route.
  * - **The group sent AGAIN (A17 (iv), Security 3).** The literal pipeline step a second time → `200`, every release
  *   `unchanged`, `object_created` false, exactly ONE more accepted audit row, the version tables byte-equal.
+ * - **Round three (orders 20 to 79), §D's list at layer I.** C1: A5's every sentence (the startup refusal of a held draft
+ *   by itself), the group B1, A1, B2 with its audit row and log line, its pinned-`c` conflict, its orders, free and
+ *   untied objects, a target storing B1, the group sent again, the tie proven on two fresh targets, the name inside a
+ *   group. C2: A10 and A12 — the three conflicts for each of the five families with their exact codes, and the holds at
+ *   the writer guard. C3: the name on show, `target_changed`, the all-`unchanged` step without a pointer, #791's
+ *   comparison, A18's refused audit store, A24's inventory states. C4: A26's identity under the guard and its renames.
+ *
+ * Hand-made entries are built HERE: a pipeline release is a copy of the literal file's first entry with its id, name,
+ * call nodes and `pins` changed; a set, a chart and a dashboard are written whole. The `pins` rows are WRITTEN from the
+ * fixture's known pins; every hash is recomputed by the family's own code, reached by reflection (integration-tests may
+ * name only `app`). A state no receiver route makes is a REPOSITORY FIXTURE, said beside the seed. A hold is the test's
+ * own connection holding the writer guard's row, released in a `finally`; every wait is bounded at 30 s. The class
+ * boots the guard's lock wait at 20 s (default 5) so a hold for two requests cannot turn into the busy refusal.
  *
  * Fixture: the workspace `default` (seeded by migration V4, the files' workspace) and the datasource the files'
  * node reads (`promo_e2e_ds`), registered through the real REST route with an admin session.
@@ -1037,6 +1050,193 @@ class PromotionStepReceiveIntegrationTest {
         withClue("with the drafts retired the check passes: the refusal was theirs") { runStartupCheck() }
     }
 
+    // ---- C4: A26, identity under the guard -------------------------------------------------------------------
+
+    @Test
+    @Order(70)
+    fun `A26 - a parent pins the child but another pipeline now owns its name - refused naming both, then saved with that id`() {
+        ensureTemplate()
+        val child = rel(newId(), "test/r3a26_child", 1)
+        push(step(child)).first shouldBe 200
+        val parent = rel(newId(), "test/r3a26_parent", 1, calls = listOf(child.call()))
+        // REPOSITORY FIXTURE: the child's name moved to ANOTHER pipeline id holding a RELEASED version of the same
+        // number — the child renamed by SQL, then the other one landed under the freed name by a step.
+        jdbc.execute("UPDATE pipelines SET name = 'test/r3a26_child_moved' WHERE id = '${child.id}'")
+        val owner = rel(newId(), child.name, 1, salt = "the other owner")
+        push(step(owner)).first shouldBe 200
+        val auditBefore = acceptedRows()
+        val refusal = assertRefused(step(parent), PIN_IDENTITY_MISMATCH, 409)
+        withClue("the refusal names both ids: $refusal") {
+            refusal["error"]["details"]["expected_id"].asText() shouldBe child.id
+            refusal["error"]["details"]["found_id"].asText() shouldBe owner.id
+        }
+        stored(parent.id) shouldBe false
+        acceptedRows() shouldBe auditBefore
+        // The same fixture with the intended id: the parent pins the pipeline that owns the name here.
+        val intended = rel(parent.id, parent.name, 1, calls = listOf(owner.call()))
+        val (status, answer) = push(step(intended))
+        withClue("the intended id is saved: $answer") { status shouldBe 200 }
+    }
+
+    @Test
+    @Order(71)
+    fun `A26 - a parent with two children whose second pins row names another id - refused whole`() {
+        ensureTemplate()
+        val first = rel(newId(), "test/r3a26_two_first", 1)
+        val second = rel(newId(), "test/r3a26_two_second", 1)
+        val stranger = rel(newId(), "test/r3a26_two_stranger", 1)
+        push(step(first)).first shouldBe 200
+        push(step(second)).first shouldBe 200
+        push(step(stranger)).first shouldBe 200
+        val parent = rel(newId(), "test/r3a26_two_parent", 1, calls = listOf(first.call(), second.call()))
+        parent.pinRow(second.name).put("id", stranger.id)
+        assertRefused(step(parent), PIN_IDENTITY_MISMATCH, 409)
+        stored(parent.id) shouldBe false
+    }
+
+    @Test
+    @Order(72)
+    fun `A26 - a dashboard whose pins row for its source, then for its chart, names another id - refused, nothing saved`() {
+        ensureTemplate()
+        val board = storedBoard("test/r3a26_board_ids")
+        val stranger = storedBoard("test/r3a26_board_stranger")
+        for (pinned in listOf("pipeline", "visualization")) {
+            val dashboard = entryOf(Fam.DASHBOARD, newId(), "test/r3a26_board_ids_$pinned", 1, board = board)
+            val row = dashboard["pins"].single { it["family"].asText() == pinned } as ObjectNode
+            row.put("id", if (pinned == "pipeline") stranger.source.id else stranger.chart["id"].asText())
+            assertRefused(stepOf(Fam.DASHBOARD, dashboard), PIN_IDENTITY_MISMATCH, 409)
+            jdbc.scalar("SELECT count(*)::text FROM dashboards WHERE id = '${dashboard["id"].asText()}'") shouldBe "0"
+        }
+    }
+
+    @Test
+    @Order(73)
+    fun `A26 - a child release below T whose content differs on the target - pipeline_import_version_conflict, the parent not saved`() {
+        ensureTemplate()
+        val childId = newId()
+        val childName = "test/r3a26_below_t"
+        push(step(rel(childId, childName, 1), rel(childId, childName, 2))).first shouldBe 200
+        // The source's child at 1 has other content than the target's 1 (T is 2 on both sides).
+        val sourceChild = rel(childId, childName, 1, salt = "the source's content")
+        val parent = rel(newId(), "test/r3a26_below_t_parent", 1, calls = listOf(sourceChild.call()))
+        assertRefused(step(parent), PIPELINE_CONFLICT, 409)
+        stored(parent.id) shouldBe false
+    }
+
+    @Test
+    @Order(74)
+    fun `A26 - a dashboard pinning chart 2 while both servers store chart 5 and differ at 2 - visualization_version_conflict`() {
+        ensureTemplate()
+        val board = storedBoard("test/r3a26_chart5")
+        val chartId = board.chart["id"].asText()
+        val chartName = board.chart["name"].asText()
+        val stored = (2..5).map { entryOf(Fam.CHART, chartId, chartName, it, salt = "v$it") }
+        stored.forEach { push(stepOf(Fam.CHART, it)).first shouldBe 200 }
+        val sourceChart2 = entryOf(Fam.CHART, chartId, chartName, 2, salt = "the source's 2")
+        val dashboard = entryOf(Fam.DASHBOARD, newId(), "test/r3a26_chart5_board", 1, board = Board(board.source, sourceChart2))
+        val refusal = assertRefused(stepOf(Fam.DASHBOARD, dashboard), "visualization.version.conflict", 409)
+        withClue("the conflict is the chart's at 2: $refusal") { refusal["error"]["details"]["version"].asInt() shouldBe 2 }
+    }
+
+    @Test
+    @Order(75)
+    fun `A26 - a dashboard's pinned set release differs, and a chart's pinned template release differs - each family's own conflict`() {
+        ensureTemplate()
+        val set = Stored(Fam.SET, "test/r3a26_pinned_set")
+        val sourceSet = entryOf(Fam.SET, set.id, set.name, 1, salt = "the source's set")
+        val board = storedBoard("test/r3a26_pinned_set_board")
+        val dashboard =
+            entryOf(Fam.DASHBOARD, newId(), "test/r3a26_pinned_set_dashboard", 1, board = board).apply {
+                putObject("parameter_set").put("name", set.name).put("version", 1)
+                (this["pins"] as ArrayNode)
+                    .addObject()
+                    .put("family", "parameter_set")
+                    .put("key", set.name)
+                    .put("version", 1)
+                    .put("id", set.id)
+                    .put("body_hash", sourceSet["body_hash"].asText())
+                put("body_hash", artifactHash(Fam.DASHBOARD, this))
+            }
+        assertRefused(stepOf(Fam.DASHBOARD, dashboard), "parameter.version.conflict", 409)
+
+        // The chart pins the literal template at 1 with the hash of other content than this server stores.
+        val otherTemplate = templateRelease(templateName(), 1, "the source's template")
+        val chart =
+            entryOf(Fam.CHART, newId(), "test/r3a26_pinned_template_chart", 1).apply {
+                putObject("transform").apply {
+                    putObject("template").put("name", templateName()).put("version", 1)
+                    putObject("inputs").put("rows", "revenue")
+                }
+                (this["pins"] as ArrayNode)
+                    .addObject()
+                    .put("family", "template")
+                    .put("key", templateName())
+                    .put("version", 1)
+                    .put("id", templateName())
+                    .put("body_hash", otherTemplate["body_hash"].asText())
+                put("body_hash", artifactHash(Fam.CHART, this))
+            }
+        assertRefused(stepOf(Fam.CHART, chart), "template.version.conflict", 409)
+    }
+
+    @Test
+    @Order(76)
+    fun `A26 - a body pin with no pins row, and a pins row with no pin - step_malformed pins_mismatch`() {
+        ensureTemplate()
+        val child = rel(newId(), "test/r3a26_mismatch_child", 1)
+        push(step(child)).first shouldBe 200
+        val noRow = rel(newId(), "test/r3a26_mismatch_norow", 1, calls = listOf(child.call())).apply { removePin(child.name) }
+        val refusedNoRow = assertRefused(step(noRow), STEP_MALFORMED, 400)
+        refusedNoRow["error"]["details"]["reason"].asText() shouldBe "pins_mismatch"
+        val extraRow =
+            rel(newId(), "test/r3a26_mismatch_extra", 1).apply {
+                (entry["pins"] as ArrayNode)
+                    .addObject()
+                    .put("family", "pipeline")
+                    .put("key", child.name)
+                    .put("version", 1)
+                    .put("id", child.id)
+                    .put("body_hash", child.entry["body_hash"].asText())
+            }
+        val refusedExtra = assertRefused(step(extraRow), STEP_MALFORMED, 400)
+        refusedExtra["error"]["details"]["reason"].asText() shouldBe "pins_mismatch"
+    }
+
+    @Test
+    @Order(77)
+    fun `A26 - a set renamed at a stored id, at a stored number and at a new one - the rename refusal, never unchanged`() {
+        assertRenameRefused(Fam.SET)
+    }
+
+    @Test
+    @Order(78)
+    fun `A26 - a chart renamed at a stored id, at a stored number and at a new one - the rename refusal, never unchanged`() {
+        assertRenameRefused(Fam.CHART)
+    }
+
+    @Test
+    @Order(79)
+    fun `A26 - a dashboard renamed at a stored id, at a stored number and at a new one - the rename refusal, never unchanged`() {
+        assertRenameRefused(Fam.DASHBOARD)
+    }
+
+    /** A set's, a chart's or a dashboard's stored id sent under another name with a valid hash, at 1 (stored) and 3 (new). */
+    private fun assertRenameRefused(fam: Fam) {
+        ensureTemplate()
+        val stored = Stored(fam, "test/r3a26_rename_${fam.name.lowercase()}")
+        for (version in listOf(1, 3)) {
+            val renamed = entryOf(fam, stored.id, "${stored.name}_renamed", version, salt = "v$version", board = stored.board)
+            if (version == 1) {
+                withClue("at the stored number the content is the stored one: only the name differs") {
+                    renamed["body_hash"].asText() shouldBe stored.v1["body_hash"].asText()
+                }
+            }
+            val refusal = assertRefused(stepOf(fam, renamed), RENAME_CODES.getValue(fam), 400)
+            withClue("the rename refusal at $version: $refusal") { refusal["error"]["details"].toString() shouldContain "immutable" }
+        }
+        jdbc.scalar("SELECT name FROM ${fam.table} WHERE id = '${stored.id}'") shouldBe stored.name
+    }
+
     // ---- C2 fixtures: the five families ---------------------------------------------------------------------
 
     /** A level-1 family as this class reads it: its arm, its tables and its native conflict code (§0's table). */
@@ -1149,7 +1349,7 @@ class PromotionStepReceiveIntegrationTest {
             """.trimIndent(),
         ) as ObjectNode
 
-    /** A dashboard over [board]'s source pipeline and chart, each at 1, its `pins` WRITTEN from both. */
+    /** A dashboard over [board]'s source pipeline at 1 and its chart at the chart entry's number, its `pins` WRITTEN from both. */
     private fun dashboardDocument(
         id: String,
         name: String,
@@ -1164,7 +1364,7 @@ class PromotionStepReceiveIntegrationTest {
                 {"id": "$id", "name": "$name", "display_name": "r3 dashboard", "description": "r3 $salt",
                  "sources": [{"name": "rows_source", "pipeline": {"name": "${pipeline["name"].asText()}", "version": 1}}],
                  "visualizations": [{"name": "rows_chart", "type": "visualization",
-                                     "visualization": {"name": "${chart["name"].asText()}", "version": 1},
+                                     "visualization": {"name": "${chart["name"].asText()}", "version": ${chart["version"].asInt()}},
                                      "inputs": {"revenue": {"source": "rows_source"}}}],
                  "layout": {"grid": [{"name": "rows_chart", "x": 0, "y": 0, "w": 6, "h": 4}]}}
                 """.trimIndent(),
@@ -1180,7 +1380,7 @@ class PromotionStepReceiveIntegrationTest {
                 addObject()
                     .put("family", "visualization")
                     .put("key", chart["name"].asText())
-                    .put("version", 1)
+                    .put("version", chart["version"].asInt())
                     .put("id", chart["id"].asText())
                     .put("body_hash", chart["body_hash"].asText())
             }
@@ -1879,6 +2079,7 @@ class PromotionStepReceiveIntegrationTest {
         private const val CHECK_FAILED = "pipeline.check.failed"
         private const val TARGET_CHANGED = "pipeline.promotion.target_changed"
         private const val DUPLICATE_NAME = "pipeline.validation.duplicate_name"
+        private const val PIN_IDENTITY_MISMATCH = "pipeline.promotion.pin_identity_mismatch"
 
         /** A18's audit store that refuses: the accepted row only, so every other audit write still lands. */
         private val AUDIT_REFUSAL_FUNCTION =
