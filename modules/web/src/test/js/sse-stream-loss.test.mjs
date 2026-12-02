@@ -23,9 +23,12 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const opsPath = path.resolve(here, "../../main/resources/static/js/pipeline-editor/node-ops.js");
 const graphPath = path.resolve(here, "../../main/resources/static/js/pipeline-editor/graph.js");
 const ssePath = path.resolve(here, "../../main/resources/static/js/pipeline-editor/sse.js");
+// #1146: the real session.js — the script under test calls window.DpSession on every answer.
+const session = require(path.resolve(here, "../../main/resources/static/js/session.js"));
 
 function loadAll() {
   globalThis.window = {};
+  globalThis.window.DpSession = session;
   delete require.cache[require.resolve(opsPath)];
   delete require.cache[require.resolve(graphPath)];
   delete require.cache[require.resolve(ssePath)];

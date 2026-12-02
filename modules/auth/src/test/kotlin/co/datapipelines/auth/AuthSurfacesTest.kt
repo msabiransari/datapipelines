@@ -4,6 +4,7 @@ import io.kotest.matchers.shouldBe
 import io.kotest.matchers.shouldNotBe
 import io.kotest.matchers.string.shouldContain
 import jakarta.servlet.http.HttpServletResponse
+import org.junit.jupiter.api.Nested
 import org.junit.jupiter.api.Test
 import org.springframework.mock.web.MockHttpServletRequest
 import org.springframework.mock.web.MockHttpServletResponse
@@ -141,6 +142,167 @@ class AuthEntryPointT31Test {
         val response = commence("/pipelines", "*/*")
         response.status shouldBe 401
         response.contentAsString shouldNotBe ""
+    }
+
+    /**
+     * #1146 — an htmx request refused 401 outside the API and MCP keeps the envelope and gains
+     * HX-Redirect (ui-screens §5.1, auth.md §8.2). "The envelope" is compared byte for byte with
+     * the same request WITHOUT HX-Request (the answer every row gave before the change), under one
+     * fixed correlation id so the two bodies can be equal. Nested so the T31 class stays a readable size.
+     */
+    @Nested
+    inner class SessionEnded1146 {
+        private val correlationId = "0b9b3c3e-1146-4c1d-8a5e-3a1f0c7d1146"
+
+        private fun htmx(
+            method: String,
+            uri: String,
+            accept: String? = "*/*",
+            htmx: Boolean = true,
+            recorded: AuthException? = null,
+            headers: List<Pair<String, String>> = emptyList(),
+        ): MockHttpServletResponse {
+            val request = MockHttpServletRequest(method, uri)
+            accept?.let { request.addHeader("Accept", it) }
+            if (htmx) request.addHeader("HX-Request", "true")
+            request.addHeader(AuthErrorWriter.CORRELATION_HEADER, correlationId)
+            headers.forEach { (name, value) -> request.addHeader(name, value) }
+            recorded?.let { request.setAttribute(AuthAttributes.AUTH_ERROR, it) }
+            val response = MockHttpServletResponse()
+            entryPoint.commence(
+                request,
+                response,
+                org.springframework.security.authentication
+                    .InsufficientAuthenticationException("unauthenticated"),
+            )
+            return response
+        }
+
+        /** Status, content type and body equal to [expected]'s — the envelope unchanged. */
+        private fun MockHttpServletResponse.sameEnvelopeAs(expected: MockHttpServletResponse) {
+            status shouldBe expected.status
+            contentType shouldBe expected.contentType
+            contentAsString shouldBe expected.contentAsString
+            contentAsString shouldNotBe ""
+        }
+
+        @Test
+        fun `1146 row 1 - an htmx page GET keeps the envelope and gains HX-Redirect to the expired notice`() {
+            val response = htmx("GET", "/dashboard")
+            response.sameEnvelopeAs(htmx("GET", "/dashboard", htmx = false))
+            response.status shouldBe 401
+            response.contentAsString shouldContain "\"auth.api_key.missing\""
+            response.getHeader("HX-Redirect") shouldBe "/login?error=expired"
+            response.getHeader("Location") shouldBe null
+        }
+
+        @Test
+        fun `1146 row 2 - an htmx partial GET gains HX-Redirect to the expired notice`() {
+            val response = htmx("GET", "/partials/datasources")
+            response.sameEnvelopeAs(htmx("GET", "/partials/datasources", htmx = false))
+            response.getHeader("HX-Redirect") shouldBe "/login?error=expired"
+        }
+
+        @Test
+        fun `1146 row 3 - an htmx partial POST gains HX-Redirect to the expired notice`() {
+            val response = htmx("POST", "/partials/datasources")
+            response.sameEnvelopeAs(htmx("POST", "/partials/datasources", htmx = false))
+            response.getHeader("HX-Redirect") shouldBe "/login?error=expired"
+        }
+
+        @Test
+        fun `1146 row 4 - the api never carries HX-Redirect, even for an htmx request`() {
+            val response = htmx("GET", "/api/v1/pipelines")
+            response.sameEnvelopeAs(htmx("GET", "/api/v1/pipelines", htmx = false))
+            response.status shouldBe 401
+            response.getHeader("HX-Redirect") shouldBe null
+            response.getHeader("Location") shouldBe null
+        }
+
+        @Test
+        fun `1146 row 5 - mcp answers an htmx POST exactly as today, with no HX-Redirect`() {
+            val response = htmx("POST", "/mcp")
+            response.sameEnvelopeAs(htmx("POST", "/mcp", htmx = false))
+            response.getHeader("HX-Redirect") shouldBe null
+            response.getHeader("Location") shouldBe null
+        }
+
+        @Test
+        fun `1146 row 6 - a recorded native verification fault keeps its 503 and never carries HX-Redirect`() {
+            val fault = SecretVerificationUnavailableException(Argon2SecretHasher.MEMORY_ALLOCATION_ERROR, null)
+            val response = htmx("GET", "/dashboard", recorded = fault)
+            response.sameEnvelopeAs(htmx("GET", "/dashboard", htmx = false, recorded = fault))
+            response.status shouldBe 503
+            response.getHeader("HX-Redirect") shouldBe null
+            response.getHeader("Location") shouldBe null
+        }
+
+        @Test
+        fun `1146 row 7 - a recorded deactivation sends htmx to the inactive notice`() {
+            val deactivated = PrincipalDeactivatedException(java.util.UUID.randomUUID())
+            val response = htmx("GET", "/dashboard", recorded = deactivated)
+            response.sameEnvelopeAs(htmx("GET", "/dashboard", htmx = false, recorded = deactivated))
+            response.status shouldBe 401
+            response.contentAsString shouldContain "\"auth.principal_deactivated\""
+            response.getHeader("HX-Redirect") shouldBe "/login?error=inactive"
+        }
+
+        @Test
+        fun `1146 row 8 - a poisoned Host never reaches HX-Redirect`() {
+            val response = htmx("GET", "/dashboard", headers = listOf("Host" to "evil.example", "X-Forwarded-Host" to "evil.example"))
+            val target = response.getHeader("HX-Redirect")
+            target shouldBe "/login?error=expired"
+            target!!.startsWith("/") shouldBe true
+            target.contains("evil") shouldBe false
+        }
+
+        @Test
+        fun `1146 row 9 - without HX-Request a curl-shaped partial GET is answered as today`() {
+            val response = htmx("GET", "/partials/datasources", htmx = false)
+            response.status shouldBe 401
+            response.contentAsString shouldContain "\"auth.api_key.missing\""
+            response.getHeader("HX-Redirect") shouldBe null
+        }
+
+        @Test
+        fun `1146 row 10 - a plain page navigation is still a 302 to the bare login path`() {
+            val response = htmx("GET", "/dashboard", accept = "text/html", htmx = false)
+            response.status shouldBe 302
+            response.getHeader("Location") shouldBe "/login"
+            response.getHeader("HX-Redirect") shouldBe null
+        }
+
+        @Test
+        fun `1146 row 11 - an htmx request that accepts html gets the envelope and HX-Redirect, never a 302`() {
+            val response = htmx("GET", "/dashboard", accept = "text/html")
+            response.sameEnvelopeAs(htmx("GET", "/dashboard", htmx = false))
+            response.status shouldBe 401
+            response.getHeader("Location") shouldBe null
+            response.getHeader("HX-Redirect") shouldBe "/login?error=expired"
+        }
+
+        @Test
+        fun `1146 row 13 - a recorded expired or invalid session keeps its own code and goes to the expired notice`() {
+            listOf(SessionExpiredException() to AuthErrorCodes.SESSION_EXPIRED, SessionInvalidException() to AuthErrorCodes.SESSION_INVALID)
+                .forEach { (refusal, code) ->
+                    io.kotest.assertions.withClue(code) {
+                        val response = htmx("GET", "/dashboard", recorded = refusal)
+                        response.sameEnvelopeAs(htmx("GET", "/dashboard", htmx = false, recorded = refusal))
+                        response.status shouldBe 401
+                        response.contentAsString shouldContain "\"$code\""
+                        response.getHeader("HX-Redirect") shouldBe "/login?error=expired"
+                    }
+                }
+        }
+
+        @Test
+        fun `1146 row 14 - a recorded expired session on the api keeps its envelope with no HX-Redirect`() {
+            val response = htmx("GET", "/api/v1/pipelines", recorded = SessionExpiredException())
+            response.sameEnvelopeAs(htmx("GET", "/api/v1/pipelines", htmx = false, recorded = SessionExpiredException()))
+            response.status shouldBe 401
+            response.contentAsString shouldContain "\"${AuthErrorCodes.SESSION_EXPIRED}\""
+            response.getHeader("HX-Redirect") shouldBe null
+        }
     }
 }
 

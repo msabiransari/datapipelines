@@ -1,9 +1,9 @@
 # UI Screens Inventory
 
-**Status:** v1.245
+**Status:** v1.246
 **Owner:** datapipelines.co core
 **Depends on:** [Pipeline Editor](pipeline-editor.md), [Design System](pipeline-editor.md#34-design-system-acmedesign-tokens), [REST API](rest-api.md), [Auth & Security](auth.md), [Templates](templates.md), [Configuration Reference](configuration.md)
-**Last updated:** 2026-11-22
+**Last updated:** 2026-12-02
 ---
 
 ## 1. Purpose
@@ -3184,7 +3184,7 @@ Every list, panel and form on these screens implements the same three states. Th
 - **Field-level validation errors** (`400` with per-field `details`) are the exception: they render inline next to the offending inputs, because a toast that vanishes is the wrong place for "this field is required".
 - **Modal-scoped errors** stay in the modal: a screen whose error must not dismiss its context (the §4.5 register modal) keeps its own `htmx:responseError` path and does NOT retarget to the stack.
 - **A malformed typed value** (#408) — a `UUID`, `Int`, `Long` or `Boolean` path or query value that does not convert (`/dashboards/not-a-uuid`, `?version=abc`) — is the caller's error, never the 500. A malformed **path** value names nothing, so it answers exactly as a well-formed absent id does: the §6 404 page, or the 404 toast with the absent id's code. A caller cannot tell the two apart. A malformed **query or form** value is a `400` with the REST answer to the same value (`pipeline.execution.invalid_parameter_type`, "Parameter '<name>' is missing or not of the expected type."), which names the parameter and never echoes the value. The split follows the parameter's binding (path or query), never the value's shape; the line is DEBUG, never ERROR. A parameter type no converter can read is our defect, whatever the caller sent, and stays the 500.
-- **`401`** is not a toast — the partial responds with `HX-Redirect: /login?expired=true`, which sends the browser to the login page (§6). Rendering a login form inside a swapped fragment would nest a page inside a panel.
+- **`401`** is not a toast — the partial responds with `HX-Redirect: /login?error=expired` (the `401` envelope unchanged), which sends the browser to the login page and its "Your login session has expired" notice (§6; [Auth §8.2](auth.md#82-filter-order-per-request)). Rendering a login form inside a swapped fragment would nest a page inside a panel. The same landing serves the requests that never carry that header — the pipeline editor's and the Schedules page's script calls, the prepared navigation of a family link, and an htmx request to the API (the API console's Unpublish) — through `static/js/session.js`, which the layout loads once. A deactivated account is the one exception: its htmx request or prepared navigation lands on `/login?error=inactive` at once, while its script call or API-bound htmx request lands on the expired notice first, and the sign-in attempt that follows shows the inactive notice.
 - **`403`** renders a toast and, where the affordance should not have been visible at all, the swap also removes it — a scope-gated action becoming visible is a UI bug, and the toast copy says "you don't have permission", never "something went wrong".
 
 **Notifications.** Success and failure alike are reported as **toasts**: the layout carries a single `#toast` stack (`.ds-toast-stack`, `aria-live="polite"`, top-right below the header), and a partial that has something to report returns the server-rendered `partials/toast` fragment (`.ds-toast` + one of the design-system variants `success` / `danger` / `warning` / `info`, title + body + close button) — the panel, table, or form that fired the request is NOT re-rendered, so a notification can never break layout. `static/js/toast.js` is loaded once by the layout and owns the whole lifecycle: a `MutationObserver` arms each appended toast with an auto-dismiss timer (6s) and its close button; exit is the design system's own `.exiting` animation. Markup is built client-side in exactly one place, `DpToast.show`, for events that carry no HTTP response; everything else is server-rendered (the 025 theme-swap rule: fragments are rendered by Thymeleaf).
@@ -3204,11 +3204,11 @@ Every list, panel and form on these screens implements the same three states. Th
 
 ## 6. Error Pages
 
-These are **full-page** errors — the result of a browser navigation to a page URL. Errors raised by an htmx partial swap never navigate here; they follow the toast/inline rule in §5.1. The single bridge between the two is `401` on a partial, which returns `HX-Redirect: /login?expired=true` and lands on the first row below.
+These are **full-page** errors — the result of a browser navigation to a page URL. Errors raised by an htmx partial swap never navigate here; they follow the toast/inline rule in §5.1. The single bridge between the two is `401` on a partial, which returns `HX-Redirect: /login?error=expired` and lands on the first row below.
 
 | Page | URL | Content |
 |---|---|---|
-| 401 (Unauthorized) | `GET /login?expired=true` | Login page with "Your session has expired" message |
+| 401 (Unauthorized) | `GET /login?error=expired` | Login page with "Your login session has expired. Please try again." message |
 | 400 (Bad Request) | rendered in place (`error/400`) | "That request could not be read" + link to dashboard. The sentence under it is the form's ("Something in the form that was sent is missing or malformed") by default; a malformed value in a GET's address (#408, §5.1) says "The address names a value this page cannot read. Check the link and try again." Neither names the value |
 | 403 (Forbidden) | `GET /error?status=403` | "You don't have permission to access this page" + link back to dashboard. Two shapes (#782, [Auth §8.4](auth.md#84-api-endpoints-auth-via-api-key-or-jwt)): a refused plain form navigation instead shows "That action could not be taken" over the refusal's fixed user message ("Your page is out of date. Reload it and try again.") with the correlation id for support; the CSRF actions (Reload the app → `GET /dashboard`, Log in → `GET /login`) and the permission page's Go to Dashboard are real page loads — `hx-boost="false"` — because the persistent-navigation guard blocks a boosted navigation whose destination has no `#app-main` |
 | 404 (Not Found) | `GET /error?status=404` | "Page not found" + link to dashboard. A malformed id answers as an absent one (#408, §5.1) |
@@ -3244,6 +3244,7 @@ reachability gap this round left open and the one-line fix it needs.
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-02 | v1.246 | 1146 (#1146, session-ended click) | **§5.1** the `401` bullet and **§6** the bridge sentence and the 401 row: the session-ended landing is `/login?error=expired` (the address the login page reads; `?expired=true` showed no notice); the same landing serves the editor's and the Schedules page's script calls, a family link's prepared navigation and the API console's Unpublish through `session.js`; the deactivated-account exception stated. No route, permission or template change beyond the layout's one script line. |
 | 2026-11-22 | v1.245 | 1043 (#1043, runtime capture) | New **§4.18c** the API versions page's Runtime capture card (administrators, mutation routes only: disabled/active, remaining time, optional exact correlation UUID, start, stop by window id, the personal-data warning, recent windows with their captured executions) and **§4.18d** the captured execution diagnostic view (escaped text values, omission chips, capture status, no-store, audited). |
 | 2026-11-22 | v1.244 | 1040 (#1040, authoring published mutations) | **§4.18b:** the versions page names its route's method; the version card shows the selected version's request-body mode and reading transformers; the key list is labelled by method; the draft dialog shows the method as fixed and each option's body. **§4.19:** method grants on the Keys page (one checkbox per POST/PUT/DELETE route, offered-only delta on `api_key.bind`); the create and delete redraws fill the same pickers as the page. No route or permission added. |
 | 2026-11-15 | v1.243 | 990 (#990, js-rendered F6) | **§4.21, §4.22, §4.24** the JS rows: the chart interaction layer `datapipelines-chart-interactions.js` loads directly before the chart adapter (dashboards §6.3). |

@@ -13,6 +13,9 @@ import path from "node:path";
 const require = createRequire(import.meta.url);
 const here = path.dirname(fileURLToPath(import.meta.url));
 const apiPath = path.resolve(here, "../../main/resources/static/js/schedules/api.js");
+// #1146: the real session.js — the script under test calls window.DpSession on every answer.
+const session = require(path.resolve(here, "../../main/resources/static/js/session.js"));
+globalThis.window = { DpSession: session };
 
 delete require.cache[require.resolve(apiPath)];
 const { path: _p } = { path };
@@ -52,6 +55,7 @@ test("an ok 2xx still resolves with the unwrapped data", async () => {
 test("resend posts to the delivery's path with the CSRF header", async () => {
   const seen = [];
   globalThis.window = { DpCsrf: { token: () => "csrf-token" } };
+  globalThis.window.DpSession = session;
   globalThis.fetch = (url, init) => {
     seen.push({ url, init });
     return Promise.resolve({
@@ -69,7 +73,7 @@ test("resend posts to the delivery's path with the CSRF header", async () => {
     assert.equal(seen[0].init.headers["DP-CSRF-Token"], "csrf-token");
     assert.equal(res.data.warning, "may_duplicate");
   } finally {
-    delete globalThis.window;
+    globalThis.window = { DpSession: session };
   }
 });
 

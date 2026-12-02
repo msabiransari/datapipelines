@@ -20,6 +20,8 @@ const source = fs.readFileSync(
   new URL("../../main/resources/static/js/pipeline-editor/sse.js", import.meta.url),
   "utf8",
 );
+// #1146: the real session.js, run in the same context — sse.js calls window.DpSession on every answer.
+const sessionSource = fs.readFileSync(new URL("../../main/resources/static/js/session.js", import.meta.url), "utf8");
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 
 const ENCODED = (frame) => new TextEncoder().encode(frame);
@@ -67,6 +69,7 @@ function fixture() {
     },
     clearTimeout: (id) => timers.delete(id),
   });
+  vm.runInContext(sessionSource, context);
   vm.runInContext(source, context);
   const editor = {
     isExecuting: true,

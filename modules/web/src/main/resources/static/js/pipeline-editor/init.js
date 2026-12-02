@@ -615,6 +615,7 @@
             if (window.PEWorkspaceLogic.stale({ generation: generation, pipelineId: pipelineId }, self.currentStamp())) {
               return null; // a newer switch superseded this one mid-flight
             }
+            if (window.DpSession.leaveIfSignedOut(res)) return new Promise(function () {}); // #1146: the page is leaving
             if (!res.ok) {
               // The house refusal: absent, foreign, or (under a narrowing lens) not
               // admitted — never a silent fallback to another body.
