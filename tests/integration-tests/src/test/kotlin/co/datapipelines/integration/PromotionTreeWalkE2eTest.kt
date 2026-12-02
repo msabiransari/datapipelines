@@ -460,7 +460,8 @@ class PromotionTreeWalkE2eTest {
 
     /**
      * A7 — the fixture heavy with ties: two independent objects in each of three families whose names sort one way by
-     * bytes and the other way by a locale (`k_z` before `ka`: `_` is below `a` as a byte, ignored by a collator), and a
+     * bytes and the other way by a locale (`k-z` before `ka`: `-` is below `a` as a byte; `java.text.Collator` for
+     * `Locale.US` puts `ka` first — and `k_z` first too, so `_` would not tell the two orders apart), and a
      * pipeline `a/parent` whose release 2 runs `z/child`. Everything ticked, on an empty target: EXACTLY the written list,
      * `z/child` before `a/parent`, each object one step (the parent's two releases in ONE).
      */
@@ -468,7 +469,7 @@ class PromotionTreeWalkE2eTest {
     @Order(70)
     fun `A7 - the fixture heavy with ties gives exactly the written list, z-child before a-parent, each object one step`() {
         val root = "test/w523/a7t"
-        listOf("k_z", "ka").forEach {
+        listOf("k-z", "ka").forEach {
             fixtures.template(portDev, "$root/$it.sql")
             fixtures.set(portDev, devJdbc, "$root/$it")
             fixtures.pipeline(portDev, devJdbc, "$root/$it", fixtures.calculator("2026-07-0${it.length}"))
@@ -479,19 +480,19 @@ class PromotionTreeWalkE2eTest {
 
         val press =
             press(
-                templates = listOf("$root/ka.sql", "$root/k_z.sql"),
-                sets = listOf("$root/ka", "$root/k_z"),
-                pipelines = listOf("$root/ka", "$root/a/parent", "$root/k_z", "$root/z/child"),
+                templates = listOf("$root/ka.sql", "$root/k-z.sql"),
+                sets = listOf("$root/ka", "$root/k-z"),
+                pipelines = listOf("$root/ka", "$root/a/parent", "$root/k-z", "$root/z/child"),
             )
 
         withClue("the written list") {
             press.sent shouldBe
                 listOf(
-                    Sent("template", listOf("$root/k_z.sql" to 1)),
+                    Sent("template", listOf("$root/k-z.sql" to 1)),
                     Sent("template", listOf("$root/ka.sql" to 1)),
-                    Sent("parameter_set", listOf("$root/k_z" to 1)),
+                    Sent("parameter_set", listOf("$root/k-z" to 1)),
                     Sent("parameter_set", listOf("$root/ka" to 1)),
-                    Sent("pipeline", listOf("$root/k_z" to 1)),
+                    Sent("pipeline", listOf("$root/k-z" to 1)),
                     Sent("pipeline", listOf("$root/ka" to 1)),
                     Sent("pipeline", listOf("$root/z/child" to 1)),
                     Sent("pipeline", listOf("$root/a/parent" to 1, "$root/a/parent" to 2)),
