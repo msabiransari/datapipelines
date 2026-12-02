@@ -70,6 +70,13 @@ class PromotionService(
     private val visualizationPromotion: co.datapipelines.web.visualizations.VisualizationPromotion,
     private val dashboardPromotion: co.datapipelines.web.visualizations.DashboardPromotion,
     private val deserializer: PipelineDeserializer = PipelineDeserializer(),
+    /**
+     * #791 §B — the sender's reader of its own lake reference index: the batch's `lake_references`. The bean always
+     * passes it, so a sender on this version always sends the member (`[]` when it reads no lake table); the `null`
+     * default omits the member and exists only for tests that build the service by hand (the [endpointPromotion]
+     * precedent).
+     */
+    private val lakeReferences: PromotionLakeReferences? = null,
 ) {
     private val log = LoggerFactory.getLogger(PromotionService::class.java)
 
@@ -224,6 +231,7 @@ class PromotionService(
             addTransferRoots(workspaceId, view, inventory, closure, visualizationNames, dashboardNames)
         verifyDatasources(closure, inventory)
 
+        val pipelinePayloads = closure.pipelinePayloads(inventory)
         val batch =
             PromotionWire.Batch(
                 sourceEnv = deploymentName,
@@ -231,10 +239,12 @@ class PromotionService(
                 workspace = workspaceName,
                 templates = closure.templatePayloads(inventory),
                 parameterSets = setEntries,
-                pipelines = closure.pipelinePayloads(inventory),
+                pipelines = pipelinePayloads,
                 endpoints = endpointPromotion?.entriesFor(workspaceId, closure.pipelineNames(), inventory.endpointCapabilities).orEmpty(),
                 visualizations = visualizationEntries,
                 dashboards = dashboardEntries,
+                // #791 — from the arms AS EMITTED: a pipeline the target holds is not in the arm, a pinned child is at its pin.
+                lakeReferences = lakeReferences?.rowsFor(workspaceId, pipelinePayloads, setEntries),
             )
         log.info(
             "event=pipeline.promotion.pushing target={} workspace={} roots={} templates={} sets={} pipelines={}" +
@@ -249,7 +259,30 @@ class PromotionService(
             batch.visualizations.size,
             batch.dashboards.size,
         )
-        return client.push(batch).also { client.invalidate(workspaceName) }
+        return client.push(batch).also { applied ->
+            client.invalidate(workspaceName)
+            logLakeWarnings(applied.lakeWarnings, workspaceName)
+        }
+    }
+
+    /**
+     * #791 §C — one line when the target reported lake positions that resolve to a different table there: the reply's
+     * rows (its first 50) as ONE JSON string from the mapper, so a control character in a name is escaped and cannot
+     * break the line. Nothing else is logged about them; rows past the reply's cut exist nowhere on the sender.
+     */
+    private fun logLakeWarnings(
+        warnings: PromotionWire.LakeWarnings?,
+        workspaceName: String,
+    ) {
+        if (warnings == null || warnings.total <= 0) return
+        log.warn(
+            "event=pipeline.promotion.lake_warnings target={} workspace={} total={} listed={} rows={}",
+            client.targetBaseUrl,
+            workspaceName,
+            warnings.total,
+            warnings.rows.size,
+            MAPPER.writeValueAsString(warnings.rows),
+        )
     }
 
     /**

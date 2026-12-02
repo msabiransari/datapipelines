@@ -1,6 +1,7 @@
 package co.datapipelines.web.pipelines
 
 import co.datapipelines.application.lake.LakePromotionCheck
+import co.datapipelines.application.lake.LakeTableIdentity
 import co.datapipelines.application.lake.PromotionRoutes
 import co.datapipelines.application.lake.ScannedVersion
 import co.datapipelines.auth.AuditLogger
@@ -160,7 +161,12 @@ class PromotionReceiveService(
         // entries, and THIS bound refuses such a batch whole (no partial writes, no automatic split —
         // [boundTransferArms] states it).
         boundTransferArms(batch)
+        // #791 — the one identity that cannot exist (an empty namespace) refuses the push BEFORE the transaction opens,
+        // in the strict bind's own shape: every row of the sender's list, whatever its family or site, in array order.
+        refuseEmptyNamespace(batch.lakeReferences)
 
+        // #791 — the comparison's result leaves the transaction as a local, never a member: the service is a singleton.
+        var lakeWarnings = PromotionWire.LakeWarnings.NOT_COMPARED
         transactionTemplate.executeWithoutResult {
             guard.acquire(workspace.id, ReleaseFamily.PIPELINE)
             if (batch.templates.isNotEmpty()) {
@@ -195,13 +201,79 @@ class PromotionReceiveService(
             landTransferFamilies(batch, workspace.id, actor)
             // #778 — LAST, so a refusal names every unavailable table of the batch at once and rolls all of it back.
             lakeCheck?.refuseUnavailable(landed, promotionRoutes(batch))
+            // #791 §B — only after the refusal passed (local unavailability wins) and only when the sender sent its list.
+            val senderRows = batch.lakeReferences
+            if (lakeCheck != null && senderRows != null) {
+                lakeWarnings = lakeWarningsOf(lakeCheck.compareResolutions(landed, senderRows.map(::senderResolution)))
+            }
         }
 
         // C4: the promoted rows are stamped with the peer's identity (the System actor for the
         // config value), and WHERE they came from is recorded here — the source deployment's name and a
         // fingerprint of the key that authorised the push. Never the key.
-        return reportApplied(batch, actor)
+        return reportApplied(batch, actor, lakeWarnings)
     }
+
+    /**
+     * #791 — the structural check of the sender's list: a row whose `resolved.namespace` is the EMPTY array names an
+     * identity no sender can mean (an identity has at least one segment), and ignoring it would answer `compared: true`
+     * over a comparison that did not happen. Refused with the strict bind's shape on this route (400
+     * `pipeline.execution.invalid_parameter_type`, `reason` `wrong_type`, `path`, `expected`). Strings are never
+     * checked for content: a quoted name may be anything the engine accepts, a single space included.
+     */
+    private fun refuseEmptyNamespace(rows: List<PromotionWire.LakeReference>?) {
+        val expected = "a non-empty array"
+        rows?.forEachIndexed { index, row ->
+            if (row.resolved.namespace.isEmpty()) {
+                val path = "lake_references[$index].resolved.namespace"
+                throw ApiException(
+                    PipelineErrorCodes.Execution.INVALID_PARAMETER_TYPE,
+                    "'$path' must be $expected.",
+                    mapOf(
+                        "reason" to co.datapipelines.web.requestlimits.StrictRequestBodies.REASON_WRONG_TYPE,
+                        "path" to path,
+                        "expected" to expected,
+                    ),
+                )
+            }
+        }
+    }
+
+    /** #791 — one sender row as the check's plain values; safe after [refuseEmptyNamespace] (no empty identity left). */
+    private fun senderResolution(row: PromotionWire.LakeReference) =
+        LakePromotionCheck.SenderResolution(
+            family = row.family,
+            name = row.name,
+            version = row.version,
+            nodeId = row.nodeId,
+            selector = row.selector,
+            datasource = row.datasource,
+            writtenCatalog = row.written.catalog,
+            writtenSchema = row.written.schema,
+            writtenTable = row.written.table,
+            resolved = LakeTableIdentity(row.resolved.namespace, row.resolved.table),
+        )
+
+    /** #791 — the check's comparison as the reply's member. */
+    private fun lakeWarningsOf(comparison: LakePromotionCheck.ResolutionComparison) =
+        PromotionWire.LakeWarnings(
+            compared = true,
+            total = comparison.total,
+            rows =
+                comparison.rows.map { warning ->
+                    PromotionWire.LakeWarning(
+                        family = warning.family,
+                        name = warning.name,
+                        version = warning.version,
+                        nodeId = warning.nodeId,
+                        selector = warning.selector,
+                        datasource = warning.datasource,
+                        written = PromotionWire.LakeWrittenName(warning.writtenCatalog, warning.writtenSchema, warning.writtenTable),
+                        sender = PromotionWire.LakeIdentity(warning.sender.namespace, warning.sender.table),
+                        target = PromotionWire.LakeIdentity(warning.target.namespace, warning.target.table),
+                    )
+                },
+        )
 
     /** #778 — one landed version, as the lake check names it. */
     private fun landedEntry(
@@ -230,6 +302,7 @@ class PromotionReceiveService(
     private fun reportApplied(
         batch: PromotionWire.Batch,
         actor: java.util.UUID,
+        lakeWarnings: PromotionWire.LakeWarnings,
     ): PromotionWire.Applied {
         auditLogger.log(
             event = AUDIT_ACCEPTED,
@@ -245,6 +318,9 @@ class PromotionReceiveService(
                     "endpoints" to batch.endpoints.size,
                     "visualizations" to batch.visualizations.size,
                     "dashboards" to batch.dashboards.size,
+                    // #791 — whether the lake positions were compared and how many differ; never a row of either list.
+                    "lake_compared" to lakeWarnings.compared,
+                    "lake_warnings" to lakeWarnings.total,
                 ),
         )
         log.info(
@@ -267,6 +343,7 @@ class PromotionReceiveService(
             parameterSets = batch.parameterSets.size,
             visualizations = batch.visualizations.size,
             dashboards = batch.dashboards.size,
+            lakeWarnings = lakeWarnings,
         )
     }
 

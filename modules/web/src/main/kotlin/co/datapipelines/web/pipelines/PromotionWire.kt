@@ -187,6 +187,116 @@ object PromotionWire {
          */
         @field:JsonProperty("dashboards") @get:JsonProperty("dashboards") @param:JsonProperty("dashboards")
         val dashboards: List<JsonNode> = emptyList(),
+        /**
+         * #791 (rest-api §18.2) — the SENDER's resolutions: one row per resolved lake-table position of the `pipelines`
+         * and `parameter_sets` entries this batch carries, whole (no cap; the route's byte cap bounds the request). Null
+         * (absent on the wire) = an older sender, nothing is compared; an array, EMPTY included = compare. The receiver
+         * reads it for equality only — never stored, never logged, never part of SQL — and answers [Applied.lakeWarnings].
+         * `NON_NULL`: a sender built without the reader writes today's batch byte for byte.
+         */
+        @field:JsonProperty("lake_references") @get:JsonProperty("lake_references") @param:JsonProperty("lake_references")
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        val lakeReferences: List<LakeReference>? = null,
+    )
+
+    /**
+     * #791 — one resolved position of the sender: the object ([family], [name], [version]), its site (exactly one of
+     * [nodeId] / [selector]; a row with both or neither is a position this receiver does not know and has no effect), the
+     * datasource NAME, the name as [written] and the sender's [resolved] identity. A cross-version wire: unknown members are
+     * tolerated, JSON types are strict. No `init` requirement — a constructor that throws is not a binding refusal; the
+     * receiver's one structural check (an empty `resolved.namespace`) answers the strict bind's own 400 shape.
+     */
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    data class LakeReference(
+        @field:JsonProperty("family") @get:JsonProperty("family") @param:JsonProperty("family")
+        val family: String,
+        @field:JsonProperty("name") @get:JsonProperty("name") @param:JsonProperty("name")
+        val name: String,
+        @field:JsonProperty("version") @get:JsonProperty("version") @param:JsonProperty("version")
+        val version: Int,
+        @field:JsonProperty("node_id") @get:JsonProperty("node_id") @param:JsonProperty("node_id")
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        val nodeId: String? = null,
+        @field:JsonProperty("selector") @get:JsonProperty("selector") @param:JsonProperty("selector")
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        val selector: String? = null,
+        @field:JsonProperty("datasource") @get:JsonProperty("datasource") @param:JsonProperty("datasource")
+        val datasource: String,
+        @field:JsonProperty("written") @get:JsonProperty("written") @param:JsonProperty("written")
+        val written: LakeWrittenName,
+        @field:JsonProperty("resolved") @get:JsonProperty("resolved") @param:JsonProperty("resolved")
+        val resolved: LakeIdentity,
+    )
+
+    /** #791 — a lake table name as the SQL writes it: [catalog] and [schema] a string or null (absent = null). */
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    data class LakeWrittenName(
+        @field:JsonProperty("catalog") @get:JsonProperty("catalog") @param:JsonProperty("catalog")
+        val catalog: String? = null,
+        @field:JsonProperty("schema") @get:JsonProperty("schema") @param:JsonProperty("schema")
+        val schema: String? = null,
+        @field:JsonProperty("table") @get:JsonProperty("table") @param:JsonProperty("table")
+        val table: String,
+    )
+
+    /**
+     * #791 — a lake table identity: its namespace segments, outermost first, and its table. Segments travel as an array,
+     * never as a dotted string: a quoted name may hold a dot. Strings are never checked for content.
+     */
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    data class LakeIdentity(
+        @field:JsonProperty("namespace") @get:JsonProperty("namespace") @param:JsonProperty("namespace")
+        val namespace: List<String>,
+        @field:JsonProperty("table") @get:JsonProperty("table") @param:JsonProperty("table")
+        val table: String,
+    )
+
+    /**
+     * #791 — the receiver's comparison of the sender's [Batch.lakeReferences] with its own resolutions. [compared] is
+     * false when the request carried no array or the receiver has no lake check (then [total] 0, [rows] empty); [total]
+     * is EXACT; [rows] are its first 50, in the order of the landed versions, then `ordinal`.
+     */
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    data class LakeWarnings(
+        @field:JsonProperty("compared") @get:JsonProperty("compared") @param:JsonProperty("compared")
+        val compared: Boolean,
+        @field:JsonProperty("total") @get:JsonProperty("total") @param:JsonProperty("total")
+        val total: Int = 0,
+        @field:JsonProperty("rows") @get:JsonProperty("rows") @param:JsonProperty("rows")
+        val rows: List<LakeWarning> = emptyList(),
+    ) {
+        companion object {
+            /** The answer of a receiver that did not compare. */
+            val NOT_COMPARED = LakeWarnings(compared = false, total = 0, rows = emptyList())
+        }
+    }
+
+    /**
+     * #791 — one position both sides resolved to different tables: the receiver's own row ([family] … [written]), the
+     * FIRST sender identity for its key ([sender]) and the receiver's ([target]).
+     */
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    data class LakeWarning(
+        @field:JsonProperty("family") @get:JsonProperty("family") @param:JsonProperty("family")
+        val family: String,
+        @field:JsonProperty("name") @get:JsonProperty("name") @param:JsonProperty("name")
+        val name: String,
+        @field:JsonProperty("version") @get:JsonProperty("version") @param:JsonProperty("version")
+        val version: Int,
+        @field:JsonProperty("node_id") @get:JsonProperty("node_id") @param:JsonProperty("node_id")
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        val nodeId: String? = null,
+        @field:JsonProperty("selector") @get:JsonProperty("selector") @param:JsonProperty("selector")
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        val selector: String? = null,
+        @field:JsonProperty("datasource") @get:JsonProperty("datasource") @param:JsonProperty("datasource")
+        val datasource: String,
+        @field:JsonProperty("written") @get:JsonProperty("written") @param:JsonProperty("written")
+        val written: LakeWrittenName,
+        @field:JsonProperty("sender") @get:JsonProperty("sender") @param:JsonProperty("sender")
+        val sender: LakeIdentity,
+        @field:JsonProperty("target") @get:JsonProperty("target") @param:JsonProperty("target")
+        val target: LakeIdentity,
     )
 
     /**
@@ -267,5 +377,13 @@ object PromotionWire {
         val visualizations: Int = 0,
         @field:JsonProperty("dashboards") @get:JsonProperty("dashboards") @param:JsonProperty("dashboards")
         val dashboards: Int = 0,
+        /**
+         * #791 — the lake comparison. A receiver on this version ALWAYS sends it; absent (null) = an older receiver, which
+         * did not compare — the sender's page reads that as "not compared". `NON_NULL` so a hand-built report without it
+         * writes today's reply.
+         */
+        @field:JsonProperty("lake_warnings") @get:JsonProperty("lake_warnings") @param:JsonProperty("lake_warnings")
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        val lakeWarnings: LakeWarnings? = null,
     )
 }

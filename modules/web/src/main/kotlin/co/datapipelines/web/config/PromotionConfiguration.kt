@@ -275,6 +275,8 @@ class PromotionConfiguration {
         // #10 L1c — the transfer families' sender halves (§12, D61).
         visualizationPromotion: co.datapipelines.web.visualizations.VisualizationPromotion,
         dashboardPromotion: co.datapipelines.web.visualizations.DashboardPromotion,
+        // #791 §B — the sender's own lake resolutions ride every batch (`lake_references`); always wired here.
+        lakeReferences: co.datapipelines.web.pipelines.PromotionLakeReferences,
     ): PromotionService =
         PromotionService(
             pipelines = pipelines,
@@ -287,7 +289,19 @@ class PromotionConfiguration {
             parameterSetPromotion = parameterSetPromotion,
             visualizationPromotion = visualizationPromotion,
             dashboardPromotion = dashboardPromotion,
+            lakeReferences = lakeReferences,
         )
+
+    /**
+     * #791 §B — the sender's reader of its own lake reference index: the rows of the versions a batch carries, read
+     * through the workspace-scoped, parameterised `references` query.
+     */
+    @Bean
+    fun promotionLakeReferences(
+        index: co.datapipelines.application.lake.LakeReferenceIndexRepository,
+    ): co.datapipelines.web.pipelines.PromotionLakeReferences =
+        co.datapipelines.web.pipelines
+            .PromotionLakeReferences(index)
 
     /** The deployment LABEL, carried as data (never branched on) — see the class KDoc. */
     private fun deploymentName(environment: Environment): String =
