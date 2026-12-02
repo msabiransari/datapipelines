@@ -366,7 +366,7 @@ class PromotionChainE2eTest {
                 }
             val listed = dev().plan().pipelines.map { it.name }
             val mark = relayToUat.mark()
-            val code = refusalOf { dev().promote(pipelines = listOf(SEEDED)) }
+            val code = outcomeOf { dev().promote(pipelines = listOf(SEEDED)) }
             val reads = relayToUat.inventoryReads(mark)
             val pushes = relayToUat.pushes(mark).size
             println(
@@ -708,6 +708,19 @@ class PromotionChainE2eTest {
             e.code
         }
 
+    /**
+     * The press's outcome as a value: the refusal's code, or [ACCEPTED] — so a case whose press is ACCEPTED still reaches
+     * its listing and floor assertions under `assertAll` (A6 (iii): a plant that lists the pointerless object is caught by
+     * the listing assertion, not first by this read).
+     */
+    private fun outcomeOf(push: () -> Unit): String =
+        try {
+            push()
+            ACCEPTED
+        } catch (e: Refused) {
+            e.code
+        }
+
     /** The CHILD version the PARENT's current release runs. */
     private fun pinnedChildVersion(jdbc: Jdbc): Int =
         jdbc
@@ -751,6 +764,9 @@ class PromotionChainE2eTest {
 
     companion object {
         private const val PROMOTION_HEADER = "DP-Promotion-Key"
+
+        /** [outcomeOf]'s word for a press that was not refused. */
+        private const val ACCEPTED = "accepted"
         private const val DATASOURCE = "promo_chain_ds"
         private const val LIB_TEMPLATE = "test/promo_chain_lib.sql"
         private const val LEAF_TEMPLATE = "test/promo_chain_leaf.sql"
