@@ -13,8 +13,11 @@ import java.io.File
  * The scan reads every tracked production Kotlin file (`git ls-files` under `modules/`) and pins the exact set:
  *
  * - `PromotionRunner` is named only by its own file and by `PromotionService` (which builds it; no bean exposes it);
- * - `client.push(` is called only by `PromotionService` — the runner is pure of HTTP and receives the push of one
- *   step from `promote`, so the one call site of the target's push sits inside the entry that ran R4's checks;
+ * - among the files that name the type `PromotionTargetClient`, exactly one — `PromotionService` — calls a `.push(`
+ *   or holds a `::push` reference, whatever the receiver is named (`client`, `target`, …). The runner is pure of HTTP
+ *   and receives the push of one step from `promote`, so the one place the target's push is reached sits inside the
+ *   entry that ran R4's checks. The declaration `fun push(` in `PromotionTargetClient.kt` is not a call (#523 r2, D2:
+ *   the scan pins the property, not one receiver's spelling);
  * - no function anywhere returns `PromotionRunner`, so no `@Bean` method lets another component reach it;
  * - no type named `Closure` exists in the promotion package (the hand-written walker this lane removed).
  *
@@ -29,7 +32,13 @@ class PromotionRunnerReachabilityTest {
         val texts = files.associate { it.relativeTo(root).invariantSeparatorsPath to it.readText() }
 
         withClue("files that name PromotionRunner") { namesOf(texts, RUNNER_TOKEN) shouldBe setOf(RUNNER_FILE, ENTRY_FILE) }
-        withClue("files that call client.push(") { namesOf(texts, PUSH_TOKEN) shouldBe setOf(ENTRY_FILE) }
+        val holders = texts.filterValues { CLIENT_TYPE.containsMatchIn(it) }
+        withClue("files that name PromotionTargetClient (floor: the client's own file and the entry)") {
+            namesOf(holders, CLIENT_TYPE).containsAll(setOf(CLIENT_FILE, ENTRY_FILE)) shouldBe true
+        }
+        withClue("files that name PromotionTargetClient and reach a push - a .push( call or a ::push reference") {
+            namesOf(holders, PUSH_CALL) + namesOf(holders, PUSH_REFERENCE) shouldBe setOf(ENTRY_FILE)
+        }
         withClue("a function returning PromotionRunner would let a @Bean expose it to every component") {
             texts.filterValues { RETURNS_RUNNER.containsMatchIn(it) }.keys.shouldBeEmpty()
         }
@@ -46,9 +55,16 @@ class PromotionRunnerReachabilityTest {
     fun `the matchers see the spellings they exist for`() {
         RUNNER_TOKEN.containsMatchIn("private val runner: co.datapipelines.web.pipelines.PromotionRunner =") shouldBe true
         RUNNER_TOKEN.containsMatchIn("PromotionRunnerTest") shouldBe false
-        PUSH_TOKEN.containsMatchIn("client.push(stepOf(x))") shouldBe true
-        PUSH_TOKEN.containsMatchIn("targetClient .push (body)") shouldBe true
-        PUSH_TOKEN.containsMatchIn("fun push(body: Batch)") shouldBe false
+        PUSH_CALL.containsMatchIn("client.push(stepOf(x))") shouldBe true
+        PUSH_CALL.containsMatchIn("targetClient .push (body)") shouldBe true
+        PUSH_CALL.containsMatchIn("target.push(x)") shouldBe true
+        PUSH_CALL.containsMatchIn("target\n    .push(x)") shouldBe true
+        PUSH_CALL.containsMatchIn("fun push(body: Batch)") shouldBe false
+        PUSH_REFERENCE.containsMatchIn("run(plan, id, budget, client::push)") shouldBe true
+        PUSH_REFERENCE.containsMatchIn("val send = target :: push") shouldBe true
+        PUSH_REFERENCE.containsMatchIn("val pushed = client::pushed") shouldBe false
+        CLIENT_TYPE.containsMatchIn("private val target: PromotionTargetClient,") shouldBe true
+        CLIENT_TYPE.containsMatchIn("PromotionTargetClientCacheTest") shouldBe false
         RETURNS_RUNNER.containsMatchIn("fun runner(): co.datapipelines.web.pipelines.PromotionRunner =") shouldBe true
         RETURNS_RUNNER.containsMatchIn("private val runner: PromotionRunner,") shouldBe false
         CLOSURE_TYPE.containsMatchIn("internal data class Closure(") shouldBe true
@@ -86,14 +102,21 @@ class PromotionRunnerReachabilityTest {
 
     private companion object {
         const val RUNNER_FILE = "PromotionRunner.kt"
+        const val CLIENT_FILE = "PromotionTargetClient.kt"
         const val ENTRY_FILE = "PromotionService.kt"
         const val PROMOTION_PACKAGE = "/co/datapipelines/web/pipelines/"
         const val SCAN_FLOOR = 500
         const val ERROR_EXCERPT = 400
         val RUNNER_TOKEN = Regex("""\bPromotionRunner\b""")
 
-        /** A call of a target client's `push` (a receiver named `client`, `targetClient`, …), never its declaration. */
-        val PUSH_TOKEN = Regex("""(?i)client\s*\.\s*push\s*\(""")
+        /** The type of the target's client, by its simple name. */
+        val CLIENT_TYPE = Regex("""\bPromotionTargetClient\b""")
+
+        /** A call of `push` on any receiver (`client.push(`, `target.push(`, a chained `.push(`), never its declaration. */
+        val PUSH_CALL = Regex("""\.\s*push\s*\(""")
+
+        /** A bound or unbound callable reference to `push` (`client::push`, `PromotionTargetClient::push`). */
+        val PUSH_REFERENCE = Regex("""::\s*push\b""")
 
         /** `): PromotionRunner` with an optional package prefix — a function's declared return type. */
         val RETURNS_RUNNER = Regex("""\)\s*:\s*(?:[\w.]+\.)?PromotionRunner\b""")

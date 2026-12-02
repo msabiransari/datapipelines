@@ -198,6 +198,14 @@ class RoleVisibilityRenderTest {
         promoterMain shouldContain "<form"
         promoterMain shouldContain "type=\"checkbox\""
         promoterMain shouldContain ">Send<"
+
+        // #523 (§F) — the fifth table, templates: a promoter ticks a template row inside the same form (its CSRF token);
+        // an author reads the same row in the read-only table, with no box.
+        promoterMain shouldContain "data-promotion-templates=\"send\""
+        promoterMain shouldContain "name=\"template\" value=\"acme/lib/zones.sql\""
+        main shouldContain "data-promotion-plan-templates=\"read-only\""
+        main shouldContain "acme/lib/zones.sql"
+        main shouldNotContain "data-promotion-templates=\"send\""
     }
 
     // ------------------------------------------------------------------ workspaces
@@ -1034,6 +1042,15 @@ class RoleVisibilityRenderTest {
                 promotableVisualizations = emptyList(),
                 promotableDashboards = emptyList(),
                 examined = 4,
+                promotableTemplates =
+                    listOf(
+                        PromotionService.Candidate(
+                            name = "acme/lib/zones.sql",
+                            displayName = "Zones",
+                            localVersion = 3,
+                            targetVersion = 0,
+                        ),
+                    ),
             )
     }
 

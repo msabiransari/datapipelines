@@ -184,6 +184,58 @@ class PromotionPlannerTest {
     }
 
     @Test
+    fun `A2 - the target stores 2, the source released 3 and 5 and discarded 4 - ONE step that carries 3 then 5`() {
+        val world =
+            World().apply {
+                pipeline("acme/p", 5, discarded = setOf(4))
+                stored(FamilyKey.PIPELINE, "acme/p", 2)
+            }
+
+        val plan = planOf(world, pipelines = listOf("acme/p"))
+
+        plan.steps.map { step -> step.objects.map { it.name } to step.releases.map { it.version } } shouldBe
+            listOf(listOf("acme/p") to listOf(3, 5))
+        plan.plannedReleases shouldBe 2
+    }
+
+    /**
+     * A7's first sentence at U, over the two families the fake world builds (the three-family form is
+     * PromotionTreeWalkE2eTest's): two independent objects per family whose names sort differently by bytes and by a
+     * locale (`Z` 0x5A and `B` 0x42 come before `a` 0x61 by bytes; a locale puts `a` first), and a pipeline `a/parent`
+     * whose release 2 uses `z/child`. The steps are EXACTLY the hand-written list: templates (rank 1) before pipelines
+     * (rank 3); inside a rank by UTF-8 bytes; `z/child` before `a/parent` although `a/parent` is the smaller name.
+     */
+    @Test
+    fun `A7 - a fixture heavy with ties gives exactly the hand-written steps, byte order not a locale's, z-child before a-parent`() {
+        val world =
+            World().apply {
+                template("acme/alpha.sql", 1)
+                template("acme/Zeta.sql", 1)
+                pipeline("acme/a", 1)
+                pipeline("acme/B", 1)
+                pipeline("z/child", 1)
+                pipeline("a/parent", 2, pins = mapOf(2 to listOf(pin("z/child", 1))))
+            }
+        val pipelines = listOf("a/parent", "acme/a", "acme/B", "z/child")
+        val templates = listOf("acme/alpha.sql", "acme/Zeta.sql")
+
+        val forward = planOf(world, templates = templates, pipelines = pipelines)
+        val reversed = planOf(world, templates = templates.reversed(), pipelines = pipelines.reversed())
+
+        val expected =
+            listOf(
+                listOf("acme/Zeta.sql") to listOf(1),
+                listOf("acme/alpha.sql") to listOf(1),
+                listOf("acme/B") to listOf(1),
+                listOf("acme/a") to listOf(1),
+                listOf("z/child") to listOf(1),
+                listOf("a/parent") to listOf(1, 2),
+            )
+        forward.steps.map { step -> step.objects.map { it.name } to step.releases.map { it.version } } shouldBe expected
+        reversed.steps.map { step -> step.objects.map { it.name } to step.releases.map { it.version } } shouldBe expected
+    }
+
+    @Test
     fun `R2 - a dependency travels up to the highest number any planned release uses, and nothing at or below T`() {
         val world =
             World().apply {
@@ -375,6 +427,58 @@ class PromotionPlannerTest {
         planOf(world.apply { datasources += "lake_missing" }, pipelines = listOf("acme/p"), maxVersions = 3).plannedReleases shouldBe 3
     }
 
+    /**
+     * A13 case 1: two roots that SHARE a release, exactly at `max-plan-versions` counted as distinct releases (lib 1, p 1,
+     * q 1 = 3): the press runs in either tick order and the steps are the hand-written list. Counting per walk would make
+     * it 4 (lib twice) and refuse it. Case 2 beside it: one more distinct release (r 1) is refused, alone.
+     */
+    @Test
+    fun `A13 cases 1 and 2 - two roots sharing a release, exactly at the bound, run in either order - one more is refused`() {
+        val world =
+            World().apply {
+                template("acme/lib", 1)
+                pipeline("acme/p", 1, pins = mapOf(1 to listOf(pin("acme/lib", 1, FamilyKey.TEMPLATE))))
+                pipeline("acme/q", 1, pins = mapOf(1 to listOf(pin("acme/lib", 1, FamilyKey.TEMPLATE))))
+                pipeline("acme/r", 1)
+            }
+        val expected = listOf(listOf("acme/lib") to listOf(1), listOf("acme/p") to listOf(1), listOf("acme/q") to listOf(1))
+
+        listOf(listOf("acme/p", "acme/q"), listOf("acme/q", "acme/p")).forEach { order ->
+            withClue("tick order $order") {
+                val plan = planOf(world, pipelines = order, maxVersions = 3)
+                plan.plannedReleases shouldBe 3
+                plan.steps.map { step -> step.objects.map { it.name } to step.releases.map { it.version } } shouldBe expected
+            }
+        }
+        val refusal = refused(world, pipelines = listOf("acme/p", "acme/q", "acme/r"), maxVersions = 3)
+        refusal.code shouldBe PipelineErrorCodes.Versioning.PROMOTION_PLAN_LIMIT_EXCEEDED
+        refusal.details shouldBe mapOf("limit" to PromotionRefusals.LIMIT_VERSIONS, "maximum" to 3)
+    }
+
+    /**
+     * A13 case 4: fifty rejected names as a PROMOTER (lensed) — one bounded answer: one code, every name absent, listed
+     * and total exact, nothing about any object read; fifty-one lists fifty with the exact total. The planner refuses, so
+     * no plan exists to push (the push count at the entry is PromotionServiceTest's).
+     */
+    @Test
+    fun `A13 case 4 - fifty names a promoter may not tick are one bounded answer, nothing read`() {
+        val world = World().apply { pipeline("acme/real", 1, pointer = StoredReleaseRow.POINTER_OTHER) }
+        val fifty = (1..49).map { "acme/ghost_%02d".format(it) } + "acme/real"
+
+        val refusal = refused(world, lensed = true, pipelines = fifty)
+
+        refusal.code shouldBe ApiErrors.pipelineNotFound("acme/real").code
+        offenders(refusal).map { it["category"] }.distinct() shouldBe listOf("absent")
+        offenders(refusal).size shouldBe 50
+        refusal.details["total"] shouldBe 50
+        world.reads shouldBe 0
+
+        val fiftyOne = refused(world, lensed = true, pipelines = fifty + "acme/ghost_50")
+        offenders(fiftyOne).size shouldBe 50
+        fiftyOne.details["total"] shouldBe 51
+        world.reads shouldBe 0
+    }
+
     @Test
     fun `a deadline that expires in the third walk after an offender was found in the first - plan_limit_exceeded, no offenders`() {
         val world =
@@ -532,6 +636,7 @@ class PromotionPlannerTest {
             val pins: Map<Int, List<Pin>>,
             val datasources: List<String>,
             val hashAt: Map<Int, String>,
+            val discarded: Set<Int> = emptySet(),
         ) {
             fun hash(version: Int): String = hashAt[version] ?: "h-$name-$version"
         }
@@ -551,8 +656,9 @@ class PromotionPlannerTest {
             pointer: String = StoredReleaseRow.POINTER_RELEASE,
             lifecycle: Lifecycle = Lifecycle.RELEASED,
             hashAt: Map<Int, String> = emptyMap(),
+            discarded: Set<Int> = emptySet(),
         ) {
-            objects += Obj(FamilyKey.PIPELINE, "id-$name", name, newest, pointer, lifecycle, pins, datasources, hashAt)
+            objects += Obj(FamilyKey.PIPELINE, "id-$name", name, newest, pointer, lifecycle, pins, datasources, hashAt, discarded)
         }
 
         fun template(
@@ -665,7 +771,8 @@ class PromotionPlannerTest {
                 ): List<SourceRelease> {
                     reads++
                     val obj = objects.single { it.family == family && it.id == id }
-                    return (1..obj.newest).map { SourceRelease(it, obj.hash(it), obj.name) }
+                    // The source's RELEASED numbers: a DISCARDED one is not a release (A2's 4).
+                    return (1..obj.newest).filterNot { it in obj.discarded }.map { SourceRelease(it, obj.hash(it), obj.name) }
                 }
 
                 override fun snapshot(
