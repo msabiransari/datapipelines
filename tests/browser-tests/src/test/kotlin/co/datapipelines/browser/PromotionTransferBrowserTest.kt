@@ -14,6 +14,8 @@ import java.net.http.HttpRequest
 import java.net.http.HttpResponse
 import java.nio.file.Paths
 import java.sql.DriverManager
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * The promotion page's transfer-family rows in a REAL browser (#10 L1c) — the
@@ -229,8 +231,8 @@ class PromotionTransferBrowserTest : BrowserSuite() {
         page.locator("form button[data-verb=promote]").click()
         page.waitForURL(java.util.function.Predicate { url -> url.contains("/promotion?ok=") || url.contains("/promotion?error=") })
         pushes.get() - pushesBefore shouldBe 1
-        val pushed = MAPPER.readTree(lastPush)
-        pushed.path("pipelines").map { it.path("name").asText() } shouldBe listOf(pipeline)
+        // The module's compile classpath carries ObjectMapper but not Jackson's tree types: the page parses the body.
+        page.evaluate("body => JSON.parse(body).pipelines.map(p => p.name)", lastPush) shouldBe listOf(pipeline)
     }
 
     private fun applied(extra: String) =
@@ -245,7 +247,7 @@ class PromotionTransferBrowserTest : BrowserSuite() {
         pushReply = body
     }
 
-    private fun json(value: String): String = MAPPER.writeValueAsString(value)
+    private fun json(value: String): String = quoted(value)
 
     // ------------------------------------------------------------------ fixture
 
@@ -464,10 +466,24 @@ class PromotionTransferBrowserTest : BrowserSuite() {
         /** The signed-in user's email — `seedLocalUser`'s return carries it, captured per test. */
         var seededEmail: String = ""
 
-        private val MAPPER = com.fasterxml.jackson.databind.ObjectMapper()
+        /**
+         * A JSON string literal of [value] (RFC 8259 section 7: the quote, the backslash and every control character
+         * escaped). The module has no JSON library on its compile classpath, so the stub's bodies are built by hand.
+         */
+        private fun quoted(value: String): String {
+            val out = StringBuilder("\"")
+            for (c in value) {
+                when {
+                    c == '"' || c == '\\' -> out.append('\\').append(c)
+                    c < ' ' -> out.append("\\u%04x".format(c.code))
+                    else -> out.append(c)
+                }
+            }
+            return out.append('"').toString()
+        }
 
         /** #791 — the datasource names the cases registered with the stub (its inventory lists them). */
-        private val stubDatasources: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+        private val stubDatasources: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
         /** #791 — what the stub's push context answers, how many POSTs it took, and the last request body. */
         @Volatile private var pushStatus: Int = 200
@@ -475,7 +491,7 @@ class PromotionTransferBrowserTest : BrowserSuite() {
         @Volatile private var pushReply: String = ""
 
         @Volatile private var lastPush: String = ""
-        private val pushes = java.util.concurrent.atomic.AtomicInteger()
+        private val pushes = AtomicInteger()
 
         /**
          * The stub higher environment: the inventory holds NOTHING, so every released object here is a
@@ -488,7 +504,7 @@ class PromotionTransferBrowserTest : BrowserSuite() {
                 .create(InetSocketAddress("127.0.0.1", 0), 0)
                 .also { server ->
                     server.createContext("/api/v1/promotion/inventory") { exchange ->
-                        val datasources = MAPPER.writeValueAsString(stubDatasources.sorted())
+                        val datasources = stubDatasources.sorted().joinToString(",", "[", "]") { quoted(it) }
                         val body =
                             """{"schema_version":1,"correlation_id":"stub","data":{"deployment":"uat",""" +
                                 """"authoring_enabled":false,"workspace":"default",""" +
