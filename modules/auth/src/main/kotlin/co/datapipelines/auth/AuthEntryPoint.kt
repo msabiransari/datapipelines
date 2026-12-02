@@ -32,6 +32,12 @@ import org.springframework.security.web.AuthenticationEntryPoint
  * A recorded [SecretVerificationUnavailableException] answers its 503 envelope for EVERY
  * `Accept`: sending a browser to `/login` would tell the person to sign in again with a
  * credential the server could not check, and hide the outage behind an ordinary logout.
+ *
+ * ## An htmx request keeps the envelope and gains `HX-Redirect` (#1146)
+ * A request carrying `HX-Request` is never answered `302`, whatever its `Accept`: htmx would
+ * follow it inside the request and swap the login page into a panel. Its `401` is written
+ * through [SessionEndedRedirect], which adds `HX-Redirect` to `/login?error=expired` (or
+ * `?error=inactive`) outside the API and MCP, so htmx navigates the whole page.
  */
 class AuthEntryPoint(
     private val errorWriter: AuthErrorWriter,
@@ -47,26 +53,26 @@ class AuthEntryPoint(
             // 180 (D15): a session refused because its user was DEACTIVATED lands where the
             // login rejection for the same state lands (`?error=inactive`), so the person is
             // told why instead of seeing what looks like an ordinary expiry. Still relative.
-            response.setHeader("Location", if (recorded is PrincipalDeactivatedException) LOGIN_INACTIVE_PATH else LOGIN_PATH)
+            response.setHeader(
+                "Location",
+                if (recorded is PrincipalDeactivatedException) SessionEndedRedirect.INACTIVE_PATH else LOGIN_PATH,
+            )
             return
         }
-        errorWriter.write(request, response, recorded ?: ApiKeyMissingException())
+        SessionEndedRedirect.writeRefusal(request, response, recorded ?: ApiKeyMissingException(), errorWriter)
     }
 
     /**
-     * The T31 redirect predicate: an HTML-accepting request outside the API/MCP surfaces.
+     * The T31 redirect predicate: an HTML-accepting request outside the API/MCP surfaces that
+     * htmx did not send (#1146: an htmx request is answered by [SessionEndedRedirect] instead).
      * `/login` itself is `permitAll` and never reaches the entry point, so no loop exists.
      */
     private fun redirectsToLogin(request: HttpServletRequest): Boolean {
-        val path = request.appPath()
-        if (path.startsWith("/api/") || path.startsWith("/mcp")) return false
+        if (SessionEndedRedirect.isApiOrMcp(request) || SessionEndedRedirect.isHtmx(request)) return false
         return request.getHeader("Accept")?.contains("text/html") == true
     }
 
     private companion object {
         const val LOGIN_PATH = "/login"
-
-        /** The login page's deactivated-account landing (`LocalLoginController`, `OidcSuccessHandler`). */
-        const val LOGIN_INACTIVE_PATH = "/login?error=inactive"
     }
 }

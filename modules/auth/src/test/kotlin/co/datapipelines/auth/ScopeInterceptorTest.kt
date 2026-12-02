@@ -188,6 +188,26 @@ class ScopeInterceptorTest {
     }
 
     /**
+     * #1146 row 12 — the no-principal branch writes its 401 through the entry point's own rule
+     * ([SessionEndedRedirect]): an htmx request on a page path gains `HX-Redirect` to the expired
+     * notice; the same request on the API keeps the bare envelope.
+     */
+    @Test
+    fun `no principal on a scoped handler - htmx on a page path gains HX-Redirect, on the api it does not`() {
+        val (pageProceed, page) = invokeWith("/pipelines", "HX-Request" to "true")
+        pageProceed.shouldBeFalse()
+        page.status shouldBe 401
+        body(page)["code"] shouldBe "auth.api_key.missing"
+        page.getHeader("HX-Redirect") shouldBe "/login?error=expired"
+
+        val (apiProceed, api) = invokeWith("/api/v1/probe", "HX-Request" to "true")
+        apiProceed.shouldBeFalse()
+        api.status shouldBe 401
+        body(api)["code"] shouldBe "auth.api_key.missing"
+        api.getHeader("HX-Redirect") shouldBe null
+    }
+
+    /**
      * #404 — the ASYNC re-dispatch renders the result of a request the REQUEST dispatch already
      * judged; its SecurityContext is empty on the wire, and refusing it turned a stream's
      * pre-first-frame 429/410 into this 401. It proceeds untouched: nothing written, nothing
