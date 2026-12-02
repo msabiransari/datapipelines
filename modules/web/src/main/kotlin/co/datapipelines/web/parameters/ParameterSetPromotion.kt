@@ -163,6 +163,16 @@ class ParameterSetPromotion(
     ): List<Validated> = receiveValidation.validate(workspaceId, batchTemplates, entries.map { bind(it) })
 
     /**
+     * #523 (promotion-tree-walk §D point 3) — a step's ABSENT set releases, already bound, validated against the
+     * receiver's own registry alone (a step carries one family, so no template payload overlays it); outside the
+     * transaction, for the reason [validate] gives.
+     */
+    fun validateBound(
+        bound: List<Bound>,
+        workspaceId: UUID,
+    ): List<Validated> = receiveValidation.validate(workspaceId, emptyList(), bound)
+
+    /**
      * The receiver's LANDING of one validated entry — the transaction body's act (C36): the kept id,
      * the hash check and the §9.2 version rules through the service's `importValidated`, which does
      * NOT re-validate (the probe already ran, outside). Not an authoring write: the promotion

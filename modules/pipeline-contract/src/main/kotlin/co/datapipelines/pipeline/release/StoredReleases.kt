@@ -123,3 +123,11 @@ class StoredReleaseSql(
         fun rows(unordered: List<StoredReleaseRow>): List<StoredReleaseRow> = unordered.sortedWith(StoredReleaseRow.BY_ID_BYTES)
     }
 }
+
+/**
+ * #523 (promotion-tree-walk R7.4, O13) — an object's registry row as a promotion step reads it inside its transaction: the
+ * row exists, and [currentVersion] is the release it serves (null: none, so the step may set it).
+ */
+data class StepObject(
+    val currentVersion: Int?,
+)

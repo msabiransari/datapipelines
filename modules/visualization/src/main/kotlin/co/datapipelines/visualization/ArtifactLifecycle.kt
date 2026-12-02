@@ -666,12 +666,17 @@ class ArtifactStepImport<B : Any>(
         return actual
     }
 
-    /** R7.2, R7.4 (i) — one name per object: the stored one when [id] is stored, else a name no other artifact holds. */
+    /**
+     * R7.2, R7.4 (i) — one name per object: [names] (the step's entries of [id], in order) bear one name, the stored one when
+     * [id] is stored, else a name no other artifact holds.
+     */
     fun checkStepName(
         workspaceId: UUID,
         id: UUID,
-        name: String,
+        names: List<String>,
     ) {
+        val name = names.first()
+        names.firstOrNull { it != name }?.let { throw artifactRenamed(kind, name, it) }
         val existing = repository.findRecord(workspaceId, id)
         if (existing != null) {
             if (existing.name != name) throw artifactRenamed(kind, existing.name, name)

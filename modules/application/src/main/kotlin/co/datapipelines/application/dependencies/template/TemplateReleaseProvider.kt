@@ -8,6 +8,7 @@ import co.datapipelines.dependencies.Reference
 import co.datapipelines.pipeline.release.ReleaseFamily
 import co.datapipelines.pipeline.release.ReleaseNodeIdentity
 import co.datapipelines.templates.Template
+import co.datapipelines.templates.TemplateImport
 import co.datapipelines.templates.TemplateRepository
 import java.util.UUID
 
@@ -59,8 +60,14 @@ class TemplateReleaseProvider(
         fun importsOf(
             workspaceId: UUID,
             template: Template,
+        ): List<Pair<ReleaseNodeIdentity, String>> = importsOf(workspaceId, template.imports)
+
+        /** As above, over a body's [imports] alone (#523: a promotion step reads a draft, not a stored [Template]). */
+        fun importsOf(
+            workspaceId: UUID,
+            imports: List<TemplateImport>,
         ): List<Pair<ReleaseNodeIdentity, String>> =
-            template.imports.mapIndexed { index, import ->
+            imports.mapIndexed { index, import ->
                 ReleaseNodeIdentity(workspaceId, ReleaseFamily.TEMPLATE, import.id, import.version) to importPath(index)
             }
     }

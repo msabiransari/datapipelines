@@ -101,41 +101,56 @@ class PromotionConfiguration {
     fun promotionReceiveService(
         environment: Environment,
         inventory: PromotionInventoryService,
-        pipelineImportService: PipelineImportService,
-        templateImportService: TemplateImportService,
+        // #523 — the five families' step ports (promotion-tree-walk R7).
+        promotionStepFamilies: co.datapipelines.web.pipelines.PromotionStepFamilies,
         auditLogger: AuditLogger,
         transactionManager: PlatformTransactionManager,
-        // 074 — endpoints ride the batch, through the same publish path REST and MCP use.
-        endpointPromotion: EndpointPromotion,
-        // 140 — the receiver's release-check gate rides the one shared runner.
-        checkRunner: co.datapipelines.application.checks.PipelineCheckRunner,
-        // #194 lane D — the parameter-set half of promotion (§8.3).
-        parameterSetPromotion: co.datapipelines.web.parameters.ParameterSetPromotion,
-        // #10 L1c — the transfer families' halves (§12, D61).
-        visualizationPromotion: co.datapipelines.web.visualizations.VisualizationPromotion,
-        dashboardPromotion: co.datapipelines.web.visualizations.DashboardPromotion,
-        // O7 — the batch's family arms are count-bounded before any member binds.
-        visualizationConfig: co.datapipelines.visualization.VisualizationConfig,
-        // #517 — the workspace writer guard the batch's transaction acquires first.
+        // #517 — the workspace writer guard the step's transaction acquires first.
         guard: co.datapipelines.pipeline.release.ReleaseMutationGuard,
-        // #778 — the promotion-time lake check, run last inside the batch's transaction (slice D-E).
+        // #778 — the promotion-time lake check, run inside the step's transaction after the saves (slice D-E).
         lakeCheck: co.datapipelines.application.lake.LakePromotionCheck,
     ): PromotionReceiveService =
         PromotionReceiveService(
             inventory,
-            pipelineImportService,
-            templateImportService,
+            promotionStepFamilies,
             auditLogger,
             TransactionTemplate(transactionManager),
             authoringEnabled(environment),
-            endpointPromotion,
-            checkRunner,
-            parameterSetPromotion,
-            visualizationPromotion,
-            dashboardPromotion,
-            visualizationConfig,
             guard,
             lakeCheck = lakeCheck,
+        )
+
+    /**
+     * #523 (promotion-tree-walk R7) — one step port per level-1 family, each over that family's own import code. The
+     * pipeline port carries the 140 release-check gate (one shared runner); the set port the #302 validation.
+     */
+    @Bean
+    @Suppress("LongParameterList")
+    fun promotionStepFamilies(
+        pipelineImportService: PipelineImportService,
+        templateImportService: TemplateImportService,
+        pipelines: co.datapipelines.pipeline.PipelineRepository,
+        templates: co.datapipelines.templates.TemplateRepository,
+        checkRunner: co.datapipelines.application.checks.PipelineCheckRunner,
+        parameterSetPromotion: co.datapipelines.web.parameters.ParameterSetPromotion,
+        parameterSets: co.datapipelines.parameters.ParameterSetService,
+        parameterSetRepository: co.datapipelines.parameters.ParameterSetRepository,
+        visualizationRepository: co.datapipelines.visualization.VisualizationRepository,
+        visualizations: co.datapipelines.visualization.VisualizationService,
+        dashboardRepository: co.datapipelines.visualization.DashboardRepository,
+        dashboards: co.datapipelines.visualization.DashboardService,
+        transfer: co.datapipelines.visualization.ArtifactTransferService,
+        releaseRules: co.datapipelines.visualization.ArtifactImportReleaseRules,
+    ): co.datapipelines.web.pipelines.PromotionStepFamilies =
+        co.datapipelines.web.pipelines.PromotionStepFamilies(
+            listOf(
+                co.datapipelines.web.pipelines.TemplateStepPort(templateImportService, templates),
+                co.datapipelines.web.pipelines.ParameterSetStepPort(parameterSetPromotion, parameterSets, parameterSetRepository),
+                co.datapipelines.web.pipelines.PipelineStepPort(pipelineImportService, pipelines, checkRunner),
+                co.datapipelines.web.pipelines
+                    .VisualizationStepPort(visualizationRepository, visualizations, transfer, releaseRules),
+                co.datapipelines.web.pipelines.DashboardStepPort(dashboardRepository, dashboards, transfer, releaseRules),
+            ),
         )
 
     /**

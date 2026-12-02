@@ -11,6 +11,7 @@ import co.datapipelines.pipeline.inverse.InverseRow
 import co.datapipelines.pipeline.inverse.InverseSql
 import co.datapipelines.pipeline.inverse.PinNodeRules
 import co.datapipelines.pipeline.release.RaceSavepoint
+import co.datapipelines.pipeline.release.StepObject
 import co.datapipelines.pipeline.release.StoredReleaseRow
 import co.datapipelines.pipeline.release.StoredReleaseSql
 import co.datapipelines.pipeline.release.StoredReleaseVersion
@@ -1226,6 +1227,21 @@ class TemplateRepository(
                     ),
                 DETAIL_MAPPER,
             ).singleOrNull()
+
+    /**
+     * #523 (promotion-tree-walk R7.4, O13) — the template row named [id] as the step's transaction reads it, deleted or not
+     * (the name is the row's key): null when there is none, else the release it serves.
+     */
+    fun findStepObject(
+        workspaceId: UUID,
+        id: String,
+    ): StepObject? =
+        jdbc
+            .query(
+                "SELECT current_version FROM templates WHERE name = :name AND workspace_id = :workspaceId",
+                mapOf("name" to id, "workspaceId" to workspaceId),
+            ) { rs, _ -> StepObject(rs.getObject("current_version") as Int?) }
+            .singleOrNull()
 
     /**
      * #523 (promotion-tree-walk R7.4, O13) — a step's NEW template row: no pointer, no version yet; the step's version rows

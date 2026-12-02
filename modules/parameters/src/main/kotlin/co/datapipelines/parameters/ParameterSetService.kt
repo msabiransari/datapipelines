@@ -564,13 +564,16 @@ class ParameterSetService(
     /**
      * #523 (R7.2, R7.4 (i)) — a set keeps ONE name: the stored name when [id] is stored (another one is the family's
      * `renamed`), and for a set this deployment does not store, a name no other set holds (the family's native
-     * `duplicate_name`).
+     * `duplicate_name`). [names] are the names the step's entries of [id] bear, in the step's order: one name per object
+     * of the step, so a second name is `renamed` too.
      */
     fun checkStepName(
         workspaceId: UUID,
         id: UUID,
-        name: String,
+        names: List<String>,
     ) {
+        val name = names.first()
+        names.firstOrNull { it != name }?.let { throw renamed(name, it) }
         val existing = repository.findRecord(workspaceId, id)
         if (existing != null) {
             if (existing.name != name) throw renamed(existing.name, name)
