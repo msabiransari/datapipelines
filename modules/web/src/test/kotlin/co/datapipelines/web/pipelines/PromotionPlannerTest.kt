@@ -341,6 +341,27 @@ class PromotionPlannerTest {
         }
     }
 
+    /**
+     * §A rank 3 (A9's "an unsupported one"): a dependency the source answers UNSUPPORTED is its own category, with the
+     * pinning family's not-released code, listed after a missing one (rank 2) and after a draft one (rank 1); total 3.
+     */
+    @Test
+    fun `rank 3 - an unsupported dependency is its own category, after a draft one and a missing one, total 3`() {
+        val world =
+            World().apply {
+                pipeline("acme/root", 1, pins = mapOf(1 to listOf(pin("acme/odd", 1), pin("acme/gone", 1), pin("acme/draft", 1))))
+                pipeline("acme/draft", 1, lifecycle = Lifecycle.DRAFT)
+                unsupported += "acme/odd"
+            }
+
+        val refusal = refused(world, pipelines = listOf("acme/root"))
+
+        refusal.details["total"] shouldBe 3
+        offenders(refusal).map { it["category"] to it["code"] } shouldBe
+            listOf("not_released" to notReleased(), "missing" to notReleased(), "unsupported" to notReleased())
+        (offenders(refusal)[2]["details"] as Map<*, *>)["blocker"].toString() shouldContain "acme/odd"
+    }
+
     @Test
     fun `two missing datasource names on one release - two offenders by the name, total 2`() {
         val world = World().apply { pipeline("acme/root", 1, datasources = listOf("lake_z", "lake_a")) }
@@ -646,6 +667,9 @@ class PromotionPlannerTest {
         private val hooks = HashMap<String, () -> Unit>()
         private val diagnostics = HashMap<String, (Node) -> Diagnostic>()
         val datasources = ArrayList<String>()
+
+        /** Names the source answers UNSUPPORTED (§A rank 3): a pin to one is a node of that resolution. */
+        val unsupported = HashSet<String>()
         var reads = 0
 
         fun pipeline(
@@ -799,7 +823,7 @@ class PromotionPlannerTest {
                 val id = "n${nodes.size}"
                 nodes +=
                     if (pinned == null) {
-                        node(id, pin.family, pin.name, pin.version, null, null, null)
+                        unresolvedNode(id, pin)
                     } else {
                         node(id, pin.family, pin.name, pin.version, entity(pinned), pinned.hash(pin.version), pinned.lifecycle)
                     }
@@ -823,6 +847,15 @@ class PromotionPlannerTest {
                 Instant.EPOCH,
                 "x",
             )
+        }
+
+        /** A pin the source does not resolve: MISSING, or UNSUPPORTED for a name in [unsupported]. */
+        private fun unresolvedNode(
+            nodeId: String,
+            pin: Pin,
+        ): Node {
+            val missing = node(nodeId, pin.family, pin.name, pin.version, null, null, null)
+            return if (pin.name in unsupported) missing.copy(resolution = Resolution.UNSUPPORTED) else missing
         }
 
         private fun entity(obj: Obj): String = if (obj.family == FamilyKey.TEMPLATE) templateUuid(obj.name) else obj.id

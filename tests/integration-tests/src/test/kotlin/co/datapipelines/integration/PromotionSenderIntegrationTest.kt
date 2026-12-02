@@ -245,6 +245,41 @@ class PromotionSenderIntegrationTest {
         }
     }
 
+    /**
+     * An UNSUPPORTED dependency (§A rank 3; r5 D19). No stored state makes this server's source answer UNSUPPORTED: every
+     * pin a release body writes is an exact version, and only a non-exact selector is answered so. So the boot wraps ONE
+     * release provider through the builder's `initializers` ([UnsupportedOne], test code only): while the case's press
+     * runs, the template family answers [UNSUPPORTED_TEMPLATE] UNSUPPORTED and every other request as its own.
+     * REPOSITORY FIXTURE, as the missing case: the root's stored imports name that released template. Refused before any
+     * push, with the floor; the offender names it with its code and the block says it is of a kind promotion cannot carry.
+     */
+    @Test
+    @Order(17)
+    fun `A9 planning - an unsupported dependency is refused, nothing sent`() {
+        val root = releasedTemplate("test/s523/unsupported/root.sql")
+        releasedTemplate(UNSUPPORTED_TEMPLATE)
+        plantImports(root, UNSUPPORTED_TEMPLATE)
+        stub.answer(inventory())
+
+        UnsupportedOne.armed = true
+        val press =
+            try {
+                refusedBefore(ADMIN, "template" to root, state = "unsupported")
+            } finally {
+                UnsupportedOne.armed = false
+            }
+
+        println("event=a9.planning category=unsupported block=${press.block}")
+        assertSoftly {
+            codeOf(press.block) shouldBe "template.release.dependency_not_released"
+            withClue("the offender lines") {
+                offenderLines(press.block) shouldContainExactly
+                    listOf("template $UNSUPPORTED_TEMPLATE: template.release.dependency_not_released")
+            }
+            withClue("the category's own words") { press.block shouldContain "is of a kind promotion cannot carry" }
+        }
+    }
+
     // ------------------------------------------------------------------ A17's first sentence
 
     @Test
@@ -1157,6 +1192,10 @@ class PromotionSenderIntegrationTest {
         private const val NOT_NEWER = "pipeline.promotion.not_newer"
         private const val STEPS_UNSUPPORTED = "pipeline.promotion.steps_unsupported"
         private const val MISSING_DATASOURCES = "pipeline.promotion.missing_datasources"
+
+        /** A9's unsupported dependency: the template [UnsupportedOne] answers UNSUPPORTED (r5 D19). */
+        private const val UNSUPPORTED_TEMPLATE = "test/s523/unsupported/odd.sql"
+        private const val TEMPLATE_FAMILY_BEAN = "templateDependencyFamily"
         private const val PLAN_READY_EVENT = "event=pipeline.promotion.plan_ready"
         private const val REFUSED_EVENT = "event=ui.promotion.refused"
 
@@ -1240,6 +1279,62 @@ class PromotionSenderIntegrationTest {
                 throw e.targetException
             }
 
+        /**
+         * r5 D19 — the ONE wrapped release provider: the template family descriptor's `provider` replaced, before any bean
+         * uses it, by a proxy whose `resolveMany` answers the request for [UNSUPPORTED_TEMPLATE] with `Outcome.Unsupported`
+         * and every other request with the provider's own answer; every other call is the provider's. Reflection: this
+         * module does not compile against the dependency contract (and its `FamilyKey` is a value class, so the
+         * descriptor's constructor is not callable by its plain signature).
+         */
+        private object UnsupportedOne : BeanPostProcessor {
+            /** Answers UNSUPPORTED only while armed: the case arms it around its press (the template's own release walks too). */
+            @Volatile var armed: Boolean = false
+
+            override fun postProcessAfterInitialization(
+                bean: Any,
+                beanName: String,
+            ): Any {
+                if (beanName != TEMPLATE_FAMILY_BEAN) return bean
+
+                fun read(
+                    target: Any,
+                    getter: String,
+                ): Any = target.javaClass.getMethod(getter).invoke(target)
+                val field = bean.javaClass.getDeclaredField("provider").apply { isAccessible = true }
+                val provider = checkNotNull(field.get(bean))
+                val loader = bean.javaClass.classLoader
+                val unsupported =
+                    Class
+                        .forName(
+                            "co.datapipelines.dependencies.Outcome\$Unsupported",
+                            true,
+                            loader,
+                        ).getField("INSTANCE")
+                        .get(null)
+                val wrapped =
+                    Proxy.newProxyInstance(loader, interfacesOf(provider.javaClass)) { _, method, args ->
+                        val answer = call(provider, method, args)
+                        if (method.name != "resolveMany") {
+                            answer
+                        } else {
+                            (answer as Map<*, *>).mapValues { (request, outcome) ->
+                                val key = read(read(checkNotNull(request), "getAddress"), "getLookupKey")
+                                if (armed && key == UNSUPPORTED_TEMPLATE) unsupported else outcome
+                            }
+                        }
+                    }
+                field.set(bean, wrapped)
+                return bean
+            }
+
+            private fun interfacesOf(type: Class<*>): Array<Class<*>> =
+                generateSequence(type) { it.superclass }
+                    .flatMap { it.interfaces.asSequence() }
+                    .distinct()
+                    .toList()
+                    .toTypedArray()
+        }
+
         @BeforeAll
         @JvmStatic
         fun boot() {
@@ -1291,6 +1386,7 @@ class PromotionSenderIntegrationTest {
                 .initializers(
                     ApplicationContextInitializer<ConfigurableApplicationContext> { context ->
                         context.beanFactory.addBeanPostProcessor(recorder)
+                        context.beanFactory.addBeanPostProcessor(UnsupportedOne)
                         if (!capture.isStarted) capture.start()
                         LOGGERS.forEach { (LoggerFactory.getLogger(it) as Logger).addAppender(capture) }
                     },
