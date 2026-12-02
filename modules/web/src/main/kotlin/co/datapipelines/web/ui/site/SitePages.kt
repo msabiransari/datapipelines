@@ -556,8 +556,8 @@ object SitePages {
             title = "Services: professional help from the founder | datapipelines.co",
             // 855's register row, ≤ 155 (SiteSeoMetaTest's pin).
             description =
-                "Fixed-price setup, monthly care and agent-safe access to your data, from the person " +
-                    "who builds it. On your own infrastructure; the software stays free.",
+                "Fixed-price help from the person who builds datapipelines: install it, connect your " +
+                    "databases, build and release your first pipelines and dashboards.",
             view = "site/services",
         )
 
