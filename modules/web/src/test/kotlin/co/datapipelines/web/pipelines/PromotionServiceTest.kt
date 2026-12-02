@@ -564,6 +564,163 @@ class PromotionServiceTest {
         pushed.getValue("bare").has("caller_output") shouldBe false
     }
 
+    // ------------------------------------------------------- #791 §B/§C, the lake resolutions and the log
+
+    private val lakeIndex = mockk<co.datapipelines.application.lake.LakeReferenceIndexRepository>()
+
+    private fun serviceWithReader() =
+        PromotionService(
+            pipelines,
+            templates,
+            client,
+            properties,
+            "dev",
+            views = views,
+            parameterSetPromotion = parameterSetPromotion,
+            visualizationPromotion = visualizationPromotion,
+            dashboardPromotion = dashboardPromotion,
+            lakeReferences = PromotionLakeReferences(lakeIndex),
+        )
+
+    private fun stubOneRoot(): PipelineRecord {
+        val root = record("lake_root", version = 2)
+        stubReleased(root, bodyOf("lake_root"))
+        every { client.inventory(workspace) } returns inventory()
+        every { templates.lookupVersion(workspaceId, any(), any()) } returns null
+        return root
+    }
+
+    @Test
+    fun `with the reader the pushed batch carries lake_references - an empty array when no row (#791)`() {
+        stubOneRoot()
+        every { lakeIndex.references(any()) } returns emptyList()
+
+        val batch = capturePush { serviceWithReader().promote(workspaceId, workspace, listOf("lake_root")) }
+
+        batch.lakeReferences shouldBe emptyList()
+        val json =
+            co.datapipelines.pipeline.PipelineJson.objectMapper().readTree(
+                co.datapipelines.pipeline.PipelineJson
+                    .objectMapper()
+                    .writeValueAsString(batch),
+            )
+        json.get("lake_references").isArray shouldBe true
+        json.get("lake_references").size() shouldBe 0
+    }
+
+    @Test
+    fun `with the reader the rows are the carried version's own, read at the payload's id and version (#791)`() {
+        val root = stubOneRoot()
+        every {
+            lakeIndex.references(
+                co.datapipelines.application.lake.ScannedVersion(
+                    workspaceId,
+                    co.datapipelines.pipeline.release.ReleaseFamily.PIPELINE,
+                    root.id,
+                    2,
+                ),
+            )
+        } returns
+            listOf(
+                lakeReference(
+                    co.datapipelines.application.lake
+                        .LakeTableIdentity(listOf("north"), "events"),
+                ),
+            )
+
+        val batch = capturePush { serviceWithReader().promote(workspaceId, workspace, listOf("lake_root")) }
+
+        batch.lakeReferences shouldBe
+            listOf(
+                PromotionWire.LakeReference(
+                    family = "pipeline",
+                    name = "lake_root",
+                    version = 2,
+                    nodeId = "n0",
+                    datasource = "lake_main",
+                    written = PromotionWire.LakeWrittenName(null, null, "events"),
+                    resolved = PromotionWire.LakeIdentity(listOf("north"), "events"),
+                ),
+            )
+    }
+
+    @Test
+    fun `built without the reader the serialized batch has no lake_references key (#791)`() {
+        stubOneRoot()
+
+        val batch = capturePush { service.promote(workspaceId, workspace, listOf("lake_root")) }
+
+        batch.lakeReferences shouldBe null
+        co.datapipelines.pipeline.PipelineJson
+            .objectMapper()
+            .readTree(
+                co.datapipelines.pipeline.PipelineJson
+                    .objectMapper()
+                    .writeValueAsString(batch),
+            ).has("lake_references") shouldBe false
+    }
+
+    @Test
+    fun `a reply with lake warnings logs ONE line - the rows as one JSON string, a line break escaped (#791 C)`() {
+        stubOneRoot()
+        val warning =
+            PromotionWire.LakeWarning(
+                family = "pipeline",
+                name = "lake_root",
+                version = 2,
+                nodeId = "n0",
+                datasource = "lake_main",
+                written = PromotionWire.LakeWrittenName(null, null, "ev\nents"),
+                sender = PromotionWire.LakeIdentity(listOf("north"), "ev\nents"),
+                target = PromotionWire.LakeIdentity(listOf("south"), "ev\nents"),
+            )
+        every { client.push(any()) } returns
+            PromotionWire.Applied(workspace, "dev", 0, 1, lakeWarnings = PromotionWire.LakeWarnings(true, 51, listOf(warning)))
+
+        val logger = org.slf4j.LoggerFactory.getLogger(PromotionService::class.java) as ch.qos.logback.classic.Logger
+        val lines =
+            co.datapipelines.logcapture
+                .capturingLogEvents(logger) { service.promote(workspaceId, workspace, listOf("lake_root")) }
+                .map { it.formattedMessage }
+                .filter { it.startsWith("event=pipeline.promotion.lake_warnings") }
+
+        lines.size shouldBe 1
+        lines.single() shouldBe
+            "event=pipeline.promotion.lake_warnings target=$TARGET_URL workspace=$workspace total=51 listed=1 rows=" +
+            "[{\"family\":\"pipeline\",\"name\":\"lake_root\",\"version\":2,\"node_id\":\"n0\",\"datasource\":\"lake_main\"," +
+            "\"written\":{\"catalog\":null,\"schema\":null,\"table\":\"ev\\nents\"}," +
+            "\"sender\":{\"namespace\":[\"north\"],\"table\":\"ev\\nents\"},\"target\":{\"namespace\":[\"south\"],\"table\":\"ev\\nents\"}}]"
+        lines.single().contains('\n') shouldBe false
+    }
+
+    @Test
+    fun `a reply without lake warnings, or with total 0, logs no lake line (#791 C)`() {
+        stubOneRoot()
+        val logger = org.slf4j.LoggerFactory.getLogger(PromotionService::class.java) as ch.qos.logback.classic.Logger
+        listOf(null, PromotionWire.LakeWarnings(true, 0, emptyList()), PromotionWire.LakeWarnings.NOT_COMPARED).forEach { warnings ->
+            every { client.push(any()) } returns PromotionWire.Applied(workspace, "dev", 0, 1, lakeWarnings = warnings)
+            co.datapipelines.logcapture
+                .capturingLogEvents(logger) { service.promote(workspaceId, workspace, listOf("lake_root")) }
+                .count { it.formattedMessage.startsWith("event=pipeline.promotion.lake_warnings") } shouldBe 0
+        }
+    }
+
+    private fun lakeReference(resolved: co.datapipelines.application.lake.LakeTableIdentity?) =
+        co.datapipelines.application.lake.LakeTableReference(
+            ordinal = 0,
+            nodeId = "n0",
+            selector = null,
+            templateId = "test/q_lake_root.sql",
+            templateVersion = 1,
+            datasourceName = "lake_main",
+            writtenCatalog = null,
+            writtenSchema = null,
+            writtenTable = "events",
+            resolved = resolved,
+            timeTravel = false,
+            statementIndex = 0,
+        )
+
     // ------------------------------------------------------------------------------- fixtures
 
     private fun capturePush(promote: () -> Unit): PromotionWire.Batch {

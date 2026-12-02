@@ -7,6 +7,7 @@ import co.datapipelines.auth.WorkspaceSessionRequiredException
 import co.datapipelines.typesystem.DatapipelinesException
 import co.datapipelines.web.pipelines.PromotionService
 import co.datapipelines.web.pipelines.PromotionTargetClient
+import co.datapipelines.web.pipelines.PromotionWire
 import io.kotest.matchers.shouldBe
 import io.mockk.every
 import io.mockk.mockk
@@ -140,6 +141,62 @@ class PromotionUiControllerTest {
             dashboardNames = null,
         ) shouldBe
             "redirect:/promotion?ok=promoted&pipelines=3&templates=2&parameter_sets=0&visualizations=0&dashboards=0"
+    }
+
+    // ------------------------------------------------------------- #791 §C, the lake warnings on the redirect
+
+    private val today = "redirect:/promotion?ok=promoted&pipelines=3&templates=2&parameter_sets=0&visualizations=0&dashboards=0"
+
+    private fun warning(
+        name: String = "acme/p",
+        table: String = "events",
+    ) = PromotionWire.LakeWarning(
+        family = "pipeline",
+        name = name,
+        version = 3,
+        nodeId = "read",
+        datasource = "lake_main",
+        written = PromotionWire.LakeWrittenName(null, null, table),
+        sender = PromotionWire.LakeIdentity(listOf("north"), table),
+        target = PromotionWire.LakeIdentity(listOf("south"), table),
+    )
+
+    private fun promotedWith(warnings: PromotionWire.LakeWarnings?): String {
+        authenticate()
+        every { promotionService.promote(workspaceId, "acme", listOf("p1"), emptyList(), emptyList(), emptyList()) } returns
+            PromotionWire.Applied(workspace = "acme", sourceEnv = "staging", templates = 2, pipelines = 3, lakeWarnings = warnings)
+        return controller.promote(names = listOf("p1"), parameterSetNames = null, visualizationNames = null, dashboardNames = null)
+    }
+
+    private val sampleOf = "events%20in%20acme%2Fp%20v3%3A%20north.events%20here%2C%20south.events%20on%20the%20target"
+
+    @Test
+    fun `no lake member, and total 0 - today's redirect byte for byte`() {
+        promotedWith(null) shouldBe today
+        promotedWith(PromotionWire.LakeWarnings(compared = true, total = 0, rows = emptyList())) shouldBe today
+        promotedWith(PromotionWire.LakeWarnings.NOT_COMPARED) shouldBe today
+    }
+
+    @Test
+    fun `total 2 with two rows - the total, the listed count and two samples`() {
+        promotedWith(PromotionWire.LakeWarnings(true, 2, listOf(warning(), warning(table = "zones")))) shouldBe
+            "$today&lake_warnings=2&lake_warnings_listed=2&lake_warning=$sampleOf" +
+            "&lake_warning=zones%20in%20acme%2Fp%20v3%3A%20north.zones%20here%2C%20south.zones%20on%20the%20target"
+    }
+
+    @Test
+    fun `total 60 with fifty rows - lake_warnings 60, listed 50, three samples`() {
+        promotedWith(PromotionWire.LakeWarnings(true, 60, List(50) { warning() })) shouldBe
+            "$today&lake_warnings=60&lake_warnings_listed=50&lake_warning=$sampleOf&lake_warning=$sampleOf&lake_warning=$sampleOf"
+    }
+
+    @Test
+    fun `a name holding ampersand, hash, space, line break and 500 characters - encoded, cut at 200, the break a space`() {
+        val name = "a&b#c d\ne" + "x".repeat(491)
+        name.length shouldBe 500
+
+        promotedWith(PromotionWire.LakeWarnings(true, 1, listOf(warning(name = name)))) shouldBe
+            "$today&lake_warnings=1&lake_warnings_listed=1&lake_warning=events%20in%20a%26b%23c%20d%20e" + "x".repeat(181)
     }
 
     @Test
