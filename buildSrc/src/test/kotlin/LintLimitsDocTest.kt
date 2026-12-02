@@ -11,8 +11,8 @@ import java.io.File
  * test keeps both from going stale silently:
  *  - every limit of `config/detekt/detekt.yml` — a `key: <integer>` under a rule under a ruleset, whatever
  *    the key is called — is a row of the table with the same number;
- *  - every other line of that file that still holds a digit after its comment is dropped is red, unless its
- *    path is in [ALLOWED] with a reason: a number written in a shape [LimitsReader] does not read (quoted,
+ *  - every other line of that file that still holds a digit after its comment is dropped is red, unless it
+ *    has a plain integer at a path in [ALLOWED]: a number written in a shape [LimitsReader] does not read (quoted,
  *    in braces, through an anchor, on the next line) is refused, never skipped. The reader's own rows are
  *    the factory test below;
  *  - every row whose source says `detekt.yml` names a setting the file has, and no row sourced from the
@@ -73,7 +73,7 @@ class LintLimitsDocTest {
      *    deeper, and a key line with no value opens one; any other line (a list item) closes nothing;
      *  - a limit is `key: <integer>` (no quotes, sign only `-`, no leading zero) with exactly a ruleset and a
      *    rule (a capitalised name) open, for any key name;
-     *  - any other line that holds a digit is a problem unless its dotted path is in [allowed];
+     *  - any other line that holds a digit is a problem unless it has a plain integer at a path in [allowed];
      *  - a ruleset, a rule or a rule's key read a second time is a problem: parsers disagree on which one wins.
      */
     private class LimitsReader(
@@ -110,7 +110,7 @@ class LintLimitsDocTest {
             }
             val value = key?.groups?.get(2)?.value
             if (name != null && value == null) open.addLast(indent to name)
-            if (name == null || value == null || !setting(name, value)) refuseDigits(number, body, path)
+            if (name == null || value == null || !setting(name, value)) refuseDigits(number, body, path, value)
         }
 
         /** A limit: `key: <integer>` with exactly a ruleset and a rule open. */
@@ -130,15 +130,16 @@ class LintLimitsDocTest {
             return true
         }
 
-        /** A line that is not a limit and still holds a digit is refused, unless its path is allowed. */
+        /** An allowlisted number must be plain so a rule cannot inherit it through a YAML alias. */
         private fun refuseDigits(
             number: Int,
             body: String,
             path: String,
+            value: String?,
         ) {
             when {
                 body.none { it.isDigit() } -> Unit
-                path in allowed -> allowedUsed += path
+                path in allowed && value?.matches(INTEGER) == true -> allowedUsed += path
                 else -> problems += "line $number (${path.ifEmpty { "top level" }}): `$body`"
             }
         }
@@ -250,7 +251,9 @@ class LintLimitsDocTest {
     @Test
     fun `every number in the detekt configuration is a limit the table can be compared with, and every allowlist entry is used`() {
         val reading = limits()
-        val ways = "write the limit as `key: <integer>` under its rule, or add the path to ALLOWED in LintLimitsDocTest with the reason"
+        val ways =
+            "write the number as `key: <integer>`. For a rule limit, put it under its rule. " +
+                "For another number, add its path and reason to ALLOWED in LintLimitsDocTest."
         assertEquals(emptyList<String>(), reading.problems, "$DETEKT_CONFIG holds numbers this test cannot read — $ways")
         assertEquals(emptySet<String>(), ALLOWED.keys - reading.allowedUsed, "ALLOWED entries no line of $DETEKT_CONFIG uses — remove them")
     }
@@ -537,6 +540,18 @@ class LintLimitsDocTest {
                     emptyList(),
                     2,
                     allowed = emptySet(),
+                ),
+                ReaderRow(
+                    "R19 an anchor on the issue budget can supply a rule limit",
+                    """
+                    build:
+                      maxIssues: &budget 0
+                    complexity:
+                      LongMethod:
+                        threshold: *budget
+                    """.trimIndent(),
+                    emptyList(),
+                    2,
                 ),
             )
         val BACKTICKED = Regex("""`([A-Za-z]+)`""")
