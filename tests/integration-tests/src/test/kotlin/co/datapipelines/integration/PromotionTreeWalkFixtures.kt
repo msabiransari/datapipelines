@@ -294,8 +294,7 @@ internal class PromotionTreeWalkFixtures(
 
     /**
      * A dashboard [name] over the source pipeline [source] at [sourceVersion] and one occurrence of each chart of
-     * [charts] (each at 1), pinning [set] at 1 when given, refreshed every [refreshSeconds]; released through the route.
-     * Its id.
+     * [charts] (each at [chartVersion]), pinning [set] at 1 when given; released through the route. Its id.
      */
     @Suppress("LongParameterList")
     fun dashboard(
@@ -305,12 +304,13 @@ internal class PromotionTreeWalkFixtures(
         sourceVersion: Int,
         charts: List<String>,
         set: String? = null,
+        chartVersion: Int = 1,
     ): String {
         val created =
             post(
                 port,
                 "/api/v1/dashboards",
-                dashboardDocument(name, source, sourceVersion, charts, set, 300),
+                dashboardDocument(name, source, sourceVersion, charts, set, 300, chartVersion),
             ).ok("dashboard $name", 201)
         val id = created.jsonPath().getString("data.id")
         post(port, "/api/v1/dashboards/$id/release", "", created.jsonPath().getString("data.body_hash")).ok("release $name")
@@ -343,10 +343,11 @@ internal class PromotionTreeWalkFixtures(
         charts: List<String>,
         set: String?,
         refreshSeconds: Int,
+        chartVersion: Int = 1,
     ): String {
         val occurrences =
             charts.mapIndexed { i, chart ->
-                """{"name": "chart_$i", "type": "visualization", "visualization": {"name": "$chart", "version": 1},
+                """{"name": "chart_$i", "type": "visualization", "visualization": {"name": "$chart", "version": $chartVersion},
                    "inputs": {"revenue": {"source": "src0"}}, "timeout_seconds": 120}"""
             }
         val grid =
@@ -363,6 +364,62 @@ internal class PromotionTreeWalkFixtures(
              "layout": {"grid": [$grid], "columns": 12},
              "timeouts": {"refresh_seconds": $refreshSeconds}}
             """.trimIndent()
+    }
+
+    /**
+     * A JSONata shape template [name] (a chart's transform) released at 1 whose rows map `amount` through [amounts], or —
+     * when it exists — its next release written so (content), through the routes.
+     */
+    fun shapeTemplate(
+        port: Int,
+        name: String,
+        amounts: String,
+    ) {
+        val existing = get(port, "/api/v1/templates?name=$name")
+        val document =
+            """
+            {"id": "$name", "type": "jsonata", "display_name": "Shape", "description": "promotion tree walk",
+             "body": ${mapper.writeValueAsString("[ rows.{\"month_labels\": month, \"amounts\": $amounts} ]")},
+             "contract": {"mode": "row", "inputs": {"rows": {"kind": "table", "columns": [
+                            {"name": "month", "type": "DATE"}, {"name": "amount", "type": "DECIMAL", "precision": 12, "scale": 2}]}},
+                          "output": {"kind": "table", "columns": [{"name": "month_labels", "type": "STRING"},
+                            {"name": "amounts", "type": "DECIMAL", "precision": 12, "scale": 2}]}},
+             "invariants": [], "tests": [{"name": "empty input", "input": {"rows": [], "inputs": {}}, "expect": {"output": []}}]}
+            """.trimIndent()
+        val draft =
+            if (existing.statusCode == HTTP_OK) {
+                put(port, "/api/v1/templates", document, existing.jsonPath().getString("data.body_hash")).ok("draft of $name")
+            } else {
+                post(port, "/api/v1/templates", document).ok("shape $name", HTTP_CREATED)
+            }
+        post(port, "/api/v1/templates/release", """{"name": "$name"}""", draft.jsonPath().getString("data.body_hash")).ok("release $name")
+    }
+
+    /** A chart [name] whose transform pins the shape template [shape] at [shapeVersion], stamped RELEASED at 1; its id. */
+    fun chartOverShape(
+        port: Int,
+        jdbc: Jdbc,
+        name: String,
+        shape: String,
+        shapeVersion: Int,
+    ): String {
+        val document =
+            """
+            {"name": "$name", "display_name": "Promotion tree shaped chart", "description": "promotion tree walk",
+             "renderer": {"kind": "chart", "version": "1"},
+             "inputs": {"revenue": {"columns": [{"name": "month", "type": "DATE", "nullable": false},
+                                                {"name": "amount", "type": "DECIMAL", "nullable": false}]}},
+             "transform": {"template": {"name": "$shape", "version": $shapeVersion}, "inputs": {"rows": "revenue"}},
+             "config": {"mark": {"type": "bar"},
+                        "encoding": {"x": {"field": "month_labels", "type": "nominal", "sort": "ascending"},
+                                     "y": {"field": "amounts", "type": "quantitative", "aggregate": "sum"}}},
+             "bindings": {"amounts": "amounts", "month_labels": "month_labels"},
+             "tests": {"cases": [{"name": "one month", "fixtures": {"revenue": [{"month": "2026-01-01", "amount": 10.5}]},
+                                  "assertions": [{"kind": "rendered"}]}]}}
+            """.trimIndent()
+        val id = post(port, "/api/v1/visualizations", document).ok("chart $name", HTTP_CREATED).jsonPath().getString("data.id")
+        stamp(jdbc, "visualizations", "visualization_versions", "visualization_id", id, 1)
+        return id
     }
 
     // ------------------------------------------------------------------ nodes
@@ -534,6 +591,7 @@ internal class PromotionTreeWalkFixtures(
     companion object {
         const val PROMOTION_HEADER = "DP-Promotion-Key"
         const val HTTP_OK = 200
+        const val HTTP_CREATED = 201
         const val EXCERPT = 600
         const val HTTP_WAIT_SECONDS = 60L
     }

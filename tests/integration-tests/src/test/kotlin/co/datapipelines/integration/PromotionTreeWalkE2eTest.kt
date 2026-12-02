@@ -64,6 +64,9 @@ import java.util.concurrent.locks.LockSupport
  * - **E3** — A10, A11's three schedules, A13 case 5, A14, A22.
  * - **E4** — A23: 51 and 501 releases in one step each; a step over the target's body cap, then a larger cap (two more
  *   receivers over uat's database and a sender of their own, booted and closed inside the case).
+ * - **E5** — A26 through the real sender: one id and two names; the pin (the established name, the hand-made step, a
+ *   history renamed back, the option the message names); not yet named; a former name; the hidden pipeline; identity
+ *   under the guard (a fixture made on uat while the relay holds the first step's answer, then the sender's own bytes).
  */
 @TestMethodOrder(MethodOrderer.OrderAnnotation::class)
 @Suppress("LargeClass") // §H's two-server table is ONE class over one pair of booted servers (r4 brief); a split re-boots both
@@ -1951,6 +1954,300 @@ class PromotionTreeWalkE2eTest {
     /** The one offender's `details` of a refusal before the run. */
     private fun offenderDetails(refused: RefusedPress): Map<*, *> = offenders(refused).single()["details"] as Map<*, *>
 
+    // ------------------------------------------------------------------ E5d: A26, identity under the guard
+
+    /**
+     * A26 IDENTITY UNDER THE GUARD — a parent step from a clean plan: the parent (calling the child at 1, the child served
+     * on uat) is ticked with a fresh template, whose step goes first; the relay HOLDS that step's answer while a
+     * REPOSITORY FIXTURE makes ANOTHER pipeline id, holding a RELEASED 1, the owner of the child's name on uat; released,
+     * the parent's step — the sender's own bytes, planned before the change — is refused by its `pins` row naming both
+     * ids: no parent release, no accepted audit row naming it. With the name given back to the intended id, the next
+     * press saves the parent.
+     */
+    @Test
+    @Order(190)
+    fun `A26 - identity under the guard - the child's name taken by another id after the plan - refused by the pins row, then saved`() {
+        val root = "test/w523/a26g"
+        val child = servedOnUat("$root/child")
+        val parent = fixtures.pipeline(portDev, devJdbc, "$root/parent", listOf(fixtures.runs("$root/child", 1)))
+        var owner = ""
+
+        val refused =
+            pressChangingUatAfterFirstStep(withFirst(root, Selection(pipelines = listOf("$root/parent")))) {
+                owner = nameTakenOnUat(Family.PIPELINE, child)
+            }
+        val refusal = refusalOf(refused)
+        val auditNamingParent = auditNaming(parent)
+        uatJdbc.execute("UPDATE pipelines SET name = '$root/child_other' WHERE id = '$owner'")
+        uatJdbc.execute("UPDATE pipelines SET name = '$root/child' WHERE id = '$child'")
+        val intended = press(pipelines = listOf("$root/parent"))
+
+        assertAll(
+            { assertEquals(listOf("template", "pipeline"), refused.sent.map { it.family }, "the first step, then the parent's") },
+            { assertEquals("stopped", refused.tree["state"]) },
+            { assertEquals(PIN_IDENTITY_MISMATCH, refusal["code"], "refused by its pins row: $refusal") },
+            {
+                val details = refusal["details"] as Map<*, *>
+                assertEquals(listOf(child, owner), listOf(details["expected_id"], details["found_id"]), "naming both")
+            },
+            { assertEquals(0, auditNamingParent, "no accepted audit row names the parent") },
+            { assertEquals("completed", intended.tree["state"], "the intended id: saved") },
+            { assertEquals("$root/parent@1", nameOnUat(parent), "the parent saved") },
+        )
+    }
+
+    /** A26 — a parent with two children whose SECOND child's name another id takes after the plan: refused whole. */
+    @Test
+    @Order(191)
+    fun `A26 - identity under the guard - a parent with two children, the second's name taken after the plan - refused whole`() {
+        val root = "test/w523/a26g2"
+        servedOnUat("$root/first")
+        val second = servedOnUat("$root/second")
+        val parent =
+            fixtures.pipeline(
+                portDev,
+                devJdbc,
+                "$root/parent",
+                listOf(fixtures.runs("$root/first", 1, "run_first"), fixtures.runs("$root/second", 1, "run_second")),
+            )
+
+        val refused =
+            pressChangingUatAfterFirstStep(withFirst(root, Selection(pipelines = listOf("$root/parent")))) {
+                nameTakenOnUat(Family.PIPELINE, second)
+            }
+
+        assertAll(
+            { assertEquals(PIN_IDENTITY_MISMATCH, refusalOf(refused)["code"]) },
+            { assertEquals(second, (refusalOf(refused)["details"] as Map<*, *>)["expected_id"], "the second row") },
+            { assertEquals("0", uatJdbc.scalar("SELECT count(*)::text FROM pipelines WHERE id = '$parent'"), "nothing of the parent") },
+            { assertEquals(0, auditNaming(parent)) },
+        )
+    }
+
+    /**
+     * A26 — a dashboard whose SOURCE pipeline's name another id takes after the plan, and one whose CHART's name another
+     * id takes after the plan: each refused by its `pins` row, nothing of the dashboard on uat.
+     */
+    @Test
+    @Order(192)
+    fun `A26 - identity under the guard - a dashboard's source pipeline, then its chart, taken by another id - each refused`() {
+        val root = "test/w523/a26gd"
+        val (source, chart) = boardPartsOnUat(root)
+        val bySource = fixtures.dashboard(portDev, "$root/by_source", "$root/source", 1, listOf("$root/chart"))
+        val byChart = fixtures.dashboard(portDev, "$root/by_chart", "$root/source", 1, listOf("$root/chart"))
+
+        val sourceTaken =
+            pressChangingUatAfterFirstStep(withFirst("$root/s", Selection(dashboards = listOf("$root/by_source")))) {
+                nameTakenOnUat(Family.PIPELINE, source)
+            }
+        uatJdbc.execute("UPDATE pipelines SET name = '$root/source_other' WHERE name = '$root/source'")
+        uatJdbc.execute("UPDATE pipelines SET name = '$root/source' WHERE id = '$source'")
+        val chartTaken =
+            pressChangingUatAfterFirstStep(withFirst("$root/c", Selection(dashboards = listOf("$root/by_chart")))) {
+                nameTakenOnUat(Family.VISUALIZATION, chart)
+            }
+
+        assertAll(
+            { assertEquals(listOf("template", "dashboard"), sourceTaken.sent.map { it.family }) },
+            {
+                assertEquals(
+                    listOf(PIN_IDENTITY_MISMATCH, PIN_IDENTITY_MISMATCH),
+                    listOf(sourceTaken, chartTaken).map { refusalOf(it)["code"] },
+                )
+            },
+            {
+                assertEquals(
+                    listOf(source, chart),
+                    listOf(sourceTaken, chartTaken).map { (refusalOf(it)["details"] as Map<*, *>)["expected_id"] },
+                )
+            },
+            { assertEquals("0", uatJdbc.scalar("SELECT count(*)::text FROM dashboards WHERE id IN ('$bySource', '$byChart')")) },
+        )
+    }
+
+    /**
+     * A26 — a child release BELOW T whose content differs on uat (uat stores the child at 1 and 2, the same as dev's at 2;
+     * its 1 given other content, a REPOSITORY FIXTURE): planning compares only T's hash, so the parent calling the child
+     * at 1 is sent, and the receiver refuses it with `pipeline.import.version_conflict`; the parent is not saved.
+     */
+    @Test
+    @Order(193)
+    fun `A26 - identity under the guard - a child release below T whose content differs on uat - version_conflict, parent not saved`() {
+        val root = "test/w523/a26gb"
+        val child = fixtures.pipeline(portDev, devJdbc, "$root/child", fixtures.calculator("2026-06-14"))
+        fixtures.pipelineNext(portDev, devJdbc, "$root/child", fixtures.calculator("2026-06-15"))
+        press(pipelines = listOf("$root/child"))
+        uatJdbc.execute(
+            "UPDATE pipeline_versions SET body_hash = '$OTHER_HASH', body_json = jsonb_set(body_json, '{description}', " +
+                "'\"other content on uat\"') WHERE pipeline_id = '$child' AND version = 1",
+        )
+        val parent = fixtures.pipeline(portDev, devJdbc, "$root/parent", listOf(fixtures.runs("$root/child", 1)))
+        val before = uatTables()
+
+        val pressed = pressRefusedLate(pipelines = listOf("$root/parent"))
+
+        assertAll(
+            { assertEquals(listOf(Sent("pipeline", listOf("$root/parent" to 1))), pressed.sent, "planning let it through") },
+            { assertEquals(PIPELINE_CONFLICT, refusalOf(pressed)["code"]) },
+            { assertEquals("0", uatJdbc.scalar("SELECT count(*)::text FROM pipelines WHERE id = '$parent'")) },
+            { assertEquals(before, uatTables(), "uat byte-equal") },
+        )
+    }
+
+    /**
+     * A26 — a dashboard pinning chart 2 while both servers store the same chart 5 and differ at 2 (uat's 2 given other
+     * content, a REPOSITORY FIXTURE): `visualization.version.conflict`, never the pipeline's code; uat byte-equal (the
+     * dashboard and the audit rows as before).
+     */
+    @Test
+    @Order(194)
+    fun `A26 - identity under the guard - a dashboard pinning chart 2, both servers at chart 5, differing at 2 - the chart's conflict`() {
+        val root = "test/w523/a26gc"
+        chartWithReleases("$root/chart", CHART_FIVE)
+        fixtures.template(portDev, "$root/read.sql")
+        fixtures.pipeline(portDev, devJdbc, "$root/source", listOf(fixtures.reader(DATASOURCE, "$root/read.sql", 1)))
+        press(pipelines = listOf("$root/source"), visualizations = listOf("$root/chart"))
+        otherContentOnUat(Family.VISUALIZATION, "$root/chart", 2)
+        fixtures.dashboard(portDev, "$root/dash", "$root/source", 1, listOf("$root/chart"), chartVersion = 2)
+        val before = uatTables()
+
+        val pressed = press(dashboards = listOf("$root/dash"))
+
+        assertAll(
+            { assertEquals(listOf(Sent("dashboard", listOf("$root/dash" to 1))), pressed.sent) },
+            { assertEquals("visualization.version.conflict", refusalOf(pressed)["code"]) },
+            { assertEquals(before, uatTables(), "uat byte-equal: the dashboard and the audit rows as before") },
+        )
+    }
+
+    /**
+     * A26 — a dashboard whose pinned SET release differs on uat, and a chart whose pinned TEMPLATE release differs on uat
+     * (each stored on uat at 1 and 2, its 1 given other content, a REPOSITORY FIXTURE; each pinned at 1): each refused
+     * with its own family's conflict, `parameter.version.conflict` and `template.version.conflict`; uat byte-equal.
+     */
+    @Test
+    @Order(195)
+    fun `A26 - identity under the guard - a pinned set release and a pinned template release differ on uat - each family's conflict`() {
+        val root = "test/w523/a26gs"
+        fixtures.set(portDev, devJdbc, "$root/filters")
+        fixtures.setNext(portDev, devJdbc, "$root/filters", "APAC")
+        fixtures.template(portDev, "$root/read.sql")
+        fixtures.pipeline(portDev, devJdbc, "$root/source", listOf(fixtures.reader(DATASOURCE, "$root/read.sql", 1)))
+        fixtures.visualization(portDev, devJdbc, "$root/chart")
+        fixtures.shapeTemplate(portDev, "$root/shape.jsonata", "amount")
+        fixtures.shapeTemplate(portDev, "$root/shape.jsonata", "amount * 2")
+        press(
+            templates = listOf("$root/shape.jsonata"),
+            sets = listOf("$root/filters"),
+            pipelines = listOf("$root/source"),
+            visualizations = listOf("$root/chart"),
+        )
+        otherContentOnUat(Family.PARAMETER_SET, "$root/filters", 1)
+        otherContentOnUat(Family.TEMPLATE, "$root/shape.jsonata", 1)
+        fixtures.dashboard(portDev, "$root/dash", "$root/source", 1, listOf("$root/chart"), set = "$root/filters")
+        fixtures.chartOverShape(portDev, devJdbc, "$root/shaped", "$root/shape.jsonata", 1)
+        val before = uatTables()
+
+        val bySet = press(dashboards = listOf("$root/dash"))
+        val byTemplate = press(visualizations = listOf("$root/shaped"))
+
+        assertAll(
+            { assertEquals(listOf(Sent("dashboard", listOf("$root/dash" to 1))), bySet.sent) },
+            { assertEquals("parameter.version.conflict", refusalOf(bySet)["code"]) },
+            { assertEquals(listOf(Sent("visualization", listOf("$root/shaped" to 1))), byTemplate.sent) },
+            { assertEquals(TEMPLATE_CONFLICT, refusalOf(byTemplate)["code"]) },
+            { assertEquals(before, uatTables(), "uat byte-equal") },
+        )
+    }
+
+    /** The pipeline [name] released on dev at 1 and pressed: uat serves it at 1. Its id. */
+    private fun servedOnUat(name: String): String {
+        val id = fixtures.pipeline(portDev, devJdbc, name, fixtures.calculator("2026-06-13"))
+        press(pipelines = listOf(name))
+        return id
+    }
+
+    /** A dashboard's parts on dev and uat: its source (reading through a template) and a chart, pressed. Their ids. */
+    private fun boardPartsOnUat(root: String): Pair<String, String> {
+        fixtures.template(portDev, "$root/read.sql")
+        val source = fixtures.pipeline(portDev, devJdbc, "$root/source", listOf(fixtures.reader(DATASOURCE, "$root/read.sql", 1)))
+        val chart = fixtures.visualization(portDev, devJdbc, "$root/chart")
+        press(pipelines = listOf("$root/source"), visualizations = listOf("$root/chart"))
+        return source to chart
+    }
+
+    /** [selection] with a fresh template `<root>/first.sql` ticked too: its step goes first (templates rank first). */
+    private fun withFirst(
+        root: String,
+        selection: Selection,
+    ): Selection {
+        fixtures.template(portDev, "$root/first.sql")
+        return selection.copy(templates = selection.templates + "$root/first.sql")
+    }
+
+    /**
+     * A press of [selection] whose FIRST step's answer the relay holds (the receiver has answered) while [between] changes
+     * uat; then released: every later step is the sender's own bytes from the plan made before the change. The latch is
+     * released in a `finally` and awaited at most 30 s.
+     */
+    private fun pressChangingUatAfterFirstStep(
+        selection: Selection,
+        between: () -> Unit,
+    ): Press {
+        val release = CountDownLatch(1)
+        val held = CountDownLatch(1)
+        relay.held = held
+        relay.hold = release
+        try {
+            val running = CompletableFuture.supplyAsync { press(selection) }
+            check(held.await(HOLD_BOUND_SECONDS, TimeUnit.SECONDS)) { "the first step's answer never reached the relay" }
+            relay.hold = null
+            between()
+            release.countDown()
+            return running.get(HOLD_BOUND_SECONDS, TimeUnit.SECONDS)
+        } finally {
+            relay.hold = null
+            relay.held = null
+            release.countDown()
+        }
+    }
+
+    /**
+     * REPOSITORY FIXTURE — the name of uat's object [id] of [family] moved to ANOTHER id holding a RELEASED 1: the object
+     * renamed by SQL (`<name>_moved`), then its index row and release-1 row copied under a new id and the freed name.
+     * The other id.
+     */
+    private fun nameTakenOnUat(
+        family: Family,
+        id: String,
+    ): String {
+        val index = mapper.readTree(uatJdbc.scalar("SELECT row_to_json(o)::text FROM ${family.table} o WHERE o.id = '$id'")) as ObjectNode
+        val name = index.path("name").asText()
+        uatJdbc.execute("UPDATE ${family.table} SET name = '${name}_moved' WHERE id = '$id'")
+        val other = UUID.randomUUID().toString()
+        insertJson(uatJdbc, family.table, index.put("id", other).put("current_version", 1))
+        val release =
+            uatJdbc.scalar("SELECT row_to_json(v)::text FROM ${family.versions} v WHERE v.${family.fk} = '$id' AND v.version = 1")
+        insertJson(uatJdbc, family.versions, (mapper.readTree(release) as ObjectNode).put(family.fk, other))
+        return other
+    }
+
+    /** REPOSITORY FIXTURE — uat's release [version] of [family]'s [name] given other content: another hash. */
+    private fun otherContentOnUat(
+        family: Family,
+        name: String,
+        version: Int,
+    ) = uatJdbc.execute(
+        "UPDATE ${family.versions} SET body_hash = '$OTHER_HASH' WHERE version = $version AND ${family.fk} = " +
+            "(SELECT id FROM ${family.table} WHERE ${family.key} = '$name')",
+    )
+
+    /** The stopped step's refusal of a run (code, message, details). */
+    private fun refusalOf(pressed: Press): Map<*, *> = (pressed.tree["stopped"] as Map<*, *>)["refusal"] as Map<*, *>
+
+    /** uat's accepted audit rows that name the object [id]. */
+    private fun auditNaming(id: String): Int = auditRows().count { row -> row.path("objects").any { it.path("id").asText() == id } }
+
     // ------------------------------------------------------------------ E3's helpers
 
     /** `planned_steps`, `planned_releases`, the applied steps and `remaining_steps` of a run's tree. */
@@ -2726,6 +3023,8 @@ class PromotionTreeWalkE2eTest {
         private const val RELEASE_BUSY = "pipeline.release.busy"
         private const val NAME_HELD = "pipeline.promotion.name_held"
         private const val PIN_NAME_UNKNOWN = "pipeline.promotion.pin_name_unknown"
+        private const val PIN_IDENTITY_MISMATCH = "pipeline.promotion.pin_identity_mismatch"
+        private const val CHART_FIVE = 5
         private const val PIPELINE_DEPENDENCY_NOT_RELEASED = "pipeline.release.dependency_not_released"
         private const val HTTP_CLIENT_ERROR_LAST = 499
 
