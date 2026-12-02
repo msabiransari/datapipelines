@@ -45,6 +45,7 @@ import java.util.UUID
  * contract (§10.4 — "the receiver applies them in the order given and does not re-derive it"),
  * so it is the sender's test that has to pin it.
  */
+@Suppress("LargeClass") // one sender contract: the plan, the batch it builds and pushes, and what the reply makes it log
 class PromotionServiceTest {
     private val pipelines = mockk<PipelineRepository>()
     private val templates = mockk<TemplateRepository>()
@@ -689,7 +690,8 @@ class PromotionServiceTest {
             "event=pipeline.promotion.lake_warnings target=$TARGET_URL workspace=$workspace total=51 listed=1 rows=" +
             "[{\"family\":\"pipeline\",\"name\":\"lake_root\",\"version\":2,\"node_id\":\"n0\",\"datasource\":\"lake_main\"," +
             "\"written\":{\"catalog\":null,\"schema\":null,\"table\":\"ev\\nents\"}," +
-            "\"sender\":{\"namespace\":[\"north\"],\"table\":\"ev\\nents\"},\"target\":{\"namespace\":[\"south\"],\"table\":\"ev\\nents\"}}]"
+            "\"sender\":{\"namespace\":[\"north\"],\"table\":\"ev\\nents\"}," +
+            "\"target\":{\"namespace\":[\"south\"],\"table\":\"ev\\nents\"}}]"
         lines.single().contains('\n') shouldBe false
     }
 

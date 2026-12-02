@@ -270,6 +270,7 @@ class LakeReferenceIndexE2eTest {
 
     @Test
     @Order(11)
+    @Suppress("LongMethod") // one two-server story: release, re-pin, promote, then the reply, the audit and the log read together
     fun `#791 another namespace on the receiver lands and warns - the pinned child at its PIN, never its current version`() {
         val datasource = "lk791c_$RUN"
         lakeDatasourceOnBoth(
@@ -550,7 +551,8 @@ class LakeReferenceIndexE2eTest {
             rest(
                 "POST",
                 "/api/v1/datasources/$datasource/tables",
-                """{"namespace": ["$namespace"], "name": "$table", "format": "parquet", "location": "file://${eventsParquet.toAbsolutePath()}"}""",
+                """{"namespace": ["$namespace"], "name": "$table", "format": "parquet", """ +
+                    """"location": "file://${eventsParquet.toAbsolutePath()}"}""",
                 target = target,
             )
         withClue("$namespace.$table must register on $datasource: $body") { status shouldBe 201 }

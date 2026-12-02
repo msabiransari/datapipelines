@@ -248,8 +248,11 @@ object PromotionWire {
     @JsonIgnoreProperties(ignoreUnknown = true)
     data class LakeIdentity(
         /** A `null` segment is a binding refusal (`reason` `missing`), never a null the comparison would trip over. */
-        @field:JsonProperty("namespace") @get:JsonProperty("namespace") @param:JsonProperty("namespace")
-        @field:JsonSetter(contentNulls = Nulls.FAIL) @param:JsonSetter(contentNulls = Nulls.FAIL)
+        @field:JsonProperty("namespace")
+        @get:JsonProperty("namespace")
+        @param:JsonProperty("namespace")
+        @field:JsonSetter(contentNulls = Nulls.FAIL)
+        @param:JsonSetter(contentNulls = Nulls.FAIL)
         val namespace: List<String>,
         @field:JsonProperty("table") @get:JsonProperty("table") @param:JsonProperty("table")
         val table: String,
