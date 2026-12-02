@@ -8,17 +8,27 @@ import com.fasterxml.jackson.databind.JsonNode
  * The receiver's promotion-time lake check (#778, slice D-E; dp-lake design record §7 (1), versioning §10.5): after a
  * batch's pipelines and parameter sets LANDED — inside the batch's one transaction, so the import-time scan
  * ([LakeReferenceScanService], through the release seam) has just indexed each of them against THIS deployment's
- * registry — every resolved reference of every landed version is asked [LakeTableAvailability]; any table not available
- * refuses the WHOLE batch with `pipeline.promotion.lake_table_unavailable` (409), reported once, and the transaction
- * rolls back: the receiver is left byte-unchanged.
+ * registry — every reference of every landed version is judged; one this deployment cannot serve refuses the WHOLE
+ * batch with `pipeline.promotion.lake_table_unavailable` (409), reported once, and the transaction rolls back: the
+ * receiver is left byte-unchanged.
  *
- * What it cannot see it admits (slice D-F, the owner's 2026-11-02 ratification): an unresolved position, a PARTIAL
- * version's unrendered branches and an UNSCANNABLE site write no resolved row, and the runtime gate
- * (`datasource.lake.table_unavailable`) stays the defence for them.
+ * Two kinds of position cannot be served (#791, the owner's ruling option C, 2026-11-12, slice §7 erratum): a RESOLVED
+ * reference whose table [LakeTableAvailability] does not answer available (state `absent`), and an UNRESOLVED BARE
+ * name — written with neither catalog nor schema — that this deployment's registry for its datasource cannot resolve
+ * because it holds no namespace or several (state [STATE_UNRESOLVED]). What it cannot see it still admits: an unresolved
+ * name that WRITES a catalog and a schema (a datasource whose default catalog is not derivable, #790: recorded
+ * unresolved "with no error"), a PARTIAL version's unrendered branches and an UNSCANNABLE site write no row the check
+ * can judge, and the runtime gate (`datasource.lake.table_unavailable`) stays the defence for them.
  *
- * The refusal names only what the promoter already sees: their own content's names, versions and node or selector ids,
- * the datasource NAME and the table's dotted name. `target` is not set here — the sender's relay supplies it
- * (`PromotionTargetClient` overlays the receiver's details on its own `target`).
+ * After the refusal has passed, [compareResolutions] reports — never refuses — the positions both sides resolved to
+ * different tables (#791 §B). It starts from the receiver's own index rows of the versions THIS push landed in the
+ * workspace the push names; the sender's list is a lookup table read for equality only, never stored, never logged,
+ * never part of SQL. A sender row for another workspace's content, or for a version this push did not land, matches
+ * nothing and discloses nothing.
+ *
+ * The refusal and the warnings name only what the promoter already sees: their own content's names, versions and node
+ * or selector ids, the datasource NAME and table names — never SQL text, never a parser message. `target` is not set
+ * here — the sender's relay supplies it (`PromotionTargetClient` overlays the receiver's details on its own `target`).
  */
 class LakePromotionCheck(
     private val index: LakeReferenceIndexRepository,
@@ -31,29 +41,90 @@ class LakePromotionCheck(
         val name: String,
     )
 
-    /** Throws the catalogued refusal when any [landed] version reads an unavailable lake table. */
+    /**
+     * One position the SENDER resolved — a row of the request's `lake_references`, as plain values. [resolved] is built
+     * only after the receiver's structural check has refused an empty namespace, so it is always a valid identity.
+     */
+    data class SenderResolution(
+        val family: String,
+        val name: String,
+        val version: Int,
+        val nodeId: String?,
+        val selector: String?,
+        val datasource: String,
+        val writtenCatalog: String?,
+        val writtenSchema: String?,
+        val writtenTable: String,
+        val resolved: LakeTableIdentity,
+    )
+
+    /** One position both sides resolved to different tables: the receiver's row, the sender's identity, the receiver's. */
+    data class ResolutionWarning(
+        val family: String,
+        val name: String,
+        val version: Int,
+        val nodeId: String?,
+        val selector: String?,
+        val datasource: String,
+        val writtenCatalog: String?,
+        val writtenSchema: String?,
+        val writtenTable: String,
+        val sender: LakeTableIdentity,
+        val target: LakeTableIdentity,
+    )
+
+    /** [total] is EXACT; [rows] are its first `maxReported`, in the order of the landed versions, then `ordinal`. */
+    data class ResolutionComparison(
+        val total: Int,
+        val rows: List<ResolutionWarning>,
+    )
+
+    /** Throws the catalogued refusal when any [landed] version reads a lake table name this deployment cannot serve. */
     fun refuseUnavailable(
         landed: List<Landed>,
         routes: PromotionRoutes,
     ) {
         val unavailable =
             landed.flatMap { entry ->
-                index
-                    .references(entry.version)
-                    .mapNotNull { reference -> reference.resolved?.let { reference to it } }
-                    .distinctBy { (reference, table) -> Triple(reference.site, reference.datasourceName, table.dotted.lowercase()) }
-                    .mapNotNull { (reference, table) ->
-                        val state = availability.stateOf(reference.datasourceName, table)
-                        if (state.available) null else row(entry, reference, table, state, routes)
+                val seen = HashSet<Pair<String, Any>>()
+                // One pass in the index's order, so absent and unresolved rows share that one order.
+                index.references(entry.version).mapNotNull { reference ->
+                    val resolved = reference.resolved
+                    when {
+                        resolved != null -> {
+                            if (!seen.add(
+                                    reference.site to Triple(reference.datasourceName, STATE_RESOLVED_KEY, resolved.dotted.lowercase()),
+                                )
+                            ) {
+                                null
+                            } else {
+                                val state = availability.stateOf(reference.datasourceName, resolved)
+                                if (state.available) null else row(entry, reference, resolved.dotted, state.wire, routes)
+                            }
+                        }
+
+                        reference.writtenCatalog == null && reference.writtenSchema == null -> {
+                            val key =
+                                reference.site to Triple(reference.datasourceName, STATE_UNRESOLVED, reference.writtenTable.lowercase())
+                            if (seen.add(key)) row(entry, reference, reference.writtenTable, STATE_UNRESOLVED, routes) else null
+                        }
+
+                        else -> {
+                            null
+                        }
                     }
+                }
             }
         if (unavailable.isEmpty()) return
         val tables = unavailable.map { it["table"] }.distinct()
         throw DatapipelinesException(
             PipelineErrorCodes.Versioning.PROMOTION_LAKE_TABLE_UNAVAILABLE,
-            "The batch reads ${tables.size} lake table(s) this deployment has not registered " +
+            "The batch reads ${tables.size} lake table name(s) this deployment cannot serve " +
                 "(${tables.take(MAX_NAMED_IN_MESSAGE).joinToString(", ")}${if (tables.size > MAX_NAMED_IN_MESSAGE) ", …" else ""}). " +
-                "Register them on this deployment first; nothing was applied.",
+                "State absent: the table is not registered here; register it. " +
+                "State unresolved: the name is written without a namespace and this deployment's registry for that " +
+                "datasource does not hold exactly one; register the table if that registry is empty, otherwise release a " +
+                "version that writes the namespace. Nothing was applied.",
             mapOf(
                 "unavailable" to unavailable.take(maxReported),
                 "unavailable_truncated" to (unavailable.size > maxReported),
@@ -61,11 +132,102 @@ class LakePromotionCheck(
         )
     }
 
+    /**
+     * #791 §B — the positions of the [landed] versions that the sender resolved to a different table than this
+     * deployment did. Built FROM THE RECEIVER'S ROWS: each landed version's resolved references, distinct by position
+     * key (family, name, version, site, datasource, the written catalog, schema and table — strings exact, `null`
+     * equal to `null`), the first by `ordinal` winning. A key is a warning when [sender] holds at least one row with
+     * that key and none of its identities is [LakeTableIdentity.sameAs] the receiver's; the warning carries the FIRST
+     * sender identity for the key, in request order. A sender row whose key matches no receiver row has no effect, and
+     * so has one of a family this receiver does not scan or with both or neither site member (a later sender may add
+     * either). Call it only after [refuseUnavailable] has passed: local unavailability wins.
+     */
+    fun compareResolutions(
+        landed: List<Landed>,
+        sender: List<SenderResolution>,
+    ): ResolutionComparison {
+        val senderByKey = LinkedHashMap<PositionKey, MutableList<LakeTableIdentity>>()
+        sender
+            .filter { it.family in COMPARED_FAMILIES && (it.nodeId == null) != (it.selector == null) }
+            .forEach { row ->
+                val key =
+                    PositionKey(
+                        row.family,
+                        row.name,
+                        row.version,
+                        row.nodeId,
+                        row.selector,
+                        row.datasource,
+                        row.writtenCatalog,
+                        row.writtenSchema,
+                        row.writtenTable,
+                    )
+                senderByKey.getOrPut(key) { ArrayList() } += row.resolved
+            }
+        val warnings =
+            landed.flatMap { entry ->
+                index
+                    .references(entry.version)
+                    .sortedBy { it.ordinal }
+                    .mapNotNull { reference -> reference.resolved?.let { reference to it } }
+                    .distinctBy { (reference, _) -> keyOf(entry, reference) }
+                    .mapNotNull { (reference, target) ->
+                        val senders = senderByKey[keyOf(entry, reference)] ?: return@mapNotNull null
+                        if (senders.any { it.sameAs(target) }) {
+                            null
+                        } else {
+                            ResolutionWarning(
+                                family = entry.version.family.wire,
+                                name = entry.name,
+                                version = entry.version.version,
+                                nodeId = reference.nodeId,
+                                selector = reference.selector,
+                                datasource = reference.datasourceName,
+                                writtenCatalog = reference.writtenCatalog,
+                                writtenSchema = reference.writtenSchema,
+                                writtenTable = reference.writtenTable,
+                                sender = senders.first(),
+                                target = target,
+                            )
+                        }
+                    }
+            }
+        return ResolutionComparison(total = warnings.size, rows = warnings.take(maxReported))
+    }
+
+    /** The position key of §B: the members two deployments name a position by, compared exactly. */
+    private data class PositionKey(
+        val family: String,
+        val name: String,
+        val version: Int,
+        val nodeId: String?,
+        val selector: String?,
+        val datasource: String,
+        val writtenCatalog: String?,
+        val writtenSchema: String?,
+        val writtenTable: String,
+    )
+
+    private fun keyOf(
+        entry: Landed,
+        reference: LakeTableReference,
+    ) = PositionKey(
+        entry.version.family.wire,
+        entry.name,
+        entry.version.version,
+        reference.nodeId,
+        reference.selector,
+        reference.datasourceName,
+        reference.writtenCatalog,
+        reference.writtenSchema,
+        reference.writtenTable,
+    )
+
     private fun row(
         entry: Landed,
         reference: LakeTableReference,
-        table: LakeTableIdentity,
-        state: LakeTableState,
+        table: String,
+        state: String,
         routes: PromotionRoutes,
     ): Map<String, Any?> =
         buildMap {
@@ -75,15 +237,25 @@ class LakePromotionCheck(
             reference.nodeId?.let { put("node_id", it) }
             reference.selector?.let { put("selector", it) }
             put("datasource", reference.datasourceName)
-            put("table", table.dotted)
-            put("state", state.wire)
+            put("table", table)
+            put("state", state)
             put("via", routes.pathsTo(entry.version.family.wire, entry.name, entry.version.version))
         }
 
     companion object {
         /** `details.unavailable` is bounded; `unavailable_truncated` says when it was cut. */
         const val DEFAULT_MAX_REPORTED = 50
+
+        /**
+         * #791 — the `state` of a bare name this deployment's registry cannot resolve (none or several namespaces). The
+         * check's own word: [LakeTableAvailability] is asked about resolved tables only and never answers it.
+         */
+        const val STATE_UNRESOLVED = "unresolved"
+        private const val STATE_RESOLVED_KEY = "resolved"
         private const val MAX_NAMED_IN_MESSAGE = 5
+
+        /** The families the index scans, by wire word; a sender row of another family is a position this receiver does not know. */
+        private val COMPARED_FAMILIES = SCANNED_FAMILIES.map { it.wire }.toSet()
     }
 }
 
