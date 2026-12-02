@@ -287,7 +287,11 @@ class PromotionConfiguration {
         dashboardKeyBindings: co.datapipelines.application.dashboards.DashboardKeyBindingRepository,
     ): PromotableViews = PromotableViews(storedReleases, client, dashboards, dashboardKeyBindings)
 
-    /** #523 (§B) — the planner's reads of this server for one press: names, RELEASED numbers, one release's raw tree. */
+    /**
+     * #523 (§B) — the planner's reads of this server for one press: names, RELEASED numbers, one release's raw tree. The
+     * two reads outside the walk run as the walk's do (R1 (1)): the planning transaction on `metadataTransactionManager`,
+     * the ONE statement ceiling, each statement bounded by `statement-timeout-seconds` and the press's time left.
+     */
     @Bean
     @Suppress("LongParameterList") // a DI factory's arity is the container's business
     fun promotionSourceReads(
@@ -298,7 +302,24 @@ class PromotionConfiguration {
         parameterSets: co.datapipelines.parameters.ParameterSetRepository,
         visualizations: co.datapipelines.visualization.VisualizationRepository,
         dashboards: co.datapipelines.visualization.DashboardRepository,
-    ): PromotionSourceReads = PromotionSourceReads(storedReleases, walk, pipelines, templates, parameterSets, visualizations, dashboards)
+        ceiling: co.datapipelines.application.dependencies.PostgresStatementCeiling,
+        metadataTransactionManager: PlatformTransactionManager,
+        releaseDependencies: ReleaseDependencyProperties,
+    ): PromotionSourceReads =
+        PromotionSourceReads(
+            storedReleases,
+            walk,
+            pipelines,
+            templates,
+            parameterSets,
+            visualizations,
+            dashboards,
+            ceiling = ceiling,
+            transactions =
+                co.datapipelines.application.dependencies.ReleasePlanningWalk
+                    .planningTransaction(metadataTransactionManager),
+            statementLimit = releaseDependencies.toPlanningLimits().statementTimeout,
+        )
 
     /** #523 (§C) — each planned release as the step entry the receiver reads, `pins` included. */
     @Bean

@@ -1,7 +1,10 @@
 package co.datapipelines.web.pipelines
 
 import co.datapipelines.application.dependencies.ReleasePlanningWalk
+import co.datapipelines.application.dependencies.StatementBoundReached
+import co.datapipelines.application.dependencies.StatementCeiling
 import co.datapipelines.dependencies.Deadline
+import co.datapipelines.dependencies.DeadlineExceeded
 import co.datapipelines.dependencies.FamilyKey
 import co.datapipelines.dependencies.GraphSnapshot
 import co.datapipelines.parameters.ParameterSetRepository
@@ -19,13 +22,25 @@ import co.datapipelines.web.visualizations.DashboardPromotion
 import co.datapipelines.web.visualizations.VisualizationPromotion
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.node.ObjectNode
+import org.springframework.transaction.support.TransactionOperations
+import java.time.Duration
 import java.util.UUID
 
 /**
  * #523 (§B, §C) — what the SENDER reads of itself for one press: the planner's [PromotionSource] (whether a name exists,
  * the RELEASED numbers of an object, the raw tree of one exact release through [ReleasePlanningWalk.snapshot] with the
  * caller's authority), over the stored-release read and the family repositories.
+ *
+ * ## Every read is bounded by the press's deadline (R1 (1), R11)
+ * The walk bounds its own statements. [PromotionSource.exists] and [PromotionSource.releases] are reads of their own, and
+ * the planner's LAST data read is often one of them (the RELEASED numbers of a pinned object the walk just reached). Each
+ * runs in its own planning transaction ([transactions]) under the [ceiling], every statement bounded by the smaller of
+ * [statementLimit] and the press's time left, read when the statement starts — so a read blocked on the database ends at
+ * the press's deadline and not when the lock is released. A read the press's deadline ended is [DeadlineExceeded] (the
+ * planner's `plan_limit_exceeded`); one the statement limit ended first is the family's `metadata_unavailable`, as the
+ * walk answers for its own bound. The defaults run a read unbounded and outside any transaction: hand-built unit tests.
  */
+@Suppress("LongParameterList") // the five family repositories and the three bounds of a read
 class PromotionSourceReads(
     private val storedReleases: PromotionStoredReleases,
     private val walk: ReleasePlanningWalk,
@@ -34,6 +49,9 @@ class PromotionSourceReads(
     private val parameterSets: ParameterSetRepository,
     private val visualizations: VisualizationRepository,
     private val dashboards: DashboardRepository,
+    private val ceiling: StatementCeiling = StatementCeiling.NONE,
+    private val transactions: TransactionOperations = TransactionOperations.withoutTransaction(),
+    private val statementLimit: Duration? = null,
 ) {
     /** The source of ONE press in [workspaceId], walked as [actor] (`Authority.Member`). */
     fun forPress(
@@ -46,13 +64,15 @@ class PromotionSourceReads(
                 name: String,
                 deadline: Deadline,
             ): Boolean =
-                when (family) {
-                    FamilyKey.TEMPLATE -> templates.existsId(workspaceId, name)
-                    FamilyKey.PARAMETER_SET -> parameterSets.findRecordByName(workspaceId, name) != null
-                    FamilyKey.PIPELINE -> pipelines.findByNameAnyStatus(workspaceId, name) != null
-                    FamilyKey.VISUALIZATION -> visualizations.findRecordByName(workspaceId, name) != null
-                    FamilyKey.DASHBOARD -> dashboards.findRecordByName(workspaceId, name) != null
-                    else -> throw IllegalArgumentException("not a level-1 promotion family: $family")
+                bounded(family, deadline) {
+                    when (family) {
+                        FamilyKey.TEMPLATE -> templates.existsId(workspaceId, name)
+                        FamilyKey.PARAMETER_SET -> parameterSets.findRecordByName(workspaceId, name) != null
+                        FamilyKey.PIPELINE -> pipelines.findByNameAnyStatus(workspaceId, name) != null
+                        FamilyKey.VISUALIZATION -> visualizations.findRecordByName(workspaceId, name) != null
+                        FamilyKey.DASHBOARD -> dashboards.findRecordByName(workspaceId, name) != null
+                        else -> throw IllegalArgumentException("not a level-1 promotion family: $family")
+                    }
                 }
 
             override fun releases(
@@ -60,7 +80,9 @@ class PromotionSourceReads(
                 id: String,
                 deadline: Deadline,
             ): List<SourceRelease> =
-                storedReleases.releases(workspaceId, family, id).map { SourceRelease(it.version, it.bodyHash, it.name) }
+                bounded(family, deadline) {
+                    storedReleases.releases(workspaceId, family, id).map { SourceRelease(it.version, it.bodyHash, it.name) }
+                }
 
             override fun snapshot(
                 family: FamilyKey,
@@ -70,6 +92,37 @@ class PromotionSourceReads(
             ): GraphSnapshot =
                 walk.snapshot(ReleaseNodeIdentity(workspaceId, PromotionFamilies.releaseFamily(family), key, version), actor, deadline)
         }
+
+    /**
+     * One planner read of [family] under the press's [deadline] (see the class KDoc): refused before it starts when the
+     * deadline is spent, run in its own planning transaction under the ceiling, and refused after it when the deadline
+     * ran out while it ran — a result read past the deadline is never returned.
+     */
+    @Suppress("ThrowsCount") // spent before, cancelled in flight, spent after: the three endings by time
+    private fun <T : Any> bounded(
+        family: FamilyKey,
+        deadline: Deadline,
+        read: () -> T,
+    ): T {
+        if (deadline.expired()) throw DeadlineExceeded(family)
+        val bound = statementLimit?.let(deadline::withStatementLimit) ?: deadline
+        val value =
+            try {
+                checkNotNull(transactions.execute { ceiling.within(bound::statementBound, read) }) { "a planner read answers a value" }
+            } catch (reached: StatementBoundReached) {
+                val ended = DeadlineExceeded(family).apply { initCause(reached) }
+                throw if (deadline.expired()) {
+                    ended
+                } else {
+                    ReleasePlanningWalk.metadataUnavailable(
+                        PromotionFamilies.releaseFamily(family),
+                        ended,
+                    )
+                }
+            }
+        if (deadline.expired()) throw DeadlineExceeded(family)
+        return value
+    }
 }
 
 /**

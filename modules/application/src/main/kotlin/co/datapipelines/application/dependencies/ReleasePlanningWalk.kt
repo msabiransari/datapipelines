@@ -15,6 +15,7 @@ import co.datapipelines.dependencies.ReadIsolation
 import co.datapipelines.dependencies.ResolveContext
 import co.datapipelines.pipeline.release.ReleaseBounds
 import co.datapipelines.pipeline.release.ReleaseClosure
+import co.datapipelines.pipeline.release.ReleaseFamily
 import co.datapipelines.pipeline.release.ReleaseNodeIdentity
 import co.datapipelines.pipeline.release.ReleasePrerequisite
 import co.datapipelines.pipeline.release.ReleaseRefusal
@@ -247,9 +248,18 @@ class ReleasePlanningWalk(
         fun metadataUnavailable(
             root: ReleaseNodeIdentity,
             cause: DeadlineExceeded,
+        ): DatapipelinesException = metadataUnavailable(root.family, cause)
+
+        /**
+         * The same refusal for a planning read of [family] outside a walk (#523 R1 (1): the promotion planner's reads of
+         * an object's RELEASED numbers and of a name), when a statement bound ended it and the caller's deadline did not.
+         */
+        fun metadataUnavailable(
+            family: ReleaseFamily,
+            cause: DeadlineExceeded,
         ): DatapipelinesException =
             DatapipelinesException(
-                code = root.family.code(ReleaseRefusal.METADATA_UNAVAILABLE),
+                code = family.code(ReleaseRefusal.METADATA_UNAVAILABLE),
                 message = "The release plan couldn't be read in time. Nothing was released; try again in a moment.",
                 details = emptyMap(),
                 cause = cause,
