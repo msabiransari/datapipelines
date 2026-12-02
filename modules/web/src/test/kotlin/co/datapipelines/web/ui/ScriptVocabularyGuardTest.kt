@@ -243,6 +243,11 @@ class ScriptVocabularyGuardTest {
                     "#523 — the chart family's port reads a chart body's `transform.template` pin through its release provider",
                 ),
                 Triple(
+                    Regex("integration/PromotionStepReceiveIntegrationTest\\.kt$"),
+                    Regex("putObject\\(\"transform\"\\)"),
+                    "#523 A26 — a hand-made chart entry writes the visualization block's wire key, the template it pins",
+                ),
+                Triple(
                     Regex("ui/ScriptVocabularyGuardTest\\.kt$"),
                     Regex("transform", setOf(IGNORE_CASE)),
                     "the guard itself names every sense it protects",
