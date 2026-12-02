@@ -1,0 +1,125 @@
+package co.datapipelines.pipeline.release
+
+import java.sql.ResultSet
+
+/**
+ * #523 (promotion-tree-walk R10, §A) — one object that stores at least one RELEASED version, as ONE grouped read per
+ * family returns it. The same row serves two roles: on a target it is a row of the inventory's `stored_releases`; on a
+ * source it is the SOURCE PROJECTION the listing and the planner read (N, the current name, the identity, the pointer
+ * word). It carries more than the wire writes: [displayName], which the page shows.
+ *
+ * [id] is the object's promotion identity — a template's NAME (its internal UUID never leaves its server), every other
+ * family's UUID as text. [newestVersion] is the highest RELEASED number and [newestHash] its stored hash. [pointer] is
+ * one of [POINTER_RELEASE], [POINTER_OTHER], [POINTER_NONE]; [currentVersion] is the served release, set only when the
+ * pointer names a RELEASED version.
+ */
+data class StoredReleaseRow(
+    val id: String,
+    val name: String,
+    val displayName: String?,
+    val newestVersion: Int,
+    val newestHash: String,
+    val pointer: String,
+    val currentVersion: Int?,
+) {
+    companion object {
+        /** The pointer names a RELEASED version: the object serves a release. */
+        const val POINTER_RELEASE = "release"
+
+        /** The pointer names a version that is not RELEASED (a draft, under development posture). */
+        const val POINTER_OTHER = "other"
+
+        /** The object has no pointer. */
+        const val POINTER_NONE = "none"
+
+        /** Orders rows by [id] as UTF-8 bytes (R10: the wire's order), whatever the database's collation. */
+        val BY_ID_BYTES: Comparator<StoredReleaseRow> = Comparator { a, b -> Utf8Bytes.compare(a.id, b.id) }
+    }
+}
+
+/** #523 — one RELEASED version of one object, as the planner lists them: its number, stored hash and the name it bears. */
+data class StoredReleaseVersion(
+    val version: Int,
+    val bodyHash: String,
+    val name: String,
+)
+
+/** Compares two strings by their UTF-8 bytes, unsigned — the one byte order promotion uses for names and ids. */
+object Utf8Bytes : Comparator<String> {
+    override fun compare(
+        a: String,
+        b: String,
+    ): Int = java.util.Arrays.compareUnsigned(a.toByteArray(Charsets.UTF_8), b.toByteArray(Charsets.UTF_8))
+}
+
+/**
+ * #523 — the two statements of the stored-release read, written once for the five families. A family hands its index
+ * table, its version table, the version table's foreign key, the expression of its promotion identity over the index
+ * row `s` and the expression of a release's own name over the version row `v`.
+ *
+ * The grouped read is ONE statement whatever the number of objects: a lateral pick of the highest RELEASED version and a
+ * left join on the pointed version for the pointer word. A row exists only for an object with a RELEASED version, so a
+ * purged or never-released object has none. Rows come back unordered; [rows] orders them by id bytes.
+ */
+class StoredReleaseSql(
+    index: String,
+    versions: String,
+    fk: String,
+    idExpr: String,
+    releaseNameExpr: String,
+    idPredicate: String,
+) {
+    val grouped: String =
+        """
+        SELECT $idExpr AS promotion_id, s.name, s.display_name, r.version AS newest_version, r.body_hash AS newest_hash,
+               s.current_version, c.status AS current_status
+          FROM $index s
+          JOIN LATERAL (SELECT v.version, v.body_hash
+                          FROM $versions v
+                         WHERE v.$fk = s.id AND v.status = 'RELEASED'
+                         ORDER BY v.version DESC
+                         LIMIT 1) r ON TRUE
+          LEFT JOIN $versions c ON c.$fk = s.id AND c.version = s.current_version
+         WHERE s.workspace_id = :workspaceId
+        """.trimIndent()
+
+    /** The RELEASED numbers of ONE object (`:workspaceId`, `:id` as [idPredicate] reads it), ascending. */
+    val releasesOfOne: String =
+        """
+        SELECT v.version, v.body_hash, $releaseNameExpr AS release_name
+          FROM $versions v
+          JOIN $index s ON s.id = v.$fk
+         WHERE s.workspace_id = :workspaceId AND $idPredicate AND v.status = 'RELEASED'
+         ORDER BY v.version
+        """.trimIndent()
+
+    companion object {
+        /** Maps one row of [grouped]. */
+        fun row(rs: ResultSet): StoredReleaseRow {
+            val current = rs.getObject("current_version") as Number?
+            val status = rs.getString("current_status")
+            val pointer =
+                when {
+                    current == null -> StoredReleaseRow.POINTER_NONE
+                    status == "RELEASED" -> StoredReleaseRow.POINTER_RELEASE
+                    else -> StoredReleaseRow.POINTER_OTHER
+                }
+            return StoredReleaseRow(
+                id = rs.getString("promotion_id"),
+                name = rs.getString("name"),
+                displayName = rs.getString("display_name"),
+                newestVersion = rs.getInt("newest_version"),
+                newestHash = rs.getString("newest_hash"),
+                pointer = pointer,
+                currentVersion = if (pointer == StoredReleaseRow.POINTER_RELEASE) current?.toInt() else null,
+            )
+        }
+
+        /** Maps one row of [releasesOfOne]. */
+        fun release(rs: ResultSet): StoredReleaseVersion =
+            StoredReleaseVersion(rs.getInt("version"), rs.getString("body_hash"), rs.getString("release_name"))
+
+        /** The rows in R10's order: by id as UTF-8 bytes. */
+        fun rows(unordered: List<StoredReleaseRow>): List<StoredReleaseRow> = unordered.sortedWith(StoredReleaseRow.BY_ID_BYTES)
+    }
+}

@@ -443,8 +443,11 @@ class ApiErrorCatalogSpecDriftTest {
          *
          * 540 → 539 with #1153: §13.14 retires `endpoint.promotion.key_missing` (409) — a promotion
          * carries no key name — its constant, catalog row and document row removed in the SAME commit.
+         *
+         * 539 → 542 with #523 (promotion-tree-walk): §13.13 gains nine `pipeline.promotion.*` codes and §13.9, §13.13,
+         * §13.14, §13.20, §13.22 and §13.23 each lose the promotion peer's full-closure refusal (six rows): 9 − 6 = 3.
          */
-        const val SECTION_13_ROW_COUNT = 539
+        const val SECTION_13_ROW_COUNT = 542
 
         /**
          * §12's distinct validation codes.

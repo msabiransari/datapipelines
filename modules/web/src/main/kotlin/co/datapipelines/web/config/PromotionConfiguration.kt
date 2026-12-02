@@ -13,6 +13,7 @@ import co.datapipelines.web.pipelines.PromotableViews
 import co.datapipelines.web.pipelines.PromotionInventoryService
 import co.datapipelines.web.pipelines.PromotionReceiveService
 import co.datapipelines.web.pipelines.PromotionService
+import co.datapipelines.web.pipelines.PromotionStoredReleases
 import co.datapipelines.web.pipelines.PromotionTargetClient
 import co.datapipelines.web.templates.TemplateImportService
 import io.micrometer.core.instrument.MeterRegistry
@@ -53,6 +54,8 @@ class PromotionConfiguration {
         // #10 L1c — the two transfer families' current releases.
         visualizations: co.datapipelines.visualization.VisualizationService,
         dashboards: co.datapipelines.visualization.DashboardService,
+        // #523 — the stored-release read (`stored_releases`), the same reader the sender projects its source with.
+        storedReleases: PromotionStoredReleases,
     ): PromotionInventoryService =
         PromotionInventoryService(
             workspaces,
@@ -64,7 +67,21 @@ class PromotionConfiguration {
             parameterSets = repository,
             visualizations,
             dashboards,
+            storedReleases,
         )
+
+    /**
+     * #523 (promotion-tree-walk R10, §A, §E) — the five grouped stored-release reads: the target's `stored_releases` and
+     * the source projection the listing, the lens and the planner read. ONE bean for both roles.
+     */
+    @Bean
+    fun promotionStoredReleases(
+        pipelines: PipelineRepository,
+        templates: TemplateRepository,
+        parameterSets: co.datapipelines.parameters.ParameterSetRepository,
+        visualizations: co.datapipelines.visualization.VisualizationRepository,
+        dashboards: co.datapipelines.visualization.DashboardRepository,
+    ): PromotionStoredReleases = PromotionStoredReleases(pipelines, templates, parameterSets, visualizations, dashboards)
 
     /**
      * The receiver. Its `TransactionTemplate` is built over the injected

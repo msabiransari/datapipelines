@@ -9,6 +9,9 @@ import co.datapipelines.pipeline.inverse.InverseRow
 import co.datapipelines.pipeline.inverse.InverseScope
 import co.datapipelines.pipeline.inverse.InverseSql
 import co.datapipelines.pipeline.release.RaceSavepoint
+import co.datapipelines.pipeline.release.StoredReleaseRow
+import co.datapipelines.pipeline.release.StoredReleaseSql
+import co.datapipelines.pipeline.release.StoredReleaseVersion
 import co.datapipelines.typesystem.DatapipelinesException
 import com.fasterxml.jackson.databind.JsonNode
 import org.springframework.dao.DuplicateKeyException
@@ -319,6 +322,23 @@ open class ArtifactRepository<B : Any>(
                 status = PipelineVersionStatus.fromWire(rs.getString("status")),
             )
         }
+
+    /**
+     * #523 (promotion-tree-walk R10, §A) — the stored-release read: one row per artifact of this kind with at least one RELEASED version
+     * (identity, name, display name, the highest RELEASED number and hash, the pointer word), ONE statement whatever the
+     * number of objects. On a target it fills the inventory's `stored_releases`; on a source it is the source projection.
+     */
+    fun findStoredReleases(workspaceId: UUID): List<StoredReleaseRow> =
+        StoredReleaseSql.rows(
+            jdbc.query(sql.storedReleases.grouped, mapOf("workspaceId" to workspaceId)) { rs, _ -> StoredReleaseSql.row(rs) },
+        )
+
+    /** #523 — the RELEASED numbers of one artifact of this kind, ascending, each with its stored hash and the name it bears (§B). */
+    fun findReleasedVersions(
+        workspaceId: UUID,
+        id: UUID,
+    ): List<StoredReleaseVersion> =
+        jdbc.query(sql.storedReleases.releasesOfOne, mapOf("workspaceId" to workspaceId, "id" to id)) { rs, _ -> StoredReleaseSql.release(rs) }
 
     /** The hash the database would store for [body] — the import's recompute guard (versioning §9.2). */
     fun computeBodyHash(body: B): String =

@@ -6,6 +6,9 @@ import co.datapipelines.pipeline.inverse.InverseScope
 import co.datapipelines.pipeline.inverse.InverseSql
 import co.datapipelines.pipeline.inverse.PipelinePinRows
 import co.datapipelines.pipeline.release.RaceSavepoint
+import co.datapipelines.pipeline.release.StoredReleaseRow
+import co.datapipelines.pipeline.release.StoredReleaseSql
+import co.datapipelines.pipeline.release.StoredReleaseVersion
 import co.datapipelines.typesystem.DatapipelinesException
 import org.springframework.dao.DuplicateKeyException
 import org.springframework.jdbc.core.RowMapper
@@ -670,6 +673,23 @@ class PipelineRepository(
                 status = PipelineVersionStatus.fromWire(rs.getString("status")),
             )
         }
+
+    /**
+     * #523 (promotion-tree-walk R10, §A) — the stored-release read: one row per pipeline with at least one RELEASED version
+     * (identity, name, display name, the highest RELEASED number and hash, the pointer word), ONE statement whatever the
+     * number of objects. On a target it fills the inventory's `stored_releases`; on a source it is the source projection.
+     */
+    fun findStoredReleases(workspaceId: UUID): List<StoredReleaseRow> =
+        StoredReleaseSql.rows(
+            jdbc.query(STORED_RELEASES.grouped, mapOf("workspaceId" to workspaceId)) { rs, _ -> StoredReleaseSql.row(rs) },
+        )
+
+    /** #523 — the RELEASED numbers of one pipeline, ascending, each with its stored hash and the name it bears (§B). */
+    fun findReleasedVersions(
+        workspaceId: UUID,
+        id: UUID,
+    ): List<StoredReleaseVersion> =
+        jdbc.query(STORED_RELEASES.releasesOfOne, mapOf("workspaceId" to workspaceId, "id" to id)) { rs, _ -> StoredReleaseSql.release(rs) }
 
     /** The pipeline's DRAFT, or null when none exists — the draft pointer of §7's read shape. */
     fun findDraftDetail(
@@ -1498,6 +1518,17 @@ class PipelineRepository(
             ).singleOrNull()
 
     private companion object {
+        /** #523 — the stored-release read of the pipeline family: identity the UUID, a release's name the one in its body. */
+        val STORED_RELEASES =
+            StoredReleaseSql(
+                index = "pipelines",
+                versions = "pipeline_versions",
+                fk = "pipeline_id",
+                idExpr = "s.id::text",
+                releaseNameExpr = "v.body_json->>'name'",
+                idPredicate = "s.id = :id",
+            )
+
         /**
          * The per-workspace name constraint behind `UNIQUE (workspace_id, name)` (metadata-db
          * §4.4, V4). Since D59 names are unique FOREVER: a discarded pipeline keeps its name

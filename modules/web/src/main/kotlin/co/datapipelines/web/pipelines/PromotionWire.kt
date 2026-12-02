@@ -73,6 +73,20 @@ object PromotionWire {
         @param:JsonProperty("endpoint_capabilities")
         @JsonInclude(JsonInclude.Include.NON_NULL)
         val endpointCapabilities: EndpointCapabilities? = null,
+        /**
+         * #523 (promotion-tree-walk R10) — the promotion level this receiver accepts: `1` (one object, or one group of
+         * objects whose releases need each other, per step; no APIs). Null from an older receiver, which a sender on this
+         * version refuses before any push (R4.1, `pipeline.promotion.steps_unsupported`).
+         */
+        @field:JsonProperty("promotion_steps") @get:JsonProperty("promotion_steps") @param:JsonProperty("promotion_steps")
+        val promotionSteps: Int? = null,
+        /**
+         * #523 (R10) — per family, one row per object that stores at least one RELEASED version: T, its hash and the
+         * pointer word. Null from an older receiver; when [promotionSteps] is 1 or more, a missing member or a missing list
+         * is an answer that cannot be decoded (the client's `malformed_response`), never an empty one.
+         */
+        @field:JsonProperty("stored_releases") @get:JsonProperty("stored_releases") @param:JsonProperty("stored_releases")
+        val storedReleases: StoredReleases? = null,
     ) {
         /** Pipelines by name; a pipeline the target does not have counts as version 0 (§10.2). */
         fun pipelineByName(): Map<String, Entry> = pipelines.associateBy { it.name }
@@ -201,6 +215,14 @@ object PromotionWire {
         @param:JsonSetter(contentNulls = Nulls.FAIL)
         @JsonInclude(JsonInclude.Include.NON_NULL)
         val lakeReferences: List<LakeReference>? = null,
+        /**
+         * #523 (R10) — one per press, the same in every step of it: the canonical text of a UUID. Null = an older sender,
+         * whose batch this receiver refuses whole (`pipeline.promotion.sender_outdated`). `NON_NULL` so a batch built
+         * without it writes the older bytes.
+         */
+        @field:JsonProperty("run_id") @get:JsonProperty("run_id") @param:JsonProperty("run_id")
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        val runId: String? = null,
     )
 
     /**
@@ -387,5 +409,97 @@ object PromotionWire {
         @field:JsonProperty("lake_warnings") @get:JsonProperty("lake_warnings") @param:JsonProperty("lake_warnings")
         @JsonInclude(JsonInclude.Include.NON_NULL)
         val lakeWarnings: LakeWarnings? = null,
+        /**
+         * #523 (R10) — one row per object of the step, in the order of each object's FIRST entry. A receiver on this
+         * version always writes it; nullable on the reading side (an older receiver). What a sender accepts as an answer
+         * is the client's rule, not the binder's.
+         */
+        @field:JsonProperty("objects") @get:JsonProperty("objects") @param:JsonProperty("objects")
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        val objects: List<AppliedObject>? = null,
     )
+
+    /**
+     * #523 — `stored_releases`: exactly the five level-1 families, each a list written when empty. No `endpoints` member:
+     * APIs are level 2 (#879).
+     */
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    data class StoredReleases(
+        @field:JsonProperty("templates") @get:JsonProperty("templates") @param:JsonProperty("templates")
+        val templates: List<StoredRelease>? = null,
+        @field:JsonProperty("parameter_sets") @get:JsonProperty("parameter_sets") @param:JsonProperty("parameter_sets")
+        val parameterSets: List<StoredRelease>? = null,
+        @field:JsonProperty("pipelines") @get:JsonProperty("pipelines") @param:JsonProperty("pipelines")
+        val pipelines: List<StoredRelease>? = null,
+        @field:JsonProperty("visualizations") @get:JsonProperty("visualizations") @param:JsonProperty("visualizations")
+        val visualizations: List<StoredRelease>? = null,
+        @field:JsonProperty("dashboards") @get:JsonProperty("dashboards") @param:JsonProperty("dashboards")
+        val dashboards: List<StoredRelease>? = null,
+    )
+
+    /**
+     * #523 — one stored-release row: the object's identity ([id]; a template's name), the [name] the server shows, T
+     * ([newestVersion], the highest stored RELEASED number) with its stored hash, the [pointer] word (`release`, `other`,
+     * `none`) and the served release ([currentVersion]: JSON `null`, written, unless the pointer is `release`).
+     */
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    data class StoredRelease(
+        @field:JsonProperty("id") @get:JsonProperty("id") @param:JsonProperty("id")
+        val id: String,
+        @field:JsonProperty("name") @get:JsonProperty("name") @param:JsonProperty("name")
+        val name: String,
+        @field:JsonProperty("newest_version") @get:JsonProperty("newest_version") @param:JsonProperty("newest_version")
+        val newestVersion: Int,
+        @field:JsonProperty("newest_hash") @get:JsonProperty("newest_hash") @param:JsonProperty("newest_hash")
+        val newestHash: String,
+        @field:JsonProperty("pointer") @get:JsonProperty("pointer") @param:JsonProperty("pointer")
+        val pointer: String,
+        @field:JsonProperty("current_version") @get:JsonProperty("current_version") @param:JsonProperty("current_version")
+        @JsonInclude(JsonInclude.Include.ALWAYS)
+        val currentVersion: Int?,
+    )
+
+    /**
+     * #523 — one object of a step's answer: [family] (the singular family word), [id], whether this transaction inserted
+     * the object's row ([objectCreated]), the release it serves after the save ([servingVersion]: JSON `null`, written,
+     * when it serves none) and one [outcomes] row per entry of this object, in the step's order.
+     */
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    data class AppliedObject(
+        @field:JsonProperty("family") @get:JsonProperty("family") @param:JsonProperty("family")
+        val family: String,
+        @field:JsonProperty("id") @get:JsonProperty("id") @param:JsonProperty("id")
+        val id: String,
+        @field:JsonProperty("object_created") @get:JsonProperty("object_created") @param:JsonProperty("object_created")
+        val objectCreated: Boolean,
+        @field:JsonProperty("serving_version") @get:JsonProperty("serving_version") @param:JsonProperty("serving_version")
+        @JsonInclude(JsonInclude.Include.ALWAYS)
+        val servingVersion: Int?,
+        @field:JsonProperty("outcomes") @get:JsonProperty("outcomes") @param:JsonProperty("outcomes")
+        val outcomes: List<AppliedOutcome>,
+    )
+
+    /** #523 — one entry's fate: [version] and [outcome] (`added` or `unchanged`). */
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    data class AppliedOutcome(
+        @field:JsonProperty("version") @get:JsonProperty("version") @param:JsonProperty("version")
+        val version: Int,
+        @field:JsonProperty("outcome") @get:JsonProperty("outcome") @param:JsonProperty("outcome")
+        val outcome: String,
+    ) {
+        companion object {
+            const val ADDED = "added"
+            const val UNCHANGED = "unchanged"
+        }
+    }
+
+    /** #523 — the pointer words of a stored-release row (R10). */
+    object Pointer {
+        const val RELEASE = "release"
+        const val OTHER = "other"
+        const val NONE = "none"
+    }
+
+    /** The promotion level this build speaks (R10): one object, or one group, per step; no APIs. */
+    const val PROMOTION_STEPS = 1
 }

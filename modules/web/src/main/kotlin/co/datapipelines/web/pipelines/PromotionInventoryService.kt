@@ -22,6 +22,12 @@ import java.util.UUID
  * not promotable until the pointer names a release. The wire therefore ships only RELEASED
  * pointer rows: what a promoter may promote, never a draft's version or hash.
  *
+ * ## The stepped promotion (#523)
+ * `promotion_steps` says which steps this receiver accepts (1: one object, or one group, per step; no APIs), and
+ * `stored_releases` gives, per object that stores a RELEASED version, T (the highest stored RELEASED number), its hash and
+ * the pointer word — the only member a sender on this version plans against (R10). The older lists above stay as they
+ * were for an older sender; this version's sender does not read them.
+ *
  * ## Workspace by NAME
  * Workspace names are a global namespace (§13.12 `duplicate_name`), so a name is the one
  * identifier that means the same thing on both deployments — the ids do not. An unknown name
@@ -41,6 +47,8 @@ class PromotionInventoryService(
     /** #10 L1c — the two transfer families' current releases, the sender's delta input for them. */
     private val visualizations: co.datapipelines.visualization.VisualizationService,
     private val dashboards: co.datapipelines.visualization.DashboardService,
+    /** #523 (R10) — the five grouped stored-release reads behind `stored_releases`. */
+    private val storedReleases: PromotionStoredReleases,
 ) {
     /** The inventory of [workspaceName], or [WorkspaceNotFoundException] when this deployment has no such workspace. */
     fun inventoryOf(workspaceName: String): PromotionWire.Inventory {
@@ -58,6 +66,9 @@ class PromotionInventoryService(
             // #1040 — this build imports method-bearing routes exactly pinned; the advertisement is a property of
             // the binary (what it can store faithfully), never of the mutations-enabled serving switch.
             endpointCapabilities = EndpointPromotion.CAPABILITIES,
+            // #523 (R10) — level 1: one object, or one group, per step; no APIs.
+            promotionSteps = PromotionWire.PROMOTION_STEPS,
+            storedReleases = storedReleases.projection(workspaceId).toWire(),
         )
     }
 

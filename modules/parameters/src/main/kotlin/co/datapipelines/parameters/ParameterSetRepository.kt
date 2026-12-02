@@ -11,6 +11,9 @@ import co.datapipelines.pipeline.inverse.InverseRow
 import co.datapipelines.pipeline.inverse.InverseScope
 import co.datapipelines.pipeline.inverse.InverseSql
 import co.datapipelines.pipeline.release.RaceSavepoint
+import co.datapipelines.pipeline.release.StoredReleaseRow
+import co.datapipelines.pipeline.release.StoredReleaseSql
+import co.datapipelines.pipeline.release.StoredReleaseVersion
 import co.datapipelines.typesystem.DatapipelinesException
 import org.springframework.dao.DuplicateKeyException
 import org.springframework.jdbc.core.RowMapper
@@ -518,6 +521,23 @@ class ParameterSetRepository(
             )
         }
 
+    /**
+     * #523 (promotion-tree-walk R10, §A) — the stored-release read: one row per parameter set with at least one RELEASED version
+     * (identity, name, display name, the highest RELEASED number and hash, the pointer word), ONE statement whatever the
+     * number of objects. On a target it fills the inventory's `stored_releases`; on a source it is the source projection.
+     */
+    fun findStoredReleases(workspaceId: UUID): List<StoredReleaseRow> =
+        StoredReleaseSql.rows(
+            jdbc.query(STORED_RELEASES.grouped, mapOf("workspaceId" to workspaceId)) { rs, _ -> StoredReleaseSql.row(rs) },
+        )
+
+    /** #523 — the RELEASED numbers of one parameter set, ascending, each with its stored hash and the name it bears (§B). */
+    fun findReleasedVersions(
+        workspaceId: UUID,
+        id: UUID,
+    ): List<StoredReleaseVersion> =
+        jdbc.query(STORED_RELEASES.releasesOfOne, mapOf("workspaceId" to workspaceId, "id" to id)) { rs, _ -> StoredReleaseSql.release(rs) }
+
     /** The hash the database would store for [body] — the import's recompute guard (versioning §9.2). */
     fun computeBodyHash(body: ParameterSetBody): String =
         checkNotNull(jdbc.queryForObject("SELECT $HASH_EXPR", mapOf("bodyJson" to ParameterSetJson.writeBody(body)), String::class.java))
@@ -858,6 +878,17 @@ class ParameterSetRepository(
         }
 
     companion object {
+        /** #523 — the stored-release read of the parameter-set family: one name per object, the index row's. */
+        private val STORED_RELEASES =
+            StoredReleaseSql(
+                index = "parameter_sets",
+                versions = "parameter_set_versions",
+                fk = "parameter_set_id",
+                idExpr = "s.id::text",
+                releaseNameExpr = "s.name",
+                idPredicate = "s.id = :id",
+            )
+
         const val DEFAULT_PAGE_LIMIT = 50
         const val MAX_PAGE_LIMIT = 200
 

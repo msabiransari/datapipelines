@@ -26,9 +26,11 @@ enum class ReleaseFamily(
 }
 
 /**
- * The nine release-plan refusals every family carries (record §14): one reason word, one family-prefixed code per family.
- * The eight frozen by the 2026-10-18 ruling are extended by ONE, [METADATA_UNAVAILABLE], for the release-planning
- * deadline only (owner ruling 2026-11-08, 868 review R1-4/R3-1, option 1; dependency-graph record Draft 10 erratum (6)).
+ * The eight release-plan refusals every family carries (record §14): one reason word, one family-prefixed code per family.
+ * The eight frozen by the 2026-10-18 ruling were extended by ONE, [METADATA_UNAVAILABLE], for the release-planning
+ * deadline only (owner ruling 2026-11-08, 868 review R1-4/R3-1, option 1; dependency-graph record Draft 10 erratum (6)),
+ * and lost ONE, the promotion peer's full-closure refusal, which no promotion raises since promotion walks the tree in steps (#523,
+ * promotion-tree-walk O8).
  * `ReleaseFamilyTest` pins every `family × refusal` spelling to the family's catalogued constant, so a family whose
  * constant drifts from this enum is red.
  */
@@ -42,7 +44,6 @@ enum class ReleaseRefusal(
     DEPENDENCY_CYCLE("dependency_cycle"),
     DEPENDENCY_LIMIT("dependency_limit"),
     BUSY("busy"),
-    BUNDLE_UNSUPPORTED("bundle_unsupported"),
 
     /** The cumulative metadata deadline of one planning walk expired (record §25.4): 503 + `Retry-After: 5`, no partial plan. */
     METADATA_UNAVAILABLE("metadata_unavailable"),

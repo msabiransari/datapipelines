@@ -11,6 +11,9 @@ import co.datapipelines.pipeline.inverse.InverseRow
 import co.datapipelines.pipeline.inverse.InverseSql
 import co.datapipelines.pipeline.inverse.PinNodeRules
 import co.datapipelines.pipeline.release.RaceSavepoint
+import co.datapipelines.pipeline.release.StoredReleaseRow
+import co.datapipelines.pipeline.release.StoredReleaseSql
+import co.datapipelines.pipeline.release.StoredReleaseVersion
 import co.datapipelines.typesystem.Dialect
 import org.springframework.jdbc.core.RowMapper
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
@@ -576,6 +579,23 @@ class TemplateRepository(
                 status = PipelineVersionStatus.fromWire(rs.getString("status")),
             )
         }
+
+    /**
+     * #523 (promotion-tree-walk R10, §A) — the stored-release read: one row per template (identity: its NAME) with at least one RELEASED version
+     * (identity, name, display name, the highest RELEASED number and hash, the pointer word), ONE statement whatever the
+     * number of objects. On a target it fills the inventory's `stored_releases`; on a source it is the source projection.
+     */
+    fun findStoredReleases(workspaceId: UUID): List<StoredReleaseRow> =
+        StoredReleaseSql.rows(
+            jdbc.query(STORED_RELEASES.grouped, mapOf("workspaceId" to workspaceId)) { rs, _ -> StoredReleaseSql.row(rs) },
+        )
+
+    /** #523 — the RELEASED numbers of one template (identity: its NAME), ascending, each with its stored hash and the name it bears (§B). */
+    fun findReleasedVersions(
+        workspaceId: UUID,
+        id: String,
+    ): List<StoredReleaseVersion> =
+        jdbc.query(STORED_RELEASES.releasesOfOne, mapOf("workspaceId" to workspaceId, "id" to id)) { rs, _ -> StoredReleaseSql.release(rs) }
 
     /** Version metadata, newest first (§9 list-versions). */
     fun listVersions(
@@ -1238,6 +1258,17 @@ class TemplateRepository(
         )
 
     companion object {
+        /** #523 — the stored-release read of the template family: identity AND release name are the template's name. */
+        private val STORED_RELEASES =
+            StoredReleaseSql(
+                index = "templates",
+                versions = "template_versions",
+                fk = "template_id",
+                idExpr = "s.name",
+                releaseNameExpr = "s.name",
+                idPredicate = "s.name = :id",
+            )
+
         /** The per-workspace name constraint behind `UNIQUE (workspace_id, name)` (metadata-db §4.8, V4). */
         private const val NAME_CONSTRAINT = "uq_templates_workspace_name"
 

@@ -9,6 +9,7 @@ import co.datapipelines.pipeline.PipelineRecord
 import co.datapipelines.pipeline.PipelineRepository
 import co.datapipelines.pipeline.PipelineVersionDetail
 import co.datapipelines.pipeline.PipelineVersionStatus
+import co.datapipelines.pipeline.release.StoredReleaseRow
 import co.datapipelines.templates.Template
 import co.datapipelines.templates.TemplateRepository
 import co.datapipelines.typesystem.Dialect
@@ -44,6 +45,10 @@ class PromotionInventoryServiceTest {
     // #10 L1c — the two transfer families' arms (relaxed: the suite's assertions name the other families).
     private val visualizations = mockk<co.datapipelines.visualization.VisualizationService>(relaxed = true)
     private val dashboards = mockk<co.datapipelines.visualization.DashboardService>(relaxed = true)
+
+    // #523 — the five grouped stored-release reads behind `stored_releases`.
+    private val storedReleases =
+        mockk<PromotionStoredReleases> { every { projection(any()) } returns PromotionStoredReleases.Projection.EMPTY }
     private val service =
         PromotionInventoryService(
             workspaces = workspaces,
@@ -55,6 +60,7 @@ class PromotionInventoryServiceTest {
             parameterSets = parameterSets,
             visualizations = visualizations,
             dashboards = dashboards,
+            storedReleases = storedReleases,
         )
 
     private val workspaceId = UUID.randomUUID()
@@ -129,6 +135,35 @@ class PromotionInventoryServiceTest {
         inventory.pipelines.first().bodyHash shouldBe "hash-of-current"
         inventory.templates.map { it.name } shouldBe listOf("t_a")
         inventory.datasources shouldBe listOf("pg1", "pg2")
+    }
+
+    @Test
+    fun `the answer carries promotion_steps 1 and the five stored-release lists, each written when empty`() {
+        every { workspaces.findByName("acme") } returns workspace()
+        every { pipelines.findAll(workspaceId) } returns emptyList()
+        every { templates.list(workspaceId = workspaceId, offset = 0, limit = 200, releasedOnly = true) } returns emptyList()
+        every { datasources.listVisible(dialect = null, workspaceId = workspaceId) } returns emptyList()
+        val served = StoredReleaseRow("7c1f", "acme/a", "A", 5, "h-a5", StoredReleaseRow.POINTER_RELEASE, 2)
+        val draft = StoredReleaseRow("9e42", "acme/b", "B", 3, "h-b3", StoredReleaseRow.POINTER_OTHER, null)
+        every { storedReleases.projection(workspaceId) } returns
+            PromotionStoredReleases.Projection.EMPTY.copy(pipelines = listOf(served, draft))
+
+        val json =
+            co.datapipelines.pipeline.PipelineJson
+                .objectMapper()
+                .valueToTree<com.fasterxml.jackson.databind.JsonNode>(service.inventoryOf("acme"))
+
+        json["promotion_steps"].intValue() shouldBe 1
+        val stored = json["stored_releases"]
+        stored.fieldNames().asSequence().toList() shouldBe
+            listOf("templates", "parameter_sets", "pipelines", "visualizations", "dashboards")
+        stored["templates"].isArray shouldBe true
+        stored["templates"].size() shouldBe 0
+        stored["pipelines"][0].toString() shouldBe
+            """{"id":"7c1f","name":"acme/a","newest_version":5,"newest_hash":"h-a5","pointer":"release","current_version":2}"""
+        // A pointer that names no release writes current_version null — written, not omitted — and no display name travels.
+        stored["pipelines"][1].toString() shouldBe
+            """{"id":"9e42","name":"acme/b","newest_version":3,"newest_hash":"h-b3","pointer":"other","current_version":null}"""
     }
 
     @Test

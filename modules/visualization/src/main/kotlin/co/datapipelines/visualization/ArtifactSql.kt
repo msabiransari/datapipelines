@@ -3,6 +3,7 @@ package co.datapipelines.visualization
 import co.datapipelines.pipeline.InventorySource
 import co.datapipelines.pipeline.LifecycleBucket
 import co.datapipelines.pipeline.NavigationFamily
+import co.datapipelines.pipeline.release.StoredReleaseSql
 
 /**
  * Every statement of one family, built ONCE from its [ArtifactKind] — `ParameterSetRepository`'s SQL line for
@@ -198,6 +199,17 @@ internal class ArtifactSql(
          WHERE s.workspace_id = :workspaceId AND $liveS AND v.status = 'RELEASED'
          ORDER BY s.name
         """.trimIndent()
+
+    /** #523 — the stored-release read of this kind: one name per object, the index row's (R10, §A). */
+    val storedReleases =
+        StoredReleaseSql(
+            index = index,
+            versions = versions,
+            fk = fk,
+            idExpr = "s.id::text",
+            releaseNameExpr = "s.name",
+            idPredicate = "s.id = :id",
+        )
 
     val isLive = "SELECT EXISTS (SELECT 1 FROM $index s WHERE s.id = :id AND s.workspace_id = :workspaceId AND $liveS)"
 
