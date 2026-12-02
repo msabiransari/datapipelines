@@ -821,8 +821,8 @@ ok 'crash helper: equal mtime attributed (find -newer would not), tests/* search
 # A weak token (NoSuchFileException, EOFException, OutOfMemoryError) is a crash UNLESS a fresh
 # (not older than the step's marker), parseable JUnit XML of the step carries it in a
 # <failure>/<error>; a strong token (worker exit value, daemon disappeared) is always a crash.
-# A line GATE_CRASH_IGNORED_LINES matches whole is no signature at all (#1173, C24 to C41).
-# Every case runs; the block fails at its end on any RED or when fewer than 41 cases ran.
+# A line GATE_CRASH_IGNORED_LINES matches whole is no signature at all (#1173, C24 to C48).
+# Every case runs; the block fails at its end on any RED or when fewer than 48 cases ran.
 G="$T/crash-word"; mkdir -p "$G"
 gc_ids=''; gc_red=0
 gc_check() { # gc_check <case> <expected> <actual>
@@ -1125,9 +1125,133 @@ gc_bsrc_call='^[[:space:]]*\[ "\$bverdict" = pass \] \|\| gate_crash_note "\$LOG
 gc_esac="$(awk '/^case "\$bverdict" in/ { c = 1; next } c && /^esac$/ { print NR; exit }' "$gs")"
 gc_check C39c 1:1 "$(grep -c -E '^[[:space:]]*(\[ "\$bverdict" = pass \] \|\| )?gate_crash_note "\$LOGDIR/buildsrc-test\.log"' "$gs" || true):$(sed -n "$(( ${gc_esac:-0} + 1 ))p" "$gs" | grep -c -E "$gc_bsrc_call" || true)"
 
+# ---- #1173 r2: one read per verdict, and the read recorded with the verdict ----
+# C42: ANY one failed grep of the read that leaves the known lines out makes the WHOLE verdict the
+# raw log's. gc_fault_at fails the k-th grep call once, three ways: `fail` ends 2 printing nothing,
+# `late` prints the real answer and ends 2, `junk` prints a word that is not a number and ends 0
+# (a count only; any other call ends 2). gc_greps counts the calls of an unfaulted run, so the
+# sweep covers every one and cannot run empty.
+gc_fault_at() { # gc_fault_at <k> <fail|late|junk> <command>... — the k-th grep call fails once, every other is real
+  local k="$1" kind="$2" calls="$G/fault-calls"; shift 2; : > "$calls"
+  ( grep() {
+      printf x >> "$calls"
+      if [ "$(wc -c < "$calls" | tr -d ' ')" -eq "$k" ]; then
+        case "$kind" in
+          late) command grep "$@"; return 2 ;;
+          junk) if [ "${1:-}" = -c ]; then echo x; return 0; fi; return 2 ;;
+          *) return 2 ;;
+        esac
+      fi
+      command grep "$@"
+    }
+    "$@" )
+}
+gc_greps() { gc_fault_at 0 fail "$@" > /dev/null 2>&1 || true; wc -c < "$G/fault-calls" | tr -d ' '; }
+gc_leftout() { local n=none; [ ! -s "$1.crashleftout" ] || IFS= read -r n < "$1.crashleftout" || :; echo "$n"; }
+gc_store() { gate_after_invocation 1 "$1/step.log" "$1/modules" "$1/tests" "$1/buildSrc" || true; }
+gc_summary() { echo "$(gc_stored "$1")|$(gc_leftout "$1")|$(gate_crash_word "$1" || true)|$(gate_crash_note "$1")"; }
+
+d="$(gc_case c42)"; gc_breach_log "$d/step.log"; gc_fresh "$d" C42 noxml
+gc_k="$(gc_greps gc_crashed "$d")"
+[ "$gc_k" -ge 3 ] || fail "#132 C42: the read made only $gc_k grep calls — the sweep would prove nothing (fixture premise)"
+gc_check C42a nocrash "$(gc_crashed "$d")"
+gc_bad=''; gc_n=0
+for gc_kind in fail late junk; do
+  for gc_i in $(seq 1 "$gc_k"); do
+    gc_n=$((gc_n + 1))
+    [ "$(gc_fault_at "$gc_i" "$gc_kind" gc_crashed "$d")" = crash ] || gc_bad="$gc_bad $gc_kind@$gc_i"
+  done
+done
+gc_check C42b "$((3 * gc_k)) of $((3 * gc_k)) crash" "$((gc_n - $(printf '%s\n' $gc_bad | grep -c . || true))) of $gc_n crash${gc_bad:+ — not:$gc_bad}"
+gc_check C42c nocrash "$(gc_fault_at "$((gc_k + 1))" fail gc_crashed "$d")"
+# C42d: the same sweep through the stored verdict — class, number, word and note, read with the real grep afterwards.
+gc_bad=''; gc_n=0
+for gc_kind in fail late junk; do
+  for gc_i in $(seq 1 "$gc_k"); do
+    gc_n=$((gc_n + 1))
+    gc_fault_at "$gc_i" "$gc_kind" gc_store "$d"
+    [ "$(gc_summary "$d/step.log")" = 'crash|0|OutOfMemoryError:|' ] || gc_bad="$gc_bad $gc_kind@$gc_i"
+  done
+done
+gc_check C42d "$((3 * gc_k)) of $((3 * gc_k)) stored crash, 0 left out, the raw word, no note" "$((gc_n - $(printf '%s\n' $gc_bad | grep -c . || true))) of $gc_n stored crash, 0 left out, the raw word, no note${gc_bad:+ — not:$gc_bad}"
+gc_store "$d"
+gc_check C42e "reported|1||$GC_NOTE1" "$(gc_summary "$d/step.log")"
+# C42f: a raw-log verdict still lets a result file explain a word — one failed grep is no blanket crash.
+gc_check C42f nocrash "$(gc_fault_at 1 fail gc_crashed "$c2")"
+
+# C43: a count over the ignored lines that fails, or answers something that is not a number: the
+# verdict is the raw log's, and the word and the note follow it under the same fault.
+gc_failing_ignored_count() { # gc_failing_ignored_count <fail|junk> <command>... — every grep -c with no file to read fails
+  local kind="$1"; shift
+  ( grep() { if [ "${1:-}" = -c ] && [ ! -f "${!#}" ]; then [ "$kind" = junk ] || return 2; echo x; return 0; fi; command grep "$@"; }
+    "$@" )
+}
+d="$(gc_case c43)"; gc_breach_log "$d/step.log"; gc_fresh "$d" C43 noxml
+for gc_kind in fail junk; do
+  gc_check "C43${gc_kind:0:1}" 'crash|OutOfMemoryError:|none' "$(gc_failing_ignored_count "$gc_kind" gc_crashed "$d")|$(gc_failing_ignored_count "$gc_kind" gate_crash_word "$d/step.log" || true)|$(gc_failing_ignored_count "$gc_kind" gate_crash_note "$d/step.log"; echo none)"
+done
+
+# C44: the stored verdict carries its own read. The known line, then an EOFException a fresh result
+# file reports: `reported` on the normal read; `crash` when the whole-log count failed at that
+# moment (the raw log's OutOfMemoryError is reported by nobody). The summary reads the record —
+# not the log's remaining signature, not the result files of a later invocation.
+d="$(gc_case c44)"; gc_breach_log "$d/step.log" "$GC_KNOWN_LINE" '    java.io.EOFException: unexpected end of stream'
+gc_xml "$(gc_breach_res "$d")" failure "$EOF_MSG" "$EOF_TEXT"; gc_fresh "$d" C44
+gc_store "$d"
+gc_check C44a "reported|1|EOFException:|$GC_NOTE1" "$(gc_summary "$d/step.log")"
+gc_failing_whole_count gc_store "$d"
+gc_check C44b 'crash|0|OutOfMemoryError:|' "$(gc_summary "$d/step.log")"
+gc_check C44c crash "$(gc_crashed "$d")"
+rm -f "$(gc_breach_res "$d")"; gc_breach_xml "$d"
+gc_check C44d 'crash|0|OutOfMemoryError:|' "$(gc_summary "$d/step.log")"
+gc_xml "$(gc_breach_res "$d")" failure "$EOF_MSG" "$EOF_TEXT"; gc_store "$d"
+gc_check C44e "reported|1|EOFException:|$GC_NOTE1" "$(gc_summary "$d/step.log")"
+gate_after_invocation 0 "$d/step.log" "$d/modules" "$d/tests" "$d/buildSrc" || true
+gc_check C44f 'none|none' "$(gc_stored "$d/step.log")|$(gc_leftout "$d/step.log")"
+
+# C45: a record written before this number existed — a class and nothing else — left nothing out,
+# and so does a number that is not one. A number with no class beside it is read by nobody.
+d="$(gc_case c45)"; gc_breach_log "$d/step.log" "$GC_KNOWN_LINE" '    java.io.EOFException: unexpected end of stream'; gc_fresh "$d" C45 noxml
+echo crash > "$d/step.log.crashclass"
+gc_check C45a 'crash|crash|none|OutOfMemoryError:|' "$(gc_rc gate_crashed "$d/step.log")|$(gc_summary "$d/step.log")"
+echo reported > "$d/step.log.crashclass"
+gc_check C45b 'nocrash|reported|none|OutOfMemoryError:|' "$(gc_rc gate_crashed "$d/step.log")|$(gc_summary "$d/step.log")"
+echo crash > "$d/step.log.crashclass"
+gc_bad=''
+for gc_num in x -1 '1 2' 1x ''; do
+  printf '%s\n' "$gc_num" > "$d/step.log.crashleftout"
+  [ "$(gate_crash_word "$d/step.log" || true)|$(gate_crash_note "$d/step.log")" = 'OutOfMemoryError:|' ] || gc_bad="$gc_bad [$gc_num]"
+done
+gc_check C45c 'none wrong' "none wrong${gc_bad:+ — wrong:$gc_bad}"
+echo 1 > "$d/step.log.crashleftout"
+gc_check C45d "EOFException:|$GC_NOTE1" "$(gate_crash_word "$d/step.log" || true)|$(gate_crash_note "$d/step.log")"
+rm -f "$d/step.log.crashclass"; echo 0 > "$d/step.log.crashleftout"
+gc_check C45e "EOFException:|$GC_NOTE1" "$(gate_crash_word "$d/step.log" || true)|$(gate_crash_note "$d/step.log")"
+
+# C46: under a stored verdict the note needs no read of the log, and the word never comes from a
+# line that verdict left out — also when the other lines cannot be read now.
+d="$(gc_case c46)"; gc_breach_log "$d/step.log" "$GC_KNOWN_LINE" '    java.io.EOFException: unexpected end of stream'; gc_fresh "$d" C46 noxml
+gc_store "$d"
+gc_check C46a "crash|1|EOFException:|$GC_NOTE1" "$(gc_summary "$d/step.log")"
+gc_no_grep() { ( grep() { return 2; }; "$@" ); }
+gc_no_grep_v() { ( grep() { [ "${1:-}" != -v ] || return 2; command grep "$@"; }; "$@" ); }
+gc_check C46b "$GC_NOTE1" "$(gc_no_grep gate_crash_note "$d/step.log")"
+gc_check C46c none "$(gc_no_grep_v gate_crash_word "$d/step.log" || true; echo none)"
+
+# C47: a read that contradicts itself is no read — the whole-log count answers 0 while the known
+# line carries the word. Never a count below zero, never "no signature" from it.
+gc_lying_whole_count() { ( grep() { if [ "${1:-}" = -c ] && [ -f "${!#}" ]; then echo 0; return 1; fi; command grep "$@"; }; "$@" ); }
+gc_check C47 'crash|none' "$(gc_lying_whole_count gc_rc gate_crashed "$c35/step.log")|$(gc_lying_whole_count gate_crash_note "$c35/step.log"; echo none)"
+
+# C48: the buildSrc stage's "the log carries a signature" read falls back to the raw log as well —
+# a word a test reported, offline, with the count failing: `fail`, never the fail-soft skip.
+d="$(gc_case c48)"; gc_log "$d/step.log" 'Could not GET resource' 'java.io.EOFException'
+gc_xml "$d/buildSrc/build/test-results/test/TEST-co.x.FooTest.xml" failure "$GET_MSG" "$GET_MSG"
+gc_check C48 'fail|fail' "$(gate_classify_buildsrc 1 "$d/step.log" "$d/buildSrc/build/test-results/test" offline)|$(gc_failing_whole_count gate_classify_buildsrc 1 "$d/step.log" "$d/buildSrc/build/test-results/test" offline)"
+
 gc_ran="$(printf '%s\n' $gc_ids | sort -u | wc -l | tr -d ' ')"
 [ "$gc_red" -eq 0 ] || fail "#132: $gc_red case(s) RED"
-[ "$gc_ran" -ge 41 ] || fail "#132: only $gc_ran of 41 cases ran"
+[ "$gc_ran" -ge 48 ] || fail "#132: only $gc_ran of 48 cases ran"
 ok "#132: $gc_ran cases — a crash word a fresh failed JUnit XML carries is a test failure; a known line is no signature; anything else stays a crash"
 echo '  crash-report self-test: PASS'
 
