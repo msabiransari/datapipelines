@@ -8,6 +8,7 @@ import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.sun.net.httpserver.HttpServer
 import io.kotest.assertions.withClue
+import io.kotest.matchers.collections.shouldContain
 import io.kotest.matchers.collections.shouldContainExactly
 import io.kotest.matchers.collections.shouldContainExactlyInAnyOrder
 import io.kotest.matchers.ints.shouldBeGreaterThanOrEqual
@@ -850,7 +851,7 @@ class PromoterLensSweepTest {
         val plan = service.javaClass.getMethod("plan", UUID::class.java, String::class.java).invoke(service, UUID.fromString(WS_ID), WS_NAME)
         fun names(getter: String) =
             (plan.javaClass.getMethod(getter).invoke(plan) as List<*>).map { row ->
-                row!!.javaClass.getMethod("getName").invoke(row) as String
+                checkNotNull(row).javaClass.getMethod("getName").invoke(row) as String
             }
         return mapOf(
             "pipeline" to names("getPromotable"),
@@ -1432,7 +1433,7 @@ class PromoterLensSweepTest {
                     val overHidden = dashboardBody(listOf("$V/absent_there")).replace("$P/absent_there", "$P/on_target_same")
                     seedObjects(statement, owner, "dashboard", listOf(Seeded("$D/r2a_sources_hidden", 1, mapOf(1 to "RELEASED"), overHidden)))
                     // The pointer, set to NULL AFTER the release: the release stays, nothing names it as served.
-                    listOf("pipelines" to "$P", "templates" to "$T", "parameter_sets" to S, "visualizations" to V, "dashboards" to D).forEach {
+                    listOf("pipelines" to P, "templates" to T, "parameter_sets" to S, "visualizations" to V, "dashboards" to D).forEach {
                         (table, root) ->
                         val name = if (table == "templates") "$root/r2a_pointerless.sql" else "$root/r2a_pointerless"
                         statement.execute("UPDATE $table SET current_version = NULL WHERE workspace_id = '$WS_ID' AND name = '$name'")
