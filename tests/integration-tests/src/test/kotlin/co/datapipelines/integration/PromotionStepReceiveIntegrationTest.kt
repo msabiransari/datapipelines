@@ -459,6 +459,33 @@ class PromotionStepReceiveIntegrationTest {
         pointerOf(id) shouldBe "2"
     }
 
+    /**
+     * A5 — the pointer is never read from the step: a hand-made step for an object that serves 2 carries, beside its entry
+     * for 3, the member `"current_version": 3` (one of the members the pipeline read strips, so the entry's hash is
+     * unchanged). 3 lands; the pointer row is byte-equal and the answer still says 2.
+     */
+    @Test
+    @Order(24)
+    fun `A5 - a hand-made step carrying current_version 3 for an object that serves 2 - 3 lands, the pointer row is byte-equal`() {
+        ensureTemplate()
+        val id = newId()
+        val name = "test/r6a5_member"
+        push(step(rel(id, name, 1), rel(id, name, 2))).first shouldBe 200
+        withClue("the start: the object serves 2") { pointerOf(id) shouldBe "2" }
+        val before = registryRow(id)
+        val three = rel(id, name, 3)
+        three.entry.put("current_version", 3)
+
+        val (status, answer) = push(step(three))
+
+        withClue("the step with the member: $answer") { status shouldBe 200 }
+        withClue("the pointer row is byte-equal: no member of a step moves a pointer") { registryRow(id) shouldBe before }
+        val row = answer["data"]["objects"].single()
+        outcomes(row) shouldBe listOf(3 to "added")
+        withClue("the answer still serves 2") { row["serving_version"].asInt() shouldBe 2 }
+        versionStatus(id, 3) shouldBe "RELEASED"
+    }
+
     // ---- C1: the group (A7, A17) ----------------------------------------------------------------------------
 
     @Test
