@@ -90,7 +90,8 @@ class PromotionControllerTest {
         // #1037: the batch and its entries are `ignoreUnknown` (a cross-version wire), so an
         // undeclared `method` would be DROPPED here and the entry read as a plain GET entry. The
         // field is declared, so what reaches the receive service still says POST — and the receive
-        // service refuses it (PromotionEndpointKeysTest, EndpointPromotionMethodRefusalTest).
+        // service refuses it (PromotionEndpointKeysTest, EndpointPromotionMethodRefusalTest). The `"bindings": []` in the
+        // text is an older sender's member: undeclared since #1153, so it is ignored.
         val tree =
             StrictRequestBodies.MAPPER.readTree(
                 """
@@ -108,7 +109,7 @@ class PromotionControllerTest {
     }
 
     @Test
-    fun `this build's sender writes no method key, so the wire stays byte-identical for older receivers`() {
+    fun `a GET entry is written without a method member`() {
         val entry = PromotionWire.EndpointEntry(path = "/finance/v1/revenue", pipeline = "revenue")
 
         StrictRequestBodies.MAPPER.valueToTree<com.fasterxml.jackson.databind.JsonNode>(entry).has("method") shouldBe false

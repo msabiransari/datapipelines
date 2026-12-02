@@ -45,11 +45,11 @@ class ApiKeyRepository(
         )
 
     /**
-     * Live keys with this NAME in this workspace (074, promotion §19.5).
+     * Live keys with this NAME in this workspace (074).
      *
      * A list, not a single row, for the readers that predate keys v2; since V37's unique index
-     * on live `(workspace_id, name)` (A18) the list has at most one row — promotion still
-     * refuses to guess if it ever sees more.
+     * on live `(workspace_id, name)` (A18) the list has at most one row. Promotion no longer
+     * reads it (#1153): no key name travels.
      */
     fun findByWorkspaceAndName(
         workspaceId: UUID,

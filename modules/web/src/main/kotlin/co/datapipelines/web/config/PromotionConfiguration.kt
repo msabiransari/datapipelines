@@ -187,15 +187,15 @@ class PromotionConfiguration {
      *
      * #786 F.2: the receiver-only import is constructed HERE, for this one collaborator — it is no bean, so no route, MCP
      * tool or other service can be handed it (the reachability test and the handback's caller grep pin that).
+     *
+     * #1153 — it takes no key service, binding repository or key repository: a promotion binds no key on this
+     * deployment, so the collaborator has no path to a binding at all.
      */
     @Bean
     @Suppress("LongParameterList") // a DI factory's arity is the container's business
     fun endpointPromotion(
         publishing: co.datapipelines.application.endpoints.EndpointPublishService,
-        keys: co.datapipelines.application.endpoints.EndpointKeyService,
         endpoints: co.datapipelines.application.endpoints.PublishedEndpointRepository,
-        bindings: co.datapipelines.application.endpoints.EndpointKeyBindingRepository,
-        apiKeys: co.datapipelines.auth.ApiKeyRepository,
         pipelines: PipelineRepository,
         versions: co.datapipelines.application.endpoints.PublishedEndpointVersionRepository,
         pins: co.datapipelines.application.endpoints.EndpointPinValidator,
@@ -219,10 +219,7 @@ class PromotionConfiguration {
                     ),
                 writeGuard = writeGuard,
             ),
-            keys,
             endpoints,
-            bindings,
-            apiKeys,
             pipelines,
             pins,
         )

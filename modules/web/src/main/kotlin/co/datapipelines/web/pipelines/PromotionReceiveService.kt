@@ -117,14 +117,10 @@ class PromotionReceiveService(
         // principal for the duration of the import; found by the two-deployment E2E, which
         // registers its datasource workspace-bound and still guards this path.
         //
-        // §10.5's discipline, applied to endpoint bindings: every key name the batch references
-        // must already exist on this deployment, checked ONCE for the whole batch BEFORE anything
-        // is pushed, so the target is left byte-unchanged rather than failing mid-batch. Keys are
-        // environment-local — a promotion must never mint one.
-        // #1037/#1040: a mutation entry must carry an exact pin, hash and known body mode, with no GET node
-        // bindings. Refuse an incompatible entry here, before the key check and before any batch write.
+        // #1037/#1040: a mutation entry must carry an exact pin, hash and known body mode. Refuse an incompatible
+        // entry here, once for the whole batch, before any batch write. Nothing about keys is checked (#1153): an
+        // entry names no key, and this deployment's own bindings decide who may call what it imports.
         endpointPromotion.refuseIfMethodUnsupported(batch.endpoints)
-        endpointPromotion.refuseIfKeysMissing(batch.endpoints, workspace.id, batch.workspace)
 
         // 140 §10.5 — the receiver's release-check gate, BEFORE the import transaction: a
         // promoted release's checks travel in its body, and the receiver re-runs them on its
