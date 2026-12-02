@@ -623,8 +623,8 @@ class PromotionTwoDeploymentE2eTest {
         )
 
     /**
-     * A level-1 template entry read from dev's REST detail, cut to the members of the literal template step's entry
-     * (`promotion-step/template-step.json`) plus `pins` `[]` — the sender's own entry shape.
+     * A level-1 template entry read from dev's REST detail (`GET /api/v1/templates?name=`), cut to the members of the
+     * literal template step's entry (`promotion-step/template-step.json`) plus `pins` `[]` — the sender's own entry shape.
      */
     private fun devTemplateEntry(name: String): String {
         val data =
@@ -633,8 +633,9 @@ class PromotionTwoDeploymentE2eTest {
                     given()
                         .port(portDev)
                         .asSession(adminSession())
+                        .queryParam("name", name)
                         .`when`()
-                        .get("/api/v1/templates/$name")
+                        .get("/api/v1/templates")
                         .then()
                         .statusCode(200)
                         .extract()
