@@ -71,10 +71,10 @@ gate_crash_hits() {
 # log; a STORED `crash` the filtered read cannot explain was decided on the raw log at its time
 # (its count failed then) — in both cases nothing was left out, whatever the count answers now.
 gate_crash_left_out() {
-  local log="${1:-}" all st cls=''
-  all="$(grep -c -E -- "$GATE_CRASH_ANY" "$log" 2>/dev/null)"; st=$?
-  case "${all:-x}" in *[!0-9]*) st=2 ;; esac
-  [ "$st" -le 1 ] || return 1
+  local log="${1:-}" all count_st cls=''
+  all="$(grep -c -E -- "$GATE_CRASH_ANY" "$log" 2>/dev/null)"; count_st=$?
+  case "${all:-x}" in *[!0-9]*) count_st=2 ;; esac
+  [ "$count_st" -le 1 ] || return 1
   if [ -s "$log.crashclass" ]; then
     IFS= read -r cls < "$log.crashclass" || :
     if [ "$cls" = crash ] && [ "$(gate_crash_hits -E "$GATE_CRASH_ANY" "$log")" -le 0 ]; then return 1; fi
