@@ -1,6 +1,6 @@
 # REST API + SSE Specification
 
-**Status:** v2.138 (frozen contract — additive-only changes after this point; see the 2026-09-20, 2026-09-24, 2026-09-26 (v2.36, v2.37), 2026-11-11 (v2.112, v2.116), 2026-11-12 (v2.120), 2026-11-15 (v2.122, v2.123) and 2026-12-02 (v2.137) rows for the deliberate breaks)
+**Status:** v2.138 (frozen contract — additive-only changes after this point; see the 2026-09-20, 2026-09-24, 2026-09-26 (v2.36, v2.37), 2026-11-11 (v2.112, v2.116), 2026-11-12 (v2.120), 2026-11-15 (v2.122, v2.123) and 2026-12-02 (v2.137, v2.138) rows for the deliberate breaks)
 **Owner:** datapipelines.co core
 **Depends on:** [Type System spec](type-system.md), [Pipeline Contract spec](pipeline-contract.md), [Auth spec](auth.md)
 **Last updated:** 2026-12-02
@@ -2194,7 +2194,10 @@ Apply one batch. **All of it, or none of it** ([§10.4](versioning.md#104-push-o
   "key_fingerprint": "sha256:1a2b3c4d5e6f",
   "workspace": "acme",
   "templates": [ { "id": "finance/revenue.sql", "version": 2, "body_hash": "...", "body": "...", "...": "..." } ],
-  "pipelines": [ { "id": "…uuid…", "version": 4, "body_hash": "...", "name": "acme/finance/daily_revenue", "nodes": [] } ],
+  "pipelines": [
+    { "id": "…uuid…", "version": 4, "body_hash": "...", "name": "acme/finance/daily_revenue", "nodes": [] },
+    { "id": "…uuid…", "version": 3, "body_hash": "...", "name": "acme/lake/events_read", "nodes": [ { "id": "read_events", "…": "…" } ] }
+  ],
   "parameter_sets": [ { "id": "3f2a…", "name": "acme/sales/region_filters", "version": 4, "body_hash": "…", "released_at": "…", "parameters": [] } ],
   "visualizations": [ { "id": "9c1b…", "name": "acme/charts/monthly_revenue", "version": 1, "body_hash": "…", "released_at": "…", "renderer": { "…": "…" } } ],
   "dashboards": [ { "id": "51e0…", "name": "acme/dash/revenue_overview", "version": 2, "body_hash": "…", "released_at": "…", "sources": [] } ],
@@ -2214,7 +2217,50 @@ A **template-backed set is received** (#302): each entry's full parameter-set va
 
 `templates` and `pipelines` arrive **in push order** — template versions in the transitive `imports_json` closure first, then child pipelines, then their parents (children before parents) — and are applied in the order given. The receiver does not re-derive the closure: the sender owns that rule (§10.4), and a second implementation of it here would be a second thing to keep correct. Entries already present at the same version and hash are omitted by the sender and are an idempotent no-op if sent anyway.
 
-**`lake_references` — the sender's lake resolutions (#791, [Versioning §10.5](versioning.md#105-datasource-pre-validation)).** Optional. Absent or `null` means the sender did not send them (an older sender): nothing is compared. An array — EMPTY included — means compare. One row per RESOLVED lake-table position of the `pipelines` and `parameter_sets` entries the batch carries, at the version carried (a pinned child at its pin); the list is whole, bounded only by the request's byte cap. Row members: `family` (`pipeline` or `parameter_set`), `name`, `version` (integer), exactly one of `node_id` / `selector`, `datasource` (the NAME), `written` `{catalog, schema, table}` (catalog and schema a string or `null`; absent = `null`) and `resolved` `{namespace, table}` — `namespace` an array of one or more strings, outermost first (segments, never a dotted string: a quoted name may hold a dot). Unknown members are tolerated; JSON types are strict (a string `version` is `400 pipeline.execution.invalid_parameter_type`). Strings are never checked for content. One structural check runs before the transaction, over every row whatever its family or site: an EMPTY `resolved.namespace` names an identity that cannot exist and refuses the push `400 pipeline.execution.invalid_parameter_type` (`details.reason` `wrong_type`, `details.path` `lake_references[<index>].resolved.namespace`, `details.expected` `a non-empty array`), nothing written. The list is a lookup table: read for equality only, never stored, never logged, never part of SQL. After the lake check has passed, the receiver compares FROM ITS OWN ROWS of the versions this push landed — a position keyed by `family`, `name`, `version`, site, `datasource` and the three written members (strings exact, `null` equal to `null`) is a warning when the sender sent that key and none of its identities is the receiver's (segments compared case-insensitively). A sender row matching no landed position, of a family this receiver does not scan, or with both or neither site member has no effect; a local refusal wins and nothing is compared. The reply's `lake_warnings` carries the result: `compared` (`false` when no array was sent; then `total` 0 and `rows` empty), the EXACT `total`, and `rows`, the first 50, in the order of the landed versions then `ordinal` — each the receiver's own position, `sender` (the first sender identity for the key) and `target` (the receiver's), each `{namespace, table}`. A receiver on this version always sends it; its absence means an older receiver, which did not compare. The accepted audit row gains `lake_compared` and `lake_warnings` (the total). **Compatibility:** an older sender is refused or landed by the lake check alone, with no warning; an older receiver ignores the list; and **this receiver refuses batches an older one admitted** — a bare table name its registry cannot resolve (`state` `unresolved`).
+**`lake_references` — sender resolutions (#791, [Versioning §10.5](versioning.md#105-datasource-pre-validation)).**
+An absent or null member means the sender supplied no resolutions. An array, including an empty array, requests
+comparison. The sender includes every resolved position in the pipeline and parameter-set versions carried by the
+batch, including a child's exact pin. The request byte limit bounds the list.
+
+| Row key | JSON type | Meaning |
+|---|---|---|
+| `family` | string | `pipeline` or `parameter_set` |
+| `name` | string | Object name |
+| `version` | integer | Version carried by this batch |
+| `node_id` or `selector` | string | Exactly one site, the pipeline node or the set parameter |
+| `datasource` | string | Datasource name |
+| `written` | object | Name as written. `table` is a string. `catalog` and `schema` each accept a string, null, or omission. |
+| `resolved` | object | Sender identity. `namespace` is a non-empty array of strings, outermost first. `table` is a string. Namespace segments can contain dots. |
+
+Unknown members are tolerated. JSON types are strict, and a null row or an absent, null or non-integer row version
+returns `400 pipeline.execution.invalid_parameter_type`. Strings are compared as supplied. The receiver checks
+every row for an empty `resolved.namespace` before opening the transaction. That check returns the same 400 with
+`details.reason` set to `wrong_type`, `details.path` set to `lake_references[<index>].resolved.namespace`, and
+`details.expected` set to `a non-empty array`. The receiver uses the list only for comparisons and keeps its
+contents out of storage, logs and SQL.
+
+Once the receiver's own lake check passes, it compares the rows of versions landed by this push against the
+sender's rows. The position key contains the family, name, version, site, datasource and all three written
+members. Key strings match exactly, including case, and null matches null. A position warns when its key matches
+at least one sender row and none of the sender identities equals the receiver's, comparing identity segments
+and table names without regard to case. An unmatched sender row, an unknown family or a row with both or neither
+site member has no effect. A local refusal rolls back the batch before comparison.
+
+**`lake_warnings` — receiver comparison.** A receiver on this version always includes this object.
+
+| Member | JSON type | Meaning |
+|---|---|---|
+| `compared` | boolean | False when the sender supplied no array or the receiver has no lake check |
+| `total` | integer | Exact warning count. Zero when no comparison ran. |
+| `rows` | array | First 50 warnings in landed-version order, then reference ordinal. Empty when no comparison ran. |
+
+Each warning row carries the receiver's `family`, `name`, `version`, site, `datasource` and `written` fields,
+plus `sender` (the first matching sender identity) and `target` (the receiver identity). Both identities carry
+`namespace` and `table`. The acceptance audit stores the `lake_compared` boolean and the `lake_warnings` total.
+
+**Compatibility.** An older sender supplies no list, so the receiver runs its local lake check and returns
+no warnings. An older receiver ignores the list and omits `lake_warnings`. The new receiver refuses batches
+that older receivers admitted when a bare name cannot be resolved (`state` `unresolved`).
 
 Each entry is the ordinary portable body plus the [§9.2](versioning.md#92-import-with-preserved-versions) lifecycle fields (`version`, `body_hash`, `released_at`), so the receiver's preserved-version import path applies unchanged: version numbers are honored, never renumbered; `body_hash` is recomputed and must match; a local DRAFT is never clobbered; a same-hash re-import is a no-op.
 
@@ -3500,7 +3546,7 @@ A workspace administrator's temporary, private capture of what a published `POST
 
 | Date | Version | Author | Change |
 |---|---|---|---|
-| 2026-12-02 | v2.138 | #791 promotion lake check | **Additive.** **§18.2:** the batch gains the optional `lake_references` (the sender's resolved lake positions; an empty `resolved.namespace` is `400 pipeline.execution.invalid_parameter_type`) and the reply the optional `lake_warnings` (`compared`, the exact `total`, the first 50 rows); the error table names `pipeline.promotion.lake_table_unavailable`, which now also refuses an unresolvable bare name (`state` `unresolved`). An older receiver admits what this one refuses. |
+| 2026-12-02 | v2.138 | #791 promotion lake check | **Breaking, deliberate (#791 option C).** **§18.2:** the batch gains the optional `lake_references` (the sender's resolved lake positions; an empty `resolved.namespace` is `400 pipeline.execution.invalid_parameter_type`) and the reply the optional `lake_warnings` (`compared`, the exact `total`, the first 50 rows); the error table names `pipeline.promotion.lake_table_unavailable`, which now also refuses an unresolvable bare name (`state` `unresolved`). An older receiver admits what this one refuses. |
 | 2026-12-02 | v2.137 | 1153 (#1153, promotion keys leave the wire) | **Breaking, deliberate (promotion-tree-walk D5, R9).** Nothing about API keys travels in a promotion. §18.1: `endpoint_capabilities` loses `method_grants` (an older receiver's is ignored); a sender built before #1153 therefore refuses to send a batch holding a `POST`, `PUT` or `DELETE` route to this build, whole, until it is upgraded. §18.2: an endpoint entry carries no `bindings` and no `grants` (an older sender's are unknown members, ignored whatever they hold — the strict reader no longer lists a `bindings` entry); the receiver binds and grants nothing and refuses nothing for a key; `endpoint.promotion.key_missing` is retired; `endpoint.promotion.method_unsupported` no longer names node bindings. §19.5: promotion carries endpoint rows and no binding; a receiver's own rows, marked or not, are left as they are. |
 | 2026-11-23 | v2.136 | 1111 (#1111, authoring namespace key) | **Additive.** §19.5: the binding body's optional strict boolean `allow` ("allow namespace writes") on the GET node shape — `true` creates or marks the key's GET binding (authoring deployments only; `409 endpoint.authoring_disabled`, `403 endpoint.key_kind_refused` `managed_key`, `400 endpoint.path_invalid`), `false` clears it and creates nothing at an absent node, omitted keeps the ordinary bind; explicit null, a non-boolean or `allow` beside a mutation method is `400 pipeline.execution.invalid_parameter_type` (`wrong_type` / `allow_with_method`); the explicit forms answer `allow` and `bound`. By-name binding resolves the caller's keys of the ACTIVE workspace only. §19.3 / §19.3a / §19.6: a mutation is visible, replayable and pollable under the union of the exact grant and a namespace opt-in that decides the path while authoring is on. No route, permission or status added. |
 | 2026-11-22 | v2.135 | 1043 (#1043) | **Additive.** New **§26 Runtime capture of published mutations**: `GET`/`POST /api/v1/endpoints/{id}/captures`, `POST …/captures/{captureId}/stop` and `GET /api/v1/executions/{id}/capture`, session-only (`execution.capture.manage` / `execution.capture.read`; every key refused), `Cache-Control: no-store`, the admission-time decision and its retry/replay reuse, the byte budget and omission markers, `capture_status` (`recording` / `complete` / `incomplete`) and the four `execution.capture.*` refusals. A published mutation's ordinary history keeps no node value (§19.3a's run) — status, codes, timing, counts and keys only. |
