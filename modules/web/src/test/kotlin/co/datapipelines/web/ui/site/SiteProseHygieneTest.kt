@@ -188,10 +188,10 @@ class SiteProseHygieneTest {
             )
 
         /**
-         * The lease ceiling for allowlisted parentheses: 84 measured after #855 added the
-         * services page's four FAQ answers (five citation parens), capped with headroom.
+         * The lease ceiling for allowlisted parentheses: 84 measured on 2026-12-02, after #855
+         * added the services page, plus two of headroom (86).
          */
-        const val ALLOWED_PARENS_CEILING = 100
+        const val ALLOWED_PARENS_CEILING = 86
 
         val COMMENT = Regex("<!--.*?-->", RegexOption.DOT_MATCHES_ALL)
         val CODE = Regex("""<code\b.*?</code>""", RegexOption.DOT_MATCHES_ALL)
