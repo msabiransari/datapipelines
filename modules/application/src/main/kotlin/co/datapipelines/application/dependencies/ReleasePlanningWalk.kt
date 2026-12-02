@@ -156,16 +156,7 @@ class ReleasePlanningWalk(
             planningTransactions.execute {
                 val own = this.deadline.open()
                 val left = listOfNotNull(own.remaining(), deadline.remaining()).minOrNull()
-                val bounded =
-                    (
-                        if (left ==
-                            null
-                        ) {
-                            Deadline.none()
-                        } else {
-                            Deadline.after(left, clock)
-                        }
-                    ).withStatementLimit(planning.statementTimeout)
+                val bounded = (left?.let { Deadline.after(it, clock) } ?: Deadline.none()).withStatementLimit(planning.statementTimeout)
                 val context =
                     ResolveContext(
                         root.workspaceId,

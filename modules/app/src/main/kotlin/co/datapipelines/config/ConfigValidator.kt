@@ -87,7 +87,7 @@ class ConfigValidator(
          * 51 since #1043 added `EndpointCaptureRules.checkEndpointsCaptureDurations` (§3.22 / §7 — the capture window and
          * detail retention are positive integers whose deadlines are representable).
          */
-        internal const val CHECK_COUNT = 51
+        internal const val CHECK_COUNT = 52
 
         /**
          * `users.provider` values the system writes itself (`UserService.BOOTSTRAP_PROVIDER`,

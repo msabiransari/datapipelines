@@ -238,6 +238,11 @@ class ScriptVocabularyGuardTest {
         private val PATH_EXEMPTIONS: List<Triple<Regex, Regex, String>> =
             listOf(
                 Triple(
+                    Regex("web/pipelines/PromotionStepFamilies\\.kt$"),
+                    Regex("VisualizationReleaseProvider\\.transformPin\\("),
+                    "#523 — the chart family's port reads a chart body's `transform.template` pin through its release provider",
+                ),
+                Triple(
                     Regex("ui/ScriptVocabularyGuardTest\\.kt$"),
                     Regex("transform", setOf(IGNORE_CASE)),
                     "the guard itself names every sense it protects",
