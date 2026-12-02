@@ -2876,7 +2876,14 @@ class PromotionTreeWalkE2eTest {
             }
         val recorded = on.relay.since(mark)
         if (!requireRedirect && response.statusCode() != HTTP_FOUND) {
-            return PagePress("", "status=${response.statusCode()}", recorded.count { it.isInventoryRead }, recorded.count { it.isPush }, null, recorded)
+            return PagePress(
+                "",
+                "status=${response.statusCode()}",
+                recorded.count { it.isInventoryRead },
+                recorded.count { it.isPush },
+                null,
+                recorded,
+            )
         }
         withClue("the press answers a redirect: ${response.body()}") { response.statusCode() shouldBe HTTP_FOUND }
         val location = response.headers().firstValue("Location").orElse("")
