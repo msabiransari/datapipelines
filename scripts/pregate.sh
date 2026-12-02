@@ -77,8 +77,9 @@ if [ "$preview" -eq 1 ]; then pgplan::print; exit $?; fi
 # no stage 0 or 2 to 4. The temp-hygiene step is skipped: no test JVM starts, so no test temp files.
 pregate_lint() { # only|fix → 0 PASS, 1 FAIL or refused
   local mode="$1" fix=0 log="$LOGDIR/lint-only.log" verdict="$LOGDIR/lint-only-verdict.log"
-  local p fmt_rc=0 lint_rc porcelain dirty formatted=0 outcome finish line before after
+  local p fmt_rc=0 lint_rc porcelain dirty formatted=0 outcome finish line
   local -a largs=() projects=() tasks=() changed=() outside=()
+  local -A before=() after=() planned=()
   [ "$mode" = only ] || fix=1
   # L10: each name is absent or a plain single-link file, BEFORE any Gradle call and before either
   # is opened, so an alias of 0-verdict.log (or of anything) never turns a lint run into a change of
@@ -92,16 +93,24 @@ pregate_lint() { # only|fix → 0 PASS, 1 FAIL or refused
   pgplan::args 1 largs
   echo "Lint first base=$BASE ($PG_BASE_SOURCE) merge-base=$PG_MB head=$PG_HEAD — stage 1 only; never a lane verdict"
   if [ "$fix" -eq 1 ]; then
+    # Path identity is the raw path, never git's display form (PG_FILES): one inventory selects
+    # the projects and answers "is this file one of the lane's changes". Read before either file is opened.
+    pgplan::raw_files || { echo 'lint: cannot list the changed files' >&2; return 1; }
     printf '== ktlintFormat ==\n' > "$log" || return 1
-    mapfile -t projects < <(pgplan::format_projects)
+    mapfile -d '' -t projects < <(pgplan::format_projects)
     if [ "${#projects[@]}" -gt 0 ]; then
       tasks=("${projects[@]/%/:ktlintFormat}")
-      before="$(pregate_lint_hashes)" || { echo 'lint: cannot hash the working tree' >&2; return 1; }
+      pregate_lint_hashes before || { echo 'lint: cannot hash the working tree' >&2; return 1; }
       ./gradlew "${tasks[@]}" --continue "${PG_COMMON[@]}" 9>&- >> "$log" 2>&1; fmt_rc=$?
-      after="$(pregate_lint_hashes)" || { echo 'lint: cannot hash the working tree' >&2; return 1; }
-      mapfile -t changed < <(LC_ALL=C comm -13 <(printf '%s\n' "$before") <(printf '%s\n' "$after") | sed -E 's/^[0-9a-f]+  //')
+      pregate_lint_hashes after || { echo 'lint: cannot hash the working tree' >&2; return 1; }
+      for p in "${PG_RAW_FILES[@]}"; do planned["$p"]=1; done
+      for p in "${!after[@]}"; do
+        [ "${before[$p]:-}" = "${after[$p]}" ] || changed+=("$p")
+      done
+      # Listed in byte order of the path, whatever the hashes are.
+      [ "${#changed[@]}" -eq 0 ] || mapfile -d '' -t changed < <(printf '%s\0' "${changed[@]}" | LC_ALL=C sort -z)
       for p in "${changed[@]}"; do
-        printf '%s\n' "$PG_FILES" | grep -qxF -- "$p" || outside+=("$p")
+        [ -n "${planned[$p]:-}" ] || outside+=("$p")
       done
       formatted="${#changed[@]}"
       echo "ktlintFormat ${tasks[*]}: exit $fmt_rc (the check below decides)"
@@ -130,15 +139,20 @@ pregate_lint() { # only|fix → 0 PASS, 1 FAIL or refused
   printf '%s\n' "$line" >> "$verdict" || { echo 'LINT-ONLY FAIL: cannot append the lint verdict' >&2; return 1; }
   [ "$outcome" = PASS ]
 }
-# The content hash of every tracked and untracked (not ignored) regular file, byte-sorted: what
-# --lint-fix compares before and after the formatter (content, never timestamps).
-pregate_lint_hashes() {
-  (
+# The content hash of every tracked and untracked (not ignored) regular file, into the named
+# associative array (raw path → sha256): what --lint-fix compares before and after the formatter
+# (content, never timestamps). Read NUL-separated, so a path is never a line of text to parse back.
+pregate_lint_hashes() { # <associative array name>
+  local -n _hashes="$1"; local record; local -a records=()
+  _hashes=()
+  mapfile -d '' -t records < <(
     set -o pipefail
     git ls-files -z --cached --others --exclude-standard | while IFS= read -r -d '' f; do
       if [ -f "$f" ] && [ ! -L "$f" ]; then printf '%s\0' "$f"; fi
-    done | xargs -0 -r sha256sum -- | LC_ALL=C sort -u
-  )
+    done | xargs -0 -r sha256sum -z --; printf 'rc=%s\0' "$?")
+  [ "${#records[@]}" -gt 0 ] && [ "${records[-1]}" = 'rc=0' ] || return 1
+  unset 'records[-1]'
+  for record in "${records[@]}"; do _hashes["${record:66}"]="${record:0:64}"; done
 }
 # L6: the distinct lines of the check's part of the log that name a Kotlin source position, paths
 # made relative to the checkout, at most 200; none → the log's last 24 lines.

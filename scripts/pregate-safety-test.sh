@@ -1446,3 +1446,50 @@ t16_run --lint-only; [ "$rc" -eq 0 ] || fail "T16: control, first run exit $rc"
 [ -f "$X/.pregate-logs/lint-only.log" ] && [ -f "$X/.pregate-logs/lint-only-verdict.log" ] || fail 'T16: control files missing'
 t16_run --lint-only; [ "$rc" -eq 0 ] || fail "T16: control, plain files left by an earlier run: exit $rc"
 ok '#1147 T16 [--lint-fix]: both symlinks refused before the formatter; control: plain files from an earlier run → exit 0'
+# T17: path identity under git's quoting. git prints a name that holds a non-ASCII byte (core.quotePath,
+# on by default), a quote or a backslash in a quoted, escaped display form; --lint-fix must select
+# the project and answer "one of the lane's changes" from the raw path. Three sources of a changed
+# path: untracked, modified in the working tree, committed since the base.
+X="$T/lint-t17"; pgres::_fixture "$X"
+(cd "$X" && git config core.quotePath true && git add -A && git commit -qm 'the standing changes, committed')
+T17_DIR=modules/auth/src/main/kotlin/co/x
+T17_CAFE="$T17_DIR/Café.kt"; T17_QUOTE="$T17_DIR/Quo\"te.kt"; T17_SLASH="$T17_DIR/Back\\slash.kt"; T17_OTHER="$T17_DIR/Other.kt"
+printf '// unformatted\n' > "$X/$T17_CAFE"
+# The floor: the plan really prints the display form here, so the case below is not vacuous.
+(cd "$X" && bash scripts/pregate.sh --plan HEAD) | grep -qxF '"modules/auth/src/main/kotlin/co/x/Caf\303\251.kt"' \
+  || fail 'T17: the plan does not print the quoted display form; the case would prove nothing'
+h_cafe="$(lint_hash "$X/$T17_CAFE")"
+rc=0; run_fixture "$X" --lint-fix || rc=$?
+fmt="$(grep ':ktlintFormat' "$X/pregate-argv.log")"
+[ "${fmt%% --continue*}" = ':modules:auth:ktlintFormat' ] || fail "T17 [alone]: format tasks: ${fmt%% --continue*}"
+[ "$h_cafe" != "$(lint_hash "$X/$T17_CAFE")" ] || fail 'T17 [alone]: Café.kt was not formatted'
+[ "$(lint_heading "$X" first)" = "  $T17_CAFE" ] || fail "T17 [alone]: first heading: $(lint_heading "$X" first)"
+grep -qx "formatted outside the lane's changed files (0):" "$X/pregate.out" || fail 'T17 [alone]: Café.kt listed outside the changes'
+lint_last "$X" | grep -q ' fix=1 formatted=1 ' || fail "T17 [alone]: verdict line: $(lint_last "$X")"
+[ "$rc" -eq 0 ] || fail "T17 [alone]: exit $rc"
+ok '#1147 T17 [alone]: an untracked Café.kt selects :modules:auth, is formatted and is one of the changes'
+
+printf 'package co.x\n// unformatted\n' > "$X/$T17_OTHER"
+(cd "$X" && git add -A && git commit -qm 'Café.kt and an unchanged neighbour, committed')
+printf '// unformatted\n' >> "$X/$T17_CAFE"; printf '// unformatted\n' >> "$X/$LINT_AUTH"
+printf '// unformatted\n' > "$X/$T17_QUOTE"; printf '// unformatted\n' > "$X/$T17_SLASH"
+: > "$X/pregate-argv.log"
+rc=0; run_fixture "$X" --lint-fix || rc=$?
+[ "$(lint_heading "$X" first)" = "  $LINT_AUTH"$'\n'"  $T17_SLASH"$'\n'"  $T17_CAFE"$'\n'"  $T17_OTHER"$'\n'"  $T17_QUOTE" ] \
+  || fail "T17 [with other changes]: first heading (raw paths, byte order): $(lint_heading "$X" first)"
+[ "$(lint_heading "$X" second)" = "  $T17_OTHER" ] || fail "T17 [with other changes]: second heading: $(lint_heading "$X" second)"
+lint_last "$X" | grep -q ' fix=1 formatted=5 ' || fail "T17 [with other changes]: verdict line: $(lint_last "$X")"
+[ "$rc" -eq 0 ] || fail "T17 [with other changes]: exit $rc"
+ok '#1147 T17 [with other changes]: a modified Café.kt and untracked names with a quote and a backslash are listed raw, in byte order; only Other.kt is outside'
+
+(cd "$X" && git add -A && git commit -qm 'all of it, committed')
+printf '// unformatted\n' >> "$X/$T17_CAFE"
+(cd "$X" && git add -A && git commit -qm 'only Café.kt since the base')
+: > "$X/pregate-argv.log"
+rc=0; (cd "$X" && XDG_CACHE_HOME="$X/.fixture-cache" bash scripts/pregate.sh --lint-fix HEAD~1 > pregate.out 2>&1) || rc=$?
+fmt="$(grep ':ktlintFormat' "$X/pregate-argv.log")"
+[ "${fmt%% --continue*}" = ':modules:auth:ktlintFormat' ] || fail "T17 [committed]: format tasks: ${fmt%% --continue*}"
+[ "$(lint_heading "$X" first)" = "  $T17_CAFE" ] || fail "T17 [committed]: first heading: $(lint_heading "$X" first)"
+grep -qx "formatted outside the lane's changed files (0):" "$X/pregate.out" || fail 'T17 [committed]: Café.kt listed outside the changes'
+[ "$rc" -eq 0 ] || fail "T17 [committed]: exit $rc"
+ok '#1147 T17 [committed]: a Café.kt changed in a commit since the base selects :modules:auth and is one of the changes'
