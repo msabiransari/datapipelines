@@ -33,8 +33,8 @@ GATE_CRASH_WORD_RE='(NoSuchFileException|EOFException|OutOfMemoryError)[^ ]*'
 
 # gate_crash_ignored_text <log> — prints the log's lines that GATE_CRASH_IGNORED_LINES matches.
 # Exits 0 only when the scan completed (its grep ended 0 or 1); otherwise prints nothing and
-# exits 1, and every caller leaves nothing out. grep and shell builtins only (C10), and no pipe:
-# a count on the right of one hides the scan's own exit status (C38).
+# exits 1. grep and shell builtins only (C10), and no pipe: a count on the right of one hides
+# the scan's own exit status (C38).
 gate_crash_ignored_text() {
   local log="${1:-}" ign out st
   ign="$(IFS='|'; printf '%s' "${GATE_CRASH_IGNORED_LINES[*]:-}")"
@@ -44,64 +44,100 @@ gate_crash_ignored_text() {
   [ -z "$out" ] || printf '%s\n' "$out"
 }
 
-# gate_crash_hits <-E|-F> <pattern> <log> — prints how many lines of the log carry the pattern
-# and are not ignored lines: the whole-log count minus the count on the ignored lines. Fail-closed
-# both ways: ignored lines that cannot be read or counted leave nothing out (the whole-log count
-# of before); a whole-log count that fails or is not a number answers from the presence check of
-# before on the raw log (1 or 0), subtracting nothing — never "no signature" by failure, never < 0.
-gate_crash_hits() {
-  local flag="${1:-}" pat="${2:-}" log="${3:-}" all ignored skipped=0 st
-  all="$(grep -c "$flag" -- "$pat" "$log" 2>/dev/null)"; st=$?
-  case "${all:-x}" in *[!0-9]*) st=2 ;; esac
-  if [ "$st" -gt 1 ]; then
-    if grep -q "$flag" -- "$pat" "$log" 2>/dev/null; then echo 1; else echo 0; fi
-    return 0
-  fi
-  if ignored="$(gate_crash_ignored_text "$log")" && [ -n "$ignored" ]; then
-    skipped="$(grep -c "$flag" -- "$pat" <<< "$ignored" 2>/dev/null)"; st=$?
-    [ "$st" -le 1 ] || skipped=0
-    case "${skipped:-x}" in *[!0-9]*) skipped=0 ;; esac
-  fi
-  echo $(( all - skipped ))
+# gate_crash_count <-E|-F> <pattern> [<file>] — prints grep's count of the lines that carry the
+# pattern (of stdin when no file is named). Exits 1, printing nothing, when the grep ended above 1
+# or printed something that is not a number.
+gate_crash_count() {
+  local n st
+  if [ $# -ge 3 ]; then n="$(grep -c "$1" -- "$2" "$3" 2>/dev/null)"; st=$?
+  else n="$(grep -c "$1" -- "$2" 2>/dev/null)"; st=$?; fi
+  [ "$st" -le 1 ] || return 1
+  case "${n:-x}" in *[!0-9]*) return 1 ;; esac
+  echo "$n"
 }
 
-# gate_crash_left_out <log> — prints the lines the crash verdict of this log left out; exits 1
-# (printing nothing) when it left none out. The summary's helpers read through it so they never
-# contradict the verdict: a whole-log count that fails now means the read answered from the raw
-# log; a STORED `crash` the filtered read cannot explain was decided on the raw log at its time
-# (its count failed then) — in both cases nothing was left out, whatever the count answers now.
-gate_crash_left_out() {
-  local log="${1:-}" all count_st cls=''
-  all="$(grep -c -E -- "$GATE_CRASH_ANY" "$log" 2>/dev/null)"; count_st=$?
-  case "${all:-x}" in *[!0-9]*) count_st=2 ;; esac
-  [ "$count_st" -le 1 ] || return 1
-  if [ -s "$log.crashclass" ]; then
-    IFS= read -r cls < "$log.crashclass" || :
-    if [ "$cls" = crash ] && [ "$(gate_crash_hits -E "$GATE_CRASH_ANY" "$log")" -le 0 ]; then return 1; fi
-  fi
-  gate_crash_ignored_text "$log"
+# gate_crash_read <log> — THE read that leaves the known lines out: whole, or not at all. Prints
+# one line of numbers: how many known lines it left out, then how many of the OTHER lines carry a
+# signature — any of the five, a strong one, then each weak token in GATE_CRASH_WEAK's order.
+# Exits 1, printing nothing, when ANY step failed: the scan, a count, a count that is not a
+# number, more signatures on the known lines than in the whole log. The caller then reads the
+# raw log for EVERYTHING and leaves nothing out — a verdict is never made on a half-filtered log
+# (C42, C43, C47).
+gate_crash_read() {
+  local log="${1:-}" ignored line left=0 spec all skipped out
+  ignored="$(gate_crash_ignored_text "$log")" || return 1
+  if [ -n "$ignored" ]; then while IFS= read -r line; do left=$((left + 1)); done <<< "$ignored"; fi
+  out="$left"
+  for spec in "-E:$GATE_CRASH_ANY" "-E:$GATE_CRASH_STRONG" "${GATE_CRASH_WEAK[@]/#/-F:}"; do
+    all="$(gate_crash_count "${spec%%:*}" "${spec#*:}" "$log")" || return 1
+    skipped=0
+    [ -z "$ignored" ] || skipped="$(gate_crash_count "${spec%%:*}" "${spec#*:}" <<< "$ignored")" || return 1
+    [ "$skipped" -le "$all" ] || return 1
+    out="$out $(( all - skipped ))"
+  done
+  echo "$out"
 }
 
-# gate_crash_ignored <log> — prints how many lines of the log the crash read left out (0 when none).
+# gate_crash_rule <log> [<since-file> <root>...] — the rule of gate_crashed, decided now on ONE
+# read. Prints `<crash|reported> <n>`: the class, and how many known lines that verdict left out.
+# gate_crash_read decides when it completes. When it does not, the rule of before #1173 decides
+# on the raw log — every signature by presence, a result file still explaining a weak token —
+# and n is 0. Every test below is written so that a number it cannot read counts as a signature.
+gate_crash_rule() {
+  local log="${1:-}" since="${2:-}" nargs=$# counts='' tok i=3
+  local -a c=()
+  [ $# -lt 2 ] || shift 2
+  if counts="$(gate_crash_read "$log")"; then read -r -a c <<< "$counts"; fi
+  if [ "${#c[@]}" -eq $(( 3 + ${#GATE_CRASH_WEAK[@]} )) ]; then
+    if [ "${c[1]}" -le 0 ] 2>/dev/null; then echo "reported ${c[0]}"; return 0; fi
+    [ "$nargs" -ge 3 ] || { echo "crash ${c[0]}"; return 0; }
+    [ "${c[2]}" -le 0 ] 2>/dev/null || { echo "crash ${c[0]}"; return 0; }
+    for tok in "${GATE_CRASH_WEAK[@]}"; do
+      i=$((i + 1))
+      [ "${c[$((i - 1))]}" -le 0 ] 2>/dev/null && continue
+      gate_test_reported "$tok" "$since" "$@" || { echo "crash ${c[0]}"; return 0; }
+    done
+    echo "reported ${c[0]}"; return 0
+  fi
+  grep -qE -- "$GATE_CRASH_ANY" "$log" 2>/dev/null || { echo 'reported 0'; return 0; }
+  [ "$nargs" -ge 3 ] || { echo 'crash 0'; return 0; }
+  ! grep -qE -- "$GATE_CRASH_STRONG" "$log" 2>/dev/null || { echo 'crash 0'; return 0; }
+  for tok in "${GATE_CRASH_WEAK[@]}"; do
+    grep -qF -- "$tok" "$log" 2>/dev/null || continue
+    gate_test_reported "$tok" "$since" "$@" || { echo 'crash 0'; return 0; }
+  done
+  echo 'reported 0'
+}
+
+# gate_crash_ignored <log> — prints how many known lines the step's crash verdict left out.
+#   <log>.crashclass non-empty → the number stored with it (<log>.crashleftout, written by
+#     gate_after_invocation with the class): the summary reports the verdict that WAS made and
+#     never rereads the log to guess how (C41, C44). A class with no number beside it, or with
+#     something that is not a number — every record written before #1173 — left nothing out: 0.
+#   no stored class → the read of now, the same gate_crash_read a verdict of now is made on
+#     (0 when it does not complete). A number with no class beside it is read by nobody.
 gate_crash_ignored() {
-  local left n=0
-  if left="$(gate_crash_left_out "${1:-}")" && [ -n "$left" ]; then
-    n="$(grep -c '' <<< "$left" 2>/dev/null)" || n=0
+  local log="${1:-}" n=0 counts
+  if [ -s "$log.crashclass" ]; then
+    [ ! -s "$log.crashleftout" ] || IFS= read -r n < "$log.crashleftout" || :
+    case "${n:-x}" in *[!0-9]*) n=0 ;; esac
+  elif counts="$(gate_crash_read "$log")"; then
+    n="${counts%% *}"
   fi
   echo "${n:-0}"
 }
 
-# gate_crash_word <log> — prints the first weak word the summary shows, from a line the crash
-# read counted (the raw log when it left nothing out, or when the counted lines cannot be read).
+# gate_crash_word <log> — prints the first weak word the summary shows. The verdict left nothing
+# out → from the raw log. It left known lines out → from the other lines, and NOTHING when those
+# cannot be read now: a crash label never quotes a line its verdict left out (C31, C46).
 gate_crash_word() {
-  local log="${1:-}" ign left counted st
-  if left="$(gate_crash_left_out "$log")" && [ -n "$left" ]; then
-    ign="$(IFS='|'; printf '%s' "${GATE_CRASH_IGNORED_LINES[*]:-}")"
+  local log="${1:-}" ign counted st
+  ign="$(IFS='|'; printf '%s' "${GATE_CRASH_IGNORED_LINES[*]:-}")"
+  if [ -n "$ign" ] && [ "$(gate_crash_ignored "$log")" -gt 0 ]; then
     counted="$(grep -v -E -- "$ign" "$log" 2>/dev/null)"; st=$?
-    if [ "$st" -le 1 ]; then
-      grep -m1 -oE -- "$GATE_CRASH_WORD_RE" <<< "$counted" 2>/dev/null
-      return
-    fi
+    [ "$st" -le 1 ] || return 1
+    grep -m1 -oE -- "$GATE_CRASH_WORD_RE" <<< "$counted" 2>/dev/null
+    return
   fi
   grep -m1 -oE -- "$GATE_CRASH_WORD_RE" "$log" 2>/dev/null
 }
@@ -127,9 +163,17 @@ GATE_E2E_FORKS_DEFAULT=4
 GATE_E2E_MEM_FLOOR_DEFAULT_MB=24576
 
 # gate_crash_signature <log> — exit 0 iff the log carries any of the five signatures on a line
-# GATE_CRASH_IGNORED_LINES does not leave out (gate_crash_hits; fail-closed to the raw log).
+# GATE_CRASH_IGNORED_LINES does not leave out: read now by gate_crash_read, and by presence on
+# the raw log when that read does not complete — a signature is there until a whole read says
+# it is not.
 gate_crash_signature() {
-  [ "$(gate_crash_hits -E "$GATE_CRASH_ANY" "${1:-}")" -gt 0 ]
+  local counts
+  if counts="$(gate_crash_read "${1:-}")"; then
+    counts="${counts#* }"
+    ! [ "${counts%% *}" -le 0 ] 2>/dev/null
+  else
+    grep -qE -- "$GATE_CRASH_ANY" "${1:-}" 2>/dev/null
+  fi
 }
 
 # gate_test_reported <token> <since-file> <root>... — exit 0 iff a JUnit result file
@@ -189,41 +233,43 @@ PY
 #     since the step: pregate, the buildSrc stage's own results directory): a strong
 #     signature is a crash; so is each weak token that no fresh failed JUnit XML under the
 #     roots carries (gate_test_reported); a log carrying no signature is not a crash.
-#   Every signature is read from the lines GATE_CRASH_IGNORED_LINES does not leave out
-#   (gate_crash_hits, #1173): a known line is no signature, with or without a result file.
+#   The rule is decided on ONE read (gate_crash_rule, #1173): the read that leaves the lines of
+#   GATE_CRASH_IGNORED_LINES out — a known line is no signature, with or without a result
+#   file — or, when any part of that read fails, the raw log for the whole verdict.
 gate_crashed() {
-  local log="${1:-}" since="${2:-}" cls='' tok
+  local log="${1:-}" cls=''
   if [ -s "$log.crashclass" ]; then
     IFS= read -r cls < "$log.crashclass" || :
     [ "$cls" != reported ]
     return
   fi
-  gate_crash_signature "$log" || return 1
-  [ $# -ge 3 ] || return 0
-  [ "$(gate_crash_hits -E "$GATE_CRASH_STRONG" "$log")" -gt 0 ] && return 0
-  shift 2
-  for tok in "${GATE_CRASH_WEAK[@]}"; do
-    [ "$(gate_crash_hits -F "$tok" "$log")" -gt 0 ] || continue
-    gate_test_reported "$tok" "$since" "$@" || return 0
-  done
-  return 1
+  cls="$(gate_crash_rule "$@")"
+  [ "${cls%% *}" != reported ]
 }
 
 # gate_after_invocation <rc> <log> <root>... — gate.sh's run() calls it right after each
-# Gradle invocation, before the next one starts: drops a stale <log>.crashclass and, when
-# <rc> is not 0, stores the step's class there — `crash` or `reported` (not a crash: no
-# signature, or every weak token a test reported) — from the rule with <log>.started as the
-# marker. Prints nothing and always exits 0; a failed write leaves no file, so gate_crashed
-# falls back to the fail-closed whole-log matcher.
+# Gradle invocation, before the next one starts: drops a stale <log>.crashclass and
+# <log>.crashleftout and, when <rc> is not 0, stores the step's class in the first — `crash` or
+# `reported` (not a crash: no signature, or every weak token a test reported) — from the rule
+# with <log>.started as the marker, and in the second how many known lines that verdict left
+# out (0 when it was made on the raw log), which the summary reads back (gate_crash_ignored).
+# The number is written first and the class last: a class is never on disk without the number
+# of its own verdict. Prints nothing and always exits 0; a failed write leaves no class, so
+# gate_crashed falls back to the fail-closed whole-log matcher.
 gate_after_invocation() {
-  local rc="${1:-}" log="${2:-}" cls tmp
+  local rc="${1:-}" log="${2:-}" verdict cls=crash left tmp
   [ -n "$log" ] || return 0
-  rm -f "$log.crashclass" 2> /dev/null || :
+  rm -f "$log.crashclass" "$log.crashleftout" 2> /dev/null || :
   [ "$rc" != 0 ] || return 0
   shift 2
-  if gate_crashed "$log" "$log.started" "$@"; then cls=crash; else cls=reported; fi
+  verdict="$(gate_crash_rule "$log" "$log.started" "$@")"
+  case "$verdict" in 'reported '*) cls=reported ;; esac
+  left="${verdict##* }"
+  case "${left:-x}" in *[!0-9]*) left=0 ;; esac
   tmp="$log.crashclass.$$"
-  { printf '%s\n' "$cls" > "$tmp" && mv -f "$tmp" "$log.crashclass"; } 2> /dev/null || rm -f "$tmp" 2> /dev/null || :
+  { printf '%s\n' "$left" > "$tmp" && mv -f "$tmp" "$log.crashleftout" \
+    && printf '%s\n' "$cls" > "$tmp" && mv -f "$tmp" "$log.crashclass"; } 2> /dev/null \
+    || rm -f "$tmp" "$log.crashleftout" 2> /dev/null || :
   return 0
 }
 
