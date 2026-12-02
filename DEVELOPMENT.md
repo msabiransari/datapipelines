@@ -341,7 +341,9 @@ deliberate, in the same commit as the lockfile update:
 ```
 
 Read the exit: `0` is done; `75` means the checkout's verification lock refused and nothing was
-touched, so wait and run it again; any other value means the metadata is incomplete.
+touched, so wait and run it again; `2` means the script refused before touching anything and says
+why on its last lines (it was not started from the top of a checkout, or a path it uses is reached
+through a symbolic link); any other value means the metadata is incomplete.
 
 The script takes the lock of §9.4 ("Focused iteration with existing tasks") before it touches
 anything, and holds it until it has removed what it made. It uses ONE cold Gradle home at a time,
@@ -349,7 +351,9 @@ anything, and holds it until it has removed what it made. It uses ONE cold Gradl
 the Gradle and Kotlin daemons that run from that home (`scripts/lib/gradle-home-daemons.py`: a
 daemon is the home's when its classpath lies in the home, never because the path appears somewhere
 on its command line; never `./gradlew --stop`, which stops the daemons of every checkout on the
-machine) and removes the home only once nothing runs from it.
+machine) and removes the home only once nothing runs from it. It writes and removes only inside
+the checkout: when `build/verification-cold`, `build/verification-prune`, a TestKit cache, or a
+directory above one of them is a symbolic link, it names the path and stops with `2`.
 
 The script runs four writer passes, all in that one home, so what one downloads is recorded once:
 
@@ -415,11 +419,19 @@ no report, whatever the exit code.
    It saves the committed file as `build/verification-prune/committed.xml` and checks the copy,
    empties `<components>` (keeping the lines above it and the two closing lines), runs the four
    writer passes of "Updating the metadata" on an empty home, and saves their output as
-   `build/verification-prune/inventory.xml`. Whatever happens, it puts the committed file back.
-   `0` is done; `75` means the lock refused and nothing was touched. `3` means a pass changed a
-   lockfile: the committed locks are not what this tree resolves, so the inventory would describe
-   another graph. Read the diff, restore the lockfiles with `git restore`, and prune nothing. Any
-   non-zero exit leaves no inventory. The writer's output is an inventory: it is never committed.
+   `build/verification-prune/inventory.xml`. It puts the committed file back on every exit; a
+   signal (Ctrl-C, a closed terminal, `kill`) puts it back first. Only a kill that cannot be caught
+   leaves the working file as the writer had it; then type
+   `git restore --source=HEAD --worktree -- gradle/verification-metadata.xml` (the next inventory
+   refuses the tree until you do). The inventory is published last, after the committed file is
+   back and the cold home is removed. Read the exit before the file: `0` is done, and the inventory
+   is this run's. `75` (the lock refused) and `2` (the script refused: the tree is not clean, or as
+   in "Updating the metadata") mean nothing was touched, so an inventory from an earlier run is
+   still there and is still that run's. `3` means a pass changed a lockfile: the committed locks
+   are not what this tree resolves, so the inventory would describe another graph. Read the diff,
+   restore the lockfiles with `git restore`, and prune nothing. Every exit but `0`, `75` and `2`
+   leaves no inventory, an earlier one included. The writer's output is an inventory: it is never
+   committed.
 2. Compare the inventory with the committed file, artifact by artifact (component coordinate
    and artifact file name). An inventory artifact the committed file lacks, or holds with another
    sha256, is a **STOP**: a prune approves nothing, so that artifact belongs to a bump and its
@@ -436,7 +448,8 @@ no report, whatever the exit code.
    ```
    It runs on a NEW empty home, `build/verification-cold/replay`, with cold TestKit caches (it
    removes `buildSrc/build/tmp/test/work/.gradle-test-kit` and `build/703-probes/gradle-user-home`
-   first, under the same lock and daemon check) and no `--write-*` argument anywhere. Its seven rows,
+   first, under the same lock and daemon check) and no `--write-*` argument anywhere. `75` and `2`
+   mean what they mean in step 1: nothing was touched. Its seven rows,
    in order, stopping at the first red one:
    1. `help :modules:app:bootJar :modules:app:generateThirdPartyNotices --rerun resolveDependencyVerificationSurface`;
    2. `-Pmysql :modules:app:bootJar :modules:app:generateThirdPartyNotices --rerun`;
