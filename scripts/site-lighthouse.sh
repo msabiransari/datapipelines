@@ -4,10 +4,10 @@
 # What it measures: Lighthouse's performance, accessibility, best-practices and
 # SEO categories, on every page in PAGES below, of the exported static site:
 #   /  /how-it-works  /demo-data  /faq  /tableau  /published-api  /for/saas-teams  /pricing
-#   /semantic-layer  /use-cases  /explore  /pipeline-scheduling  /sql-dashboards
+#   /services  /semantic-layer  /use-cases  /explore  /pipeline-scheduling  /sql-dashboards
 #   /reusable-parameter-sets
 # (115 §C added /how-it-works; 116 added /demo-data; 119 added /pricing and /semantic-layer;
-# 145 added /use-cases and /explore; #699 added the three capability pages.)
+# 145 added /use-cases and /explore; #699 added the three capability pages; #855 added /services.)
 #
 # The floor is 95 in every audited category on every page. Any score below the
 # floor names the page, the category and the score, and the script exits 1.
@@ -56,7 +56,7 @@ EXPORT_DIR="modules/web/build/website-export"
 # /__cv-off/ (the fully-rendered state the audits assume). The suspension selectors are
 # mirrored by DocsContentVisibilitySuspensionDriftTest, which fails if css/docs.css
 # gains a content-visibility rule the guard does not suspend.
-PAGES=("/" "/how-it-works/" "/demo-data/" "/faq/" "/tableau/" "/published-api/" "/for/saas-teams/" "/pricing/" "/semantic-layer/" "/use-cases/" "/explore/"
+PAGES=("/" "/how-it-works/" "/demo-data/" "/faq/" "/tableau/" "/published-api/" "/for/saas-teams/" "/pricing/" "/services/" "/semantic-layer/" "/use-cases/" "/explore/"
   "/pipeline-scheduling/" "/sql-dashboards/" "/reusable-parameter-sets/"
   "/docs/auth/" "/docs/rest-api/" "/docs/pipeline-contract/" "/docs/mcp-server/" "/docs/datasources/" "/docs/metadata-db/")
 CATEGORIES=("performance" "accessibility" "best-practices" "seo")

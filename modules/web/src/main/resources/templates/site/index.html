@@ -57,16 +57,16 @@
     <div class="container">
       <div class="hero-grid">
         <div class="hero-copy">
-          <p class="eyebrow">From business questions to data products</p>
+          <p class="eyebrow">Self-hosted SQL pipelines. Built by your AI agent. Released by you.</p>
           <h1 id="hero-title" class="ds-display">Your data.<br>Clear answers.<br><span>Ready to share.</span></h1>
-          <!-- claim: docs/mcp-server.md §6 (an agent authors over MCP), docs/versioning.md §3 (a person releases), docs/rest-api.md §19 (the released version serves the API), docs/staging.md §3 (no warehouse: the join happens in the run's own in-memory database) -->
-          <p class="intro">Ask a business question. Your AI agent builds a reusable SQL pipeline across your databases. There is no warehouse to build or load: the answer is joined where your data already lives. Review the logic, then put the answer to work in your application or BI tool.</p>
+          <!-- claim: docs/deployment.md §1 (a self-hosted server), docs/pipeline-contract.md §3.1 (the pipeline's JSON structure: its name, version, parameters and the nodes' SQL), docs/pipeline-contract.md §4.1 (a node and its output target), docs/staging.md §3 (a step runs on your database or in the run's own staging database), docs/staging.md §10.1 (with the DuckDB engine that database is a file per execution, deleted when the execution closes), docs/mcp-server.md §6.2.4 (an agent's create lands a draft; it runs and fixes it, then stops for review), docs/versioning.md §3 (a person releases; a release is immutable), docs/rest-api.md §19 (a released version is served as an API), docs/dashboards.md §1 (dashboards pin released pipeline versions), docs/scheduler.md §1 (a schedule runs a pipeline), docs/staging.md §3 (nothing is copied into a warehouse) -->
+          <p class="intro">datapipelines is a self-hosted server that runs SQL pipelines over the databases you already have. A pipeline is a saved document: a chain of SQL steps, each run on one of your databases or in a temporary database that belongs to that one run. You, or an AI agent connected to the server, create it as a draft, run it and fix it until the numbers are right. A person releases it. A released version can then be served as a versioned API endpoint, feed a dashboard or run on a schedule. Nothing is copied into a warehouse.</p>
           <div class="actions">
             <a class="btn btn-primary" href="#example">Explore a worked example <span aria-hidden="true">&rarr;</span></a>
             <a class="btn btn-secondary" th:href="@{/how-it-works#quickstart}">Self-hosted quickstart</a>
           </div>
           <!-- claim: docs/deployment.md §10 (AGPL-3.0 distribution license), docs/deployment.md §1 (self-hosted deployment) -->
-          <p class="support">Open source · Free software · Runs on your infrastructure<br>Need help getting started? <a th:href="'mailto:' + ${contactEmail}">Talk to the founder</a></p>
+          <p class="support">Open source · Free software · Runs on your infrastructure<br>Want it set up for you? <a th:href="@{/services}">See the services</a> or <a th:href="'mailto:' + ${contactEmail}">talk to the founder</a>.</p>
           <!--/* 127 §B.1: the release stage, rendered from the ONE constant (SitePages.RELEASE_STAGE). */-->
           <p class="hero-note"><b th:text="${releaseStage}">Public beta. Self-hosted, AGPL, actively developed.</b> <a th:href="@{/faq#support-and-feedback}" th:text="${releaseStageCta}">Report what breaks.</a></p>
         </div>
@@ -144,41 +144,62 @@
   </section>
 
   <!-- ============================ THE WORKFLOW ============================ -->
-  <!--/* #699 (design record §5): the expanded workflow beneath the hero. Numbered steps, no
-       arrows between them: a schedule runs a pipeline and does NOT refresh a dashboard, and a
-       parameter set feeds dashboards only, so no step is drawn as feeding the next one. */-->
+  <!--/* #855 (owner's request 2026-11-07): the product in one minute, as the eight steps a team takes,
+       superseding #699 design record §5's four-step outline for this section. Numbered steps, no arrows
+       between them (699 §5: a schedule runs a pipeline and does NOT refresh a dashboard, so no step is
+       drawn as feeding the next one). The hero above says WHAT the server is; this says HOW it is used. */-->
   <section class="section border" id="workflow" aria-labelledby="workflow-title">
     <div class="container">
       <div class="section-title">
-        <p class="eyebrow">From a draft to work that repeats</p>
-        <h2 id="workflow-title">Drafted by an agent. Reviewed by a person. Put to work.</h2>
+        <p class="eyebrow">The product in one minute</p>
+        <h2 id="workflow-title">How a team uses it, from the first database to a scheduled result.</h2>
       </div>
       <ol class="steps">
         <li>
-          <h3>An agent drafts a reusable pipeline</h3>
-          <!-- claim: docs/mcp-server.md §6 (an agent authors over MCP; everything it writes is a draft) -->
-          <p>Ask a business question and your agent writes the SQL steps and their inputs as a draft. Nothing it writes is live.</p>
+          <h3>Run the server</h3>
+          <!-- claim: docs/deployment.md §2 (a stateless app with externalized state in Postgres and Redis), docs/deployment.md §6.2 (multiple instances behind a load balancer serve requests interchangeably; pipelines and execution metadata are in Postgres and results in Redis; a running execution stays on the instance that started it) -->
+          <p>datapipelines is one stateless server. Run a single instance or several behind a load balancer. The instances share your Postgres, which holds the pipelines and the run records, and your Redis, which holds finished results. A run in progress stays on the instance that started it.</p>
         </li>
         <li>
-          <h3>A person reviews and releases it</h3>
-          <!-- claim: docs/versioning.md §3 (a person releases; a released version is immutable) -->
-          <p>Read every step, run it, and release the version you trust. Later edits open a new draft.</p>
+          <h3>Add your databases</h3>
+          <!-- claim: docs/auth.md §7.6 (the datasource.manage row: a workspace admin registers datasources), docs/datasources.md §2 (credentials live in the registry encrypted at rest and are never returned) -->
+          <p>A workspace administrator adds each database as a datasource in the UI. Its credentials are stored encrypted on the server and never shown again.</p>
         </li>
         <li>
-          <h3>Recurring work can run on a schedule</h3>
+          <h3>Connect your AI agent</h3>
+          <!-- claim: docs/mcp-server.md §1 (agentic tools such as Claude Desktop and Copilot connect over the Model Context Protocol), docs/mcp-server.md §4.1 (a key created on the Keys page with a role), docs/mcp-server.md §3.1 (the Streamable HTTP transport) -->
+          <p>Create a key on the Keys page and give it to Claude, Copilot, Cursor or any other MCP client. The key carries a role, so the agent can do what that role allows and nothing more.</p>
+        </li>
+        <li>
+          <h3>Describe the data you want</h3>
+          <!-- claim: docs/mcp-server.md §6.2.18 (the agent lists one table's columns with canonical types), docs/mcp-server.md §6.2.19 (it previews up to a limit of rows of one table's data), docs/mcp-server.md §6.2.4 (creation lands a DRAFT; the agent runs it, reads the result and stops for review) -->
+          <p>Ask the agent for the dataset you need. It reads your schemas and columns, previews a few sample rows, writes the SQL steps and runs the draft until the result is right. Nothing it writes is live.</p>
+        </li>
+        <li>
+          <h3>Review it, then release it</h3>
+          <!-- claim: docs/versioning.md §3 (the version lifecycle: a draft is released and a released version is immutable), docs/versioning.md §5.3 (the release lock) -->
+          <p>You read the steps, run them yourself and release the version you trust. A released version never changes. Later edits open a new draft.</p>
+        </li>
+        <li>
+          <h3>Serve it as an API or a dashboard</h3>
+          <!-- claim: docs/mcp-server.md §6.2.23 (the tool creates the API's first draft, pinned to an exact pipeline version; no tool releases it), docs/rest-api.md §19 (a published endpoint serves a pipeline with a released version), docs/mcp-server.md §6.2.57 (version 1 of a dashboard lands as a DRAFT and a human releases it), docs/dashboards.md §1 (a dashboard pins pipeline versions as its sources) -->
+          <p>The agent can draft a versioned API over the released pipeline and build a dashboard over it. Each is a draft too until a person releases it.</p>
+        </li>
+        <li>
+          <h3>Embed it in your own application</h3>
+          <!-- claim: docs/dashboards.md §6.4 (an embedding host loads the client library and its stylesheet from the product's origin), docs/dashboards.md §6.1 (init takes a container element and the server credentials), docs/dashboards.md §6.5 (an external application's backend holds the dashboard key and proxies the runtime routes; the key never reaches the browser) -->
+          <p>A released dashboard mounts in any web page from one script and one stylesheet served by your datapipelines server, whatever framework your application uses. A small reference proxy keeps your key on your server.</p>
+        </li>
+        <li>
+          <h3>Put it on a schedule</h3>
           <!-- claim: docs/scheduler.md §1 and §3 (a schedule runs a pipeline at a cron pattern's occurrences in an IANA time zone) -->
           <p>A schedule runs a pipeline at the times you set, in your time zone, and keeps a history of every run.</p>
         </li>
-        <li>
-          <h3>Results feed dashboards or APIs</h3>
-          <!-- claim: docs/dashboards.md §1 and §5 (configured dashboard actions refresh pinned pipelines), docs/rest-api.md §19 (a released pipeline as an API) -->
-          <p>Show the result on a dashboard with filters people can change, or serve it to your application as a published API.</p>
-        </li>
       </ol>
       <p class="how-footnote">
-        Each step in depth: <a th:href="@{/pipeline-scheduling}">pipeline scheduling</a>,
-        <a th:href="@{/sql-dashboards}">SQL dashboards</a>, <a th:href="@{/reusable-parameter-sets}">reusable parameter sets</a>
-        and <a th:href="@{/published-api}">published APIs</a>.
+        Each step in depth: the <a th:href="@{/how-it-works#quickstart}">self-hosted quickstart</a>,
+        <a th:href="@{/pipeline-scheduling}">pipeline scheduling</a>, <a th:href="@{/sql-dashboards}">SQL dashboards</a>,
+        <a th:href="@{/reusable-parameter-sets}">reusable parameter sets</a> and <a th:href="@{/published-api}">published APIs</a>.
       </p>
     </div>
   </section>

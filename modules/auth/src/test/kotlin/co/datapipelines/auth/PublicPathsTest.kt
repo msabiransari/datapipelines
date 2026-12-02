@@ -52,6 +52,7 @@ class PublicPathsTest {
                 "/how-it-works",
                 "/demo-data",
                 "/pricing",
+                "/services",
                 "/semantic-layer",
                 "/use-cases",
                 "/explore",
@@ -159,9 +160,9 @@ class PublicPathsTest {
          * 145 the two hub pages (39 -> 41); 173 the llms.txt pair (41 -> 43); 353 the visualization test
          * preview page and the screenshot upload, the first capability-authenticated routes (43 -> 45);
          * 699 the three capability pages, exact paths (45 -> 48); 860 the chart schemas, the last static pattern
-         * (48 -> 49).
+         * (48 -> 49); 855 the services page (49 -> 50).
          * (Kotlin block comments nest, so the glob's spelling is written without its star.)
          */
-        const val DOCUMENTED_ROWS = 49
+        const val DOCUMENTED_ROWS = 50
     }
 }
