@@ -1078,24 +1078,45 @@ class PromotionStepReceiveIntegrationTest {
             val rows = document["data"]["stored_releases"]["pipelines"]
 
             fun row(id: String) = rows.single { it["id"].asText() == id }
-            withClue("a served release") {
-                listOf(row(served)["pointer"].asText(), row(served)["newest_version"].asInt()) shouldBe listOf("release", 2)
-            }
-            withClue("a draft pointer: T is the newest RELEASE, the word is other") {
-                listOf(row(parked)["pointer"].asText(), row(parked)["newest_version"].asInt()) shouldBe listOf("other", 1)
-            }
-            withClue("a stored object without a pointer") { row(pointerless)["pointer"].asText() shouldBe "none" }
-            withClue("an object with no release has no row") { rows.none { it["id"].asText() == draftOnly } shouldBe true }
-            withClue("no draft hash anywhere in the bytes") { document.toString().contains(draftHash) shouldBe false }
-            withClue("the startup check refuses the held drafts, by itself") {
-                val refusal = shouldThrow<IllegalStateException> { runStartupCheck() }
-                refusal.message shouldContain "pipeline: test/r3a24_parked"
-            }
+            // Soft: the older list's clue and the stored-release clues each report.
+            assertSoftly { inventoryStates(document, rows, ::row, served, parked, pointerless, draftOnly, draftHash) }
         } finally {
             retireDraft(parked, 2)
             jdbc.execute("DELETE FROM pipelines WHERE id = '$draftOnly'")
         }
         withClue("with the drafts retired the check passes: the refusal was theirs") { runStartupCheck() }
+    }
+
+    /** A24's clues over one inventory document: the older list, then `stored_releases`, then the startup check. */
+    @Suppress("LongParameterList") // the four objects of the case and the draft's hash, each read by its own clue
+    private fun inventoryStates(
+        document: JsonNode,
+        rows: JsonNode,
+        row: (String) -> JsonNode,
+        served: String,
+        parked: String,
+        pointerless: String,
+        draftOnly: String,
+        draftHash: String,
+    ) {
+        withClue("the older list: the served object alone, at its pointer number") {
+            document["data"]["pipelines"]
+                .filter { it["name"].asText().startsWith("test/r3a24_") }
+                .map { it["name"].asText() to it["current_version"].asInt() } shouldBe listOf("test/r3a24_served" to 2)
+        }
+        withClue("a served release") {
+            listOf(row(served)["pointer"].asText(), row(served)["newest_version"].asInt()) shouldBe listOf("release", 2)
+        }
+        withClue("a draft pointer: T is the newest RELEASE, the word is other") {
+            listOf(row(parked)["pointer"].asText(), row(parked)["newest_version"].asInt()) shouldBe listOf("other", 1)
+        }
+        withClue("a stored object without a pointer") { row(pointerless)["pointer"].asText() shouldBe "none" }
+        withClue("an object with no release has no row") { rows.none { it["id"].asText() == draftOnly } shouldBe true }
+        withClue("no draft hash anywhere in the bytes") { document.toString().contains(draftHash) shouldBe false }
+        withClue("the startup check refuses the held drafts, by itself") {
+            val refusal = shouldThrow<IllegalStateException> { runStartupCheck() }
+            refusal.message shouldContain "pipeline: test/r3a24_parked"
+        }
     }
 
     // ---- C4: A26, identity under the guard -------------------------------------------------------------------
