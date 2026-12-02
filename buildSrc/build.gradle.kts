@@ -127,6 +127,16 @@ tasks.test {
     )
         .withPathSensitivity(PathSensitivity.RELATIVE)
         .withPropertyName("testSourcesScannedByRepoTestInputsTest")
+    // #1147: LintLimitsDocTest compares the limits table (DEVELOPMENT.md §10.0) and AGENTS.md's lint section
+    // with the detekt configuration. Without these inputs an edit to one of the three alone left this task
+    // UP-TO-DATE and the guard unexecuted. NAME_ONLY: content changes invalidate, not the checkout's location.
+    inputs.files(
+        rootProject.file("../DEVELOPMENT.md"),
+        rootProject.file("../AGENTS.md"),
+        rootProject.file("../config/detekt/detekt.yml"),
+    )
+        .withPathSensitivity(PathSensitivity.NAME_ONLY)
+        .withPropertyName("docsReadByLintLimitsDocTest")
     // The probes apply the same JDK 21 toolchain the modules get; hand the
     // tests a RESOLVED installation (detection finds the daemon JDK /
     // ~/.gradle/jdks / any auto-provisioned install) so the probe builds need

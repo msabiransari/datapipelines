@@ -279,7 +279,7 @@ GUARDS[":tests:integration-tests"]+=" co.datapipelines.integration.LocalWriteCom
 # A buildSrc class that starts a nested build (GradleRunner) carries a waived-for-cost line in
 # scripts/pregate-guard-exemptions.txt instead: it runs here only in stage 2's unfiltered buildSrc
 # run, and always in the gate and CI. buildSrc's classes live in the default package.
-GUARDS[":buildSrc"]="RepoTestInputsTest RawListAppenderGuardTest ThirdPartyNoticesTest SampleDataToolLocksTest"  # reads .gitignore, the modules' and integration tests' test sources, Dockerfile, deploy/duckdb-extensions.sha256, deploy/duckdb-extension-ports, gradle/libs.versions.toml, scripts/sample-data*/sources.lock
+GUARDS[":buildSrc"]="RepoTestInputsTest RawListAppenderGuardTest ThirdPartyNoticesTest SampleDataToolLocksTest LintLimitsDocTest"  # reads .gitignore, the modules' and integration tests' test sources, Dockerfile, deploy/duckdb-extensions.sha256, deploy/duckdb-extension-ports, gradle/libs.versions.toml, scripts/sample-data*/sources.lock, DEVELOPMENT.md, AGENTS.md, config/detekt/detekt.yml
 
 # Only runtime retained evidence can populate PG_COVERED; preview passes none.
 pgplan::guard_args() {
@@ -340,6 +340,15 @@ pgplan::deps_decision() {
     local joined; joined="$(printf '%s, ' "${PG_DEPS_FILES[@]}")"
     printf 'deps-scan: run — %s\n' "${joined%, }"
   fi
+}
+# #1147: the Gradle projects --lint-fix formats — each that owns a changed .kt or .kts file of the
+# plan's list (modules/<m>/ → :modules:<m>, tests/<t>/ → :tests:<t>, buildSrc/ → :buildSrc), once
+# each, byte-sorted. A Kotlin file under no project is not formatted; the check still judges it.
+pgplan::format_projects() {
+  printf '%s\n' "$PG_FILES" | sed -nE \
+    -e 's|^modules/([^/]+)/.*\.kts?$|:modules:\1|p' \
+    -e 's|^tests/([^/]+)/.*\.kts?$|:tests:\1|p' \
+    -e 's|^buildSrc/.*\.kts?$|:buildSrc|p' | LC_ALL=C sort -u
 }
 pgplan::print() {
   printf 'base=%s%s resolved-base=%s merge-base=%s head=%s\n' "$PG_BASE" "${PG_BASE_SOURCE:+ ($PG_BASE_SOURCE)}" "$PG_BASE_SHA" "$PG_MB" "$PG_HEAD"

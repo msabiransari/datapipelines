@@ -7,6 +7,8 @@
 # only when the diff changes a gradle.lockfile, gradle/libs.versions.toml or
 # gradle/verification-metadata.xml; its exits follow the gate's mapping (200 = offline skip).
 # A failed stage names the HotSpot report of a crashed test JVM it left (#773).
+# --lint-only / --lint-fix [base] (#1147) run stage 1 alone under the same lock, ktlintFormat first
+# for --lint-fix; their own two files, never a lane verdict (DEVELOPMENT.md §9.4 "Lint first").
 set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"; cd "$ROOT" || exit 2
 source "$ROOT/scripts/pregate-2b-lib.sh"
@@ -16,18 +18,23 @@ source "$ROOT/scripts/pregate-plan-lib.sh"
 # vuln-scan exit contract's offline sentinel (stage 0, #797).
 source "$ROOT/scripts/lib/gate-stages.sh"
 source "$ROOT/scripts/lib/scan-tools.sh"
-BASE=; preview=0; diagnostic=0; selftest=0; base_set=0; help=0
-usage() { echo 'Usage: pregate.sh [--plan | --continue-on-failure] [base-ref] | --self-test  (base-ref default: main, else origin/main)'; }
+BASE=; preview=0; diagnostic=0; selftest=0; base_set=0; help=0; lint=
+usage() { echo 'Usage: pregate.sh [--plan | --continue-on-failure | --lint-only | --lint-fix] [base-ref] | --self-test  (base-ref default: main, else origin/main)'; }
 for arg in "$@"; do
   case "$arg" in
     --plan) [ "$preview" -eq 0 ] || { usage >&2; exit 2; }; preview=1 ;;
     --continue-on-failure) [ "$diagnostic" -eq 0 ] || { usage >&2; exit 2; }; diagnostic=1 ;;
     --self-test) selftest=1 ;;
+    --lint-only|--lint-fix) [ -z "$lint" ] || { usage >&2; exit 2; }; lint="${arg#--lint-}" ;;
     --help|-h) help=1 ;;
     -*) echo "Unknown argument: $arg" >&2; usage >&2; exit 2 ;;
     *) [ "$base_set" -eq 0 ] || { usage >&2; exit 2; }; BASE="$arg"; base_set=1 ;;
   esac
 done
+# #1147: a lint mode is a mode of its own: never with --plan, --continue-on-failure or --self-test.
+if [ -n "$lint" ] && { [ "$preview" -eq 1 ] || [ "$diagnostic" -eq 1 ] || [ "$selftest" -eq 1 ]; }; then
+  usage >&2; exit 2
+fi
 if [ "$help" -eq 1 ]; then
   [ "$#" -eq 1 ] || { usage >&2; exit 2; }; usage; exit 0
 fi
@@ -61,14 +68,99 @@ if [ "$base_set" -eq 0 ]; then
   fi
 fi
 [ "$preview" -eq 1 ] || start="$(pgres::now_ms)" || exit 1
-pgplan::build "$BASE" || exit $?
+# A lint mode names its usage on a base that does not resolve (#1147); a full run's output is unchanged.
+pgplan::build "$BASE" || { rc=$?; [ -z "$lint" ] || usage >&2; exit "$rc"; }
 if [ "$preview" -eq 1 ]; then pgplan::print; exit $?; fi
+# #1147 — the lint mode (DEVELOPMENT.md §9.4 "Lint first"): stage 1 alone, never a lane verdict. It
+# runs after the plan, the lock and the refusal of a symlinked .pregate-logs, and shares those with
+# the full run and nothing else: no run directory, manifest or prune, no 0-verdict.log or 1-lint.log,
+# no stage 0 or 2 to 4. The temp-hygiene step is skipped: no test JVM starts, so no test temp files.
+pregate_lint() { # only|fix → 0 PASS, 1 FAIL or refused
+  local mode="$1" fix=0 log="$LOGDIR/lint-only.log" verdict="$LOGDIR/lint-only-verdict.log"
+  local p fmt_rc=0 lint_rc porcelain dirty formatted=0 outcome finish line before after
+  local -a largs=() projects=() tasks=() changed=() outside=()
+  [ "$mode" = only ] || fix=1
+  # L10: each name is absent or a plain single-link file, BEFORE any Gradle call and before either
+  # is opened, so an alias of 0-verdict.log (or of anything) never turns a lint run into a change of
+  # lane evidence. Test and open are two steps: the lock keeps other lane checks out and nothing else
+  # writes these two names, so that window is accepted, not closed.
+  for p in "$log" "$verdict"; do
+    if [ -L "$p" ] || { [ -e "$p" ] && ! { [ -f "$p" ] && [ -n "$(find "$p" -maxdepth 0 -type f -links 1)" ]; }; }; then
+      echo "Refusing lint output that is not a plain file: $p" >&2; return 1
+    fi
+  done
+  pgplan::args 1 largs
+  echo "Lint first base=$BASE ($PG_BASE_SOURCE) merge-base=$PG_MB head=$PG_HEAD — stage 1 only; never a lane verdict"
+  if [ "$fix" -eq 1 ]; then
+    printf '== ktlintFormat ==\n' > "$log" || return 1
+    mapfile -t projects < <(pgplan::format_projects)
+    if [ "${#projects[@]}" -gt 0 ]; then
+      tasks=("${projects[@]/%/:ktlintFormat}")
+      before="$(pregate_lint_hashes)" || { echo 'lint: cannot hash the working tree' >&2; return 1; }
+      ./gradlew "${tasks[@]}" --continue "${PG_COMMON[@]}" 9>&- >> "$log" 2>&1; fmt_rc=$?
+      after="$(pregate_lint_hashes)" || { echo 'lint: cannot hash the working tree' >&2; return 1; }
+      mapfile -t changed < <(LC_ALL=C comm -13 <(printf '%s\n' "$before") <(printf '%s\n' "$after") | sed -E 's/^[0-9a-f]+  //')
+      for p in "${changed[@]}"; do
+        printf '%s\n' "$PG_FILES" | grep -qxF -- "$p" || outside+=("$p")
+      done
+      formatted="${#changed[@]}"
+      echo "ktlintFormat ${tasks[*]}: exit $fmt_rc (the check below decides)"
+    else
+      printf 'nothing to format: no changed .kt or .kts file in a Gradle project\n' >> "$log" || return 1
+      echo 'ktlintFormat: not run — no changed .kt or .kts file in a Gradle project'
+    fi
+    printf 'formatted by ktlintFormat (%s):\n' "$formatted"
+    [ "${#changed[@]}" -eq 0 ] || printf '  %s\n' "${changed[@]}"
+    printf "formatted outside the lane's changed files (%s):\n" "${#outside[@]}"
+    [ "${#outside[@]}" -eq 0 ] || printf '  %s\n' "${outside[@]}"
+    printf '== stage 1 ==\n' >> "$log" || return 1
+  else
+    printf '== stage 1 ==\n' > "$log" || return 1
+  fi
+  porcelain="$(git status --porcelain)" || return 1
+  dirty="$(printf '%s' "$porcelain" | grep -c '')"
+  ./gradlew "${largs[@]}" 9>&- >> "$log" 2>&1; lint_rc=$?
+  finish="$(pgres::now_ms)" || return 1
+  outcome=FAIL
+  [ "$lint_rc" -ne 0 ] || outcome=PASS
+  line="LINT-ONLY $outcome base=$BASE merge-base=${PG_MB:0:8} head=${PG_HEAD:0:8} dirty=$dirty at=$(date -u '+%Y-%m-%dT%H:%M:%SZ') lint=$lint_rc fix=$fix formatted=$formatted elapsed_ms=$((finish - start))"
+  printf '%s\n' "$line"
+  [ "$outcome" = PASS ] || pregate_lint_findings "$log"
+  printf 'full log: %s\n' "$log"
+  printf '%s\n' "$line" >> "$verdict" || { echo 'LINT-ONLY FAIL: cannot append the lint verdict' >&2; return 1; }
+  [ "$outcome" = PASS ]
+}
+# The content hash of every tracked and untracked (not ignored) regular file, byte-sorted: what
+# --lint-fix compares before and after the formatter (content, never timestamps).
+pregate_lint_hashes() {
+  (
+    set -o pipefail
+    git ls-files -z --cached --others --exclude-standard | while IFS= read -r -d '' f; do
+      if [ -f "$f" ] && [ ! -L "$f" ]; then printf '%s\0' "$f"; fi
+    done | xargs -0 -r sha256sum -- | LC_ALL=C sort -u
+  )
+}
+# L6: the distinct lines of the check's part of the log that name a Kotlin source position, paths
+# made relative to the checkout, at most 200; none → the log's last 24 lines.
+pregate_lint_findings() { # log
+  local n; local -a found=()
+  mapfile -t found < <(awk -v root="$ROOT/" '
+    function strip(s, p,   i, out) { out = ""; while ((i = index(s, p)) > 0) { out = out substr(s, 1, i - 1); s = substr(s, i + length(p)) } return out s }
+    !inside { if ($0 == "== stage 1 ==") inside = 1; next }
+    /\.kts?:[0-9]+:[0-9]+/ { line = strip(strip($0, "file://" root), root); if (!seen[line]++) print line }' "$1")
+  n="${#found[@]}"
+  printf 'findings (%s):\n' "$n"
+  if [ "$n" -eq 0 ]; then tail -n 24 "$1"; return 0; fi
+  printf '  %s\n' "${found[@]:0:200}"
+  [ "$n" -le 200 ] || printf '  … and %s more\n' "$((n - 200))"
+}
 source "$ROOT/scripts/lib/verification-lock.sh"
 verification::lock pregate "$ROOT" || exit $?
 # Lock precedes ALL evidence mutation and work. Children close its descriptor.
 LOGDIR="$ROOT/.pregate-logs"
 [ ! -L "$LOGDIR" ] && [ ! -L "$LOGDIR/runs" ] || { echo 'Refusing symlinked evidence root' >&2; exit 1; }
 mkdir -p "$LOGDIR" || exit 1
+if [ -n "$lint" ]; then pregate_lint "$lint"; exit $?; fi
 RUN_ID="$(pgres::new_run_id "$LOGDIR")" || exit 1
 RUN_DIR="$(pgres::run_dir "$LOGDIR" "$RUN_ID")"
 MANIFEST="$RUN_DIR/MANIFEST.txt"

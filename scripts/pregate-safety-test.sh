@@ -1163,3 +1163,286 @@ ok '#669: both artifact roots recounted, buildSrc and saved trees excluded, cros
 # #983: every temp-hygiene summary line this test captured names a fixture base.
 hygiene_lines="$(pgres::_check_hygiene_bases "$T")" || fail "#983: $hygiene_lines"
 ok "#983: $hygiene_lines temp-hygiene summary line(s) captured, every one names a fixture base"
+
+# #1147: the lint-first modes, --lint-only and --lint-fix, each case in a fixture of its own. The
+# stand-in's lint modes (pgres::_write_standin): a format call rewrites `// unformatted`; the check
+# prints findings in lint-print-1/2/3 and fmt-82-red; fmt-82 and fmt-82-red make the formatter exit 82.
+LINT_MODES=(--lint-only --lint-fix)
+LINT_AUTH=modules/auth/src/main/kotlin/co/x/Auth.kt
+lint_argv_n() { if [ -f "$1/pregate-argv.log" ]; then wc -l < "$1/pregate-argv.log"; else echo 0; fi; }
+lint_last() { tail -n 1 "$1/.pregate-logs/lint-only-verdict.log"; }
+lint_hash() { sha256sum < "$1"; }
+lint_evidence() { (cd "$1" && find .pregate-logs pregate-argv.log -type f -exec cksum {} + | LC_ALL=C sort); }
+lint_planned() { # fixture → stage 1's planned arguments, as the stand-in records them (no ./gradlew)
+  local line
+  line="$(cd "$1" && bash scripts/pregate.sh --plan HEAD | sed -n 's/^stage=1 command=//p')"
+  line="${line#./gradlew }"; printf '%s' "${line% }"
+}
+lint_fix_of() { [ "$1" = --lint-only ] && echo 0 || echo 1; }
+
+# T1 [M]: after a full run, a green lint run leaves the lane's evidence byte-identical and runs
+# exactly stage 1's planned command (after one format call under --lint-fix).
+for M in "${LINT_MODES[@]}"; do
+  X="$T/lint-t1$M"; pgres::_fixture "$X"
+  run_fixture "$X" || fail "T1 [$M]: the full fixture run failed: $(tail -3 "$X/pregate.out")"
+  grep -q '^PRE-GATE PASS ' "$X/.pregate-logs/0-verdict.log" || fail "T1 [$M]: the full run left no PASS verdict"
+  cp "$X/.pregate-logs/0-verdict.log" "$T/lint-t1-verdict"; cp "$X/.pregate-logs/1-lint.log" "$T/lint-t1-lint"
+  runs_before="$(cd "$X" && find .pregate-logs/runs -type f -exec cksum {} + | LC_ALL=C sort)"
+  planned="$(lint_planned "$X")"; n0="$(lint_argv_n "$X")"
+  rc=0; run_fixture "$X" "$M" || rc=$?
+  [ "$rc" -eq 0 ] || fail "T1 [$M]: exit $rc: $(tail -5 "$X/pregate.out")"
+  cmp -s "$T/lint-t1-verdict" "$X/.pregate-logs/0-verdict.log" || fail "T1 [$M]: 0-verdict.log changed"
+  cmp -s "$T/lint-t1-lint" "$X/.pregate-logs/1-lint.log" || fail "T1 [$M]: 1-lint.log changed"
+  [ "$runs_before" = "$(cd "$X" && find .pregate-logs/runs -type f -exec cksum {} + | LC_ALL=C sort)" ] || fail "T1 [$M]: .pregate-logs/runs changed"
+  lint_last "$X" | grep -qE "^LINT-ONLY PASS .* lint=0 fix=$(lint_fix_of "$M") formatted=0 " || fail "T1 [$M]: verdict line: $(lint_last "$X")"
+  calls=$(( $(lint_argv_n "$X") - n0 ))
+  [ "$calls" -eq "$(( 1 + $(lint_fix_of "$M") ))" ] || fail "T1 [$M]: $calls Gradle calls"
+  [ "$(tail -n 1 "$X/pregate-argv.log")" = "$planned" ] || fail "T1 [$M]: the check is not stage 1's planned command: $(tail -n 1 "$X/pregate-argv.log")"
+  if [ "$M" = --lint-fix ]; then
+    tail -n 2 "$X/pregate-argv.log" | head -n 1 | grep -q ':ktlintFormat ' || fail "T1 [$M]: the first call is not the format call"
+  fi
+  ok "#1147 T1 [$M]: green; 0-verdict.log, 1-lint.log and the run directories unchanged; stage 1's planned command, once"
+done
+
+# T2 [M]: a red check in a fixture with no earlier run: no lane verdict, the findings folded and relative.
+for M in "${LINT_MODES[@]}"; do
+  X="$T/lint-t2$M"; pgres::_fixture "$X" lint-print-1
+  planned="$(lint_planned "$X")"
+  rc=0; run_fixture "$X" "$M" || rc=$?
+  [ "$rc" -eq 1 ] || fail "T2 [$M]: exit $rc"
+  [ ! -e "$X/.pregate-logs/0-verdict.log" ] || fail "T2 [$M]: 0-verdict.log exists"
+  lint_last "$X" | grep -qE '^LINT-ONLY FAIL .* lint=81 ' || fail "T2 [$M]: verdict line: $(lint_last "$X")"
+  grep -qxF 'findings (2):' "$X/pregate.out" || fail "T2 [$M]: $(grep '^findings' "$X/pregate.out")"
+  grep -qxF "  $LINT_AUTH:3:1: Line too long [MaxLineLength]" "$X/pregate.out" || fail "T2 [$M]: the detekt-shaped finding"
+  grep -qxF '  modules/scripting/src/main/kotlin/co/x/Script.kt:2:5 Unexpected indentation (4) (should be 0)' "$X/pregate.out" \
+    || fail "T2 [$M]: the ktlint-shaped finding"
+  grep -qxF "full log: $X/.pregate-logs/lint-only.log" "$X/pregate.out" || fail "T2 [$M]: the log's path"
+  [ "$(tail -n 1 "$X/pregate-argv.log")" = "$planned" ] || fail "T2 [$M]: a call after the stage-1 call"
+  ok "#1147 T2 [$M]: red; no 0-verdict.log; findings (2) with relative paths, then the log's path; nothing after stage 1"
+done
+
+# T3: refused combinations, a second base, an unknown or hostile ref: exit 2, usage on stderr, no mutation.
+X3="$T/lint-t3"; pgres::_fixture "$X3"; git -C "$X3" branch -M main
+t3_sets=0
+t3_case() {
+  local rc=0
+  (cd "$X3" && XDG_CACHE_HOME="$X3/.fixture-cache" bash scripts/pregate.sh "$@" > "$T/lint-t3.out" 2> "$T/lint-t3.err") || rc=$?
+  [ "$rc" -eq 2 ] || fail "T3: exit $rc for [$*]"
+  grep -q '^Usage: pregate.sh ' "$T/lint-t3.err" || fail "T3: no usage text on stderr for [$*]"
+  t3_sets=$((t3_sets + 1))
+}
+for M in "${LINT_MODES[@]}"; do
+  t3_case "$M" --plan; t3_case "$M" --continue-on-failure; t3_case "$M" --self-test; t3_case "$M" HEAD HEAD
+  t3_case "$M" nonexistent-ref-1147; t3_case "$M" -- -x; t3_case "$M" 'a b;c'
+done
+t3_case --lint-only --lint-fix; t3_case --lint-fix --lint-only
+[ ! -e "$X3/.pregate-logs" ] && [ ! -e "$X3/.fixture-cache" ] && [ ! -e "$X3/pregate-argv.log" ] || fail 'T3: a refused run left state behind'
+[ "$t3_sets" -eq 16 ] || fail "T3: $t3_sets argument sets"
+ok "#1147 T3: $t3_sets refused argument sets exit 2 with the usage text on stderr and leave nothing behind"
+
+# T4 [M]: the lock is held for the fixture's checkout: exit 75, nothing written, no Gradle call.
+for M in "${LINT_MODES[@]}"; do
+  X="$T/lint-t4$M"; pgres::_fixture "$X"
+  run_fixture "$X" || fail "T4 [$M]: the full fixture run failed"
+  printf '// unformatted\n' >> "$X/$LINT_AUTH"
+  (
+    export XDG_CACHE_HOME="$X/.fixture-cache"
+    verification::lock fixture-1147 "$X" || fail "T4 [$M]: holder"
+    before="$(lint_evidence "$X")"; n0="$(lint_argv_n "$X")"; h0="$(lint_hash "$X/$LINT_AUTH")"
+    rc=0; (cd "$X" && bash scripts/pregate.sh "$M" HEAD 9>&- 10>&- 11>&- > "$T/lint-t4.out" 2>&1) || rc=$?
+    [ "$rc" -eq 75 ] || fail "T4 [$M]: exit $rc while the lock is held: $(tail -3 "$T/lint-t4.out")"
+    [ "$before" = "$(lint_evidence "$X")" ] || fail "T4 [$M]: evidence changed"
+    [ "$n0" = "$(lint_argv_n "$X")" ] || fail "T4 [$M]: a Gradle call"
+    [ "$h0" = "$(lint_hash "$X/$LINT_AUTH")" ] || fail "T4 [$M]: a source file changed"
+  )
+  ok "#1147 T4 [$M]: busy lock → exit 75, evidence and sources unchanged, no Gradle call"
+done
+
+# T5: --lint-fix formats exactly the projects that own a changed Kotlin file, and says what changed.
+X="$T/lint-t5"; pgres::_fixture "$X"
+mkdir -p "$X/modules/web/src/main/kotlin/co/x"
+printf 'package co.x\n// unformatted\n' > "$X/modules/auth/src/main/kotlin/co/x/Other.kt"
+printf 'package co.x\n// unformatted\n' > "$X/modules/web/src/main/kotlin/co/x/Sentinel.kt"
+(cd "$X" && git add modules/auth/src/main/kotlin/co/x/Other.kt modules/web/src/main/kotlin/co/x/Sentinel.kt && git commit -qm 'committed, unchanged')
+printf '// unformatted\n' >> "$X/$LINT_AUTH"
+OTHER=modules/auth/src/main/kotlin/co/x/Other.kt; SENTINEL=modules/web/src/main/kotlin/co/x/Sentinel.kt
+h_auth="$(lint_hash "$X/$LINT_AUTH")"; h_other="$(lint_hash "$X/$OTHER")"; h_sentinel="$(lint_hash "$X/$SENTINEL")"
+rc=0; run_fixture "$X" --lint-fix || rc=$?
+[ "$h_sentinel" = "$(lint_hash "$X/$SENTINEL")" ] || fail 'T5: Sentinel.kt changed: a project the plan does not select was formatted'
+! grep -q 'Sentinel.kt' "$X/pregate.out" || fail 'T5: a heading lists Sentinel.kt'
+fmt="$(grep ':ktlintFormat' "$X/pregate-argv.log")"
+[ "${fmt%% --continue*}" = ':modules:auth:ktlintFormat :modules:scripting:ktlintFormat :tests:integration-tests:ktlintFormat' ] \
+  || fail "T5: format tasks: ${fmt%% --continue*}"
+lint_heading() { # fixture first|second → the lines listed under that heading
+  awk -v want="$2" '/^formatted by ktlintFormat \(/ {h = "first"; next} /^formatted outside / {h = "second"; next}
+    /^  / && h == want {print; next} {h = ""}' "$1/pregate.out"
+}
+[ "$(lint_heading "$X" first)" = "  $LINT_AUTH"$'\n'"  $OTHER" ] || fail "T5: first heading: $(lint_heading "$X" first)"
+[ "$(lint_heading "$X" second)" = "  $OTHER" ] || fail "T5: second heading: $(lint_heading "$X" second)"
+[ "$h_auth" != "$(lint_hash "$X/$LINT_AUTH")" ] && [ "$h_other" != "$(lint_hash "$X/$OTHER")" ] || fail 'T5: a formatted file kept its hash'
+lint_last "$X" | grep -q ' fix=1 formatted=2 ' || fail "T5: verdict line: $(lint_last "$X")"
+[ "$rc" -eq 0 ] || fail "T5: exit $rc"
+ok '#1147 T5: --lint-fix formats the three selected projects only; Auth.kt and Other.kt listed, Other.kt as outside the diff'
+
+# T6: the formatter's exit never decides; the check does.
+X="$T/lint-t6"; pgres::_fixture "$X" fmt-82
+rc=0; run_fixture "$X" --lint-fix || rc=$?
+[ "$rc" -eq 0 ] || fail "T6: formatter exit 82, check green: exit $rc"
+lint_last "$X" | grep -q '^LINT-ONLY PASS ' || fail "T6: verdict line: $(lint_last "$X")"
+printf 'fmt-82-red\n' > "$X/.standin-mode"
+rc=0; run_fixture "$X" --lint-fix || rc=$?
+[ "$rc" -eq 1 ] || fail "T6: formatter exit 82, check red: exit $rc"
+lint_last "$X" | grep -qE '^LINT-ONLY FAIL .* lint=81 ' || fail "T6: verdict line: $(lint_last "$X")"
+ok '#1147 T6: formatter exit 82 → PASS on a green check, FAIL (lint=81) on a red one'
+
+# T7: no changed Kotlin file in a project → no format call.
+X="$T/lint-t7"; pgres::_fixture "$X"
+(cd "$X" && git add -A && git commit -qm 'the Kotlin changes, committed')
+mkdir -p "$X/docs"; printf '# notes\n' > "$X/docs/notes.md"
+rc=0; run_fixture "$X" --lint-fix || rc=$?
+[ "$rc" -eq 0 ] || fail "T7: exit $rc"
+[ "$(lint_argv_n "$X")" -eq 1 ] || fail "T7: $(lint_argv_n "$X") Gradle calls"
+! grep -q 'ktlintFormat' "$X/pregate-argv.log" || fail 'T7: a format call'
+lint_last "$X" | grep -q ' fix=1 formatted=0 ' || fail "T7: verdict line: $(lint_last "$X")"
+ok '#1147 T7: only a .md changed → no format call, exactly one Gradle call, fix=1 formatted=0'
+
+# T8: every Gradle call of T1, T2 and T5, the format calls included, carries the serial limits.
+fmt_calls=0
+for log in "$T"/lint-t1--lint-only/pregate-argv.log "$T"/lint-t1--lint-fix/pregate-argv.log \
+           "$T"/lint-t2--lint-only/pregate-argv.log "$T"/lint-t2--lint-fix/pregate-argv.log "$T"/lint-t5/pregate-argv.log; do
+  while IFS= read -r args; do
+    [[ "$args" == *'--no-parallel --max-workers=1 -Pdp.test.forks=1 -Pdp.test.forks.e2e=1'* ]] || fail "T8: unbounded Gradle call: $args"
+    [[ " $args " == *' --build-cache '* ]] || fail "T8: no --build-cache: $args"
+    [[ " $args " == *' -Pdp.test.heap=2g '* ]] || fail "T8: no -Pdp.test.heap=2g: $args"
+    [[ "$args" != *':ktlintFormat '* ]] || fmt_calls=$((fmt_calls + 1))
+  done < "$log"
+done
+[ "$fmt_calls" -ge 3 ] || fail "T8: only $fmt_calls format calls checked"
+ok "#1147 T8: every Gradle call of T1, T2 and T5 ($fmt_calls format calls among them) carries the serial limits and --build-cache"
+
+# T9 [M]: a symlinked .pregate-logs is refused as a full run refuses it.
+for M in "${LINT_MODES[@]}"; do
+  X="$T/lint-t9$M"; pgres::_fixture "$X"; mkdir "$T/lint-t9-outside$M"
+  ln -s "$T/lint-t9-outside$M" "$X/.pregate-logs"
+  rc_full=0; (cd "$X" && XDG_CACHE_HOME="$X/.fixture-cache" bash scripts/pregate.sh HEAD > "$T/lint-t9-full.out" 2>&1) || rc_full=$?
+  rc=0; (cd "$X" && XDG_CACHE_HOME="$X/.fixture-cache" bash scripts/pregate.sh "$M" HEAD > "$T/lint-t9.out" 2>&1) || rc=$?
+  [ -z "$(ls -A "$T/lint-t9-outside$M")" ] || fail "T9 [$M]: written behind the link: $(ls -A "$T/lint-t9-outside$M")"
+  [ "$rc" -eq "$rc_full" ] && [ "$rc" -eq 1 ] || fail "T9 [$M]: exit $rc, a full run exits $rc_full"
+  grep -qxF 'Refusing symlinked evidence root' "$T/lint-t9.out" || fail "T9 [$M]: not the full run's message: $(cat "$T/lint-t9.out")"
+  [ ! -e "$X/pregate-argv.log" ] || fail "T9 [$M]: a Gradle call"
+  ok "#1147 T9 [$M]: symlinked .pregate-logs refused with the full run's message and exit 1; nothing behind the link"
+done
+
+# T10: dirty= is the working tree's porcelain line count, and a lint run changes no line of it.
+X="$T/lint-t10"; pgres::_fixture "$X"
+mkdir -p "$X/.fixture-cache"; : > "$X/.fixture-cache/.present"
+lint_lines() { printf '%s\n' "$1" | sed '/^$/d' | wc -l; }
+s0="$(git -C "$X" status --porcelain)"
+rc=0; run_fixture "$X" --lint-only || rc=$?
+s1="$(git -C "$X" status --porcelain)"
+[ "$rc" -eq 0 ] && [ "$s0" = "$s1" ] || fail "T10: first run exit $rc or the porcelain changed"
+d1="$(lint_last "$X" | sed -nE 's/.* dirty=([0-9]+) .*/\1/p')"
+[ "$d1" = "$(lint_lines "$s0")" ] || fail "T10: dirty=$d1, porcelain has $(lint_lines "$s0") lines"
+printf '// one more\n' >> "$X/modules/auth/build.gradle.kts"
+s2="$(git -C "$X" status --porcelain)"
+rc=0; run_fixture "$X" --lint-only || rc=$?
+s3="$(git -C "$X" status --porcelain)"
+[ "$rc" -eq 0 ] && [ "$s2" = "$s3" ] || fail "T10: second run exit $rc or the porcelain changed"
+d2="$(lint_last "$X" | sed -nE 's/.* dirty=([0-9]+) .*/\1/p')"
+[ "$d2" = "$(lint_lines "$s2")" ] && [ "$d2" -eq "$((d1 + 1))" ] || fail "T10: dirty=$d2 after one more edit (first $d1)"
+ok "#1147 T10: dirty=$d1 then $d2, each the porcelain's line count, which the runs left unchanged"
+
+# T11: buildSrc maps to :buildSrc; a Kotlin file under no project is neither formatted nor listed.
+X="$T/lint-t11"; pgres::_fixture "$X"
+printf '// unformatted\n' >> "$X/buildSrc/src/main/kotlin/CommonConventionsPlugin.kt"
+printf '// unformatted\n' > "$X/scripts/tool.kts"
+rc=0; run_fixture "$X" --lint-fix || rc=$?
+fmt="$(grep ':ktlintFormat' "$X/pregate-argv.log")"; fmt="${fmt%% --continue*}"
+[[ " $fmt " == *' :buildSrc:ktlintFormat '* ]] || fail "T11: :buildSrc:ktlintFormat missing: $fmt"
+[[ " $fmt " == *' :tests:integration-tests:ktlintFormat '* ]] || fail "T11: :tests:integration-tests:ktlintFormat missing: $fmt"
+printf '%s\n' $fmt | LC_ALL=C sort -c || fail "T11: tasks not in byte order: $fmt"
+[ "$fmt" = ':buildSrc:ktlintFormat :modules:auth:ktlintFormat :modules:scripting:ktlintFormat :tests:integration-tests:ktlintFormat' ] \
+  || fail "T11: a task for a file under no project: $fmt"
+! grep -q 'scripts/tool.kts' "$X/pregate.out" || fail 'T11: scripts/tool.kts listed'
+grep -qx '// unformatted' "$X/scripts/tool.kts" || fail 'T11: scripts/tool.kts formatted'
+[ "$rc" -eq 0 ] || fail "T11: exit $rc"
+ok '#1147 T11: :buildSrc and :tests:integration-tests formatted, byte order, nothing for scripts/tool.kts'
+
+# T12: the lint verdict file is appended to, and never holds a PRE-GATE line.
+X="$T/lint-t12"; pgres::_fixture "$X"
+rc=0; run_fixture "$X" --lint-only || rc=$?; [ "$rc" -eq 0 ] || fail "T12: green run exit $rc"
+printf 'fail-1\n' > "$X/.standin-mode"
+rc=0; run_fixture "$X" --lint-only || rc=$?; [ "$rc" -eq 1 ] || fail "T12: red run exit $rc"
+[ "$(wc -l < "$X/.pregate-logs/lint-only-verdict.log")" -eq 2 ] || fail "T12: $(wc -l < "$X/.pregate-logs/lint-only-verdict.log") lines"
+head -n 1 "$X/.pregate-logs/lint-only-verdict.log" | grep -q '^LINT-ONLY PASS ' || fail 'T12: the first line is gone'
+[ "$(grep -c '^PRE-GATE ' "$X/.pregate-logs/lint-only-verdict.log" || true)" -eq 0 ] || fail 'T12: a PRE-GATE line'
+ok '#1147 T12: two runs, two appended LINT-ONLY lines, no PRE-GATE line'
+
+# T13: reaching this line means every earlier case of this file ran green (fail() exits at the first red).
+ok '#1147 T13: every existing case above ran green before the lint cases; T1 saw the full run PASS'
+
+# T14: a red check with no source position prints findings (0) and the log's last 24 lines.
+X="$T/lint-t14"; pgres::_fixture "$X" lint-print-3
+rc=0; run_fixture "$X" --lint-only || rc=$?
+[ "$rc" -eq 1 ] || fail "T14: exit $rc"
+grep -qxF 'findings (0):' "$X/pregate.out" || fail 'T14: findings (0) missing'
+for n in $(seq -w 7 30); do grep -qx "audit line $n" "$X/pregate.out" || fail "T14: audit line $n missing"; done
+! grep -qx 'audit line 06' "$X/pregate.out" || fail 'T14: more than 24 lines'
+grep -A1 -x 'audit line 30' "$X/pregate.out" | tail -n 1 | grep -qxF "full log: $X/.pregate-logs/lint-only.log" || fail 'T14: the log path does not follow'
+ok '#1147 T14: findings (0), then the log'"'"'s last 24 lines (07 to 30), then its path'
+
+# T15: at most 200 findings, then the count of the rest, then the log's path.
+X="$T/lint-t15"; pgres::_fixture "$X" lint-print-2
+rc=0; run_fixture "$X" --lint-only || rc=$?
+[ "$rc" -eq 1 ] || fail "T15: exit $rc"
+grep -qxF 'findings (205):' "$X/pregate.out" || fail "T15: $(grep '^findings' "$X/pregate.out")"
+[ "$(grep -cE '^  .*\.kt:[0-9]+:[0-9]+' "$X/pregate.out")" -eq 200 ] || fail "T15: $(grep -cE '^  .*\.kt:[0-9]+:[0-9]+' "$X/pregate.out") finding lines printed"
+grep -A2 -xF "  $LINT_AUTH:200:1: finding 200 [LongMethod]" "$X/pregate.out" | tail -n 2 > "$T/lint-t15.tail"
+[ "$(cat "$T/lint-t15.tail")" = "  … and 5 more"$'\n'"full log: $X/.pregate-logs/lint-only.log" ] || fail "T15: after the 200th: $(cat "$T/lint-t15.tail")"
+ok '#1147 T15: findings (205), 200 printed, "… and 5 more", then the log'"'"'s path'
+
+# T16: each lint file name must be absent or a plain single-link file, before any Gradle call.
+X="$T/lint-t16"; pgres::_fixture "$X"
+run_fixture "$X" || fail 'T16: the full fixture run failed'
+printf 'outside the fixture\n' > "$T/lint-t16-outside"
+t16_run() { # flag → rc; stdout in lint-t16.out, stderr in lint-t16.err
+  rc=0; (cd "$X" && XDG_CACHE_HOME="$X/.fixture-cache" bash scripts/pregate.sh "$1" HEAD > "$T/lint-t16.out" 2> "$T/lint-t16.err") || rc=$?
+}
+for name in lint-only.log lint-only-verdict.log; do
+  other=lint-only-verdict.log; [ "$name" = lint-only.log ] || other=lint-only.log
+  p="$X/.pregate-logs/$name"
+  for shape in symlink-to-verdict symlink-outside hardlink-to-verdict directory; do
+    cp "$X/.pregate-logs/0-verdict.log" "$T/lint-t16-verdict"; cp "$T/lint-t16-outside" "$T/lint-t16-outside.copy"
+    case "$shape" in
+      symlink-to-verdict) ln -s 0-verdict.log "$p" ;;
+      symlink-outside) ln -s "$T/lint-t16-outside" "$p" ;;
+      hardlink-to-verdict) ln "$X/.pregate-logs/0-verdict.log" "$p" ;;
+      directory) mkdir "$p" ;;
+    esac
+    n0="$(lint_argv_n "$X")"
+    t16_run --lint-only
+    cmp -s "$T/lint-t16-verdict" "$X/.pregate-logs/0-verdict.log" || fail "T16 [$name, $shape]: 0-verdict.log changed"
+    cmp -s "$T/lint-t16-outside.copy" "$T/lint-t16-outside" || fail "T16 [$name, $shape]: the outside file changed"
+    [ "$rc" -eq 1 ] || fail "T16 [$name, $shape]: exit $rc"
+    grep -qxF "Refusing lint output that is not a plain file: $p" "$T/lint-t16.err" || fail "T16 [$name, $shape]: stderr: $(cat "$T/lint-t16.err")"
+    [ "$n0" = "$(lint_argv_n "$X")" ] || fail "T16 [$name, $shape]: a Gradle call"
+    [ ! -e "$X/.pregate-logs/$other" ] && [ ! -L "$X/.pregate-logs/$other" ] || fail "T16 [$name, $shape]: $other created"
+    if [ "$shape" = directory ]; then rmdir "$p"; else rm "$p"; fi
+  done
+  ok "#1147 T16 [$name]: a symlink to 0-verdict.log, one outside, a hard link and a directory are refused before any Gradle call"
+done
+printf '// unformatted\n' >> "$X/$LINT_AUTH"; h0="$(lint_hash "$X/$LINT_AUTH")"
+for name in lint-only.log lint-only-verdict.log; do
+  p="$X/.pregate-logs/$name"; ln -s 0-verdict.log "$p"
+  cp "$X/.pregate-logs/0-verdict.log" "$T/lint-t16-verdict"; n0="$(lint_argv_n "$X")"
+  t16_run --lint-fix
+  [ "$n0" = "$(lint_argv_n "$X")" ] || fail "T16 [--lint-fix, $name]: a Gradle call before the refusal"
+  [ "$h0" = "$(lint_hash "$X/$LINT_AUTH")" ] || fail "T16 [--lint-fix, $name]: the formatter ran"
+  cmp -s "$T/lint-t16-verdict" "$X/.pregate-logs/0-verdict.log" || fail "T16 [--lint-fix, $name]: 0-verdict.log changed"
+  [ "$rc" -eq 1 ] && grep -qxF "Refusing lint output that is not a plain file: $p" "$T/lint-t16.err" || fail "T16 [--lint-fix, $name]: exit $rc"
+  rm "$p"
+done
+t16_run --lint-only; [ "$rc" -eq 0 ] || fail "T16: control, first run exit $rc"
+[ -f "$X/.pregate-logs/lint-only.log" ] && [ -f "$X/.pregate-logs/lint-only-verdict.log" ] || fail 'T16: control files missing'
+t16_run --lint-only; [ "$rc" -eq 0 ] || fail "T16: control, plain files left by an earlier run: exit $rc"
+ok '#1147 T16 [--lint-fix]: both symlinks refused before the formatter; control: plain files from an earlier run → exit 0'

@@ -1085,6 +1085,23 @@ FAIL after any failure. Skipped stages with no selected module, deferred tests a
 covered by stage 2 have separate dispositions. Deferred full-suite coverage still belongs to
 Gate A (integration) and CI's `browser` job on `next`; it is not a claim that pregate exercised those classes.
 
+**Lint first (#1147).** `./scripts/pregate.sh --lint-only [base]` runs stage 1 alone: the exact command
+the plan prints as `stage=1 command=` (one definition, `PG_1` plus `PG_COMMON`), over the whole tree as it
+is on disk, uncommitted edits included. `--lint-fix [base]` first runs ONE Gradle call,
+`<project>:ktlintFormat` for each Gradle project (`:modules:<m>`, `:tests:<t>`, `:buildSrc`) that owns a
+changed `.kt` or `.kts` file, prints every file whose content it changed (and, under a second heading that is
+normally empty, any of those outside the lane's changed files), then runs the same stage-1 command; the
+formatter's own exit never decides the outcome. Both take the same lock as a full run (exit 75 when busy) and
+run under its serial limits; neither runs stage 0, stages 2 to 4 or the temp-hygiene step. Neither creates a
+run directory, prunes, or touches `0-verdict.log` or `1-lint.log`: the Gradle output goes to
+`.pregate-logs/lint-only.log` (overwritten), and one line is appended to `.pregate-logs/lint-only-verdict.log`:
+`LINT-ONLY PASS|FAIL base= merge-base= head= dirty= at= lint= fix= formatted= elapsed_ms=`, where `dirty` counts
+the `git status --porcelain` lines when the check started and `formatted` the files the formatter changed. Each
+of the two names must be absent or a plain single-link file, or the run refuses before any Gradle call. On a
+failure it prints the distinct lines of the log that name a Kotlin source position (`<file>.kt:<line>:<col>`;
+at most 200), or the last 24 lines when there is none. A lint-only result describes a working tree, not a
+commit: it is never a lane verdict, and is never reported as one (§10.0).
+
 Each run retains `PLAN.txt` (intended commands and selections), `COMMANDS.txt` (actual commands
 and dispositions), the completed stage logs, and per-stage plus total monotonic milliseconds
 in `MANIFEST.txt`; the verdict includes total elapsed time. Stage timing includes evidence
@@ -1658,6 +1675,50 @@ CI runs all three. No code merges with violations.
 `./gradlew :buildSrc:ktlintCheck :buildSrc:detekt` (`:buildSrc:ktlintFormat` to fix). The
 pre-gate's stage 1 and a CI step run that; `scripts/gate.sh`'s buildSrc stage combines
 those task paths with `:buildSrc:cleanTest :buildSrc:test --continue` (see §6.3).
+
+### 10.0 Lint first: what the lint enforces
+
+**The working agreement (#1147).** Before the lane check, run `./scripts/pregate.sh --lint-fix <base>`.
+When it passes, commit, then run the lane check (`./scripts/pregate.sh <base>`). A lint-only pass is never a
+lane verdict and is never reported as one: it judges the working tree, writes its own files and leaves
+`.pregate-logs/0-verdict.log` alone (§9.4, "Lint first").
+
+The limits below were read at detekt `1.23.8` and the ktlint engine `1.8.0` (Gradle plugin 14.2.0). A number
+sourced from `detekt.yml` is a deviation set in `config/detekt/detekt.yml`; one sourced from the default is
+detekt's own, read from `default-detekt-config.yml` inside the pinned `detekt-core` jar
+(`unzip -p "$(find ~/.gradle/caches/modules-2 -name 'detekt-core-<version>.jar' | head -1)" default-detekt-config.yml`).
+`LintLimitsDocTest` (buildSrc) fails when this table and `detekt.yml` disagree, and when either version above
+is no longer the pinned one: after an upgrade, re-read the defaults with that command. Read from detekt
+1.23.8's bytecode: for `LongMethod`, `LargeClass`, `CyclomaticComplexMethod`, `ComplexCondition` and
+`NestedBlockDepth` reaching the number is already a finding; for `MaxLineLength`, `ReturnCount` and
+`ThrowsCount` the number itself is allowed and one more is a finding.
+
+| Rule | Setting | Limit | Source | What it counts |
+|---|---|---|---|---|
+| `MaxLineLength` | `maxLineLength` | 140 | `detekt.yml` (default 120) | characters on one line; ktlint's own line-length rule fires at the same width |
+| `LongMethod` | `threshold` | 60 | default | lines of one function |
+| `NestedBlockDepth` | `threshold` | 4 | default | blocks nested inside one function |
+| `CyclomaticComplexMethod` | `threshold` | 15 | default | the cyclomatic complexity of one function: one, plus one for each branch point |
+| `ComplexCondition` | `threshold` | 4 | default | conditions joined in one `if`, `while` or `when` test |
+| `ThrowsCount` | `max` | 2 | default | `throw` statements in one function |
+| `ReturnCount` | `max` | 4 | `detekt.yml` (default 2) | `return` statements in one function |
+| `LoopWithTooManyJumpStatements` | `maxJumpCount` | 1 | default | `break` and `continue` in one loop |
+| `LongParameterList` | `functionThreshold` | 8 | `detekt.yml` (default 6) | parameters of a function; defaulted ones are not counted (`ignoreDefaultParameters`) |
+| `LongParameterList` | `constructorThreshold` | 10 | `detekt.yml` (default 7) | parameters of a constructor; defaulted ones are not counted |
+| `LargeClass` | `threshold` | 620 | `detekt.yml` (default 600) | lines of one class |
+| `TooManyFunctions` | `thresholdInClasses` | 20 | `detekt.yml` (default 11) | functions in a class; private ones are not counted (`ignorePrivate`) |
+| `TooManyFunctions` | `thresholdInObjects` | 20 | `detekt.yml` (default 11) | functions in an object; private ones are not counted |
+| `TooManyFunctions` | `thresholdInFiles`, `thresholdInInterfaces`, `thresholdInEnums` | 11 | default | functions in a file, an interface or an enum |
+
+Rules with no number that fail often:
+- `InjectDispatcher` — `Dispatchers.IO`, `Dispatchers.Default` or `Dispatchers.Unconfined` named in code; inject the dispatcher instead.
+- `SwallowedException` — a `catch` that drops the exception it caught (set active in `detekt.yml`); pass it on as the cause.
+- `UnreachableCode` — a statement after a `return`, `throw`, `break` or `continue`.
+- `VarCouldBeVal` — a `var` that is never reassigned.
+
+**What the formatter fixes.** `ktlintFormat`, and so `--lint-fix`, rewrites ktlint's layout findings: wrapping,
+indentation, trailing commas, chain continuations. It fixes no detekt finding, and it does not shorten a line
+longer than 140 characters, which ktlint itself reports as one it cannot auto-correct. Those are yours to fix.
 
 ### 10.1 Documentation audit
 
