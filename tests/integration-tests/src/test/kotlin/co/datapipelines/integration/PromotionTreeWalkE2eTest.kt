@@ -1371,6 +1371,369 @@ class PromotionTreeWalkE2eTest {
 
     private fun stepBytes(push: PromotionRecordingRelay.Exchange): Int = push.body.toByteArray(Charsets.UTF_8).size
 
+    // ------------------------------------------------------------------ E5a: A26, one id and two names
+
+    /**
+     * A26 — `old` at 1, renamed `new` at 2 through dev's real routes, ONE id; uat EMPTY of it: one step carrying both
+     * releases under that id with dev's hashes; uat serves 2 and knows it as `new`; a FRESH plan (D21: one inventory GET
+     * recorded for it, after the press) lists nothing of it.
+     */
+    @Test
+    @Order(160)
+    fun `A26 - old at 1 renamed new at 2 to an empty target - one step, both releases under the id, serves 2 known as new, plan empty`() {
+        val root = "test/w523/a26e"
+        val id = oldThenNew(root)
+
+        val pressed = press(pipelines = listOf("$root/new"))
+
+        val (listing, reads) = freshPlan()
+        assertSoftly {
+            withClue("the run: ${pressed.tree["state"]}") { pressed.tree["state"] shouldBe "completed" }
+            withClue("ONE step, both releases under the one id") {
+                pressed.pushes.map { push -> entries(push).map { it.path("id").asText() to it.path("version").asInt() } } shouldBe
+                    listOf(listOf(id to 1, id to 2))
+            }
+            withClue("stored under that id with dev's hashes") { pipelineHashes(uatJdbc, id) shouldBe pipelineHashes(devJdbc, id) }
+            withClue("serves 2, known as new") { nameOnUat(id) shouldBe "$root/new@2" }
+            withClue("a fresh plan: one inventory GET, nothing of it listed") {
+                reads shouldBe 1
+                listing.pipelines.filter { it.name.startsWith("$root/") }.shouldBeEmpty()
+            }
+        }
+    }
+
+    /**
+     * A26 — uat serves 1 as `old` (pressed before the rename); dev renames it `new` at 2: the press adds 2, the pointer and
+     * the name stay (the index row byte-equal), a FRESH plan is EMPTY (T read by identity). A person then switches uat to 2
+     * through the real route: it serves 2 and is STILL known as `old` — the fact R4a rests on.
+     */
+    @Test
+    @Order(161)
+    fun `A26 - to a target serving 1 as old - 2 is added, pointer and name stay, plan empty, after a switch it serves 2 still as old`() {
+        val root = "test/w523/a26s"
+        val id = fixtures.pipeline(portDev, devJdbc, "$root/old", fixtures.calculator("2026-06-11"))
+        press(pipelines = listOf("$root/old"))
+        withClue("the start: uat serves 1 as old") { nameOnUat(id) shouldBe "$root/old@1" }
+        val before = indexRowOnUat(id)
+        fixtures.pipelineNextAs(portDev, id, "$root/new", fixtures.calculator("2026-06-12"))
+
+        val pressed = press(pipelines = listOf("$root/new"))
+
+        val (listing, reads) = freshPlan()
+        val afterPress = indexRowOnUat(id)
+        val switched = fixtures.post(portUat, "/api/v1/pipelines/$id/current", """{"version": 2}""")
+        assertSoftly {
+            withClue("2 is added") { outcomes(pressed.tree).map { it.second to it.third } shouldBe listOf(2 to "added") }
+            withClue("the index row (pointer and name) byte-equal after the press") { afterPress shouldBe before }
+            withClue("a fresh plan: one inventory GET, nothing of it listed") {
+                reads shouldBe 1
+                listing.pipelines.filter { it.name.startsWith("$root/") }.shouldBeEmpty()
+            }
+            withClue("the person's switch: ${switched.asString().take(EXCERPT)}") { switched.statusCode shouldBe HTTP_OK }
+            withClue("serves 2, STILL known as old") { nameOnUat(id) shouldBe "$root/old@2" }
+        }
+    }
+
+    /**
+     * A26 — ANOTHER pipeline holds `new` on uat (pressed while it bore that name on dev, then renamed on dev so the name is
+     * free there); ours (`old` at 1, `new` at 2) is absent on uat. Ticked: refused before any push — the floor: ONE
+     * inventory GET, no POST — with R4.4's name-held refusal naming both ids, saying ours cannot go to this target while
+     * the other holds the name, and telling nobody to release it under another name; uat byte-equal, the other unchanged.
+     */
+    @Test
+    @Order(162)
+    fun `A26 - another pipeline named new on the target, ours absent - refused before any push, naming both, the other unchanged`() {
+        val root = "test/w523/a26h"
+        val other = otherHoldsNew(root)
+        val ours = oldThenNew(root)
+        val otherBefore = indexRowOnUat(other) + pipelineHashes(uatJdbc, other)
+        val before = uatTables()
+
+        val refused = refusedBefore(pipelines = listOf("$root/new"))
+
+        val offender = ((refused.details as Map<*, *>)["offenders"] as List<*>).single() as Map<*, *>
+        assertAll(
+            { assertEquals(NAME_HELD, refused.code) },
+            {
+                assertEquals(
+                    mapOf("family" to "pipeline", "name" to "$root/new", "id" to ours, "held_by_id" to other),
+                    offender["details"],
+                    "the offender names both",
+                )
+            },
+            {
+                assertEquals(
+                    "The pipeline $ours would be shown on the promotion target as '$root/new', and the target holds that name " +
+                        "for another pipeline, $other. Nothing done on the target frees that name, so this pipeline cannot go " +
+                        "to this target while the other one holds it.",
+                    refused.message,
+                )
+            },
+            { refused.message shouldNotContain Regex("(?i)\\brelease") },
+            { refused.message shouldNotContain Regex("(?i)renam") },
+            { assertEquals(listOf(1, 0), listOf(refused.inventoryReads, refused.pushes.size), "the floor: one GET, no POST") },
+            { assertEquals(otherBefore, indexRowOnUat(other) + pipelineHashes(uatJdbc, other), "the other pipeline unchanged") },
+            { assertEquals(before, uatTables(), "uat byte-equal") },
+        )
+    }
+
+    /**
+     * A26 — the same other pipeline holds `new` on uat, and ours serves 1 there as `old`: the press stores 2, nothing
+     * shown changes (ours still `old` at 1, the other's rows byte-equal), and a fresh plan lists nothing of ours.
+     */
+    @Test
+    @Order(163)
+    fun `A26 - another pipeline holds new and ours serves 1 as old - 2 is stored, nothing shown changes, the plan is empty`() {
+        val root = "test/w523/a26hs"
+        val other = otherHoldsNew(root)
+        val ours = fixtures.pipeline(portDev, devJdbc, "$root/old", fixtures.calculator("2026-06-21"))
+        press(pipelines = listOf("$root/old"))
+        fixtures.pipelineNextAs(portDev, ours, "$root/new", fixtures.calculator("2026-06-22"))
+        val otherBefore = indexRowOnUat(other) + pipelineHashes(uatJdbc, other)
+        val oursBefore = indexRowOnUat(ours)
+
+        val pressed = press(pipelines = listOf("$root/new"))
+
+        val (listing, reads) = freshPlan()
+        assertSoftly {
+            withClue("2 is stored") { outcomes(pressed.tree).map { it.second to it.third } shouldBe listOf(2 to "added") }
+            withClue("ours still old at 1, its index row byte-equal") {
+                nameOnUat(ours) shouldBe "$root/old@1"
+                indexRowOnUat(ours) shouldBe oursBefore
+            }
+            withClue("the other pipeline unchanged") { indexRowOnUat(other) + pipelineHashes(uatJdbc, other) shouldBe otherBefore }
+            withClue("a fresh plan: one inventory GET, nothing of ours listed") {
+                reads shouldBe 1
+                listing.pipelines.filter { it.name == "$root/new" || it.name == "$root/old" }.shouldBeEmpty()
+            }
+        }
+    }
+
+    /** A26's pipeline on dev: released as `<root>/old` at 1 and renamed `<root>/new` at 2 through dev's real routes; its id. */
+    private fun oldThenNew(root: String): String {
+        val id = fixtures.pipeline(portDev, devJdbc, "$root/old", fixtures.calculator("2026-06-01"))
+        fixtures.pipelineNextAs(portDev, id, "$root/new", fixtures.calculator("2026-06-02"))
+        return id
+    }
+
+    /**
+     * ANOTHER pipeline known on uat as `<root>/new`: released on dev under that name, pressed, then released on dev as
+     * `<root>/elsewhere` (not pressed) so dev's name is free for ours. Its id.
+     */
+    private fun otherHoldsNew(root: String): String {
+        val other = fixtures.pipeline(portDev, devJdbc, "$root/new", fixtures.calculator("2026-06-05"))
+        press(pipelines = listOf("$root/new"))
+        fixtures.pipelineNextAs(portDev, other, "$root/elsewhere", fixtures.calculator("2026-06-06"))
+        withClue("the start: uat knows the other pipeline as new") { nameOnUat(other) shouldBe "$root/new@1" }
+        return other
+    }
+
+    /**
+     * The listing dev's lens service computes now, and the inventory GETs the relay recorded for it (D21: 1 proves the
+     * target was asked again after the last change; every press clears the cache on its exit).
+     */
+    private fun freshPlan(): Pair<PromotionChainFixtures.Plan, Int> {
+        val mark = relay.mark()
+        val plan = dev().plan()
+        return plan to relay.inventoryReads(mark)
+    }
+
+    /** uat's name for the pipeline [id] and the version it serves (`none` without a pointer). */
+    private fun nameOnUat(id: String): String =
+        uatJdbc.scalar("SELECT name || '@' || coalesce(current_version::text, 'none') FROM pipelines WHERE id = '$id'")
+
+    /** uat's index row of the pipeline [id], whole, as text. */
+    private fun indexRowOnUat(id: String): String = uatJdbc.scalar("SELECT p::text FROM pipelines p WHERE p.id = '$id'")
+
+    /** Every version of the pipeline [id] with its hash and status, in order. */
+    private fun pipelineHashes(
+        jdbc: Jdbc,
+        id: String,
+    ): String =
+        jdbc.scalar(
+            "SELECT coalesce(string_agg(version || ':' || body_hash || ':' || status, ',' ORDER BY version), '') " +
+                "FROM pipeline_versions WHERE pipeline_id = '$id'",
+        )
+
+    // ------------------------------------------------------------------ E5b: A26, the pin
+
+    /**
+     * A26 THE PIN — uat knows the pipeline as `old` (serving 1); dev renamed it `new` at 2 and released a parent that
+     * calls `new` at 2. The parent ticked: refused before any push (the floor), R4a's established-name refusal. Then 2
+     * lands on uat, a person switches uat to 2, and the parent ticked again is refused with the SAME message, word for
+     * word. The message is compared with sentences written here (D20), and each forbidden sentence has its own assertion.
+     */
+    @Test
+    @Order(170)
+    fun `A26 - the pin - a parent calling new at 2 while uat knows old, serving 1 and after the switch to 2 - refused, the same message`() {
+        val root = "test/w523/a26p"
+        val (child, _) = knownAsOld(root)
+        val parent = "$root/parent"
+        val before = uatTables()
+        val serving1 = refusedBefore(pipelines = listOf(parent))
+        val after1 = uatTables()
+        press(pipelines = listOf("$root/new"))
+        val switched = fixtures.post(portUat, "/api/v1/pipelines/$child/current", """{"version": 2}""")
+        withClue("the switch to 2: ${switched.asString().take(EXCERPT)}") { switched.statusCode shouldBe HTTP_OK }
+        withClue("uat serves 2, still as old") { nameOnUat(child) shouldBe "$root/old@2" }
+        val before2 = uatTables()
+
+        val serving2 = refusedBefore(pipelines = listOf(parent))
+
+        val message = serving1.message
+        assertAll(
+            { assertEquals(listOf(PIN_NAME_UNKNOWN, PIN_NAME_UNKNOWN), listOf(serving1.code, serving2.code)) },
+            {
+                val details = (((serving1.details as Map<*, *>)["offenders"] as List<*>).single() as Map<*, *>)["details"] as Map<*, *>
+                assertEquals(
+                    listOf("established", "$root/new", "$root/old"),
+                    listOf(details["case"], details["pinned_name"], details["known_name"]),
+                )
+            },
+            { assertEquals(message, serving2.message, "the same message serving 1 and serving 2") },
+            { message shouldContain "the promotion target knows that pipeline as '$root/old'" },
+            { message shouldContain "Nothing done on the target changes the name it knows a pipeline by." },
+            { message shouldContain "This selection pins the pipeline as '$root/new', and this target keeps '$root/old'" },
+            { message shouldContain "so the selection cannot be promoted to this target as it is." },
+            { message shouldContain "on the source, another pipeline under a name the target can take" },
+            { message shouldContain "or, where the target is a test server, the target rebuilt empty." },
+            { message shouldNotContain Regex("(?i)\\bswitch") },
+            { message shouldNotContain Regex("(?i)\\btick") },
+            { message shouldNotContain Regex("(?i)under another name") },
+            { message shouldNotContain Regex("(?i)renam") },
+            { message shouldNotContain Regex("(?i)\\b(can|cannot|can't|may not) (write|release|rename)") },
+            {
+                assertEquals(
+                    listOf(1, 0, 1, 0),
+                    listOf(serving1.inventoryReads, serving1.pushes.size, serving2.inventoryReads, serving2.pushes.size),
+                    "the floor, both times",
+                )
+            },
+            { assertEquals(listOf(before, before2), listOf(after1, uatTables()), "uat byte-equal around both refusals") },
+        )
+    }
+
+    /**
+     * A26 THE PIN, a hand-made step — no real sender sends it (the planner refuses first): the parent's step as the relay
+     * recorded it from a press while uat did not hold the pipeline (the relay answered that push itself; the pipeline's
+     * step landed, known as `new`), then uat's row put back to the name R4a's target keeps — REPOSITORY FIXTURE: the state
+     * Order 161 reaches through real routes — and the step sent as the test's own request: refused by the receiver's own
+     * lookup of `new`, the parent not saved, no accepted audit row.
+     */
+    @Test
+    @Order(171)
+    fun `A26 - the pin by a hand-made step - the parent pinning new at 2 where uat knows the id as old - refused, nothing saved`() {
+        val root = "test/w523/a26m"
+        val child = oldThenNew(root)
+        val parent = fixtures.pipeline(portDev, devJdbc, "$root/parent", listOf(fixtures.runs("$root/new", 2)))
+        relay.refusePush(2)
+        val recorded = pressRefusedLate(pipelines = listOf("$root/parent")).pushes
+        withClue("the pipeline's step forwarded, the parent's answered by the relay") {
+            recorded.map { it.forwarded } shouldBe listOf(true, false)
+            nameOnUat(child) shouldBe "$root/new@2"
+        }
+        uatJdbc.execute("UPDATE pipelines SET name = '$root/old' WHERE id = '$child'")
+        val auditBefore = auditRows().size
+        val body = (mapper.readTree(recorded[1].body) as ObjectNode).put("run_id", fixtures.newRunId())
+
+        val (status, answer) = fixtures.pushThrough(relay.url, UAT_KEY, body.toString())
+
+        assertAll(
+            {
+                assertEquals(
+                    PIPELINE_DEPENDENCY_NOT_RELEASED,
+                    answer.path("error").path("code").asText(),
+                    "the receiver's lookup: $answer",
+                )
+            },
+            { assertTrue(status in HTTP_BAD_REQUEST..HTTP_CLIENT_ERROR_LAST, "a refusal: $status") },
+            { assertEquals("0", uatJdbc.scalar("SELECT count(*)::text FROM pipelines WHERE id = '$parent'"), "the parent not saved") },
+            { assertEquals(auditBefore, auditRows().size, "no accepted audit row") },
+        )
+    }
+
+    /**
+     * A26 A HISTORY RENAMED BACK (a fixture of the baseline, no message's remedy): on dev the pipeline is released at 3
+     * as `old`, the parent released again calling `old` at 3 and its release that pins `new` discarded → the plan is the
+     * pipeline (3), then the parent (2); it lands; the parent RUNS on uat and its child run is release 3.
+     */
+    @Test
+    @Order(172)
+    fun `A26 - a history renamed back - the pipeline at 3 as old, the parent re-pinned - pipeline then parent, it lands and runs on uat`() {
+        val root = "test/w523/a26b"
+        val (child, parent) = knownAsOld(root)
+        fixtures.pipelineNextAs(portDev, child, "$root/old", fixtures.calculator("2026-06-03"))
+        fixtures.pipelineNext(portDev, devJdbc, "$root/parent", listOf(fixtures.runs("$root/old", 3)))
+        chain.discardOn(portDev, devJdbc, "$root/parent", 1)
+
+        val pressed = press(pipelines = listOf("$root/parent"))
+
+        assertSoftly {
+            withClue("the run: ${pressed.tree["state"]}") { pressed.tree["state"] shouldBe "completed" }
+            withClue("the pipeline, then the parent") {
+                pressedIds(pressed) shouldBe
+                    listOf(listOf(child to 2, child to 3), listOf(parent to 2))
+            }
+            withClue("uat still knows the pipeline as old, serving 1") { nameOnUat(child) shouldBe "$root/old@1" }
+            withClue("the parent runs on uat; its child run is release 3") {
+                fixtures.execute(portUat, uatJdbc, parent) shouldBe "SUCCESS"
+                executedVersions(child) shouldBe "3"
+            }
+        }
+    }
+
+    /**
+     * A26 THE OPTION THE MESSAGE NAMES, followed — no rename: on dev ANOTHER pipeline (a new id under a name uat does not
+     * hold) is released with the content of the pipeline's release 2; the parent is released again calling it and its
+     * release that pins `new` discarded → the plan is that pipeline, then the parent; it lands and the parent runs on uat.
+     */
+    @Test
+    @Order(173)
+    fun `A26 - the option the message names, followed - another pipeline, a new id, the parent re-pinned - it lands and runs on uat`() {
+        val root = "test/w523/a26o"
+        val (_, parent) = knownAsOld(root)
+        val another = fixtures.pipeline(portDev, devJdbc, "$root/another", fixtures.calculator(KNOWN_AS_NEW_SEED))
+        fixtures.pipelineNext(portDev, devJdbc, "$root/parent", listOf(fixtures.runs("$root/another", 1)))
+        chain.discardOn(portDev, devJdbc, "$root/parent", 1)
+
+        val pressed = press(pipelines = listOf("$root/parent"))
+
+        assertSoftly {
+            withClue("the run: ${pressed.tree["state"]}") { pressed.tree["state"] shouldBe "completed" }
+            withClue("that pipeline, then the parent") { pressedIds(pressed) shouldBe listOf(listOf(another to 1), listOf(parent to 2)) }
+            withClue("uat knows it under its own name") { nameOnUat(another) shouldBe "$root/another@1" }
+            withClue("the parent runs on uat; its child run is the other pipeline's release 1") {
+                fixtures.execute(portUat, uatJdbc, parent) shouldBe "SUCCESS"
+                executedVersions(another) shouldBe "1"
+            }
+        }
+    }
+
+    /**
+     * THE PIN's fixture through dev's real routes: the pipeline released as `<root>/old` at 1 and pressed (uat serves 1 as
+     * `old`), renamed `<root>/new` at 2 on dev (not pressed), and a parent `<root>/parent` released calling `new` at 2.
+     * The two ids.
+     */
+    private fun knownAsOld(root: String): Pair<String, String> {
+        val child = fixtures.pipeline(portDev, devJdbc, "$root/old", fixtures.calculator("2026-06-01"))
+        press(pipelines = listOf("$root/old"))
+        fixtures.pipelineNextAs(portDev, child, "$root/new", fixtures.calculator(KNOWN_AS_NEW_SEED))
+        val parent = fixtures.pipeline(portDev, devJdbc, "$root/parent", listOf(fixtures.runs("$root/new", 2)))
+        withClue("the start: uat serves 1 as old") { nameOnUat(child) shouldBe "$root/old@1" }
+        return child to parent
+    }
+
+    /** Each recorded step's (id, number) entries, step by step. */
+    private fun pressedIds(pressed: Press): List<List<Pair<String, Int>>> =
+        pressed.pushes.map { push -> entries(push).map { it.path("id").asText() to it.path("version").asInt() } }
+
+    /** The release numbers uat's executions of the pipeline [id] ran, oldest first. */
+    private fun executedVersions(id: String): String =
+        uatJdbc.scalar(
+            "SELECT coalesce(string_agg(pipeline_version::text, ',' ORDER BY started_at), '') FROM pipeline_executions " +
+                "WHERE pipeline_id = '$id'",
+        )
+
     // ------------------------------------------------------------------ E3's helpers
 
     /** `planned_steps`, `planned_releases`, the applied steps and `remaining_steps` of a run's tree. */
@@ -2144,6 +2507,13 @@ class PromotionTreeWalkE2eTest {
         private const val TARGET_UNREACHABLE = "pipeline.promotion.target_unreachable"
         private const val PLAN_LIMIT = "pipeline.promotion.plan_limit_exceeded"
         private const val RELEASE_BUSY = "pipeline.release.busy"
+        private const val NAME_HELD = "pipeline.promotion.name_held"
+        private const val PIN_NAME_UNKNOWN = "pipeline.promotion.pin_name_unknown"
+        private const val PIPELINE_DEPENDENCY_NOT_RELEASED = "pipeline.release.dependency_not_released"
+        private const val HTTP_CLIENT_ERROR_LAST = 499
+
+        /** The content of A26's pipeline at its release 2 (`new`): the option followed releases another pipeline with it. */
+        private const val KNOWN_AS_NEW_SEED = "2026-06-02"
 
         /** `PromotionRunFlash.SESSION_KEY`: where the servlet session holds a press's run for its redirect. */
         private const val FLASH_KEY = "dp.promotion.run.flash"
