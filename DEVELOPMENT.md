@@ -1187,9 +1187,17 @@ failure-run snapshots are retained under the same policy.
 results` (two builds sharing one `build/`), a corrupted result store — re-run before drawing any
 conclusion. `scripts/gate.sh` classifies these for you and is the scripted form of all of the
 above. A word such as `EOFException` that a test prints is a test failure when a fresh failed
-JUnit XML of that step carries it; with no such XML the log is still classified as a crash. The
-gate decides this right after each Gradle invocation, because the next one rewrites the result
-files.
+JUnit XML of that step carries it; with no such XML the log is still classified as a crash. Known
+lines are left out of that read: a line that `GATE_CRASH_IGNORED_LINES` in
+`scripts/lib/gate-stages.sh` matches whole, from its first character to its last, counts as no
+crash word at all, with or without a result file. Today the list holds one line, the script
+sandbox's retained-size thread refusing at its bounded heap (`Exception in thread "Sandbox [n]
+Retained Size Computation Thread-n" java.lang.OutOfMemoryError: …`), which the breach suite
+prints in passing runs too; every other line that carries a crash word still counts, and when the
+known lines cannot be read none is left out. Under each failed step the summary shows the crash
+word from a counted line and says how many known lines it left out. A new entry needs the line read
+from a kept log and a case in `scripts/pregate-safety-test.sh`. The gate decides all this right
+after each Gradle invocation, because the next one rewrites the result files.
 
 ### 9.5 Sizing the build for your machine
 
