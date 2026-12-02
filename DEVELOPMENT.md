@@ -1193,8 +1193,10 @@ lines are left out of that read: a line that `GATE_CRASH_IGNORED_LINES` in
 crash word at all, with or without a result file. Today the list holds one line, the script
 sandbox's retained-size thread refusing at its bounded heap (`Exception in thread "Sandbox [n]
 Retained Size Computation Thread-n" java.lang.OutOfMemoryError: …`), which the breach suite
-prints in passing runs too; every other line that carries a crash word still counts, and when the
-known lines cannot be read none is left out. Under each failed step the summary shows the crash
+prints in passing runs too; every other line that carries a crash word still counts. That read is
+whole or not at all: when any part of it fails, the step is classified on the raw log with nothing
+left out, and the gate stores, with each failed step's class, how many known lines that verdict
+left out, which is the number the summary prints. Under each failed step the summary shows the crash
 word from a counted line and says how many known lines it left out. A new entry needs the line read
 from a kept log and a case in `scripts/pregate-safety-test.sh`. The gate decides all this right
 after each Gradle invocation, because the next one rewrites the result files.
