@@ -848,8 +848,9 @@ class PromotionTreeWalkE2eTest {
         plantOwnImport(lib)
         val before = uatTables()
 
-        val page = pagePress(listOf("name" to user))
-        val service = refusedBefore(pipelines = listOf(user))
+        // Both presses are read as values (A8's three assertions are each reached, whatever the press did).
+        val page = pagePress(listOf("name" to user), requireRedirect = false)
+        val service = refusedBefore(pipelines = listOf(user), requireRefusal = false)
 
         val message = page.message
         val wording = message.replace("template $lib version 1", "").replace("template $lib version 2", "")
@@ -2780,18 +2781,27 @@ class PromotionTreeWalkE2eTest {
         val pushes: List<PromotionRecordingRelay.Exchange>,
     )
 
-    /** A press the service must refuse before the run; a run is a failure. */
+    /**
+     * A press the service must refuse before the run; a run is a failure. With [requireRefusal] false the press is read as
+     * a value instead: a run answers code `""` with the run's tree as `details`, any other exception code `""` with its
+     * text as `message` — so a case that asserts the refusal by itself (A8) still reaches every assertion.
+     */
     private fun refusedBefore(
         templates: List<String> = emptyList(),
         pipelines: List<String> = emptyList(),
+        requireRefusal: Boolean = true,
     ): RefusedPress {
         val mark = relay.mark()
         val refused =
             try {
                 val tree = dev().promote(templates = templates, pipelines = pipelines)
-                throw AssertionError("the press ran; a refusal before the run was expected: $tree")
+                if (requireRefusal) throw AssertionError("the press ran; a refusal before the run was expected: $tree")
+                return RefusedPress("", tree, "", relay.inventoryReads(mark), relay.pushes(mark))
             } catch (e: Refused) {
                 e
+            } catch (e: IllegalStateException) {
+                if (requireRefusal) throw e
+                return RefusedPress("", null, e.toString(), relay.inventoryReads(mark), relay.pushes(mark))
             }
         return RefusedPress(refused.code, refused.details, refused.cause?.message.orEmpty(), relay.inventoryReads(mark), relay.pushes(mark))
     }
@@ -2845,6 +2855,8 @@ class PromotionTreeWalkE2eTest {
         form: List<Pair<String, String>>,
         on: Server = devServer(),
         beforePost: () -> Unit = {},
+        /** False: an answer that is not a redirect is read as a value (location `""`, block `status=<code>`), not a failure. */
+        requireRedirect: Boolean = true,
     ): PagePress {
         fixtures.page(on.port, "/promotion", emptyList())
         val warm = on.relay.mark()
@@ -2859,6 +2871,9 @@ class PromotionTreeWalkE2eTest {
                 on.relay.dropInventoryReads = false
             }
         val recorded = on.relay.since(mark)
+        if (!requireRedirect && response.statusCode() != HTTP_FOUND) {
+            return PagePress("", "status=${response.statusCode()}", recorded.count { it.isInventoryRead }, recorded.count { it.isPush }, null, recorded)
+        }
         withClue("the press answers a redirect: ${response.body()}") { response.statusCode() shouldBe HTTP_FOUND }
         val location = response.headers().firstValue("Location").orElse("")
         val cookies = response.headers().allValues("Set-Cookie").map { it.substringBefore(';') }
