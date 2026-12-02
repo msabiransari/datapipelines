@@ -162,8 +162,8 @@
         </li>
         <li>
           <h3>Add your databases</h3>
-          <!-- claim: docs/auth.md §7.6 (the datasource.manage row: a workspace admin registers datasources), docs/datasources.md §2 (credentials live in the registry encrypted at rest and are never returned) -->
-          <p>A workspace administrator adds each database as a datasource in the UI. Its credentials are stored encrypted on the server and never shown again.</p>
+          <!-- claim: docs/configuration.md §3.17 (member-datasources-enabled defaults to false, which makes datasource registration a super-admin-only act instance-wide; set to true, a workspace admin may register a datasource bound to their own workspace), docs/datasources.md §3.3 (in-process engines are registered by a super admin only, whatever the setting says), docs/auth.md §7.6 (the datasource.manage row: the workspace admin and the super admin hold it, and the member gate stays in the service), docs/datasources.md §2 (credentials live in the registry encrypted at rest and are never returned) -->
+          <p>A super admin adds each database as a datasource in the UI. A server setting can let workspace admins add network databases such as Postgres or MySQL to their own workspace. Credentials are stored encrypted on the server and never shown again.</p>
         </li>
         <li>
           <h3>Connect your AI agent</h3>
