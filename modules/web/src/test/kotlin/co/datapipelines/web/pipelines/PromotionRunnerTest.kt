@@ -320,8 +320,11 @@ class PromotionRunnerTest {
         return PromotionRunner().run(plan, RUN_ID, budget) { step -> client.push(batchOf(step)) }
     }
 
+    /** The stopped step's kind and reason; a run that did not stop answers its state and null, reported by the caller. */
     private fun stoppedKind(step: PlannedStep): Pair<String?, String?> {
-        val stopped = runner(PromotionPlan(listOf(step))).asTree()["stopped"] as Map<*, *>
+        val run = runner(PromotionPlan(listOf(step)))
+        if (run.stopped == null) return run.state to null
+        val stopped = run.asTree()["stopped"] as Map<*, *>
         return stopped["kind"] as String? to stopped["reason"] as String?
     }
 
