@@ -95,7 +95,7 @@ install_trivy() (
   if trivy_cached; then
     echo "container-scan: trivy ${TRIVY_VERSION} appeared while this caller waited for the install lock — skipping the reinstall"
     local hook
-    for hook in "$@"; do "$hook"; done
+    scan_tools_run_hooks "$@"
     return 0
   fi
   mkdir -p "$TOOL_DIR"
@@ -119,7 +119,7 @@ install_trivy() (
   scan_tools_prune container-scan trivy "$BIN"
   # The hooks run INSIDE the hold (828b D3).
   local hook
-  for hook in "$@"; do "$hook"; done
+  scan_tools_run_hooks "$@"
 )
 
 # Cached = the binary AND its per-binary sidecar (828b): a binary without the
@@ -129,16 +129,17 @@ trivy_cached() {
   [ -x "$BIN" ] && [ -f "$BIN.sha256" ]
 }
 
-# The per-run verification hook (828b D3): runs INSIDE the install hold on the
-# cold path and unlocked on the warm path. trivy had NO per-run verification
+# The per-run verification hook (828b D3; 828 r4 D2): runs INSIDE the per-tool
+# install hold on every ready call, warm and cold. trivy had NO per-run verification
 # before 828b.
 trivy_verify_run() {
   scan_tools_verify_sidecar container-scan "$BIN"
 }
 
-# One entry point for install + per-run verification (828b D3): warm cache
-# verifies unlocked, cold cache installs and verifies INSIDE the install hold.
-scan_tools_ready container-scan trivy_cached install_trivy trivy_verify_run
+# One entry point for install + per-run verification (828b D3; 828 r4 D2):
+# warm and cold, the verification runs INSIDE the per-tool install hold; the
+# scan below runs outside it.
+scan_tools_ready container-scan trivy trivy_cached install_trivy trivy_verify_run
 
 IGNORE_ARGS=()
 [ -f "$ROOT/.trivyignore" ] && IGNORE_ARGS=(--ignorefile "$ROOT/.trivyignore")

@@ -71,7 +71,7 @@ install_gitleaks() (
   if gitleaks_cached; then
     echo "secret-scan: gitleaks ${GITLEAKS_VERSION} appeared while this caller waited for the install lock — skipping the reinstall"
     local hook
-    for hook in "$@"; do "$hook"; done
+    scan_tools_run_hooks "$@"
     return 0
   fi
   mkdir -p "$TOOL_DIR"
@@ -96,7 +96,7 @@ install_gitleaks() (
   scan_tools_prune secret-scan gitleaks "$BIN"
   # The hooks run INSIDE the hold (828b D3).
   local hook
-  for hook in "$@"; do "$hook"; done
+  scan_tools_run_hooks "$@"
 )
 
 # Cached = the binary AND its per-binary sidecar (828b): a binary without the
@@ -106,14 +106,14 @@ gitleaks_cached() {
   [ -x "$BIN" ] && [ -f "$BIN.sha256" ]
 }
 
-# The per-run verification hook (828b D3): runs INSIDE the install hold on the
-# cold path and unlocked on the warm path — never while another installer can
-# mutate the cache. gitleaks had NO per-run verification before 828b.
+# The per-run verification hook (828b D3; 828 r4 D2): runs INSIDE the per-tool
+# install hold on every ready call, warm and cold — never while another
+# installer can mutate the cache. gitleaks had NO per-run verification before 828b.
 gitleaks_verify_run() {
   scan_tools_verify_sidecar secret-scan "$BIN"
 }
 
-scan_tools_ready secret-scan gitleaks_cached install_gitleaks gitleaks_verify_run
+scan_tools_ready secret-scan gitleaks gitleaks_cached install_gitleaks gitleaks_verify_run
 
 CONFIG_ARGS=()
 [ -f "$ROOT/.gitleaks.toml" ] && CONFIG_ARGS=(--config "$ROOT/.gitleaks.toml")

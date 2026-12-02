@@ -289,7 +289,7 @@ install_helm() (
   if helm_cached; then
     echo "helm-check: helm ${HELM_VERSION} appeared while this caller waited for the install lock — skipping the reinstall"
     local hook
-    for hook in "$@"; do "$hook"; done
+    scan_tools_run_hooks "$@"
     return 0
   fi
   mkdir -p "$TOOL_DIR"
@@ -307,7 +307,7 @@ install_helm() (
   scan_tools_prune helm-check helm "$TARBALL"
   # The hooks run INSIDE the hold (828b D3).
   local hook
-  for hook in "$@"; do "$hook"; done
+  scan_tools_run_hooks "$@"
 )
 
 # Cached = tarball AND its manifest; a tarball without the manifest beside it
@@ -325,7 +325,7 @@ install_kubeconform() (
   if kubeconform_cached; then
     echo "helm-check: kubeconform ${KUBECONFORM_VERSION} appeared while this caller waited for the install lock — skipping the reinstall"
     local hook
-    for hook in "$@"; do "$hook"; done
+    scan_tools_run_hooks "$@"
     return 0
   fi
   mkdir -p "$KC_TOOL_DIR"
@@ -339,16 +339,17 @@ install_kubeconform() (
   scan_tools_prune helm-check kubeconform "$KC_TARBALL"
   # The hooks run INSIDE the hold (828b D3).
   local hook
-  for hook in "$@"; do "$hook"; done
+  scan_tools_run_hooks "$@"
 )
 
 kubeconform_cached() {
   [ -f "$KC_TARBALL" ] && [ -f "$KC_SUMS" ]
 }
 
-# The per-run verification hooks (828b D3): invoked by scan_tools_ready
-# INSIDE the install hold on the cold path and unlocked on the warm path —
-# never while another installer can mutate the cache. The tarball itself is
+# The per-run verification hooks (828b D3; 828 r4 D2): invoked INSIDE the
+# per-tool install hold on every ready call — warm (scan_tools_ready's own
+# hold) and cold (the installer's) — never while another installer can mutate
+# the cache. The tarball itself is
 # verified; extraction stays outside the hold (fresh extraction into a temp
 # dir, nothing shared to race on).
 
@@ -364,13 +365,14 @@ kubeconform_verify_run() {
 
 [ -d "$CHART_DIR" ] || { echo "helm-check: FAIL — $CHART_DIR is missing; nothing to render (tooling, not a verdict)" >&2; exit 2; }
 
-# One entry point for install + per-run verification (828b D3): warm cache
-# verifies unlocked, cold cache installs and verifies INSIDE the install hold.
-scan_tools_ready helm-check helm_cached install_helm helm_verify_run
+# One entry point for install + per-run verification (828b D3; 828 r4 D2):
+# warm and cold, the verification runs INSIDE the per-tool install hold; the
+# render below runs outside it.
+scan_tools_ready helm-check helm helm_cached install_helm helm_verify_run
 echo "helm-check: helm ${HELM_VERSION} verified (manifest pin + tarball SHA-256)"
 
 # Every run, as for helm (#193/#198).
-scan_tools_ready helm-check kubeconform_cached install_kubeconform kubeconform_verify_run
+scan_tools_ready helm-check kubeconform kubeconform_cached install_kubeconform kubeconform_verify_run
 echo "helm-check: kubeconform ${KUBECONFORM_VERSION} verified (manifest pin + tarball SHA-256)"
 
 # The NetworkPolicy contract verdict parses the rendered stream with python3 +

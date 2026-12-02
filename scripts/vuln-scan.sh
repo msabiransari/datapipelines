@@ -132,7 +132,7 @@ install_osv_scanner() (
   if osv_scanner_cached; then
     echo "vuln-scan: osv-scanner ${OSV_SCANNER_VERSION} appeared while this caller waited for the install lock — skipping the reinstall"
     local hook
-    for hook in "$@"; do "$hook"; done
+    scan_tools_run_hooks "$@"
     return 0
   fi
   mkdir -p "$TOOL_DIR"
@@ -152,12 +152,13 @@ install_osv_scanner() (
   # The hooks run INSIDE the hold (828b D3): the per-run verification can
   # never read a cache another installer is mutating.
   local hook
-  for hook in "$@"; do "$hook"; done
+  scan_tools_run_hooks "$@"
 )
 
-# The per-run verification hooks (828b D3): invoked by scan_tools_ready
-# INSIDE the install hold on the cold path and unlocked on the warm path —
-# never while another installer can mutate the cache. The manifest is first
+# The per-run verification hooks (828b D3; 828 r4 D2): invoked INSIDE the
+# per-tool install hold on every ready call — warm (scan_tools_ready's own
+# hold) and cold (the installer's) — never while another installer can mutate
+# the cache. The manifest is first
 # checked against the in-repo pin (#198) — a swapped cached manifest cannot
 # verify a swapped binary into a run. A mismatch prints both hashes, deletes
 # the binary and exits 2 (no verdict — the contract's tooling-failure code; 1
@@ -215,9 +216,10 @@ case "$net" in
     ;;
 esac
 
-# One entry point for install + per-run verification (828b D3): warm cache
-# verifies unlocked, cold cache installs and verifies INSIDE the install hold.
-scan_tools_ready vuln-scan osv_scanner_cached install_osv_scanner osv_verify_run
+# One entry point for install + per-run verification (828b D3; 828 r4 D2):
+# warm and cold, the verification runs INSIDE the per-tool install hold; the
+# scan below runs outside it.
+scan_tools_ready vuln-scan osv-scanner osv_scanner_cached install_osv_scanner osv_verify_run
 
 lockfiles=()
 while IFS= read -r f; do lockfiles+=("$f"); done < <(git ls-files -- 'gradle.lockfile' '**/gradle.lockfile')

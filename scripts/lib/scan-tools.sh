@@ -42,6 +42,10 @@ SCAN_EXIT_OFFLINE=200
 # calling script directly.
 SCAN_EXIT_BROKEN=2
 
+# The cold status of scan_tools_ready's hold (828 r4 D2): the cached-state
+# check found a miss, and nothing else. It never leaves scan_tools_ready.
+SCAN_READY_COLD=3
+
 # scan_tools_classify_network <script> <url> [first-budget] [retry-budget]
 # Offline preflight CLASSIFIER (013/F2): prints exactly one of
 #   online | offline | nocurl | broken:<rc>
@@ -198,33 +202,63 @@ scan_tools_verify_sidecar() {
   scan_tools_verify_sha256 "$script" "$file" "$file.sha256" "${file##*/}"
 }
 
-# scan_tools_ready <script> <cached-fn> <install-fn> [verify-hook...] (828b D3)
-# The one entry point for "is the tool usable, and may I execute it":
-#   * warm path — <cached-fn> true: run the verify-hooks UNLOCKED (nothing is
-#     being installed right now by THIS caller; the hooks still re-verify the
-#     cache against its manifest/sidecar, so a corrupted cache is refused) and
-#     return 0.
-#   * cold path — run <install-fn> with the hooks as arguments. The installer
-#     is a SUBSHELL whose first action is scan_tools_install_lock; under the
-#     lock it RE-CHECKS <cached-fn> (D1 — a caller that committed to
-#     installing while another held the lock skips the redundant reinstall),
-#     installs if genuinely cold, and runs the hooks INSIDE the hold — on the
-#     skip path too, so EVERY ready call verifies exactly once (warm:
-#     unlocked; cold and skipped: in-hold) and the installer's exit releases
-#     the lock on every path.
-# Execution of the tool itself stays OUTSIDE the hold (callers exec after this
-# returns): the hold covers install + verify, never the scan.
+# scan_tools_run_hooks [verify-hook...] (828 r4 D2) — the ONE hook runner,
+# used on every path that runs hooks (the ready helper's warm path, and every
+# installer's skip and fresh paths). Each hook runs in its own subshell and its
+# status is read here: the first failure exits 2 and no later hook runs. A
+# hook that RETURNS non-zero fails like one that exits — the caller's `set -e`
+# is not relied on, because it is off whenever the caller tested the call
+# (`scan_tools_ready … && "$bin"`), in every function and subshell it reaches.
+scan_tools_run_hooks() {   # each hook in its own subshell, its status read here; the first failure exits 2, no later hook runs
+  local hook
+  for hook in "$@"; do ( "$hook" ) || exit "$SCAN_EXIT_BROKEN"; done
+}
+
+# scan_tools_ready <script> <tool> <cached-fn> <install-fn> [verify-hook...]
+# (828b D3; contract 828 r4 D2) — the one entry point for "is the tool usable,
+# and may I execute it". It returns 0, or the shell exits: no caller can pass
+# over a failure.
+#   * Every call takes the per-tool install lock of <tool> (the token its
+#     installer passes to scan_tools_install_lock), and only then evaluates
+#     <cached-fn>, in its own subshell: 0 = cached, 1 = a miss (cold), any
+#     other status = a tooling failure (exit 2, nothing installed or run).
+#   * Warm: the verify-hooks run INSIDE that hold (scan_tools_run_hooks), and
+#     the hold's subshell ends, releasing the lock, before this returns.
+#   * Cold: the hold ends first (a fresh descriptor on a lock this process
+#     still holds would wait 120 s and exit 2), then <install-fn> runs with the
+#     hooks as arguments: a subshell that takes the same lock itself, RE-CHECKS
+#     <cached-fn> under it (828b D1: a caller that queued behind another
+#     installer skips the redundant reinstall), installs if still cold, and
+#     runs the hooks inside its own hold on both paths.
+#   * A lock wait that times out (120 s per acquisition; a cold call can wait
+#     twice), a predicate error, a failing hook or a failing installer exits 2
+#     (the installer's own status where `set -e` is off).
+# Execution of the tool stays OUTSIDE every hold: callers exec after this
+# returns. The call lines in the scanner scripts are bare statements, never
+# inside `if`, `&&` or `||` (the installers' bodies rely on `set -e`).
 scan_tools_ready() {
-  local script="$1" cached_fn="$2" install_fn="$3"
-  shift 3
-  if "$cached_fn"; then
-    local hook
-    for hook in "$@"; do
-      "$hook"
-    done
-    return 0
-  fi
-  "$install_fn" "$@"
+  local script="$1" tool="$2" cached_fn="$3" install_fn="$4"
+  shift 4
+  local rc=0 prc irc
+  ( scan_tools_install_lock "$tool"                      # exits 2 by itself when the wait times out
+    prc=0; ( "$cached_fn" ) || prc=$?                    # evaluated only after the lock is held
+    case "$prc" in
+      0) ;;                                              # cached
+      1) exit "$SCAN_READY_COLD" ;;                      # a miss, and nothing else, is cold
+      *) echo "$script: no verdict — the cached-state check $cached_fn failed with status $prc" >&2
+         exit "$SCAN_EXIT_BROKEN" ;;                     # a predicate that errors is a tooling failure: no install
+    esac
+    scan_tools_run_hooks "$@"
+    exit 0
+  ) || rc=$?                                             # the subshell's end releases the hold on every path
+  case "$rc" in
+    0) return 0 ;;
+    "$SCAN_READY_COLD")
+      "$install_fn" "$@"; irc=$?                         # a bare call: the installer's body keeps the caller's `set -e`, as today
+      [ "$irc" -eq 0 ] || exit "$irc"                    # reached only where `set -e` is off (a tested call): still no return
+      return 0 ;;
+    *) exit "$SCAN_EXIT_BROKEN" ;;                       # no install, no execution
+  esac
 }
 
 # Call inside an installer subshell: its exit closes the descriptor on every path.
@@ -558,7 +592,7 @@ PY
     scan_tools_install_lock fixture
     if fixture_ready; then
       echo "self-test: fixture appeared while this caller waited for the install lock — skipping the reinstall"
-      for hook in "$@"; do "$hook"; done
+      scan_tools_run_hooks "$@"
       return 0
     fi
     scan_tools_download self-test "$url/$key" "$bin" 0755
@@ -566,7 +600,7 @@ PY
     sleep 0.15
     scan_tools_verify_sha256 self-test "$bin" "$bin.sums" fixture
     scan_tools_prune self-test fixture "$bin"
-    for hook in "$@"; do "$hook"; done
+    scan_tools_run_hooks "$@"
     [ "$("$bin")" = fixture-ok ]
   )
   fixture_ready() {
@@ -574,7 +608,7 @@ PY
   }
   # The ONE adapter through which every self-test call of the ready helper
   # goes (fixture_main included), so a signature change is one token here.
-  ready_call() { scan_tools_ready self-test "$@"; }
+  ready_call() { scan_tools_ready self-test fixture "$@"; }
   # The main-flow caller shape, mirroring the scripts' fixed flow: install or
   # verify via scan_tools_ready, then execute the tool OUTSIDE the hold. The
   # caller's exit code is the exec's (a 126 here means a non-runnable
