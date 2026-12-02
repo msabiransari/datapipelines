@@ -114,6 +114,112 @@ class TemplateImportService(
         return templates.findVersion(workspaceId, template.id, template.version) ?: template
     }
 
+    /**
+     * #523 (promotion-tree-walk R7.2) — one STEP entry of the template family, read once outside any transaction: the
+     * family's own deserializer, the exact version, and the hash recomputed here (a declared hash that differs is the
+     * import's own `hash_mismatch` conflict). The receiver has removed `pins` and checked `id` and `version`.
+     */
+    fun readStepEntry(entry: ObjectNode): StepRelease {
+        val draft =
+            when (val outcome = deserializer.fromTree(entry)) {
+                is TemplateDeserializationOutcome.Parsed -> outcome.draft
+                is TemplateDeserializationOutcome.Rejected -> throw TemplateValidationException(outcome.result)
+            }
+        val preserved = checkNotNull(preservedOf(entry)) { "a step entry carries its version (§A row 9)" }
+        val id = checkNotNull(draft.id) { "a step entry carries its id (§A row 8)" }
+        val recomputed = recomputedHash(draft)
+        val declared = preserved.bodyHash
+        if (declared != recomputed) throw hashRefused(id, preserved, recomputed)
+        return StepRelease(id, preserved.version, recomputed, draft, preserved.releasedAt)
+    }
+
+    /** #523 — one template release of a step, as [readStepEntry] read it; [bodyHash] is this deployment's recompute. */
+    data class StepRelease(
+        val id: String,
+        val version: Int,
+        val bodyHash: String,
+        val draft: TemplateDraft,
+        val releasedAt: Instant?,
+    )
+
+    /** #523 (R7.4) — a template the step will create: its row, with no pointer and no version yet. */
+    fun prepareStepRow(
+        workspaceId: UUID,
+        highest: StepRelease,
+        actorId: UUID,
+    ) = templates.createStepTemplate(workspaceId, highest.id, highest.draft.displayName, highest.draft.description, actorId)
+
+    /**
+     * #523 (R7.4 (iii)) — an ABSENT template release, landed in the CALLER's transaction: the family's own validation
+     * (the citable subset first, as [import] does), the established type of the template — or, for the template this step
+     * created, the create rule — then ONE version row at its exact number, and its citations. No pointer here (O13).
+     */
+    fun landStepRelease(
+        workspaceId: UUID,
+        release: StepRelease,
+        actorId: UUID,
+    ) {
+        val cited = release.draft.implements?.let { ImplementsIds.keepCitable(workspaceId, it, citableFacts) }
+        val draft = validator.validateOrThrow(release.draft.copy(implements = cited), workspaceId)
+        val established = templates.findWorking(workspaceId, release.id)?.type ?: templates.findEstablishedType(workspaceId, release.id)
+        val resolved = established?.let { TemplateTypeRule.forExisting(draft, it) } ?: TemplateTypeRule.forCreate(draft)
+        templates.insertStepVersion(workspaceId, release.id, resolved, release.version, release.bodyHash, release.releasedAt, actorId)
+            ?: throw stepConflict(workspaceId, release)
+        if (cited != null) citations.replace(workspaceId, release.id, release.version, ImplementsIds.parseLenient(cited))
+    }
+
+    /** #523 — the import's own version conflict for [release] against what is stored at its number. */
+    fun stepConflict(
+        workspaceId: UUID,
+        release: StepRelease,
+    ): ApiException {
+        val preserved = Preserved(release.version, release.bodyHash, release.releasedAt)
+        val target = templates.findVersionDetail(workspaceId, release.id, release.version) ?: throw ApiErrors.templateNotFound(release.id)
+        return versionConflict(release.id, target, preserved)
+    }
+
+    /** #523 (O13) — the step's pointer: [highest] served, when the template has none. */
+    fun setStepPointer(
+        workspaceId: UUID,
+        highest: StepRelease,
+    ): Boolean =
+        templates.setStepPointer(workspaceId, highest.id, highest.version, highest.draft.displayName, highest.draft.description)
+
+    private fun recomputedHash(draft: TemplateDraft): String =
+        templates.computeBodyHash(
+            engine = draft.engine,
+            dialect = draft.dialect?.wire,
+            isLibrary = draft.isLibrary,
+            importsJson = TemplateJson.writeImports(draft.imports),
+            body = draft.body,
+            contractJson = ScriptBlocks.writeContract(draft.contract),
+            invariantsJson = ScriptBlocks.writeInvariants(draft.invariants),
+            testsJson = ScriptBlocks.writeTests(draft.tests, draft.contract),
+        )
+
+    private fun hashRefused(
+        id: String,
+        preserved: Preserved,
+        recomputed: String,
+    ): ApiException {
+        val declared = preserved.bodyHash
+        return ApiException(
+            PipelineErrorCodes.Template.VERSION_CONFLICT,
+            if (declared == null) {
+                "A template import entry carrying 'version' must also carry its 'body_hash'."
+            } else {
+                "The import entry's declared body_hash does not match its content."
+            },
+            mapOf(
+                "reason" to "hash_mismatch",
+                "template_id" to id,
+                "template_version" to preserved.version,
+                "declared_body_hash" to (declared?.take(MAX_ECHOED_VALUE_CHARS) ?: ""),
+                "recomputed_body_hash" to recomputed.take(MAX_ECHOED_VALUE_CHARS),
+            ),
+        )
+    }
+
     /** What one entry produced, and whether the import WROTE it (a §9.2 idempotent no-op did not). */
     private data class Landed(
         val template: Template,

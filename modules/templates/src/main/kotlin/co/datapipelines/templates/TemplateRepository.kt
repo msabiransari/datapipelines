@@ -1227,6 +1227,72 @@ class TemplateRepository(
                 DETAIL_MAPPER,
             ).singleOrNull()
 
+    /**
+     * #523 (promotion-tree-walk R7.4, O13) — a step's NEW template row: no pointer, no version yet; the step's version rows
+     * and its pointer follow. The import ROUTE keeps [importTemplateVersion] and [insertReleasedVersion] byte for byte.
+     */
+    fun createStepTemplate(
+        workspaceId: UUID,
+        id: String,
+        displayName: String,
+        description: String,
+        actor: UUID,
+    ) {
+        mappingDuplicateName(id) {
+            jdbc.update(
+                STEP_NEW_TEMPLATE_SQL,
+                mapOf(
+                    "name" to id,
+                    "displayName" to displayName,
+                    "description" to description,
+                    "workspaceId" to workspaceId,
+                    "actor" to actor,
+                ),
+            )
+        }
+    }
+
+    /** #523 (R7.4 (iii)) — one RELEASED version row at its exact number and nothing else. Null when the number is taken. */
+    fun insertStepVersion(
+        workspaceId: UUID,
+        id: String,
+        draft: TemplateDraft,
+        version: Int,
+        bodyHash: String,
+        releasedAt: java.time.Instant?,
+        actor: UUID,
+    ): TemplateVersionDetail? =
+        jdbc
+            .query(
+                STEP_INSERT_VERSION_SQL,
+                params(workspaceId, id, draft, actor) +
+                    mapOf(
+                        "version" to version,
+                        "bodyHash" to bodyHash,
+                        "releasedAt" to releasedAt?.let(java.sql.Timestamp::from),
+                    ),
+                DETAIL_MAPPER,
+            ).singleOrNull()
+
+    /** #523 (O13) — the step's pointer: set to [version] only when the template has none, adopting that release's metadata. */
+    fun setStepPointer(
+        workspaceId: UUID,
+        id: String,
+        version: Int,
+        displayName: String,
+        description: String,
+    ): Boolean =
+        jdbc.update(
+            STEP_POINTER_SQL,
+            mapOf(
+                "name" to id,
+                "workspaceId" to workspaceId,
+                "version" to version,
+                "displayName" to displayName,
+                "description" to description,
+            ),
+        ) == 1
+
     /** Soft-deletes the template (§9). Returns false when nothing live was there to delete in [workspaceId]. */
     private fun params(
         workspaceId: UUID,
@@ -1802,6 +1868,47 @@ class TemplateRepository(
          * index metadata rides that same move. No live predicate: the import classification
          * must reach DISCARDED entities too (§9.2's present-DISCARDED row).
          */
+        /** #523 — a step's new template row: no pointer (R7.4). */
+        private val STEP_NEW_TEMPLATE_SQL =
+            """
+            INSERT INTO templates (name, display_name, description, current_version, workspace_id, created_by)
+            VALUES (:name, :displayName, :description, NULL, :workspaceId, :actor)
+            """.trimIndent()
+
+        /** #523 — a step's version row alone: RELEASED at its exact number, the pointer untouched. */
+        private val STEP_INSERT_VERSION_SQL =
+            """
+            WITH ins AS (
+                INSERT INTO template_versions
+                    (template_id, version, engine, type, dialect, is_library, imports_json, body,
+                     contract_json, invariants_json, tests_json,
+                     status, body_hash, created_by, released_by, released_at)
+                SELECT t.id, :version, :engine, CAST(:type AS TEXT), CAST(:dialect AS TEXT), :isLibrary, CAST(:importsJson AS jsonb), :body,
+                       CAST(:contractJson AS jsonb), CAST(:invariantsJson AS jsonb), CAST(:testsJson AS jsonb),
+                       'RELEASED', :bodyHash, :actor, :actor, COALESCE(:releasedAt, NOW())
+                  FROM templates t
+                 WHERE t.name = :name AND t.workspace_id = :workspaceId
+                   AND NOT EXISTS (SELECT 1 FROM template_versions v
+                                    WHERE v.template_id = t.id AND v.version = :version)
+                RETURNING template_id, version, status, body_hash, created_at, created_by,
+                          released_at, released_by, discarded_at, discarded_by, updated_by, updated_at,
+                          created_via, updated_via
+            )
+            SELECT t.name AS template_id, i.version, i.status, i.body_hash, i.created_at, i.created_by,
+                   i.released_at, i.released_by, i.discarded_at, i.discarded_by, i.updated_by, i.updated_at,
+                   i.created_via, i.updated_via
+              FROM ins i
+              JOIN templates t ON t.id = i.template_id
+            """.trimIndent()
+
+        /** #523 (O13) — the step's pointer, set only when there is none. */
+        private val STEP_POINTER_SQL =
+            """
+            UPDATE templates
+               SET current_version = :version, display_name = :displayName, description = :description, updated_at = NOW()
+             WHERE name = :name AND workspace_id = :workspaceId AND current_version IS NULL
+            """.trimIndent()
+
         private val INSERT_RELEASED_VERSION_SQL =
             """
             WITH ins AS (

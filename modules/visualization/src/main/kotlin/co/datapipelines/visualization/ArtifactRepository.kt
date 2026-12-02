@@ -531,6 +531,50 @@ open class ArtifactRepository<B : Any>(
         return jdbc.query(sql.insertReleasedVersion, params, detail).singleOrNull()?.also { jdbc.update(sql.reindex, params) }
     }
 
+    /**
+     * #523 (promotion-tree-walk R7.4, O13) — a step's NEW artifact row: the exported [id] kept, no pointer, no version yet;
+     * the step's version rows and its pointer follow. The import ROUTE keeps `importNew` and `insertReleased` byte for byte.
+     */
+    fun createStepObject(
+        workspaceId: UUID,
+        id: UUID,
+        name: String,
+        body: B,
+        actor: UUID,
+    ) {
+        mappingUniqueViolations(name, id) {
+            jdbc.update(sql.stepNew, writeParams(workspaceId, id, body, actor) + mapOf("name" to name))
+        }
+    }
+
+    /** #523 (R7.4 (iii)) — one RELEASED version row at its exact number and nothing else. Null when the number is taken. */
+    fun insertStepVersion(
+        workspaceId: UUID,
+        id: UUID,
+        body: B,
+        version: Int,
+        releasedAt: Instant?,
+        actor: UUID,
+    ): ArtifactVersionDetail? =
+        jdbc
+            .query(
+                sql.stepInsertVersion,
+                writeParams(workspaceId, id, body, actor) + mapOf("version" to version, "releasedAt" to releasedAt?.let(Timestamp::from)),
+                detail,
+            ).singleOrNull()
+
+    /** #523 (O13) — the step's pointer: set to [version] only when there is none; the index row then adopts that body. */
+    fun setStepPointer(
+        workspaceId: UUID,
+        id: UUID,
+        version: Int,
+    ): Boolean {
+        val params = mapOf("id" to id, "workspaceId" to workspaceId, "version" to version)
+        val set = jdbc.update(sql.stepPointer, params) == 1
+        if (set) jdbc.update(sql.reindex, params)
+        return set
+    }
+
     /** The §4.2 conflict `details`: the current hash, status and author — what the caller rebases on. */
     fun conflictDetails(current: ArtifactVersionDetail?): Map<String, Any?> =
         mapOf(

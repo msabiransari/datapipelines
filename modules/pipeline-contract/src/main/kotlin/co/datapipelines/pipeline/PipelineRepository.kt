@@ -1427,6 +1427,112 @@ class PipelineRepository(
         }
 
     // ---------------------------------------------------------------------------------------------
+    // #523 — the promotion STEP's three statements (promotion-tree-walk R7.4, O13). The import ROUTE keeps
+    // importPipelineVersion and insertReleasedVersion (COALESCE on its own path) byte for byte; a step writes the
+    // registry row first, then version rows only, then the pointer once.
+    // ---------------------------------------------------------------------------------------------
+
+    /**
+     * #523 (R7.4 (ii-a)) — a NEW pipeline's registry row for a step, with NO pointer, under the name of the highest
+     * release the step adds for it. Under a savepoint and through the name constraint's mapper: a name another pipeline
+     * holds is `pipeline.validation.duplicate_name`; any other duplicate key (the id) is rethrown for the caller.
+     */
+    fun createStepPipeline(
+        workspaceId: UUID,
+        pipeline: NewPipeline,
+    ) {
+        mappingDuplicateName(pipeline.name) {
+            RaceSavepoint.attempt(jdbc.jdbcTemplate) {
+                jdbc.update(
+                    STEP_NEW_PIPELINE_SQL,
+                    mapOf(
+                        "id" to pipeline.id,
+                        "name" to pipeline.name,
+                        "displayName" to pipeline.displayName,
+                        "description" to pipeline.description,
+                        "ownerId" to pipeline.ownerId,
+                        "workspaceId" to workspaceId,
+                    ),
+                )
+            }
+        }
+    }
+
+    /**
+     * #523 (R7.4 (ii-a)) — a STORED pipeline without a pointer takes the name of the release the step will serve, before
+     * any entry is validated. Only while it has no pointer; under a savepoint and through the name constraint's mapper.
+     * True when the row was renamed.
+     */
+    fun renameStepPipeline(
+        workspaceId: UUID,
+        pipelineId: UUID,
+        name: String,
+    ): Boolean =
+        mappingDuplicateName(name) {
+            RaceSavepoint.attempt(jdbc.jdbcTemplate) {
+                jdbc.update(
+                    STEP_RENAME_PIPELINE_SQL,
+                    mapOf("id" to pipelineId, "workspaceId" to workspaceId, "name" to name),
+                ) == 1
+            }
+        }
+
+    /**
+     * #523 (R7.4 (iii)) — one RELEASED version row at its exact number, and nothing else: no pointer, no name. Null when the
+     * number is taken (the `NOT EXISTS` guard); a concurrent insert loses on the key under a savepoint.
+     */
+    @Suppress("LongParameterList") // the version row's whole shape
+    fun insertStepVersion(
+        workspaceId: UUID,
+        pipelineId: UUID,
+        version: Int,
+        bodyJson: String,
+        bodyHash: String,
+        releasedAt: Instant?,
+        actor: UUID,
+        callerOutputJson: String?,
+    ): PipelineVersionDetail? =
+        RaceSavepoint.attempt(jdbc.jdbcTemplate) {
+            jdbc
+                .query(
+                    STEP_INSERT_VERSION_SQL,
+                    mapOf(
+                        "pipelineId" to pipelineId,
+                        "workspaceId" to workspaceId,
+                        "version" to version,
+                        "bodyJson" to bodyJson,
+                        "bodyHash" to bodyHash,
+                        "releasedAt" to releasedAt?.let(Timestamp::from),
+                        "actor" to actor,
+                        "callerOutputJson" to callerOutputJson,
+                    ),
+                    DETAIL_MAPPER,
+                ).singleOrNull()
+        }
+
+    /**
+     * #523 (O13) — the pointer of a step: set to [version] (the highest release the step added) only when the pipeline has
+     * none, its display name and description adopting that release's. True when it was set.
+     */
+    fun setStepPointer(
+        workspaceId: UUID,
+        pipelineId: UUID,
+        version: Int,
+        displayName: String,
+        description: String,
+    ): Boolean =
+        jdbc.update(
+            STEP_POINTER_SQL,
+            mapOf(
+                "id" to pipelineId,
+                "workspaceId" to workspaceId,
+                "version" to version,
+                "displayName" to displayName,
+                "description" to description,
+            ),
+        ) == 1
+
+    // ---------------------------------------------------------------------------------------------
     // Constraint translation
     // ---------------------------------------------------------------------------------------------
 
@@ -1846,6 +1952,43 @@ class PipelineRepository(
          * §9.2's table (including the DISCARDED-present row, which is why the statement
          * carries no live predicate).
          */
+        /** #523 — a step's new registry row: no pointer (R7.4 (ii-a)). */
+        val STEP_NEW_PIPELINE_SQL =
+            """
+            INSERT INTO pipelines (id, name, display_name, description, owner_id, workspace_id, current_version)
+            VALUES (:id, :name, :displayName, :description, :ownerId, :workspaceId, NULL)
+            """.trimIndent()
+
+        /** #523 — a stored pipeline without a pointer takes the name the step will serve (R7.4 (ii-a)). */
+        val STEP_RENAME_PIPELINE_SQL =
+            """
+            UPDATE pipelines SET name = :name, updated_at = NOW()
+             WHERE id = :id AND workspace_id = :workspaceId AND current_version IS NULL
+            """.trimIndent()
+
+        /** #523 — a step's version row alone: RELEASED at its exact number, the pointer and the name untouched. */
+        val STEP_INSERT_VERSION_SQL =
+            """
+            INSERT INTO pipeline_versions
+                (pipeline_id, version, body_json, body_hash, status, created_by, released_by, released_at,
+                 caller_output_json)
+            SELECT p.id, :version, CAST(:bodyJson AS jsonb), :bodyHash, 'RELEASED', :actor, :actor,
+                   COALESCE(:releasedAt, NOW()), CAST(:callerOutputJson AS jsonb)
+              FROM pipelines p
+             WHERE p.id = :pipelineId AND p.workspace_id = :workspaceId
+               AND NOT EXISTS (SELECT 1 FROM pipeline_versions v
+                               WHERE v.pipeline_id = p.id AND v.version = :version)
+            RETURNING $DETAIL_COLS_PLAIN
+            """.trimIndent()
+
+        /** #523 (O13) — the step's pointer, set only when there is none. */
+        val STEP_POINTER_SQL =
+            """
+            UPDATE pipelines
+               SET current_version = :version, display_name = :displayName, description = :description, updated_at = NOW()
+             WHERE id = :id AND workspace_id = :workspaceId AND current_version IS NULL
+            """.trimIndent()
+
         val INSERT_RELEASED_VERSION_SQL =
             """
             WITH ins AS (
