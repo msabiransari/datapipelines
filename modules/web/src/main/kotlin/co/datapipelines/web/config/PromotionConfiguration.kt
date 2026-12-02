@@ -146,12 +146,16 @@ class PromotionConfiguration {
     ): co.datapipelines.web.pipelines.PromotionStepFamilies =
         co.datapipelines.web.pipelines.PromotionStepFamilies(
             listOf(
-                co.datapipelines.web.pipelines.TemplateStepPort(templateImportService, templates),
-                co.datapipelines.web.pipelines.ParameterSetStepPort(parameterSetPromotion, parameterSets, parameterSetRepository),
-                co.datapipelines.web.pipelines.PipelineStepPort(pipelineImportService, pipelines, checkRunner),
+                co.datapipelines.web.pipelines
+                    .TemplateStepPort(templateImportService, templates),
+                co.datapipelines.web.pipelines
+                    .ParameterSetStepPort(parameterSetPromotion, parameterSets, parameterSetRepository),
+                co.datapipelines.web.pipelines
+                    .PipelineStepPort(pipelineImportService, pipelines, checkRunner),
                 co.datapipelines.web.pipelines
                     .VisualizationStepPort(visualizationRepository, visualizations, transfer, releaseRules),
-                co.datapipelines.web.pipelines.DashboardStepPort(dashboardRepository, dashboards, transfer, releaseRules),
+                co.datapipelines.web.pipelines
+                    .DashboardStepPort(dashboardRepository, dashboards, transfer, releaseRules),
             ),
         )
 

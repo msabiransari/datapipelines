@@ -426,7 +426,6 @@ internal class ArtifactSql(
 
     val deleteEntity = "DELETE FROM $index WHERE id = :id AND workspace_id = :workspaceId"
 
-    /** versioning §9.2 — an exact (or `max + 1`) RELEASED version onto an existing artifact; the pointer only when NULL. */
     /** #523 — a step's new row: no pointer (R7.4). */
     val stepNew =
         """
@@ -454,6 +453,7 @@ internal class ArtifactSql(
          WHERE id = :id AND workspace_id = :workspaceId AND current_version IS NULL
         """.trimIndent()
 
+    /** versioning §9.2 — an exact (or `max + 1`) RELEASED version onto an existing artifact; the pointer only when NULL. */
     val insertReleasedVersion =
         """
         WITH alloc AS (

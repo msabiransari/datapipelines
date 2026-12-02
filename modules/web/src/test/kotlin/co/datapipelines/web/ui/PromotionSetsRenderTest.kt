@@ -270,7 +270,11 @@ class PromotionSetsRenderTest {
                     ),
             )
         if (lakeTotal > 0) applied["lake_warnings"] = mapOf("compared" to true, "total" to lakeTotal, "rows" to List(lakeRows) { row })
-        val dashboardStep = mapOf("family" to "dashboard", "objects" to listOf(mapOf("id" to "id-2", "name" to "acme/d", "versions" to listOf(1))))
+        val dashboardStep =
+            mapOf(
+                "family" to "dashboard",
+                "objects" to listOf(mapOf("id" to "id-2", "name" to "acme/d", "versions" to listOf(1))),
+            )
         val tree =
             linkedMapOf(
                 "state" to if (state == STOPPED_UNKNOWN) "stopped" else state,

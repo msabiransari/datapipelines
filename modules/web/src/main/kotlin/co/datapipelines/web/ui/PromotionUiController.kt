@@ -129,10 +129,14 @@ class PromotionUiController(
                 log.info("event=ui.promotion.refused code={}", e.code)
                 return "redirect:/promotion?error=${PromotionResultView.keyOf(e.code)}"
             }
-        val selection =
-            listOf(templateNames, parameterSetNames, names, visualizationNames, dashboardNames).map { it.selection() }
-        if (selection.all { it.isEmpty() }) return "redirect:/promotion?error=nothing_selected"
-        val (templates, sets, pipelines, visualizations, dashboards) = selection
+        val templates = templateNames.selection()
+        val sets = parameterSetNames.selection()
+        val pipelines = names.selection()
+        val visualizations = visualizationNames.selection()
+        val dashboards = dashboardNames.selection()
+        if (listOf(templates, sets, pipelines, visualizations, dashboards).all { it.isEmpty() }) {
+            return "redirect:/promotion?error=nothing_selected"
+        }
         val workspace = principal.requireWorkspace()
         val content =
             try {

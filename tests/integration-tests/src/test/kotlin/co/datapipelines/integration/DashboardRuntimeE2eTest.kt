@@ -1652,7 +1652,15 @@ class DashboardRuntimeE2eTest {
                                 WORKSPACE,
                                 """"templates":[],"datasources":[],"parameter_sets":[],"pipelines":[""" +
                                     """{"name":"$HIDDEN_PIPELINE","current_version":1,"body_hash":"$hiddenHash"}]""",
-                                listOf(PromotionStubInventory.Row("dashboard", PROMO_HIDDEN, "dbr/boards/promo_hidden", 1, "seeded-$PROMO_HIDDEN")),
+                                listOf(
+                                    PromotionStubInventory.Row(
+                                        "dashboard",
+                                        PROMO_HIDDEN,
+                                        "dbr/boards/promo_hidden",
+                                        1,
+                                        "seeded-$PROMO_HIDDEN",
+                                    ),
+                                ),
                             )
                         val bytes = body.toByteArray(Charsets.UTF_8)
                         exchange.responseHeaders.add("Content-Type", "application/json")

@@ -316,7 +316,11 @@ class VisualizationTransferE2eTest {
         val (malformed, refusal) = pushBatch(batchOf(WS_PROMO, VISUALIZATIONS, good, bad))
         withClue("two charts in one step: $refusal") { malformed shouldBe 400 }
         errorCode(refusal) shouldBe "pipeline.promotion.step_malformed"
-        refusal.path("error").path("details").path("reason").asText() shouldBe "objects_not_tied"
+        refusal
+            .path("error")
+            .path("details")
+            .path("reason")
+            .asText() shouldBe "objects_not_tied"
         withClue("neither chart is stored") {
             stored("visualizations", VIZ_SHAPED_2_NAME) shouldBe "0"
             stored("visualizations", VIZ_NEVER_SENT_NAME) shouldBe "0"
@@ -377,7 +381,10 @@ class VisualizationTransferE2eTest {
         // `dashboard.import.missing_dependency` inside the old batch).
         createReleasedDashboardNamed(DASH_PROMO2_NAME)
         landTemplate(WS_PROMO2, TRANSFORM)
-        val (chartStatus, chart) = pushBatch(batchOf(WS_PROMO2, VISUALIZATIONS, withPins(payloadOf(VIZ_GHOST_NAME), pin(TEMPLATE, TRANSFORM))))
+        val (chartStatus, chart) =
+            pushBatch(
+                batchOf(WS_PROMO2, VISUALIZATIONS, withPins(payloadOf(VIZ_GHOST_NAME), pin(TEMPLATE, TRANSFORM))),
+            )
         withClue("the chart's step lands: $chart") { chartStatus shouldBe 200 }
         val receiverDb = checkNotNull(receiver).jdbc
         val accepted =
@@ -871,7 +878,12 @@ class VisualizationTransferE2eTest {
             pin.path("family").asText() shouldBe pinFamily
             pin.path("key").asText() shouldBe key
             pin.path("version").asInt() shouldBe 1
-            refused.path("error").path("details").path("pinned_by").path("family").asText() shouldBe family
+            refused
+                .path("error")
+                .path("details")
+                .path("pinned_by")
+                .path("family")
+                .asText() shouldBe family
         }
     }
 

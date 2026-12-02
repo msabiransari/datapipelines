@@ -57,7 +57,8 @@ class PromotionErrorFlashRenderTest {
     @Test
     fun `the three run states each render their own toast`() {
         renderResult(run("completed")) shouldContain "Promoted"
-        renderResult(run("completed")) shouldContain "1 pipeline(s), 0 template version(s) and 0 parameter set(s) were applied on the target"
+        renderResult(run("completed")) shouldContain
+            "1 pipeline(s), 0 template version(s) and 0 parameter set(s) were applied on the target"
         renderResult(run("paused")) shouldContain "Promotion paused"
         renderResult(run("stopped")) shouldContain "Promotion stopped"
     }

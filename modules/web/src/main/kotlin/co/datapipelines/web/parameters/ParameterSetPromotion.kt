@@ -67,7 +67,8 @@ class ParameterSetPromotion(
 
     /**
      * #523 (promotion-tree-walk §C) — the step entry of set [id] at the exact RELEASED [version]: the payload this class
-     * builds (the set's body with `version`, `body_hash` and `released_at`), for any release the plan sends. Null when no such RELEASED version.
+     * builds (the set's body with `version`, `body_hash` and `released_at`), for any release the plan sends. Null when no
+     * such RELEASED version.
      */
     fun entryAt(
         workspaceId: UUID,

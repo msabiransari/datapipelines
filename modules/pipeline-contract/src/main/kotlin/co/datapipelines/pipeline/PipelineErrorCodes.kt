@@ -1167,7 +1167,6 @@ object PipelineErrorCodes {
         /** §13.9 — 409: the workspace mutation guard's lock wait ran out; nothing was written. */
         const val RELEASE_BUSY = "template.release.busy"
 
-
         /** Record §25.4 erratum (6): the planning walk's metadata deadline expired — 503, `Retry-After: 5`, no partial plan. */
         const val RELEASE_METADATA_UNAVAILABLE = "template.release.metadata_unavailable"
     }
@@ -1418,7 +1417,6 @@ object PipelineErrorCodes {
 
         /** §13.13 — 409: the workspace mutation guard's lock wait ran out; nothing was written. */
         const val RELEASE_BUSY = "pipeline.release.busy"
-
 
         /** Record §25.4 erratum (6): the planning walk's metadata deadline expired — 503, `Retry-After: 5`, no partial plan. */
         const val RELEASE_METADATA_UNAVAILABLE = "pipeline.release.metadata_unavailable"
@@ -1757,7 +1755,6 @@ object PipelineErrorCodes {
 
         /** #786 — 409: the workspace mutation guard's lock wait ran out; nothing was written. */
         const val RELEASE_BUSY = "endpoint.release.busy"
-
 
         /** Record §25.4 erratum (6): the planning walk's metadata deadline expired — 503, `Retry-After: 5`, no partial plan. */
         const val RELEASE_METADATA_UNAVAILABLE = "endpoint.release.metadata_unavailable"
@@ -2212,7 +2209,6 @@ object PipelineErrorCodes {
         /** §13.20 — 409: the workspace mutation guard's lock wait ran out; nothing was written. */
         const val RELEASE_BUSY = "parameter.release.busy"
 
-
         /** Record §25.4 erratum (6): the planning walk's metadata deadline expired — 503, `Retry-After: 5`, no partial plan. */
         const val RELEASE_METADATA_UNAVAILABLE = "parameter.release.metadata_unavailable"
 
@@ -2290,7 +2286,6 @@ object PipelineErrorCodes {
 
         /** §13.22 — 409: the workspace mutation guard's lock wait ran out; nothing was written. */
         const val RELEASE_BUSY = "visualization.release.busy"
-
 
         /** Record §25.4 erratum (6): the planning walk's metadata deadline expired — 503, `Retry-After: 5`, no partial plan. */
         const val RELEASE_METADATA_UNAVAILABLE = "visualization.release.metadata_unavailable"
@@ -2385,7 +2380,6 @@ object PipelineErrorCodes {
 
         /** §13.23 — 409: the workspace mutation guard's lock wait ran out; nothing was written. */
         const val RELEASE_BUSY = "dashboard.release.busy"
-
 
         /** Record §25.4 erratum (6): the planning walk's metadata deadline expired — 503, `Retry-After: 5`, no partial plan. */
         const val RELEASE_METADATA_UNAVAILABLE = "dashboard.release.metadata_unavailable"

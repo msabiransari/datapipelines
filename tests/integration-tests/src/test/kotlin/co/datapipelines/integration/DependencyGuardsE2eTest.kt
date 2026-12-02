@@ -454,10 +454,14 @@ class DependencyGuardsE2eTest {
     /** The hash of version 1 of the visualization [id], read back from this server's database. */
     private fun storedVisualizationHash(id: String): String =
         DriverManager.getConnection(postgres.jdbcUrl, postgres.username, postgres.password).use { connection ->
-            connection.prepareStatement("SELECT body_hash FROM visualization_versions WHERE visualization_id = ?::uuid AND version = 1").use {
-                it.setString(1, id)
-                it.executeQuery().use { rs -> if (rs.next()) rs.getString(1) else "<no version 1>" }
-            }
+            // Closing the connection closes the statement and its result set.
+            val statement =
+                connection.prepareStatement(
+                    "SELECT body_hash FROM visualization_versions WHERE visualization_id = ?::uuid AND version = 1",
+                )
+            statement.setString(1, id)
+            val rs = statement.executeQuery()
+            if (rs.next()) rs.getString(1) else "<no version 1>"
         }
 
     /** A visualization whose body binds fully; [template] adds the transform pin `template@1` the reverse arrow scans. */
@@ -666,7 +670,8 @@ class DependencyGuardsE2eTest {
             registry.add("datapipelines.auth.base-url") { "http://localhost:8080" }
             // API mode: this suite only authors — no dispatching context may take other suites' runs.
             registry.add("datapipelines.scheduler.enabled") { "false" }
-            // The promoter lens reads the stub higher environment (it stores only Order 11's hidden chart: every other RELEASED object is newer).
+            // The promoter lens reads the stub higher environment (it stores only Order 11's hidden chart: every other
+            // RELEASED object is newer).
             registry.add("datapipelines.deployment.promotion.target.base-url") { "http://127.0.0.1:${stub.address.port}" }
             registry.add("datapipelines.deployment.promotion.target.server-key") { "dg-e2e-server-key" }
             registry.add("datapipelines.deployment.promotion.inventory-cache-ttl-seconds") { "600" }
@@ -677,7 +682,14 @@ class DependencyGuardsE2eTest {
          * hash its seed writes, all fixed in advance — this class caches the inventory for 600 s, so the stub may be read
          * before Order 11 seeds the chart. Order 11 reads the seeded hash back and finds it equal to this row's.
          */
-        private val HIDDEN_VIZ_ROW get() = PromotionStubInventory.Row("visualization", HIDDEN_VIZ_ID, HIDDEN_VIZ_NAME, 1, "seeded-$HIDDEN_VIZ_ID")
+        private val HIDDEN_VIZ_ROW get() =
+            PromotionStubInventory.Row(
+                "visualization",
+                HIDDEN_VIZ_ID,
+                HIDDEN_VIZ_NAME,
+                1,
+                "seeded-$HIDDEN_VIZ_ID",
+            )
 
         /**
          * The stub higher environment: a level-1 inventory (#523) whose older lists are empty and whose `stored_releases`

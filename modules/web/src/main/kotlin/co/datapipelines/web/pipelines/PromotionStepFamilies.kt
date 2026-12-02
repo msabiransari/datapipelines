@@ -72,6 +72,7 @@ data class StepStoredVersion(
  * #523 (promotion-tree-walk R7) — what the receiver asks of ONE family to save a step. Every validation is the family's
  * own code, reached through its import service; the receiver orchestrates the order (§D) and owns no copy of a rule.
  */
+@Suppress("TooManyFunctions") // one family's whole part in saving a step (§D's order); a split would scatter one family
 interface PromotionStepPort {
     val family: FamilyKey
 

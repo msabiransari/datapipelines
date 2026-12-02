@@ -133,6 +133,7 @@ data class PromotionResultView(
                 val added = maps(step["objects"]).sumOf { obj -> maps(obj["outcomes"]).count { it["outcome"] == "added" } }
                 byFamily.merge(step["family"] as String, added, Int::plus)
             }
+
             fun of(family: String) = byFamily[family] ?: 0
             return "${of(FamilyKey.PIPELINE.wire)} pipeline(s), ${of(FamilyKey.TEMPLATE.wire)} template version(s) and " +
                 "${of(FamilyKey.PARAMETER_SET.wire)} " +

@@ -78,6 +78,7 @@ class PromotionStepReceiveIntegrationTest {
 
     @Test
     @Order(1)
+    @Suppress("LongMethod") // one named edit per row of the table of answers, in the table's order; a split orphans a row
     fun `A17 rows 3 to 12 - each one named edit of the literal pipeline step answers its own row, nothing written`() {
         // Row 3 — the edit: `run_id` removed.
         assertRow(edit { it.remove("run_id") }, SENDER_OUTDATED, 409, emptyMap())

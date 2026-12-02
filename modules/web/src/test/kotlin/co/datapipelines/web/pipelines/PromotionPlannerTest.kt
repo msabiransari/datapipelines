@@ -15,8 +15,8 @@ import co.datapipelines.dependencies.Node
 import co.datapipelines.dependencies.ObjectAddress
 import co.datapipelines.dependencies.OwnerScope
 import co.datapipelines.dependencies.Relationship
-import co.datapipelines.dependencies.ResolvedIdentity
 import co.datapipelines.dependencies.Resolution
+import co.datapipelines.dependencies.ResolvedIdentity
 import co.datapipelines.dependencies.Selector
 import co.datapipelines.dependencies.VersionInfo
 import co.datapipelines.pipeline.PipelineErrorCodes
@@ -106,8 +106,14 @@ class PromotionPlannerTest {
         val plan = planOf(tiedPair(), pipelines = listOf("acme/b"))
 
         plan.steps.size shouldBe 1
-        plan.steps.single().objects.map { it.name } shouldBe listOf("acme/a", "acme/b")
-        plan.steps.single().releases.map { it.name to it.version } shouldBe listOf("acme/b" to 1, "acme/a" to 1, "acme/b" to 2)
+        plan.steps
+            .single()
+            .objects
+            .map { it.name } shouldBe listOf("acme/a", "acme/b")
+        plan.steps
+            .single()
+            .releases
+            .map { it.name to it.version } shouldBe listOf("acme/b" to 1, "acme/a" to 1, "acme/b" to 2)
     }
 
     @Test
@@ -146,8 +152,14 @@ class PromotionPlannerTest {
         val plan = planOf(world, pipelines = listOf("acme/a", "acme/b", "acme/c"))
 
         plan.steps.size shouldBe 1
-        plan.steps.single().objects.map { it.name } shouldBe listOf("acme/a", "acme/b", "acme/c")
-        plan.steps.single().releases.map { it.name to it.version } shouldBe
+        plan.steps
+            .single()
+            .objects
+            .map { it.name } shouldBe listOf("acme/a", "acme/b", "acme/c")
+        plan.steps
+            .single()
+            .releases
+            .map { it.name to it.version } shouldBe
             listOf("acme/b" to 1, "acme/a" to 1, "acme/c" to 1, "acme/b" to 2, "acme/c" to 2)
     }
 
@@ -198,7 +210,12 @@ class PromotionPlannerTest {
 
         val plan = planOf(world, pipelines = listOf("acme/root"))
 
-        val pins = plan.steps.last().releases.single().pins
+        val pins =
+            plan.steps
+                .last()
+                .releases
+                .single()
+                .pins
         pins.map { Triple(it.family, it.key, it.id) } shouldContainExactly
             listOf(Triple(FamilyKey.PIPELINE, "acme/child", world.idOf("acme/child")), Triple(FamilyKey.TEMPLATE, "t", "t"))
         plan.toString() shouldNotContain world.templateUuid("t")
@@ -257,7 +274,11 @@ class PromotionPlannerTest {
             it["category"] to it["code"] shouldBe ("missing_datasource" to PipelineErrorCodes.Versioning.PROMOTION_MISSING_DATASOURCES)
         }
 
-        val content = World().apply { pipeline("acme/root", 2, hashAt = mapOf(1 to "h-mine")) }.apply { stored(FamilyKey.PIPELINE, "acme/root", 1, hash = "h-theirs") }
+        val content =
+            World()
+                .apply {
+                    pipeline("acme/root", 2, hashAt = mapOf(1 to "h-mine"))
+                }.apply { stored(FamilyKey.PIPELINE, "acme/root", 1, hash = "h-theirs") }
         offenders(refused(content, pipelines = listOf("acme/root"))).single().let {
             it["category"] to it["code"] shouldBe ("content_differs" to PipelineErrorCodes.Import.VERSION_CONFLICT)
         }
@@ -440,7 +461,10 @@ class PromotionPlannerTest {
         templates: List<String> = emptyList(),
         pipelines: List<String> = emptyList(),
         maxVersions: Int = MAX_VERSIONS,
-    ): ApiException = shouldThrow<ApiException> { PromotionPlanner(maxVersions, DEADLINE_SECONDS).plan(input(world, lensed, templates, pipelines)) }
+    ): ApiException =
+        shouldThrow<ApiException> {
+            PromotionPlanner(maxVersions, DEADLINE_SECONDS).plan(input(world, lensed, templates, pipelines))
+        }
 
     private fun input(
         world: World,
@@ -467,7 +491,14 @@ class PromotionPlannerTest {
     private fun inventory(
         authoring: Boolean = false,
         steps: Int? = 1,
-        stored: PromotionWire.StoredReleases = PromotionWire.StoredReleases(emptyList(), emptyList(), emptyList(), emptyList(), emptyList()),
+        stored: PromotionWire.StoredReleases =
+            PromotionWire.StoredReleases(
+                emptyList(),
+                emptyList(),
+                emptyList(),
+                emptyList(),
+                emptyList(),
+            ),
         datasources: List<String> = emptyList(),
     ) = PromotionWire.Inventory("uat", authoring, "acme", datasources = datasources, promotionSteps = steps, storedReleases = stored)
 
@@ -475,7 +506,13 @@ class PromotionPlannerTest {
     private fun offenders(refusal: ApiException): List<Map<String, Any?>> = refusal.details["offenders"] as List<Map<String, Any?>>
 
     private fun bytes(refusal: ApiException): String =
-        PipelineJson.objectMapper().writeValueAsString(mapOf("code" to refusal.code, "message" to refusal.message, "details" to refusal.details))
+        PipelineJson.objectMapper().writeValueAsString(
+            mapOf(
+                "code" to refusal.code,
+                "message" to refusal.message,
+                "details" to refusal.details,
+            ),
+        )
 
     private fun pin(
         name: String,
@@ -523,7 +560,18 @@ class PromotionPlannerTest {
             newest: Int,
             pins: Map<Int, List<Pin>> = emptyMap(),
         ) {
-            objects += Obj(FamilyKey.TEMPLATE, name, name, newest, StoredReleaseRow.POINTER_RELEASE, Lifecycle.RELEASED, pins, emptyList(), emptyMap())
+            objects +=
+                Obj(
+                    FamilyKey.TEMPLATE,
+                    name,
+                    name,
+                    newest,
+                    StoredReleaseRow.POINTER_RELEASE,
+                    Lifecycle.RELEASED,
+                    pins,
+                    emptyList(),
+                    emptyMap(),
+                )
         }
 
         fun idOf(name: String): String = objects.single { it.name == name }.id
@@ -561,7 +609,8 @@ class PromotionPlannerTest {
         }
 
         fun cycleOn(name: String) {
-            diagnostics[name] = { root -> Diagnostic(DiagnosticKind.CYCLE, root.nodeId, null, "cycle", trail = listOf(root.nodeId, root.nodeId)) }
+            diagnostics[name] =
+                { root -> Diagnostic(DiagnosticKind.CYCLE, root.nodeId, null, "cycle", trail = listOf(root.nodeId, root.nodeId)) }
         }
 
         fun targetRows(): PromotionWire.StoredReleases =
@@ -576,7 +625,18 @@ class PromotionPlannerTest {
         fun projection(): PromotionStoredReleases.Projection {
             fun rows(family: FamilyKey) =
                 objects.filter { it.family == family && it.lifecycle == Lifecycle.RELEASED }.map {
-                    StoredReleaseRow(it.id, it.name, it.name, it.newest, it.hash(it.newest), it.pointer, it.newest.takeIf { _ -> it.pointer == StoredReleaseRow.POINTER_RELEASE })
+                    StoredReleaseRow(
+                        it.id,
+                        it.name,
+                        it.name,
+                        it.newest,
+                        it.hash(it.newest),
+                        it.pointer,
+                        it.newest.takeIf { _ ->
+                            it.pointer ==
+                                StoredReleaseRow.POINTER_RELEASE
+                        },
+                    )
                 }
             return PromotionStoredReleases.Projection(
                 rows(FamilyKey.TEMPLATE),
@@ -644,7 +704,18 @@ class PromotionPlannerTest {
             }
             val found = listOfNotNull(diagnostics[obj.name]?.invoke(root))
             val complete = found.isEmpty()
-            return GraphSnapshot(1, listOf("n0"), nodes, edges, found, complete, if (complete) true else null, if (complete) emptyList() else null, Instant.EPOCH, "x")
+            return GraphSnapshot(
+                1,
+                listOf("n0"),
+                nodes,
+                edges,
+                found,
+                complete,
+                if (complete) true else null,
+                if (complete) emptyList() else null,
+                Instant.EPOCH,
+                "x",
+            )
         }
 
         private fun entity(obj: Obj): String = if (obj.family == FamilyKey.TEMPLATE) templateUuid(obj.name) else obj.id
@@ -687,13 +758,15 @@ class PromotionPlannerTest {
             edgeId = id,
             fromNodeId = from.nodeId,
             toNodeId = to.nodeId,
-            relationship = Relationship.entries.firstOrNull { it.from == from.family && it.to == to.family } ?: Relationship.entries.first(),
+            relationship =
+                Relationship.entries.firstOrNull {
+                    it.from == from.family && it.to == to.family
+                } ?: Relationship.entries.first(),
             sourcePath = null,
             requestedSelector = to.requestedSelector,
             resolvedVersion = to.versionInfo?.number,
             constraints = emptyList(),
         )
-
     }
 
     /** A pin as the body writes it: the family, the NAME, the exact number. */

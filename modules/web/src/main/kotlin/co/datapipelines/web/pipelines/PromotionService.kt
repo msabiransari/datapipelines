@@ -109,6 +109,7 @@ class PromotionService(
                     )
                 }
             }
+
         fun List<PromotableView.Candidate>.listed() = map { Candidate(it.name, it.displayName, it.localVersion, it.targetVersion) }
         return Plan(
             targetBaseUrl = client.targetBaseUrl,
@@ -196,6 +197,7 @@ class PromotionService(
         step: PlannedStep,
     ): PromotionWire.Batch {
         val entries: List<JsonNode> = step.releases.map { payloads.entryOf(workspaceId, step.family, it) }
+
         fun arm(family: FamilyKey): List<JsonNode> = if (step.family == family) entries else emptyList()
         val withoutPins = entries.map { (it.deepCopy() as ObjectNode).apply { remove("pins") } }
         return PromotionWire.Batch(
@@ -238,6 +240,8 @@ class PromotionService(
     }
 
     private companion object {
-        val MAPPER = co.datapipelines.pipeline.PipelineJson.objectMapper()
+        val MAPPER =
+            co.datapipelines.pipeline.PipelineJson
+                .objectMapper()
     }
 }

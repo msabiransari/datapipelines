@@ -134,9 +134,18 @@ class PromotionRunnerTest {
                 "stopped" to null,
                 "not_attempted" to
                     listOf(
-                        mapOf("family" to "template", "objects" to listOf(mapOf("id" to "acme/lib", "name" to "acme/lib", "versions" to listOf(4)))),
-                        mapOf("family" to "pipeline", "objects" to listOf(mapOf("id" to PIPELINE_A, "name" to "acme/a", "versions" to listOf(3, 5)))),
-                        mapOf("family" to "dashboard", "objects" to listOf(mapOf("id" to DASHBOARD, "name" to "acme/board", "versions" to listOf(2)))),
+                        mapOf(
+                            "family" to "template",
+                            "objects" to listOf(mapOf("id" to "acme/lib", "name" to "acme/lib", "versions" to listOf(4))),
+                        ),
+                        mapOf(
+                            "family" to "pipeline",
+                            "objects" to listOf(mapOf("id" to PIPELINE_A, "name" to "acme/a", "versions" to listOf(3, 5))),
+                        ),
+                        mapOf(
+                            "family" to "dashboard",
+                            "objects" to listOf(mapOf("id" to DASHBOARD, "name" to "acme/board", "versions" to listOf(2))),
+                        ),
                     ),
                 "remaining_steps" to 3,
             )
@@ -317,7 +326,14 @@ class PromotionRunnerTest {
     }
 
     private fun batchOf(step: PlannedStep): PromotionWire.Batch {
-        val entries = step.releases.map { PipelineJson.objectMapper().createObjectNode().put("id", it.id).put("version", it.version) }
+        val entries =
+            step.releases.map {
+                PipelineJson
+                    .objectMapper()
+                    .createObjectNode()
+                    .put("id", it.id)
+                    .put("version", it.version)
+            }
         return PromotionWire.Batch(
             sourceEnv = "dev",
             keyFingerprint = "fp",
@@ -341,12 +357,21 @@ class PromotionRunnerTest {
         val family = PromotionFamilies.RANKED.single { PromotionFamilies.arm(it) == arm }.wire
         val objects = data.putArray("objects")
         body.path(arm).groupBy { it.path("id").asText() }.forEach { (id, entries) ->
-            val row = objects.addObject().put("family", family).put("id", id).put("object_created", true)
+            val row =
+                objects
+                    .addObject()
+                    .put("family", family)
+                    .put("id", id)
+                    .put("object_created", true)
             row.put("serving_version", entries.last().path("version").asInt())
             val outcomes = row.putArray("outcomes")
             entries.forEach { outcomes.addObject().put("version", it.path("version").asInt()).put("outcome", "added") }
         }
-        data.putObject("lake_warnings").put("compared", true).put("total", 0).putArray("rows")
+        data
+            .putObject("lake_warnings")
+            .put("compared", true)
+            .put("total", 0)
+            .putArray("rows")
         return data
     }
 

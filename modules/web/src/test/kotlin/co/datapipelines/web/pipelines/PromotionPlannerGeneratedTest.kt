@@ -55,6 +55,7 @@ class PromotionPlannerGeneratedTest {
     }
 
     /** The three facts, and the ascent, over one plan. */
+    @Suppress("CyclomaticComplexMethod") // the oracle states the record's four facts inline, so a reader checks it against R3
     private fun check(
         planned: List<PromotionOrder.PlannedObjectReleases>,
         steps: List<PlannedStep>,
@@ -68,7 +69,17 @@ class PromotionPlannerGeneratedTest {
         val reach = reachability(planned)
         steps.forEach { step ->
             val objects = step.objects.map { step.family to it.id }
-            objects.forEach { x -> objects.forEach { y -> withClue("$x and $y share a step") { (x == y || (reach.getValue(x).contains(y) && reach.getValue(y).contains(x))) shouldBe true } } }
+            objects.forEach { x ->
+                objects.forEach { y ->
+                    withClue("$x and $y share a step") {
+                        (
+                            x == y ||
+                                (reach.getValue(x).contains(y) && reach.getValue(y).contains(x))
+                        ) shouldBe
+                            true
+                    }
+                }
+            }
         }
         keys.forEach { x ->
             keys.forEach { y ->
@@ -102,7 +113,9 @@ class PromotionPlannerGeneratedTest {
     ): Int = steps.indexOfFirst { step -> step.family == key.first && step.objects.any { it.id == key.second } }
 
     /** Naive reachability over the OBJECT graph of the planned releases: repeated relaxation until nothing changes. */
-    private fun reachability(planned: List<PromotionOrder.PlannedObjectReleases>): Map<Pair<FamilyKey, String>, Set<Pair<FamilyKey, String>>> {
+    private fun reachability(
+        planned: List<PromotionOrder.PlannedObjectReleases>,
+    ): Map<Pair<FamilyKey, String>, Set<Pair<FamilyKey, String>>> {
         val plannedReleases = planned.flatMap { o -> o.releases.map { Triple(o.family, o.id, it.version) } }.toSet()
         val edges =
             planned.associate { o ->
@@ -138,7 +151,12 @@ class PromotionPlannerGeneratedTest {
     private fun sameFamilyDependency(planned: List<PromotionOrder.PlannedObjectReleases>): Boolean {
         val plannedReleases = planned.flatMap { o -> o.releases.map { Triple(o.family, o.id, it.version) } }.toSet()
         return planned.any { o ->
-            o.releases.any { r -> r.pins.any { it.family == o.family && it.id != o.id && Triple(it.family, it.id, it.version) in plannedReleases } }
+            o.releases.any { r ->
+                r.pins.any {
+                    it.family == o.family && it.id != o.id &&
+                        Triple(it.family, it.id, it.version) in plannedReleases
+                }
+            }
         }
     }
 

@@ -142,12 +142,16 @@ object PromotionMessages {
 
     /** §A's `release_cycle` message: the releases named, then the four sentences word for word. */
     fun cannotBeOrdered(found: PromotionOrder.Unorderable): String {
-        val named = found.named.joinToString(", ") { (family, name, version) -> "${family.wire} $name${version?.let { " version $it" } ?: ""}" }
+        val named =
+            found.named.joinToString(
+                ", ",
+            ) { (family, name, version) -> "${family.wire} $name${version?.let { " version $it" } ?: ""}" }
         return if (found.case == PromotionOrder.CASE_RELEASE_CYCLE) {
             "These releases need each other in a way no order of steps can satisfy: $named. " +
                 "Releasing a new version does not clear this. " +
                 "It clears when a release that ties them is discarded on the source. " +
-                "A release that a live release pins can be discarded only after the releases that pin it, so the discarding starts from the top. " +
+                "A release that a live release pins can be discarded only after the releases that pin it, " +
+                "so the discarding starts from the top. " +
                 "Whether to discard a release is the author's decision."
         } else {
             "These objects need each other's releases but belong to different families, and a step carries one family: $named."

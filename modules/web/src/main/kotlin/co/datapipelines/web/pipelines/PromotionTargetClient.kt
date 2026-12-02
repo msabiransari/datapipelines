@@ -163,18 +163,22 @@ class PromotionTargetClient(
         val response =
             try {
                 httpClient.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8))
-            } catch (e: java.net.ConnectException) {
-                return pushFailed(Pushed.Unreachable(Pushed.CONNECT_FAILED), e)
-            } catch (e: java.net.http.HttpConnectTimeoutException) {
-                return pushFailed(Pushed.Unreachable(Pushed.CONNECT_FAILED), e)
             } catch (e: IOException) {
-                return pushFailed(Pushed.Unknown(Pushed.NO_ANSWER), e)
+                return pushFailed(transportFailure(e), e)
             } catch (e: InterruptedException) {
                 Thread.currentThread().interrupt()
                 return pushFailed(Pushed.Unknown(Pushed.NO_ANSWER), e)
             }
         return outcomeOf(batch, response, bytes)
     }
+
+    /** A request that did not connect sent nothing; any other transport failure may have reached the target. */
+    private fun transportFailure(e: IOException): Pushed =
+        if (e is java.net.ConnectException || e is java.net.http.HttpConnectTimeoutException) {
+            Pushed.Unreachable(Pushed.CONNECT_FAILED)
+        } else {
+            Pushed.Unknown(Pushed.NO_ANSWER)
+        }
 
     /** A response, read as one of [Pushed]'s answers. */
     private fun outcomeOf(

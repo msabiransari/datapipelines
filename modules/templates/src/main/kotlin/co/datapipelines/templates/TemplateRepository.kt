@@ -582,16 +582,20 @@ class TemplateRepository(
         }
 
     /**
-     * #523 (promotion-tree-walk R10, §A) — the stored-release read: one row per template (identity: its NAME) with at least one RELEASED version
-     * (identity, name, display name, the highest RELEASED number and hash, the pointer word), ONE statement whatever the
-     * number of objects. On a target it fills the inventory's `stored_releases`; on a source it is the source projection.
+     * #523 (promotion-tree-walk R10, §A) — the stored-release read: one row per template (identity: its NAME) with at least
+     * one RELEASED version (identity, name, display name, the highest RELEASED number and hash, the pointer word), ONE
+     * statement whatever the number of objects. On a target it fills the inventory's `stored_releases`; on a source it is
+     * the source projection.
      */
     fun findStoredReleases(workspaceId: UUID): List<StoredReleaseRow> =
         StoredReleaseSql.rows(
             jdbc.query(STORED_RELEASES.grouped, mapOf("workspaceId" to workspaceId)) { rs, _ -> StoredReleaseSql.row(rs) },
         )
 
-    /** #523 — the RELEASED numbers of one template (identity: its NAME), ascending, each with its stored hash and the name it bears (§B). */
+    /**
+     * #523 — the RELEASED numbers of one template (identity: its NAME), ascending, each with its stored hash and the name
+     * it bears (§B).
+     */
     fun findReleasedVersions(
         workspaceId: UUID,
         id: String,
@@ -1878,12 +1882,6 @@ class TemplateRepository(
               JOIN new_version v ON v.template_id = t.id
             """.trimIndent()
 
-        /**
-         * versioning §9.2 + D60 (101) — exact-version insert onto an existing template.
-         * The pointer moves ONLY when it is NULL (first import onto a current-less entity);
-         * index metadata rides that same move. No live predicate: the import classification
-         * must reach DISCARDED entities too (§9.2's present-DISCARDED row).
-         */
         /** #523 — a step's new template row: no pointer (R7.4). */
         private val STEP_NEW_TEMPLATE_SQL =
             """
@@ -1925,6 +1923,12 @@ class TemplateRepository(
              WHERE name = :name AND workspace_id = :workspaceId AND current_version IS NULL
             """.trimIndent()
 
+        /**
+         * versioning §9.2 + D60 (101) — exact-version insert onto an existing template.
+         * The pointer moves ONLY when it is NULL (first import onto a current-less entity);
+         * index metadata rides that same move. No live predicate: the import classification
+         * must reach DISCARDED entities too (§9.2's present-DISCARDED row).
+         */
         private val INSERT_RELEASED_VERSION_SQL =
             """
             WITH ins AS (

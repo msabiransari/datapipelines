@@ -67,7 +67,8 @@ import java.util.concurrent.atomic.AtomicBoolean
  *   pinned child at its pin, never its current version). Cases 9 to 11 promote through the SENDER'S OWN
  *   `PromotionService` bean (this context's target is the receiver; reached by name and reflection, as
  *   `PromotionTwoDeploymentE2eTest` does): the pinned templates by a press of their own first, then the measured press,
- *   read from the run's tree; 12 and 13 push a hand-built step, because their claim is the receiver's alone. Each registers its own lake datasource on both servers, so no case depends on another's registrations.
+ *   read from the run's tree; 12 and 13 push a hand-built step, because their claim is the receiver's alone. Each
+ *   registers its own lake datasource on both servers, so no case depends on another's registrations.
  *
  * Every assertion about what a deployment holds reads its DATABASE, not a service's report.
  */
@@ -77,6 +78,7 @@ import java.util.concurrent.atomic.AtomicBoolean
     classes = [DatapipelinesApplication::class],
     webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
 )
+@Suppress("LargeClass") // one two-deployment walk over one fixture; a split would boot both servers per piece
 class LakeReferenceIndexE2eTest {
     @LocalServerPort
     private var port: Int = 0
@@ -367,8 +369,16 @@ class LakeReferenceIndexE2eTest {
         audits.zip(listOf(childId, parentId)).forEach { (audit, id) ->
             withClue("the receiver's audit row: $audit") {
                 audit.path("objects").size() shouldBe 1
-                audit.path("objects").path(0).path("family").asText() shouldBe "pipeline"
-                audit.path("objects").path(0).path("id").asText() shouldBe id
+                audit
+                    .path("objects")
+                    .path(0)
+                    .path("family")
+                    .asText() shouldBe "pipeline"
+                audit
+                    .path("objects")
+                    .path(0)
+                    .path("id")
+                    .asText() shouldBe id
                 audit.path("lake_compared").asBoolean() shouldBe true
                 audit.path("lake_warnings").asInt() shouldBe 1
             }
@@ -490,7 +500,14 @@ class LakeReferenceIndexE2eTest {
         val service = context.getBean(Class.forName("co.datapipelines.web.pipelines.PromotionService"))
         val lists = List(FAMILY_LISTS) { List::class.java }
         val method =
-            service.javaClass.getMethod("promote", UUID::class.java, String::class.java, UUID::class.java, java.lang.Boolean.TYPE, *lists.toTypedArray())
+            service.javaClass.getMethod(
+                "promote",
+                UUID::class.java,
+                String::class.java,
+                UUID::class.java,
+                java.lang.Boolean.TYPE,
+                *lists.toTypedArray(),
+            )
         val run =
             try {
                 method.invoke(
@@ -526,7 +543,8 @@ class LakeReferenceIndexE2eTest {
             node.path("applied").size() shouldBe 0
             val stopped = node.path("stopped")
             stopped.path("family").asText() shouldBe "pipeline"
-            stopped.path("objects").map { it.path("id").asText() to it.path("name").asText() } shouldBe listOf(pipelineId(pipeline) to pipeline)
+            stopped.path("objects").map { it.path("id").asText() to it.path("name").asText() } shouldBe
+                listOf(pipelineId(pipeline) to pipeline)
             stopped.path("kind").asText() shouldBe "refused"
             stopped.path("refusal").path("code").asText() shouldBe "pipeline.promotion.lake_table_unavailable"
             assertOneUnresolvedRow(mapper.convertValue(stopped.path("refusal").path("details"), Map::class.java), pipeline)

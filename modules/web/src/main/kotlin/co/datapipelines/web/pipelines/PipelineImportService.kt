@@ -137,6 +137,7 @@ class PipelineImportService(
      * the hash recomputed by this deployment (a declared hash that differs is the import's own `hash_mismatch`). The
      * receiver has removed `pins` by name and checked `id` and `version` (§A rows 8 and 9).
      */
+    @Suppress("ThrowsCount") // a bad id, a missing hash and a mismatched hash are the import's own three refusals
     fun readStepEntry(entry: ObjectNode): StepRelease {
         val tree = entry.deepCopy()
         val id =

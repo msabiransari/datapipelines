@@ -78,7 +78,10 @@ class PromotionWireVersionsTest {
         val old = StrictRequestBodies.bind(mapper.readTree(STEP), FrozenBatch::class.java)
 
         old.pipelines.map { it.has("pins") } shouldBe listOf(true, true)
-        old.pipelines[0].path("pins")[0].path("key").asText() shouldBe "acme/lib"
+        old.pipelines[0]
+            .path("pins")[0]
+            .path("key")
+            .asText() shouldBe "acme/lib"
     }
 
     @Test
@@ -91,7 +94,10 @@ class PromotionWireVersionsTest {
         val batch = StrictRequestBodies.bind(mapper.readTree(oldBatch), PromotionWire.Batch::class.java)
 
         batch.runId shouldBe null
-        batch.pipelines.single().path("name").asText() shouldBe "acme/a"
+        batch.pipelines
+            .single()
+            .path("name")
+            .asText() shouldBe "acme/a"
     }
 
     // ---- the answer --------------------------------------------------------------------------------------

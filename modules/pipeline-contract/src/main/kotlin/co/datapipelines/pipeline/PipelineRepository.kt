@@ -1943,15 +1943,6 @@ class PipelineRepository(
               JOIN new_version v ON v.pipeline_id = p.id
             """.trimIndent()
 
-        /**
-         * versioning §9.2 + D60 (101) — exact-version insert onto an existing pipeline.
-         * The pointer moves ONLY when it is NULL (first import onto a current-less entity);
-         * index metadata rides that same move, so the entity's displayed metadata still
-         * describes whatever its pointer actually names. The `NOT EXISTS` guard suppresses
-         * the insert when the number is taken — the caller re-reads and classifies per
-         * §9.2's table (including the DISCARDED-present row, which is why the statement
-         * carries no live predicate).
-         */
         /** #523 — a step's new registry row: no pointer (R7.4 (ii-a)). */
         val STEP_NEW_PIPELINE_SQL =
             """
@@ -1989,6 +1980,15 @@ class PipelineRepository(
              WHERE id = :id AND workspace_id = :workspaceId AND current_version IS NULL
             """.trimIndent()
 
+        /**
+         * versioning §9.2 + D60 (101) — exact-version insert onto an existing pipeline.
+         * The pointer moves ONLY when it is NULL (first import onto a current-less entity);
+         * index metadata rides that same move, so the entity's displayed metadata still
+         * describes whatever its pointer actually names. The `NOT EXISTS` guard suppresses
+         * the insert when the number is taken — the caller re-reads and classifies per
+         * §9.2's table (including the DISCARDED-present row, which is why the statement
+         * carries no live predicate).
+         */
         val INSERT_RELEASED_VERSION_SQL =
             """
             WITH ins AS (

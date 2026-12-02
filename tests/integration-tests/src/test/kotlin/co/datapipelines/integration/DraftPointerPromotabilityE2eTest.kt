@@ -761,7 +761,8 @@ class DraftPointerPromotabilityE2eTest {
                         val body =
                             PromotionStubInventory.document(
                                 WORKSPACE,
-                                """"templates":[],"datasources":[],"parameter_sets":[],"pipelines":[],"visualizations":[],"dashboards":[]""",
+                                """"templates":[],"datasources":[],"parameter_sets":[],""" +
+                                    """"pipelines":[],"visualizations":[],"dashboards":[]""",
                                 emptyList(),
                             )
                         val bytes = body.toByteArray(Charsets.UTF_8)

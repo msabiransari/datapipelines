@@ -107,7 +107,14 @@ internal data class PromotionOffender(
         ): PromotionOffender {
             val key = node.requestedAddress.lookupKey
             val version = (node.requestedSelector as? Selector.ExactVersion)?.number
-            val what = if (category == PromotionPlanWalk.CATEGORY_MISSING) "does not resolve on this server" else "is of a kind promotion cannot carry"
+            val what =
+                if (category ==
+                    PromotionPlanWalk.CATEGORY_MISSING
+                ) {
+                    "does not resolve on this server"
+                } else {
+                    "is of a kind promotion cannot carry"
+                }
             return PromotionOffender(
                 rank = if (category == PromotionPlanWalk.CATEGORY_MISSING) RANK_MISSING else RANK_UNSUPPORTED,
                 category = category,
@@ -121,7 +128,14 @@ internal data class PromotionOffender(
                 details =
                     linkedMapOf(
                         "root" to rootOf(reach),
-                        "blocker" to linkedMapOf("family" to node.family.wire, "name" to key, "version" to version, "status" to "MISSING", "reason" to category),
+                        "blocker" to
+                            linkedMapOf(
+                                "family" to node.family.wire,
+                                "name" to key,
+                                "version" to version,
+                                "status" to "MISSING",
+                                "reason" to category,
+                            ),
                     ),
                 reach = reach,
             )
@@ -149,7 +163,14 @@ internal data class PromotionOffender(
                 details =
                     linkedMapOf(
                         "root" to rootOf(reach),
-                        "blocker" to linkedMapOf("family" to node.family.wire, "name" to name, "version" to version, "status" to status, "reason" to "not_released"),
+                        "blocker" to
+                            linkedMapOf(
+                                "family" to node.family.wire,
+                                "name" to name,
+                                "version" to version,
+                                "status" to status,
+                                "reason" to "not_released",
+                            ),
                     ),
                 reach = reach,
             )
@@ -165,7 +186,9 @@ internal data class PromotionOffender(
             rank = RANK_INCOMPLETE,
             category = "incomplete",
             code = PromotionFamilies.releaseFamily(reach.key.family).code(ReleaseRefusal.DEPENDENCY_LIMIT),
-            message = "The dependencies of ${reachText(reach)} exceed the configured ${diagnostic.limit?.wire} bound of ${diagnostic.maximum}.",
+            message = "The dependencies of ${reachText(
+                reach,
+            )} exceed the configured ${diagnostic.limit?.wire} bound of ${diagnostic.maximum}.",
             family = root.family,
             id = id,
             key = null,
@@ -186,7 +209,11 @@ internal data class PromotionOffender(
             val path =
                 diagnostic.trail.map { nodeId ->
                     val node = snapshot.node(nodeId)
-                    linkedMapOf("family" to node.family.wire, "name" to (node.name ?: node.requestedAddress.lookupKey), "version" to node.versionInfo?.number)
+                    linkedMapOf(
+                        "family" to node.family.wire,
+                        "name" to (node.name ?: node.requestedAddress.lookupKey),
+                        "version" to node.versionInfo?.number,
+                    )
                 }
             return PromotionOffender(
                 rank = RANK_CYCLE,

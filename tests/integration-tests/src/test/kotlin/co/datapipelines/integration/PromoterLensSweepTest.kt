@@ -833,7 +833,10 @@ class PromoterLensSweepTest {
                 names.contains(pointerless) shouldBe false
                 total shouldBe names.size
                 // A list of one family never shows another family's rows.
-                LISTED_FAMILIES.filter { it.first != family }.forEach { (_, other) -> names.contains(other.name("r2a_sibling")) shouldBe false }
+                LISTED_FAMILIES.filter { it.first != family }.forEach { (_, other) ->
+                    names.contains(other.name("r2a_sibling")) shouldBe
+                        false
+                }
             }
         }
         withClue("the visualization at N = T is not a row; the dashboard over a hidden pipeline is") {
@@ -848,7 +851,14 @@ class PromoterLensSweepTest {
     /** The lens service's rows, per family: `PromotionService.plan` — the promotion page's own listing — by reflection. */
     private fun listing(): Map<String, List<String>> {
         val service = context.getBean(Class.forName("co.datapipelines.web.pipelines.PromotionService"))
-        val plan = service.javaClass.getMethod("plan", UUID::class.java, String::class.java).invoke(service, UUID.fromString(WS_ID), WS_NAME)
+        val plan =
+            service.javaClass
+                .getMethod(
+                    "plan",
+                    UUID::class.java,
+                    String::class.java,
+                ).invoke(service, UUID.fromString(WS_ID), WS_NAME)
+
         fun names(getter: String) =
             (plan.javaClass.getMethod(getter).invoke(plan) as List<*>).map { row ->
                 checkNotNull(row).javaClass.getMethod("getName").invoke(row) as String
@@ -1391,6 +1401,47 @@ class PromoterLensSweepTest {
             }
         }
 
+        /** One leaf of [seedListingRule] in every family, each released at 1 with its pointer set. */
+        private fun seedListingLeaf(
+            statement: java.sql.Statement,
+            owner: String,
+            leaf: String,
+        ) {
+            val pipeline = UUID.randomUUID()
+            statement.execute(
+                "INSERT INTO pipelines (id, name, display_name, description, owner_id, workspace_id, current_version) VALUES " +
+                    "('$pipeline', '$P/$leaf', '$leaf', '', '$owner', '$WS_ID', 1)",
+            )
+            statement.execute(
+                "INSERT INTO pipeline_versions (pipeline_id, version, body_json, body_hash, status, created_by, released_by, " +
+                    "released_at) VALUES ('$pipeline', 1, '$PIPELINE_BODY'::jsonb, 'hash-$leaf', 'RELEASED', " +
+                    "'$owner', '$owner', NOW())",
+            )
+            val template = UUID.randomUUID()
+            statement.execute(
+                "INSERT INTO templates (id, name, display_name, description, current_version, workspace_id, created_by) " +
+                    "VALUES ('$template', '$T/$leaf.sql', '$leaf', '', 1, '$WS_ID', '$owner')",
+            )
+            statement.execute(
+                "INSERT INTO template_versions (template_id, version, engine, dialect, is_library, imports_json, body, " +
+                    "body_hash, status, created_by, released_by, released_at) VALUES ('$template', 1, 'freemarker', " +
+                    "'POSTGRES', FALSE, '[]'::jsonb, 'SELECT 1', 'thash-$leaf', 'RELEASED', '$owner', '$owner', NOW())",
+            )
+            seedObjects(statement, owner, "parameter_set", listOf(Seeded("$S/$leaf", 1, mapOf(1 to "RELEASED"), SET_BODY)))
+            seedObjects(
+                statement,
+                owner,
+                "visualization",
+                listOf(Seeded("$V/$leaf", 1, mapOf(1 to "RELEASED"), VISUALIZATION_BODY)),
+            )
+            seedObjects(
+                statement,
+                owner,
+                "dashboard",
+                listOf(Seeded("$D/$leaf", 1, mapOf(1 to "RELEASED"), dashboardBody(listOf("$V/absent_there")))),
+            )
+        }
+
         /**
          * #523 §E — the listing rule's objects (test 8): per family `r2a_sibling` (released, pointer set) and
          * `r2a_pointerless` (released, then its pointer set to NULL by SQL — no route does that), a visualization the stub
@@ -1398,46 +1449,29 @@ class PromoterLensSweepTest {
          */
         fun seedListingRule() {
             DriverManager.getConnection(postgres.jdbcUrl, postgres.username, postgres.password).use { connection ->
-                connection.createStatement().use { statement ->
-                    val owner = USERS.getValue(VIEWER)
-                    listOf("r2a_sibling", "r2a_pointerless").forEach { leaf ->
-                        val pipeline = UUID.randomUUID()
-                        statement.execute(
-                            "INSERT INTO pipelines (id, name, display_name, description, owner_id, workspace_id, current_version) VALUES " +
-                                "('$pipeline', '$P/$leaf', '$leaf', '', '$owner', '$WS_ID', 1)",
-                        )
-                        statement.execute(
-                            "INSERT INTO pipeline_versions (pipeline_id, version, body_json, body_hash, status, created_by, released_by, " +
-                                "released_at) VALUES ('$pipeline', 1, '$PIPELINE_BODY'::jsonb, 'hash-$leaf', 'RELEASED', '$owner', '$owner', NOW())",
-                        )
-                        val template = UUID.randomUUID()
-                        statement.execute(
-                            "INSERT INTO templates (id, name, display_name, description, current_version, workspace_id, created_by) " +
-                                "VALUES ('$template', '$T/$leaf.sql', '$leaf', '', 1, '$WS_ID', '$owner')",
-                        )
-                        statement.execute(
-                            "INSERT INTO template_versions (template_id, version, engine, dialect, is_library, imports_json, body, " +
-                                "body_hash, status, created_by, released_by, released_at) VALUES ('$template', 1, 'freemarker', " +
-                                "'POSTGRES', FALSE, '[]'::jsonb, 'SELECT 1', 'thash-$leaf', 'RELEASED', '$owner', '$owner', NOW())",
-                        )
-                        seedObjects(statement, owner, "parameter_set", listOf(Seeded("$S/$leaf", 1, mapOf(1 to "RELEASED"), SET_BODY)))
-                        seedObjects(statement, owner, "visualization", listOf(Seeded("$V/$leaf", 1, mapOf(1 to "RELEASED"), VISUALIZATION_BODY)))
-                        seedObjects(
-                            statement,
-                            owner,
-                            "dashboard",
-                            listOf(Seeded("$D/$leaf", 1, mapOf(1 to "RELEASED"), dashboardBody(listOf("$V/absent_there")))),
-                        )
-                    }
-                    seedObjects(statement, owner, "visualization", listOf(Seeded("$V/r2a_on_target", 1, mapOf(1 to "RELEASED"), VISUALIZATION_BODY)))
-                    val overHidden = dashboardBody(listOf("$V/absent_there")).replace("$P/absent_there", "$P/on_target_same")
-                    seedObjects(statement, owner, "dashboard", listOf(Seeded("$D/r2a_sources_hidden", 1, mapOf(1 to "RELEASED"), overHidden)))
-                    // The pointer, set to NULL AFTER the release: the release stays, nothing names it as served.
-                    listOf("pipelines" to P, "templates" to T, "parameter_sets" to S, "visualizations" to V, "dashboards" to D).forEach {
-                        (table, root) ->
-                        val name = if (table == "templates") "$root/r2a_pointerless.sql" else "$root/r2a_pointerless"
-                        statement.execute("UPDATE $table SET current_version = NULL WHERE workspace_id = '$WS_ID' AND name = '$name'")
-                    }
+                // Closing the connection closes the statement.
+                val statement = connection.createStatement()
+                val owner = USERS.getValue(VIEWER)
+                listOf("r2a_sibling", "r2a_pointerless").forEach { leaf -> seedListingLeaf(statement, owner, leaf) }
+                seedObjects(
+                    statement,
+                    owner,
+                    "visualization",
+                    listOf(Seeded("$V/r2a_on_target", 1, mapOf(1 to "RELEASED"), VISUALIZATION_BODY)),
+                )
+                val overHidden = dashboardBody(listOf("$V/absent_there")).replace("$P/absent_there", "$P/on_target_same")
+                seedObjects(
+                    statement,
+                    owner,
+                    "dashboard",
+                    listOf(Seeded("$D/r2a_sources_hidden", 1, mapOf(1 to "RELEASED"), overHidden)),
+                )
+                // The pointer, set to NULL AFTER the release: the release stays, nothing names it as served.
+                val pointerless =
+                    listOf("pipelines" to P, "templates" to T, "parameter_sets" to S, "visualizations" to V, "dashboards" to D)
+                pointerless.forEach { (table, root) ->
+                    val name = if (table == "templates") "$root/r2a_pointerless.sql" else "$root/r2a_pointerless"
+                    statement.execute("UPDATE $table SET current_version = NULL WHERE workspace_id = '$WS_ID' AND name = '$name'")
                 }
             }
         }
@@ -1470,7 +1504,9 @@ class PromoterLensSweepTest {
             val connect = { DriverManager.getConnection(postgres.jdbcUrl, postgres.username, postgres.password) }
             val atNewest =
                 listOf("parameter_set" to "$S/on_target_same", "dashboard" to "$D/on_target_same", "visualization" to "$V/r2a_on_target")
-                    .mapNotNull { (family, name) -> runCatching { PromotionStubInventory.rowOf(connect, WS_NAME, family, name) }.getOrNull() }
+                    .mapNotNull { (family, name) ->
+                        runCatching { PromotionStubInventory.rowOf(connect, WS_NAME, family, name) }.getOrNull()
+                    }
             return fixed + atNewest
         }
 

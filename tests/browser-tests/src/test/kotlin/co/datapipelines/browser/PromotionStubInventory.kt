@@ -81,13 +81,15 @@ internal object PromotionStubInventory {
 
     /** [text] as a JSON string literal (this module has no JSON library: quote, backslash and control characters escaped). */
     private fun quoted(text: String): String =
-        text.fold(StringBuilder("\"")) { out, c ->
-            when {
-                c == '"' || c == '\\' -> out.append('\\').append(c)
-                c < ' ' -> out.append("\\u").append(c.code.toString(HEX).padStart(UNICODE_DIGITS, '0'))
-                else -> out.append(c)
-            }
-        }.append('"').toString()
+        text
+            .fold(StringBuilder("\"")) { out, c ->
+                when {
+                    c == '"' || c == '\\' -> out.append('\\').append(c)
+                    c < ' ' -> out.append("\\u").append(c.code.toString(HEX).padStart(UNICODE_DIGITS, '0'))
+                    else -> out.append(c)
+                }
+            }.append('"')
+            .toString()
 
     /**
      * The row at N = T for the source object [name] of [family] in [workspace]: its highest RELEASED version and that

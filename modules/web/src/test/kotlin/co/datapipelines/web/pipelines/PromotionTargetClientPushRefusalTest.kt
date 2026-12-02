@@ -142,13 +142,21 @@ class PromotionTargetClientPushRefusalTest {
             sourceEnv = "dev",
             keyFingerprint = "fp",
             workspace = "acme",
-            pipelines = listOf(JsonNodeFactory.instance.objectNode().put("id", "p").put("version", 1)),
+            pipelines =
+                listOf(
+                    JsonNodeFactory.instance
+                        .objectNode()
+                        .put("id", "p")
+                        .put("version", 1),
+                ),
             runId = "run-1",
         )
 
     private fun serving(handler: (HttpExchange) -> Unit): String {
         val started = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
-        started.executor = java.util.concurrent.Executors.newCachedThreadPool()
+        started.executor =
+            java.util.concurrent.Executors
+                .newCachedThreadPool()
         started.createContext("/api/v1/promotion/push") { exchange -> handler(exchange) }
         started.start()
         server = started

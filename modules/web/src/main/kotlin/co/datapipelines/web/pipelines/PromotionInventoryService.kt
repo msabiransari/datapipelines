@@ -35,6 +35,7 @@ import java.util.UUID
  * probing for existence, so the no-oracle rule that hides unknown workspaces from ordinary
  * callers does not apply to it.
  */
+@Suppress("LongParameterList") // one constructor-injected read per family the inventory reports, plus #523's stored releases
 class PromotionInventoryService(
     private val workspaces: WorkspaceRepository,
     private val pipelines: PipelineRepository,

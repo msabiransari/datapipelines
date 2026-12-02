@@ -77,34 +77,56 @@ object PromotionOrder {
     /** R3's check, before any push: a version-graph cycle (reported first), or a group of more than one family; null when orderable. */
     fun unorderable(objects: List<PlannedObjectReleases>): Unorderable? {
         val graph = Graph(objects)
+        return releaseCycle(graph) ?: mixedFamilies(graph)
+    }
+
+    /** A version-graph cycle, the first one in key order described; null when the version graph has none. */
+    private fun releaseCycle(graph: Graph): Unorderable? {
         val cycles =
             stronglyConnected(graph.releases.size) { graph.uses[it] }
                 .filter { set -> set.size > 1 || set.single().let { r -> r in graph.uses[r] } }
-        if (cycles.isNotEmpty()) {
-            val ordered =
-                cycles
-                    .map { set -> set.sortedWith(compareBy<Int, PromotionObjectKey>(PromotionObjectKey.ORDER) { graph.key(it) }.thenBy { graph.releases[it].version }) }
-                    .sortedWith(compareBy<List<Int>, PromotionObjectKey>(PromotionObjectKey.ORDER) { graph.key(it.first()) }.thenBy { graph.releases[it.first()].version })
-            val described = ordered.first()
-            val rows =
-                described.map { r ->
-                    val o = graph.objects[graph.releases[r].obj]
-                    linkedMapOf<String, Any?>("family" to o.family.wire, "id" to o.id, "name" to o.name, "version" to graph.releases[r].version)
-                }
-            return Unorderable(
-                case = CASE_RELEASE_CYCLE,
-                details =
-                    linkedMapOf(
-                        "case" to CASE_RELEASE_CYCLE,
-                        "sets" to cycles.size,
-                        "releases_total" to described.size,
-                        "releases" to rows.take(LISTED),
-                    ),
-                first = graph.key(described.first()),
-                firstVersion = graph.releases[described.first()].version,
-                named = described.map { r -> graph.key(r).let { Triple(it.family, it.name, graph.releases[r].version) } },
-            )
-        }
+        if (cycles.isEmpty()) return null
+        val ordered =
+            cycles
+                .map { set ->
+                    set.sortedWith(
+                        compareBy<Int, PromotionObjectKey>(
+                            PromotionObjectKey.ORDER,
+                        ) { graph.key(it) }.thenBy { graph.releases[it].version },
+                    )
+                }.sortedWith(
+                    compareBy<List<Int>, PromotionObjectKey>(PromotionObjectKey.ORDER) {
+                        graph.key(it.first())
+                    }.thenBy { graph.releases[it.first()].version },
+                )
+        val described = ordered.first()
+        val rows =
+            described.map { r ->
+                val o = graph.objects[graph.releases[r].obj]
+                linkedMapOf<String, Any?>(
+                    "family" to o.family.wire,
+                    "id" to o.id,
+                    "name" to o.name,
+                    "version" to graph.releases[r].version,
+                )
+            }
+        return Unorderable(
+            case = CASE_RELEASE_CYCLE,
+            details =
+                linkedMapOf(
+                    "case" to CASE_RELEASE_CYCLE,
+                    "sets" to cycles.size,
+                    "releases_total" to described.size,
+                    "releases" to rows.take(LISTED),
+                ),
+            first = graph.key(described.first()),
+            firstVersion = graph.releases[described.first()].version,
+            named = described.map { r -> graph.key(r).let { Triple(it.family, it.name, graph.releases[r].version) } },
+        )
+    }
+
+    /** A group of more than one family, the first in key order described; null when every group is one family. */
+    private fun mixedFamilies(graph: Graph): Unorderable? {
         val mixed =
             groups(graph)
                 .filter { group -> group.map { graph.objects[it].family }.toSet().size > 1 }
@@ -146,7 +168,14 @@ object PromotionOrder {
         val groupOf = IntArray(graph.objects.size)
         groups.forEachIndexed { g, members -> members.forEach { groupOf[it] = g } }
         val objectEdges = graph.objectEdges()
-        val needs = groups.map { members -> members.flatMap { objectEdges[it] }.map { groupOf[it] }.filter { it != groupOf[members.first()] }.toSet() }
+        val needs =
+            groups.map { members ->
+                members
+                    .flatMap { objectEdges[it] }
+                    .map { groupOf[it] }
+                    .filter { it != groupOf[members.first()] }
+                    .toSet()
+            }
         val smallest = groups.map { members -> members.minOf { it } } // objects are sorted by key: the lowest index is the smallest key
         val done = BooleanArray(groups.size)
         val steps = ArrayList<PlannedStep>()
@@ -167,7 +196,10 @@ object PromotionOrder {
         members: List<Int>,
     ): PlannedStep {
         val inGroup = members.toSet()
-        val rels = graph.releases.indices.filter { graph.releases[it].obj in inGroup }.toSet()
+        val rels =
+            graph.releases.indices
+                .filter { graph.releases[it].obj in inGroup }
+                .toSet()
         val waiting = rels.associateWith { r -> graph.uses[r].filter { it in rels }.toMutableSet() }
         val order = compareBy<Int> { graph.releases[it].obj }.thenBy { graph.releases[it].version }
         val ready = PriorityQueue(order)
@@ -205,52 +237,65 @@ object PromotionOrder {
     internal fun stronglyConnected(
         size: Int,
         next: (Int) -> List<Int>,
-    ): List<List<Int>> {
-        val index = IntArray(size) { -1 }
-        val low = IntArray(size)
-        val onStack = BooleanArray(size)
-        val stack = ArrayDeque<Int>()
-        val result = ArrayList<List<Int>>()
-        var counter = 0
-        for (start in 0 until size) {
-            if (index[start] != -1) continue
-            val frames = ArrayDeque<Pair<Int, Iterator<Int>>>()
-            index[start] = counter
-            low[start] = counter
+    ): List<List<Int>> = Tarjan(size, next).run()
+
+    /** The state of one [stronglyConnected] run: an explicit frame stack instead of recursion. */
+    private class Tarjan(
+        private val size: Int,
+        private val next: (Int) -> List<Int>,
+    ) {
+        private val index = IntArray(size) { -1 }
+        private val low = IntArray(size)
+        private val onStack = BooleanArray(size)
+        private val stack = ArrayDeque<Int>()
+        private val frames = ArrayDeque<Pair<Int, Iterator<Int>>>()
+        private val result = ArrayList<List<Int>>()
+        private var counter = 0
+
+        fun run(): List<List<Int>> {
+            for (start in 0 until size) {
+                if (index[start] != -1) continue
+                enter(start)
+                while (frames.isNotEmpty()) step()
+            }
+            return result
+        }
+
+        private fun enter(node: Int) {
+            index[node] = counter
+            low[node] = counter
             counter++
-            stack.addLast(start)
-            onStack[start] = true
-            frames.addLast(start to next(start).iterator())
-            while (frames.isNotEmpty()) {
-                val (node, children) = frames.last()
-                if (children.hasNext()) {
-                    val child = children.next()
-                    if (index[child] == -1) {
-                        index[child] = counter
-                        low[child] = counter
-                        counter++
-                        stack.addLast(child)
-                        onStack[child] = true
-                        frames.addLast(child to next(child).iterator())
-                    } else if (onStack[child]) {
-                        low[node] = minOf(low[node], index[child])
-                    }
-                } else {
-                    frames.removeLast()
-                    frames.lastOrNull()?.let { (parent, _) -> low[parent] = minOf(low[parent], low[node]) }
-                    if (low[node] == index[node]) {
-                        val component = ArrayList<Int>()
-                        do {
-                            val member = stack.removeLast()
-                            onStack[member] = false
-                            component += member
-                        } while (member != node)
-                        result += component
-                    }
-                }
+            stack.addLast(node)
+            onStack[node] = true
+            frames.addLast(node to next(node).iterator())
+        }
+
+        private fun step() {
+            val (node, children) = frames.last()
+            if (!children.hasNext()) {
+                leave(node)
+                return
+            }
+            val child = children.next()
+            if (index[child] == -1) {
+                enter(child)
+            } else if (onStack[child]) {
+                low[node] = minOf(low[node], index[child])
             }
         }
-        return result
+
+        private fun leave(node: Int) {
+            frames.removeLast()
+            frames.lastOrNull()?.let { (parent, _) -> low[parent] = minOf(low[parent], low[node]) }
+            if (low[node] != index[node]) return
+            val component = ArrayList<Int>()
+            do {
+                val member = stack.removeLast()
+                onStack[member] = false
+                component += member
+            } while (member != node)
+            result += component
+        }
     }
 
     const val CASE_RELEASE_CYCLE = "release_cycle"

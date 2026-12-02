@@ -270,7 +270,12 @@ class PromotionPlanner(
             inventory: PromotionWire.Inventory,
             family: FamilyKey,
             id: String,
-        ): Int = PromotionStoredReleases.targetRows(inventory, family).orEmpty().firstOrNull { it.id == id }?.newestVersion ?: 0
+        ): Int =
+            PromotionStoredReleases
+                .targetRows(inventory, family)
+                .orEmpty()
+                .firstOrNull { it.id == id }
+                ?.newestVersion ?: 0
     }
 }
 

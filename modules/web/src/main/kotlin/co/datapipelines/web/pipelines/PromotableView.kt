@@ -132,9 +132,10 @@ class PromotableView private constructor(
         fun of(
             projection: PromotionStoredReleases.Projection,
             inventory: PromotionWire.Inventory,
-        ): PromotableView = of(projection.templates, projection.parameterSets, projection.pipelines, inventory) {
-            dashboardArms(inventory, projection.visualizations, projection.dashboards)
-        }
+        ): PromotableView =
+            of(projection.templates, projection.parameterSets, projection.pipelines, inventory) {
+                dashboardArms(inventory, projection.visualizations, projection.dashboards)
+            }
 
         /** As [of], with the artifact arms supplied by [arms] — read eagerly here; the lens reads them lazily. */
         fun of(

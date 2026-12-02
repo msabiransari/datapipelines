@@ -356,7 +356,11 @@ internal class PromotionChainFixtures(
             .post("/api/v1/pipelines/$id/versions/$version/discard")
             .then()
             .extract()
-            .let { require(it.statusCode() == 200) { "pipeline '$name' discard of $version failed ${it.statusCode()}: ${it.body().asString()}" } }
+            .let {
+                require(
+                    it.statusCode() == 200,
+                ) { "pipeline '$name' discard of $version failed ${it.statusCode()}: ${it.body().asString()}" }
+            }
     }
 
     /** #523 — an endpoint key named [name] minted on [port] (keys are environment-local); its plaintext. */
@@ -563,7 +567,9 @@ internal class PromotionChainFixtures(
         val templates: List<Row> = emptyList(),
     ) {
         val isEmpty: Boolean
-            get() = templates.isEmpty() && pipelines.isEmpty() && parameterSets.isEmpty() && visualizations.isEmpty() && dashboards.isEmpty()
+            get() =
+                templates.isEmpty() && pipelines.isEmpty() && parameterSets.isEmpty() && visualizations.isEmpty() &&
+                    dashboards.isEmpty()
     }
 
     /** A refusal's catalogued code and details, unwrapped from the reflective call. */

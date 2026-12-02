@@ -309,14 +309,21 @@ class ParameterSetTransferE2eTest {
         val bad = exportOf(SET_NAME_NEVER_SENT)
         val receiverDb = checkNotNull(receiver).jdbc
         val ws = receiverDb.scalar("SELECT id::text FROM workspaces WHERE name = '$WS_PROMO'")
-        fun stored(table: String, name: String) =
-            receiverDb.scalar("SELECT count(*) FROM $table WHERE workspace_id::text = '$ws' AND name = '$name'")
+
+        fun stored(
+            table: String,
+            name: String,
+        ) = receiverDb.scalar("SELECT count(*) FROM $table WHERE workspace_id::text = '$ws' AND name = '$name'")
 
         // (a) both sets in one arm: a set cannot pin a set, so the two are not tied.
         val (malformed, refusal) = pushBatch(batchOf(WS_PROMO, PARAMETER_SETS, setEntry(good), setEntry(bad)))
         withClue("two sets in one step: $refusal") { malformed shouldBe 400 }
         errorCode(refusal) shouldBe "pipeline.promotion.step_malformed"
-        refusal.path("error").path("details").path("reason").asText() shouldBe "objects_not_tied"
+        refusal
+            .path("error")
+            .path("details")
+            .path("reason")
+            .asText() shouldBe "objects_not_tied"
         withClue("neither set is stored") {
             stored("parameter_sets", SET_NAME_2) shouldBe "0"
             stored("parameter_sets", SET_NAME_NEVER_SENT) shouldBe "0"
@@ -480,7 +487,9 @@ class ParameterSetTransferE2eTest {
 
     /** [envelope]'s bundled templates as step entries: each pins nothing. */
     private fun templateEntries(envelope: JsonNode): List<JsonNode> =
-        envelope.path("templates").map { template -> template.deepCopy<com.fasterxml.jackson.databind.node.ObjectNode>().also { it.putArray("pins") } }
+        envelope.path("templates").map { template ->
+            template.deepCopy<com.fasterxml.jackson.databind.node.ObjectNode>().also { it.putArray("pins") }
+        }
 
     /** Each template [envelope] bundles, landed in [workspace] as a step of its OWN: `200`. */
     private fun landTemplates(

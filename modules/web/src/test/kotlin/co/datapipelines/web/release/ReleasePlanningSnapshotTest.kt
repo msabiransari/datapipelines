@@ -73,7 +73,11 @@ class ReleasePlanningSnapshotTest {
         step = 3
         val root = fx.pipeline("test/one")
 
-        shouldThrow<DeadlineExceeded> { walk(Duration.ofSeconds(30)).snapshot(root, fx.actor, Deadline.after(Duration.ofSeconds(1), clock)) }
+        shouldThrow<DeadlineExceeded> {
+            walk(
+                Duration.ofSeconds(30),
+            ).snapshot(root, fx.actor, Deadline.after(Duration.ofSeconds(1), clock))
+        }
 
         fx.reads shouldContainExactly listOf(root)
     }
@@ -101,11 +105,17 @@ class ReleasePlanningSnapshotTest {
 
     @Test
     fun `a statement limit above the time left is cut to the time left - and the limit wins when it is smaller`() {
-        walk(Duration.ofSeconds(30), statementLimit = Duration.ofSeconds(10)).snapshot(a, fx.actor, Deadline.after(Duration.ofSeconds(4), clock))
+        walk(
+            Duration.ofSeconds(30),
+            statementLimit = Duration.ofSeconds(10),
+        ).snapshot(a, fx.actor, Deadline.after(Duration.ofSeconds(4), clock))
         bounds.distinct() shouldBe listOf(Duration.ofSeconds(4))
 
         bounds.clear()
-        walk(Duration.ofSeconds(30), statementLimit = Duration.ofSeconds(2)).snapshot(a, fx.actor, Deadline.after(Duration.ofSeconds(20), clock))
+        walk(
+            Duration.ofSeconds(30),
+            statementLimit = Duration.ofSeconds(2),
+        ).snapshot(a, fx.actor, Deadline.after(Duration.ofSeconds(20), clock))
         bounds.distinct() shouldBe listOf(Duration.ofSeconds(2))
     }
 

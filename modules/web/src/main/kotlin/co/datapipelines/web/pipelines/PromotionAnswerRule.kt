@@ -66,20 +66,40 @@ object PromotionAnswerRule {
         family: String,
         id: String,
         versions: List<Int>,
+    ): Boolean =
+        row.isObject &&
+            textIs(row.path("family"), family) &&
+            textIs(row.path("id"), id) &&
+            row.path("object_created").isBoolean &&
+            servingWellFormed(row.get("serving_version")) &&
+            outcomesMatch(row.get("outcomes"), versions)
+
+    private fun textIs(
+        node: JsonNode,
+        expected: String,
+    ): Boolean = node.isTextual && node.asText() == expected
+
+    /** The member PRESENT, and JSON `null` or an integer of 1 or more. */
+    private fun servingWellFormed(serving: JsonNode?): Boolean = serving != null && (serving.isNull || intAtLeast(serving, 1))
+
+    private fun intAtLeast(
+        node: JsonNode,
+        floor: Int,
+    ): Boolean = node.isIntegralNumber && node.canConvertToInt() && node.intValue() >= floor
+
+    private fun outcomesMatch(
+        outcomes: JsonNode?,
+        versions: List<Int>,
     ): Boolean {
-        if (!row.isObject) return false
-        if (row.path("family").let { !it.isTextual || it.asText() != family }) return false
-        if (row.path("id").let { !it.isTextual || it.asText() != id }) return false
-        if (!row.path("object_created").isBoolean) return false
-        val serving = row.get("serving_version") ?: return false
-        if (!serving.isNull && !(serving.isIntegralNumber && serving.canConvertToInt() && serving.intValue() >= 1)) return false
-        val outcomes = row.get("outcomes")
         if (outcomes == null || !outcomes.isArray || outcomes.size() != versions.size) return false
-        return versions.withIndex().all { (index, version) ->
-            val outcome = outcomes.get(index)
-            outcome.isObject &&
-                outcome.path("version").let { it.isIntegralNumber && it.canConvertToInt() && it.intValue() == version } &&
-                outcome.path("outcome").let { it.isTextual && it.asText() in OUTCOMES }
-        }
+        return versions.withIndex().all { (index, version) -> outcomeMatches(outcomes.get(index), version) }
     }
+
+    private fun outcomeMatches(
+        outcome: JsonNode,
+        version: Int,
+    ): Boolean =
+        outcome.isObject &&
+            outcome.path("version").let { it.isIntegralNumber && it.canConvertToInt() && it.intValue() == version } &&
+            outcome.path("outcome").let { it.isTextual && it.asText() in OUTCOMES }
 }

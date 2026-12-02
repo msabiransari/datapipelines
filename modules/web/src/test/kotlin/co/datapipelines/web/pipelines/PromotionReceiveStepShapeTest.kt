@@ -264,9 +264,13 @@ class PromotionReceiveStepShapeTest {
     @Test
     fun `rows 11 and 12 - a tied group in a working or a non-working order passes both rows`() {
         // B1 (no pin), A1 (calls B at 1), B2 (calls A at 1): A reaches B and B reaches A.
-        reachesTheWorkspace(step(arms = mapOf("pipelines" to listOf<JsonNode>(entry(B, 1), entry(A, 1, pin(B, 1)), entry(B, 2, pin(A, 1))))))
+        reachesTheWorkspace(
+            step(arms = mapOf("pipelines" to listOf<JsonNode>(entry(B, 1), entry(A, 1, pin(B, 1)), entry(B, 2, pin(A, 1))))),
+        )
         // A1, B1, B2: the order of a step is not a shape (§D refuses it with the missing dependency).
-        reachesTheWorkspace(step(arms = mapOf("pipelines" to listOf<JsonNode>(entry(A, 1, pin(B, 1)), entry(B, 1), entry(B, 2, pin(A, 1))))))
+        reachesTheWorkspace(
+            step(arms = mapOf("pipelines" to listOf<JsonNode>(entry(A, 1, pin(B, 1)), entry(B, 1), entry(B, 2, pin(A, 1))))),
+        )
         // One id never meets row 11.
         reachesTheWorkspace(step())
     }

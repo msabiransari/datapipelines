@@ -40,7 +40,13 @@ class PromotionStoredReleasesStatementCountTest {
             mapOf("id" to actor, "email" to "$actor@counts.test"),
         )
         listOf(small, large).forEach { id ->
-            jdbc.update("INSERT INTO workspaces (id, name, display_name) VALUES (:id, :name, 'Counts')", mapOf("id" to id, "name" to "counts_$id"))
+            jdbc.update(
+                "INSERT INTO workspaces (id, name, display_name) VALUES (:id, :name, 'Counts')",
+                mapOf(
+                    "id" to id,
+                    "name" to "counts_$id",
+                ),
+            )
         }
     }
 
@@ -96,7 +102,13 @@ class PromotionStoredReleasesStatementCountTest {
 
     private fun stored(): PromotionStoredReleases =
         NamedParameterJdbcTemplate(counting).let {
-            PromotionStoredReleases(PipelineRepository(it), TemplateRepository(it), ParameterSetRepository(it), VisualizationRepository(it), DashboardRepository(it))
+            PromotionStoredReleases(
+                PipelineRepository(it),
+                TemplateRepository(it),
+                ParameterSetRepository(it),
+                VisualizationRepository(it),
+                DashboardRepository(it),
+            )
         }
 
     /**

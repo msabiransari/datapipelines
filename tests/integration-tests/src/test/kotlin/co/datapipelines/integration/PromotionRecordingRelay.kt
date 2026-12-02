@@ -87,7 +87,11 @@ class PromotionRecordingRelay(
             val recorded = Exchange(exchange.requestMethod, exchange.requestURI.path, String(body, Charsets.UTF_8))
             record += recorded
             val publisher = if (body.isEmpty()) HttpRequest.BodyPublishers.noBody() else HttpRequest.BodyPublishers.ofByteArray(body)
-            val request = HttpRequest.newBuilder(URI.create(upstream.trimEnd('/') + exchange.requestURI)).method(exchange.requestMethod, publisher)
+            val request =
+                HttpRequest
+                    .newBuilder(
+                        URI.create(upstream.trimEnd('/') + exchange.requestURI),
+                    ).method(exchange.requestMethod, publisher)
             exchange.requestHeaders
                 .filterKeys { it.lowercase() !in HOP_BY_HOP }
                 .forEach { (name, values) -> values.forEach { request.header(name, it) } }

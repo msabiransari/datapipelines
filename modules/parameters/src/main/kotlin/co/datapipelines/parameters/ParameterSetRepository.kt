@@ -1037,7 +1037,6 @@ class ParameterSetRepository(
             RETURNING $DETAIL_COLS_PLAIN
             """.trimIndent()
 
-        /** The RELEASED create: a seed, a version-less import (v1) or an exact-version import (`:version`); the pointer names it. */
         /** #523 — a step's new row: no pointer (R7.4). */
         private val STEP_NEW_SQL =
             """
@@ -1065,6 +1064,7 @@ class ParameterSetRepository(
              WHERE id = :id AND workspace_id = :workspaceId AND current_version IS NULL
             """.trimIndent()
 
+        /** The RELEASED create: a seed, a version-less import (v1) or an exact-version import (`:version`); the pointer names it. */
         private val INSERT_RELEASED_SQL =
             """
             WITH new_set AS (

@@ -182,8 +182,7 @@ class TemplateImportService(
     fun setStepPointer(
         workspaceId: UUID,
         highest: StepRelease,
-    ): Boolean =
-        templates.setStepPointer(workspaceId, highest.id, highest.version, highest.draft.displayName, highest.draft.description)
+    ): Boolean = templates.setStepPointer(workspaceId, highest.id, highest.version, highest.draft.displayName, highest.draft.description)
 
     private fun recomputedHash(draft: TemplateDraft): String =
         templates.computeBodyHash(

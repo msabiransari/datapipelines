@@ -188,7 +188,10 @@ class PromotionServiceTest {
         every { pipelines.findReleasedVersions(workspace, id) } returns listOf(StoredReleaseVersion(1, "h1", "acme/p"))
         every { walk.snapshot(any(), actor, any()) } returns snapshotOfOneReleasedPipeline()
         every { payloads.entryOf(workspace, FamilyKey.PIPELINE, any()) } returns
-            JsonNodeFactory.instance.objectNode().put("id", id.toString()).put("version", 1)
+            JsonNodeFactory.instance
+                .objectNode()
+                .put("id", id.toString())
+                .put("version", 1)
         val sent = slot<PromotionWire.Batch>()
         every { client.push(capture(sent)) } returns
             PromotionTargetClient.Pushed.Applied(
@@ -199,7 +202,13 @@ class PromotionServiceTest {
                     pipelines = 1,
                     objects =
                         listOf(
-                            PromotionWire.AppliedObject("pipeline", id.toString(), true, null, listOf(PromotionWire.AppliedOutcome(1, "added"))),
+                            PromotionWire.AppliedObject(
+                                "pipeline",
+                                id.toString(),
+                                true,
+                                null,
+                                listOf(PromotionWire.AppliedOutcome(1, "added")),
+                            ),
                         ),
                 ),
             )
@@ -231,10 +240,17 @@ class PromotionServiceTest {
             snapshotOfOneReleasedPipeline()
         }
 
-        val run = serviceWith(clock) { "run-1" }.promote(workspace, "acme", actor, false, emptyList(), emptyList(), listOf("acme/p"), emptyList(), emptyList())
+        val run =
+            serviceWith(clock) {
+                "run-1"
+            }.promote(workspace, "acme", actor, false, emptyList(), emptyList(), listOf("acme/p"), emptyList(), emptyList())
 
         run.state shouldBe PromotionRun.STATE_COMPLETED
-        run.applied.single().answer.objects?.single()?.id shouldBe id.toString()
+        run.applied
+            .single()
+            .answer.objects
+            ?.single()
+            ?.id shouldBe id.toString()
     }
 
     @Test
@@ -254,6 +270,7 @@ class PromotionServiceTest {
     }
 
     @Test
+    @Suppress("LongMethod") // two steps' stubs and each step's own lake rows asserted side by side
     fun `#791 per step - a plan of two steps sends each step the lake rows of its own entries and no other`() {
         val other = UUID.randomUUID()
         inventory()
@@ -276,21 +293,33 @@ class PromotionServiceTest {
         listOf(pipelineId to "read_p", other to "read_q").forEach { (id, node) ->
             every {
                 index.references(
-                    co.datapipelines.application.lake.ScannedVersion(workspace, co.datapipelines.pipeline.release.ReleaseFamily.PIPELINE, id, 1),
+                    co.datapipelines.application.lake.ScannedVersion(
+                        workspace,
+                        co.datapipelines.pipeline.release.ReleaseFamily.PIPELINE,
+                        id,
+                        1,
+                    ),
                 )
             } returns listOf(lakeReference(node))
         }
         val sent = mutableListOf<PromotionWire.Batch>()
         every { client.push(capture(sent)) } answers {
             val batch = firstArg<PromotionWire.Batch>()
-            val id = batch.pipelines.single().path("id").asText()
+            val id =
+                batch.pipelines
+                    .single()
+                    .path("id")
+                    .asText()
             PromotionTargetClient.Pushed.Applied(
                 PromotionWire.Applied(
                     workspace = "acme",
                     sourceEnv = "dev",
                     templates = 0,
                     pipelines = 1,
-                    objects = listOf(PromotionWire.AppliedObject("pipeline", id, true, 1, listOf(PromotionWire.AppliedOutcome(1, "added")))),
+                    objects =
+                        listOf(
+                            PromotionWire.AppliedObject("pipeline", id, true, 1, listOf(PromotionWire.AppliedOutcome(1, "added"))),
+                        ),
                 ),
             )
         }
@@ -307,7 +336,18 @@ class PromotionServiceTest {
                 runIds = { "run-1" },
             )
 
-        val run = lakeService.promote(workspace, "acme", actor, false, emptyList(), emptyList(), listOf("acme/p", "acme/q"), emptyList(), emptyList())
+        val run =
+            lakeService.promote(
+                workspace,
+                "acme",
+                actor,
+                false,
+                emptyList(),
+                emptyList(),
+                listOf("acme/p", "acme/q"),
+                emptyList(),
+                emptyList(),
+            )
 
         run.state shouldBe PromotionRun.STATE_COMPLETED
         sent.size shouldBe 2
@@ -327,7 +367,9 @@ class PromotionServiceTest {
             writtenCatalog = null,
             writtenSchema = null,
             writtenTable = "events",
-            resolved = co.datapipelines.application.lake.LakeTableIdentity(listOf("north"), "events"),
+            resolved =
+                co.datapipelines.application.lake
+                    .LakeTableIdentity(listOf("north"), "events"),
             timeTravel = false,
             statementIndex = 0,
         )
@@ -385,7 +427,10 @@ class PromotionServiceTest {
         every { pipelines.findReleasedVersions(workspace, pipelineId) } returns listOf(StoredReleaseVersion(1, "h1", "acme/p"))
         every { walk.snapshot(any(), actor, any()) } returns snapshotOfOneReleasedPipeline()
         every { payloads.entryOf(workspace, FamilyKey.PIPELINE, any()) } returns
-            JsonNodeFactory.instance.objectNode().put("id", pipelineId.toString()).put("version", 1)
+            JsonNodeFactory.instance
+                .objectNode()
+                .put("id", pipelineId.toString())
+                .put("version", 1)
         every { client.push(any()) } answers { appliedFor(firstArg()) }
         return pipelineId
     }
@@ -408,7 +453,13 @@ class PromotionServiceTest {
                 pipelines = batch.pipelines.size,
                 objects =
                     listOf(
-                        PromotionWire.AppliedObject("pipeline", pipelineId.toString(), true, 1, listOf(PromotionWire.AppliedOutcome(1, "added"))),
+                        PromotionWire.AppliedObject(
+                            "pipeline",
+                            pipelineId.toString(),
+                            true,
+                            1,
+                            listOf(PromotionWire.AppliedOutcome(1, "added")),
+                        ),
                     ),
             ),
         )

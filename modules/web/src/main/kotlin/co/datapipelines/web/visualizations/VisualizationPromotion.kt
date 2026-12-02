@@ -86,7 +86,6 @@ class VisualizationPromotion(
     private fun objectOrRefuse(entry: JsonNode): ObjectNode =
         entry as? ObjectNode
             ?: throw ApiException(VisualizationErrorCodes.BODY_INVALID, NOT_AN_OBJECT, mapOf("reason" to ApiErrors.REASON_WRONG_TYPE))
-
 }
 
 /**

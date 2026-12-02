@@ -249,7 +249,10 @@ class PromotionReceiveLakeWarningsTest {
     fun `an empty resolved namespace in a step that is also two arms answers row 6, not the namespace refusal`() {
         val refused =
             shouldThrow<ApiException> {
-                service.apply(batch("[${senderRow("[]")}]", extraArm = """, "templates": [{"id": "t/read.sql", "version": 1, "pins": []}]"""), peer)
+                service.apply(
+                    batch("[${senderRow("[]")}]", extraArm = """, "templates": [{"id": "t/read.sql", "version": 1, "pins": []}]"""),
+                    peer,
+                )
             }
 
         refused.code shouldBe PipelineErrorCodes.Versioning.PROMOTION_STEP_MALFORMED

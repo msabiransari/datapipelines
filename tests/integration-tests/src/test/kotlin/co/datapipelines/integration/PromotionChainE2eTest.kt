@@ -311,13 +311,21 @@ class PromotionChainE2eTest {
         fixtures.createReleasedPipelineOn(portDev, PARKED, listOf(calculatorNode()))
         fixtures.draftOn(portDev, devJdbc, PARKED, listOf(calculatorNode()))
         fixtures.discardOn(portDev, devJdbc, PARKED, 1)
-        val pointer = devJdbc.scalar("SELECT v.status FROM pipeline_versions v JOIN pipelines p ON p.id = v.pipeline_id WHERE p.name = '$PARKED' AND v.version = p.current_version")
+        val pointer =
+            devJdbc.scalar(
+                "SELECT v.status FROM pipeline_versions v JOIN pipelines p ON p.id = v.pipeline_id" +
+                    " WHERE p.name = '$PARKED' AND v.version = p.current_version",
+            )
         assertEquals("DRAFT", pointer, "setup: dev's pointer names the draft")
 
         val listed = dev().plan().pipelines.map { it.name }
         val mark = relayToUat.mark()
         val code = refusalOf { dev().promote(pipelines = listOf(PARKED)) }
-        println("event=promotion.chain.a6_ii listed=${PARKED in listed} code=$code reads=${relayToUat.inventoryReads(mark)} pushes=${relayToUat.pushes(mark).size}")
+        println(
+            "event=promotion.chain.a6_ii listed=${PARKED in listed} code=$code reads=${relayToUat.inventoryReads(
+                mark,
+            )} pushes=${relayToUat.pushes(mark).size}",
+        )
         assertAll(
             { assertEquals(false, PARKED in listed, "not a row of dev's listing: $listed") },
             { assertEquals("pipeline.promotion.not_released", code, "ticked as an administrator") },
@@ -351,7 +359,11 @@ class PromotionChainE2eTest {
                     "SELECT (SELECT count(*) FROM pipeline_versions WHERE pipeline_id = '$id' AND status = 'RELEASED')::text AS released," +
                         " (SELECT (current_version IS NULL)::text FROM pipelines WHERE id = '$id') AS cleared",
                 )
-            val onUat = mapper.readTree(inventoryOn(portUat, UAT_KEY).body()).path("data").path("stored_releases").path("pipelines").count { it.path("id").asText() == id }
+            val onUat =
+                mapper.readTree(inventoryOn(portUat, UAT_KEY).body()).path("data").path("stored_releases").path("pipelines").count {
+                    it.path("id").asText() ==
+                        id
+                }
             val listed = dev().plan().pipelines.map { it.name }
             val mark = relayToUat.mark()
             val code = refusalOf { dev().promote(pipelines = listOf(SEEDED)) }
@@ -395,7 +407,13 @@ class PromotionChainE2eTest {
         val pushes = relay.pushes(mark)
         assertAll(
             { assertEquals("completed", tree["state"], "the run completed: $tree") },
-            { assertEquals(true, pushes.all { it.status == HTTP_OK }, "every recorded step was answered 200: ${pushes.map { it.status }}") },
+            {
+                assertEquals(
+                    true,
+                    pushes.all { it.status == HTTP_OK },
+                    "every recorded step was answered 200: ${pushes.map { it.status }}",
+                )
+            },
             {
                 assertEquals(
                     emptyList<Int>(),
@@ -426,7 +444,15 @@ class PromotionChainE2eTest {
                 HttpResponse.BodyHandlers.ofString(),
             )
         assertEquals(HTTP_NOT_FOUND, answer.statusCode(), "the API's path on $label: ${answer.body()}")
-        assertEquals("endpoint.not_found", mapper.readTree(answer.body()).path("error").path("code").asText(), "its code on $label")
+        assertEquals(
+            "endpoint.not_found",
+            mapper
+                .readTree(answer.body())
+                .path("error")
+                .path("code")
+                .asText(),
+            "its code on $label",
+        )
     }
 
     /** A.3 — every family on [jdbc] at dev's version numbers and body hashes (the API does not travel: O10). */
@@ -473,12 +499,22 @@ class PromotionChainE2eTest {
     ) {
         assertEquals(1, pushes.size, "$hop: one step")
         val data = mapper.readTree(pushes.single().answer).path("data")
-        val counts = listOf("templates", "parameter_sets", "pipelines", "visualizations", "dashboards", "endpoints").associateWith { data.path(it).asInt(-1) }
+        val counts =
+            listOf("templates", "parameter_sets", "pipelines", "visualizations", "dashboards", "endpoints").associateWith {
+                data.path(it).asInt(-1)
+            }
         val objects = data.path("objects").toList()
         assertAll(
             {
                 assertEquals(
-                    mapOf("templates" to 0, "parameter_sets" to 0, "pipelines" to 1, "visualizations" to 0, "dashboards" to 0, "endpoints" to 0),
+                    mapOf(
+                        "templates" to 0,
+                        "parameter_sets" to 0,
+                        "pipelines" to 1,
+                        "visualizations" to 0,
+                        "dashboards" to 0,
+                        "endpoints" to 0,
+                    ),
                     counts,
                     "$hop: only the CHILD moves",
                 )
@@ -535,7 +571,11 @@ class PromotionChainE2eTest {
         (tree["applied"] as List<*>)
             .map { it as Map<*, *> }
             .groupBy { it["family"] as String }
-            .mapValues { (_, steps) -> steps.sumOf { step -> (step["objects"] as List<*>).sumOf { ((it as Map<*, *>)["versions"] as List<*>).size } } }
+            .mapValues { (_, steps) ->
+                steps.sumOf { step ->
+                    (step["objects"] as List<*>).sumOf { ((it as Map<*, *>)["versions"] as List<*>).size }
+                }
+            }
 
     private fun appliedSteps(tree: Map<String, Any?>): List<*> = tree["applied"] as List<*>
 

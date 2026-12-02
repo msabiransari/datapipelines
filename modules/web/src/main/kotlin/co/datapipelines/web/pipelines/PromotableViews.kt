@@ -66,36 +66,44 @@ class PromotableViews(
         val workspace = principal.workspace ?: return unavailable("no_workspace")
         return when (val cached = client.cachedInventory(workspace.name)) {
             is PromotionTargetClient.CachedInventory.Present -> {
-                // #523 (§E) — an older target (no `promotion_steps`) cannot give T: every lens admits nothing.
-                if (!PromotionStoredReleases.readable(cached.inventory)) return unavailable(STEPS_UNSUPPORTED)
-                // The three families every read asks are derived now (three grouped reads); the two artifact arms wait
-                // for a reader (#330) — ONE thunk, its two grouped reads, on the first read of either lens.
-                val families =
-                    PromotableView.of(
-                        storedReleases.rowsOf(workspace.id, FamilyKey.TEMPLATE),
-                        storedReleases.rowsOf(workspace.id, FamilyKey.PARAMETER_SET),
-                        storedReleases.rowsOf(workspace.id, FamilyKey.PIPELINE),
-                        cached.inventory,
-                    ) { PromotableView.DashboardArms(emptyList(), emptyList()) }
-                LensedView.withLazyDashboardArms(
-                    pipelines = families.pipelineLens,
-                    templates = families.templateLens,
-                    parameterSets = families.parameterSetLens,
-                    arms = {
-                        PromotableView
-                            .dashboardArms(
-                                cached.inventory,
-                                storedReleases.rowsOf(workspace.id, FamilyKey.VISUALIZATION),
-                                storedReleases.rowsOf(workspace.id, FamilyKey.DASHBOARD),
-                            ).let { it.visualizationsLens to it.dashboardsLens }
-                    },
-                )
+                presentView(workspace.id, cached.inventory)
             }
 
             is PromotionTargetClient.CachedInventory.Unreachable -> {
                 unavailable(cached.reason)
             }
         }
+    }
+
+    /** A lensed principal's view when the target's inventory is cached. */
+    private fun presentView(
+        workspaceId: UUID,
+        inventory: PromotionWire.Inventory,
+    ): LensedView {
+        // #523 (§E) — an older target (no `promotion_steps`) cannot give T: every lens admits nothing.
+        if (!PromotionStoredReleases.readable(inventory)) return unavailable(STEPS_UNSUPPORTED)
+        // The three families every read asks are derived now (three grouped reads); the two artifact arms wait
+        // for a reader (#330) — ONE thunk, its two grouped reads, on the first read of either lens.
+        val families =
+            PromotableView.of(
+                storedReleases.rowsOf(workspaceId, FamilyKey.TEMPLATE),
+                storedReleases.rowsOf(workspaceId, FamilyKey.PARAMETER_SET),
+                storedReleases.rowsOf(workspaceId, FamilyKey.PIPELINE),
+                inventory,
+            ) { PromotableView.DashboardArms(emptyList(), emptyList()) }
+        return LensedView.withLazyDashboardArms(
+            pipelines = families.pipelineLens,
+            templates = families.templateLens,
+            parameterSets = families.parameterSetLens,
+            arms = {
+                PromotableView
+                    .dashboardArms(
+                        inventory,
+                        storedReleases.rowsOf(workspaceId, FamilyKey.VISUALIZATION),
+                        storedReleases.rowsOf(workspaceId, FamilyKey.DASHBOARD),
+                    ).let { it.visualizationsLens to it.dashboardsLens }
+            },
+        )
     }
 
     /**

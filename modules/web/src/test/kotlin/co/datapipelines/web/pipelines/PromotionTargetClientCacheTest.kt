@@ -290,7 +290,10 @@ class PromotionTargetClientCacheTest {
                     ),
                 )
             io.mockk.every { pipelines.findReleasedVersions(workspace, pipelineId) } returns
-                listOf(co.datapipelines.pipeline.release.StoredReleaseVersion(1, "h1", "acme/p"))
+                listOf(
+                    co.datapipelines.pipeline.release
+                        .StoredReleaseVersion(1, "h1", "acme/p"),
+                )
             io.mockk.every { walk.snapshot(any(), any(), any()) } answers { releasedRoot() }
             io.mockk.every { payloads.entryOf(workspace, co.datapipelines.dependencies.FamilyKey.PIPELINE, any()) } answers {
                 if (payloadThrows) error("a payload read failed")
@@ -314,7 +317,18 @@ class PromotionTargetClientCacheTest {
         fun promote(
             name: String,
             lensed: Boolean = false,
-        ): PromotionRun = service.promote(workspace, "acme", java.util.UUID.randomUUID(), lensed, emptyList(), emptyList(), listOf(name), emptyList(), emptyList())
+        ): PromotionRun =
+            service.promote(
+                workspace,
+                "acme",
+                java.util.UUID.randomUUID(),
+                lensed,
+                emptyList(),
+                emptyList(),
+                listOf(name),
+                emptyList(),
+                emptyList(),
+            )
 
         /** The press's own GET (or its failed attempt) and the reload's: exactly two more. */
         fun reloadSawTwoMoreGets() {
@@ -369,7 +383,9 @@ class PromotionTargetClientCacheTest {
         return "http://127.0.0.1:${started.address.port}"
     }
 
-    private val failNextInventory = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val failNextInventory =
+        java.util.concurrent.atomic
+            .AtomicBoolean(false)
 
     private fun reply(
         exchange: com.sun.net.httpserver.HttpExchange,
@@ -445,7 +461,9 @@ class PromotionTargetClientCacheTest {
     }
 
     private companion object {
-        val MAPPER = co.datapipelines.pipeline.PipelineJson.objectMapper()
+        val MAPPER =
+            co.datapipelines.pipeline.PipelineJson
+                .objectMapper()
 
         /** Past the default 45 s budget on every read once armed: the budget is spent before the first step. */
         const val BUDGET_JUMP_SECONDS = 60L

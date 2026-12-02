@@ -256,7 +256,19 @@ class PromotionUiControllerTest {
 
         promotes(pipelines = listOf("p1"), answer = run(PromotionRun.STATE_COMPLETED))
         press(names = listOf("p1")) shouldStartWith "redirect:/promotion?ok=promoted&result="
-        verify { promotionService.promote(workspaceId, "acme", userId, false, emptyList(), emptyList(), listOf("p1"), emptyList(), emptyList()) }
+        verify {
+            promotionService.promote(
+                workspaceId,
+                "acme",
+                userId,
+                false,
+                emptyList(),
+                emptyList(),
+                listOf("p1"),
+                emptyList(),
+                emptyList(),
+            )
+        }
     }
 
     @Test

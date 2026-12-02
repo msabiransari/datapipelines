@@ -492,8 +492,20 @@ class DashboardLifecycleE2eTest {
                                     """{"name":"$HIDDEN_PIPELINE","current_version":1,"body_hash":"$HIDDEN_HASH"}]""",
                                 listOf(
                                     PromotionStubInventory.Row("pipeline", HIDDEN_PIPELINE_ID, HIDDEN_PIPELINE, 1, HIDDEN_HASH),
-                                    PromotionStubInventory.Row("visualization", HIDDEN_VISUALIZATION, "$ROOT/charts/hidden", 1, "seeded-$HIDDEN_VISUALIZATION"),
-                                    PromotionStubInventory.Row("dashboard", HIDDEN_DASHBOARD, "$ROOT/boards/hidden", 1, "seeded-$HIDDEN_DASHBOARD"),
+                                    PromotionStubInventory.Row(
+                                        "visualization",
+                                        HIDDEN_VISUALIZATION,
+                                        "$ROOT/charts/hidden",
+                                        1,
+                                        "seeded-$HIDDEN_VISUALIZATION",
+                                    ),
+                                    PromotionStubInventory.Row(
+                                        "dashboard",
+                                        HIDDEN_DASHBOARD,
+                                        "$ROOT/boards/hidden",
+                                        1,
+                                        "seeded-$HIDDEN_DASHBOARD",
+                                    ),
                                 ),
                             )
                         val bytes = body.toByteArray(Charsets.UTF_8)

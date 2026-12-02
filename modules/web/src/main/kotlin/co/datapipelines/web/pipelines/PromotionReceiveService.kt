@@ -140,7 +140,10 @@ class PromotionReceiveService(
         items: List<StepItem>,
     ) {
         items.forEach { item ->
-            val sent = item.entry.pins.map { StepPinKey(it.family, it.key, it.version) }.toSet()
+            val sent =
+                item.entry.pins
+                    .map { StepPinKey(it.family, it.key, it.version) }
+                    .toSet()
             val differing = (sent - item.bodyPins) + (item.bodyPins - sent)
             val first = differing.minWithOrNull(PIN_ORDER) ?: return@forEach
             throw PromotionStepShape.malformed(
@@ -192,7 +195,14 @@ class PromotionReceiveService(
                         servingVersion = port.storedObject(workspaceId, id)?.currentVersion,
                         outcomes =
                             releases.map {
-                                val outcome = if (it in absent) PromotionWire.AppliedOutcome.ADDED else PromotionWire.AppliedOutcome.UNCHANGED
+                                val outcome =
+                                    if (it in
+                                        absent
+                                    ) {
+                                        PromotionWire.AppliedOutcome.ADDED
+                                    } else {
+                                        PromotionWire.AppliedOutcome.UNCHANGED
+                                    }
                                 PromotionWire.AppliedOutcome(it.version, outcome)
                             },
                     )
@@ -225,6 +235,7 @@ class PromotionReceiveService(
         }
 
         /** R7.4 (iii) — each `pins` row of an ABSENT release resolved to its `id`, its release stored RELEASED with its hash. */
+        @Suppress("ThrowsCount") // a missing pin, an identity mismatch and a conflicting hash are three distinct refusals
         private fun refuseUnresolvedPins(item: StepItem) {
             item.entry.pins.forEach { pin ->
                 val pinned = families.of(pin.family)

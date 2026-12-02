@@ -184,7 +184,12 @@ class PromotionTwoDeploymentE2eTest {
         assertEquals(2, applied["pipelines"], "parent and child")
         assertEquals(2, applied["templates"], "the pinned template and its imported library")
         assertEquals(
-            listOf("template" to listOf(LIB_TEMPLATE), "template" to listOf(LEAF_TEMPLATE), "pipeline" to listOf(CHILD), "pipeline" to listOf(PARENT)),
+            listOf(
+                "template" to listOf(LIB_TEMPLATE),
+                "template" to listOf(LEAF_TEMPLATE),
+                "pipeline" to listOf(CHILD),
+                "pipeline" to listOf(PARENT),
+            ),
             appliedSteps(applied),
         )
 
@@ -229,7 +234,10 @@ class PromotionTwoDeploymentE2eTest {
             )
         assertEquals("4", row["rows"], "one accepted row per applied step")
         assertEquals("1", row["runs"], "the four steps of one press share its run id")
-        assertTrue(row["run"]!!.matches(Regex("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")), "a canonical run id: ${row["run"]}")
+        assertTrue(
+            row["run"]!!.matches(Regex("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")),
+            "a canonical run id: ${row["run"]}",
+        )
         assertEquals("t", row["dev"])
         assertEquals("t", row["fingerprinted"], "a fingerprint, not a key")
         assertEquals("f", row["leaked"], "the audit row carried the credential")
@@ -302,7 +310,16 @@ class PromotionTwoDeploymentE2eTest {
         val servletCookies = response.cookies().filterKeys { it != "dp_session" }
         assertTrue(servletCookies.isNotEmpty(), "the press's session cookie: ${response.cookies().keys}")
         val fresh =
-            given().port(portDev).asSession(adminSession()).`when`().get(location).then().statusCode(200).extract().body().asString()
+            given()
+                .port(portDev)
+                .asSession(adminSession())
+                .`when`()
+                .get(location)
+                .then()
+                .statusCode(200)
+                .extract()
+                .body()
+                .asString()
         assertTrue(!fresh.contains("data-promotion-result"), "a new session must not read another session's result")
         val same =
             given()
@@ -360,6 +377,7 @@ class PromotionTwoDeploymentE2eTest {
 
     @Test
     @Order(45)
+    @Suppress("LongMethod") // two hand-built steps and the target's database read after each; splitting re-seeds both servers
     fun `a step is one transaction - two untied pipelines in one arm are malformed, and a refused step stores none of its releases`() {
         // #523 (R7, O17): the transaction is the STEP. The sender's planner would never write these steps, so they are
         // hand-built and pushed RAW — the receiver's own rules are what is under test.
@@ -381,19 +399,39 @@ class PromotionTwoDeploymentE2eTest {
         val malformed = pushTo(portUat, key = SERVER_KEY, body = untied)
         assertEquals(400, malformed.statusCode(), "two untied objects in one step: ${malformed.body()}")
         assertEquals("pipeline.promotion.step_malformed", errorCodeOf(malformed))
-        assertEquals("objects_not_tied", mapper.readTree(malformed.body()).path("error").path("details").path("reason").asText())
+        assertEquals(
+            "objects_not_tied",
+            mapper
+                .readTree(malformed.body())
+                .path("error")
+                .path("details")
+                .path("reason")
+                .asText(),
+        )
         assertEquals(0, uatPipelineCount(TX_OK))
         assertEquals(0, uatPipelineCount(TX_BAD))
         assertEquals(before, uatRowCounts(), "uat changed despite a malformed step")
 
         // (b) two VALID steps. The first lands, and STAYS.
-        val first = pushTo(portUat, key = SERVER_KEY, body = stepBody("pipelines", listOf(devPipelinePayload(TX_OK, pins = "[${templatePin(LEAF_TEMPLATE)}]"))))
+        val first =
+            pushTo(
+                portUat,
+                key = SERVER_KEY,
+                body = stepBody("pipelines", listOf(devPipelinePayload(TX_OK, pins = "[${templatePin(LEAF_TEMPLATE)}]"))),
+            )
         assertEquals(200, first.statusCode(), "the first step: ${first.body()}")
         assertEquals(1, uatPipelineCount(TX_OK), "the first step is its own transaction: it stays")
 
         // The second: ONE object with two releases whose second fails its import (its template is not on uat).
         createPipelineOn(portDev, TX_TWO, dqlNode("read", DATASOURCE, LEAF_TEMPLATE))
-        bumpAndRelease(TX_TWO) { tree -> tree.set<com.fasterxml.jackson.databind.JsonNode>("nodes", mapper.valueToTree(listOf(dqlNode("read", DATASOURCE, TX_TEMPLATE)))) }
+        bumpAndRelease(
+            TX_TWO,
+        ) { tree ->
+            tree.set<com.fasterxml.jackson.databind.JsonNode>(
+                "nodes",
+                mapper.valueToTree(listOf(dqlNode("read", DATASOURCE, TX_TEMPLATE))),
+            )
+        }
         val afterFirst = uatRowCounts()
         val second =
             pushTo(
@@ -511,7 +549,10 @@ class PromotionTwoDeploymentE2eTest {
             {
                 assertEquals(
                     runId,
-                    uatJdbc.scalar("SELECT details_json->>'run_id' FROM audit_log WHERE event = 'auth.promotion.accepted' ORDER BY timestamp DESC LIMIT 1"),
+                    uatJdbc.scalar(
+                        "SELECT details_json->>'run_id' FROM audit_log WHERE event = 'auth.promotion.accepted'" +
+                            " ORDER BY timestamp DESC LIMIT 1",
+                    ),
                     "the accepted row carries the step's run id",
                 )
             },
@@ -555,7 +596,11 @@ class PromotionTwoDeploymentE2eTest {
         createTemplateOn(portDev, TPL_OTHER, "SELECT 3 AS n")
         val defaultBefore = uatWorkspaceTables(WORKSPACE_ID_TEXT)
         val response =
-            pushTo(portUat, key = key.plaintext, body = stepBody("templates", listOf(devTemplateEntry(TPL_OTHER)), workspace = OTHER_WORKSPACE))
+            pushTo(
+                portUat,
+                key = key.plaintext,
+                body = stepBody("templates", listOf(devTemplateEntry(TPL_OTHER)), workspace = OTHER_WORKSPACE),
+            )
         assertEquals(200, response.statusCode(), "a step for another workspace was refused: ${response.body()}")
         assertEquals(
             "1",
@@ -568,7 +613,8 @@ class PromotionTwoDeploymentE2eTest {
     /** Every pipeline and template row of one workspace of uat, with its versions, as one ordered digest. */
     private fun uatWorkspaceTables(workspaceId: String): String =
         uatJdbc.scalar(
-            "SELECT md5(COALESCE((SELECT string_agg(t::text, '|' ORDER BY t.id) FROM pipelines t WHERE workspace_id = '$workspaceId'), '')" +
+            "SELECT md5(COALESCE((SELECT string_agg(t::text, '|' ORDER BY t.id) FROM pipelines t" +
+                " WHERE workspace_id = '$workspaceId'), '')" +
                 " || COALESCE((SELECT string_agg(v::text, '|' ORDER BY v.pipeline_id, v.version) FROM pipeline_versions v" +
                 " JOIN pipelines p ON p.id = v.pipeline_id WHERE p.workspace_id = '$workspaceId'), '')" +
                 " || COALESCE((SELECT string_agg(t::text, '|' ORDER BY t.id) FROM templates t WHERE workspace_id = '$workspaceId'), '')" +
@@ -582,20 +628,23 @@ class PromotionTwoDeploymentE2eTest {
      */
     private fun devTemplateEntry(name: String): String {
         val data =
-            mapper.readTree(
-                given()
-                    .port(portDev)
-                    .asSession(adminSession())
-                    .`when`()
-                    .get("/api/v1/templates/$name")
-                    .then()
-                    .statusCode(200)
-                    .extract()
-                    .body()
-                    .asString(),
-            ).path("data")
+            mapper
+                .readTree(
+                    given()
+                        .port(portDev)
+                        .asSession(adminSession())
+                        .`when`()
+                        .get("/api/v1/templates/$name")
+                        .then()
+                        .statusCode(200)
+                        .extract()
+                        .body()
+                        .asString(),
+                ).path("data")
         val entry = mapper.createObjectNode()
-        TEMPLATE_ENTRY_MEMBERS.forEach { member -> data.get(member)?.let { entry.set<com.fasterxml.jackson.databind.JsonNode>(member, it) } }
+        TEMPLATE_ENTRY_MEMBERS.forEach { member ->
+            data.get(member)?.let { entry.set<com.fasterxml.jackson.databind.JsonNode>(member, it) }
+        }
         if (!entry.has("schema_version")) entry.put("schema_version", 1)
         entry.putArray("pins")
         return mapper.writeValueAsString(entry)
@@ -928,11 +977,18 @@ class PromotionTwoDeploymentE2eTest {
         }
         stub.start()
         try {
-            val refused = withDevTargetAt("http://127.0.0.1:${stub.address.port}") { runCatching { promote(API_PIPELINE) }.exceptionOrNull() }
+            val refused =
+                withDevTargetAt("http://127.0.0.1:${stub.address.port}") { runCatching { promote(API_PIPELINE) }.exceptionOrNull() }
             val error = checkNotNull(refused) { "the promotion must be refused" }
             assertAll(
                 { assertEquals("pipeline.promotion.steps_unsupported", codeOf(error), "code; details=${detailsOf(error)}") },
-                { assertEquals(mapOf("required" to 1, "reported" to null), detailsOf(error), "the step level required and the one reported") },
+                {
+                    assertEquals(
+                        mapOf("required" to 1, "reported" to null),
+                        detailsOf(error),
+                        "the step level required and the one reported",
+                    )
+                },
                 { assertEquals(1, inventories.get(), "the press read the target's inventory exactly once") },
                 { assertEquals(0, pushes.get(), "nothing was sent") },
             )
@@ -1197,7 +1253,11 @@ class PromotionTwoDeploymentE2eTest {
         )
         mintOn(portUat, KN_NAME)
 
-        assertEndpointsBodyRefusedTwice(81, listOf("GET" to "$KHAND/get"), """{"path":"$KHAND/get","pipeline":"$KFREE","bindings":["$KN_NAME"]}""")
+        assertEndpointsBodyRefusedTwice(
+            81,
+            listOf("GET" to "$KHAND/get"),
+            """{"path":"$KHAND/get","pipeline":"$KFREE","bindings":["$KN_NAME"]}""",
+        )
     }
 
     /** #1153's exact POST entry with `grants`, under #523 §H: refused twice, nothing created. */
@@ -1235,7 +1295,11 @@ class PromotionTwoDeploymentE2eTest {
     fun `a thousand key names are refused like the entries without them - nothing created`() {
         val names = (1..THOUSAND).map { "n%04d".format(it) }
         val quoted = names.joinToString(",") { "'$it'" }
-        assertEquals("0", uatJdbc.scalar("SELECT count(*)::text FROM api_keys WHERE name IN ($quoted)"), "setup: uat holds none of the names")
+        assertEquals(
+            "0",
+            uatJdbc.scalar("SELECT count(*)::text FROM api_keys WHERE name IN ($quoted)"),
+            "setup: uat holds none of the names",
+        )
         val list = names.joinToString(",") { "\"$it\"" }
 
         assertEndpointsBodyRefusedTwice(
@@ -1320,7 +1384,16 @@ class PromotionTwoDeploymentE2eTest {
             { assertEquals(listOf(2, 1), requiredReported(unsupported), "with run_id: required 2, reported 1") },
             { assertEquals(before, afterOutdated, "as it is: uat's endpoint and binding tables as they were") },
             { assertEquals(before, afterUnsupported, "with run_id: uat's endpoint and binding tables as they were") },
-            { assertEquals(listOf("0"), routes.map { (method, path) -> uatRouteCount(path, method) }.distinct(), "no route created: $routes") },
+            {
+                assertEquals(
+                    listOf("0"),
+                    routes
+                        .map { (method, path) ->
+                            uatRouteCount(path, method)
+                        }.distinct(),
+                    "no route created: $routes",
+                )
+            },
             { assertEquals(accepted, uatAcceptedCount(), "no accepted audit row") },
         )
     }
@@ -1353,13 +1426,40 @@ class PromotionTwoDeploymentE2eTest {
         val after = uatEndpointTables()
         val steps = appliedSteps(tree)
         val counts = uatAcceptedEndpointCounts(tree["run_id"] as String)
-        val answers = routes.map { (method, path) -> call(probeKey(), method, path, if (method == "GET") null else "omit-${UUID.randomUUID()}") }
+        val answers =
+            routes.map { (method, path) ->
+                call(
+                    probeKey(),
+                    method,
+                    path,
+                    if (method ==
+                        "GET"
+                    ) {
+                        null
+                    } else {
+                        "omit-${UUID.randomUUID()}"
+                    },
+                )
+            }
         assertAll(
-            { assertTrue(steps.any { (family, names) -> family == "pipeline" && root in names }, "the pipeline's step is applied: $steps") },
+            {
+                assertTrue(
+                    steps.any { (family, names) ->
+                        family == "pipeline" && root in names
+                    },
+                    "the pipeline's step is applied: $steps",
+                )
+            },
             { assertTrue(steps.none { it.first == "api_endpoint" }, "no api_endpoint step: $steps") },
             { assertTrue(counts.isNotEmpty() && counts.all { it == "0" }, "every accepted row of the press shows endpoints 0: $counts") },
             { assertEquals(before, after, "uat's endpoint, endpoint-version and binding tables are byte-equal around the press") },
-            { assertEquals(routes.map { 404 }, answers.map { it.statusCode() }, "the routes do not answer on uat: ${answers.map { it.asString() }}") },
+            {
+                assertEquals(
+                    routes.map { 404 },
+                    answers.map { it.statusCode() },
+                    "the routes do not answer on uat: ${answers.map { it.asString() }}",
+                )
+            },
         )
         return tree
     }
@@ -1767,10 +1867,22 @@ class PromotionTwoDeploymentE2eTest {
             )
         val run =
             try {
-                method.invoke(service, WORKSPACE_ID, WORKSPACE, UUID.fromString(ADMIN_USER_ID), false, templates, parameterSets, pipelines, visualizations, dashboards)
+                method.invoke(
+                    service,
+                    WORKSPACE_ID,
+                    WORKSPACE,
+                    UUID.fromString(ADMIN_USER_ID),
+                    false,
+                    templates,
+                    parameterSets,
+                    pipelines,
+                    visualizations,
+                    dashboards,
+                )
             } catch (e: java.lang.reflect.InvocationTargetException) {
                 throw e.targetException
             }
+
         @Suppress("UNCHECKED_CAST")
         val tree = run.javaClass.getMethod("asTree").invoke(run) as Map<String, Any?>
         return tree + FAMILY_WORDS.associate { (key, wire) -> key to releasesOf(tree, wire) }
@@ -2287,7 +2399,8 @@ class PromotionTwoDeploymentE2eTest {
     ): String {
         val hash =
             devJdbc.scalar(
-                "SELECT v.body_hash FROM template_versions v JOIN templates t ON t.id = v.template_id WHERE t.name = '$name' AND v.version = $version",
+                "SELECT v.body_hash FROM template_versions v JOIN templates t ON t.id = v.template_id" +
+                    " WHERE t.name = '$name' AND v.version = $version",
             )
         return """{"family":"template","key":"$name","version":$version,"id":"$name","body_hash":"$hash"}"""
     }
@@ -2468,7 +2581,20 @@ class PromotionTwoDeploymentE2eTest {
 
         /** The members of the literal template step's entry, `pins` aside. */
         private val TEMPLATE_ENTRY_MEMBERS =
-            listOf("schema_version", "id", "engine", "type", "dialect", "display_name", "description", "body", "is_library", "version", "body_hash", "imports")
+            listOf(
+                "schema_version",
+                "id",
+                "engine",
+                "type",
+                "dialect",
+                "display_name",
+                "description",
+                "body",
+                "is_library",
+                "version",
+                "body_hash",
+                "imports",
+            )
 
         /** #523 Order 45 (b): one object with two releases, the second refused by the receiver. */
         private const val TX_TWO = "test/promo_e2e_tx_two"

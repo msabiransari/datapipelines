@@ -221,6 +221,7 @@ class SchedulePromoterPagingE2eTest {
 
         /** A connection to the suite's database: the source the stub reads its stored rows from (#523). */
         private fun connect(): java.sql.Connection = DriverManager.getConnection(postgres.jdbcUrl, postgres.username, postgres.password)
+
         private val redis get() = SharedE2e.redis
         private val oidc = OidcDiscoveryStub()
 

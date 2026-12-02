@@ -429,7 +429,12 @@ class ScheduledRunSurfacesE2eTest {
                 .create(InetSocketAddress("127.0.0.1", 0), 0)
                 .also { server ->
                     server.createContext("/api/v1/promotion/inventory") { exchange ->
-                        val body = PromotionStubInventory.document("acme", """"pipelines":[],"templates":[],"datasources":[]""", emptyList())
+                        val body =
+                            PromotionStubInventory.document(
+                                "acme",
+                                """"pipelines":[],"templates":[],"datasources":[]""",
+                                emptyList(),
+                            )
                         val bytes = body.toByteArray(Charsets.UTF_8)
                         exchange.responseHeaders.add("Content-Type", "application/json")
                         exchange.sendResponseHeaders(200, bytes.size.toLong())

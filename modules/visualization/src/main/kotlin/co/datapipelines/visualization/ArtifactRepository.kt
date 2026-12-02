@@ -338,7 +338,10 @@ open class ArtifactRepository<B : Any>(
         workspaceId: UUID,
         id: UUID,
     ): List<StoredReleaseVersion> =
-        jdbc.query(sql.storedReleases.releasesOfOne, mapOf("workspaceId" to workspaceId, "id" to id)) { rs, _ -> StoredReleaseSql.release(rs) }
+        jdbc.query(
+            sql.storedReleases.releasesOfOne,
+            mapOf("workspaceId" to workspaceId, "id" to id),
+        ) { rs, _ -> StoredReleaseSql.release(rs) }
 
     /** The hash the database would store for [body] — the import's recompute guard (versioning §9.2). */
     fun computeBodyHash(body: B): String =

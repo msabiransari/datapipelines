@@ -54,6 +54,7 @@ object PromotionStepShape {
     private val PIN_MEMBERS = listOf("family", "key", "version", "id", "body_hash")
 
     /** Rows 3 to 12, in that order; answers the readable step. */
+    @Suppress("ThrowsCount") // each row of the table of answers (§C) is its own refusal, tested in the table's order
     fun check(batch: PromotionWire.Batch): Step {
         val runId = batch.runId ?: throw senderOutdated()
         if (!canonicalUuid(runId)) throw malformed(REASON_RUN_ID_INVALID)
@@ -71,8 +72,7 @@ object PromotionStepShape {
     }
 
     /** True when [text] is the canonical text of a UUID (`UUID.fromString(x).toString() == x`). Never throws. */
-    fun canonicalUuid(text: String?): Boolean =
-        text != null && runCatching { UUID.fromString(text).toString() == text }.getOrDefault(false)
+    fun canonicalUuid(text: String?): Boolean = text != null && runCatching { UUID.fromString(text).toString() == text }.getOrDefault(false)
 
     /** `pipeline.promotion.sender_outdated` (row 3): no details. */
     fun senderOutdated(): ApiException =
@@ -105,6 +105,7 @@ object PromotionStepShape {
         )
 
     /** Rows 8, 9 and 10 for one entry. */
+    @Suppress("ThrowsCount") // each row of the table of answers (§C) is its own refusal, tested in the table's order
     private fun entryOf(
         arm: String,
         index: Int,
@@ -114,19 +115,22 @@ object PromotionStepShape {
         val node = raw as? ObjectNode
         val id = node?.get("id")?.takeIf { it.isTextual && it.asText().isNotEmpty() }?.asText()
         if (node == null || id == null) throw malformed(REASON_IDENTITY_MISSING, "arm" to arm, "path" to "$path.id")
-        val versionNode = node.get("version")
-        if (versionNode == null || !versionNode.isIntegralNumber || !versionNode.canConvertToInt() || versionNode.intValue() < 1) {
-            throw malformed(REASON_VERSION_MISSING, "arm" to arm, "path" to "$path.version")
-        }
+        val version =
+            node.get("version")?.takeIf { positiveInt(it) }?.intValue()
+                ?: throw malformed(REASON_VERSION_MISSING, "arm" to arm, "path" to "$path.version")
         val pinsNode = node.get("pins")
         if (pinsNode == null || !pinsNode.isArray) throw malformed(REASON_PINS_MISSING, "arm" to arm, "path" to "$path.pins")
         val pins = ArrayList<PlannedPin>()
         pinsNode.forEachIndexed { pinIndex, row -> pins += pinOf(arm, "$path.pins[$pinIndex]", row, pins) }
         val body = node.deepCopy().apply { remove("pins") }
-        return Entry(index, id, versionNode.intValue(), pins, body)
+        return Entry(index, id, version, pins, body)
     }
 
+    /** An integer of 1 or more that fits an `Int`. */
+    private fun positiveInt(node: JsonNode): Boolean = node.isIntegralNumber && node.canConvertToInt() && node.intValue() >= 1
+
     /** Row 10's rules for one `pins` row; [earlier] are the entry's rows before it. */
+    @Suppress("ThrowsCount") // each row of the table of answers (§C) is its own refusal, tested in the table's order
     private fun pinOf(
         arm: String,
         path: String,
@@ -148,7 +152,13 @@ object PromotionStepShape {
         val family =
             PromotionFamilies.RANKED.firstOrNull { it.wire == row.get("family").asText() } ?: throw invalid("$path.family")
         val pin =
-            PlannedPin(family, row.get("key").asText(), row.get("version").intValue(), row.get("id").asText(), row.get("body_hash").asText())
+            PlannedPin(
+                family,
+                row.get("key").asText(),
+                row.get("version").intValue(),
+                row.get("id").asText(),
+                row.get("body_hash").asText(),
+            )
         if (earlier.any { it.family == pin.family && it.key == pin.key && it.version == pin.version }) throw invalid(path)
         return pin
     }

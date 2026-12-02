@@ -1,7 +1,6 @@
 package co.datapipelines.config
 
 import co.datapipelines.web.config.DeploymentEnv
-import co.datapipelines.web.config.ReleaseDependencyProperties
 import jakarta.annotation.PostConstruct
 import org.slf4j.LoggerFactory
 import org.springframework.boot.context.properties.bind.Bindable
@@ -157,7 +156,7 @@ class ConfigValidator(
             checkBootstrapActorConfigured(snapshot, violations)
             checkReservedProviderNames(snapshot, violations)
             checkPromotionTarget(snapshot, violations)
-            checkPromotionPlanBounds(snapshot, violations)
+            PromotionPlanRules.checkPromotionPlanBounds(snapshot, violations)
             checkPromotionServerKeyDeprecated(snapshot, warnings)
             checkLocalAuth(snapshot, violations)
             checkExecutorConcurrencyAlias(snapshot, violations, warnings)
@@ -623,43 +622,6 @@ class ConfigValidator(
                     "datapipelines.deployment.promotion.target.base-url is set but " +
                     "datapipelines.deployment.promotion.target.server-key is not (§3.19): the target's pre-shared " +
                     "key is what authenticates the push, so every promotion would be refused. Set both, or neither."
-            }
-        }
-
-        /**
-         * §7 / §3.19 (#523, promotion-tree-walk R11) — the three keys of one press, each an integer in `1..` a ceiling this
-         * module's validation already has, referenced by name and never retyped: a plan is counted in the unit of
-         * `datapipelines.release.dependencies.max-versions` (distinct releases), and its two waits are bounded by the
-         * longest metadata wait that validation accepts. Raw strings, so a word is a NAMED violation.
-         */
-        private fun checkPromotionPlanBounds(
-            snapshot: ConfigSnapshot,
-            violations: MutableList<String>,
-        ) {
-            val bounds =
-                listOf(
-                    Triple(
-                        "datapipelines.deployment.promotion.max-plan-versions",
-                        snapshot.promotionMaxPlanVersions,
-                        ReleaseDependencyProperties.MAX_VERSIONS_CEILING,
-                    ),
-                    Triple(
-                        "datapipelines.deployment.promotion.plan-deadline-seconds",
-                        snapshot.promotionPlanDeadlineSeconds,
-                        ReleaseDependencyProperties.MAX_METADATA_TIMEOUT_SECONDS,
-                    ),
-                    Triple(
-                        "datapipelines.deployment.promotion.run-budget-seconds",
-                        snapshot.promotionRunBudgetSeconds,
-                        ReleaseDependencyProperties.MAX_METADATA_TIMEOUT_SECONDS,
-                    ),
-                )
-            bounds.forEach { (key, raw, max) ->
-                if (raw == null) return@forEach
-                val parsed = raw.trim().toIntOrNull()
-                if (parsed == null || parsed !in 1..max) {
-                    violations += "$key '$raw' is not an integer in 1..$max (§3.19)."
-                }
             }
         }
 

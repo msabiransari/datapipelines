@@ -670,6 +670,7 @@ class ArtifactStepImport<B : Any>(
      * R7.2, R7.4 (i) — one name per object: [names] (the step's entries of [id], in order) bear one name, the stored one when
      * [id] is stored, else a name no other artifact holds.
      */
+    @Suppress("ThrowsCount") // a rename inside the step, a rename of the stored row and a taken name are three distinct refusals
     fun checkStepName(
         workspaceId: UUID,
         id: UUID,
