@@ -66,12 +66,24 @@ class LintLimitsDocTest {
     private fun limitsSection(): List<String> = section(read(DEVELOPMENT), LIMITS_HEADING)
 
     private fun rows(): List<Row> =
-        limitsSection().mapNotNull { line ->
-            val cells = line.trim().removePrefix("|").removeSuffix("|").split("|").map { it.trim() }
-            val rule = cells.firstOrNull()?.let { BACKTICKED.matchEntire(it) }?.groupValues?.get(1)
-            val limit = cells.getOrNull(2)?.toIntOrNull()
-            if (line.startsWith("|") && cells.size >= ROW_CELLS && rule != null && limit != null) {
-                Row(rule, BACKTICKED.findAll(cells[1]).map { it.groupValues[1] }.toList(), limit, cells[3])
+        limitsSection().filter { it.startsWith("|") }.mapNotNull { line ->
+            val cells =
+                line
+                    .trim()
+                    .removePrefix("|")
+                    .removeSuffix("|")
+                    .split("|")
+                    .map { it.trim() }
+            val rule =
+                cells
+                    .firstOrNull()
+                    ?.let { BACKTICKED.matchEntire(it) }
+                    ?.groupValues
+                    ?.get(1)
+            val limit = cells.getOrNull(LIMIT_CELL)?.toIntOrNull()
+            val source = cells.getOrNull(SOURCE_CELL)
+            if (rule != null && limit != null && source != null) {
+                Row(rule, BACKTICKED.findAll(cells[SETTINGS_CELL]).map { it.groupValues[1] }.toList(), limit, source)
             } else {
                 null
             }
@@ -84,10 +96,17 @@ class LintLimitsDocTest {
             settings().mapNotNull { setting ->
                 val row = rows.firstOrNull { it.rule == setting.rule && setting.key in it.settings }
                 when {
-                    row == null -> "${setting.rule}: $DETEKT_CONFIG sets ${setting.key}=${setting.value}; the table has no row for it"
-                    row.limit != setting.value ->
+                    row == null -> {
+                        "${setting.rule}: $DETEKT_CONFIG sets ${setting.key}=${setting.value}; the table has no row for it"
+                    }
+
+                    row.limit != setting.value -> {
                         "${setting.rule}: $DETEKT_CONFIG sets ${setting.key}=${setting.value}; the table says ${row.limit}"
-                    else -> null
+                    }
+
+                    else -> {
+                        null
+                    }
                 }
             }
         assertEquals(emptyList<String>(), problems, "$DEVELOPMENT §10.0 disagrees with $DETEKT_CONFIG")
@@ -136,12 +155,19 @@ class LintLimitsDocTest {
         val numbers = rows().groupBy({ it.rule }, { it.limit })
         val pairs =
             section(read(AGENTS), AGENTS_HEADING).flatMap { line ->
-                BACKTICKED.findAll(line).mapNotNull { match ->
-                    val rule = match.groupValues[1]
-                    val allowed = numbers[rule] ?: return@mapNotNull null
-                    val written = FIRST_NUMBER.find(line, match.range.last + 1)?.groupValues?.get(1)?.toInt()
-                    Triple(rule, written, allowed)
-                }.toList()
+                BACKTICKED
+                    .findAll(line)
+                    .mapNotNull { match ->
+                        val rule = match.groupValues[1]
+                        val allowed = numbers[rule] ?: return@mapNotNull null
+                        val written =
+                            FIRST_NUMBER
+                                .find(line, match.range.last + 1)
+                                ?.groupValues
+                                ?.get(1)
+                                ?.toInt()
+                        Triple(rule, written, allowed)
+                    }.toList()
             }
         val problems =
             pairs.mapNotNull { (rule, written, allowed) ->
@@ -162,7 +188,9 @@ class LintLimitsDocTest {
         const val AGENTS_HEADING = "## Lint before the lane check"
         const val REREAD_COMMAND =
             "unzip -p \"\$(find ~/.gradle/caches/modules-2 -name 'detekt-core-<version>.jar' | head -1)\" default-detekt-config.yml"
-        const val ROW_CELLS = 4
+        const val SETTINGS_CELL = 1
+        const val LIMIT_CELL = 2
+        const val SOURCE_CELL = 3
         const val MIN_SETTINGS = 6
         const val MIN_ROWS = 10
         const val MIN_AGENTS_PAIRS = 6
