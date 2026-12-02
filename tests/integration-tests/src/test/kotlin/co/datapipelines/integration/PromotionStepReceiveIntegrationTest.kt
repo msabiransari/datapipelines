@@ -110,8 +110,13 @@ class PromotionStepReceiveIntegrationTest {
 
     @Test
     @Order(1)
-    @Suppress("LongMethod") // one named edit per row of the table of answers, in the table's order; a split orphans a row
     fun `A17 rows 3 to 12 - each one named edit of the literal pipeline step answers its own row, nothing written`() {
+        // Soft: each row's answer and its write-nothing check report; a row that fails hides no later row.
+        assertSoftly { rowsThreeToTwelve() }
+    }
+
+    @Suppress("LongMethod") // one named edit per row of the table of answers, in the table's order; a split orphans a row
+    private fun rowsThreeToTwelve() {
         // Row 3 — the edit: `run_id` removed.
         assertRow(edit { it.remove("run_id") }, SENDER_OUTDATED, 409, emptyMap())
         // Row 3 — the edit: `run_id` set to JSON null.
@@ -212,53 +217,59 @@ class PromotionStepReceiveIntegrationTest {
     @Test
     @Order(3)
     fun `the old sender - a real old-style batch and a new-style body without run_id - answers sender_outdated, nothing written`() {
-        // The real OLD-style batch: two pipelines and one unnumbered API, no `run_id`, entries without `pins`, and
-        // (after #1153) the API's `bindings` as an unknown member.
-        val old =
-            literal(PIPELINE_FILE).apply {
-                remove("run_id")
-                val one = (entry(this, 1).deepCopy()).apply { remove("pins") }
-                val two =
-                    one.deepCopy().apply {
-                        put("id", UUID.randomUUID().toString())
-                        put("name", "${pipelineName()}_other")
-                    }
-                putArray("pipelines").add(one).add(two)
-                putArray("endpoints").add(apiEntry().apply { putArray("bindings").add("a-key") })
-            }
-        assertRow(old, SENDER_OUTDATED, 409, emptyMap())
-        // The NEW-style body without a `run_id`: both literal files' entries, each with its `pins`, in ONE body with
-        // their two arms — valid and absent on the target.
-        val newStyle =
-            literal(PIPELINE_FILE).apply {
-                remove("run_id")
-                (this["templates"] as ArrayNode).add(templateEntry())
-            }
-        assertRow(newStyle, SENDER_OUTDATED, 409, emptyMap())
+        // Soft: each body's answer and its write-nothing check report; the first body failing hides neither the second nor the tables.
+        assertSoftly {
+            // The real OLD-style batch: two pipelines and one unnumbered API, no `run_id`, entries without `pins`, and
+            // (after #1153) the API's `bindings` as an unknown member.
+            val old =
+                literal(PIPELINE_FILE).apply {
+                    remove("run_id")
+                    val one = (entry(this, 1).deepCopy()).apply { remove("pins") }
+                    val two =
+                        one.deepCopy().apply {
+                            put("id", UUID.randomUUID().toString())
+                            put("name", "${pipelineName()}_other")
+                        }
+                    putArray("pipelines").add(one).add(two)
+                    putArray("endpoints").add(apiEntry().apply { putArray("bindings").add("a-key") })
+                }
+            assertRow(old, SENDER_OUTDATED, 409, emptyMap())
+            // The NEW-style body without a `run_id`: both literal files' entries, each with its `pins`, in ONE body with
+            // their two arms — valid and absent on the target.
+            val newStyle =
+                literal(PIPELINE_FILE).apply {
+                    remove("run_id")
+                    (this["templates"] as ArrayNode).add(templateEntry())
+                }
+            assertRow(newStyle, SENDER_OUTDATED, 409, emptyMap())
+        }
     }
 
     @Test
     @Order(4)
     fun `precedence on the pair (code, reason) - two arms without run_id is row 3, two arms naming an absent workspace is row 6`() {
-        // (ii) of PromotionReceiveStepShapeTest's combined fixtures: rows 3 and 6 both broken → row 3's pair.
-        val twoArmsNoRun =
-            edit {
-                it.remove("run_id")
-                (it["templates"] as ArrayNode).add(templateEntry())
+        // Soft: each body reports; a pair answered out of order hides neither the next body nor the control.
+        assertSoftly {
+            // (ii) of PromotionReceiveStepShapeTest's combined fixtures: rows 3 and 6 both broken → row 3's pair.
+            val twoArmsNoRun =
+                edit {
+                    it.remove("run_id")
+                    (it["templates"] as ArrayNode).add(templateEntry())
+                }
+            assertRow(twoArmsNoRun, SENDER_OUTDATED, 409, emptyMap())
+            // (iii): two arms naming a workspace this server does not have → row 6's pair, before the workspace is read.
+            val twoArmsNowhere =
+                edit {
+                    it.put("workspace", "nowhere_523")
+                    (it["templates"] as ArrayNode).add(templateEntry())
+                }
+            assertRow(twoArmsNowhere, STEP_MALFORMED, 400, mapOf("reason" to "two_arms", "arms" to listOf("templates", "pipelines")))
+            // ... and its control: the valid step naming that workspace gets the workspace's own refusal.
+            val (status, answer) = push(edit { it.put("workspace", "nowhere_523") })
+            withClue("the control reaches the workspace read: $answer") {
+                status shouldBe 404
+                answer["error"]?.get("code")?.asText() shouldBe "workspace.not_found"
             }
-        assertRow(twoArmsNoRun, SENDER_OUTDATED, 409, emptyMap())
-        // (iii): two arms naming a workspace this server does not have → row 6's pair, before the workspace is read.
-        val twoArmsNowhere =
-            edit {
-                it.put("workspace", "nowhere_523")
-                (it["templates"] as ArrayNode).add(templateEntry())
-            }
-        assertRow(twoArmsNowhere, STEP_MALFORMED, 400, mapOf("reason" to "two_arms", "arms" to listOf("templates", "pipelines")))
-        // ... and its control: the valid step naming that workspace gets the workspace's own refusal.
-        val (status, answer) = push(edit { it.put("workspace", "nowhere_523") })
-        withClue("the control reaches the workspace read: $answer") {
-            status shouldBe 404
-            answer["error"]["code"].asText() shouldBe "workspace.not_found"
         }
     }
 
@@ -2007,13 +2018,13 @@ class PromotionStepReceiveIntegrationTest {
         val (answered, answer) = push(body)
         withClue("$code ${details["reason"] ?: ""}: $answer") {
             answered shouldBe status
-            answer["error"]["code"].asText() shouldBe code
-            val got = answer["error"]["details"] ?: mapper.createObjectNode()
+            answer["error"]?.get("code")?.asText() shouldBe code
+            val got = answer["error"]?.get("details") ?: mapper.createObjectNode()
             for ((member, value) in details) {
                 val node = got[member]
                 when (value) {
-                    is List<*> -> node.map { it.asText() } shouldBe value
-                    is Int -> node.asInt() shouldBe value
+                    is List<*> -> node?.map { it.asText() } shouldBe value
+                    is Int -> node?.asInt() shouldBe value
                     else -> node?.asText() shouldBe value
                 }
             }
