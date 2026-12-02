@@ -1,5 +1,7 @@
 package co.datapipelines.integration
 
+import co.datapipelines.integration.E2eSession.asSession
+import co.datapipelines.integration.PromotionChainFixtures.Companion.WORKSPACE
 import co.datapipelines.integration.PromotionChainFixtures.Companion.WORKSPACE_ID
 import co.datapipelines.integration.PromotionChainFixtures.Companion.portOf
 import co.datapipelines.integration.PromotionChainFixtures.Family
@@ -20,20 +22,29 @@ import io.kotest.matchers.shouldNotBe
 import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldNotContain
 import io.kotest.matchers.string.shouldStartWith
+import io.restassured.RestAssured.given
 import org.junit.jupiter.api.AfterAll
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.MethodOrderer
 import org.junit.jupiter.api.Order
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestMethodOrder
 import org.junit.jupiter.api.assertAll
+import org.springframework.beans.factory.config.BeanPostProcessor
+import org.springframework.context.ApplicationContextInitializer
 import org.springframework.context.ConfigurableApplicationContext
 import org.testcontainers.containers.GenericContainer
 import java.sql.Connection
 import java.sql.DriverManager
+import java.time.Duration
 import java.util.UUID
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.locks.LockSupport
 
 /**
  * #523 §H — layer E2: the tree walk between two REAL servers in this JVM. `dev` (authoring on) is booted with a
@@ -865,6 +876,512 @@ class PromotionTreeWalkE2eTest {
         )
     }
 
+    // ------------------------------------------------------------------ E3: A10, the refused middle step and the four exits
+
+    @Test
+    @Order(100)
+    fun `A10 - a middle step refused at a DISCARDED 4 - lower steps stored, nothing after it, still serves, after the fix it completes`() {
+        val (low, mid, top) = seedA10()
+        val before = objectOnUat(mid)
+
+        val refused = pagePress(listOf("name" to top))
+        assertA10Refused(refused, low, mid, top, before)
+
+        purgeDiscardedOnUat(mid, 4)
+        val fixed = pagePress(listOf("name" to top))
+        assertAll(
+            { assertEquals("completed", checkNotNull(fixed.tree)["state"], "the press after the fix completes") },
+            {
+                assertEquals(
+                    listOf(Sent("pipeline", listOf(mid to 3, mid to 4, mid to 5)), Sent("pipeline", listOf(top to 1))),
+                    fixed.recorded.filter { it.isPush }.map(::sentOf),
+                )
+            },
+            { assertEquals(listOf(1, 2, 3, 4, 5), versions(uatJdbc, mid)) },
+            {
+                assertEquals(
+                    listOf(0, 1),
+                    listOf(fixed.cachedReads, fixed.followReads),
+                    "the complete exit: the next page load asks again",
+                )
+            },
+        )
+    }
+
+    /**
+     * A10's fixture: `low` (uat serves 1, dev released 2), `mid` (uat stores 1 and 2 and a DISCARDED 4, dev released 3, 4
+     * and 5 — 5 runs `low` 2) and `top` (runs `mid` 5): the plan is low 2, then mid 3, 4, 5, then top 1.
+     */
+    private fun seedA10(): Triple<String, String, String> {
+        val low = "test/w523/a10/low"
+        val mid = "test/w523/a10/mid"
+        val top = "test/w523/a10/top"
+        fixtures.pipeline(portDev, devJdbc, low, fixtures.calculator("2026-08-01"))
+        fixtures.pipeline(portDev, devJdbc, mid, fixtures.calculator("2026-08-02"))
+        fixtures.pipelineNext(portDev, devJdbc, mid, fixtures.calculator("2026-08-03"))
+        press(pipelines = listOf(low, mid))
+        fixtures.pipelineNext(portDev, devJdbc, low, fixtures.calculator("2026-08-04"))
+        fixtures.pipelineNext(portDev, devJdbc, mid, fixtures.calculator("2026-08-05"))
+        fixtures.pipelineNext(portDev, devJdbc, mid, fixtures.calculator("2026-08-06"))
+        fixtures.pipelineNext(portDev, devJdbc, mid, listOf(fixtures.runs(low, 2)))
+        fixtures.pipeline(portDev, devJdbc, top, listOf(fixtures.runs(mid, 5)))
+        discardedOnUat(mid, 4)
+        return Triple(low, mid, top)
+    }
+
+    /** The refused press of A10: the numbers, the record, the page's "still serves", uat's rows, and the refused exit. */
+    private fun assertA10Refused(
+        refused: PagePress,
+        low: String,
+        mid: String,
+        top: String,
+        before: String,
+    ) {
+        val tree = checkNotNull(refused.tree) { "the session held the run: ${refused.location}" }
+        val stopped = tree["stopped"] as Map<*, *>
+        assertAll(
+            { assertEquals("stopped", tree["state"], "the run stopped at the refused step") },
+            {
+                assertEquals(
+                    listOf(Sent("pipeline", listOf(low to 2)), Sent("pipeline", listOf(mid to 3, mid to 4, mid to 5))),
+                    refused.recorded.filter { it.isPush }.map(::sentOf),
+                    "the lower step, then the refused one",
+                )
+            },
+            {
+                assertTrue(
+                    refused.recorded.last().isPush,
+                    "no recorded request after the refused step: ${refused.recorded.map { it.path }}",
+                )
+            },
+            { assertEquals(PIPELINE_CONFLICT, ((stopped["refusal"] as Map<*, *>)["code"]), "the target's own code: $stopped") },
+            { assertEquals(listOf(3, 5, 1, 2), numbers(tree), "planned steps, planned releases, applied steps, remaining steps") },
+            { assertEquals(listOf(mid), (stopped["objects"] as List<*>).map { (it as Map<*, *>)["name"] }) },
+            { assertEquals(listOf(listOf(top)), notAttempted(tree), "the step after the refused one is not attempted") },
+            { refused.block shouldContain "still serves version 1; switch on the target when ready" },
+            { assertEquals(listOf(1, 2), versions(uatJdbc, low), "the lower step is stored") },
+            {
+                assertEquals(
+                    before,
+                    objectOnUat(mid),
+                    "the refused object's version rows, index row, pointer and audit count: 3 is NOT there",
+                )
+            },
+            {
+                assertEquals(
+                    listOf(0, 1),
+                    listOf(refused.cachedReads, refused.followReads),
+                    "the refused exit: the next page load asks again",
+                )
+            },
+        )
+    }
+
+    @Test
+    @Order(101)
+    fun `A10 - the target unreachable at the press - nothing sent, and the next page load asks for the inventory again`() {
+        val name = "test/w523/a10u/only"
+        fixtures.pipeline(portDev, devJdbc, name, fixtures.calculator("2026-08-07"))
+        val unreachable = pagePress(listOf("name" to name), beforePost = { relay.dropInventoryReads = true })
+        assertAll(
+            { assertEquals(TARGET_UNREACHABLE, unreachable.code, "the held refusal: ${unreachable.block}") },
+            { assertEquals(0, unreachable.pushes, "no push") },
+            {
+                assertTrue(
+                    unreachable.inventoryReads >= 1 && unreachable.recorded.none { it.forwarded },
+                    "every request of the press was an inventory read closed unanswered: ${unreachable.recorded.map { it.path }}",
+                )
+            },
+            { assertEquals(emptyList<Int>(), versions(uatJdbc, name)) },
+            {
+                assertEquals(
+                    listOf(0, 1),
+                    listOf(unreachable.cachedReads, unreachable.followReads),
+                    "the unreachable exit: the next page load asks again",
+                )
+            },
+        )
+    }
+
+    // ------------------------------------------------------------------ E3: A11, the three schedules of an unknown answer
+
+    @Test
+    @Order(110)
+    fun `A11 (1) - the reply dropped - unknown, no_answer, nothing later attempted, the plan without the step, no duplicate row`() {
+        val child = "test/w523/a11drop/child"
+        val parent = "test/w523/a11drop/parent"
+        fixtures.pipeline(portDev, devJdbc, child, fixtures.calculator("2026-08-08"))
+        fixtures.pipeline(portDev, devJdbc, parent, listOf(fixtures.runs(child, 1)))
+        val dropped =
+            try {
+                relay.dropNextPushAnswer = true
+                press(pipelines = listOf(parent))
+            } finally {
+                relay.dropNextPushAnswer = false
+            }
+        val stopped = dropped.tree["stopped"] as Map<*, *>
+        val next = dev().plan().pipelines.map { it.name }
+        assertAll(
+            { assertEquals("stopped", dropped.tree["state"]) },
+            { assertEquals(listOf("unknown", "no_answer"), listOf(stopped["kind"], stopped["reason"]), "the dropped reply: $stopped") },
+            { assertEquals(listOf(Sent("pipeline", listOf(child to 1))), dropped.sent, "nothing later attempted") },
+            { assertEquals(listOf(listOf(parent)), notAttempted(dropped.tree)) },
+            { assertEquals(listOf(1), versions(uatJdbc, child), "the receiver saved the step") },
+            { assertFalse(child in next, "the next plan is without the step: $next") },
+            { assertTrue(parent in next, "the step after it is still listed: $next") },
+        )
+        val again = press(pipelines = listOf(parent))
+        assertAll(
+            { assertEquals(listOf(Sent("pipeline", listOf(parent to 1))), again.sent, "the next press sends only the rest") },
+            { assertEquals(listOf(1), versions(uatJdbc, child), "no duplicate version row") },
+        )
+    }
+
+    @Test
+    @Order(111)
+    fun `A11 (2) - dev-short held past its 2 s - unknown and R6's sentence, still waiting, released, the step commits`() {
+        val on = shortServer()
+        val run =
+            holdGuardOnUat().use { hold ->
+                val pressed = heldPress(on, HELD_STORED, hold)
+                val stillWaiting = waiters(hold.pid)
+                assertUnknownPress(pressed)
+                assertTrue(stillWaiting >= 1, "a uat backend still waits on the row after the press answered")
+                checkNotNull(pressed.tree)["run_id"] as String
+            }
+        awaitUntil("uat's accepted audit row of run $run") { auditRows().any { it.path("run_id").asText() == run } }
+        assertAll(
+            { assertEquals(listOf(1), versions(uatJdbc, HELD_STORED), "the release is stored") },
+            { assertEquals(1, auditRows().count { it.path("run_id").asText() == run }, "one audit row") },
+            { assertEquals(listOf("not_newer", 1), notNewer(on, HELD_STORED), "the next plan is WITHOUT the step") },
+        )
+    }
+
+    @Test
+    @Order(112)
+    fun `A11 (3) - dev-short held until uat's own wait ends - one push, its busy answer given to nobody, uat unchanged`() {
+        val on = shortServer()
+        val before = uatTables()
+        val mark = on.relay.mark()
+        holdGuardOnUat().use { hold ->
+            val pressed = heldPress(on, HELD_BUSY, hold)
+            val forwarded = on.relay.pushes(mark)
+            assertEquals(1, forwarded.size, "the relay forwarded exactly ONE push for this press")
+            assertUnknownPress(pressed)
+            awaitUntil("the receiver's guard gave up its wait on the held row") { waiters(hold.pid) == 0 }
+            awaitUntil("the relay recorded the receiver's answer") { forwarded.single().status != null }
+            val answer = mapper.readTree(forwarded.single().answer)
+            assertAll(
+                { assertEquals(HTTP_CONFLICT, forwarded.single().status) },
+                { assertEquals(RELEASE_BUSY, answer.path("error").path("code").asText(), "the receiver's own answer: $answer") },
+                {
+                    assertEquals(
+                        UAT_LOCK_WAIT_SECONDS,
+                        answer
+                            .path("error")
+                            .path("details")
+                            .path("lock_wait_seconds")
+                            .asInt(),
+                    )
+                },
+            )
+            val run = checkNotNull(pressed.tree)["run_id"] as String
+            hold.close()
+            assertAll(
+                { assertEquals(before, uatTables(), "uat's tables are byte-equal") },
+                { assertEquals(0, auditRows().count { it.path("run_id").asText() == run }, "no audit row") },
+                {
+                    assertEquals(
+                        listOf(Sent("pipeline", listOf(HELD_BUSY to 1))),
+                        press(pipelines = listOf(HELD_BUSY), on = on).sent,
+                        "the next plan is WITH the step",
+                    )
+                },
+            )
+        }
+    }
+
+    // ------------------------------------------------------------------ E3: A13 case 5, A14 and A22 on dev-small
+
+    @Test
+    @Order(120)
+    fun `A13 case 5 - a root over max-plan-versions - refused with the ways on, its dependency first, then exactly the rest`() {
+        val dep = "test/w523/a135/dep"
+        val root = "test/w523/a135/root"
+        fixtures.pipeline(portDev, devJdbc, dep, fixtures.calculator("2026-08-09"))
+        fixtures.pipelineNext(portDev, devJdbc, dep, fixtures.calculator("2026-08-10"))
+        fixtures.pipelineNext(portDev, devJdbc, dep, fixtures.calculator("2026-08-11"))
+        fixtures.pipeline(portDev, devJdbc, root, listOf(fixtures.runs(dep, 3)))
+        fixtures.pipelineNext(portDev, devJdbc, root, listOf(fixtures.runs(dep, 3, id = "run_dep_again")))
+        val on = smallServer()
+        val mark = relay.mark()
+        val refused = runCatching { on.sender.promote(pipelines = listOf(root)) }.exceptionOrNull()
+        assertTrue(refused is Refused, "five releases over a limit of $SMALL_MAX_PLAN_VERSIONS are refused: $refused")
+        refused as Refused
+        val details = refused.details as Map<*, *>
+        assertAll(
+            { assertEquals(PLAN_LIMIT, refused.code) },
+            { assertEquals(listOf("max_plan_versions", SMALL_MAX_PLAN_VERSIONS), listOf(details["limit"], details["maximum"])) },
+            { PLAN_LIMIT_WAYS.forEach { way -> refused.message.orEmpty() shouldContain way } },
+            { assertEquals(0, relay.pushes(mark).size, "nothing was sent") },
+        )
+        val first = press(pipelines = listOf(dep), on = on)
+        val rest = press(pipelines = listOf(root), on = on)
+        assertAll(
+            { assertEquals(listOf(Sent("pipeline", listOf(dep to 1, dep to 2, dep to 3))), first.sent, "the dependency's steps") },
+            { assertEquals(listOf(Sent("pipeline", listOf(root to 1, root to 2))), rest.sent, "the root's press sends exactly the rest") },
+        )
+    }
+
+    @Test
+    @Order(130)
+    fun `A14 - the smallest budget - the held step finishes, none starts after it, the next press continues, the page asks again`() {
+        val child = "test/w523/a14/child"
+        val parent = "test/w523/a14/parent"
+        fixtures.pipeline(portDev, devJdbc, child, fixtures.calculator("2026-08-12"))
+        fixtures.pipeline(portDev, devJdbc, parent, listOf(fixtures.runs(child, 1)))
+        val on = smallServer()
+        val paused = pastTheBudget { pagePress(listOf("name" to parent), on) }
+        val tree = checkNotNull(paused.tree) { "the session held the run" }
+        assertAll(
+            { assertEquals("paused", tree["state"], "no step starts after the budget") },
+            { assertEquals(listOf(Sent("pipeline", listOf(child to 1))), paused.recorded.filter { it.isPush }.map(::sentOf)) },
+            { assertEquals(listOf(2, 2, 1, 1), numbers(tree), "planned steps, planned releases, applied steps, remaining steps") },
+            { assertEquals(listOf(listOf(parent)), notAttempted(tree)) },
+            { assertEquals(listOf(1), versions(uatJdbc, child), "the held step finished") },
+            {
+                assertEquals(
+                    listOf(0, 1),
+                    listOf(paused.cachedReads, paused.followReads),
+                    "the paused exit: the next page load asks again",
+                )
+            },
+        )
+        val next = press(pipelines = listOf(parent), on = on)
+        assertAll(
+            { assertEquals("completed", next.tree["state"]) },
+            { assertEquals(listOf(Sent("pipeline", listOf(parent to 1))), next.sent, "the next press continues") },
+        )
+    }
+
+    @Test
+    @Order(140)
+    fun `A22 - paused after a dashboard's pipeline - the promoter still sees the dashboard, ticked it completes, a lone chart is a row`() {
+        val root = "test/w523/a22"
+        fixtures.template(portDev, "$root/read.sql")
+        fixtures.pipeline(portDev, devJdbc, "$root/source", listOf(fixtures.reader(DATASOURCE, "$root/read.sql", 1)))
+        fixtures.visualization(portDev, devJdbc, "$root/chart")
+        fixtures.visualization(portDev, devJdbc, "$root/lone")
+        fixtures.dashboard(portDev, "$root/dash", "$root/source", 1, listOf("$root/chart"))
+        press(templates = listOf("$root/read.sql"))
+        val on = smallServer()
+        val paused = pastTheBudget { press(dashboards = listOf("$root/dash"), on = on) }
+        assertAll(
+            { assertEquals("paused", paused.tree["state"]) },
+            { assertEquals(listOf(Sent("pipeline", listOf("$root/source" to 1))), paused.sent, "paused after the dashboard's pipeline") },
+        )
+        seedPromoterOnDev()
+        val listing = on.sender.plan()
+        assertAll(
+            { assertTrue("$root/dash" in listing.dashboards.map { it.name }, "the lens service still lists the dashboard") },
+            { assertTrue("$root/dash" in promoterNames(on.port, "/api/v1/dashboards"), "the promoter still sees the dashboard") },
+            { assertFalse("$root/source" in listing.pipelines.map { it.name }, "the pipeline that arrived is not a row") },
+            { assertTrue("$root/lone" in listing.visualizations.map { it.name }, "a chart no dashboard pins is a row") },
+            { assertTrue("$root/lone" in promoterNames(on.port, "/api/v1/visualizations"), "the promoter sees the unpinned chart") },
+        )
+        val ticked = press(dashboards = listOf("$root/dash"))
+        assertAll(
+            { assertEquals("completed", ticked.tree["state"], "ticked, the press completes") },
+            {
+                assertEquals(
+                    listOf(Sent("visualization", listOf("$root/chart" to 1)), Sent("dashboard", listOf("$root/dash" to 1))),
+                    ticked.sent,
+                )
+            },
+        )
+    }
+
+    // ------------------------------------------------------------------ E3's helpers
+
+    /** `planned_steps`, `planned_releases`, the applied steps and `remaining_steps` of a run's tree. */
+    private fun numbers(tree: Map<String, Any?>): List<Int> =
+        listOf(
+            tree["planned_steps"] as Int,
+            tree["planned_releases"] as Int,
+            (tree["applied"] as List<*>).size,
+            tree["remaining_steps"] as Int,
+        )
+
+    /** The names of each not-attempted step's objects, step by step. */
+    private fun notAttempted(tree: Map<String, Any?>): List<List<Any?>> =
+        (tree["not_attempted"] as List<*>).map { step -> ((step as Map<*, *>)["objects"] as List<*>).map { (it as Map<*, *>)["name"] } }
+
+    /**
+     * One object on uat as bytes: its version rows, its index row with the pointer, and the count of the accepted audit
+     * rows that name it (a lower step's own audit row names other objects).
+     */
+    private fun objectOnUat(name: String): String {
+        val id = uatJdbc.scalar("SELECT id::text FROM pipelines WHERE name = '$name'")
+        val versionRows =
+            uatJdbc.scalar(
+                "SELECT coalesce(string_agg(v::text, '|' ORDER BY v.version), '') FROM pipeline_versions v WHERE v.pipeline_id = '$id'",
+            )
+        val audited = auditRows().count { row -> row.path("objects").any { it.path("id").asText() == id } }
+        return versionRows + "#" + registryRow(uatJdbc, name) + "#" + audited
+    }
+
+    /**
+     * REPOSITORY FIXTURE — a receiver has no discard route (authoring off): dev's release [version] of [name] is copied to
+     * uat's `pipeline_versions` as a DISCARDED row, every other column as dev stores it (the record's DISCARDED 4).
+     */
+    private fun discardedOnUat(
+        name: String,
+        version: Int,
+    ) {
+        val row =
+            mapper.readTree(
+                devJdbc.scalar(
+                    "SELECT row_to_json(v)::text FROM pipeline_versions v JOIN pipelines p ON p.id = v.pipeline_id " +
+                        "WHERE p.name = '$name' AND v.version = $version",
+                ),
+            ) as ObjectNode
+        insertJson(uatJdbc, "pipeline_versions", row.put("status", "DISCARDED").put("discarded_at", "2026-12-02T00:00:00Z"))
+    }
+
+    /** REPOSITORY FIXTURE — A10's fix: the DISCARDED row purged on uat, which no route on a receiver does. */
+    private fun purgeDiscardedOnUat(
+        name: String,
+        version: Int,
+    ) = uatJdbc.execute(
+        "DELETE FROM pipeline_versions WHERE status = 'DISCARDED' AND version = $version " +
+            "AND pipeline_id = (SELECT id FROM pipelines WHERE name = '$name')",
+    )
+
+    /**
+     * A page press on [on] of the pipeline [name] while [hold] keeps uat's workspace row: FIRST a uat backend is seen
+     * waiting on the row (the request reached the receiver's guard; a press that never reached uat fails here and cannot
+     * pass as "nobody waits"), then the press is awaited — it answers by itself after dev-short's 2 s.
+     */
+    private fun heldPress(
+        on: Server,
+        name: String,
+        hold: GuardHold,
+    ): PagePress {
+        val press = CompletableFuture.supplyAsync { pagePress(listOf("name" to name), on) }
+        awaitUntil("a uat backend waits on the held row") {
+            check(!press.isDone) { "the press answered before any backend waited on the held row" }
+            waiters(hold.pid) >= 1
+        }
+        return press.get(HOLD_BOUND_SECONDS, TimeUnit.SECONDS)
+    }
+
+    /**
+     * The next press of [name] on [on], which plans from a fresh inventory (the page's listing is the 60 s cache, and the
+     * redirect's page load refilled it while the receiver still waited): refused before any push, its one offender's
+     * category and `target_version`.
+     */
+    private fun notNewer(
+        on: Server,
+        name: String,
+    ): List<Any?> {
+        val mark = on.relay.mark()
+        val refused = runCatching { on.sender.promote(pipelines = listOf(name)) }.exceptionOrNull()
+        check(refused is Refused) { "the press of $name was not refused: $refused" }
+        check(on.relay.pushes(mark).isEmpty()) { "the refused press pushed" }
+        val offender = ((refused.details as Map<*, *>)["offenders"] as List<*>).single() as Map<*, *>
+        return listOf(offender["category"], offender["target_version"])
+    }
+
+    /** R6 on the run and on the page: `unknown`, `no_answer`, the two sentences, never "cannot be delivered". */
+    private fun assertUnknownPress(pressed: PagePress) {
+        val stopped = checkNotNull(pressed.tree)["stopped"] as Map<*, *>
+        val page = unescape(pressed.block)
+        assertAll(
+            { assertEquals(listOf("unknown", "no_answer"), listOf(stopped["kind"], stopped["reason"]), "the wait ended: $stopped") },
+            { pressed.block shouldContain """data-kind="unknown"""" },
+            { page shouldContain R6_UNKNOWN },
+            { page shouldContain R6_UNKNOWN_EXTRA },
+            { page shouldNotContain "cannot be delivered" },
+        )
+    }
+
+    /**
+     * Runs [press] with the relay holding the FIRST push's answer (the receiver has answered) until the run budget has
+     * passed: the budget opened when planning ended, before that push was sent, so it has passed once the test's own clock
+     * reads the moment the answer was held plus the budget. The latch is released in a `finally`, at most 30 s.
+     */
+    private fun <T> pastTheBudget(press: () -> T): T {
+        val release = CountDownLatch(1)
+        val held = CountDownLatch(1)
+        relay.held = held
+        relay.hold = release
+        try {
+            val running = CompletableFuture.supplyAsync(press)
+            check(held.await(HOLD_BOUND_SECONDS, TimeUnit.SECONDS)) { "the first step's answer never reached the relay" }
+            val budgetEnd = System.nanoTime() + TimeUnit.SECONDS.toNanos(SMALLEST_BUDGET_SECONDS.toLong())
+            while (System.nanoTime() < budgetEnd) LockSupport.parkNanos(budgetEnd - System.nanoTime())
+            release.countDown()
+            return running.get(HOLD_BOUND_SECONDS, TimeUnit.SECONDS)
+        } finally {
+            relay.hold = null
+            relay.held = null
+            release.countDown()
+        }
+    }
+
+    /** At most 30 s for [condition], read every 25 ms; [what] names it when it never holds. */
+    private fun awaitUntil(
+        what: String,
+        condition: () -> Boolean,
+    ) {
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(HOLD_BOUND_SECONDS)
+        while (!condition()) {
+            check(System.nanoTime() < deadline) { "not within $HOLD_BOUND_SECONDS s: $what" }
+            Thread.sleep(PROBE_INTERVAL_MS)
+        }
+    }
+
+    /** REPOSITORY FIXTURE — a promoter member of dev's workspace, as `PromotionSenderIntegrationTest.seedMembers` makes one. */
+    private fun seedPromoterOnDev() {
+        devJdbc.execute(
+            "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES " +
+                "('$PROMOTER_ID', '$PROMOTER_EMAIL', 'promoter', 'test', '$PROMOTER_EMAIL', TRUE, FALSE) ON CONFLICT DO NOTHING",
+        )
+        devJdbc.execute(
+            "INSERT INTO workspace_members (workspace_id, user_id, role) VALUES ('$WORKSPACE_ID', '$PROMOTER_ID', 'promoter') " +
+                "ON CONFLICT DO NOTHING",
+        )
+    }
+
+    /** One family's REST list as the promoter: the names on it (the lens's surface, `PromoterLensSweepTest`'s read). */
+    private fun promoterNames(
+        port: Int,
+        route: String,
+    ): List<String> {
+        val body =
+            given()
+                .port(port)
+                .asSession(E2eSession.jwt(SECRET, PROMOTER_ID, PROMOTER_EMAIL, workspace = WORKSPACE))
+                .get("$route?limit=200")
+        withClue("$route as the promoter: ${body.asString().take(EXCERPT)}") { body.statusCode shouldBe HTTP_OK }
+        return mapper
+            .readTree(body.asString())
+            .path("data")
+            .path("items")
+            .map { it.path("name").asText() }
+    }
+
+    /** One sender and the relay it presses through. */
+    internal class Server(
+        val context: ConfigurableApplicationContext,
+        val relay: PromotionRecordingRelay,
+    ) {
+        val port: Int get() = portOf(context)
+        val sender: Sender get() = Sender(context)
+    }
+
+    private fun devServer() = Server(checkNotNull(dev), relay)
+
     // ------------------------------------------------------------------ the press and the record
 
     /** One recorded step: its family and its entries (name, number), in the body's order. */
@@ -888,16 +1405,17 @@ class PromotionTreeWalkE2eTest {
         pipelines: List<String> = emptyList(),
         visualizations: List<String> = emptyList(),
         dashboards: List<String> = emptyList(),
+        on: Server = devServer(),
     ): Press {
-        val mark = relay.mark()
+        val mark = on.relay.mark()
         val tree =
             try {
-                dev().promote(templates, pipelines, sets, visualizations, dashboards)
+                on.sender.promote(templates, pipelines, sets, visualizations, dashboards)
             } catch (e: Refused) {
                 throw AssertionError("the press was refused: ${e.message}", e)
             }
-        val pushes = relay.pushes(mark)
-        return Press(tree, pushes.map(::sentOf), pushes, relay.inventoryReads(mark))
+        val pushes = on.relay.pushes(mark)
+        return Press(tree, pushes.map(::sentOf), pushes, on.relay.inventoryReads(mark))
     }
 
     /** A press whose run the target stops: a run like any other (the stop is in its tree), never a throw. */
@@ -1010,7 +1528,34 @@ class PromotionTreeWalkE2eTest {
      * releases the hold in a `finally`. The waiters are counted as `PromotionStepReceiveIntegrationTest.withGuardHeld`
      * counts them (directly or behind another waiter), from a fresh connection, at most 30 s.
      */
-    private fun <T> withGuardHeldOnUat(body: (waitFor: (Int, List<CompletableFuture<*>>) -> Unit) -> T): T {
+    private fun <T> withGuardHeldOnUat(body: (waitFor: (Int, List<CompletableFuture<*>>) -> Unit) -> T): T =
+        holdGuardOnUat().use { hold ->
+            body { count, sends ->
+                val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(HOLD_BOUND_SECONDS)
+                while (waiters(hold.pid) < count) {
+                    check(
+                        sends.none { it.isDone },
+                    ) { "a press answered without waiting on the held row: ${sends.filter { it.isDone }.map { it.join() }}" }
+                    check(System.nanoTime() < deadline) { "fewer than $count backends ever waited on the held row" }
+                    Thread.sleep(PROBE_INTERVAL_MS)
+                }
+            }
+        }
+
+    /** uat's workspace row held on the test's own connection ([pid] is its backend); [close] releases it, once. */
+    class GuardHold(
+        private val holder: Connection,
+        val pid: Int,
+    ) : AutoCloseable {
+        override fun close() {
+            if (holder.isClosed) return
+            holder.rollback()
+            holder.close()
+        }
+    }
+
+    /** Takes the hold of `PromotionTwoDeploymentE2eTest` Order 46 on uat; the caller releases it with `use` (a `finally`). */
+    private fun holdGuardOnUat(): GuardHold {
         val holder: Connection = DriverManager.getConnection(dbUat.jdbcUrl, dbUat.username, dbUat.password)
         try {
             holder.autoCommit = false
@@ -1019,25 +1564,16 @@ class PromotionTreeWalkE2eTest {
                 ps.execute()
             }
             val pid =
-                holder.createStatement().use { s ->
-                    s.executeQuery("SELECT pg_backend_pid()").use {
+                holder.createStatement().use { statement ->
+                    statement.executeQuery("SELECT pg_backend_pid()").use {
                         it.next()
                         it.getInt(1)
                     }
                 }
-            return body { count, sends ->
-                val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(HOLD_BOUND_SECONDS)
-                while (waiters(pid) < count) {
-                    check(
-                        sends.none { it.isDone },
-                    ) { "a press answered without waiting on the held row: ${sends.filter { it.isDone }.map { it.join() }}" }
-                    check(System.nanoTime() < deadline) { "fewer than $count backends ever waited on the held row" }
-                    Thread.sleep(PROBE_INTERVAL_MS)
-                }
-            }
-        } finally {
-            holder.rollback()
+            return GuardHold(holder, pid)
+        } catch (failed: java.sql.SQLException) {
             holder.close()
+            throw failed
         }
     }
 
@@ -1195,11 +1731,20 @@ class PromotionTreeWalkE2eTest {
     }
 
     /** A press through the page as a user makes it, and the held block the redirect shows. */
+    @Suppress("LongParameterList") // what one page press shows: the page, the session's held run and four relay counts
     class PagePress(
         val location: String,
         val block: String,
         val inventoryReads: Int,
         val pushes: Int,
+        /** The run the session held for the redirect (§C's tree), read before the redirect took it; null for a refusal. */
+        val tree: Map<String, Any?>? = null,
+        /** The relay's record of the press itself, read when the POST answered: nothing after it is the press's. */
+        val recorded: List<PromotionRecordingRelay.Exchange> = emptyList(),
+        /** Inventory GETs of a reload made BEFORE the press, while the cache held the first load's answer: the floor. */
+        val cachedReads: Int = 0,
+        /** Inventory GETs of the redirect's page load, the first after the press's exit. */
+        val followReads: Int = 0,
     ) {
         val state: String get() =
             STATE
@@ -1230,19 +1775,69 @@ class PromotionTreeWalkE2eTest {
      * relay is marked, the form is POSTed, the relay's counts are read BEFORE the redirect is followed, then the redirect
      * is followed with the servlet's cookie and the held result block is cut out.
      */
-    private fun pagePress(form: List<Pair<String, String>>): PagePress {
-        fixtures.page(portDev, "/promotion", emptyList())
-        val mark = relay.mark()
-        val response = fixtures.postForm(portDev, "/promotion/promote", form)
-        val reads = relay.inventoryReads(mark)
-        val pushes = relay.pushes(mark).size
+    private fun pagePress(
+        form: List<Pair<String, String>>,
+        on: Server = devServer(),
+        beforePost: () -> Unit = {},
+    ): PagePress {
+        fixtures.page(on.port, "/promotion", emptyList())
+        val warm = on.relay.mark()
+        fixtures.page(on.port, "/promotion", emptyList())
+        val cachedReads = on.relay.inventoryReads(warm)
+        beforePost()
+        val mark = on.relay.mark()
+        val response =
+            try {
+                fixtures.postForm(on.port, "/promotion/promote", form)
+            } finally {
+                on.relay.dropInventoryReads = false
+            }
+        val recorded = on.relay.since(mark)
         withClue("the press answers a redirect: ${response.body()}") { response.statusCode() shouldBe HTTP_FOUND }
         val location = response.headers().firstValue("Location").orElse("")
-        val html = fixtures.page(portDev, location, response.headers().allValues("Set-Cookie").map { it.substringBefore(';') })
+        val cookies = response.headers().allValues("Set-Cookie").map { it.substringBefore(';') }
+        val tree = heldTree(on.context, cookies)
+        val follow = on.relay.mark()
+        val html = fixtures.page(on.port, location, cookies)
+        val followReads = on.relay.inventoryReads(follow)
         val marker = html.indexOf("data-promotion-result")
         withClue("the held result block ($location)") { marker shouldNotBe -1 }
         val start = html.lastIndexOf("<section", marker)
-        return PagePress(location, html.substring(start, html.indexOf("</section>", start) + "</section>".length), reads, pushes)
+        return PagePress(
+            location,
+            html.substring(start, html.indexOf("</section>", start) + "</section>".length),
+            recorded.count { it.isInventoryRead },
+            recorded.count { it.isPush },
+            tree,
+            recorded,
+            cachedReads,
+            followReads,
+        )
+    }
+
+    /**
+     * The run [PromotionRunFlash] held in the servlet session named by [cookies] (Tomcat's in-memory session, no session
+     * store is configured), read by reflection BEFORE the redirect's page load takes it: the page renders the run, it does
+     * not print `reason`. Null when the session holds a refusal, or no session was made.
+     */
+    @Suppress("UNCHECKED_CAST")
+    private fun heldTree(
+        context: ConfigurableApplicationContext,
+        cookies: List<String>,
+    ): Map<String, Any?>? {
+        val server = context.javaClass.getMethod("getWebServer").invoke(context)
+        val tomcat = server.javaClass.getMethod("getTomcat").invoke(server)
+        val host = tomcat.javaClass.getMethod("getHost").invoke(tomcat)
+        val web = checkNotNull((host.javaClass.getMethod("findChildren").invoke(host) as Array<*>).single())
+        val manager = web.javaClass.getMethod("getManager").invoke(web)
+        val session =
+            cookies.firstNotNullOfOrNull { cookie ->
+                manager.javaClass.getMethod("findSession", String::class.java).invoke(manager, cookie.substringAfter('='))
+            } ?: return null
+        val http = session.javaClass.getMethod("getSession").invoke(session)
+        val entry = http.javaClass.getMethod("getAttribute", String::class.java).invoke(http, FLASH_KEY) ?: return null
+        val content = entry.javaClass.getMethod("getContent").invoke(entry)
+        return runCatching { content.javaClass.getMethod("getTree").invoke(content) as Map<String, Any?> }.getOrNull()
     }
 
     // ------------------------------------------------------------------ names and kits
@@ -1375,6 +1970,42 @@ class PromotionTreeWalkE2eTest {
         private const val TEMPLATE_CONFLICT = "template.version.conflict"
         private const val STEP_MALFORMED = "pipeline.promotion.step_malformed"
         private const val CANNOT_BE_ORDERED = "pipeline.promotion.cannot_be_ordered"
+        private const val PIPELINE_CONFLICT = "pipeline.import.version_conflict"
+        private const val TARGET_UNREACHABLE = "pipeline.promotion.target_unreachable"
+        private const val PLAN_LIMIT = "pipeline.promotion.plan_limit_exceeded"
+        private const val RELEASE_BUSY = "pipeline.release.busy"
+
+        /** `PromotionRunFlash.SESSION_KEY`: where the servlet session holds a press's run for its redirect. */
+        private const val FLASH_KEY = "dp.promotion.run.flash"
+
+        /** R6's two sentences of an unknown step (`PromotionMessages.UNKNOWN`, `UNKNOWN_EXTRA`), as the page renders them. */
+        private const val R6_UNKNOWN = "unknown: the target may or may not have saved it; press Promote again"
+        private const val R6_UNKNOWN_EXTRA =
+            "if this step is unknown again and still listed, it takes longer than this server waits; " +
+                "see the deferred item \"Splitting ONE step to fit the target's body cap or its 120 s\" (promotion-tree-walk §10)"
+
+        /** The three ways on of `PromotionMessages.planLimit`. */
+        private val PLAN_LIMIT_WAYS =
+            listOf(
+                "tick fewer objects",
+                "promote something it uses first",
+                "an operator of this server raises the key",
+            )
+
+        /** dev-small (A13 case 5, A14, A22): a plan of five releases is over its limit, and the smallest whole budget. */
+        private const val SMALL_MAX_PLAN_VERSIONS = 4
+        private const val SMALLEST_BUDGET_SECONDS = 1
+
+        /** dev-short (A11 (2), (3)): its client's wait for an answer, and today's connect wait, unchanged. */
+        private const val SHORT_WAIT_SECONDS = 2L
+        private const val CONNECT_WAIT_SECONDS = 10L
+        private const val CLIENT_CLASS = "co.datapipelines.web.pipelines.PromotionTargetClient"
+        private const val CLIENT_PARAMETERS = 6
+        private const val HELD_STORED = "test/w523/a11held/stored"
+        private const val HELD_BUSY = "test/w523/a11held/busy"
+
+        private const val PROMOTER_ID = "5e000000-0000-0000-0000-000000000523"
+        private const val PROMOTER_EMAIL = "promoter@tree523.test"
 
         /** A hash no release has: uat's "other content" at a number. */
         private val OTHER_HASH = "0".repeat(64)
@@ -1453,6 +2084,99 @@ class PromotionTreeWalkE2eTest {
         private lateinit var uatJdbc: Jdbc
         private lateinit var devJdbc: Jdbc
 
+        private val dbShort = SharedE2e.scratchDatabase("promo523_tree_devshort")
+        private val redisShort: GenericContainer<*> = GenericContainer("redis:7-alpine").withExposedPorts(REDIS_PORT)
+        private var short: ConfigurableApplicationContext? = null
+        private var relayShort: PromotionRecordingRelay? = null
+        private var small: ConfigurableApplicationContext? = null
+
+        /**
+         * `dev-small`: a second sender over dev's database and Redis, through the same relay, booted with
+         * [SMALL_MAX_PLAN_VERSIONS] and [SMALLEST_BUDGET_SECONDS] (A13 case 5, A14, A22); booted on first use.
+         */
+        private fun smallServer(): Server {
+            val booted =
+                small ?: fixtures
+                    .boot(
+                        dbDev,
+                        redisDev.host,
+                        redisDev.getMappedPort(REDIS_PORT),
+                        name = "dev-small",
+                        authoring = true,
+                        extra =
+                            target(relay) +
+                                listOf(
+                                    "--datapipelines.deployment.promotion.max-plan-versions=$SMALL_MAX_PLAN_VERSIONS",
+                                    "--datapipelines.deployment.promotion.run-budget-seconds=$SMALLEST_BUDGET_SECONDS",
+                                ),
+                    ).also { small = it }
+            return Server(booted, relay)
+        }
+
+        /**
+         * `dev-short` (A11 (2), (3)): a sender booted the way dev is, over a database of its own with two released pipelines
+         * of its own, through a relay of its own to the same uat, with ONE bean replaced through the builder's
+         * `initializers` — its `PromotionTargetClient` waits [SHORT_WAIT_SECONDS] for an answer. Booted on first use.
+         */
+        private fun shortServer(): Server {
+            short?.let { return Server(it, checkNotNull(relayShort)) }
+            redisShort.start()
+            val ownRelay = PromotionRecordingRelay("http://localhost:$portUat").also { relayShort = it }
+            val booted =
+                fixtures
+                    .boot(
+                        dbShort,
+                        redisShort.host,
+                        redisShort.getMappedPort(REDIS_PORT),
+                        name = "dev-short",
+                        authoring = true,
+                        extra = target(ownRelay),
+                        ApplicationContextInitializer<ConfigurableApplicationContext> { context ->
+                            context.beanFactory.addBeanPostProcessor(ShortWait)
+                        },
+                    ).also { short = it }
+            val jdbc = Jdbc(dbShort.jdbcUrl, dbShort.username, dbShort.password)
+            jdbc.seedAdmin()
+            chain.registerDatasourceOn(portOf(booted), DATASOURCE)
+            fixtures.pipeline(portOf(booted), jdbc, HELD_STORED, fixtures.calculator("2026-08-13"))
+            fixtures.pipeline(portOf(booted), jdbc, HELD_BUSY, fixtures.calculator("2026-08-14"))
+            return Server(booted, ownRelay)
+        }
+
+        private fun target(through: PromotionRecordingRelay): List<String> =
+            listOf(
+                "--datapipelines.deployment.promotion.target.base-url=${through.url}",
+                "--datapipelines.deployment.promotion.target.server-key=$UAT_KEY",
+            )
+
+        /**
+         * dev-short's one replaced bean: the client rebuilt by its constructor with its own properties and meter registry,
+         * the JVM's clock, today's connect wait, and a [SHORT_WAIT_SECONDS] wait for an answer (`web` is reached by name).
+         */
+        private object ShortWait : BeanPostProcessor {
+            override fun postProcessAfterInitialization(
+                bean: Any,
+                beanName: String,
+            ): Any {
+                if (bean.javaClass.name != CLIENT_CLASS) return bean
+
+                fun field(name: String): Any? =
+                    bean.javaClass
+                        .getDeclaredField(name)
+                        .apply { isAccessible = true }
+                        .get(bean)
+                val clock: () -> Long = System::nanoTime
+                return bean.javaClass.constructors.single { it.parameterCount == CLIENT_PARAMETERS }.newInstance(
+                    field("promotionProperties"),
+                    null,
+                    field("meterRegistry"),
+                    clock,
+                    Duration.ofSeconds(CONNECT_WAIT_SECONDS),
+                    Duration.ofSeconds(SHORT_WAIT_SECONDS),
+                )
+            }
+        }
+
         /** uat first: the relay needs its port, and dev's target is the relay. */
         @BeforeAll
         @JvmStatic
@@ -1482,11 +2206,7 @@ class PromotionTreeWalkE2eTest {
                     redisDev.getMappedPort(REDIS_PORT),
                     name = "dev",
                     authoring = true,
-                    extra =
-                        listOf(
-                            "--datapipelines.deployment.promotion.target.base-url=${relay.url}",
-                            "--datapipelines.deployment.promotion.target.server-key=$UAT_KEY",
-                        ),
+                    extra = target(relay),
                 )
             dev = sender
             portDev = portOf(sender)
@@ -1499,6 +2219,10 @@ class PromotionTreeWalkE2eTest {
         @AfterAll
         @JvmStatic
         fun closeTheTwoServers() {
+            small?.close()
+            short?.close()
+            relayShort?.close()
+            if (redisShort.isRunning) redisShort.stop()
             dev?.close()
             uat?.close()
             if (::relay.isInitialized) relay.close()

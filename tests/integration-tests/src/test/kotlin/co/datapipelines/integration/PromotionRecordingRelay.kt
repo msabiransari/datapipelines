@@ -59,6 +59,12 @@ class PromotionRecordingRelay(
     /** When true, the NEXT push is forwarded and its answer recorded, then the sender's connection is closed unanswered. */
     @Volatile var dropNextPushAnswer: Boolean = false
 
+    /**
+     * While set, every inventory read is recorded, not forwarded, and its connection closed unanswered: the target
+     * unreachable (the JDK client retries a GET whose connection closed, so ONE dropped read is not enough).
+     */
+    @Volatile var dropInventoryReads: Boolean = false
+
     /** When set, every push answer waits on this latch before it is returned (the receiver has already answered). */
     @Volatile var hold: CountDownLatch? = null
 
@@ -104,10 +110,7 @@ class PromotionRecordingRelay(
             val body = exchange.requestBody.use { it.readAllBytes() }
             val recorded = Exchange(exchange.requestMethod, exchange.requestURI.path, String(body, Charsets.UTF_8))
             record += recorded
-            if (recorded.isPush && refuseCountdown.get() > 0 && refuseCountdown.decrementAndGet() == 0) {
-                refuseItself(exchange, recorded)
-                return
-            }
+            if (answeredHere(exchange, recorded)) return
             val publisher = if (body.isEmpty()) HttpRequest.BodyPublishers.noBody() else HttpRequest.BodyPublishers.ofByteArray(body)
             val request =
                 HttpRequest
@@ -135,6 +138,25 @@ class PromotionRecordingRelay(
             exchange.sendResponseHeaders(answer.statusCode(), if (bytes.isEmpty()) -1 else bytes.size.toLong())
             exchange.responseBody.use { it.write(bytes) }
         }
+    }
+
+    /**
+     * The two answers the relay gives itself, never forwarded: the k-th push refused ([refusePush]), and an inventory read
+     * closed unanswered while [dropInventoryReads] is set. True when [recorded] was answered (or dropped) here.
+     */
+    private fun answeredHere(
+        exchange: HttpExchange,
+        recorded: Exchange,
+    ): Boolean {
+        if (recorded.isPush && refuseCountdown.get() > 0 && refuseCountdown.decrementAndGet() == 0) {
+            refuseItself(exchange, recorded)
+            return true
+        }
+        if (recorded.isInventoryRead && dropInventoryReads) {
+            recorded.forwarded = false
+            return true
+        }
+        return false
     }
 
     /** The relay's own refusal of a push it did not forward: a §13 envelope with [OWN_REFUSAL_CODE], recorded. */
