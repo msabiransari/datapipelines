@@ -1,9 +1,9 @@
 # Observability Specification
 
-**Status:** v1.91 draft (to be elaborated before production hardening — the rules marked **normative** below are already binding)
+**Status:** v1.92 draft (to be elaborated before production hardening — the rules marked **normative** below are already binding)
 **Owner:** datapipelines.co core
 **Depends on:** all other specs
-**Last updated:** 2026-11-22
+**Last updated:** 2026-12-02
 
 ---
 
@@ -200,6 +200,7 @@ A promoter sees only released, not-yet-promoted pipelines and templates ([Auth �
 | WARN | `pipeline.promotion.lens_unavailable` | The lens's inventory probe for a workspace failed — target unreachable, malformed, refusing, or no target configured — and the failure is now cached for one TTL window, during which every lensed read in that workspace answers nothing. Logged on the PROBE, never on the cached answers, so it is once per window by construction; `reason` is the transport class or configuration reason (`ConnectException`, `malformed_response`, `no_target_configured`), never the key | `target` (base URL), `reason`, `workspace`, `code` (the §13 code the promotion page would have shown) |
 | INFO | `pipeline.promotion.pushing` | After building and validating a promotion batch, immediately before pushing it; one line per push attempt, not evidence the target accepted it | `target` (base URL), `workspace`, `roots`, `templates`, `sets`, `pipelines`, `endpoints`, `visualizations`, `dashboards` (counts) |
 | INFO | `pipeline.promotion.target_refused` | The target returned a non-success HTTP response with a JSON body; one line per refusal read, including inventory reads. Its code is re-raised, or a missing code becomes a malformed-response error | `target` (base URL), `status`, `code` (`(none)` when absent); no response message/body |
+| WARN | `pipeline.promotion.lake_warnings` | The target ACCEPTED the batch and reported lake table names it resolves to a different table than this deployment did (#791, [REST §18.2](rest-api.md#182-promotion-push)); one line per push whose reply carries `lake_warnings.total` above 0, never on a refusal | `target` (base URL), `workspace`, `total` (the exact count), `listed` (rows in the reply, at most 50), `rows` (those rows as ONE JSON string, control characters escaped: the written name, the sender's and the target's identity; never SQL, never key material) |
 
 Sustained repeats every window mean the sender's promotion target is down or misconfigured: promoters see empty lists everywhere until it is back, and the promotion page shows the same code. Not an audit row.
 
@@ -906,6 +907,7 @@ This is a construction rule, not a filter — the redacting encoder covers logs,
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-02 | v1.92 | #791 promotion lake warnings | **§3.4** gains WARN `pipeline.promotion.lake_warnings`: the sender's one line when the target accepted a batch and reported different lake table resolutions (`target`, `workspace`, `total`, `listed`, `rows` as one JSON string). |
 | 2026-11-22 | v1.91 | 1043 (#1043) | **§3.4AA** (new): the runtime capture events WARN `execution.capture.write_failed`, WARN `execution.capture.seal_failed`, INFO `execution.capture_purged` and WARN `execution.capture_retention_failed` — identifiers, counts and class names only, never a captured value. **§3.4I** `retention.step_failed` gains the step `capture_detail` (→ `job=capture_retention`). **§4.1** gains the counter `datapipelines.executions.capture.values{outcome}`; `tick_failed`'s closed `job` set gains `capture_retention` (nine jobs). Status line follows the changelog (v1.90 → v1.91). |
 | 2026-11-21 | v1.90 | 1039 (#1039) | **§3.4F** gains the published-mutation lines INFO `endpoint.mutation.started`, WARN `endpoint.mutation.start_taken_over`, `endpoint.mutation.reservation_unavailable`, `endpoint.mutation.dependency_unavailable`, `endpoint.mutation.release_failed` and `endpoint.mutation.record_unreadable` (ids and exception class names only — never a key, value or body); `endpoint.pipeline_not_released` also logs on the mutation path, with `endpoint_id`. An unconfirmed release or an unreadable execution record answers `503 idempotency.reservation_unavailable`, never an assumed `202`; `dependency_unavailable` also covers a retry's or takeover's original-pin lookup. **§4.1** gains the counter `datapipelines.endpoints.mutations{method,outcome}`. |
 | 2026-11-21 | v1.89 | 1035 r2 (#1035) | **§3.4I** gains ERROR `execution.outcome_unknown` (one line per execution the crash sweep labelled `OUTCOME_UNKNOWN`) and `execution.swept` names the three-way label; **§4.1** gains `datapipelines.executions.outcome_unknown_swept` (one increment per execution). |
