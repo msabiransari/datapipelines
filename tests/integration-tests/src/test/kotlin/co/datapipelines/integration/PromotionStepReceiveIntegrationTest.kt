@@ -8,6 +8,7 @@ import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.fasterxml.jackson.databind.node.ArrayNode
 import com.fasterxml.jackson.databind.node.ObjectNode
+import io.kotest.assertions.assertSoftly
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.assertions.withClue
 import io.kotest.matchers.shouldBe
@@ -679,13 +680,16 @@ class PromotionStepReceiveIntegrationTest {
         val nowhere = Call("test/r3a10_nowhere", 1, newId(), NO_SUCH_HASH)
         val before = objectRows(id)
         val auditBefore = acceptedRows()
-        val refusal =
-            assertRefused(step(rel(id, name, 3), rel(id, name, 4), rel(id, name, 5, calls = listOf(nowhere))), DEPENDENCY_NOT_RELEASED, 409)
-        withClue("the refusal is 5's") { refusal["error"]["details"]["pinned_by"]["version"].asInt() shouldBe 5 }
-        withClue(
-            "3 and 4 are NOT stored; the version rows, the index row and the pointer are byte-equal",
-        ) { objectRows(id) shouldBe before }
-        acceptedRows() shouldBe auditBefore
+        // Soft: the helper's whole-database check and this case's own rows are each reported, neither hides the other.
+        assertSoftly {
+            val late = step(rel(id, name, 3), rel(id, name, 4), rel(id, name, 5, calls = listOf(nowhere)))
+            val refusal = assertRefused(late, DEPENDENCY_NOT_RELEASED, 409)
+            withClue("the refusal is 5's") { refusal["error"]["details"]["pinned_by"]["version"].asInt() shouldBe 5 }
+            withClue(
+                "3 and 4 are NOT stored; the version rows, the index row and the pointer are byte-equal",
+            ) { objectRows(id) shouldBe before }
+            acceptedRows() shouldBe auditBefore
+        }
     }
 
     @Test
