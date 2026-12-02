@@ -61,6 +61,9 @@ import java.util.concurrent.locks.LockSupport
  * - **E1** — A1, §B's pin rule, A2, A3, A4 (five families, each twice), A5's three sentences, A18.
  * - **E2** — A7, every sentence of its cell (the ties, the groups, `0`, the late refusals, the name inside a group, the
  *   template that imports its own release, a run stopped after each step in turn, a group sent in reverse); A8.
+ * - **E3** — A10, A11's three schedules, A13 case 5, A14, A22.
+ * - **E4** — A23: 51 and 501 releases in one step each; a step over the target's body cap, then a larger cap (two more
+ *   receivers over uat's database and a sender of their own, booted and closed inside the case).
  */
 @TestMethodOrder(MethodOrderer.OrderAnnotation::class)
 @Suppress("LargeClass") // §H's two-server table is ONE class over one pair of booted servers (r4 brief); a split re-boots both
@@ -1201,6 +1204,173 @@ class PromotionTreeWalkE2eTest {
         )
     }
 
+    // ------------------------------------------------------------------ E4: A23, the size
+
+    /**
+     * A23 — no count of entries refuses a step: a chart with 51 small releases and one with 501 (each SEEDED on dev, a
+     * repository fixture) travel as ONE recorded push each and are saved whole on uat (every number, dev's hashes). The
+     * bytes of each step are printed from the relay's record; uat's cap is the default 2 MiB.
+     */
+    @Test
+    @Order(150)
+    fun `A23 - a chart with 51 releases and one with 501 each travel as ONE push and are saved whole on uat`() {
+        val charts = listOf(A23_FEW, A23_MANY).associateWith { "test/w523/a23/c$it" }
+        charts.forEach { (count, name) -> chartWithReleases(name, count) }
+        charts.forEach { (count, name) ->
+            val pressed = press(visualizations = listOf(name))
+            println("A23: the step of $name ($count releases) is ${pressed.pushes.map(::stepBytes)} bytes")
+            assertSoftly {
+                withClue("the run of $name: ${pressed.tree["state"]}") { pressed.tree["state"] shouldBe "completed" }
+                withClue("ONE push carrying 1 to $count") {
+                    pressed.sent shouldBe listOf(Sent("visualization", (1..count).map { name to it }))
+                    pressed.pushes.single().status shouldBe HTTP_OK
+                }
+                withClue("uat stores every release of $name with dev's hash") {
+                    storedVersions(uatJdbc, Family.VISUALIZATION, name) shouldBe (1..count).toList()
+                    chartHashes(uatJdbc, name) shouldBe chartHashes(devJdbc, name)
+                }
+            }
+        }
+    }
+
+    /**
+     * A23 — the body cap. uat's database is served by a SECOND receiver booted with the smallest cap the setting accepts
+     * ([SMALLEST_BODY_CAP]); a sender of its own (`dev-cap`, over dev's database) presses through a relay of its own
+     * pointed at it. A chart whose one step is larger than that cap is ticked with a small chart after it: the loop stops
+     * at the big step with the target's own `request.body_too_large`; the run names the object, `bytes_sent` (the bytes
+     * the relay recorded) and `limit_bytes`; the page says the raise-the-cap sentence and not "cannot be delivered"; the
+     * small chart is not attempted; uat's tables are byte-equal. That receiver is closed, a THIRD is booted over the same
+     * database with [LARGER_BODY_CAP], the relay is pointed at it, and the next press completes. The two receivers and
+     * dev-cap are closed in the case's `finally` (D18), never left for `@AfterAll`.
+     */
+    @Test
+    @Order(151)
+    fun `A23 - a step over the target's body cap stops the loop with body_too_large, uat byte-equal, a larger cap completes it`() {
+        val big = "test/w523/a23cap/a_big"
+        val small = "test/w523/a23cap/b_small"
+        chartWithReleases(big, A23_OVER_CAP)
+        fixtures.visualization(portDev, devJdbc, small)
+        val form = listOf("visualization" to big, "visualization" to small)
+        val capRelay = PromotionRecordingRelay("http://localhost:$portUat")
+        val booted = ArrayList<ConfigurableApplicationContext>()
+        try {
+            val capped = receiverOverUat(SMALLEST_BODY_CAP).also { booted += it }
+            capRelay.upstream = "http://localhost:${portOf(capped)}"
+            val sender =
+                fixtures
+                    .boot(
+                        dbDev,
+                        redisDev.host,
+                        redisDev.getMappedPort(REDIS_PORT),
+                        name = "dev-cap",
+                        authoring = true,
+                        extra = target(capRelay),
+                    ).also { booted += it }
+            val on = Server(sender, capRelay)
+            val before = uatTables()
+            val refused = pagePress(form, on)
+            val afterRefused = uatTables()
+            capped.close()
+            booted -= capped
+            val larger = receiverOverUat(LARGER_BODY_CAP).also { booted += it }
+            capRelay.upstream = "http://localhost:${portOf(larger)}"
+            val completed = pagePress(form, on)
+            assertA23Capped(refused, before, afterRefused, big, small)
+            assertAll(
+                { assertEquals("completed", checkNotNull(completed.tree)["state"], "under the larger cap the next press completes") },
+                {
+                    assertEquals(
+                        listOf(Sent("visualization", (1..A23_OVER_CAP).map { big to it }), Sent("visualization", listOf(small to 1))),
+                        completed.recorded.filter { it.isPush }.map(::sentOf),
+                    )
+                },
+                { assertEquals(chartHashes(devJdbc, big), chartHashes(uatJdbc, big), "the big chart saved whole") },
+            )
+        } finally {
+            booted.asReversed().forEach { it.close() }
+            capRelay.close()
+        }
+    }
+
+    /** The refused press of A23 under the small cap: the run, the record, the page and uat's tables. */
+    private fun assertA23Capped(
+        refused: PagePress,
+        before: Map<String, String>,
+        after: Map<String, String>,
+        big: String,
+        small: String,
+    ) {
+        val tree = checkNotNull(refused.tree) { "the session held the run: ${refused.location}" }
+        val stopped = tree["stopped"] as Map<*, *>
+        val pushes = refused.recorded.filter { it.isPush }
+        val sent = pushes.firstOrNull()?.let(::stepBytes)
+        println("A23: the refused step of $big is $sent bytes; bytes_sent ${stopped["bytes_sent"]}, limit_bytes ${stopped["limit_bytes"]}")
+        val page = unescape(refused.block)
+        assertAll(
+            { assertEquals("stopped", tree["state"], "the loop stopped") },
+            {
+                assertEquals(
+                    listOf(Sent("visualization", (1..A23_OVER_CAP).map { big to it })),
+                    pushes.map(::sentOf),
+                    "ONE push, the big one",
+                )
+            },
+            {
+                assertEquals(
+                    HTTP_PAYLOAD_TOO_LARGE,
+                    pushes.single().status,
+                    "the target's own refusal: ${pushes.single().answer?.take(EXCERPT)}",
+                )
+            },
+            { assertTrue(refused.recorded.last().isPush, "nothing recorded after the refused step") },
+            { assertEquals(BODY_TOO_LARGE, (stopped["refusal"] as Map<*, *>)["code"]) },
+            { assertEquals(listOf(big), (stopped["objects"] as List<*>).map { (it as Map<*, *>)["name"] }, "the result names the object") },
+            { assertEquals(sent, (stopped["bytes_sent"] as Number).toInt(), "bytes_sent is what was sent") },
+            { assertTrue(checkNotNull(sent) > SMALLEST_BODY_CAP, "the refused step is larger than the cap: $sent") },
+            { assertEquals(SMALLEST_BODY_CAP, (stopped["limit_bytes"] as Number).toInt(), "limit_bytes is the target's") },
+            { assertEquals(listOf(listOf(small)), notAttempted(tree), "the step after it is not attempted") },
+            { page shouldContain "Bytes sent: $sent; limit_bytes: $SMALLEST_BODY_CAP." },
+            {
+                page shouldContain
+                    "This step is $sent bytes and the target accepts at most $SMALLEST_BODY_CAP bytes: raise " +
+                    "datapipelines.web.max-request-bytes on the target and press again."
+            },
+            { page shouldNotContain "cannot be delivered" },
+            { assertEquals(before, after, "uat's tables byte-equal: the step left nothing") },
+        )
+    }
+
+    /**
+     * REPOSITORY FIXTURE — no route makes 50 or 500 releases in a test's time (each REST release is a draft, a save and
+     * the evidence gate's stamp): the chart [name] is made through the route and released at 1, then its release-1 row is
+     * copied as RELEASED 2 to [count] (the same small content, the same hash) and the pointer moved to [count].
+     */
+    private fun chartWithReleases(
+        name: String,
+        count: Int,
+    ) {
+        val id = fixtures.visualization(portDev, devJdbc, name)
+        devJdbc.execute(
+            "INSERT INTO visualization_versions (visualization_id, version, body_json, status, body_hash, released_at, " +
+                "released_by, created_via, updated_via, created_at, created_by) SELECT v.visualization_id, g, v.body_json, " +
+                "'RELEASED', v.body_hash, v.released_at, v.released_by, v.created_via, v.updated_via, v.created_at, v.created_by " +
+                "FROM visualization_versions v, generate_series(2, $count) g WHERE v.visualization_id = '$id' AND v.version = 1",
+        )
+        devJdbc.execute("UPDATE visualizations SET current_version = $count WHERE id = '$id'")
+    }
+
+    /** Every version of the chart [name] with its hash, in order. */
+    private fun chartHashes(
+        jdbc: Jdbc,
+        name: String,
+    ): String =
+        jdbc.scalar(
+            "SELECT coalesce(string_agg(v.version || ':' || v.body_hash || ':' || v.status, ',' ORDER BY v.version), '') " +
+                "FROM visualization_versions v JOIN visualizations o ON o.id = v.visualization_id WHERE o.name = '$name'",
+        )
+
+    private fun stepBytes(push: PromotionRecordingRelay.Exchange): Int = push.body.toByteArray(Charsets.UTF_8).size
+
     // ------------------------------------------------------------------ E3's helpers
 
     /** `planned_steps`, `planned_releases`, the applied steps and `remaining_steps` of a run's tree. */
@@ -2048,6 +2218,17 @@ class PromotionTreeWalkE2eTest {
                 .replace("&gt;", ">")
                 .replace("&amp;", "&")
 
+        /** A23: the two counts of small releases that each travel as one step, and the count whose step is over the cap. */
+        private const val A23_FEW = 51
+        private const val A23_MANY = 501
+        private const val A23_OVER_CAP = 120
+
+        /** A23: the smallest `datapipelines.web.max-request-bytes` a deployment boots with (RequestLimits), and a larger one. */
+        private const val SMALLEST_BODY_CAP = 65_536
+        private const val LARGER_BODY_CAP = 1_048_576
+        private const val HTTP_PAYLOAD_TOO_LARGE = 413
+        private const val BODY_TOO_LARGE = "request.body_too_large"
+
         /** The receiver's writer-guard wait: the `lock_wait_seconds` a held step's busy refusal reports (A11 (3)). */
         private const val UAT_LOCK_WAIT_SECONDS = 10
 
@@ -2142,6 +2323,25 @@ class PromotionTreeWalkE2eTest {
             fixtures.pipeline(portOf(booted), jdbc, HELD_BUSY, fixtures.calculator("2026-08-14"))
             return Server(booted, ownRelay)
         }
+
+        /**
+         * A23: ANOTHER receiver over uat's database and Redis, with uat's server key and lock wait and the body cap [cap]
+         * (D18: booted inside the case and closed in its `finally`).
+         */
+        private fun receiverOverUat(cap: Int): ConfigurableApplicationContext =
+            fixtures.boot(
+                dbUat,
+                redisUat.host,
+                redisUat.getMappedPort(REDIS_PORT),
+                name = "uat",
+                authoring = false,
+                extra =
+                    listOf(
+                        "--datapipelines.deployment.promotion.server-key=$UAT_KEY",
+                        "--datapipelines.release.dependencies.lock-wait-seconds=$UAT_LOCK_WAIT_SECONDS",
+                        "--datapipelines.web.max-request-bytes=$cap",
+                    ),
+            )
 
         private fun target(through: PromotionRecordingRelay): List<String> =
             listOf(

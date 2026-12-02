@@ -29,8 +29,14 @@ import java.util.concurrent.atomic.AtomicInteger
  * push after it ([pushes]). [mark] and the `since` arguments cut the record to one press.
  */
 class PromotionRecordingRelay(
-    private val upstream: String,
+    upstream: String,
 ) : AutoCloseable {
+    /**
+     * The real receiver every request is forwarded to. Settable (#523 stage E, A23): a sender's one target is this relay,
+     * fixed at its boot, so a case that boots the receiver again over the same database points the relay at the new one.
+     */
+    @Volatile var upstream: String = upstream
+
     /** One forwarded request and what the receiver answered to it (`null` until it answered, or if it never did). */
     class Exchange(
         val method: String,
