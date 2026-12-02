@@ -1460,7 +1460,7 @@ printf '// unformatted\n' > "$X/$T17_CAFE"
   || fail 'T17: the plan does not print the quoted display form; the case would prove nothing'
 h_cafe="$(lint_hash "$X/$T17_CAFE")"
 rc=0; run_fixture "$X" --lint-fix || rc=$?
-fmt="$(grep ':ktlintFormat' "$X/pregate-argv.log")"
+fmt="$(grep ':ktlintFormat' "$X/pregate-argv.log" || true)"
 [ "${fmt%% --continue*}" = ':modules:auth:ktlintFormat' ] || fail "T17 [alone]: format tasks: ${fmt%% --continue*}"
 [ "$h_cafe" != "$(lint_hash "$X/$T17_CAFE")" ] || fail 'T17 [alone]: Café.kt was not formatted'
 [ "$(lint_heading "$X" first)" = "  $T17_CAFE" ] || fail "T17 [alone]: first heading: $(lint_heading "$X" first)"
@@ -1487,7 +1487,7 @@ printf '// unformatted\n' >> "$X/$T17_CAFE"
 (cd "$X" && git add -A && git commit -qm 'only Café.kt since the base')
 : > "$X/pregate-argv.log"
 rc=0; (cd "$X" && XDG_CACHE_HOME="$X/.fixture-cache" bash scripts/pregate.sh --lint-fix HEAD~1 > pregate.out 2>&1) || rc=$?
-fmt="$(grep ':ktlintFormat' "$X/pregate-argv.log")"
+fmt="$(grep ':ktlintFormat' "$X/pregate-argv.log" || true)"
 [ "${fmt%% --continue*}" = ':modules:auth:ktlintFormat' ] || fail "T17 [committed]: format tasks: ${fmt%% --continue*}"
 [ "$(lint_heading "$X" first)" = "  $T17_CAFE" ] || fail "T17 [committed]: first heading: $(lint_heading "$X" first)"
 grep -qx "formatted outside the lane's changed files (0):" "$X/pregate.out" || fail 'T17 [committed]: Café.kt listed outside the changes'
