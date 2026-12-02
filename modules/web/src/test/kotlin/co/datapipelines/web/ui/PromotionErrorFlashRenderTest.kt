@@ -29,6 +29,11 @@ import org.thymeleaf.web.servlet.JakartaServletWebApplication
  * test red on the exact literal the branch used to carry.
  *
  * Thymeleaf, no Spring context — the [PromotionSetsRenderTest] harness shape.
+ *
+ * #791 §C: the same bin's success and lake-warning states. The warning sentence carries an apostrophe inside a
+ * `${...}` expression, where the language is SpEL and `\'` is no escape: the first browser run of the lane met a
+ * render-time 500 there (`EL1046E: Cannot find terminating '`), which no controller test could see — the
+ * controller returns a redirect string, never the page. These cases render the warning branch itself.
  */
 class PromotionErrorFlashRenderTest {
     @Test
@@ -59,17 +64,73 @@ class PromotionErrorFlashRenderTest {
         unmapped shouldNotContain "some_future_code"
     }
 
+    @Test
+    fun `#791 ok alone - the success toast, no warning`() {
+        val rendered = render("ok" to listOf("promoted"), "pipelines" to listOf("1"), "templates" to listOf("2"))
+
+        rendered shouldContain "ds-toast-success"
+        rendered shouldContain "1 pipeline(s), 2 template version(s) and 0 parameter set(s) were applied on the target"
+        rendered shouldNotContain "ds-toast-warning"
+    }
+
+    @Test
+    fun `#791 ok with lake_warnings - ONE warning toast with the total, the samples as text and the listed count`() {
+        val rendered =
+            render(
+                "ok" to listOf("promoted"),
+                "pipelines" to listOf("1"),
+                "templates" to listOf("1"),
+                "lake_warnings" to listOf("51"),
+                "lake_warnings_listed" to listOf("50"),
+                "lake_warning" to listOf("events in tx/<b>bold</b>&co v3: north.events here", "b", "c"),
+            )
+
+        rendered shouldContain "ds-toast-warning"
+        rendered shouldNotContain "ds-toast-success"
+        rendered shouldContain "Promoted with warnings"
+        rendered shouldContain
+            "51 lake table name(s) resolve to a different table on the target: events in tx/&lt;b&gt;bold&lt;/b&gt;&amp;co"
+        rendered shouldContain "; b; c."
+        rendered shouldContain "This deployment’s log lists 50 of them (pipeline.promotion.lake_warnings)."
+        rendered shouldNotContain "<b>bold</b>"
+    }
+
+    @Test
+    fun `#791 a typed URL without lake_warnings_listed - the warning without a sentence about the log`() {
+        val rendered = render("ok" to listOf("promoted"), "lake_warnings" to listOf("2"))
+
+        rendered shouldContain "2 lake table name(s) resolve to a different table on the target."
+        rendered shouldNotContain "log lists"
+    }
+
+    @Test
+    fun `#791 error with ok and lake_warnings - the danger toast alone`() {
+        val rendered =
+            render(
+                "ok" to listOf("promoted"),
+                "error" to listOf("lake_table_unavailable"),
+                "lake_warnings" to listOf("3"),
+            )
+
+        rendered shouldContain "ds-toast-danger"
+        rendered shouldNotContain "ds-toast-warning"
+        rendered shouldNotContain "ds-toast-success"
+    }
+
     // ------------------------------------------------------------------ harness
 
-    private fun render(error: String): String =
+    private fun render(error: String): String = render("error" to listOf(error))
+
+    private fun render(vararg parameters: Pair<String, List<String>>): String =
         COMMENT
             .replace(
-                engine().process("promotion/index", context(error).apply { promotionModel() }),
+                engine().process("promotion/index", context(*parameters).apply { promotionModel() }),
                 "",
             )
 
-    private fun context(error: String): WebContext {
-        val request = MockHttpServletRequest().apply { addParameter("error", error) }
+    private fun context(vararg parameters: Pair<String, List<String>>): WebContext {
+        val request = MockHttpServletRequest()
+        parameters.forEach { (name, values) -> request.addParameter(name, *values.toTypedArray()) }
         return WebContext(
             JakartaServletWebApplication
                 .buildApplication(MockServletContext())

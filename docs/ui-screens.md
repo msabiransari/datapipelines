@@ -2022,7 +2022,7 @@ danger toast of its code and nothing else, even when `ok` is also present. `ok` 
 success toast, unchanged. `ok` with `lake_warnings` → ONE toast of the `warning` variant, title
 "Promoted with warnings", and no success toast: today's counts sentence, then "`<lake_warnings>`
 lake table name(s) resolve to a different table on the target: `<samples joined by "; ">`. This
-deployment's log lists `<lake_warnings_listed>` of them (pipeline.promotion.lake_warnings)." — the
+deployment’s log lists `<lake_warnings_listed>` of them (pipeline.promotion.lake_warnings)." — the
 page never calls the log complete (51 differences: it says 51, and that the log lists 50), and
 without `lake_warnings_listed` (a typed URL) the sentence about the log is not rendered. The
 redirect appends `&lake_warnings=<total>&lake_warnings_listed=<rows in the reply>` and one

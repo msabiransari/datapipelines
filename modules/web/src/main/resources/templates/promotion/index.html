@@ -36,10 +36,13 @@
       <th:block th:if="${param.lake_warnings == null}">
         <div th:replace="~{partials/toast :: toast('success', 'Promoted', ${counts})}"></div>
       </th:block>
+      <!-- The message is computed HERE, in th:with: a fragment's arguments are evaluated in Thymeleaf's restricted
+           mode, which refuses request parameters (the success toast passes its th:with local the same way). -->
       <th:block th:if="${param.lake_warnings != null}"
                 th:with="samples=${param.lake_warning != null ? ': ' + #strings.listJoin(param.lake_warning, '; ') : ''},
-                         logged=${param.lake_warnings_listed != null ? ' This deployment\'s log lists ' + param.lake_warnings_listed[0] + ' of them (pipeline.promotion.lake_warnings).' : ''}">
-        <div th:replace="~{partials/toast :: toast('warning', 'Promoted with warnings', ${counts + ' ' + param.lake_warnings[0] + ' lake table name(s) resolve to a different table on the target' + samples + '.' + logged})}"></div>
+                         logged=${param.lake_warnings_listed != null ? ' This deployment’s log lists ' + param.lake_warnings_listed[0] + ' of them (pipeline.promotion.lake_warnings).' : ''},
+                         warned=${counts + ' ' + param.lake_warnings[0] + ' lake table name(s) resolve to a different table on the target' + samples + '.' + logged}">
+        <div th:replace="~{partials/toast :: toast('warning', 'Promoted with warnings', ${warned})}"></div>
       </th:block>
     </th:block>
     <th:block th:if="${param.error}" th:with="code=${param.error[0]}">
