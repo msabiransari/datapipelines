@@ -254,6 +254,85 @@ class PromotionServiceTest {
     }
 
     @Test
+    fun `#791 per step - a plan of two steps sends each step the lake rows of its own entries and no other`() {
+        val other = UUID.randomUUID()
+        inventory()
+        projection(
+            StoredReleaseRow(pipelineId.toString(), "acme/p", "P", 1, "h1", StoredReleaseRow.POINTER_RELEASE, 1),
+            StoredReleaseRow(other.toString(), "acme/q", "Q", 1, "h2", StoredReleaseRow.POINTER_RELEASE, 1),
+        )
+        every { pipelines.findReleasedVersions(workspace, pipelineId) } returns listOf(StoredReleaseVersion(1, "h1", "acme/p"))
+        every { pipelines.findReleasedVersions(workspace, other) } returns listOf(StoredReleaseVersion(1, "h2", "acme/q"))
+        every { walk.snapshot(any(), actor, any()) } returns snapshotOfOneReleasedPipeline()
+        every { payloads.entryOf(workspace, FamilyKey.PIPELINE, any()) } answers {
+            val release = thirdArg<PlannedRelease>()
+            JsonNodeFactory.instance
+                .objectNode()
+                .put("id", release.id)
+                .put("name", release.name)
+                .put("version", release.version)
+        }
+        val index = mockk<co.datapipelines.application.lake.LakeReferenceIndexRepository>()
+        listOf(pipelineId to "read_p", other to "read_q").forEach { (id, node) ->
+            every {
+                index.references(
+                    co.datapipelines.application.lake.ScannedVersion(workspace, co.datapipelines.pipeline.release.ReleaseFamily.PIPELINE, id, 1),
+                )
+            } returns listOf(lakeReference(node))
+        }
+        val sent = mutableListOf<PromotionWire.Batch>()
+        every { client.push(capture(sent)) } answers {
+            val batch = firstArg<PromotionWire.Batch>()
+            val id = batch.pipelines.single().path("id").asText()
+            PromotionTargetClient.Pushed.Applied(
+                PromotionWire.Applied(
+                    workspace = "acme",
+                    sourceEnv = "dev",
+                    templates = 0,
+                    pipelines = 1,
+                    objects = listOf(PromotionWire.AppliedObject("pipeline", id, true, 1, listOf(PromotionWire.AppliedOutcome(1, "added")))),
+                ),
+            )
+        }
+        val lakeService =
+            PromotionService(
+                client = client,
+                promotionProperties = PromotionProperties(target = PromotionProperties.Target("https://uat.example", "dpk_x.y")),
+                deploymentName = "dev",
+                views = views,
+                storedReleases = stored,
+                sourceReads = PromotionSourceReads(stored, walk, pipelines, templates, sets, visualizations, dashboards),
+                payloads = payloads,
+                lakeReferences = PromotionLakeReferences(index),
+                runIds = { "run-1" },
+            )
+
+        val run = lakeService.promote(workspace, "acme", actor, false, emptyList(), emptyList(), listOf("acme/p", "acme/q"), emptyList(), emptyList())
+
+        run.state shouldBe PromotionRun.STATE_COMPLETED
+        sent.size shouldBe 2
+        sent.map { batch -> batch.lakeReferences.orEmpty().map { it.name to it.nodeId } } shouldBe
+            listOf(listOf("acme/p" to "read_p"), listOf("acme/q" to "read_q"))
+    }
+
+    /** One resolved lake position of node [nodeId] (`north.events`). */
+    private fun lakeReference(nodeId: String) =
+        co.datapipelines.application.lake.LakeTableReference(
+            ordinal = 0,
+            nodeId = nodeId,
+            selector = null,
+            templateId = "t/read.sql",
+            templateVersion = 1,
+            datasourceName = "lake_main",
+            writtenCatalog = null,
+            writtenSchema = null,
+            writtenTable = "events",
+            resolved = co.datapipelines.application.lake.LakeTableIdentity(listOf("north"), "events"),
+            timeTravel = false,
+            statementIndex = 0,
+        )
+
+    @Test
     fun `plan - an older target is R4-1's upgrade sentence, an unreadable one its own code`() {
         every { client.targetBaseUrl } returns "https://uat.example"
         every { views.compute(workspace, "acme") } returns

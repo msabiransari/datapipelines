@@ -39,6 +39,12 @@ import java.util.UUID
  * `body_invalid` and every batch carrying a set rolled back whole; the bundled `templates`
  * were read off the wrong node and silently skipped.
  *
+ * ## Promotion in steps (#523)
+ * Orders 1 to 4 are the IMPORT route's controls and do not move. The promotion Orders push ONE
+ * step at a time — one family's arm, a `run_id`, every entry with its hand-written `pins`; a
+ * template-backed set's template is sent first, as a step of its own. What landed stays: a later
+ * refusing step undoes nothing. Two sets are never one step (a set cannot pin a set).
+ *
  * ## Three deployments, because ids are global (P24)
  * `parameter_sets.id` is the PRIMARY KEY of the whole server, so a kept id can land only on a
  * database that does not hold it: the source (which authors and exports), the import target
@@ -179,17 +185,17 @@ class ParameterSetTransferE2eTest {
 
     @Test
     @Order(5)
-    fun `a promotion batch carrying a set is received whole - the set live in the target workspace`() {
+    fun `a promotion step carrying a set is received - the set live in the target workspace`() {
         // A CONSTANTS-only set: the receive's binding (#299) is what this case proves — with the
-        // bind reverted the receiver refuses the whole batch. Its sibling case below carries the
+        // bind reverted the receiver refuses the step. Its sibling case below carries the
         // TEMPLATE-BACKED set (#302 — the C36 wall, since the receive's validation runs outside
-        // the one transaction).
+        // the one transaction). #523: ONE step, the set alone; it pins nothing.
         createReleasedConstantsSet()
         val envelope = exportOf(CONSTANTS_SET_NAME)
-        val (status, applied) = pushBatch(batchOf(WS_PROMO, envelope))
+        val (status, applied) = pushBatch(batchOf(WS_PROMO, PARAMETER_SETS, setEntry(envelope)))
 
-        withClue("the receiver must accept the batch: $applied") { status shouldBe 200 }
-        applied.path("data").path("parameter_sets").asInt() shouldBe 1
+        withClue("the receiver must accept the step: $applied") { status shouldBe 200 }
+        assertAddedAlone(applied, envelope.path("parameter_set").path("id").asText())
 
         // What the TARGET holds — read from the receiver's database, not from its report.
         val exportedHash = envelope.path("parameter_set").path("body_hash").asText()
@@ -210,22 +216,34 @@ class ParameterSetTransferE2eTest {
 
     @Test
     @Order(6)
-    fun `a promotion batch carrying a TEMPLATE-BACKED set is received whole - the C36 wall`() {
+    fun `a TEMPLATE-BACKED set is received as two steps, the template then the set - the C36 wall`() {
         // #302: the receiver's §4 validation (the selector probe — a CUSTOMER connection) runs
-        // BEFORE the one transaction, against the receiver's own datasource, with the batch's
-        // templates judged from their payloads; the landing stays inside the transaction. Before
-        // the fix this batch answered 400 selector_query_failed with
-        // details.datasource_code = datasource.lease_in_transaction and rolled back whole.
+        // BEFORE the one transaction, against the receiver's own datasource; the landing stays
+        // inside the transaction. Before the fix this set answered 400 selector_query_failed with
+        // details.datasource_code = datasource.lease_in_transaction. #523: the template lands as a
+        // step of its own first, then the set, whose `pins` row names it.
         val envelope = exportOf(SET_NAME)
-        val (status, applied) = pushBatch(batchOf(WS_PROMO, envelope))
+        val receiverDb = checkNotNull(receiver).jdbc
+        val ws2 = receiverDb.scalar("SELECT id::text FROM workspaces WHERE name = '$WS_PROMO2'")
+        val exportedId = envelope.path("parameter_set").path("id").asText()
 
-        withClue("the receiver must accept the template-backed batch: $applied") { status shouldBe 200 }
-        applied.path("data").path("parameter_sets").asInt() shouldBe 1
+        // Control: on a workspace without the template, the set's step alone is the family's missing-dependency refusal.
+        val (controlStatus, control) = pushBatch(batchOf(WS_PROMO2, PARAMETER_SETS, setEntry(envelope)))
+        withClue("the set's step without its template: $control") { controlStatus shouldBe 400 }
+        errorCode(control) shouldBe "parameter.import.missing_template"
+        withClue("the refused step stores nothing") {
+            receiverDb.scalar("SELECT count(*) FROM parameter_sets WHERE id = '$exportedId'") shouldBe "0"
+            receiverDb.scalar("SELECT count(*) FROM templates WHERE workspace_id::text = '$ws2' AND name = '$TEMPLATE'") shouldBe "0"
+        }
+
+        landTemplates(WS_PROMO, envelope)
+        val (status, applied) = pushBatch(batchOf(WS_PROMO, PARAMETER_SETS, setEntry(envelope)))
+
+        withClue("the receiver must accept the template-backed set's step: $applied") { status shouldBe 200 }
+        assertAddedAlone(applied, exportedId)
 
         // The set, by NAME and VERSION and HASH — read from the receiver's database.
         val exportedHash = envelope.path("parameter_set").path("body_hash").asText()
-        val exportedId = envelope.path("parameter_set").path("id").asText()
-        val receiverDb = checkNotNull(receiver).jdbc
         val row =
             receiverDb.row(
                 "SELECT s.workspace_id::text AS ws, s.name AS name, v.status AS status, v.body_hash AS hash" +
@@ -243,12 +261,13 @@ class ParameterSetTransferE2eTest {
 
     @Test
     @Order(7)
-    fun `a set whose landing refuses id_taken rolls the whole batch back - the templates included (C36)`() {
+    fun `a set whose landing refuses id_taken - the template's step landed before it and STAYS`() {
         // The SAME set id into the receiver's SECOND workspace: the id PK is global (P24), so the
-        // landing refuses C29's id_taken — AFTER the batch's templates were pushed inside the one
-        // transaction. C36's property: the rollback is whole — the template is gone too.
+        // landing refuses C29's id_taken. #523: the template's step lands first and stays — what
+        // arrived stays (no step undoes an earlier one); the set's step refuses alone.
         val envelope = exportOf(SET_NAME)
-        val (status, refused) = pushBatch(batchOf(WS_PROMO2, envelope))
+        landTemplates(WS_PROMO2, envelope)
+        val (status, refused) = pushBatch(batchOf(WS_PROMO2, PARAMETER_SETS, setEntry(envelope)))
 
         withClue("C29 at the landing: $refused") { status shouldBe 409 }
         errorCode(refused) shouldBe "parameter.version.conflict"
@@ -260,11 +279,11 @@ class ParameterSetTransferE2eTest {
 
         val receiverDb = checkNotNull(receiver).jdbc
         val ws2 = receiverDb.scalar("SELECT id::text FROM workspaces WHERE name = '$WS_PROMO2'")
-        withClue("the batch's template must NOT have survived the rollback") {
+        withClue("the template's own step landed before the set's and stays") {
             receiverDb
                 .scalar(
                     "SELECT count(*) FROM templates WHERE workspace_id::text = '$ws2' AND name = '$TEMPLATE'",
-                ) shouldBe "0"
+                ) shouldBe "1"
         }
         withClue("the refusing set must NOT be in the target workspace") {
             receiverDb
@@ -277,30 +296,45 @@ class ParameterSetTransferE2eTest {
 
     @Test
     @Order(8)
-    fun `a batch whose second set refuses validation lands nothing - the refusal is the entry's own code`() {
-        // Two sets: the first (template-backed, pin riding the batch) validates against the
-        // receiver's own datasource; the SECOND pins a template the batch does not bring and the
-        // receiver does not hold — the §8.3 refusal is the entry's own
-        // `parameter.import.missing_template`, raised BEFORE the transaction opens, so nothing
-        // lands. With the validation moved back inside the transaction, the first set's probe
-        // would lease-refuse first (datasource.lease_in_transaction) — this case is the pin.
+    fun `two sets are never one step - as steps, what landed stays and the refusing set answers its own code`() {
+        // The refusing fixture is REAL: a set released on the source through the real routes, pinning a
+        // real released template that is never sent to the receiver. Its entry has its true hash and a
+        // true `pins` row; what is missing is the dependency, on the receiver — the §8.3 refusal is the
+        // entry's own `parameter.import.missing_template`, raised BEFORE the transaction opens. With the
+        // validation moved back inside the transaction, the first set's probe would lease-refuse first
+        // (datasource.lease_in_transaction) — this case is the pin.
+        createReleasedTemplate(TEMPLATE_NEVER_SENT)
+        createReleasedNeverSentSet()
         val good = exportOf(SET_NAME_2)
-        val badEntry = ghostPinnedEntry(good)
-        val batch = batchOf(WS_PROMO, good)
-        batch.set<JsonNode>("parameter_sets", mapper.createArrayNode().add(good.path("parameter_set")).add(badEntry))
-        val (status, refused) = pushBatch(batch)
-
-        withClue("the second set's own refusal: $refused") { status shouldBe 400 }
-        errorCode(refused) shouldBe "parameter.import.missing_template"
-
+        val bad = exportOf(SET_NAME_NEVER_SENT)
         val receiverDb = checkNotNull(receiver).jdbc
         val ws = receiverDb.scalar("SELECT id::text FROM workspaces WHERE name = '$WS_PROMO'")
-        withClue("nothing of the batch may land") {
-            receiverDb.scalar("SELECT count(*) FROM templates WHERE workspace_id::text = '$ws' AND name = '$TEMPLATE_2'") shouldBe "0"
-            receiverDb.scalar("SELECT count(*) FROM parameter_sets WHERE workspace_id::text = '$ws' AND name = '$SET_NAME_2'") shouldBe "0"
-            receiverDb.scalar(
-                "SELECT count(*) FROM parameter_sets WHERE workspace_id::text = '$ws' AND name = '${badEntry.path("name").asText()}'",
-            ) shouldBe "0"
+        fun stored(table: String, name: String) =
+            receiverDb.scalar("SELECT count(*) FROM $table WHERE workspace_id::text = '$ws' AND name = '$name'")
+
+        // (a) both sets in one arm: a set cannot pin a set, so the two are not tied.
+        val (malformed, refusal) = pushBatch(batchOf(WS_PROMO, PARAMETER_SETS, setEntry(good), setEntry(bad)))
+        withClue("two sets in one step: $refusal") { malformed shouldBe 400 }
+        errorCode(refusal) shouldBe "pipeline.promotion.step_malformed"
+        refusal.path("error").path("details").path("reason").asText() shouldBe "objects_not_tied"
+        withClue("neither set is stored") {
+            stored("parameter_sets", SET_NAME_2) shouldBe "0"
+            stored("parameter_sets", SET_NAME_NEVER_SENT) shouldBe "0"
+        }
+
+        // (b) as steps: the good set's template first, then the good set; then the refusing set.
+        landTemplates(WS_PROMO, good)
+        val (landed, applied) = pushBatch(batchOf(WS_PROMO, PARAMETER_SETS, setEntry(good)))
+        withClue("the first set's step lands: $applied") { landed shouldBe 200 }
+        val (status, refused) = pushBatch(batchOf(WS_PROMO, PARAMETER_SETS, setEntry(bad)))
+
+        withClue("the refusing set's own code: $refused") { status shouldBe 400 }
+        errorCode(refused) shouldBe "parameter.import.missing_template"
+        withClue("what was sent before stays; the refusing step stores nothing") {
+            stored("templates", TEMPLATE_2) shouldBe "1"
+            stored("parameter_sets", SET_NAME_2) shouldBe "1"
+            stored("parameter_sets", SET_NAME_NEVER_SENT) shouldBe "0"
+            stored("templates", TEMPLATE_NEVER_SENT) shouldBe "0"
         }
     }
 
@@ -371,6 +405,14 @@ class ParameterSetTransferE2eTest {
         releaseSet(created)
     }
 
+    /** #523 Order 8's refusing set: [SET_DOCUMENT_2]'s shape, pinning [TEMPLATE_NEVER_SENT] (released, never sent). */
+    private fun createReleasedNeverSentSet() {
+        val document = SET_DOCUMENT_2.replace(SET_NAME_2, SET_NAME_NEVER_SENT).replace(TEMPLATE_2, TEMPLATE_NEVER_SENT)
+        val (status, created) = rest("POST", "/api/v1/parameter-sets", sessionFor(WS_SOURCE), document)
+        withClue("the never-sent set must create: $created") { status shouldBe 201 }
+        releaseSet(created)
+    }
+
     /** A second set with NO template pins and NO datasource — the promotion receive's walk. */
     private fun createReleasedConstantsSet() {
         val (status, created) = rest("POST", "/api/v1/parameter-sets", sessionFor(WS_SOURCE), CONSTANTS_SET_DOCUMENT)
@@ -400,22 +442,70 @@ class ParameterSetTransferE2eTest {
 
     private fun envelopeText(envelope: JsonNode): String = mapper.writeValueAsString(envelope)
 
-    /** The §10.4 batch shape over one set envelope: its templates bundle plus its `parameter_set` node. */
+    /**
+     * A level-1 step (#523 §A) to [workspace]: every arm written, a canonical `run_id`, the [entries] in [arm] alone.
+     * Each entry already carries its hand-written `pins` ([setEntry], [templateEntries]).
+     */
     private fun batchOf(
         workspace: String,
-        envelope: JsonNode,
+        arm: String,
+        vararg entries: JsonNode,
     ): com.fasterxml.jackson.databind.node.ObjectNode =
         mapper
             .createObjectNode()
             .put("source_env", "pt-src")
             .put("key_fingerprint", "e2e-fingerprint")
             .put("workspace", workspace)
+            .put("run_id", UUID.randomUUID().toString())
             .also { batch ->
-                batch.set<JsonNode>("templates", envelope.path("templates"))
-                batch.set<JsonNode>("parameter_sets", mapper.createArrayNode().add(envelope.path("parameter_set")))
-                batch.set<JsonNode>("pipelines", mapper.createArrayNode())
-                batch.set<JsonNode>("endpoints", mapper.createArrayNode())
+                STEP_ARMS.forEach { batch.putArray(it) }
+                entries.forEach { (batch.get(arm) as com.fasterxml.jackson.databind.node.ArrayNode).add(it) }
             }
+
+    /** [envelope]'s `parameter_set` node with one `pins` row per template it bundles: the templates the set pins. */
+    private fun setEntry(envelope: JsonNode): JsonNode {
+        val entry = envelope.path("parameter_set").deepCopy<com.fasterxml.jackson.databind.node.ObjectNode>()
+        val pins = entry.putArray("pins")
+        envelope.path("templates").forEach { template ->
+            pins
+                .addObject()
+                .put("family", "template")
+                .put("key", template.path("id").asText())
+                .put("version", template.path("version").asInt())
+                .put("id", template.path("id").asText())
+                .put("body_hash", template.path("body_hash").asText())
+        }
+        return entry
+    }
+
+    /** [envelope]'s bundled templates as step entries: each pins nothing. */
+    private fun templateEntries(envelope: JsonNode): List<JsonNode> =
+        envelope.path("templates").map { template -> template.deepCopy<com.fasterxml.jackson.databind.node.ObjectNode>().also { it.putArray("pins") } }
+
+    /** Each template [envelope] bundles, landed in [workspace] as a step of its OWN: `200`. */
+    private fun landTemplates(
+        workspace: String,
+        envelope: JsonNode,
+    ) {
+        templateEntries(envelope).forEach { entry ->
+            val (status, body) = pushBatch(batchOf(workspace, TEMPLATES, entry))
+            withClue("template ${entry.path("id").asText()} must land as its own step: $body") { status shouldBe 200 }
+        }
+    }
+
+    /** The answer of a one-object step that ADDED its one release: `outcomes` one row `added`, `object_created` true. */
+    private fun assertAddedAlone(
+        applied: JsonNode,
+        id: String,
+    ) {
+        val objects = applied.path("data").path("objects")
+        withClue("the step's answer: $applied") {
+            objects.size() shouldBe 1
+            objects.path(0).path("id").asText() shouldBe id
+            objects.path(0).path("object_created").asBoolean() shouldBe true
+            objects.path(0).path("outcomes").map { it.path("outcome").asText() } shouldBe listOf("added")
+        }
+    }
 
     /** Pushes [batch] to the receiver with the pre-shared key — the promotion channel's one route. */
     private fun pushBatch(batch: JsonNode): Pair<Int, JsonNode> {
@@ -428,28 +518,6 @@ class ParameterSetTransferE2eTest {
                 .build()
         val response = httpClient.send(request, HttpResponse.BodyHandlers.ofString())
         return response.statusCode() to mapper.readTree(response.body())
-    }
-
-    /**
-     * The bad entry of the validation-refusal case: [good]'s `parameter_set` node renamed, its
-     * pin moved to a template neither the batch brings nor the receiver holds — the entry's own
-     * `parameter.import.missing_template` is the refusal, before anything lands.
-     */
-    private fun ghostPinnedEntry(good: JsonNode): JsonNode {
-        val entry = good.path("parameter_set").deepCopy<JsonNode>() as com.fasterxml.jackson.databind.node.ObjectNode
-        entry.put("id", UUID.randomUUID().toString())
-        entry.put("name", "$SET_NAME_2/ghost_pinned")
-        val parameters = entry.path("parameters")
-        parameters.forEach { parameter ->
-            val source = parameter.path("source")
-            if (source.has("template")) {
-                (source as com.fasterxml.jackson.databind.node.ObjectNode).set<JsonNode>(
-                    "template",
-                    mapper.createObjectNode().put("id", "pt$RUN/does_not_exist.sql").put("version", 1),
-                )
-            }
-        }
-        return entry
     }
 
     private fun templatePresentOn(
@@ -477,6 +545,15 @@ class ParameterSetTransferE2eTest {
         val TEMPLATE_2 = "pt$RUN/states_of_country_2.sql"
         val SET_NAME = "pt$RUN/acme/region_filters"
         val SET_NAME_2 = "pt$RUN/acme/region_filters_2"
+
+        /** #523 Order 8's REAL refusing fixture: a released set pinning a released template never sent to the receiver. */
+        val TEMPLATE_NEVER_SENT = "pt$RUN/states_never_sent.sql"
+        val SET_NAME_NEVER_SENT = "pt$RUN/acme/region_filters_never_sent"
+        const val TEMPLATES = "templates"
+        const val PARAMETER_SETS = "parameter_sets"
+
+        /** Every arm a level-1 step writes, each present even when empty (#523 §A). */
+        val STEP_ARMS = listOf(TEMPLATES, PARAMETER_SETS, "pipelines", "endpoints", "visualizations", "dashboards")
 
         /** The pinned selector — the cascade E2E's shape: value, display_value, is_default, a bind. */
         const val SELECT_BODY =
