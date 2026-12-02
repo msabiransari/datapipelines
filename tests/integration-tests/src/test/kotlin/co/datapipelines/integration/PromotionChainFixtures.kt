@@ -261,8 +261,8 @@ internal class PromotionChainFixtures(
     /**
      * The exemplar's `bumpAndRelease`, writing the pipeline's own [nodes] back under a revised
      * DESCRIPTION — content, so the new version's body hash differs — released as the next version.
-     * The exemplar round-trips the GET body; a CALCULATOR node's read-back is not a valid write
-     * body (measured: 400 on the draft PUT), so the fixture sends the body it authored.
+     * The fixture sends the authored body so the version bump does not depend on a GET response
+     * having the same shape as a draft PUT request.
      */
     fun bumpAndReleaseOn(
         port: Int,
