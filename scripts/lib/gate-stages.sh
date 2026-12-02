@@ -18,6 +18,100 @@
 # block — so each is a crash only when no test reported it (#132, gate_crashed below).
 GATE_CRASH_STRONG='finished with non-zero exit value|Gradle build daemon disappeared'
 GATE_CRASH_WEAK=(NoSuchFileException EOFException OutOfMemoryError)
+# Known lines that carry a weak token and are no evidence of a crash (#1173, DEVELOPMENT.md §9.4).
+# One extended regex per entry, anchored at the line's first character AND its last, matching ONE
+# whole line; a matching line is left out of every signature read below, and nothing else is. A
+# new entry needs the line read from a kept log and a case in scripts/pregate-safety-test.sh.
+#   - The script sandbox's retained-size thread refusing at its bounded heap, printed on stderr at
+#     column 1 by :modules:scripting:breachSuite. Read 2026-12-01 in the store's kept gate logs: 12
+#     builds print it, 9 of them BUILD SUCCESSFUL. Only the sandbox and thread numbers vary.
+GATE_CRASH_IGNORED_LINES=(
+  '^Exception in thread "Sandbox \[[0-9]+\] Retained Size Computation Thread-[0-9]+" java\.lang\.OutOfMemoryError: Garbage-collected heap size exceeded\. Consider increasing the maximum Java heap size, for example with '"'"'-Xmx'"'"'\.$'
+)
+GATE_CRASH_ANY="NoSuchFileException|EOFException|OutOfMemoryError|$GATE_CRASH_STRONG"
+GATE_CRASH_WORD_RE='(NoSuchFileException|EOFException|OutOfMemoryError)[^ ]*'
+
+# gate_crash_ignored_text <log> — prints the log's lines that GATE_CRASH_IGNORED_LINES matches.
+# Exits 0 only when the scan completed (its grep ended 0 or 1); otherwise prints nothing and
+# exits 1, and every caller leaves nothing out. grep and shell builtins only (C10), and no pipe:
+# a count on the right of one hides the scan's own exit status (C38).
+gate_crash_ignored_text() {
+  local log="${1:-}" ign out st
+  ign="$(IFS='|'; printf '%s' "${GATE_CRASH_IGNORED_LINES[*]:-}")"
+  [ -n "$ign" ] || return 0
+  out="$(grep -E -- "$ign" "$log" 2>/dev/null)"; st=$?
+  [ "$st" -le 1 ] || return 1
+  [ -z "$out" ] || printf '%s\n' "$out"
+}
+
+# gate_crash_hits <-E|-F> <pattern> <log> — prints how many lines of the log carry the pattern
+# and are not ignored lines: the whole-log count minus the count on the ignored lines. Fail-closed
+# both ways: ignored lines that cannot be read or counted leave nothing out (the whole-log count
+# of before); a whole-log count that fails or is not a number answers from the presence check of
+# before on the raw log (1 or 0), subtracting nothing — never "no signature" by failure, never < 0.
+gate_crash_hits() {
+  local flag="${1:-}" pat="${2:-}" log="${3:-}" all ignored skipped=0 st
+  all="$(grep -c "$flag" -- "$pat" "$log" 2>/dev/null)"; st=$?
+  case "${all:-x}" in *[!0-9]*) st=2 ;; esac
+  if [ "$st" -gt 1 ]; then
+    if grep -q "$flag" -- "$pat" "$log" 2>/dev/null; then echo 1; else echo 0; fi
+    return 0
+  fi
+  if ignored="$(gate_crash_ignored_text "$log")" && [ -n "$ignored" ]; then
+    skipped="$(grep -c "$flag" -- "$pat" <<< "$ignored" 2>/dev/null)"; st=$?
+    [ "$st" -le 1 ] || skipped=0
+    case "${skipped:-x}" in *[!0-9]*) skipped=0 ;; esac
+  fi
+  echo $(( all - skipped ))
+}
+
+# gate_crash_left_out <log> — prints the lines the crash verdict of this log left out; exits 1
+# (printing nothing) when it left none out. The summary's helpers read through it so they never
+# contradict the verdict: a whole-log count that fails now means the read answered from the raw
+# log; a STORED `crash` the filtered read cannot explain was decided on the raw log at its time
+# (its count failed then) — in both cases nothing was left out, whatever the count answers now.
+gate_crash_left_out() {
+  local log="${1:-}" all st cls=''
+  all="$(grep -c -E -- "$GATE_CRASH_ANY" "$log" 2>/dev/null)"; st=$?
+  case "${all:-x}" in *[!0-9]*) st=2 ;; esac
+  [ "$st" -le 1 ] || return 1
+  if [ -s "$log.crashclass" ]; then
+    IFS= read -r cls < "$log.crashclass" || :
+    if [ "$cls" = crash ] && [ "$(gate_crash_hits -E "$GATE_CRASH_ANY" "$log")" -le 0 ]; then return 1; fi
+  fi
+  gate_crash_ignored_text "$log"
+}
+
+# gate_crash_ignored <log> — prints how many lines of the log the crash read left out (0 when none).
+gate_crash_ignored() {
+  local left n=0
+  if left="$(gate_crash_left_out "${1:-}")" && [ -n "$left" ]; then
+    n="$(grep -c '' <<< "$left" 2>/dev/null)" || n=0
+  fi
+  echo "${n:-0}"
+}
+
+# gate_crash_word <log> — prints the first weak word the summary shows, from a line the crash
+# read counted (the raw log when it left nothing out, or when the counted lines cannot be read).
+gate_crash_word() {
+  local log="${1:-}" ign left counted st
+  if left="$(gate_crash_left_out "$log")" && [ -n "$left" ]; then
+    ign="$(IFS='|'; printf '%s' "${GATE_CRASH_IGNORED_LINES[*]:-}")"
+    counted="$(grep -v -E -- "$ign" "$log" 2>/dev/null)"; st=$?
+    if [ "$st" -le 1 ]; then
+      grep -m1 -oE -- "$GATE_CRASH_WORD_RE" <<< "$counted" 2>/dev/null
+      return
+    fi
+  fi
+  grep -m1 -oE -- "$GATE_CRASH_WORD_RE" "$log" 2>/dev/null
+}
+
+# gate_crash_note <log> — the summary's line under a failed step whose crash read left lines out.
+gate_crash_note() {
+  local n; n="$(gate_crash_ignored "${1:-}")"
+  [ "${n:-0}" -le 0 ] || echo "left out of the crash read: $n known line(s) — DEVELOPMENT.md §9.4"
+  return 0
+}
 
 # The integration-suite fork decision (#974): the exclusive gate picks its own
 # -Pdp.test.forks.e2e= for :tests:integration-tests. Four forks need memory — the floor
@@ -32,9 +126,10 @@ GATE_CRASH_WEAK=(NoSuchFileException EOFException OutOfMemoryError)
 GATE_E2E_FORKS_DEFAULT=4
 GATE_E2E_MEM_FLOOR_DEFAULT_MB=24576
 
-# gate_crash_signature <log> — exit 0 iff the log carries any of the five signatures.
+# gate_crash_signature <log> — exit 0 iff the log carries any of the five signatures on a line
+# GATE_CRASH_IGNORED_LINES does not leave out (gate_crash_hits; fail-closed to the raw log).
 gate_crash_signature() {
-  grep -qE "NoSuchFileException|EOFException|OutOfMemoryError|$GATE_CRASH_STRONG" "${1:-}" 2>/dev/null
+  [ "$(gate_crash_hits -E "$GATE_CRASH_ANY" "${1:-}")" -gt 0 ]
 }
 
 # gate_test_reported <token> <since-file> <root>... — exit 0 iff a JUnit result file
@@ -94,6 +189,8 @@ PY
 #     since the step: pregate, the buildSrc stage's own results directory): a strong
 #     signature is a crash; so is each weak token that no fresh failed JUnit XML under the
 #     roots carries (gate_test_reported); a log carrying no signature is not a crash.
+#   Every signature is read from the lines GATE_CRASH_IGNORED_LINES does not leave out
+#   (gate_crash_hits, #1173): a known line is no signature, with or without a result file.
 gate_crashed() {
   local log="${1:-}" since="${2:-}" cls='' tok
   if [ -s "$log.crashclass" ]; then
@@ -103,10 +200,10 @@ gate_crashed() {
   fi
   gate_crash_signature "$log" || return 1
   [ $# -ge 3 ] || return 0
-  grep -qE "$GATE_CRASH_STRONG" "$log" 2>/dev/null && return 0
+  [ "$(gate_crash_hits -E "$GATE_CRASH_STRONG" "$log")" -gt 0 ] && return 0
   shift 2
   for tok in "${GATE_CRASH_WEAK[@]}"; do
-    grep -qF "$tok" "$log" 2>/dev/null || continue
+    [ "$(gate_crash_hits -F "$tok" "$log")" -gt 0 ] || continue
     gate_test_reported "$tok" "$since" "$@" || return 0
   done
   return 1
