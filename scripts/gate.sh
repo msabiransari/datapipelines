@@ -208,11 +208,12 @@ for i in $(seq 1 "$CYCLES"); do
       if gate_crashed "$logf"; then
         crashes=$((crashes + 1))
         echo "  cycle $i  $name  EXIT=$code  ** TOOLING CRASH — no verdict, not a test failure **"
-        grep -m1 -oE '(NoSuchFileException|EOFException|OutOfMemoryError)[^ ]*' "$logf" | sed 's/^/        /'
+        gate_crash_word "$logf" | sed 's/^/        /'
         gate_crash_explain "$logf" "$logf.started" "$ROOT" | sed 's/^/        /'
       else
         echo "  cycle $i  $name  EXIT=$code  (genuine failure)"
       fi
+      gate_crash_note "$logf" | sed 's/^/        /'
       echo "        log: $logf"
     fi
   done
@@ -281,7 +282,7 @@ case "$bverdict" in
   crash)
     fails=$((fails + 1)); crashes=$((crashes + 1))
     echo "  buildSrc tests  EXIT=$btest  ** TOOLING CRASH — no verdict, not a test failure **"
-    grep -m1 -oE '(NoSuchFileException|EOFException|OutOfMemoryError)[^ ]*' "$LOGDIR/buildsrc-test.log" | sed 's/^/        /'
+    gate_crash_word "$LOGDIR/buildsrc-test.log" | sed 's/^/        /'
     gate_crash_explain "$LOGDIR/buildsrc-test.log" "$LOGDIR/buildsrc-test.log.started" "$ROOT" | sed 's/^/        /'
     ;;
   skip)
@@ -293,6 +294,7 @@ case "$bverdict" in
     echo "  buildSrc tests  EXIT=$btest  (genuine failure — a test, ktlintCheck or detekt; log: $LOGDIR/buildsrc-test.log)"
     ;;
 esac
+[ "$bverdict" = pass ] || gate_crash_note "$LOGDIR/buildsrc-test.log" | sed 's/^/        /'
 
 # ---- wrapper safety self-test (#485) ------------------------------------------
 # The verification-slot, pregate planner and evidence guards: fixture wrappers with

@@ -821,7 +821,8 @@ ok 'crash helper: equal mtime attributed (find -newer would not), tests/* search
 # A weak token (NoSuchFileException, EOFException, OutOfMemoryError) is a crash UNLESS a fresh
 # (not older than the step's marker), parseable JUnit XML of the step carries it in a
 # <failure>/<error>; a strong token (worker exit value, daemon disappeared) is always a crash.
-# Every case runs; the block fails at its end on any RED or when fewer than 23 cases ran.
+# A line GATE_CRASH_IGNORED_LINES matches whole is no signature at all (#1173, C24 to C41).
+# Every case runs; the block fails at its end on any RED or when fewer than 41 cases ran.
 G="$T/crash-word"; mkdir -p "$G"
 gc_ids=''; gc_red=0
 gc_check() { # gc_check <case> <expected> <actual>
@@ -1094,10 +1095,40 @@ gc_check C40c crash "$(gc_failing_whole_count gc_rc gate_crashed "$c35/step.log"
 gc_check C40d 'OutOfMemoryError:' "$(gc_failing_whole_count gate_crash_word "$c35/step.log" || true)"
 gc_check C40e none "$(gate_crash_word "$c35/step.log" || true; echo none)"
 
+# C33: the summary's note under a failed step — with its count; nothing without a known line;
+# nothing when the read fell back to the raw log (C33a is C33c's control on the same log).
+GC_NOTE1='left out of the crash read: 1 known line(s) — DEVELOPMENT.md §9.4'
+gc_check C33a "$GC_NOTE1" "$(gate_crash_note "$c35/step.log")"
+gc_check C33b none "$(gate_crash_note "$c2/step.log"; echo none)"
+gc_check C33c none "$(gc_failing_whole_count gate_crash_note "$c35/step.log"; echo none)"
+
+# C41: the summary follows the STORED verdict. The step is classified while the whole-log count
+# fails (stored crash, because of the known line); the count works again when the summary reads
+# the same log and sidecar. Controls: a stored `reported`, and a stored crash another line explains.
+d="$(gc_case c41)"; gc_breach_log "$d/step.log"; gc_fresh "$d" C41 noxml
+gc_failing_whole_count gate_after_invocation 1 "$d/step.log" "$d/modules" "$d/tests" "$d/buildSrc" || true
+gc_check C41a crash "$(gc_stored "$d/step.log")"
+gc_check C41b 'OutOfMemoryError:' "$(gate_crash_word "$d/step.log" || true)"
+gc_check C41c none "$(gate_crash_note "$d/step.log"; echo none)"
+gc_check C41d "reported|$GC_NOTE1" "$(gc_stored "$c24/step.log")|$(gate_crash_note "$c24/step.log")"
+d="$(gc_case c41e)"; gc_breach_log "$d/step.log" "$GC_KNOWN_LINE" "$GC_WORKER_EXIT"; gc_fresh "$d" C41e
+gate_after_invocation 1 "$d/step.log" "$d/modules" "$d/tests" "$d/buildSrc" || true
+gc_check C41e "crash|$GC_NOTE1" "$(gc_stored "$d/step.log")|$(gate_crash_note "$d/step.log")"
+
+# C39: gate.sh shows the word and the note through the helpers, from places every failed step
+# reaches — pinned by position in the source, C18's style. A call counts only as an active
+# command line (its first word is the call, or the buildSrc pass guard), never inside a comment.
+gs="$ROOT/scripts/gate.sh"
+gc_check C39a 0:2 "$(grep -v -E '^[[:space:]]*#' "$gs" | grep -c -E 'NoSuchFileException|EOFException|OutOfMemoryError' || true):$(grep -c -E '^[[:space:]]*gate_crash_word "' "$gs" || true)"
+gc_check C39b 1:1 "$(grep -c -E '^[[:space:]]*gate_crash_note "\$logf"' "$gs" || true):$(grep -B1 -F 'echo "        log: $logf"' "$gs" | grep -c -E '^[[:space:]]*gate_crash_note "\$logf"' || true)"
+gc_bsrc_call='^[[:space:]]*\[ "\$bverdict" = pass \] \|\| gate_crash_note "\$LOGDIR/buildsrc-test\.log"'
+gc_esac="$(awk '/^case "\$bverdict" in/ { c = 1; next } c && /^esac$/ { print NR; exit }' "$gs")"
+gc_check C39c 1:1 "$(grep -c -E '^[[:space:]]*(\[ "\$bverdict" = pass \] \|\| )?gate_crash_note "\$LOGDIR/buildsrc-test\.log"' "$gs" || true):$(sed -n "$(( ${gc_esac:-0} + 1 ))p" "$gs" | grep -c -E "$gc_bsrc_call" || true)"
+
 gc_ran="$(printf '%s\n' $gc_ids | sort -u | wc -l | tr -d ' ')"
 [ "$gc_red" -eq 0 ] || fail "#132: $gc_red case(s) RED"
-[ "$gc_ran" -ge 38 ] || fail "#132: only $gc_ran of 38 cases ran"
-ok "#132: $gc_ran cases — a crash word a fresh failed JUnit XML carries is a test failure; anything else stays a crash"
+[ "$gc_ran" -ge 41 ] || fail "#132: only $gc_ran of 41 cases ran"
+ok "#132: $gc_ran cases — a crash word a fresh failed JUnit XML carries is a test failure; a known line is no signature; anything else stays a crash"
 echo '  crash-report self-test: PASS'
 
 # ---- #974: gate_e2e_fork_args: the exclusive gate's own integration fork count --------------
