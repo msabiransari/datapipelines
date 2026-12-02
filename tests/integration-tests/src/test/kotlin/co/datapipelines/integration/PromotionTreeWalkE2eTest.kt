@@ -206,9 +206,12 @@ class PromotionTreeWalkE2eTest {
     @Order(30)
     fun `A2 - a ticked object whose target stores 2, with 3 and 5 released and 4 discarded, is ONE step carrying 3 then 5`() {
         val n = names("a2")
+        // The start, uat storing 1 and 2, made by two presses of ONE release each: no setup step carries two releases, so
+        // a plant of the step's releases (stage F, row 2111) reaches this case's own assertion and not its setup.
         fixtures.pipeline(portDev, devJdbc, n.child, fixtures.calculator("2026-01-01"))
+        press(pipelines = listOf(n.child)).sent shouldBe listOf(Sent("pipeline", listOf(n.child to 1)))
         fixtures.pipelineNext(portDev, devJdbc, n.child, fixtures.calculator("2026-01-02"))
-        press(pipelines = listOf(n.child)).sent shouldBe listOf(Sent("pipeline", listOf(n.child to 1, n.child to 2)))
+        press(pipelines = listOf(n.child)).sent shouldBe listOf(Sent("pipeline", listOf(n.child to 2)))
         (3..5).forEach { fixtures.pipelineNext(portDev, devJdbc, n.child, fixtures.calculator("2026-01-0$it")) }
         chain.discardOn(portDev, devJdbc, n.child, 4)
 
