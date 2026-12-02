@@ -7,7 +7,8 @@
 #   ./scripts/verification-metadata-cold.sh inventory   a prune, step 1: empties <components>, runs the same
 #                                                       four passes, saves their output as
 #                                                       build/verification-prune/inventory.xml and puts the
-#                                                       committed file back, whatever happened
+#                                                       committed file back on every exit and every signal
+#                                                       a shell can catch
 #   ./scripts/verification-metadata-cold.sh replay      a prune, step 5: the strict replay of the file in the
 #                                                       tree on a new empty home and cold TestKit caches
 #
@@ -17,11 +18,17 @@
 # at the start. Before a home or a TestKit cache is removed, scripts/lib/gradle-home-daemons.py
 # stops the Gradle and Kotlin daemons that run from it and confirms nothing else does; a stop it
 # cannot confirm removes nothing. Never `./gradlew --stop`: it stops every checkout's daemons.
+# It writes and removes only inside the checkout it was started from: that directory must be the
+# top of a git checkout, and a path it uses under build/ or buildSrc/build/ that is reached
+# through a symbolic link is refused before anything is touched.
 #
 # Exit: 0 done. 75 the lock refused: nothing was touched, wait and run it again. 2 usage, or a
-# refused precondition: nothing was touched. 3 inventory: the writer changed a lockfile (no
-# inventory is left). Any other value is the failing step's own (Gradle's, the daemon helper's, a
-# copy's). Self-test: ./scripts/verification-metadata-cold-test.sh.
+# refused precondition (not the top of a checkout; a path reached through a link; inventory: a
+# tree that is not clean): nothing was touched. 3 inventory: the writer changed a lockfile. Any
+# other value is the failing step's own (Gradle's, the daemon helper's, a copy's, a signal's).
+# inventory publishes inventory.xml last, after the committed file is back and the home is
+# removed: its 75 and 2 leave an earlier run's inventory as it was, any other exit but 0 none.
+# Self-test: ./scripts/verification-metadata-cold-test.sh.
 set -u
 # Assigned here, never read from the environment: no variable can redirect a removal.
 VMC_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
@@ -48,9 +55,32 @@ vmc::_stop_daemons() { python3 -I "$VMC_ROOT/scripts/lib/gradle-home-daemons.py"
 # The usage text is the header comment above, so the two cannot drift apart.
 vmc::_usage() { awk 'NR > 1 && !/^#/ { exit } NR > 1 { sub(/^# ?/, ""); print }' "${BASH_SOURCE[0]}"; }
 
+# The checkout boundary: a path the script writes or removes must BE where its text says. A
+# symbolic link at the path or at any directory above it (git status does not show one under an
+# ignored build/) would take a write or an `rm -rf` outside the checkout.
+vmc::_inside() { # <path relative to the checkout>…: 2 unless each resolves to itself
+  local p real
+  for p in "$@"; do
+    real="$(realpath -m -- "$VMC_ROOT/$p")" || return 2
+    [ "$real" = "$VMC_ROOT/$p" ] || {
+      echo "verification-metadata-cold: $p is reached through a symbolic link (it is $real): refused" >&2
+      return 2; }
+  done
+}
+
+# A file the script overwrites in place must have one name: writing a hard link changes its other name.
+vmc::_one_name() { # <path relative to the checkout>…
+  local p
+  for p in "$@"; do
+    [ ! -f "$VMC_ROOT/$p" ] || [ "$(stat -c %h -- "$VMC_ROOT/$p")" = 1 ] || {
+      echo "verification-metadata-cold: $p has a second name (a hard link): refused" >&2; return 2; }
+  done
+}
+
 # Stops what runs from each directory, then removes them. A stop that is not confirmed removes NOTHING.
 vmc::_clean() {
   local d roots=()
+  vmc::_inside "$@" || return 1      # asked again at the moment of removal; a mode's own check came first
   for d in "$@"; do roots+=("$VMC_ROOT/$d/"); done
   vmc::_stop_daemons "${roots[@]}" || return $?
   for d in "$@"; do rm -rf -- "${VMC_ROOT:?}/${d:?}" || return $?; done
@@ -75,6 +105,7 @@ vmc::_fresh_home() { # <name> [<more directories to clear>…]: stop and remove 
 
 vmc::write() {
   local status=0 clean=0
+  vmc::_inside "$VMC_META" "$VMC_COLD" || return $?
   vmc::_fresh_home writer || return $?
   vmc::_writer || status=$?
   vmc::_clean "$VMC_COLD" || clean=$?
@@ -99,23 +130,33 @@ vmc::_restore() {
   return 1
 }
 
-# An interrupted inventory (a signal, or any exit before the normal restore): no inventory, committed bytes back.
+# The EXIT trap of an inventory run, armed before its first write to the staging directory: any
+# exit but 0 leaves no inventory (pending or published, this run's or an earlier one's) and the
+# committed bytes back. The exit status is not changed here. A second signal (Ctrl-C pressed twice)
+# is ignored from here on, by this shell and by the cp it starts, so it cannot cut the restore short.
 vmc::_on_exit() {
-  [ "$VMC_RESTORE" -eq 1 ] || return 0
-  rm -f -- "$VMC_PRUNE/inventory.xml" "$VMC_PRUNE/inventory.xml.part"
+  local rc=$?
+  trap '' HUP INT QUIT PIPE TERM
+  [ "$rc" -eq 0 ] || rm -f -- "$VMC_PRUNE/inventory.xml" "$VMC_PRUNE/inventory.xml.part"
   vmc::_restore
 }
 
 vmc::inventory() {
   local committed="$VMC_PRUNE/committed.xml" emptied="$VMC_PRUNE/emptied.xml" inventory="$VMC_PRUNE/inventory.xml"
-  local status=0 rc=0 others
+  local pending="$VMC_PRUNE/inventory.xml.part" status=0 rc=0 others
   others="$(git status --porcelain --untracked-files=all)" || return 2
   [ -z "$others" ] || {
     echo "verification-metadata-cold: inventory needs a clean tree (metadata and lockfiles committed):" >&2
     printf '%s\n' "$others" >&2; return 2
   }
+  vmc::_inside "$VMC_META" "$VMC_COLD" "$VMC_PRUNE" "$committed" "$emptied" "$inventory" "$pending" || return $?
+  vmc::_one_name "$committed" "$VMC_META" || return $?   # both are overwritten in place below
+  # Up to here a refusal touched nothing, an earlier run's inventory included. From here the run is
+  # this one's: the earlier inventory goes first, and only exit 0 leaves one.
+  trap 'vmc::_on_exit' EXIT
+  trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 131' QUIT; trap 'exit 141' PIPE; trap 'exit 143' TERM
   # Staging first; the working file is replaced only by a complete, checked emptied copy.
-  mkdir -p "$VMC_PRUNE" && rm -f -- "$inventory" "$inventory.part" "$emptied" || return $?
+  mkdir -p "$VMC_PRUNE" && rm -f -- "$inventory" "$pending" "$emptied" || return $?
   cp -- "$VMC_META" "$committed" && cmp -s -- "$VMC_META" "$committed" || {
     echo "verification-metadata-cold: no backup of $VMC_META in $committed; nothing was changed" >&2; return 1; }
   { sed -n '1,/^   <components>$/p' "$committed" && tail -n 2 "$committed"; } > "$emptied" || return 1
@@ -123,7 +164,6 @@ vmc::inventory() {
     echo "verification-metadata-cold: the emptied copy is not the head plus two closing lines; nothing was changed" >&2
     return 1; }
   vmc::_fresh_home writer || return $?
-  trap 'vmc::_on_exit' EXIT; trap 'exit 130' INT; trap 'exit 143' TERM
   VMC_RESTORE=1
   cp -- "$emptied" "$VMC_META" || status=$?
   [ "$status" -ne 0 ] || vmc::_writer || status=$?
@@ -134,12 +174,13 @@ vmc::inventory() {
       echo "what this tree resolves. No inventory. Read the diff, then restore these paths with git restore:" >&2
       printf '%s\n' "$others" >&2; status=3
     elif [ "$status" -eq 0 ]; then
-      cp -- "$VMC_META" "$inventory.part" && mv -- "$inventory.part" "$inventory" || status=$?
+      cp -- "$VMC_META" "$pending" || status=$?
     fi
   fi
   vmc::_restore || { rc=$?; [ "$status" -ne 0 ] || status=$rc; }
   vmc::_clean "$VMC_COLD" || { rc=$?; [ "$status" -ne 0 ] || status=$rc; }
-  [ "$status" -eq 0 ] || rm -f -- "$inventory" "$inventory.part"
+  # Published last: the committed file is back and the home is gone. The EXIT trap discards the rest.
+  [ "$status" -ne 0 ] || mv -- "$pending" "$inventory" || status=$?
   return "$status"
 }
 
@@ -165,10 +206,12 @@ vmc::_recount() {
 
 vmc::replay() {
   local status=0 rc=0 before init="$VMC_PRUNE/resolve-all.init.gradle.kts" notices='^Third-party notices: '
+  vmc::_inside "$VMC_COLD" "${VMC_PROBE_CACHES[@]}" "$VMC_PRUNE" "$VMC_PRUNE/replay-logs" "$init" || return $?
   vmc::_fresh_home replay "${VMC_PROBE_CACHES[@]}" || return $?
   rm -rf -- "${VMC_ROOT:?}/$VMC_PRUNE/replay-logs" && mkdir -p "$VMC_PRUNE/replay-logs" || return $?
   # buildSrc has no task that resolves all of its configurations without --write-locks.
-  cat > "$init" <<'KTS' || return $?
+  # Removed first, so the file is always a new one: an old one is never written through.
+  rm -f -- "$init" && cat > "$init" <<'KTS' || return $?
 allprojects {
     tasks.register("resolveEveryConfiguration") {
         notCompatibleWithConfigurationCache("resolves at execution time")
@@ -198,7 +241,13 @@ KTS
 vmc::main() {
   [ "$#" -eq 1 ] || { vmc::_usage >&2; return 2; }
   case "$1" in write|inventory|replay) ;; *) vmc::_usage >&2; return 2 ;; esac
+  # git answers for THIS checkout only: an inherited GIT_DIR or GIT_WORK_TREE would point it elsewhere.
+  # shellcheck disable=SC2046
+  unset $(git rev-parse --local-env-vars)
   cd "$VMC_ROOT" || return 2
+  [ "$(git rev-parse --show-toplevel 2>/dev/null)" = "$VMC_ROOT" ] || {
+    echo "verification-metadata-cold: $VMC_ROOT is not the top of a git checkout: refused, nothing was touched" >&2
+    return 2; }
   vmc::_lock "$1" || return $?
   "vmc::$1"
 }
