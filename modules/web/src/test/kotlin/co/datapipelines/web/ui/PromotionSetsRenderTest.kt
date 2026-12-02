@@ -1,6 +1,7 @@
 package co.datapipelines.web.ui
 
 import co.datapipelines.web.pipelines.PromotionService
+import io.kotest.assertions.assertSoftly
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldNotContain
@@ -175,15 +176,18 @@ class PromotionSetsRenderTest {
 
     @Test
     fun `stopped and paused with lake warnings - the state's toast plus the sentence, the row under its step, no success`() {
-        listOf(STOPPED_UNKNOWN to "Promotion stopped", PAUSED to "Promotion paused").forEach { (state, title) ->
-            val rendered = render { promotionModel(result = result(state, lakeTotal = 1, lakeRows = 1)) }
-            rendered shouldContain title
-            rendered shouldContain " 1 lake table name(s) in the steps already sent resolve to a different table on the target; " +
-                "the result below lists 1 of them."
-            rendered.substringAfter("""data-promotion-step="applied"""").substringBefore("data-promotion-step=") shouldContain
-                "events in acme/p1 v3"
-            rendered shouldNotContain "Promoted with warnings"
-            rendered shouldNotContain "ds-toast-success"
+        // Soft, both states in one block: a wrong toast is reported with the no-success clues, never hidden behind the title.
+        assertSoftly {
+            listOf(STOPPED_UNKNOWN to "Promotion stopped", PAUSED to "Promotion paused").forEach { (state, title) ->
+                val rendered = render { promotionModel(result = result(state, lakeTotal = 1, lakeRows = 1)) }
+                rendered shouldContain title
+                rendered shouldContain " 1 lake table name(s) in the steps already sent resolve to a different table on the target; " +
+                    "the result below lists 1 of them."
+                rendered.substringAfter("""data-promotion-step="applied"""").substringBefore("data-promotion-step=") shouldContain
+                    "events in acme/p1 v3"
+                rendered shouldNotContain "Promoted with warnings"
+                rendered shouldNotContain "ds-toast-success"
+            }
         }
     }
 
