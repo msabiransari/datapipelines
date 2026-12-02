@@ -1,6 +1,7 @@
 package co.datapipelines.web.pipelines
 
 import co.datapipelines.application.dependencies.ReleasePlanningWalk
+import co.datapipelines.application.dependencies.StatementCeiling
 import co.datapipelines.auth.PromotionProperties
 import co.datapipelines.dependencies.FamilyKey
 import co.datapipelines.dependencies.GraphSnapshot
@@ -57,7 +58,7 @@ class PromotionServiceTest {
             deploymentName = "dev",
             views = views,
             storedReleases = stored,
-            sourceReads = PromotionSourceReads(stored, walk, pipelines, templates, sets, visualizations, dashboards),
+            sourceReads = PromotionSourceReads(stored, walk, pipelines, templates, sets, visualizations, dashboards, StatementCeiling.NONE),
             payloads = payloads,
             runIds = { "run-1" },
         )
@@ -330,7 +331,17 @@ class PromotionServiceTest {
                 deploymentName = "dev",
                 views = views,
                 storedReleases = stored,
-                sourceReads = PromotionSourceReads(stored, walk, pipelines, templates, sets, visualizations, dashboards),
+                sourceReads =
+                    PromotionSourceReads(
+                        stored,
+                        walk,
+                        pipelines,
+                        templates,
+                        sets,
+                        visualizations,
+                        dashboards,
+                        StatementCeiling.NONE,
+                    ),
                 payloads = payloads,
                 lakeReferences = PromotionLakeReferences(index),
                 runIds = { "run-1" },
@@ -473,7 +484,7 @@ class PromotionServiceTest {
         deploymentName = "dev",
         views = views,
         storedReleases = stored,
-        sourceReads = PromotionSourceReads(stored, walk, pipelines, templates, sets, visualizations, dashboards),
+        sourceReads = PromotionSourceReads(stored, walk, pipelines, templates, sets, visualizations, dashboards, StatementCeiling.NONE),
         payloads = payloads,
         clock = clock,
         runIds = runIds,

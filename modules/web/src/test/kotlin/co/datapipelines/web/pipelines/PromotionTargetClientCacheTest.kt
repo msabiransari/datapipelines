@@ -4,6 +4,7 @@ import ch.qos.logback.classic.Level
 import ch.qos.logback.classic.Logger
 import ch.qos.logback.classic.spi.ILoggingEvent
 import ch.qos.logback.core.read.ListAppender
+import co.datapipelines.application.dependencies.StatementCeiling
 import co.datapipelines.auth.PromotionProperties
 import co.datapipelines.pipeline.PipelineErrorCodes
 import com.sun.net.httpserver.HttpServer
@@ -263,7 +264,17 @@ class PromotionTargetClientCacheTest {
                 deploymentName = "dev",
                 views = io.mockk.mockk(),
                 storedReleases = stored,
-                sourceReads = PromotionSourceReads(stored, walk, pipelines, templates, sets, visualizations, dashboards),
+                sourceReads =
+                    PromotionSourceReads(
+                        stored,
+                        walk,
+                        pipelines,
+                        templates,
+                        sets,
+                        visualizations,
+                        dashboards,
+                        StatementCeiling.NONE,
+                    ),
                 payloads = payloads,
                 clock = clock,
                 runIds = {

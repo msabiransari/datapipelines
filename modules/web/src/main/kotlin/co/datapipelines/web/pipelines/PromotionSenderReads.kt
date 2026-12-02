@@ -38,7 +38,9 @@ import java.util.UUID
  * [statementLimit] and the press's time left, read when the statement starts — so a read blocked on the database ends at
  * the press's deadline and not when the lock is released. A read the press's deadline ended is [DeadlineExceeded] (the
  * planner's `plan_limit_exceeded`); one the statement limit ended first is the family's `metadata_unavailable`, as the
- * walk answers for its own bound. The defaults run a read unbounded and outside any transaction: hand-built unit tests.
+ * walk answers for its own bound. The [ceiling] has no default: production names it, as every release source does
+ * (`ReleaseStatementCeilingWiringTest`). The other two default to no transaction and no statement limit: hand-built
+ * unit tests.
  */
 @Suppress("LongParameterList") // the five family repositories and the three bounds of a read
 class PromotionSourceReads(
@@ -49,7 +51,7 @@ class PromotionSourceReads(
     private val parameterSets: ParameterSetRepository,
     private val visualizations: VisualizationRepository,
     private val dashboards: DashboardRepository,
-    private val ceiling: StatementCeiling = StatementCeiling.NONE,
+    private val ceiling: StatementCeiling,
     private val transactions: TransactionOperations = TransactionOperations.withoutTransaction(),
     private val statementLimit: Duration? = null,
 ) {
