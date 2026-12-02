@@ -1520,11 +1520,14 @@ class PromotionTreeWalkE2eTest {
         val otherBefore = indexRowOnUat(other) + pipelineHashes(uatJdbc, other)
         val oursBefore = indexRowOnUat(ours)
 
-        val pressed = press(pipelines = listOf("$root/new"))
+        // The press read as a value: a refusal is reported beside the plan's clue, never thrown before it.
+        val pressed = runCatching { press(pipelines = listOf("$root/new")) }
 
         val (listing, reads) = freshPlan()
         assertSoftly {
-            withClue("2 is stored") { outcomes(pressed.tree).map { it.second to it.third } shouldBe listOf(2 to "added") }
+            withClue("2 is stored: ${pressed.exceptionOrNull()?.message}") {
+                pressed.getOrNull()?.let { outcomes(it.tree) }?.map { it.second to it.third } shouldBe listOf(2 to "added")
+            }
             withClue("ours still old at 1, its index row byte-equal") {
                 nameOnUat(ours) shouldBe "$root/old@1"
                 indexRowOnUat(ours) shouldBe oursBefore
