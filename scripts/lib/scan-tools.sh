@@ -356,11 +356,17 @@ scan_tools_verify_sha256() {
 #                          verify then trips over.
 scan_tools::self_test() (
   set -euo pipefail
-  local scratch server_pid url bin attempt i trial first second rc1 rc2 mode m counts_base fixture_key
+  local scratch server_pid url bin attempt i trial first second rc1 rc2 mode m counts_base fixture_key markers
   scratch=$(mktemp -d)
   server_pid=
   trap 'if [ -n "$server_pid" ]; then kill "$server_pid" 2>/dev/null || true; wait "$server_pid" 2>/dev/null || true; fi; rm -rf "$scratch"' EXIT
   export SCAN_TOOLS_DIR="$scratch/cache"
+  # The private cache root (828 r4, C): with SCAN_TOOLS_DIR lost, the lookup
+  # falls back to $XDG_CACHE_HOME — here a directory of this self-test's own,
+  # so an escape can never reach the machine's real scanner cache. Exported
+  # before any path lookup; cache_root_check asserts it after the cases.
+  export XDG_CACHE_HOME="$scratch/xdg"
+  mkdir -p "$XDG_CACHE_HOME"
   python3 - "$scratch" <<'PY' &
 import hashlib
 import http.server
@@ -402,6 +408,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 deadline = time.monotonic() + 15
                 while not (root / 'release').exists() and time.monotonic() < deadline:
                     time.sleep(0.01)
+                if not (root / 'release').exists():
+                    # The deadline is a failure, never a release: every case
+                    # that arms a hold reads this marker before its asserts.
+                    (root / 'hold-expired').touch()
             body = good_sums
             if self.arm_fires('sums-bad-at', n):
                 (root / 'bad-served').touch()
@@ -460,12 +470,15 @@ PY
   arm_sums_bad() { echo "$(( $(sums_seen_bash) + $1 ))" > "$scratch/sums-bad-at"; }
   disarm_arms() {
     rm -f "$scratch/sums-hold-at" "$scratch/sums-bad-at" "$scratch/manifest-held" \
-      "$scratch/bad-served" "$scratch/release"
+      "$scratch/bad-served" "$scratch/release" "$scratch/hold-expired"
   }
   fresh_case() {
     export SCAN_TOOLS_DIR="$scratch/cache/$1"
     bin="$(scan_tools_dir fixture)/fixture-1.0-linux-amd64"
     fixture_key=binary
+    # Markers are never reused: every handshake marker the SHELL side writes
+    # lives in a new, empty directory per case (or per trial).
+    markers=$(mktemp -d "$scratch/markers.XXXXXX")
     disarm_arms
     rm -f "$scratch"/started-* "$scratch"/ready-* "$scratch/hold-probe"
     counts_base=0
@@ -479,11 +492,17 @@ PY
       if [ -f "$f" ]; then return 0; fi
       sleep 0.01
     done
-    echo "scan-tools self-test: timed out waiting for $f" >&2
+    echo "scan-tools self-test: handshake timeout waiting for $f" >&2
     return 1
   }
   fail_case() {
     echo "scan-tools self-test: case $1 FAIL — $2" >&2
+    exit 1
+  }
+  # A tooling failure (a handshake timeout, a probe error, a failed setup step)
+  # is never a verdict: it is named as such and fails the case.
+  tooling_fail() {
+    echo "scan-tools self-test: case $1 FAIL (tooling, not a verdict) — $2" >&2
     exit 1
   }
 
@@ -494,21 +513,32 @@ PY
   # (D3). The optional argument is the served binary key; concurrent-installs
   # uses per-trial keys so each trial's first download is identifiable in the
   # request counts.
-  fixture_verify_run() {
-    # Record whether this verification ran inside the install hold: probe
-    # the lock non-blocking from a fresh fd — flock -n fails exactly when an
-    # installer (possibly this very subshell) holds it.
-    local probe_fd state=unlocked
-    if exec {probe_fd}>"$(scan_tools_dir fixture)/.install.lock" 2>/dev/null; then
-      if flock -n "$probe_fd" 2>/dev/null; then
-        state=unlocked
-        flock -u "$probe_fd" 2>/dev/null || true
-      else
-        state=locked
-      fi
-      exec {probe_fd}>&-
+  # The hold probe (828 r4): ONE word on stdout, from a fresh descriptor and
+  # `flock -n -E 42` — `unlocked` (status 0; closing the descriptor releases
+  # it again), `locked` (42: somebody holds the lock right now, and nothing
+  # else), `probe-error <what>` (the descriptor did not open, or any other
+  # status). With ONE caller `locked` is that caller's own hold; with two it
+  # can be the other's, so a probe line is evidence only in a one-caller phase.
+  probe_lock() {
+    local probe_fd lock prc=0
+    lock="$(scan_tools_dir fixture)/.install.lock"
+    if ! { exec {probe_fd}>"$lock"; } 2>/dev/null; then
+      echo "probe-error cannot open $lock"
+      return 0
     fi
-    echo "$state" >> "$scratch/hold-probe"
+    command flock -n -E 42 "$probe_fd" || prc=$?
+    exec {probe_fd}>&-
+    case "$prc" in
+      0) echo unlocked ;;
+      42) echo locked ;;
+      *) echo "probe-error flock status $prc" ;;
+    esac
+  }
+  hold_probe() {
+    probe_lock >> "$scratch/hold-probe"
+  }
+  fixture_verify_run() {
+    hold_probe
     scan_tools_verify_sha256 self-test "$bin" "$bin.sums" fixture
   }
   fixture_install() (
@@ -534,13 +564,16 @@ PY
   fixture_ready() {
     [ -x "$bin" ] && [ -f "$bin.sums" ]
   }
+  # The ONE adapter through which every self-test call of the ready helper
+  # goes (fixture_main included), so a signature change is one token here.
+  ready_call() { scan_tools_ready self-test "$@"; }
   # The main-flow caller shape, mirroring the scripts' fixed flow: install or
   # verify via scan_tools_ready, then execute the tool OUTSIDE the hold. The
   # caller's exit code is the exec's (a 126 here means a non-runnable
   # publish slipped through).
   fixture_main() (
     set -euo pipefail
-    scan_tools_ready self-test fixture_ready fixture_install fixture_verify_run
+    ready_call fixture_ready fixture_install fixture_verify_run
     "$bin"
   )
 
@@ -749,6 +782,375 @@ PY
     echo "scan-tools self-test: case verify-under-lock PASS (armed substitution never served; both callers verified in-hold and ran; binary intact)"
   }
 
+  # ---- the shared rules of the 828 r4 cases --------------------------------
+  # lines_of <file>: its line count, 0 when it does not exist.
+  lines_of() {
+    if [ -f "$1" ]; then wc -l < "$1" | tr -d ' '; else echo 0; fi
+  }
+  # Before a phase that reads the probe: the probe can open and take THIS lock
+  # while it is free (else every later `locked` would be meaningless); then the
+  # probe file starts empty.
+  probe_preflight() {   # <case> <phase>
+    local line
+    mkdir -p "$(scan_tools_dir fixture)"
+    line=$(probe_lock)
+    [ "$line" = unlocked ] || tooling_fail "$1" "$2: hold probe error — on the free lock the probe printed '$line', not 'unlocked'"
+    : > "$scratch/hold-probe"
+  }
+  # A probe-error line anywhere fails the case as tooling, never as a verdict.
+  probe_errors_check() {   # <case> <phase>
+    if [ -f "$scratch/hold-probe" ] && grep -q '^probe-error' "$scratch/hold-probe"; then
+      tooling_fail "$1" "$2: hold probe error — $(grep '^probe-error' "$scratch/hold-probe" | head -n 1)"
+    fi
+  }
+  # A fresh descriptor takes the lock without waiting (released again).
+  lock_free_now() {
+    local fd r=0
+    exec {fd}>"$(scan_tools_dir fixture)/.install.lock" || return 2
+    command flock -n "$fd" || r=$?
+    exec {fd}>&-
+    return "$r"
+  }
+  # The fixture installer, counted at entry (one line per entry, the caller's
+  # name when one is set).
+  entered_install() {
+    echo "${queue_caller:-main}" >> "$markers/installs"
+    fixture_install "$@"
+  }
+  # A queue is observed ON THE LOCK, once (call inside a case's subshell). The
+  # case arms it for one caller by writing <caller>-armed; the first lock call
+  # with -w that caller makes while the file exists consumes it and tries the
+  # SAME descriptor with `flock -n -E 42`: 42 → <caller>-contended, then the
+  # real call; 0 → it took a free lock, <caller>-uncontended; anything else →
+  # <caller>-flock-error and that status. Every other call is forwarded as is.
+  use_queue_flock() {
+    flock() {
+      local who="${queue_caller:-}" a has_w=0 fd qrc=0
+      for a in "$@"; do
+        case "$a" in -w) has_w=1 ;; esac
+      done
+      if [ "$has_w" -eq 1 ] && [ -n "$who" ] && [ -f "$markers/$who-armed" ]; then
+        rm -f "${markers:?}/${who:?}-armed"
+        fd="${*: -1}"
+        command flock -n -E 42 "$fd" || qrc=$?
+        case "$qrc" in
+          42)
+            : > "$markers/$who-contended"
+            echo "$who contended" >> "$markers/queue.log"
+            command flock "$@"
+            return $?
+            ;;
+          0)
+            : > "$markers/$who-uncontended"
+            echo "$who uncontended" >> "$markers/queue.log"
+            return 0
+            ;;
+          *)
+            : > "$markers/$who-flock-error"
+            echo "$who flock-error $qrc" >> "$markers/queue.log"
+            return "$qrc"
+            ;;
+        esac
+      fi
+      command flock "$@"
+    }
+  }
+
+  # Named case: publish-stops-at-rename (828 r4, D1). The observation is made
+  # AT the rename, not by sampling: a `mv` wrapper performs the real rename
+  # and, when it published the fixture binary, records its mode and the status
+  # of executing it before returning to the helper. Publishing with a mode
+  # must mean the binary is runnable the instant it has its final name.
+  case_publish_stops_at_rename() (
+    local c=publish-stops-at-rename dir control obs line drc=0 crc=0
+    umask 022
+    fresh_case "$c"
+    dir=$(scan_tools_dir fixture)
+    mkdir -p "$dir"
+    # Positive control: this directory can execute a 0755 script at all.
+    control="$dir/control"
+    printf '#!/bin/sh\nexit 0\n' > "$control"
+    chmod 0755 "$control"
+    "$control" >/dev/null 2>&1 || crc=$?
+    [ "$crc" -eq 0 ] || tooling_fail "$c" "the positive control (a 0755 script in the tool directory) exited $crc: this directory cannot execute anything"
+    rm -f "${control:?}"
+    obs="$markers/at-rename"
+    : > "$obs"
+    mv() {
+      command mv "$@" || return $?
+      if [ "${*: -1}" = "$bin" ]; then
+        local m rc=0
+        m=$(stat -c %a "$bin")
+        "$bin" >/dev/null 2>&1 || rc=$?
+        echo "$m $rc" >> "$obs"
+      fi
+    }
+    ( scan_tools_download self-test "$url/binary" "$bin" 0755 ) > "$markers/download.log" 2>&1 || drc=$?
+    unset -f mv
+    if [ "$drc" -ne 0 ]; then
+      cat "$markers/download.log" >&2
+      tooling_fail "$c" "the download through the fixture server exited $drc"
+    fi
+    [ "$(lines_of "$obs")" -eq 1 ] || fail_case "$c" "the rename of the fixture binary was observed $(lines_of "$obs") times, not once"
+    line=$(cat "$obs")
+    [ "$line" = "755 0" ] || fail_case "$c" "at the rename the published binary was '$line' (mode, exec status), not '755 0' — it was published before its mode was set"
+    echo "scan-tools self-test: case $c PASS (at the rename: mode 755, exec status 0)"
+  )
+
+  # Named case: warm-ready-holds-lock (828 r4, D2). Every ready call verifies
+  # inside the per-tool hold, warm included; a miss, and nothing else, is cold;
+  # a failing hook, a refused lock or an erroring predicate stops the caller
+  # on every path (warm, fresh install, the installer's skip), each driven from
+  # an AND-list where `set -e` is off.
+  case_warm_ready_holds_lock() (
+    local c=warm-ready-holds-lock rc probe holder hrc lockfile
+    fresh_case "$c"
+    lockfile="$(scan_tools_dir fixture)/.install.lock"
+    rc=0; fixture_install > "$markers/setup.log" 2>&1 || rc=$?
+    if [ "$rc" -ne 0 ]; then
+      cat "$markers/setup.log" >&2
+      tooling_fail "$c" "setup: the cold install exited $rc"
+    fi
+    fixture_ready || tooling_fail "$c" "setup: the cache is not warm after the cold install"
+    phase_begin() {   # <phase>: its OWN baseline
+      probe_preflight "$c" "$1"
+      counts_base=$(lines_of "$scratch/counts")
+      rm -f "${markers:?}/installs" "${markers:?}/execs" "${markers:?}/evals"
+    }
+    requests() { echo "binary=$(counts_in_case '^binary ') sums=$(counts_in_case '^sums ')"; }
+    seen() { echo "probe lines $(lines_of "$scratch/hold-probe"), executions $(lines_of "$markers/execs")"; }
+    hook_fails() { return 1; }
+    counting_ready() {
+      echo eval >> "$markers/evals"
+      fixture_ready
+    }
+    erroring_ready() {
+      echo eval >> "$markers/evals"
+      return 2
+    }
+
+    # W — warm: no download, no install, the verification held the lock.
+    phase_begin W
+    rc=0; ( ready_call fixture_ready entered_install fixture_verify_run ) > "$markers/w.log" 2>&1 || rc=$?
+    probe_errors_check "$c" W
+    [ "$rc" -eq 0 ] || { cat "$markers/w.log" >&2; fail_case "$c" "W: the warm ready call exited $rc, not 0"; }
+    [ "$(requests)" = "binary=0 sums=0" ] || fail_case "$c" "W: requests $(requests), want 0/0 — a warm call downloaded"
+    [ "$(lines_of "$markers/installs")" -eq 0 ] || fail_case "$c" "W: the installer was entered on a warm cache"
+    probe=$(cat "$scratch/hold-probe")
+    [ "$probe" = locked ] || fail_case "$c" "W: the hold-probe line is '$probe', not 'locked' — the warm verification ran outside the per-tool hold"
+    lock_free_now || fail_case "$c" "W: the lock was still held after the ready call returned"
+    rc=0; "$bin" >/dev/null 2>&1 || rc=$?
+    [ "$rc" -eq 0 ] || fail_case "$c" "W: the binary exited $rc after the ready call"
+
+    # R — recovery: the predicate's file is gone, the ready call installs once.
+    rm -f "${bin:?}.sums"
+    phase_begin R
+    rc=0; ( ready_call fixture_ready entered_install fixture_verify_run ) > "$markers/r.log" 2>&1 || rc=$?
+    probe_errors_check "$c" R
+    [ "$rc" -eq 0 ] || { cat "$markers/r.log" >&2; fail_case "$c" "R: the recovering ready call exited $rc, not 0"; }
+    [ "$(requests)" = "binary=1 sums=1" ] || fail_case "$c" "R: requests $(requests), want 1/1"
+    [ "$(lines_of "$markers/installs")" -eq 1 ] || fail_case "$c" "R: the installer was entered $(lines_of "$markers/installs") times, not once"
+    probe=$(cat "$scratch/hold-probe")
+    [ "$probe" = locked ] || fail_case "$c" "R: the hold-probe line is '$probe', not 'locked'"
+    lock_free_now || fail_case "$c" "R: the lock was still held after the ready call returned"
+    rc=0; "$bin" >/dev/null 2>&1 || rc=$?
+    [ "$rc" -eq 0 ] || fail_case "$c" "R: the binary exited $rc after the ready call"
+
+    # Q — the re-check is made under the lock: a holder changes the cache while
+    # R queues on the lock; R's predicate must only ever see the changed cache.
+    phase_begin Q
+    fixture_ready || tooling_fail "$c" "Q: the cache is not warm before the phase"
+    (
+      use_queue_flock
+      q_ready() {
+        local r=0 seen=absent
+        [ -f "$markers/h-changed" ] && seen=present
+        fixture_ready || r=$?
+        echo "h-changed=$seen ready=$r" >> "$markers/evals"
+        return "$r"
+      }
+      (
+        exec {h}>"$lockfile" || exit 91
+        command flock -n "$h" || exit 92
+        : > "$markers/h-holding"
+        wait_marker "$markers/r-contended" || exit 93
+        rm -f "${bin:?}.sums"
+        : > "$markers/h-changed"
+      ) > "$markers/q-holder.log" 2>&1 & holder=$!
+      if ! wait_marker "$markers/h-holding"; then
+        hrc=0; wait "$holder" || hrc=$?
+        tooling_fail "$c" "Q: the holder never took the lock (status $hrc: $(cat "$markers/q-holder.log"))"
+      fi
+      : > "$markers/r-armed"
+      rc=0
+      ( queue_caller=r; ready_call q_ready entered_install fixture_verify_run && { echo r >> "$markers/execs"; "$bin" >/dev/null 2>&1; } ) > "$markers/q.log" 2>&1 || rc=$?
+      hrc=0; wait "$holder" || hrc=$?
+      [ "$hrc" -eq 0 ] || tooling_fail "$c" "Q: the holder exited $hrc (93: handshake timeout waiting for r-contended) — $(cat "$markers/q-holder.log")"
+      if [ -f "$markers/queue.log" ] && grep -q ' flock-error ' "$markers/queue.log"; then
+        tooling_fail "$c" "Q: the queue observation failed: $(cat "$markers/queue.log")"
+      fi
+      if grep -q '^h-changed=absent' "$markers/evals" 2>/dev/null; then
+        fail_case "$c" "Q: a predicate evaluation ran with h-changed absent — the cached state was trusted from before the lock (evaluations: $(tr '\n' ';' < "$markers/evals"))"
+      fi
+      grep -q '^h-changed=present ready=1$' "$markers/evals" 2>/dev/null || fail_case "$c" "Q: no predicate evaluation saw the changed cache as cold (evaluations: $(tr '\n' ';' < "$markers/evals" 2>/dev/null))"
+      [ "$(cat "$markers/queue.log" 2>/dev/null)" = "r contended" ] || fail_case "$c" "Q: no queue was observed (queue.log: $(tr '\n' ';' < "$markers/queue.log" 2>/dev/null))"
+      [ "$(lines_of "$markers/installs")" -eq 1 ] || fail_case "$c" "Q: the installer was entered $(lines_of "$markers/installs") times, not once"
+      [ "$(requests)" = "binary=1 sums=1" ] || fail_case "$c" "Q: requests $(requests), want 1/1"
+      [ "$rc" -eq 0 ] || { cat "$markers/q.log" >&2; fail_case "$c" "Q: the ready call exited $rc, not 0"; }
+      [ "$(lines_of "$markers/execs")" -eq 1 ] || fail_case "$c" "Q: the binary did not run after the ready call"
+    )
+
+    # H — a failing hook on the warm path stops the caller.
+    phase_begin H
+    rc=0
+    ( ready_call fixture_ready entered_install hook_fails hold_probe && { echo x >> "$markers/execs"; "$bin" >/dev/null 2>&1; } ) > "$markers/h.log" 2>&1 || rc=$?
+    probe_errors_check "$c" H
+    [ "$rc" -eq 2 ] || fail_case "$c" "H: a warm ready call whose first hook returned 1 exited $rc, not 2 ($(seen))"
+    [ "$(lines_of "$scratch/hold-probe")" -eq 0 ] || fail_case "$c" "H: the hook after the failing one ran"
+    [ "$(lines_of "$markers/installs")" -eq 0 ] || fail_case "$c" "H: the installer was entered"
+    [ "$(lines_of "$markers/execs")" -eq 0 ] || fail_case "$c" "H: the caller executed the tool"
+
+    # L — a refused lock: the lib's own timeout, nothing evaluated or run.
+    phase_begin L
+    rc=0
+    (
+      flock() {
+        local a
+        for a in "$@"; do
+          case "$a" in -w) return 1 ;; esac
+        done
+        command flock "$@"
+      }
+      ready_call counting_ready entered_install hold_probe && { echo x >> "$markers/execs"; "$bin" >/dev/null 2>&1; }
+    ) > "$markers/l.log" 2>&1 || rc=$?
+    probe_errors_check "$c" L
+    [ "$rc" -eq 2 ] || fail_case "$c" "L: a refused lock exited $rc, not 2"
+    grep -q 'no verdict — install lock timed out after 120s' "$markers/l.log" || fail_case "$c" "L: the lib's timeout message is missing ($(cat "$markers/l.log"))"
+    [ "$(lines_of "$markers/evals")" -eq 0 ] || fail_case "$c" "L: the predicate was evaluated without the lock"
+    [ "$(lines_of "$markers/installs")" -eq 0 ] || fail_case "$c" "L: the installer was entered"
+    [ "$(lines_of "$markers/execs")" -eq 0 ] || fail_case "$c" "L: the caller executed the tool"
+
+    # E — a predicate that errors is a tooling failure, never a miss.
+    phase_begin E
+    rc=0
+    ( ready_call erroring_ready entered_install hold_probe && { echo x >> "$markers/execs"; "$bin" >/dev/null 2>&1; } ) > "$markers/e.log" 2>&1 || rc=$?
+    probe_errors_check "$c" E
+    [ "$(lines_of "$markers/installs")" -eq 0 ] || fail_case "$c" "E: the installer was entered after the predicate errored (status 2) — an error was read as a miss"
+    [ "$rc" -eq 2 ] || fail_case "$c" "E: an erroring predicate exited $rc, not 2 ($(seen))"
+    [ "$(lines_of "$scratch/hold-probe")" -eq 0 ] || fail_case "$c" "E: a hook ran after the predicate errored"
+    [ "$(requests)" = "binary=0 sums=0" ] || fail_case "$c" "E: requests $(requests), want 0/0"
+    [ "$(lines_of "$markers/execs")" -eq 0 ] || fail_case "$c" "E: the caller executed the tool"
+
+    # C — a failing hook on the fresh-install path stops the caller.
+    rm -f "${bin:?}" "${bin:?}.sums"
+    phase_begin C
+    rc=0
+    ( ready_call fixture_ready entered_install hook_fails hold_probe && { echo x >> "$markers/execs"; "$bin" >/dev/null 2>&1; } ) > "$markers/c.log" 2>&1 || rc=$?
+    probe_errors_check "$c" C
+    [ "$rc" -eq 2 ] || fail_case "$c" "C: a cold ready call whose first hook returned 1 exited $rc, not 2 ($(seen))"
+    [ "$(lines_of "$markers/installs")" -eq 1 ] || fail_case "$c" "C: the installer was entered $(lines_of "$markers/installs") times, not once"
+    [ "$(requests)" = "binary=1 sums=1" ] || fail_case "$c" "C: requests $(requests), want 1/1"
+    [ "$(lines_of "$scratch/hold-probe")" -eq 0 ] || fail_case "$c" "C: the hook after the failing one ran"
+    [ "$(lines_of "$markers/execs")" -eq 0 ] || fail_case "$c" "C: the caller executed the tool"
+
+    # S — a failing hook on the installer's skip path stops the caller (the
+    # installer called directly, as a caller that queued behind another).
+    phase_begin S
+    fixture_ready || tooling_fail "$c" "S: the cache is not warm before the phase"
+    rc=0
+    ( fixture_install hook_fails hold_probe && { echo x >> "$markers/execs"; "$bin" >/dev/null 2>&1; } ) > "$markers/s.log" 2>&1 || rc=$?
+    probe_errors_check "$c" S
+    [ "$rc" -eq 2 ] || fail_case "$c" "S: the installer's skip path with a failing first hook exited $rc, not 2 ($(seen))"
+    [ "$(requests)" = "binary=0 sums=0" ] || fail_case "$c" "S: requests $(requests), want 0/0 — the re-check under the lock did not find the cache"
+    [ "$(lines_of "$scratch/hold-probe")" -eq 0 ] || fail_case "$c" "S: the hook after the failing one ran"
+    [ "$(lines_of "$markers/execs")" -eq 0 ] || fail_case "$c" "S: the caller executed the tool"
+    echo "scan-tools self-test: case $c PASS (W, R, Q, H, L, E, C, S: warm and cold verification held the lock; every failure stopped the caller)"
+  )
+
+  # Named case: sidecar-names-published-file (828 r4, D3). The two unchanged
+  # production helpers, with an extracted name that differs from the published
+  # one (gitleaks and trivy), must verify what they published. Each leg runs
+  # in its own subshell and only records; the asserts read the records.
+  sidecar_leg() (   # <leg> <extracted name> <published name>
+    local out="$markers/leg-$1" src_name="$2" dest_name="$3" dir tmp dest prc=0 vrc=0 hash
+    mkdir -p "$out"
+    echo "$dest_name" > "$out/dest-name"
+    dir=$(scan_tools_dir "$src_name")
+    mkdir -p "$dir" || true
+    [ -d "$dir" ] || { echo "no destination directory $dir" > "$out/tooling"; exit 0; }
+    tmp=$(mktemp -d "$scratch/leg.XXXXXX")
+    printf '#!/bin/sh\nexit 0\n' > "$tmp/$src_name"
+    dest="$dir/$dest_name"
+    ( scan_tools_publish_binary self-test "$tmp/$src_name" "$dest" ) > "$out/publish.log" 2>&1 || prc=$?
+    [ "$prc" -eq 0 ] || { echo "the publish exited $prc: $(cat "$out/publish.log")" > "$out/tooling"; exit 0; }
+    hash=$(shasum -a 256 "$dest" | awk '{print $1}') || true
+    [ -n "$hash" ] || { echo "no hash of the published file $dest" > "$out/tooling"; exit 0; }
+    echo "$hash" > "$out/hash"
+    awk '{print $1}' "$dest.sha256" > "$out/field1" 2>/dev/null || true
+    awk '{print $2}' "$dest.sha256" > "$out/field2" 2>/dev/null || true
+    ( scan_tools_verify_sidecar self-test "$dest" ) > "$out/verify.log" 2>&1 || vrc=$?
+    echo "$vrc" > "$out/verify-status"
+  )
+  sidecar_leg_assert() {   # <case> <leg>: prints the leg's first failed assertion, returns 1
+    local out="$markers/leg-$2" name
+    name=$(cat "$out/dest-name" 2>/dev/null || echo '?')
+    if [ -f "$out/tooling" ]; then
+      echo "scan-tools self-test: case $1 FAIL (tooling, not a verdict) — leg $2 ($name): $(cat "$out/tooling")" >&2
+      return 1
+    fi
+    if [ ! -f "$out/verify-status" ]; then
+      echo "scan-tools self-test: case $1 FAIL (tooling, not a verdict) — leg $2 ($name): the leg recorded no verify status" >&2
+      return 1
+    fi
+    if [ "$(cat "$out/verify-status")" != 0 ]; then
+      echo "scan-tools self-test: case $1 FAIL — leg $2 ($name): the sidecar verification exited $(cat "$out/verify-status"), not 0 — $(cat "$out/verify.log")" >&2
+      return 1
+    fi
+    if [ "$(cat "$out/field2")" != "$name" ]; then
+      echo "scan-tools self-test: case $1 FAIL — leg $2 ($name): the sidecar names '$(cat "$out/field2")', not the published file" >&2
+      return 1
+    fi
+    if [ "$(cat "$out/field1")" != "$(cat "$out/hash")" ]; then
+      echo "scan-tools self-test: case $1 FAIL — leg $2 ($name): the sidecar's hash is not the published file's" >&2
+      return 1
+    fi
+  }
+  case_sidecar_names_published_file() (
+    local c=sidecar-names-published-file failed=0
+    fresh_case "$c"
+    ( sidecar_leg 1 gitleaks gitleaks-8.30.1-linux-x64 ) || true
+    # The grammar of container-scan.sh's cached name (trivy-<v>-<os>-<uname -m>),
+    # not the archive's name.
+    ( sidecar_leg 2 trivy trivy-0.74.0-Linux-x86_64 ) || true
+    sidecar_leg_assert "$c" 1 || failed=1
+    sidecar_leg_assert "$c" 2 || failed=1
+    [ "$failed" -eq 0 ] || exit 1
+    echo "scan-tools self-test: case $c PASS (gitleaks and trivy: the sidecar names the published file and verifies it)"
+  )
+
+  # The private cache root (828 r4, C), asserted after the cases in both the
+  # bare and the named form: with SCAN_TOOLS_DIR lost, the lookup lands under
+  # this self-test's scratch, and nothing escaped there.
+  cache_root_check() {
+    local fallback entries
+    fallback=$(unset SCAN_TOOLS_DIR; scan_tools_root)
+    case "$fallback" in
+      "$scratch"/*) ;;
+      *)
+        echo "scan-tools self-test: FAIL — the private cache root is not in force (the fallback root is $fallback)" >&2
+        exit 1
+        ;;
+    esac
+    if [ -d "$fallback" ]; then
+      entries=$(find "$fallback" -mindepth 1)
+      if [ -n "$entries" ]; then
+        echo "scan-tools self-test: FAIL — a case wrote under the private fallback root, not its own SCAN_TOOLS_DIR: $(echo "$entries" | tr '\n' ' ')" >&2
+        exit 1
+      fi
+    fi
+    echo "scan-tools self-test: cache root PASS (the fallback root lies under the self-test's scratch and holds no entry)"
+  }
+
   # Bare invocation (pregate) runs all four cases; named arguments run just
   # those cases — the red/green evidence runs cite one case at a time.
   if [ "$#" -gt 0 ]; then
@@ -761,5 +1163,6 @@ PY
     case_publish_is_runnable
     case_verify_under_lock
   fi
+  cache_root_check
   echo 'scan-tools self-test: 4/4 cases PASS'
 )
