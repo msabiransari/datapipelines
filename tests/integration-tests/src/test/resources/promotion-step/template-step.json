@@ -1,0 +1,29 @@
+{
+  "source_env": "dev",
+  "key_fingerprint": "sha256:e4db8a635397",
+  "workspace": "default",
+  "run_id": "2b0f5a8e-6c1d-4e7a-9f3b-1a2c3d4e5f60",
+  "templates": [
+    {
+      "schema_version": 1,
+      "id": "test/capture523_tpl.sql",
+      "engine": "freemarker",
+      "type": "sql",
+      "dialect": "H2",
+      "display_name": "Promotion E2E test/capture523_tpl.sql",
+      "description": "Promotion E2E template",
+      "body": "SELECT 1 AS n",
+      "is_library": false,
+      "version": 1,
+      "body_hash": "4748c10aabec2f1909e05b8fe1a8e40fc5d7f3f3769a2043c922b6cc9406e3df",
+      "imports": [],
+      "pins": []
+    }
+  ],
+  "parameter_sets": [],
+  "pipelines": [],
+  "endpoints": [],
+  "visualizations": [],
+  "dashboards": [],
+  "lake_references": []
+}
