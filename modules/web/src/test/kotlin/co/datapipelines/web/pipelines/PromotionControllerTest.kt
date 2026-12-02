@@ -121,31 +121,7 @@ class PromotionControllerTest {
      */
     @Test
     fun `push answers the step's report - the six counts and one objects row per object, serving_version null written`() {
-        val applied =
-            PromotionWire.Applied(
-                workspace = "acme",
-                sourceEnv = "staging",
-                templates = 0,
-                pipelines = 3,
-                objects =
-                    listOf(
-                        PromotionWire.AppliedObject(
-                            family = "pipeline",
-                            id = B_ID,
-                            objectCreated = true,
-                            servingVersion = 2,
-                            outcomes = listOf(outcome(1, "added"), outcome(2, "added")),
-                        ),
-                        PromotionWire.AppliedObject(
-                            family = "pipeline",
-                            id = A_ID,
-                            objectCreated = false,
-                            servingVersion = null,
-                            outcomes = listOf(outcome(1, "unchanged")),
-                        ),
-                    ),
-            )
-        every { receiveService.apply(any(), peer) } returns applied
+        every { receiveService.apply(any(), peer) } returns twoObjectReport()
         SecurityContextHolder.getContext().authentication = UsernamePasswordAuthenticationToken(peer, null, emptyList())
         val step =
             StrictRequestBodies.MAPPER.readTree(
@@ -156,8 +132,15 @@ class PromotionControllerTest {
 
         data.fieldNames().asSequence().toList() shouldContainExactly
             listOf(
-                "workspace", "source_env", "templates", "pipelines", "endpoints", "parameter_sets", "visualizations",
-                "dashboards", "objects",
+                "workspace",
+                "source_env",
+                "templates",
+                "pipelines",
+                "endpoints",
+                "parameter_sets",
+                "visualizations",
+                "dashboards",
+                "objects",
             )
         listOf("templates", "pipelines", "endpoints", "parameter_sets", "visualizations", "dashboards")
             .map { data.path(it).asInt() } shouldBe listOf(0, 3, 0, 0, 0, 0)
@@ -183,6 +166,32 @@ class PromotionControllerTest {
 
         StrictRequestBodies.MAPPER.valueToTree<JsonNode>(entry).has("method") shouldBe false
     }
+
+    /** A step of two pipelines: B created and serving 2 with two releases added, then A stored without a pointer. */
+    private fun twoObjectReport() =
+        PromotionWire.Applied(
+            workspace = "acme",
+            sourceEnv = "staging",
+            templates = 0,
+            pipelines = 3,
+            objects =
+                listOf(
+                    PromotionWire.AppliedObject(
+                        family = "pipeline",
+                        id = B_ID,
+                        objectCreated = true,
+                        servingVersion = 2,
+                        outcomes = listOf(outcome(1, "added"), outcome(2, "added")),
+                    ),
+                    PromotionWire.AppliedObject(
+                        family = "pipeline",
+                        id = A_ID,
+                        objectCreated = false,
+                        servingVersion = null,
+                        outcomes = listOf(outcome(1, "unchanged")),
+                    ),
+                ),
+        )
 
     private fun outcome(
         version: Int,
