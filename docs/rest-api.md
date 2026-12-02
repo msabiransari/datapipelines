@@ -1,9 +1,9 @@
 # REST API + SSE Specification
 
-**Status:** v2.137 (frozen contract — additive-only changes after this point; see the 2026-09-20, 2026-09-24, 2026-09-26 (v2.36, v2.37), 2026-11-11 (v2.112, v2.116), 2026-11-12 (v2.120) and 2026-11-15 (v2.122, v2.123) rows for the deliberate breaks)
+**Status:** v2.138 (frozen contract — additive-only changes after this point; see the 2026-09-20, 2026-09-24, 2026-09-26 (v2.36, v2.37), 2026-11-11 (v2.112, v2.116), 2026-11-12 (v2.120), 2026-11-15 (v2.122, v2.123) and 2026-12-02 (v2.137) rows for the deliberate breaks)
 **Owner:** datapipelines.co core
 **Depends on:** [Type System spec](type-system.md), [Pipeline Contract spec](pipeline-contract.md), [Auth spec](auth.md)
-**Last updated:** 2026-11-23
+**Last updated:** 2026-12-02
 
 ---
 
@@ -2146,8 +2146,7 @@ What this deployment already holds in `{name}` — the sender's whole delta inpu
     "endpoint_capabilities": {
       "methods": ["POST", "PUT", "DELETE"],
       "exact_pin": true,
-      "request_body_modes": ["none", "optional", "required"],
-      "method_grants": true
+      "request_body_modes": ["none", "optional", "required"]
     }
   }
 }
@@ -2155,12 +2154,18 @@ What this deployment already holds in `{name}` — the sender's whole delta inpu
 
 **`endpoint_capabilities` (#1040, published-mutation-apis §7)** is what this receiver can import of a
 method-bearing API route: the methods it stores as their own identity, whether it imports a route on the
-sender's EXACT pipeline version (`exact_pin`), the request-body modes it understands, and whether it binds an
-exact method grant (`method_grants`). It describes the binary — what this deployment can store faithfully — never
-the `mutations-enabled` serving switch, so a receiver may import a mutation route it does not yet serve. A
-receiver that predates #1040 answers no such object, and the sender then refuses before building a batch
-(`409 endpoint.promotion.method_unsupported`, §18.2) rather than send a route the target would import as a `GET`
-or refuse.
+sender's EXACT pipeline version (`exact_pin`), and the request-body modes it understands. It describes the
+binary — what this deployment can store faithfully — never the `mutations-enabled` serving switch, so a receiver
+may import a mutation route it does not yet serve. A receiver that predates #1040 answers no such object, and the
+sender then refuses before building a batch (`409 endpoint.promotion.method_unsupported`, §18.2) rather than send a
+route the target would import as a `GET` or refuse.
+
+**No member promises a key bind (#1153).** A promotion binds no API key on the receiver, so the object has no
+`method_grants` member any more; one sent by an older receiver is ignored. One consequence while two builds
+differ: a sender built before #1153 requires `method_grants` and therefore refuses to send a batch that holds a
+`POST`, `PUT` or `DELETE` route to a receiver of this build — the whole batch, its `GET` routes included, with
+`409 endpoint.promotion.method_unsupported`, before anything is sent — until that sender is upgraded. A batch of
+`GET` routes only still travels between the two builds in either direction.
 
 `parameter_sets` (#194 lane D, the record's §8.3), `visualizations` and `dashboards` (#10 L1c) are the same `(name, current_version, body_hash)` triple for the workspace's sets and released artifacts; a sender that predates an engine reads an inventory whose extra lists it ignores.
 
@@ -2181,7 +2186,7 @@ Workspaces are addressed by **name**, because names are a global namespace and i
 POST /promotion/push
 ```
 
-Apply one batch. **All of it, or none of it** ([§10.4](versioning.md#104-push-order-dependency-closure)): the receiver applies the batch in a single transaction, so a mid-batch failure cannot leave pipelines whose template pins or child pipelines do not resolve. The batch is read through the strict request mapper (#333): a number or boolean where it declares a string (`source_env`, `key_fingerprint`, `workspace`, an endpoint entry's `path`, `pipeline`, `description` or `bindings` entry) is `400 pipeline.execution.invalid_parameter_type` (`details.reason: "wrong_type"`, `details.path`). Unknown keys stay tolerated — the batch is a cross-version wire, so a newer sender's additive field is ignored, not refused.
+Apply one batch. **All of it, or none of it** ([§10.4](versioning.md#104-push-order-dependency-closure)): the receiver applies the batch in a single transaction, so a mid-batch failure cannot leave pipelines whose template pins or child pipelines do not resolve. The batch is read through the strict request mapper (#333): a number or boolean where it declares a string (`source_env`, `key_fingerprint`, `workspace`, an endpoint entry's `path`, `pipeline` or `description`) is `400 pipeline.execution.invalid_parameter_type` (`details.reason: "wrong_type"`, `details.path`). Unknown keys stay tolerated — the batch is a cross-version wire, so a newer sender's additive field is ignored, not refused; an older sender's `bindings` and `grants` on an endpoint entry are such unknown members (#1153), ignored whatever they hold.
 
 ```json
 {
@@ -2213,18 +2218,17 @@ A **template-backed set is received** (#302): each entry's full parameter-set va
 
 Each entry is the ordinary portable body plus the [§9.2](versioning.md#92-import-with-preserved-versions) lifecycle fields (`version`, `body_hash`, `released_at`), so the receiver's preserved-version import path applies unchanged: version numbers are honored, never renumbered; `body_hash` is recomputed and must match; a local DRAFT is never clobbered; a same-hash re-import is a no-op.
 
-**The `endpoints` arm's method entries (#1040).** A `GET` route travels as it always has — `path`, `pipeline`,
-`timeout_seconds`, `description` and its node `bindings`, pinned on the target to that pipeline's CURRENT
-version (the exact-pin transfer of a `GET` route is #879). A `POST`, `PUT` or `DELETE` route travels EXACTLY
-pinned and adds `method`, `pipeline_version`, `pipeline_body_hash` (the pinned pipeline version's content
-hash), `request_body` (its body mode: `none`, `optional` or `required`) and `grants` — the names of the source
-workspace's keys holding an exact grant of that method on that route; its `bindings` is always empty, because a
-mutation route is never granted by a node.
+**The `endpoints` arm's entries (#1040, #1153).** A `GET` route travels as `path`, `pipeline`,
+`timeout_seconds` and `description`, pinned on the target to that pipeline's CURRENT version (the exact-pin
+transfer of a `GET` route is #879). A `POST`, `PUT` or `DELETE` route travels EXACTLY pinned and adds `method`,
+`pipeline_version`, `pipeline_body_hash` (the pinned pipeline version's content hash) and `request_body` (its body
+mode: `none`, `optional` or `required`). **No entry names an API key** (#1153): keys and their bindings are
+environment-local, and who may call an API is decided on each server by its own administrator.
 
 ```json
 { "path": "/lending/v1/applications", "method": "POST", "pipeline": "acme/lending/apply",
   "pipeline_version": 3, "pipeline_body_hash": "sha256-...", "request_body": "required",
-  "timeout_seconds": 30, "description": "", "bindings": [], "grants": ["lending-writer"] }
+  "timeout_seconds": 30, "description": "" }
 ```
 
 The receiver imports such an entry on THAT pipeline version, which the same batch or this deployment must hold
@@ -2233,11 +2237,12 @@ here with different content refuses `409 pipeline.import.version_conflict`, an a
 `400 endpoint.pipeline_version.not_found`, a non-RELEASED one `409 endpoint.pipeline_version.not_eligible`. Version
 numbers of the API are the receiver's own (the pin is the portable identity): an absent route is created with
 v1 RELEASED and current; a route already current on the same pin is left alone; a route on another pin gains a
-new RELEASED version that becomes current. Each grant is bound as an exact grant of that method on the
-receiver's own route entity, by key NAME — a target missing a named key refuses `409
-endpoint.promotion.key_missing` before anything lands. An entry with no pin, no hash, an unknown body mode, a
-non-empty `bindings` or a method outside `POST`/`PUT`/`DELETE` refuses the batch `409
-endpoint.promotion.method_unsupported` (`details.unsupported_routes` naming each `path`) before anything is
+new RELEASED version that becomes current. The receiver binds and grants nothing: on arrival a new `GET` API is
+callable by the keys this deployment's own tree bindings already give its path (a key bound at the API's node or
+an ancestor, the root included), and by nobody otherwise; a new route of another method is callable by nobody
+until this deployment's administrator grants it exactly ([Auth §7.7](auth.md#77-key-kinds-and-published-endpoint-bindings)).
+An entry with no pin, no hash, an unknown body mode or a method outside `POST`/`PUT`/`DELETE` refuses the batch
+`409 endpoint.promotion.method_unsupported` (`details.unsupported_routes` naming each `path`) before anything is
 imported. Every refusal rolls the whole batch back.
 
 `source_env` is the sender's `deployment.name` and `key_fingerprint` a truncated SHA-256 of the key it presented — **never the key**. Both are recorded by the receiver against the import (`auth.promotion.accepted`), so a promoted row's provenance survives in the audit trail. Every promoted row is stamped with the receiver's own system service account ([Auth §4.5](auth.md#45-the-system-service-account-r7)) — the payload carries no user id that would mean anything locally.
@@ -2269,8 +2274,7 @@ Compared, nothing differs: `"lake_warnings": {"compared": true, "total": 0, "row
 | `parameter.import.missing_template` | 400 | A pushed set pins a template version neither in the batch nor stored here — refused before anything lands |
 | `parameter.validation.*` | 400 | A pushed set failed its validation on this deployment (the selector probe included — it runs BEFORE the batch's transaction, on this deployment's own datasources); `details.failures[]` lists every one |
 | `parameter.version.conflict` | 409 | A pushed set's landing refused: the id held by another workspace (`details.reason = id_taken`), a hash mismatch, or a taken version number — the batch rolls back whole, templates included |
-| `endpoint.promotion.method_unsupported` | 409 | A method entry this receiver cannot import exactly — no pin, no hash, an unknown body mode, node `bindings`, or a method outside `POST`/`PUT`/`DELETE` (#1040); `details.unsupported_routes` names each entry's `path` |
-| `endpoint.promotion.key_missing` | 409 | A `GET` entry's binding or a method entry's grant names a key this workspace does not have |
+| `endpoint.promotion.method_unsupported` | 409 | A method entry this receiver cannot import exactly — no pin, no hash, an unknown body mode, or a method outside `POST`/`PUT`/`DELETE` (#1040); `details.unsupported_routes` names each entry's `path` |
 | `endpoint.pipeline_version.not_found` / `.not_eligible` | 400 / 409 | A method entry pins a pipeline version this deployment does not hold, or holds but not RELEASED (#1040) |
 
 The whole batch rolls back on any of the above. The sender's own refusals — `pipeline.promotion.not_released`, `.not_newer`, `.missing_datasources`, `.target_is_authoring`, and `endpoint.promotion.method_unsupported` for a method route the target's inventory does not advertise (#1040, §18.1) — happen before the request is made and never reach this endpoint.
@@ -2639,17 +2643,15 @@ unambiguous, workspace-scoped, `endpoint` kind required) or, kept for REST compa
 first same-named key the caller owned in any workspace):
 `api_keys.name` carries no uniqueness constraint, so "the key named `ci`" is ambiguous
 deployment-wide and a surface that resolved it across owners would pick one person's credential
-to widen. Promotion carries endpoint rows and their bindings **of the source workspace, by key
-name** — the bindings are read with the workspace predicate in the query (2026-09-21, #199), so a
-neighbouring workspace's key bound at an equal node (legal: only the exact `path_pattern` is
-unique deployment-wide, path trees may overlap) never rides into the batch; a target missing
-that key name refuses the batch with `endpoint.promotion.key_missing` before anything is pushed.
+to widen. **Promotion carries endpoint rows and no binding (#1153).** Bindings and grants are
+environment-local, like the keys they name: who may call a promoted API is decided on each server by its own
+administrator, and a promotion neither adds, removes nor alters a binding on the receiver (§18.2).
 **Method routes travel exactly pinned (#1040; #1037 refused them).** A published `POST`, `PUT` or
-`DELETE` route over a promoted pipeline travels with its exact pipeline version, that version's content hash,
-its body mode and its grants by key name (§18.2); the receiver imports it on that exact version, as its own
-route, and binds each grant to its own route entity. The sender reads the target's
+`DELETE` route over a promoted pipeline travels with its exact pipeline version, that version's content hash
+and its body mode (§18.2); the receiver imports it on that exact version, as its own route, and grants it to
+nobody. The sender reads the target's
 `endpoint_capabilities` (§18.1) FRESH before building the batch: a target that does not advertise the route's
-method, exact pins, its body mode or method grants refuses the whole batch on the sender with `409
+method, exact pins or its body mode refuses the whole batch on the sender with `409
 endpoint.promotion.method_unsupported` (`details.unsupported_routes` naming each route's `method` and `path`,
 `details.target_advertises` whether the target answered capabilities at all) before anything is pushed; a
 receiver refuses an entry it cannot import exactly with the same code
@@ -2674,10 +2676,10 @@ The explicit forms answer `201` with the three identifiers (`path_prefix`, `api_
 (`false` on both for a `false` at an absent node). The omitted form keeps the historical three-field answer.
 Repeating either explicit value is harmless. Each explicit request is audited `endpoint.key_namespace_writes`
 with the requested and the resulting state. `DELETE /api/v1/endpoints/bindings` (method `GET`) removes the
-binding and its opt-in together. Promotion carries the key's binding by name only: it lands unmarked on the
-receiver, a receiver's own marker survives a re-push, and a namespace opt-in never becomes exact grants — a
+binding and its opt-in together. Promotion carries neither the binding nor its opt-in (#1153): a receiver's own
+rows, marked or not, are left as they are by a push, and a namespace opt-in never becomes exact grants — a
 promoted write under it is the opaque `404` on the receiver until the receiver's administrator grants the exact
-route (or dev granted it before promotion). The HTTP `Allow` response header is unrelated: it still lists the
+route. The HTTP `Allow` response header is unrelated: it still lists the
 methods visible to the caller (§19.3).
 
 ### 19.5a Authoring a mutation route (#1040)
@@ -3498,7 +3500,8 @@ A workspace administrator's temporary, private capture of what a published `POST
 
 | Date | Version | Author | Change |
 |---|---|---|---|
-| 2026-12-01 | v2.137 | #791 promotion lake check | **Additive.** **§18.2:** the batch gains the optional `lake_references` (the sender's resolved lake positions; an empty `resolved.namespace` is `400 pipeline.execution.invalid_parameter_type`) and the reply the optional `lake_warnings` (`compared`, the exact `total`, the first 50 rows); the error table names `pipeline.promotion.lake_table_unavailable`, which now also refuses an unresolvable bare name (`state` `unresolved`). An older receiver admits what this one refuses. |
+| 2026-12-02 | v2.138 | #791 promotion lake check | **Additive.** **§18.2:** the batch gains the optional `lake_references` (the sender's resolved lake positions; an empty `resolved.namespace` is `400 pipeline.execution.invalid_parameter_type`) and the reply the optional `lake_warnings` (`compared`, the exact `total`, the first 50 rows); the error table names `pipeline.promotion.lake_table_unavailable`, which now also refuses an unresolvable bare name (`state` `unresolved`). An older receiver admits what this one refuses. |
+| 2026-12-02 | v2.137 | 1153 (#1153, promotion keys leave the wire) | **Breaking, deliberate (promotion-tree-walk D5, R9).** Nothing about API keys travels in a promotion. §18.1: `endpoint_capabilities` loses `method_grants` (an older receiver's is ignored); a sender built before #1153 therefore refuses to send a batch holding a `POST`, `PUT` or `DELETE` route to this build, whole, until it is upgraded. §18.2: an endpoint entry carries no `bindings` and no `grants` (an older sender's are unknown members, ignored whatever they hold — the strict reader no longer lists a `bindings` entry); the receiver binds and grants nothing and refuses nothing for a key; `endpoint.promotion.key_missing` is retired; `endpoint.promotion.method_unsupported` no longer names node bindings. §19.5: promotion carries endpoint rows and no binding; a receiver's own rows, marked or not, are left as they are. |
 | 2026-11-23 | v2.136 | 1111 (#1111, authoring namespace key) | **Additive.** §19.5: the binding body's optional strict boolean `allow` ("allow namespace writes") on the GET node shape — `true` creates or marks the key's GET binding (authoring deployments only; `409 endpoint.authoring_disabled`, `403 endpoint.key_kind_refused` `managed_key`, `400 endpoint.path_invalid`), `false` clears it and creates nothing at an absent node, omitted keeps the ordinary bind; explicit null, a non-boolean or `allow` beside a mutation method is `400 pipeline.execution.invalid_parameter_type` (`wrong_type` / `allow_with_method`); the explicit forms answer `allow` and `bound`. By-name binding resolves the caller's keys of the ACTIVE workspace only. §19.3 / §19.3a / §19.6: a mutation is visible, replayable and pollable under the union of the exact grant and a namespace opt-in that decides the path while authoring is on. No route, permission or status added. |
 | 2026-11-22 | v2.135 | 1043 (#1043) | **Additive.** New **§26 Runtime capture of published mutations**: `GET`/`POST /api/v1/endpoints/{id}/captures`, `POST …/captures/{captureId}/stop` and `GET /api/v1/executions/{id}/capture`, session-only (`execution.capture.manage` / `execution.capture.read`; every key refused), `Cache-Control: no-store`, the admission-time decision and its retry/replay reuse, the byte budget and omission markers, `capture_status` (`recording` / `complete` / `incomplete`) and the four `execution.capture.*` refusals. A published mutation's ordinary history keeps no node value (§19.3a's run) — status, codes, timing, counts and keys only. |
 | 2026-11-22 | v2.134 | 1040 (#1040) | **Additive.** §18.1's inventory gains `endpoint_capabilities` (methods, `exact_pin`, `request_body_modes`, `method_grants`); a receiver that predates it answers none and the sender refuses a method route before building the batch. §18.2's `endpoints` arm documents the method entry (`method`, `pipeline_version`, `pipeline_body_hash`, `request_body`, `grants`; `bindings` empty) imported on the EXACT pipeline version — absent route → v1 RELEASED, same pin → unchanged, another pin → a new RELEASED current version — and its refusals (`pipeline.import.version_conflict`, `endpoint.pipeline_version.not_found` / `.not_eligible`, `endpoint.promotion.key_missing`, `endpoint.promotion.method_unsupported`). §19.5's promotion paragraph replaces #1037's "only GET routes travel". New §19.5a: the authoring surface (`request_body` on every management read, REST and MCP; the version page and draft dialog; the Keys page's exact method grants), rollout, recovery, limits, repeat semantics and `DELETE` content under RFC 9110 §9.3.5 (supported: the application's own listener; no proxy promised). No route, permission or status added. |

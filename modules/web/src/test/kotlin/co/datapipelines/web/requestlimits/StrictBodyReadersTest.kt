@@ -202,6 +202,28 @@ class StrictBodyReadersTest {
         verify(exactly = 1) { receiveService.apply(any(), any()) }
     }
 
+    /**
+     * #1153 — an older sender's `bindings` and `grants` on an endpoint entry are unknown members since the entry no longer
+     * declares them: whatever their content, they are dropped, never refused as a wrong type, and never reach the receiver.
+     */
+    @Test
+    fun `an older sender's key members on an endpoint entry are dropped whatever they hold`() {
+        every { receiveService.apply(any(), any()) } returns PromotionWire.Applied("w", "s", 0, 0)
+
+        val result =
+            mvc
+                .perform(
+                    post(PUSH)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""{$PUSH_HEAD,"endpoints":[{"path":"/a","pipeline":"p","bindings":[1,true,"k"],"grants":[7]}]}"""),
+                ).andReturn()
+
+        result.response.status shouldBe 200
+        verify(exactly = 1) {
+            receiveService.apply(match { it.endpoints.single().path == "/a" && it.endpoints.single().pipeline == "p" }, any())
+        }
+    }
+
     /** The coercion half still applies to it, an unknown key beside the bad value changing nothing. */
     @Test
     fun `the promotion batch refuses a number where a string is declared even beside an unknown key`() {
@@ -333,11 +355,6 @@ class StrictBodyReadersTest {
                     PUSH,
                     "endpoints[0].path",
                     """{$PUSH_HEAD,"endpoints":[{"path":%s,"pipeline":"p"}]}""",
-                ),
-                StringCase(
-                    PUSH,
-                    "endpoints[0].bindings[0]",
-                    """{$PUSH_HEAD,"endpoints":[{"path":"/a","pipeline":"p","bindings":[%s]}]}""",
                 ),
             )
     }

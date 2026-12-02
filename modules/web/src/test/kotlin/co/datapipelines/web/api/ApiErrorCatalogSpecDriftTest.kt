@@ -440,8 +440,11 @@ class ApiErrorCatalogSpecDriftTest {
          * `execution.capture.not_found` (404), `execution.capture.expired` (410) and
          * `execution.capture.invalid` (400), each an explicit catalog row landed in the SAME commit
          * as its constant.
+         *
+         * 540 → 539 with #1153: §13.14 retires `endpoint.promotion.key_missing` (409) — a promotion
+         * carries no key name — its constant, catalog row and document row removed in the SAME commit.
          */
-        const val SECTION_13_ROW_COUNT = 540
+        const val SECTION_13_ROW_COUNT = 539
 
         /**
          * §12's distinct validation codes.

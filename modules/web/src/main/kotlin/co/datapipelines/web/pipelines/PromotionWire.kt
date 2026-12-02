@@ -64,7 +64,7 @@ object PromotionWire {
         val dashboards: List<Entry> = emptyList(),
         /**
          * #1040 — what this receiver can import of a method-bearing API route (published-mutation-apis §7: "receiver-
-         * advertised support for method, request-body mode and method-specific binding fields"). Null from a receiver
+         * advertised support for method and request-body mode"; no binding field travels since #1153). Null from a receiver
          * that predates it — and a sender then refuses, before building a batch, to send any POST, PUT or DELETE route:
          * a receiver that does not advertise the method would import it as GET (pre-#1037) or refuse it (#1037).
          */
@@ -94,7 +94,9 @@ object PromotionWire {
      * #1040 — the receiver's advertisement for method-bearing routes. Every field must hold for a sender to send one:
      * [methods] names the route methods it imports; [exactPin] that a method entry is pinned to the sender's exact
      * pipeline version and hash, never retargeted; [requestBodyModes] the body modes it understands (`none`, `optional`,
-     * `required`); [methodGrants] that it binds an entry's `grants` as exact method grants on that one route.
+     * `required`). #1153 removed the member that promised exact method grants: this build binds no key on a
+     * promotion, so it promises none. A predecessor's grants promise is an unknown member here, ignored; a predecessor
+     * SENDER requires it, so it refuses to send this build a method route until it is upgraded (rest-api §18.1).
      */
     @JsonIgnoreProperties(ignoreUnknown = true)
     data class EndpointCapabilities(
@@ -106,14 +108,12 @@ object PromotionWire {
         @get:JsonProperty("request_body_modes")
         @param:JsonProperty("request_body_modes")
         val requestBodyModes: List<String> = emptyList(),
-        @field:JsonProperty("method_grants") @get:JsonProperty("method_grants") @param:JsonProperty("method_grants")
-        val methodGrants: Boolean = false,
     ) {
         /** Whether a route of [method] with body mode [bodyMode] can be imported exactly as sent. */
         fun admits(
             method: String,
             bodyMode: String,
-        ): Boolean = exactPin && methodGrants && method in methods && bodyMode in requestBodyModes
+        ): Boolean = exactPin && method in methods && bodyMode in requestBodyModes
     }
 
     /** One inventory row: the identity, the version the target serves, and its content hash. */
@@ -304,13 +304,11 @@ object PromotionWire {
     )
 
     /**
-     * One promoted endpoint. Everything identity-shaped travels by NAME: the pipeline, and each
-     * bound API key.
+     * One promoted endpoint. The pipeline travels by NAME; nothing about keys travels (#1153, promotion-tree-walk R9).
      *
-     * Keys are environment-local (metadata-db §5A) — a dev key does not exist in prod and must
-     * not be created by a promotion. So the binding names the key the target is expected to
-     * already have, and a target missing it refuses the batch with `endpoint.promotion.key_missing`
-     * before anything is pushed, rather than importing an endpoint nobody can call.
+     * API keys and their bindings are environment-local (metadata-db §5A): who may call the route is decided on the
+     * receiver, by its own bindings. An older sender's `bindings` and `grants` are unknown members, dropped by
+     * `ignoreUnknown` when the entry is bound, so their content is never read.
      */
     @JsonIgnoreProperties(ignoreUnknown = true)
     data class EndpointEntry(
@@ -322,14 +320,10 @@ object PromotionWire {
         val timeoutSeconds: Int? = null,
         @field:JsonProperty("description") @get:JsonProperty("description") @param:JsonProperty("description")
         val description: String = "",
-        /** The names of the API keys bound at this endpoint's own path node. */
-        @field:JsonProperty("bindings") @get:JsonProperty("bindings") @param:JsonProperty("bindings")
-        val bindings: List<String> = emptyList(),
         /**
          * #1037/#1040 — the route's method, written only for POST, PUT and DELETE (null for GET, and `NON_NULL` keeps a
-         * GET entry byte-identical to every earlier sender's). A method entry also carries its exact pin
-         * ([pipelineVersion], [pipelineBodyHash]), its [requestBody] mode and its [grants], and never [bindings]: GET
-         * tree grants belong to GET routes. A receiver refuses a method entry missing any of them.
+         * GET entry free of method members). A method entry also carries its exact pin ([pipelineVersion],
+         * [pipelineBodyHash]) and its [requestBody] mode. A receiver refuses a method entry missing any of them.
          */
         @field:JsonProperty("method") @get:JsonProperty("method") @param:JsonProperty("method")
         @JsonInclude(JsonInclude.Include.NON_NULL)
@@ -348,13 +342,6 @@ object PromotionWire {
         @field:JsonProperty("request_body") @get:JsonProperty("request_body") @param:JsonProperty("request_body")
         @JsonInclude(JsonInclude.Include.NON_NULL)
         val requestBody: String? = null,
-        /**
-         * #1040 — the names of the API keys holding an exact grant of [method] on this one route. Keys stay
-         * environment-local and travel by name, as [bindings] do; a missing name refuses the batch before anything lands.
-         */
-        @field:JsonProperty("grants") @get:JsonProperty("grants") @param:JsonProperty("grants")
-        @JsonInclude(JsonInclude.Include.NON_NULL)
-        val grants: List<String>? = null,
     ) {
         /** True for a POST, PUT or DELETE entry — anything but an absent or explicit `GET` method. Never on the wire. */
         @get:JsonIgnore
