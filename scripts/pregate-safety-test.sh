@@ -973,9 +973,130 @@ d="$(gc_case c23)"; gc_log "$d/step.log" 'org.opentest4j.AssertionFailedError at
 gc_check C23a nocrash "$(gc_rc gate_crashed "$d/step.log")"
 gc_check C23b nocrash "$(gc_crashed "$d")"
 
+# ---- #1173: a known line that carries a weak token is not a crash signature ----
+# gc_breach_log builds the shape of the kept gate logs that were misread (1165 d1/d3, gate-bbf916132):
+# the script sandbox's retained-size thread prints its bounded-heap refusal at column 1 on stderr,
+# far from the one assertion that failed. A "fresh" log has no <log>.crashclass beside it, asserted
+# before the read: gate_crashed answers from a stored class without reading the log.
+GC_KNOWN_LINE='Exception in thread "Sandbox [1] Retained Size Computation Thread-3" java.lang.OutOfMemoryError: Garbage-collected heap size exceeded. Consider increasing the maximum Java heap size, for example with '"'-Xmx'."
+GC_HEAP_LINE='java.lang.OutOfMemoryError: Java heap space'
+GC_WORKER_EXIT="Process 'Gradle Test Executor 7' finished with non-zero exit value 137"
+GC_BREACH_MSG="case 'array-fill 1e9': expected:&lt;REFUSED&gt; but was:&lt;BOUNDED&gt;"
+gc_breach_log() { # gc_breach_log <file> [<known-line>] [<extra-line>...] — the failing breach-suite log; extra lines follow the known line
+  local f="$1" known="${2:-$GC_KNOWN_LINE}"; shift; [ $# -eq 0 ] || shift
+  {
+    printf '> Task :modules:scripting:breachSuite\n\n%s\n' "$known"
+    [ $# -eq 0 ] || printf '%s\n' "$@"
+    printf "\nJavaScriptBreachTest > every case's measured outcome and refusal match the prediction, and the report lands() FAILED\n"
+    printf "    org.opentest4j.AssertionFailedError: case 'array-fill 1e9': measured BreachRow(case=array-fill 1e9, outcome=BOUNDED, evidence=ScriptTimeoutException at 10000 ms; thread ended inside the grace, secondsLived=10, heapDeltaMb=0)\n    expected:<REFUSED> but was:<BOUNDED>\n"
+    printf '\n5 tests completed, 1 failed\n\n> Task :modules:scripting:breachSuite FAILED\n\nFAILURE: Build failed with an exception.\n\n'
+    printf "* What went wrong:\nExecution failed for task ':modules:scripting:breachSuite'.\n> There were failing tests. See the report at: file:///x/modules/scripting/build/reports/tests/breachSuite/index.html\n\nBUILD FAILED in 21m 14s\n"
+  } > "$f"
+}
+gc_breach_res() { echo "$1/modules/scripting/build/test-results/breachSuite/TEST-co.x.FooTest.xml"; }
+gc_breach_xml() { gc_xml "$(gc_breach_res "$1")" failure "$GC_BREACH_MSG" 'org.opentest4j.AssertionFailedError'; }
+gc_fresh() { # gc_fresh <case-dir> <case> [noxml] — fixture premises: no stored class; with noxml, no result file either
+  [ ! -e "$1/step.log.crashclass" ] || fail "#132 $2: a stored class sits beside the log (fixture premise)"
+  [ "${3:-}" != noxml ] || [ -z "$(find "$1" -name '*.xml' -print -quit)" ] || fail "#132 $2: a result file sits under the case (fixture premise)"
+}
+gc_stored() { local cls=none; [ ! -s "$1.crashclass" ] || IFS= read -r cls < "$1.crashclass" || :; echo "$cls"; }
+
+d="$(gc_case c24)"; gc_breach_log "$d/step.log"; gc_breach_xml "$d"; gc_fresh "$d" C24
+gc_check C24a nocrash "$(gc_rc gate_crashed "$d/step.log")"
+gc_check C24b nocrash "$(gc_crashed "$d")"
+gate_after_invocation 1 "$d/step.log" "$d/modules" "$d/tests" "$d/buildSrc" || true
+gc_check C24c reported "$(gc_stored "$d/step.log")"
+c24="$d"
+
+# C25 to C28: every other line that carries a crash word still counts.
+d="$(gc_case c25)"; gc_breach_log "$d/step.log" "$GC_KNOWN_LINE" "$GC_HEAP_LINE"; gc_breach_xml "$d"
+gc_check C25a crash "$(gc_rc gate_crashed "$d/step.log")"
+gc_check C25b crash "$(gc_crashed "$d")"
+d="$(gc_case c26)"; gc_breach_log "$d/step.log" "$GC_KNOWN_LINE" "$GC_WORKER_EXIT"; gc_breach_xml "$d"
+gc_check C26 crash "$(gc_crashed "$d")"
+d="$(gc_case c27)"; gc_breach_log "$d/step.log" "$GC_KNOWN_LINE" 'Exception in thread "Test worker" java.lang.OutOfMemoryError: Garbage-collected heap size exceeded.'
+gc_breach_xml "$d"
+gc_check C27 crash "$(gc_crashed "$d")"
+d="$(gc_case c28)"; gc_breach_log "$d/step.log" "$GC_KNOWN_LINE" "    $GC_KNOWN_LINE"; gc_breach_xml "$d"
+gc_check C28 crash "$(gc_crashed "$d")"
+
+d="$(gc_case c29)"; gc_breach_log "$d/step.log"; gc_fresh "$d" C29
+gc_check C29 1 "$(gate_crash_ignored "$d/step.log")"
+
+# C30: the read with only grep on the PATH (C10's directory), on fresh logs.
+d="$(gc_case c30a)"; gc_breach_log "$d/step.log"; gc_fresh "$d" C30a
+gc_check C30a nocrash "$( (PATH="$nopy"; gc_rc gate_crashed "$d/step.log") )"
+c30a="$d"
+d="$(gc_case c30b)"; gc_breach_log "$d/step.log" "$GC_KNOWN_LINE" "$GC_HEAP_LINE"; gc_fresh "$d" C30b
+gc_check C30b crash "$( (PATH="$nopy"; gc_rc gate_crashed "$d/step.log") )"
+c30b="$d"
+
+# C31, C32: the word the summary shows comes from a counted line. C31b's other weak word sits AFTER
+# the known line, so a helper that reads the raw log would show OutOfMemoryError.
+gc_check C31a 'OutOfMemoryError:' "$(gate_crash_word "$c30b/step.log" || true)"
+d="$(gc_case c31b)"; gc_breach_log "$d/step.log" "$GC_KNOWN_LINE" 'java.io.EOFException: unexpected end of stream'
+gc_check C31b 'EOFException:' "$(gate_crash_word "$d/step.log" || true)"
+gc_check C32 none "$(gate_crash_word "$c30a/step.log" || true; echo none)"
+
+# C34: the entry is the whole line, and only digits stand for its two numbers.
+d="$(gc_case c34a)"; gc_breach_log "$d/step.log" "$GC_KNOWN_LINE" "$GC_KNOWN_LINE Gradle build daemon disappeared unexpectedly"; gc_breach_xml "$d"
+gc_check C34a crash "$(gc_crashed "$d")"
+d="$(gc_case c34b)"; gc_breach_log "$d/step.log" "$GC_KNOWN_LINE" "${GC_KNOWN_LINE%% Consider increasing*}"; gc_breach_xml "$d"
+grep -q 'exceeded\.$' "$d/step.log" || fail '#132 C34b: the known line was not cut after "exceeded." (fixture premise)'
+gc_check C34b crash "$(gc_crashed "$d")"
+gc_other="${GC_KNOWN_LINE/Sandbox \[1\]/Sandbox [12]}"; gc_other="${gc_other/Thread-3\"/Thread-407\"}"
+d="$(gc_case c34c)"; gc_breach_log "$d/step.log" "$gc_other"; gc_breach_xml "$d"
+grep -qF 'Sandbox [12] Retained Size Computation Thread-407"' "$d/step.log" || fail '#132 C34c: the numbers did not change (fixture premise)'
+gc_check C34c nocrash "$(gc_crashed "$d")"
+gc_other="${GC_KNOWN_LINE/Sandbox \[1\]/Sandbox [N]}"; gc_other="${gc_other/Thread-3\"/Thread-N\"}"
+d="$(gc_case c34d)"; gc_breach_log "$d/step.log" "$gc_other"; gc_breach_xml "$d"
+grep -qF 'Sandbox [N] Retained Size Computation Thread-N"' "$d/step.log" || fail '#132 C34d: the numbers did not become letters (fixture premise)'
+gc_check C34d crash "$(gc_crashed "$d")"
+
+# C35, C36: issue #1173's second acceptance point, no result file. The known line alone is no
+# signature; any other OutOfMemoryError with no result file is a crash exactly as before.
+d="$(gc_case c35)"; gc_breach_log "$d/step.log"; gc_fresh "$d" C35 noxml
+gc_check C35a nocrash "$(gc_rc gate_crashed "$d/step.log")"
+gc_check C35b nocrash "$(gc_crashed "$d")"
+c35="$d"
+d="$(gc_case c36)"; gc_breach_log "$d/step.log" "$GC_KNOWN_LINE" "$GC_HEAP_LINE"; gc_fresh "$d" C36 noxml
+gc_check C36a crash "$(gc_rc gate_crashed "$d/step.log")"
+gc_check C36b crash "$(gc_crashed "$d")"
+
+# C37: the per-word read leaves the known line out too — a result file reports the EOFException,
+# and the log's only OutOfMemoryError is the known line.
+d="$(gc_case c37)"; gc_breach_log "$d/step.log" "$GC_KNOWN_LINE" '    java.io.EOFException at FooTest.kt:42'
+gc_xml "$(gc_breach_res "$d")" failure "$EOF_MSG" "$EOF_TEXT"; gc_fresh "$d" C37
+gc_check C37 nocrash "$(gc_crashed "$d")"
+
+# C38: fail-closed on the ignore scan. Its grep prints the match and then ends 2: nothing is left out.
+gc_failing_ignore_scan() { # gc_failing_ignore_scan <command>... — runs it where the scan for the known line fails after printing
+  ( grep() { local a; for a in "$@"; do case "$a" in *'Retained Size Computation Thread'*) command grep "$@"; return 2 ;; esac; done; command grep "$@"; }
+    "$@" )
+}
+d="$(gc_case c38)"; gc_breach_log "$d/step.log"; gc_fresh "$d" C38
+gc_check C38a crash "$(gc_failing_ignore_scan gc_rc gate_crashed "$d/step.log")"
+gc_check C38b 0 "$(gc_failing_ignore_scan gate_crash_ignored "$d/step.log")"
+gc_check C38c nocrash "$(gc_rc gate_crashed "$d/step.log")"
+gc_check C38d 1 "$(gate_crash_ignored "$d/step.log")"
+
+# C40: fail-closed on the whole-log count. It ends 2 with no output (every other grep is real): the
+# presence check of before answers, nothing is left out, and the summary follows that verdict.
+gc_failing_whole_count() { # gc_failing_whole_count <command>... — runs it where a grep -c over a FILE fails
+  ( grep() { if [ "${1:-}" = -c ] && [ -f "${!#}" ]; then return 2; fi; command grep "$@"; }
+    "$@" )
+}
+d="$(gc_case c40)"; gc_breach_log "$d/step.log" "$GC_KNOWN_LINE" "$GC_WORKER_EXIT"; gc_breach_xml "$d"; gc_fresh "$d" C40
+gc_check C40a crash "$(gc_failing_whole_count gc_rc gate_crashed "$d/step.log")"
+gc_check C40b crash "$(gc_failing_whole_count gc_crashed "$d")"
+gc_fresh "$c35" C40c
+gc_check C40c crash "$(gc_failing_whole_count gc_rc gate_crashed "$c35/step.log")"
+gc_check C40d 'OutOfMemoryError:' "$(gc_failing_whole_count gate_crash_word "$c35/step.log" || true)"
+gc_check C40e none "$(gate_crash_word "$c35/step.log" || true; echo none)"
+
 gc_ran="$(printf '%s\n' $gc_ids | sort -u | wc -l | tr -d ' ')"
 [ "$gc_red" -eq 0 ] || fail "#132: $gc_red case(s) RED"
-[ "$gc_ran" -ge 23 ] || fail "#132: only $gc_ran of 23 cases ran"
+[ "$gc_ran" -ge 38 ] || fail "#132: only $gc_ran of 38 cases ran"
 ok "#132: $gc_ran cases — a crash word a fresh failed JUnit XML carries is a test failure; anything else stays a crash"
 echo '  crash-report self-test: PASS'
 
