@@ -279,7 +279,7 @@ GUARDS[":tests:integration-tests"]+=" co.datapipelines.integration.LocalWriteCom
 # A buildSrc class that starts a nested build (GradleRunner) carries a waived-for-cost line in
 # scripts/pregate-guard-exemptions.txt instead: it runs here only in stage 2's unfiltered buildSrc
 # run, and always in the gate and CI. buildSrc's classes live in the default package.
-GUARDS[":buildSrc"]="RepoTestInputsTest RawListAppenderGuardTest ThirdPartyNoticesTest"  # reads .gitignore, the modules' and integration tests' test sources, Dockerfile, deploy/duckdb-extensions.sha256, deploy/duckdb-extension-ports, gradle/libs.versions.toml
+GUARDS[":buildSrc"]="RepoTestInputsTest RawListAppenderGuardTest ThirdPartyNoticesTest SampleDataToolLocksTest"  # reads .gitignore, the modules' and integration tests' test sources, Dockerfile, deploy/duckdb-extensions.sha256, deploy/duckdb-extension-ports, gradle/libs.versions.toml, scripts/sample-data*/sources.lock
 
 # Only runtime retained evidence can populate PG_COVERED; preview passes none.
 pgplan::guard_args() {

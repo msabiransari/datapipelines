@@ -103,6 +103,10 @@ tasks.test {
     )
         .withPathSensitivity(PathSensitivity.NAME_ONLY)
         .withPropertyName("repoFilesReadByBuildSrcTests")
+    // SampleDataToolLocksTest reads every family's lock; content changes must rerun it.
+    inputs.files(rootProject.fileTree("../scripts") { include("sample-data*/sources.lock") })
+        .withPathSensitivity(PathSensitivity.RELATIVE)
+        .withPropertyName("sampleDataToolLocks")
     // The module and integration test sources RepoTestInputsTest scans for absent-path assertions
     // (#728): a guard added there must re-run that witness, which sees them only as text. The same
     // tree feeds RawListAppenderGuardTest, which since #756 also scans the shared log-capture module's

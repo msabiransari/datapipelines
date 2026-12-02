@@ -1993,8 +1993,8 @@ stage; exit 200 warns and does NOT fail the gate (the scan is meaningless
 without osv.dev — the skip is printed with the script's own WARNING lines,
 never silent); exits 1 and 2 fail it.
 
-**Where the scanners live (#193).** All three scanner binaries (osv-scanner,
-gitleaks, trivy) install through `scan_tools_dir` in `scripts/lib/scan-tools.sh`:
+**Where the scanners live (#193).** All five tools (osv-scanner,
+gitleaks, trivy, helm, kubeconform) install through `scan_tools_dir` in `scripts/lib/scan-tools.sh`:
 
 - `SCAN_TOOLS_DIR` (env), when set — an absolute path, or a path relative to
   the repo root. `SCAN_TOOLS_DIR=./.tools` is the pre-#193 per-checkout layout
@@ -2004,6 +2004,50 @@ gitleaks, trivy) install through `scan_tools_dir` in `scripts/lib/scan-tools.sh`
   worktree no longer starts cold, so a GitHub outage cannot turn a green build
   into a red gate once the machine has downloaded the pinned version once.
   CI sets nothing and caches under the runner's `$HOME`.
+
+Installs are serialized and reader-safe (828b, corrected in #828 round 4):
+every install runs under a per-tool lock (`flock -w 120`: the wait for ONE
+acquisition is bounded, a timeout exits `2`, no verdict; nothing bounds how
+long a holder keeps the lock, and waiters are not served in order), so
+concurrent pre-gates on a cold cache cannot download over each other (#836).
+An installer that waited for the lock RE-CHECKS its cache predicate under it
+and skips the redundant reinstall when a concurrent installer already
+published the tool. A binary is runnable the moment it is published: the mode
+is set on the download's private part file before the rename that publishes
+it, and tar-extracted binaries are chmod 0755 and renamed into place by
+`scan_tools_publish_binary` together with a per-binary `.sha256` sidecar that
+names the PUBLISHED file (the versioned name the per-run check asks for, not
+the extracted `gitleaks`/`trivy`). Every `scan_tools_ready` call, warm or
+cold, verifies INSIDE the per-tool hold and the scan itself runs outside it:
+the ready call takes the lock, only then evaluates the cache predicate (a miss
+is cold; a predicate that errors exits `2`), and on a warm cache runs the
+per-run verification in that hold — osv-scanner: pin + manifest (below);
+gitleaks and trivy: the per-binary sidecar, a check they did not have before
+828b; helm/kubeconform: pin + tarball manifest. On a miss it releases the
+hold and calls the installer, which takes the lock itself, re-checks and
+verifies in its own hold. The cost of a warm run is one lock acquisition per
+ready call and, inside the hold, the predicate (two file tests) plus the
+tool's own hooks: OSV, Helm and kubeconform hash a manifest against its
+in-repo pin and then the payload against the manifest; gitleaks and trivy hash
+the binary against its sidecar. A cold call takes the lock twice (so it can
+wait twice), and `helm-check.sh` makes two ready calls in a run. Every hook
+runs in its own subshell through `scan_tools_run_hooks`, whose first failure
+exits `2`: a ready call returns 0 or the script exits, even when a caller
+tests the call. Two limits remain. A binary and its manifest or sidecar are
+published by two renames, so the pair is not atomic: only a reader that goes
+through `scan_tools_ready` is protected, and a process that executes a cached
+path without it is outside the guarantee. And between a ready call's return
+and the execution, an installer of ANOTHER version of the same tool may prune
+this one (`scan_tools_prune`). `scripts/lib/scan-tools.sh`'s self-test pins
+each behavior with seven named cases (concurrent-installs,
+reader-outside-lock, publish-is-runnable, verify-under-lock,
+publish-stops-at-rename, warm-ready-holds-lock,
+sidecar-names-published-file) and a final assertion that the run's fallback
+cache root is private and empty; they force their interleavings with
+fixture-server parks and handshakes observed on the lock, not timing races,
+and the mode is observed at the rename itself, not by sampling. They run
+under `./scripts/pregate.sh --self-test`, which `scripts/gate.sh` and CI
+call; a bare `./scripts/pregate.sh` does not run them.
 
 osv-scanner's release manifest is cached beside the binary
 (`osv-scanner-<version>-<os>-<arch>.SHA256SUMS`) and the binary is
@@ -2066,7 +2110,7 @@ the script. A schema that cannot be fetched exits `2` (tooling), never a chart
 verdict.
 
 The shared install helpers in `scripts/lib/scan-tools.sh` (download, SHA256
-verify) exit `2` on failure for **all three** scanner scripts —
+verify) exit `2` on failure for **all five** tools —
 secret-scan (`1` = leaks found) and container-scan (`1` = trivy finding)
 publish the same distinction between a findings verdict and a tooling
 failure, so an install-side breakage can never masquerade as a scan result
