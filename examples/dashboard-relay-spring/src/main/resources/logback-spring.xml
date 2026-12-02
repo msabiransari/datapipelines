@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- R24: the relay's request log is one JSON object per line on standard output, with nothing before it, so a
+     log reader (the checking tool's log file included) reads each line as it is. Every other logger keeps
+     Spring Boot's console format. -->
+<configuration>
+    <include resource="org/springframework/boot/logging/logback/defaults.xml"/>
+    <include resource="org/springframework/boot/logging/logback/console-appender.xml"/>
+
+    <appender name="RELAY_REQUESTS" class="ch.qos.logback.core.ConsoleAppender">
+        <encoder>
+            <pattern>%msg%n</pattern>
+            <charset>UTF-8</charset>
+        </encoder>
+    </appender>
+
+    <logger name="dashboard.relay.requests" level="INFO" additivity="false">
+        <appender-ref ref="RELAY_REQUESTS"/>
+    </logger>
+
+    <root level="INFO">
+        <appender-ref ref="CONSOLE"/>
+    </root>
+</configuration>

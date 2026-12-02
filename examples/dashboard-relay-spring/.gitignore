@@ -1,0 +1,5 @@
+# For a team that copies this folder out of the repository: what a build and a run of the example write.
+.gradle/
+build/
+.kotlin/
+.env
