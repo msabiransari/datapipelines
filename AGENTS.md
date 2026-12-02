@@ -48,3 +48,14 @@ original integration dates; their GitHub timestamps represent the import date.
   the matrix — an action a role may perform, never a free string. The word "flags" does not
   describe roles anywhere in UI text, docs or identifiers.
 
+
+## Lint before the lane check
+
+- Before the lane check, run `./scripts/pregate.sh --lint-fix <base>`; when it passes, commit, then run the lane
+  check. A lint-only pass is never a lane verdict and is never reported as one.
+- The limits that fail most (detekt; write to them, a formatter fixes none of them):
+  - `MaxLineLength` 140 characters on one line (ktlint reports a long code line at the same width and cannot auto-correct it).
+  - `LongMethod` 60 lines of one function, `CyclomaticComplexMethod` 15 branch points in one function.
+  - `NestedBlockDepth` 4 blocks nested in one function.
+  - `ThrowsCount` 2 `throw` statements in one function, `ReturnCount` 4 `return` statements in one function.
+- The rest, with what each counts and where it is set: `DEVELOPMENT.md` §10.0.

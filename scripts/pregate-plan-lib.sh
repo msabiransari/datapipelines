@@ -279,7 +279,7 @@ GUARDS[":tests:integration-tests"]+=" co.datapipelines.integration.LocalWriteCom
 # A buildSrc class that starts a nested build (GradleRunner) carries a waived-for-cost line in
 # scripts/pregate-guard-exemptions.txt instead: it runs here only in stage 2's unfiltered buildSrc
 # run, and always in the gate and CI. buildSrc's classes live in the default package.
-GUARDS[":buildSrc"]="RepoTestInputsTest RawListAppenderGuardTest ThirdPartyNoticesTest SampleDataToolLocksTest"  # reads .gitignore, the modules' and integration tests' test sources, Dockerfile, deploy/duckdb-extensions.sha256, deploy/duckdb-extension-ports, gradle/libs.versions.toml, scripts/sample-data*/sources.lock
+GUARDS[":buildSrc"]="RepoTestInputsTest RawListAppenderGuardTest ThirdPartyNoticesTest SampleDataToolLocksTest LintLimitsDocTest"  # reads .gitignore, the modules' and integration tests' test sources, Dockerfile, deploy/duckdb-extensions.sha256, deploy/duckdb-extension-ports, gradle/libs.versions.toml, scripts/sample-data*/sources.lock, DEVELOPMENT.md, AGENTS.md, config/detekt/detekt.yml
 
 # Only runtime retained evidence can populate PG_COVERED; preview passes none.
 pgplan::guard_args() {
@@ -340,6 +340,34 @@ pgplan::deps_decision() {
     local joined; joined="$(printf '%s, ' "${PG_DEPS_FILES[@]}")"
     printf 'deps-scan: run — %s\n' "${joined%, }"
   fi
+}
+# #1147: the plan's file list as RAW paths, in the array PG_RAW_FILES. PG_FILES (pgplan::build) is
+# git's display form: a name that holds a non-ASCII byte, a quote, a backslash or a control
+# character arrives quoted and escaped, which is right to print and wrong to compare with a path or
+# to map to a project. The same three git commands, read NUL-separated; their exit rides the last record.
+pgplan::raw_files() {
+  local -a records=()
+  mapfile -d '' -t records < <(
+    git diff --name-only -z "$PG_MB" "$PG_HEAD" && git diff --name-only -z HEAD \
+      && git ls-files -z --others --exclude-standard; printf 'rc=%s\0' "$?")
+  [ "${#records[@]}" -gt 0 ] && [ "${records[-1]}" = 'rc=0' ] || return 2
+  unset 'records[-1]'
+  PG_RAW_FILES=("${records[@]}")
+}
+# #1147: the Gradle projects --lint-fix formats: each that owns a changed .kt or .kts file of
+# PG_RAW_FILES (modules/<m>/ → :modules:<m>, tests/<t>/ → :tests:<t>, buildSrc/ → :buildSrc), once
+# each, byte-sorted, NUL-separated. A Kotlin file under no project is not formatted; the check still judges it.
+pgplan::format_projects() {
+  local f; local -a found=()
+  for f in "${PG_RAW_FILES[@]}"; do
+    case "$f" in *.kt|*.kts) ;; *) continue ;; esac
+    case "$f" in
+      modules/*/*) f="${f#modules/}"; found+=(":modules:${f%%/*}") ;;
+      tests/*/*) f="${f#tests/}"; found+=(":tests:${f%%/*}") ;;
+      buildSrc/*) found+=(':buildSrc') ;;
+    esac
+  done
+  [ "${#found[@]}" -eq 0 ] || printf '%s\0' "${found[@]}" | LC_ALL=C sort -z -u
 }
 pgplan::print() {
   printf 'base=%s%s resolved-base=%s merge-base=%s head=%s\n' "$PG_BASE" "${PG_BASE_SOURCE:+ ($PG_BASE_SOURCE)}" "$PG_BASE_SHA" "$PG_MB" "$PG_HEAD"
