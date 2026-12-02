@@ -367,7 +367,7 @@ internal class PromotionTreeWalkFixtures(
     }
 
     /**
-     * A JSONata shape template [name] (a chart's transform) released at 1 whose rows map `amount` through [amounts], or —
+     * A JSONata shape template [name] (the template a chart's body pins) released at 1 whose rows map `amount` through [amounts], or —
      * when it exists — its next release written so (content), through the routes.
      */
     fun shapeTemplate(
@@ -395,7 +395,7 @@ internal class PromotionTreeWalkFixtures(
         post(port, "/api/v1/templates/release", """{"name": "$name"}""", draft.jsonPath().getString("data.body_hash")).ok("release $name")
     }
 
-    /** A chart [name] whose transform pins the shape template [shape] at [shapeVersion], stamped RELEASED at 1; its id. */
+    /** A chart [name] whose body pins the shape template [shape] at [shapeVersion], stamped RELEASED at 1; its id. */
     fun chartOverShape(
         port: Int,
         jdbc: Jdbc,
