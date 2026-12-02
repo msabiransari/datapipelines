@@ -219,11 +219,18 @@ class OverviewApiE2eTest(
 
         private const val PIPELINE_BODY = """{"schema_version":1,"name":"apihome","display_name":"API home","description":"","nodes":[]}"""
 
-        /** The target holds the hidden pipeline at the same version and hash, and nothing else. */
+        /**
+         * The target holds the hidden pipeline at the same version and hash, and nothing else. A level-1 inventory
+         * (#523): the older lists as before, plus the hidden pipeline's own `stored_releases` row — its id, number and
+         * hash are the ones the seed below writes (N = T: not listed).
+         */
         private val INVENTORY =
-            """{"schema_version":1,"correlation_id":"stub","data":{"deployment":"uat","authoring_enabled":false,"workspace":"$WS_NAME",""" +
+            PromotionStubInventory.document(
+                WS_NAME,
                 """"pipelines":[{"name":"apihome/hidden_on_target","current_version":1,"body_hash":"hash-hidden"}],""" +
-                """"templates":[],"datasources":[]}}"""
+                    """"templates":[],"datasources":[]""",
+                listOf(PromotionStubInventory.Row("pipeline", PIPE_HIDDEN.toString(), "apihome/hidden_on_target", 1, "hash-hidden")),
+            )
 
         private val jwtSecret: String = E2eSession.newSecret()
         private val stub: HttpServer by lazy {

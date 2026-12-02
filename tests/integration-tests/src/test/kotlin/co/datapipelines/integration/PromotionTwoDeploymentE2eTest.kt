@@ -1046,7 +1046,7 @@ class PromotionTwoDeploymentE2eTest {
         val accepted = uatAcceptedCount()
         val tables = uatWorkspaceTables(WORKSPACE_ID_TEXT) + "\n" + uatEndpointTables()
 
-        val relay = RecordingRelay(devTargetBaseUrl())
+        val relay = PromotionRecordingRelay(devTargetBaseUrl())
         val refused =
             try {
                 withDevTargetAt(relay.url) { runCatching { promote(NS_PIPELINE) }.exceptionOrNull() }
@@ -1062,8 +1062,8 @@ class PromotionTwoDeploymentE2eTest {
             { assertEquals(1, offenders.size, "one offender: $offenders") },
             { assertEquals(NS_PIPELINE, (offenders.single() as Map<*, *>)["name"], "the submitted root") },
             { assertEquals(stored, (offenders.single() as Map<*, *>)["target_version"], "T, read from uat's rows") },
-            { assertEquals(1, relay.requests.count { it == "GET /api/v1/promotion/inventory" }, "one inventory read: ${relay.requests}") },
-            { assertEquals(0, relay.requests.count { it.startsWith("POST ") }, "no push: ${relay.requests}") },
+            { assertEquals(1, relay.inventoryReads(), "one inventory read: ${relay.exchanges.map { "${it.method} ${it.path}" }}") },
+            { assertEquals(0, relay.pushes().size, "no push: ${relay.exchanges.map { "${it.method} ${it.path}" }}") },
             { assertEquals(accepted, uatAcceptedCount(), "no accepted audit row") },
             { assertEquals(tables, uatWorkspaceTables(WORKSPACE_ID_TEXT) + "\n" + uatEndpointTables(), "uat's tables as they were") },
         )
@@ -1412,46 +1412,6 @@ class PromotionTwoDeploymentE2eTest {
         } finally {
             org.springframework.test.util.ReflectionTestUtils
                 .setField(target, "baseUrl", original)
-        }
-    }
-
-    /**
-     * §H's recording relay, the part this class needs: every request's method and path recorded, the request forwarded
-     * to [upstream] (its headers except the hop-by-hop ones the client refuses), the receiver's answer returned as it was.
-     */
-    private class RecordingRelay(
-        private val upstream: String,
-    ) : AutoCloseable {
-        val requests: MutableList<String> =
-            java.util.concurrent
-                .CopyOnWriteArrayList()
-        private val server =
-            com.sun.net.httpserver.HttpServer
-                .create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
-                .also { it.createContext("/") { exchange -> forward(exchange) } }
-                .also { it.start() }
-
-        val url: String get() = "http://127.0.0.1:${server.address.port}"
-
-        private fun forward(exchange: com.sun.net.httpserver.HttpExchange) {
-            requests += "${exchange.requestMethod} ${exchange.requestURI.path}"
-            val body = exchange.requestBody.use { it.readAllBytes() }
-            val publisher = if (body.isEmpty()) HttpRequest.BodyPublishers.noBody() else HttpRequest.BodyPublishers.ofByteArray(body)
-            val request = HttpRequest.newBuilder(URI.create(upstream.trimEnd('/') + exchange.requestURI)).method(exchange.requestMethod, publisher)
-            exchange.requestHeaders
-                .filterKeys { it.lowercase() !in HOP_BY_HOP }
-                .forEach { (name, values) -> values.forEach { request.header(name, it) } }
-            val answer = httpClient.send(request.build(), HttpResponse.BodyHandlers.ofByteArray())
-            answer.headers().firstValue("Content-Type").ifPresent { exchange.responseHeaders.add("Content-Type", it) }
-            val bytes = answer.body()
-            exchange.sendResponseHeaders(answer.statusCode(), if (bytes.isEmpty()) -1 else bytes.size.toLong())
-            exchange.responseBody.use { it.write(bytes) }
-        }
-
-        override fun close() = server.stop(0)
-
-        private companion object {
-            val HOP_BY_HOP = setOf("connection", "content-length", "expect", "host", "upgrade")
         }
     }
 

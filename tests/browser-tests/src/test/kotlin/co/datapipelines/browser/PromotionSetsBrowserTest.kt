@@ -175,10 +175,9 @@ class PromotionSetsBrowserTest : BrowserSuite() {
                 .create(InetSocketAddress("127.0.0.1", 0), 0)
                 .also { server ->
                     server.createContext("/api/v1/promotion/inventory") { exchange ->
+                        // A level-1 inventory (#523) that stores nothing: every released object is a row.
                         val body =
-                            """{"schema_version":1,"correlation_id":"stub","data":{"deployment":"uat",""" +
-                                """"authoring_enabled":false,"workspace":"default",""" +
-                                """"pipelines":[],"templates":[],"datasources":[],"parameter_sets":[]}}"""
+                            PromotionStubInventory.document("default", """"pipelines":[],"templates":[],"datasources":[],"parameter_sets":[]""", emptyList())
                         val bytes = body.toByteArray(Charsets.UTF_8)
                         exchange.responseHeaders.add("Content-Type", "application/json")
                         exchange.sendResponseHeaders(200, bytes.size.toLong())

@@ -63,13 +63,6 @@ internal data class PromotionOffender(
         const val RANK_NAME_HELD = 9
         const val RANK_PIN_NAME = 10
 
-        /** ONE comparator, total in every rank (§A): rank, object key, version (none first), then the last key. */
-        private val ORDER: Comparator<PromotionOffender> =
-            compareBy<PromotionOffender> { it.rank }
-                .thenComparing({ it.objectKey }, PromotionObjectKey.ORDER)
-                .thenComparing({ it.version }, nullsFirst(naturalOrder()))
-                .thenComparing({ it.last }, nullsFirst(LAST_ORDER))
-
         /**
          * The last key (§A), compared only between two offenders of ONE rank: rank 7's datasource name by its UTF-8
          * bytes (a datasource has no family rank), rank 10's pinned object by the object key.
@@ -82,6 +75,13 @@ internal data class PromotionOffender(
                     PromotionObjectKey.ORDER.compare(a, b)
                 }
             }
+
+        /** ONE comparator, total in every rank (§A): rank, object key, version (none first), then the last key. */
+        private val ORDER: Comparator<PromotionOffender> =
+            compareBy<PromotionOffender> { it.rank }
+                .thenComparing({ it.objectKey }, PromotionObjectKey.ORDER)
+                .thenComparing({ it.version }, nullsFirst(naturalOrder()))
+                .thenComparing({ it.last }, nullsFirst(LAST_ORDER))
 
         /** De-duplicated BEFORE the cut, the survivor reached by the smallest planned release; then ordered. */
         fun ordered(found: List<PromotionOffender>): List<PromotionOffender> =
