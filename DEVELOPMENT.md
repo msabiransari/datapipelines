@@ -1695,7 +1695,7 @@ is no longer the pinned one: after an upgrade, re-read the defaults with that co
 
 | Rule | Setting | Limit | Source | What it counts |
 |---|---|---|---|---|
-| `MaxLineLength` | `maxLineLength` | 140 | `detekt.yml` (default 120) | characters on one line; ktlint's own line-length rule fires at the same width |
+| `MaxLineLength` | `maxLineLength` | 140 | `detekt.yml` (default 120) | characters on one line; ktlint's own line-length rule fires at the same width on a code line, not on a comment-only line |
 | `LongMethod` | `threshold` | 60 | default | lines of one function |
 | `NestedBlockDepth` | `threshold` | 4 | default | blocks nested inside one function |
 | `CyclomaticComplexMethod` | `threshold` | 15 | default | the cyclomatic complexity of one function: one, plus one for each branch point |
@@ -1718,7 +1718,9 @@ Rules with no number that fail often:
 
 **What the formatter fixes.** `ktlintFormat`, and so `--lint-fix`, rewrites ktlint's layout findings: wrapping,
 indentation, trailing commas, chain continuations. It fixes no detekt finding, and it does not shorten a line
-longer than 140 characters, which ktlint itself reports as one it cannot auto-correct. Those are yours to fix.
+longer than 140 characters. On a code line ktlint itself reports that as one it cannot auto-correct
+(`Exceeded max line length (140)`); a comment-only line is reported by detekt's `MaxLineLength` alone. Those are
+yours to fix.
 
 ### 10.1 Documentation audit
 

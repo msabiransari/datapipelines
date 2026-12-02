@@ -54,7 +54,7 @@ original integration dates; their GitHub timestamps represent the import date.
 - Before the lane check, run `./scripts/pregate.sh --lint-fix <base>`; when it passes, commit, then run the lane
   check. A lint-only pass is never a lane verdict and is never reported as one.
 - The limits that fail most (detekt; write to them, a formatter fixes none of them):
-  - `MaxLineLength` 140 characters on one line (ktlint reports the same width as one it cannot auto-correct).
+  - `MaxLineLength` 140 characters on one line (ktlint reports a long code line at the same width and cannot auto-correct it).
   - `LongMethod` 60 lines of one function, `CyclomaticComplexMethod` 15 branch points in one function.
   - `NestedBlockDepth` 4 blocks nested in one function.
   - `ThrowsCount` 2 `throw` statements in one function, `ReturnCount` 4 `return` statements in one function.
