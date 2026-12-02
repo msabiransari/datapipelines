@@ -949,7 +949,8 @@ class PromotionTreeWalkE2eTest {
         before: String,
     ) {
         val tree = checkNotNull(refused.tree) { "the session held the run: ${refused.location}" }
-        val stopped = tree["stopped"] as Map<*, *>
+        // Read without a cast that throws: a run that did not stop still reports every assertion below.
+        val stopped = tree["stopped"] as? Map<*, *> ?: emptyMap<Any?, Any?>()
         assertAll(
             { assertEquals("stopped", tree["state"], "the run stopped at the refused step") },
             {
@@ -960,8 +961,10 @@ class PromotionTreeWalkE2eTest {
                 )
             },
             {
+                // The last request is the refused step's own push: a push of a later step is a request after it.
+                val last = refused.recorded.last()
                 assertTrue(
-                    refused.recorded.last().isPush,
+                    last.isPush && sentOf(last) == Sent("pipeline", listOf(mid to 3, mid to 4, mid to 5)),
                     "no recorded request after the refused step: ${refused.recorded.map { it.path }}",
                 )
             },
