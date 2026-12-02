@@ -832,6 +832,8 @@ class PromoterLensSweepTest {
                 listing.getValue(family).contains(pointerless) shouldBe false
                 names.contains(pointerless) shouldBe false
                 total shouldBe names.size
+                // The promoter's list IS the listing: one rule, no surface computes a second copy of it.
+                names.toSet() shouldBe listing.getValue(family).toSet()
                 // A list of one family never shows another family's rows.
                 LISTED_FAMILIES.filter { it.first != family }.forEach { (_, other) ->
                     names.contains(other.name("r2a_sibling")) shouldBe
@@ -845,6 +847,10 @@ class PromoterLensSweepTest {
             listing.getValue("dashboard") shouldContain "$D/r2a_sources_hidden"
             promoterList(LISTED_FAMILIES.toMap().getValue("dashboard"), auth).first shouldContain "$D/r2a_sources_hidden"
             listing.getValue("visualization") shouldContain "$V/only_hidden_pin"
+        }
+        withClue("a pipeline switched back below its newest release, the target at 1: a row on the listing and the list") {
+            listing.getValue("pipeline") shouldContain "$P/r2a_switched_back"
+            promoterList(LISTED_FAMILIES.toMap().getValue("pipeline"), auth).first shouldContain "$P/r2a_switched_back"
         }
     }
 
@@ -1309,6 +1315,9 @@ class PromoterLensSweepTest {
 
         /** #344 — VISIBLE (released, absent on the target), pinning the HIDDEN `lt/behind.sql@1`. */
         private val PIPE_PINS_HIDDEN: UUID = UUID.fromString("1f000000-0000-0000-0000-000000000178")
+
+        /** #523 §E test 8 — released 1 and 2 on the source, its pointer switched back to 1; the stub target stores 1. */
+        private val PIPE_SWITCHED_BACK: UUID = UUID.fromString("2a000000-0000-0000-0000-000000000523")
         private val HIDDEN_PIPELINE_IDS = listOf(PIPE_DRAFT_ONLY, PIPE_ON_TARGET, PIPE_BEHIND)
         private val HIDDEN_PIPELINES = listOf("$P/draft_only", "$P/on_target_same", "$P/behind")
         private val VISIBLE_PIPELINES = listOf("$P/absent_there", "$P/newer", "$P/pins_hidden")
@@ -1453,6 +1462,19 @@ class PromoterLensSweepTest {
                 val statement = connection.createStatement()
                 val owner = USERS.getValue(VIEWER)
                 listOf("r2a_sibling", "r2a_pointerless").forEach { leaf -> seedListingLeaf(statement, owner, leaf) }
+                // A pipeline whose pointer was switched back to 1 after 2 was released; the target stores 1 (T = 1, its
+                // pointer 1): N 2 > T 1 lists it, though its pointer is not above the target's.
+                statement.execute(
+                    "INSERT INTO pipelines (id, name, display_name, description, owner_id, workspace_id, current_version) VALUES " +
+                        "('$PIPE_SWITCHED_BACK', '$P/r2a_switched_back', 'r2a_switched_back', '', '$owner', '$WS_ID', 1)",
+                )
+                listOf(1, 2).forEach { version ->
+                    statement.execute(
+                        "INSERT INTO pipeline_versions (pipeline_id, version, body_json, body_hash, status, created_by, released_by, " +
+                            "released_at) VALUES ('$PIPE_SWITCHED_BACK', $version, '$PIPELINE_BODY'::jsonb, " +
+                            "'hash-r2a_switched_back-$version', 'RELEASED', '$owner', '$owner', NOW())",
+                    )
+                }
                 seedObjects(
                     statement,
                     owner,
@@ -1500,6 +1522,13 @@ class PromoterLensSweepTest {
                     PromotionStubInventory.Row("template", "$T/on_target_same.sql", "$T/on_target_same.sql", 2, "thash-same"),
                     PromotionStubInventory.Row("template", "$T/behind.sql", "$T/behind.sql", 5, "thash-theirs"),
                     PromotionStubInventory.Row("template", "$T/newer.sql", "$T/newer.sql", 2, "thash-old"),
+                    PromotionStubInventory.Row(
+                        "pipeline",
+                        PIPE_SWITCHED_BACK.toString(),
+                        "$P/r2a_switched_back",
+                        1,
+                        "hash-r2a_switched_back-1",
+                    ),
                 )
             val connect = { DriverManager.getConnection(postgres.jdbcUrl, postgres.username, postgres.password) }
             val atNewest =
