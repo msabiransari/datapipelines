@@ -15,6 +15,9 @@ import java.io.File
  * rule ids, the eight relay codes with their statuses, the three header lists, which rules the tool checks, and the
  * limits. Every mismatch names the item and the two files that disagree.
  *
+ * #1125 — the Kotlin/Spring example relay is a sixth copy of the codes, the header lists and the limits: its
+ * `RelayContract.kt` and the defaults of its `application.yml` are read and compared the same way.
+ *
  * The tool's source can be pointed at a copy with the environment variable [TOOL_OVERRIDE_ENV] — the falsification
  * seam for a plant that must never touch the real tool (#1120 G1).
  */
@@ -23,6 +26,8 @@ class RelayContractParityTest {
     private val reference by lazy { Source(REFERENCE, SpecFiles.read(REFERENCE)) }
     private val example by lazy { Source(EXAMPLE, SpecFiles.read(EXAMPLE)) }
     private val errors by lazy { Source(ERRORS, SpecFiles.read(ERRORS)) }
+    private val spring by lazy { Source(SPRING_CONTRACT, SpecFiles.read(SPRING_CONTRACT)) }
+    private val springSettings by lazy { Source(SPRING_SETTINGS, SpecFiles.read(SPRING_SETTINGS)) }
     private val tool by lazy {
         val override = System.getenv(TOOL_OVERRIDE_ENV)?.takeIf { it.isNotBlank() }
         if (override == null) Source(TOOL, SpecFiles.read(TOOL)) else Source(override, File(override).readText())
@@ -46,7 +51,7 @@ class RelayContractParityTest {
     }
 
     @Test
-    fun `the eight relay codes and their statuses agree in all five sources`() {
+    fun `the eight relay codes and their statuses agree in all six sources`() {
         val docCodes = docTableRows("| Code | Status | When |").associate { cells -> unticked(cells[0]) to cells[1].trim() }
         val refCodes =
             Regex("`(proxy\\.[a-z_]+)` (\\d{3})")
@@ -54,6 +59,8 @@ class RelayContractParityTest {
                 .associate { it.groupValues[1] to it.groupValues[2] }
         val exampleCodes =
             Regex("\\b(\\d{3}),\\s*\"(proxy\\.[a-z_]+)\"").findAll(example.text).associate { it.groupValues[2] to it.groupValues[1] }
+        val springCodes =
+            Regex("\\b(\\d{3}),\\s*\"(proxy\\.[a-z_]+)\"").findAll(spring.text).associate { it.groupValues[2] to it.groupValues[1] }
         val toolCodes =
             Regex("\"(proxy\\.[a-z_]+)\":\\s*(\\d{3})")
                 .findAll(section(tool.text, "const codes = {", "}"))
@@ -68,13 +75,13 @@ class RelayContractParityTest {
                 }.toMap()
         withClue("the document's code table") { docCodes.keys shouldContainAtLeast EIGHT_CODES }
         val problems =
-            listOf(reference to refCodes, example to exampleCodes, tool to toolCodes, errors to errorCodes)
+            listOf(reference to refCodes, example to exampleCodes, spring to springCodes, tool to toolCodes, errors to errorCodes)
                 .flatMap { (source, codes) -> mapDiff("code", doc to docCodes, source to codes) }
         withClue("the relay codes disagree:\n${problems.joinToString("\n")}") { problems.shouldBeEmpty() }
     }
 
     @Test
-    fun `the headers sent upstream, passed back and set by the relay agree in the document, the reference and the example`() {
+    fun `the headers sent upstream, passed back and set by the relay agree in the document, the reference and both examples`() {
         val rows = docTableRows("| Part | Header | Value | Why |")
         val docLists =
             HEADER_PARTS.associateWith { part ->
@@ -82,10 +89,12 @@ class RelayContractParityTest {
             }
         val referenceLists = referenceHeaders()
         val exampleLists = exampleHeaders()
+        val springLists = springHeaders()
         val problems =
             HEADER_PARTS.flatMap { part ->
                 mapDiff("header ($part)", doc to docLists.getValue(part), reference to referenceLists.getValue(part)) +
-                    mapDiff("header ($part)", doc to docLists.getValue(part), example to exampleLists.getValue(part))
+                    mapDiff("header ($part)", doc to docLists.getValue(part), example to exampleLists.getValue(part)) +
+                    mapDiff("header ($part)", doc to docLists.getValue(part), spring to springLists.getValue(part))
             }
         withClue("the document lists no header for some part") { HEADER_PARTS.filter { docLists.getValue(it).isEmpty() }.shouldBeEmpty() }
         withClue("the header lists disagree:\n${problems.joinToString("\n")}") { problems.shouldBeEmpty() }
@@ -112,7 +121,7 @@ class RelayContractParityTest {
     }
 
     @Test
-    fun `the limits agree in the document, the reference and the example's defaults`() {
+    fun `the limits agree in the document, the reference and both examples' defaults`() {
         val docLimits =
             docTableRows("| Limit | Value | Rule |")
                 .mapNotNull { cells ->
@@ -131,6 +140,11 @@ class RelayContractParityTest {
                         "const $env = process\\.env\\.$env \\|\\| \"(\\d+)\"",
                     ).find(example.text)?.let { key to it.groupValues[1].toLong() }
                 }.toMap()
+        val springLimits =
+            EXAMPLE_DEFAULTS
+                .mapNotNull { (key, env) ->
+                    Regex("\\$\\{$env:(\\d+)}").find(springSettings.text)?.let { key to it.groupValues[1].toLong() }
+                }.toMap()
         val toolLimits =
             Regex("r16AtOnce: (\\d+), r16Cap")
                 .findAll(tool.text)
@@ -141,6 +155,7 @@ class RelayContractParityTest {
         val problems =
             mapDiff("limit", doc to docLimits, reference to referenceLimits) +
                 mapDiff("limit", doc to docLimits.filterKeys { it in EXAMPLE_DEFAULTS }, example to exampleLimits) +
+                mapDiff("limit", doc to docLimits.filterKeys { it in EXAMPLE_DEFAULTS }, springSettings to springLimits) +
                 mapDiff("limit", doc to docLimits.filterKeys { it == "close" }, tool to toolLimits)
         withClue("the limits disagree:\n${problems.joinToString("\n")}") { problems.shouldBeEmpty() }
     }
@@ -250,6 +265,21 @@ class RelayContractParityTest {
         return mapOf(SENT to sent, PASSED to passed, SET to set)
     }
 
+    /** The Kotlin example's `RelayContract`: `SENT_UPSTREAM_HEADERS`, `PASS_RESPONSE_HEADERS`, `SET_RUNTIME_HEADERS`. */
+    private fun springHeaders(): Map<String, Map<String, String?>> {
+        val pair = Regex("\"([a-z-]+)\" to (null|\"([^\"]*)\")")
+        val sent =
+            pair.findAll(section(spring.text, "val SENT_UPSTREAM_HEADERS", ")\n")).associate { m ->
+                m.groupValues[1] to m.groupValues[3].takeIf { m.groupValues[2] != "null" }
+            }
+        val passed =
+            Regex("\"([a-z-]+)\"")
+                .findAll(section(spring.text, "val PASS_RESPONSE_HEADERS", ")\n"))
+                .associate { it.groupValues[1] to null }
+        val set = pair.findAll(section(spring.text, "val SET_RUNTIME_HEADERS", ")\n")).associate { it.groupValues[1] to it.groupValues[3] }
+        return mapOf(SENT to sent, PASSED to passed, SET to set)
+    }
+
     /** `A: v` or `A` from a backticked header literal: the lower-case name. */
     private fun header(literal: String): String = literal.substringBefore(":").trim().lowercase()
 
@@ -326,6 +356,8 @@ class RelayContractParityTest {
         const val EXAMPLE = "examples/dashboard-proxy/proxy.mjs"
         const val TOOL = "examples/dashboard-relay-check/check.mjs"
         const val ERRORS = "modules/mcp-server/src/main/resources/skill/dashboards-errors.md"
+        const val SPRING_CONTRACT = "examples/dashboard-relay-spring/src/main/kotlin/com/example/dashboardrelay/RelayContract.kt"
+        const val SPRING_SETTINGS = "examples/dashboard-relay-spring/src/main/resources/application.yml"
 
         /** The falsification seam: a path to a copy of the tool that a plant may change (#1120 G1). */
         const val TOOL_OVERRIDE_ENV = "RELAY_PARITY_TOOL"
