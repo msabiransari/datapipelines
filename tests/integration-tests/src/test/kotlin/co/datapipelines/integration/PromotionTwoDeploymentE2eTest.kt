@@ -736,16 +736,16 @@ class PromotionTwoDeploymentE2eTest {
 
     /**
      * #1040 (published-mutation-apis §7) — a GET and a POST at ONE path promote together: the GET as the legacy entry
-     * (uat's current pin, its GET node grants), the POST on dev's EXACT pin with its grant by key NAME bound on uat as
-     * an exact POST grant on uat's own POST entity. Asserted on uat's database.
+     * (uat's current pin), the POST on dev's EXACT pin. #1153 (record D5, R9) — nothing about keys travels: dev's exact
+     * grant stays on dev, and uat's key of the same NAME holds no row afterwards. Asserted on uat's database.
      */
     @Test
     @Order(70)
-    fun `a GET and a POST at one path promote - the POST on its exact pin, its grant bound by name as a POST grant`() {
+    fun `a GET and a POST at one path promote - the POST on its exact pin, and no grant travels by key name`() {
         createPipelineOn(portDev, API_PIPELINE, dqlNode("read", DATASOURCE, LEAF_TEMPLATE))
         publishOn(portDev, API_PATH, "GET", API_PIPELINE, 1)
         val devPost = publishOn(portDev, API_PATH, "POST", API_PIPELINE, 1)
-        // Keys are environment-local: the same NAME on both deployments, never minted by a promotion.
+        // Keys are environment-local (#1153): uat holds a key of the same NAME, and a promotion binds it nowhere.
         val devWriter = mintOn(portDev, API_WRITER)
         mintOn(portUat, API_WRITER)
         grantOn(portDev, devWriter, API_PATH, "POST")
@@ -762,17 +762,7 @@ class PromotionTwoDeploymentE2eTest {
             { assertEquals("GET@1,POST@1", routes["routes"], "both routes, each with its own version 1") },
             { assertEquals("RELEASED:1", uatPin("POST"), "the POST pins dev's exact pipeline version, RELEASED") },
             { assertEquals(devPipelineHash(API_PIPELINE), uatPipelineHash(API_PIPELINE), "the pinned version's content") },
-            {
-                assertEquals(
-                    "POST:true",
-                    uatJdbc.scalar(
-                        "SELECT string_agg(b.method || ':' || (b.endpoint_id = e.id)::text, ',') FROM endpoint_key_bindings b " +
-                            "JOIN api_keys k ON k.id = b.api_key_id JOIN published_endpoints e ON e.path_pattern = b.path_prefix " +
-                            "AND e.method = 'POST' WHERE k.name = '$API_WRITER'",
-                    ),
-                    "exactly one grant: POST, on uat's own POST entity — never a GET node grant",
-                )
-            },
+            { assertEquals("0", uatBindingCountOfKeyNamed(API_WRITER), "uat's key of the same name holds no row: no grant travels") },
         )
     }
 
@@ -806,18 +796,15 @@ class PromotionTwoDeploymentE2eTest {
                     "the GET sibling is an existing legacy route — skipped",
                 )
             },
-            {
-                assertEquals(
-                    "1",
-                    uatJdbc.scalar(
-                        "SELECT count(*)::text FROM endpoint_key_bindings b JOIN api_keys k ON k.id = b.api_key_id " +
-                            "WHERE k.name = '$API_WRITER'",
-                    ),
-                    "the grant is the same one grant",
-                )
-            },
+            { assertEquals("0", uatBindingCountOfKeyNamed(API_WRITER), "a re-promotion binds nothing either") },
         )
     }
+
+    /** The number of uat's binding rows held by uat's key named [name] (#1153: a promotion adds none). */
+    private fun uatBindingCountOfKeyNamed(name: String): String =
+        uatJdbc.scalar(
+            "SELECT count(*)::text FROM endpoint_key_bindings b JOIN api_keys k ON k.id = b.api_key_id WHERE k.name = '$name'",
+        )
 
     /**
      * #1040 — the SENDER refuses before anything is sent when the target does not advertise exact method import: a
@@ -874,18 +861,19 @@ class PromotionTwoDeploymentE2eTest {
     }
 
     /**
-     * #1111 (auth.md §7.7) — the namespace-writes opt-in is a development credential's, never promotion content: dev's
-     * marked GET binding travels as the ordinary binding of its key NAME, so uat binds it unmarked; and a re-promotion
-     * binds through the ordinary insert, which never touches a marker the receiver already holds. Asserted on both
-     * databases.
+     * #1111 (auth.md §7.7) and #1153 (record D5) — the namespace-writes opt-in is a development credential's, never
+     * promotion content, and no binding travels at all: uat's key of the same NAME as dev's marked key holds no row after
+     * either push. A row uat's own administrator binds is uat's: the test marks it, and a re-promotion leaves it marked.
+     * Every read is taken into a local and asserted at the end, so a red read never skips the setup Orders 74 and 81 need.
      */
     @Test
     @Order(73)
-    fun `a marked binding promotes as an ordinary binding, and a re-promotion keeps the receiver's own marker`() {
+    fun `a marked binding does not travel, and a re-promotion keeps the receiver's own marked row`() {
         createPipelineOn(portDev, NS_PIPELINE, dqlNode("read", DATASOURCE, LEAF_TEMPLATE))
         val devGet = publishOn(portDev, NS_PATH, "GET", NS_PIPELINE, 1)
         val devKey = mintOn(portDev, NS_KEY)
         val uatKey = mintOn(portUat, NS_KEY)
+        val uatLocal = mintOn(portUat, NS_LOCAL_KEY)
         given()
             .port(portDev)
             .contentType(ContentType.JSON)
@@ -901,19 +889,18 @@ class PromotionTwoDeploymentE2eTest {
                     "WHERE api_key_id = '$key' AND path_prefix = '$NS_PATH'",
             )
         }
-        assertEquals("GET:true", marks(devJdbc, devKey), "dev holds the opt-in")
+        assertEquals("GET:true", marks(devJdbc, devKey), "setup: dev holds the opt-in")
 
         promoteOrExplain(NS_PIPELINE)
-        assertAll(
-            { assertEquals("GET:false", marks(uatJdbc, uatKey), "uat binds the key NAME, as an ordinary GET binding") },
-            { assertEquals("GET:true", marks(devJdbc, devKey), "the sender's own row is untouched") },
-        )
-
-        // A marker uat already holds (a dormant grant kept from an earlier posture) survives a re-push of the same entry.
+        val readA = marks(uatJdbc, uatKey)
+        bindOn(portUat, uatLocal, NS_PATH)
+        val readB = marks(uatJdbc, uatLocal)
+        // A marker uat holds (a dormant grant kept from an earlier posture): only SQL can set one with authoring off.
         uatJdbc.execute(
-            "UPDATE endpoint_key_bindings SET allow_namespace_writes = TRUE WHERE api_key_id = '$uatKey' AND path_prefix = '$NS_PATH'",
+            "UPDATE endpoint_key_bindings SET allow_namespace_writes = TRUE WHERE api_key_id = '$uatLocal' AND path_prefix = '$NS_PATH'",
         )
-        // …and one dev withdrew never travels either: the re-push carries the name only.
+        val readC = marks(uatJdbc, uatLocal)
+        // …and one dev withdrew never travels either.
         given()
             .port(portDev)
             .contentType(ContentType.JSON)
@@ -926,18 +913,25 @@ class PromotionTwoDeploymentE2eTest {
         bumpAndRelease(NS_PIPELINE)
         movePinOn(portDev, devGet, NS_PIPELINE, 2)
         promoteOrExplain(NS_PIPELINE)
+        val readD = marks(uatJdbc, uatLocal)
+        val readE = marks(uatJdbc, uatKey)
+        val readF = marks(devJdbc, devKey)
         assertAll(
-            { assertEquals("GET:true", marks(uatJdbc, uatKey), "the receiver's own marker is the receiver's") },
-            { assertEquals("GET:false", marks(devJdbc, devKey), "dev's withdrawal stands on dev") },
+            { assertEquals("", readA, "A: uat's key of the same name holds no row: the binding did not travel") },
+            { assertEquals("GET:false", readB, "B: uat's administrator binds its own key, unmarked") },
+            { assertEquals("GET:true", readC, "C: the receiver's own row, marked") },
+            { assertEquals("GET:true", readD, "D: the re-promotion leaves the receiver's marked row as it was") },
+            { assertEquals("", readE, "E: the re-promotion binds the same-named key nowhere either") },
+            { assertEquals("GET:false", readF, "F: dev's withdrawal stands on dev") },
         )
     }
 
     /**
-     * #1111 — a mutation-only namespace has no transferable write grant. dev's key holds the opt-in over a write-only
-     * route, so dev needs no exact grant; promotion carries the route and the key's GET binding by NAME, unmarked, and
-     * never turns the opt-in into exact grants. On uat the promoted write is therefore as invisible as an unknown path
-     * (404) — even after uat's own row is marked, because uat's authoring is off — until uat's administrator grants the
-     * exact route, after which the same call writes (uat admits fresh writes).
+     * #1111 and #1153 — a mutation-only namespace has no transferable write grant, and the key's GET binding does not
+     * travel either. dev's key holds the opt-in over a write-only route; promotion carries the route only. On uat the
+     * promoted write is as invisible as an unknown path (404) — also after uat's administrator binds the key at the node
+     * and the row is marked, because uat's authoring is off — until uat's administrator grants the exact route, after
+     * which the same call writes (uat admits fresh writes). Reads are asserted together at the end.
      */
     @Test
     @Order(74)
@@ -955,6 +949,11 @@ class PromotionTwoDeploymentE2eTest {
             .then()
             .statusCode(201)
         publishOn(portDev, writePath, "POST", NS_PIPELINE, 2)
+        // Why the root is still offered after Order 73 delivered version 2: the listing compares what each side SERVES.
+        assertAll(
+            { assertEquals(2, uatLandedVersion(NS_PIPELINE), "setup: uat stores version 2") },
+            { assertEquals(1, uatPipelineVersion(NS_PIPELINE), "setup: uat still serves version 1") },
+        )
 
         promoteOrExplain(NS_PIPELINE)
 
@@ -964,29 +963,523 @@ class PromotionTwoDeploymentE2eTest {
                     "ORDER BY method, path_prefix), '') FROM endpoint_key_bindings WHERE api_key_id = '${uatWriter.first}'",
             )
         }
-        assertAll(
-            { assertEquals("1", uatJdbc.scalar("SELECT count(*)::text FROM published_endpoints WHERE path_pattern = '$writePath'")) },
-            { assertEquals("GET@$NS_PATH:false", uatGrants(), "the name's GET binding travels, unmarked; no exact grant appears") },
-        )
-        val write = { idempotency: String ->
-            given()
-                .port(portUat)
-                .header("DP-API-Key", uatWriter.second)
-                .header("Idempotency-Key", idempotency)
-                .`when`()
-                .post("/api$writePath")
-                .thenReturn()
-        }
-        assertEquals(404, write("ns-promo-1").statusCode(), "no grant reaches the promoted write: the opaque unknown-path 404")
+        val write = { idempotency: String -> call(uatWriter.second, "POST", writePath, idempotency) }
+        val routes = uatJdbc.scalar("SELECT count(*)::text FROM published_endpoints WHERE path_pattern = '$writePath'")
+        val readA = uatGrants()
+        val readB = write("ns-promo-1").statusCode()
+        bindOn(portUat, uatWriter.first, NS_PATH)
+        val readC = uatGrants()
         uatJdbc.execute(
             "UPDATE endpoint_key_bindings SET allow_namespace_writes = TRUE WHERE api_key_id = '${uatWriter.first}' AND method = 'GET'",
         )
-        assertEquals(404, write("ns-promo-2").statusCode(), "a marker is dormant on a receiver: authoring is off")
-
+        val readD = uatGrants()
+        val readE = write("ns-promo-2").statusCode()
         grantOn(portUat, uatWriter.first, writePath, "POST")
-        val granted = write("ns-promo-3")
-        withClue(granted.asString()) { assertEquals(200, granted.statusCode(), "the receiver's own exact grant admits the write") }
-        assertEquals("SUCCESS", granted.jsonPath().getString("status"))
+        val readF = write("ns-promo-3")
+        assertAll(
+            { assertEquals("1", routes, "the promoted write route exists on uat") },
+            { assertEquals("", readA, "A: no binding of the key travelled, and no exact grant appears") },
+            { assertEquals(404, readB, "B: no grant reaches the promoted write: the opaque unknown-path 404") },
+            { assertEquals("GET@$NS_PATH:false", readC, "C: uat's administrator binds the key at the node, unmarked") },
+            { assertEquals("GET@$NS_PATH:true", readD, "D: the row marked by SQL") },
+            { assertEquals(404, readE, "E: a marker is dormant on a receiver: authoring is off") },
+            { withClue(readF.asString()) { assertEquals(200, readF.statusCode(), "F: the receiver's own exact grant admits the write") } },
+            { assertEquals("SUCCESS", readF.jsonPath().getString("status"), "F: the write ran") },
+        )
+    }
+
+    // ------------------------------------------------------------------ #1153 who can call a promoted API is decided on uat
+
+    /**
+     * #1153 (record D5, A20) — a new GET API under a node uat's administrator already bound is callable on arrival by
+     * that node's keys, and by no other key: the deciding node is the nearest bound ancestor. The promotion itself adds,
+     * removes and alters no binding row (the whole table read before and after the push).
+     */
+    @Test
+    @Order(75)
+    fun `a new GET API under a node the receiver bound is callable on arrival by that node's keys only`() {
+        createPipelineOn(portDev, KSEED, dqlNode("read", DATASOURCE, LEAF_TEMPLATE))
+        publishOn(portDev, "$KPARENT/first", "GET", KSEED, 1)
+        promoteOrExplain(KSEED)
+        k1 = mintKeyOn(portUat, K1_NAME)
+        k2 = mintKeyOn(portUat, K2_NAME)
+        bindOn(portUat, k1.first, KPARENT)
+        assertEquals("GET@$KPARENT", uatRowsOf(k1.first), "setup: uat's administrator bound K1 at the parent")
+        createPipelineOn(portDev, KNEW, dqlNode("read", DATASOURCE, LEAF_TEMPLATE))
+        publishOn(portDev, "$KPARENT/second", "GET", KNEW, 1)
+
+        val before = uatBindingTable()
+        promoteOrExplain(KNEW)
+        val after = uatBindingTable()
+        val served = call(k1.second, "GET", "$KPARENT/second")
+        val refused = call(k2.second, "GET", "$KPARENT/second")
+        printTables(75, before, after)
+        assertAll(
+            { assertServed(served, "K1 is among the keys of the deciding node $KPARENT") },
+            { assertRefused(refused, 403, "endpoint.key_not_bound", "K2 is not among the keys of $KPARENT") },
+            { assertEquals(before, after, "the push left uat's binding table as it was") },
+        )
+    }
+
+    /**
+     * #1153 — a new route of another method is callable by nobody until uat's administrator grants it exactly: K1's GET
+     * binding at the parent admits no POST, and the path has no other method, so K1 gets the opaque 404 until the grant.
+     */
+    @Test
+    @Order(76)
+    fun `a new POST route is callable by nobody until the receiver grants it exactly`() {
+        createPipelineOn(portDev, KWRITE, dqlNode("read", DATASOURCE, LEAF_TEMPLATE))
+        publishOn(portDev, KWRITES_PATH, "POST", KWRITE, 1)
+
+        val before = uatBindingTable()
+        promoteOrExplain(KWRITE)
+        val after = uatBindingTable()
+        val ungranted = call(k1.second, "POST", KWRITES_PATH, "k76-1")
+        grantOn(portUat, k1.first, KWRITES_PATH, "POST")
+        val granted = call(k1.second, "POST", KWRITES_PATH, "k76-2")
+        printTables(76, before, after)
+        assertAll(
+            { assertEquals(404, ungranted.statusCode(), "no grant on any method of the path: the opaque unknown-path 404") },
+            { withClue(granted.asString()) { assertEquals(200, granted.statusCode(), "the receiver's exact grant admits K1") } },
+            { assertEquals("SUCCESS", granted.jsonPath().getString("status"), "the write ran") },
+            { assertEquals(before, after, "the push left uat's binding table as it was") },
+        )
+    }
+
+    /** #1153 — with nothing bound at or above a new GET API, no endpoint key may call it until uat binds one. */
+    @Test
+    @Order(77)
+    fun `a new GET API with nothing bound above it is callable by nobody until the receiver binds a key`() {
+        listOf("/", "/promo", "/promo/v1", "/promo/v1/kfree", KFREE_PATH).forEach { node ->
+            assertEquals("0", uatRowsAt(node), "setup: no row at $node")
+        }
+        createPipelineOn(portDev, KFREE, dqlNode("read", DATASOURCE, LEAF_TEMPLATE))
+        publishOn(portDev, KFREE_PATH, "GET", KFREE, 1)
+
+        val before = uatBindingTable()
+        promoteOrExplain(KFREE)
+        val after = uatBindingTable()
+        val k1Before = call(k1.second, "GET", KFREE_PATH)
+        val k2Before = call(k2.second, "GET", KFREE_PATH)
+        bindOn(portUat, k2.first, KFREE_PATH)
+        val served = call(k2.second, "GET", KFREE_PATH)
+        val refused = call(k1.second, "GET", KFREE_PATH)
+        printTables(77, before, after)
+        assertAll(
+            { assertRefused(k1Before, 403, "endpoint.key_kind_refused", "K1, no node bound") },
+            { assertRefused(k2Before, 403, "endpoint.key_kind_refused", "K2, no node bound") },
+            { assertServed(served, "K2 is bound at the route itself") },
+            { assertRefused(refused, 403, "endpoint.key_not_bound", "K1 is not among the keys of $KFREE_PATH") },
+            { assertEquals(before, after, "the push left uat's binding table as it was") },
+        )
+    }
+
+    /** #1153 — a key uat bound at the root calls a new GET API at once; any other key meets the root node and is refused. */
+    @Test
+    @Order(78)
+    fun `a key the receiver bound at the root calls a new GET API on arrival`() {
+        k3 = mintKeyOn(portUat, K3_NAME)
+        bindOn(portUat, k3.first, "/")
+        listOf("/promo", "/promo/v1", "/promo/v1/kroot", KROOT_PATH).forEach { node ->
+            assertEquals("0", uatRowsAt(node), "setup: no row at $node")
+        }
+        createPipelineOn(portDev, KROOT, dqlNode("read", DATASOURCE, LEAF_TEMPLATE))
+        publishOn(portDev, KROOT_PATH, "GET", KROOT, 1)
+
+        val before = uatBindingTable()
+        promoteOrExplain(KROOT)
+        val after = uatBindingTable()
+        val served = call(k3.second, "GET", KROOT_PATH)
+        val refused = call(k1.second, "GET", KROOT_PATH)
+        printTables(78, before, after)
+        assertAll(
+            { assertServed(served, "K3 is bound at the root, the deciding node") },
+            { assertRefused(refused, 403, "endpoint.key_not_bound", "K1 is not among the keys of /") },
+            { assertEquals(before, after, "the push left uat's binding table as it was") },
+        )
+    }
+
+    /**
+     * #1153 (R9) — what the real sender WRITES, seen by a stand-in target that advertises the predecessor's capabilities
+     * (with `method_grants`): dev's key is bound at the GET route and granted the POST route, and neither entry carries
+     * a member named `bindings` or `grants`.
+     */
+    @Test
+    @Order(79)
+    fun `the sender writes no key name to a capable predecessor - neither bindings nor grants`() {
+        val devKey = mintOn(portDev, DK_NAME)
+        createPipelineOn(portDev, KBYTES, dqlNode("read", DATASOURCE, LEAF_TEMPLATE))
+        publishOn(portDev, KBYTES_READ, "GET", KBYTES, 1)
+        publishOn(portDev, KBYTES_WRITE, "POST", KBYTES, 1)
+        bindOn(portDev, devKey, KBYTES_READ)
+        grantOn(portDev, devKey, KBYTES_WRITE, "POST")
+        assertEquals(
+            "GET@$KBYTES_READ,POST@$KBYTES_WRITE",
+            devJdbc.scalar(
+                "SELECT string_agg(method || '@' || path_prefix, ',' ORDER BY method) FROM endpoint_key_bindings " +
+                    "WHERE api_key_id = '$devKey'",
+            ),
+            "setup: dev's key holds the GET binding and the POST grant",
+        )
+
+        val run = promoteThroughStandIn(PREDECESSOR_CAPABILITIES)
+        assertKbytesPushed(run, "Order 79")
+    }
+
+    /**
+     * #1153 — the same request to a stand-in advertising THIS build's capabilities (no `method_grants`): the sender sends
+     * the method route. A predecessor sender refuses here before it sends (`endpoint.promotion.method_unsupported`): the
+     * third row of the mixed-versions table, observed on the unchanged code.
+     */
+    @Test
+    @Order(80)
+    fun `the sender sends a method route to a receiver that no longer advertises method grants`() {
+        val run = promoteThroughStandIn(THIS_BUILD_CAPABILITIES)
+        assertKbytesPushed(run, "Order 80")
+    }
+
+    /** #1153 — a hand-made legacy GET entry naming a key uat HOLDS imports the route and binds nothing. */
+    @Test
+    @Order(81)
+    fun `a GET entry naming a key the receiver holds imports the route and adds no binding`() {
+        assertAll(
+            { assertEquals(1, uatPipelineVersion(KFREE), "setup: uat serves kfree at version 1") },
+            { assertEquals(1, uatPipelineVersion(KWRITE), "setup: uat serves kwrite at version 1") },
+            { assertEquals(devPipelineHash(KWRITE), uatPipelineHash(KWRITE), "setup: kwrite's version 1 is the same content") },
+            { assertEquals("GET@/", uatRowsOf(k3.first), "setup: K3 at the root") },
+            { assertTrue(uatRowsOf(k1.first).split(',').contains("GET@$KPARENT"), "setup: K1 at $KPARENT") },
+            {
+                assertEquals(
+                    "GET:true",
+                    uatJdbc.scalar(
+                        "SELECT b.method || ':' || b.allow_namespace_writes::text FROM endpoint_key_bindings b JOIN api_keys k " +
+                            "ON k.id = b.api_key_id WHERE k.name = '$NS_LOCAL_KEY' AND b.path_prefix = '$NS_PATH'",
+                    ),
+                    "setup: Order 73's marked row",
+                )
+            },
+        )
+        mintOn(portUat, KN_NAME)
+
+        val before = uatBindingTable()
+        val pushed = handPush("""{"path":"$KHAND/get","pipeline":"$KFREE","bindings":["$KN_NAME"]}""")
+        val after = uatBindingTable()
+        printTables(81, before, after)
+        assertAll(
+            { assertEquals(200, pushed.statusCode(), "accepted: ${pushed.body()}") },
+            { assertEquals("1", uatRouteCount("$KHAND/get", "GET"), "the route exists") },
+            { assertEquals(before, after, "the named key gained no row") },
+        )
+    }
+
+    /** #1153 — a hand-made exact POST entry whose `grants` names a key uat HOLDS imports the route and grants nothing. */
+    @Test
+    @Order(82)
+    fun `a POST entry granting a key the receiver holds imports the route and adds no grant`() {
+        val before = uatBindingTable()
+        val pushed = handPush(exactPostEntry("$KHAND/post", """"grants":["$KN_NAME"]"""))
+        val after = uatBindingTable()
+        printTables(82, before, after)
+        assertAll(
+            { assertEquals(200, pushed.statusCode(), "accepted: ${pushed.body()}") },
+            { assertEquals("1", uatRouteCount("$KHAND/post", "POST"), "the route exists") },
+            { assertEquals(before, after, "the named key gained no grant") },
+        )
+    }
+
+    /** #1153 — a key name the receiver does not hold is no reason to refuse: the route is imported. */
+    @Test
+    @Order(83)
+    fun `a GET entry naming a key the receiver does not hold is imported, not refused`() {
+        val before = uatBindingTable()
+        val pushed = handPush("""{"path":"$KHAND/absent","pipeline":"$KFREE","bindings":["promo-e2e-no-such-key"]}""")
+        val after = uatBindingTable()
+        printTables(83, before, after)
+        assertAll(
+            { assertEquals(200, pushed.statusCode(), "accepted: ${pushed.body()}") },
+            { assertEquals("1", uatRouteCount("$KHAND/absent", "GET"), "the route exists") },
+            { assertEquals(before, after, "uat's binding table as it was") },
+        )
+    }
+
+    /** #1153 — a method entry carrying BOTH retired members is imported: neither is read any more. */
+    @Test
+    @Order(84)
+    fun `a method entry carrying both retired members is imported, not refused`() {
+        val before = uatBindingTable()
+        val pushed = handPush(exactPostEntry("$KHAND/both", """"bindings":["$KN_NAME"],"grants":["$KN_NAME"]"""))
+        val after = uatBindingTable()
+        printTables(84, before, after)
+        assertAll(
+            { assertEquals(200, pushed.statusCode(), "accepted: ${pushed.body()}") },
+            { assertEquals("1", uatRouteCount("$KHAND/both", "POST"), "the route exists") },
+            { assertEquals(before, after, "uat's binding table as it was") },
+        )
+    }
+
+    /**
+     * #1153 (Security 4) — the two lists are not read, so their content cannot matter: 1 000 names as a GET entry's
+     * `bindings` and as a POST entry's `grants` give the same answer and the same rows as the same entries without them.
+     */
+    @Test
+    @Order(85)
+    fun `a thousand key names change nothing - the same answer and rows as the entries without them`() {
+        val names = (1..THOUSAND).map { "n%04d".format(it) }
+        val quoted = names.joinToString(",") { "'$it'" }
+        val held = uatJdbc.scalar("SELECT count(*)::text FROM api_keys WHERE name IN ($quoted)")
+        assertEquals("0", held, "setup: uat holds none of the names")
+        val list = names.joinToString(",") { "\"$it\"" }
+
+        val beforeA = uatBindingTable()
+        val withLists =
+            handPush(
+                """{"path":"$KHAND/big-get","pipeline":"$KFREE","bindings":[$list]}""",
+                exactPostEntry("$KHAND/big-post", """"grants":[$list]"""),
+            )
+        val afterA = uatBindingTable()
+        val plain =
+            handPush(
+                """{"path":"$KHAND/plain-get","pipeline":"$KFREE"}""",
+                exactPostEntry("$KHAND/plain-post", null),
+            )
+        val afterB = uatBindingTable()
+        printTables(85, beforeA, afterA)
+        printTables(85, afterA, afterB)
+        assertAll(
+            { assertEquals(200, withLists.statusCode(), "(a) accepted: ${withLists.body().take(BODY_CLUE_CHARS)}") },
+            { assertEquals(200, plain.statusCode(), "(b) accepted: ${plain.body().take(BODY_CLUE_CHARS)}") },
+            { assertEquals(mapper.readTree(plain.body()).path("data"), mapper.readTree(withLists.body()).path("data"), "the same data") },
+            { assertEquals("1", uatRouteCount("$KHAND/big-get", "GET"), "(a) GET route exists") },
+            { assertEquals("1", uatRouteCount("$KHAND/big-post", "POST"), "(a) POST route exists") },
+            { assertEquals("1", uatRouteCount("$KHAND/plain-get", "GET"), "(b) GET route exists") },
+            { assertEquals("1", uatRouteCount("$KHAND/plain-post", "POST"), "(b) POST route exists") },
+            { assertEquals(beforeA, afterA, "(a) uat's binding table as it was") },
+            { assertEquals(afterA, afterB, "(b) uat's binding table as it was") },
+        )
+    }
+
+    /**
+     * Every column of uat's `endpoint_key_bindings`, as text (NULL as `<null>`), one line per row, ordered under
+     * `COLLATE "C"`. The column list is read from uat's catalogue here, so a column added later is compared too.
+     */
+    private fun uatBindingTable(): String {
+        val columns =
+            uatJdbc
+                .scalar(
+                    "SELECT string_agg(column_name, ',' ORDER BY ordinal_position) FROM information_schema.columns " +
+                        "WHERE table_schema = current_schema() AND table_name = 'endpoint_key_bindings'",
+                ).split(',')
+        check(columns.size > 1) { "endpoint_key_bindings has no columns on uat: $columns" }
+        val line = columns.joinToString(" || ' ' || ") { "'$it=' || coalesce(\"$it\"::text, '<null>')" }
+        return uatJdbc.scalar(
+            "SELECT coalesce(string_agg($line, E'\\n' ORDER BY path_prefix COLLATE \"C\", api_key_id::text COLLATE \"C\", " +
+                "method::text COLLATE \"C\"), '') AS t FROM endpoint_key_bindings",
+        )
+    }
+
+    private fun printTables(
+        order: Int,
+        before: String,
+        after: String,
+    ) {
+        println("ORDER $order binding table BEFORE:\n$before\nORDER $order binding table AFTER:\n$after\nORDER $order END")
+    }
+
+    /** uat's rows of the key [keyId], as `METHOD@path`, comma-separated in byte order. */
+    private fun uatRowsOf(keyId: String): String =
+        uatJdbc.scalar(
+            "SELECT coalesce(string_agg(method || '@' || path_prefix, ',' ORDER BY method || '@' || path_prefix COLLATE \"C\"), '') " +
+                "FROM endpoint_key_bindings WHERE api_key_id = '$keyId'",
+        )
+
+    /** The number of uat's binding rows at the node [path], any key. */
+    private fun uatRowsAt(path: String): String =
+        uatJdbc.scalar("SELECT count(*)::text FROM endpoint_key_bindings WHERE path_prefix = '$path'")
+
+    private fun uatRouteCount(
+        path: String,
+        method: String,
+    ): String = uatJdbc.scalar("SELECT count(*)::text FROM published_endpoints WHERE path_pattern = '$path' AND method = '$method'")
+
+    /** The administrator's ordinary bind on [port]: no `allow`, no `method` (a GET node binding), `201`. */
+    private fun bindOn(
+        port: Int,
+        keyId: String,
+        path: String,
+    ) {
+        given()
+            .port(port)
+            .contentType(ContentType.JSON)
+            .asSession(adminSession())
+            .body("""{"api_key_id": "$keyId", "path_prefix": "$path"}""")
+            .`when`()
+            .post("/api/v1/endpoints/bindings")
+            .then()
+            .statusCode(201)
+    }
+
+    /** A call to uat's published API at [path] with [key] in `DP-API-Key`. */
+    private fun call(
+        key: String,
+        method: String,
+        path: String,
+        idempotency: String? = null,
+    ): Response {
+        val request = given().port(portUat).header(API_KEY_HEADER, key)
+        idempotency?.let { request.header("Idempotency-Key", it) }
+        return request.`when`().request(method, "/api$path").thenReturn()
+    }
+
+    private fun assertServed(
+        response: Response,
+        why: String,
+    ) {
+        withClue("$why: ${response.asString()}") {
+            assertEquals(200, response.statusCode(), "served")
+            assertEquals("1", response.jsonPath().getString("rows[0][0]"), "the one row the read answers")
+        }
+    }
+
+    private fun assertRefused(
+        response: Response,
+        status: Int,
+        code: String,
+        why: String,
+    ) {
+        withClue("$why: ${response.asString()}") {
+            assertEquals(status, response.statusCode(), "status")
+            assertEquals(code, errorCodeOf(response), "code")
+        }
+    }
+
+    /** An endpoints-only batch to uat's receive route with uat's server key (Orders 81 to 85). */
+    private fun handPush(vararg entries: String): HttpResponse<String> =
+        pushTo(
+            portUat,
+            key = SERVER_KEY,
+            body =
+                """{"source_env":"dev","key_fingerprint":"none","workspace":"$WORKSPACE","templates":[],"pipelines":[],""" +
+                    """"endpoints":[${entries.joinToString(",")}]}""",
+        )
+
+    /** A complete exact POST entry over `kwrite` version 1 at [path], with [extra] members appended when given. */
+    private fun exactPostEntry(
+        path: String,
+        extra: String?,
+    ): String =
+        """{"path":"$path","method":"POST","pipeline":"$KWRITE","pipeline_version":1,""" +
+            """"pipeline_body_hash":"${uatPipelineHash(KWRITE)}","request_body":"none"""" +
+            (extra?.let { ",$it" } ?: "") + "}"
+
+    /** What one promotion through the stand-in did: its refusal (if any), the push count around it, the bodies it saw. */
+    private class StandInRun(
+        val error: Throwable?,
+        val pushesBefore: Int,
+        val pushesAfter: Int,
+        val bodies: List<String>,
+    )
+
+    /**
+     * Promotes [KBYTES] from dev to a stand-in target (built like Order 72's) whose inventory is uat's own, its
+     * `endpoint_capabilities` replaced by [capabilities]; the push context records the body and answers a reply the
+     * sender's client accepts. dev's target is restored in a `finally`, so a refusal skips neither the restore nor the count.
+     */
+    private fun promoteThroughStandIn(capabilities: String): StandInRun {
+        val inventory = mapper.readTree(inventoryOn(portUat, SERVER_KEY).body()) as com.fasterxml.jackson.databind.node.ObjectNode
+        (inventory.path("data") as com.fasterxml.jackson.databind.node.ObjectNode).set<com.fasterxml.jackson.databind.JsonNode>(
+            "endpoint_capabilities",
+            mapper.readTree(capabilities),
+        )
+        val inventoryBytes = mapper.writeValueAsBytes(inventory)
+        val bodies =
+            java.util.concurrent
+                .CopyOnWriteArrayList<String>()
+        val stub =
+            com.sun.net.httpserver.HttpServer
+                .create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+        stub.createContext("/api/v1/promotion/inventory") { exchange ->
+            exchange.responseHeaders.add("Content-Type", "application/json")
+            exchange.sendResponseHeaders(200, inventoryBytes.size.toLong())
+            exchange.responseBody.use { it.write(inventoryBytes) }
+        }
+        stub.createContext("/api/v1/promotion/push") { exchange ->
+            bodies.add(exchange.requestBody.use { String(it.readAllBytes(), Charsets.UTF_8) })
+            val reply = STAND_IN_REPLY.toByteArray()
+            exchange.responseHeaders.add("Content-Type", "application/json")
+            exchange.sendResponseHeaders(200, reply.size.toLong())
+            exchange.responseBody.use { it.write(reply) }
+        }
+        stub.start()
+        val target = devPromotionTarget()
+        val original =
+            org.springframework.test.util.ReflectionTestUtils
+                .getField(target, "baseUrl")
+        val before = bodies.size
+        try {
+            org.springframework.test.util.ReflectionTestUtils
+                .setField(target, "baseUrl", "http://127.0.0.1:${stub.address.port}")
+            val error = runCatching { promote(KBYTES) }.exceptionOrNull()
+            return StandInRun(error, before, bodies.size, bodies.toList())
+        } finally {
+            org.springframework.test.util.ReflectionTestUtils
+                .setField(target, "baseUrl", original)
+            stub.stop(0)
+        }
+    }
+
+    /** Orders 79 and 80: no exception, THEN one push, THEN its two entries, THEN no key member on either entry. */
+    private fun assertKbytesPushed(
+        run: StandInRun,
+        order: String,
+    ) {
+        val error = run.error
+        println(
+            "$order stand-in: exception code=${error?.let { codeOf(it) }} details=${error?.let { detailsOf(it) }} " +
+                "pushes before=${run.pushesBefore} after=${run.pushesAfter}",
+        )
+        assertTrue(error == null, "no exception; code=${error?.let { codeOf(it) }} details=${error?.let { detailsOf(it) }}")
+        assertEquals(1, run.pushesAfter - run.pushesBefore, "exactly one push")
+        val entries = mapper.readTree(run.bodies.last()).path("endpoints").toList()
+        println("$order stand-in endpoints: $entries")
+        val projected =
+            entries
+                .map { entry ->
+                    listOf("path", "pipeline", "method", "pipeline_version", "pipeline_body_hash", "request_body")
+                        .associateWith { member -> entry.get(member)?.asText() }
+                }.sortedBy { it["path"] }
+        assertEquals(
+            listOf(
+                mapOf(
+                    "path" to KBYTES_READ,
+                    "pipeline" to KBYTES,
+                    "method" to null,
+                    "pipeline_version" to null,
+                    "pipeline_body_hash" to null,
+                    "request_body" to null,
+                ),
+                mapOf(
+                    "path" to KBYTES_WRITE,
+                    "pipeline" to KBYTES,
+                    "method" to "POST",
+                    "pipeline_version" to "1",
+                    "pipeline_body_hash" to devPipelineHash(KBYTES),
+                    "request_body" to "none",
+                ),
+            ),
+            projected,
+            "exactly the GET entry and the exact POST entry",
+        )
+        assertEquals(
+            listOf(emptyList<String>(), emptyList()),
+            entries.map { entry ->
+                entry
+                    .fieldNames()
+                    .asSequence()
+                    .filter { it == "bindings" || it == "grants" }
+                    .toList()
+            },
+            "no entry carries a key member: $entries",
+        )
     }
 
     /** dev's configured promotion target (the shared properties' nested Target) — swapped only by Order 72. */
@@ -1883,6 +2376,48 @@ class PromotionTwoDeploymentE2eTest {
         private const val NS_PATH = "/promo/v1/namespace"
         private const val NS_KEY = "promo-e2e-dev-namespace"
         private const val NS_WRITER = "promo-e2e-namespace-writer"
+
+        // #1153 — Orders 73 to 85: who can call a promoted API is decided on uat.
+        private const val NS_LOCAL_KEY = "promo-e2e-ns-local"
+        private const val KSEED = "test/promo_e2e_kseed"
+        private const val KNEW = "test/promo_e2e_knew"
+        private const val KWRITE = "test/promo_e2e_kwrite"
+        private const val KFREE = "test/promo_e2e_kfree"
+        private const val KROOT = "test/promo_e2e_kroot"
+        private const val KBYTES = "test/promo_e2e_kbytes"
+        private const val KPARENT = "/promo/v1/kparent"
+        private const val KWRITES_PATH = "/promo/v1/kparent/writes"
+        private const val KFREE_PATH = "/promo/v1/kfree/only"
+        private const val KROOT_PATH = "/promo/v1/kroot/only"
+        private const val KBYTES_READ = "/promo/v1/kbytes/read"
+        private const val KBYTES_WRITE = "/promo/v1/kbytes/write"
+        private const val KHAND = "/promo/v1/khand"
+        private const val K1_NAME = "promo-e2e-k1"
+        private const val K2_NAME = "promo-e2e-k2"
+        private const val K3_NAME = "promo-e2e-k3"
+        private const val KN_NAME = "promo-e2e-kn"
+        private const val DK_NAME = "promo-e2e-dk"
+        private const val THOUSAND = 1000
+        private const val BODY_CLUE_CHARS = 600
+
+        /** The predecessor's advertisement (#1040): it promises to bind `grants`. */
+        private const val PREDECESSOR_CAPABILITIES =
+            """{"methods":["POST","PUT","DELETE"],"exact_pin":true,"request_body_modes":["none","optional","required"],""" +
+                """"method_grants":true}"""
+
+        /** This build's advertisement (#1153): no `method_grants`. */
+        private const val THIS_BUILD_CAPABILITIES =
+            """{"methods":["POST","PUT","DELETE"],"exact_pin":true,"request_body_modes":["none","optional","required"]}"""
+
+        /** A push reply the sender's client maps to `Applied`. */
+        private const val STAND_IN_REPLY =
+            """{"schema_version":1,"correlation_id":"stand-in","data":{"workspace":"$WORKSPACE","source_env":"dev",""" +
+                """"templates":0,"pipelines":0}}"""
+
+        /** uat's keys minted by Orders 75 and 78 (id, plaintext): later Orders call and read with them. */
+        private lateinit var k1: Pair<String, String>
+        private lateinit var k2: Pair<String, String>
+        private lateinit var k3: Pair<String, String>
         private const val GUARD_PROBE_SECONDS = 4L
         private const val GUARD_PROBE_INTERVAL_MS = 20L
         private const val GUARD_WRITER_TIMEOUT_SECONDS = 30L
