@@ -118,10 +118,29 @@ verify_manifest_pin() {
   fi
 }
 
-install_osv_scanner() {
+install_osv_scanner() (
+  # Subshell: the exit releases the install lock on every path (828b D3 — the
+  # per-run verification hooks run INSIDE this hold, passed in by
+  # scan_tools_ready).
+  scan_tools_install_lock osv-scanner
+  # Re-check under the lock (828b D1): a caller that observed the cache cold
+  # and committed to installing while another installer held the lock must
+  # SKIP the redundant reinstall once it finally holds the lock — the second
+  # download is the window a reader outside the lock can trip over. The skip
+  # still runs the per-run verification hooks (in-hold): every ready call
+  # verifies, warm or skipped or freshly installed.
+  if osv_scanner_cached; then
+    echo "vuln-scan: osv-scanner ${OSV_SCANNER_VERSION} appeared while this caller waited for the install lock — skipping the reinstall"
+    local hook
+    for hook in "$@"; do "$hook"; done
+    return 0
+  fi
   mkdir -p "$TOOL_DIR"
   echo "vuln-scan: installing osv-scanner ${OSV_SCANNER_VERSION} (${ASSET}) into $TOOL_DIR"
-  scan_tools_download vuln-scan "$RELEASE_BASE/$ASSET" "$BIN"
+  # Mode 0755 on the PART file (828b D2): the binary is runnable the instant
+  # it is published under its final name — no chmod-after-verify window for a
+  # concurrent reader to exec into.
+  scan_tools_download vuln-scan "$RELEASE_BASE/$ASSET" "$BIN" 0755
   scan_tools_download vuln-scan "$RELEASE_BASE/osv-scanner_SHA256SUMS" "$SUMS"
   # The manifest is checked against the in-repo pin BEFORE it is used to
   # verify the binary (#198): a release page that swaps BOTH cannot pass.
@@ -129,8 +148,23 @@ install_osv_scanner() {
   # Verified BEFORE the prune: a bad download must never cost the older
   # binary the prune would otherwise leave as the fallback.
   scan_tools_verify_sha256 vuln-scan "$BIN" "$SUMS" "$ASSET"
-  chmod +x "$BIN"
   scan_tools_prune vuln-scan osv-scanner "$BIN"
+  # The hooks run INSIDE the hold (828b D3): the per-run verification can
+  # never read a cache another installer is mutating.
+  local hook
+  for hook in "$@"; do "$hook"; done
+)
+
+# The per-run verification hooks (828b D3): invoked by scan_tools_ready
+# INSIDE the install hold on the cold path and unlocked on the warm path —
+# never while another installer can mutate the cache. The manifest is first
+# checked against the in-repo pin (#198) — a swapped cached manifest cannot
+# verify a swapped binary into a run. A mismatch prints both hashes, deletes
+# the binary and exits 2 (no verdict — the contract's tooling-failure code; 1
+# would read as findings).
+osv_verify_run() {
+  verify_manifest_pin
+  scan_tools_verify_sha256 vuln-scan "$BIN" "$SUMS" "$ASSET"
 }
 
 # Installed = binary AND its manifest are both cached; a binary without the
@@ -181,15 +215,9 @@ case "$net" in
     ;;
 esac
 
-osv_scanner_cached || install_osv_scanner
-# Every run, not only the install (#193): the cache is machine-level and long-
-# lived, so the binary is checked against the manifest cached beside it before
-# it is executed. The manifest itself is first checked against the in-repo pin
-# (#198) — a swapped cached manifest cannot verify a swapped binary into a run.
-# A mismatch prints both hashes, deletes the binary and exits 2 (no verdict —
-# the contract's tooling-failure code; 1 would read as findings).
-verify_manifest_pin
-scan_tools_verify_sha256 vuln-scan "$BIN" "$SUMS" "$ASSET"
+# One entry point for install + per-run verification (828b D3): warm cache
+# verifies unlocked, cold cache installs and verifies INSIDE the install hold.
+scan_tools_ready vuln-scan osv_scanner_cached install_osv_scanner osv_verify_run
 
 lockfiles=()
 while IFS= read -r f; do lockfiles+=("$f"); done < <(git ls-files -- 'gradle.lockfile' '**/gradle.lockfile')

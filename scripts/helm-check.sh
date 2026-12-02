@@ -280,7 +280,18 @@ verify_manifest_pin() {  # <manifest> <in-repo pin> <manifest label> — helm's 
   fi
 }
 
-install_helm() {
+install_helm() (
+  scan_tools_install_lock helm
+  # Re-check under the lock (828b D1): skip the redundant reinstall when
+  # another installer published the tarball while this caller waited. The
+  # skip still runs the per-run verification hooks (in-hold): every ready
+  # call verifies, warm or skipped or freshly installed.
+  if helm_cached; then
+    echo "helm-check: helm ${HELM_VERSION} appeared while this caller waited for the install lock — skipping the reinstall"
+    local hook
+    for hook in "$@"; do "$hook"; done
+    return 0
+  fi
   mkdir -p "$TOOL_DIR"
   echo "helm-check: installing helm ${HELM_VERSION} (${ASSET}) into $TOOL_DIR"
   echo "helm-check:   tarball:  $RELEASE_BASE/$ASSET"
@@ -294,7 +305,10 @@ install_helm() {
   # tarball the prune would otherwise leave as the fallback.
   scan_tools_verify_sha256 helm-check "$TARBALL" "$SUMS" "$ASSET"
   scan_tools_prune helm-check helm "$TARBALL"
-}
+  # The hooks run INSIDE the hold (828b D3).
+  local hook
+  for hook in "$@"; do "$hook"; done
+)
 
 # Cached = tarball AND its manifest; a tarball without the manifest beside it
 # cannot be re-verified, so it is reinstalled rather than trusted.
@@ -304,7 +318,16 @@ helm_cached() {
 
 # kubeconform — the same discipline as helm, against its one multi-platform
 # CHECKSUMS manifest: pin first, then the tarball's line, then the prune.
-install_kubeconform() {
+install_kubeconform() (
+  scan_tools_install_lock kubeconform
+  # Re-check under the lock (828b D1), as for helm. The skip still runs the
+  # per-run verification hooks (in-hold).
+  if kubeconform_cached; then
+    echo "helm-check: kubeconform ${KUBECONFORM_VERSION} appeared while this caller waited for the install lock — skipping the reinstall"
+    local hook
+    for hook in "$@"; do "$hook"; done
+    return 0
+  fi
   mkdir -p "$KC_TOOL_DIR"
   echo "helm-check: installing kubeconform ${KUBECONFORM_VERSION} (${KC_ASSET}) into $KC_TOOL_DIR"
   echo "helm-check:   tarball:  $KC_RELEASE_BASE/$KC_ASSET"
@@ -314,27 +337,40 @@ install_kubeconform() {
   verify_manifest_pin "$KC_SUMS" "$KUBECONFORM_SUMS_SHA256" "kubeconform ${KUBECONFORM_VERSION} CHECKSUMS"
   scan_tools_verify_sha256 helm-check "$KC_TARBALL" "$KC_SUMS" "$KC_ASSET"
   scan_tools_prune helm-check kubeconform "$KC_TARBALL"
-}
+  # The hooks run INSIDE the hold (828b D3).
+  local hook
+  for hook in "$@"; do "$hook"; done
+)
 
 kubeconform_cached() {
   [ -f "$KC_TARBALL" ] && [ -f "$KC_SUMS" ]
 }
 
+# The per-run verification hooks (828b D3): invoked by scan_tools_ready
+# INSIDE the install hold on the cold path and unlocked on the warm path —
+# never while another installer can mutate the cache. The tarball itself is
+# verified; extraction stays outside the hold (fresh extraction into a temp
+# dir, nothing shared to race on).
+
+helm_verify_run() {
+  verify_manifest_pin "$SUMS" "$HELM_SUMS_SHA256" "$ASSET.sha256sum"
+  scan_tools_verify_sha256 helm-check "$TARBALL" "$SUMS" "$ASSET"
+}
+
+kubeconform_verify_run() {
+  verify_manifest_pin "$KC_SUMS" "$KUBECONFORM_SUMS_SHA256" "kubeconform ${KUBECONFORM_VERSION} CHECKSUMS"
+  scan_tools_verify_sha256 helm-check "$KC_TARBALL" "$KC_SUMS" "$KC_ASSET"
+}
+
 [ -d "$CHART_DIR" ] || { echo "helm-check: FAIL — $CHART_DIR is missing; nothing to render (tooling, not a verdict)" >&2; exit 2; }
 
-helm_cached || install_helm
-# Every run, not only the install (#193): the cache is machine-level and
-# long-lived, so the tarball is checked against the manifest cached beside it,
-# after the manifest is checked against the in-repo pin (#198), before
-# anything is extracted. A mismatch prints both hashes and exits 2.
-verify_manifest_pin "$SUMS" "$HELM_SUMS_SHA256" "$ASSET.sha256sum"
-scan_tools_verify_sha256 helm-check "$TARBALL" "$SUMS" "$ASSET"
+# One entry point for install + per-run verification (828b D3): warm cache
+# verifies unlocked, cold cache installs and verifies INSIDE the install hold.
+scan_tools_ready helm-check helm_cached install_helm helm_verify_run
 echo "helm-check: helm ${HELM_VERSION} verified (manifest pin + tarball SHA-256)"
 
-kubeconform_cached || install_kubeconform
 # Every run, as for helm (#193/#198).
-verify_manifest_pin "$KC_SUMS" "$KUBECONFORM_SUMS_SHA256" "kubeconform ${KUBECONFORM_VERSION} CHECKSUMS"
-scan_tools_verify_sha256 helm-check "$KC_TARBALL" "$KC_SUMS" "$KC_ASSET"
+scan_tools_ready helm-check kubeconform_cached install_kubeconform kubeconform_verify_run
 echo "helm-check: kubeconform ${KUBECONFORM_VERSION} verified (manifest pin + tarball SHA-256)"
 
 # The NetworkPolicy contract verdict parses the rendered stream with python3 +
