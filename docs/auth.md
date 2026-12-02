@@ -1,9 +1,9 @@
 # Auth & Security Specification
 
-**Status:** v3.88 (revised — see Change Log)
+**Status:** v3.89 (revised — see Change Log)
 **Owner:** datapipelines.co core
 **Depends on:** [Type System](type-system.md)
-**Last updated:** 2026-11-23
+**Last updated:** 2026-12-02
 
 ---
 

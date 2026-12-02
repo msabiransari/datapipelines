@@ -1,9 +1,9 @@
 # Metadata Database Schema Specification
 
-**Status:** v1.76 (frozen — Flyway V1 migration source of truth; **sole DDL authority**, D4)
+**Status:** v1.77 (frozen — Flyway V1 migration source of truth; **sole DDL authority**, D4)
 **Owner:** datapipelines.co core
 **Depends on:** all specs (this is the physical schema for every logical model)
-**Last updated:** 2026-11-23
+**Last updated:** 2026-12-02
 
 ---
 
@@ -2697,7 +2697,8 @@ table and the test's expected-table list in the same commit.
   exact version number (identity rule D5: numbers are global identities; imports never
   renumber).
 - **environment-local** — state that belongs to exactly one deployment and is never
-  transferred; promotion references these only by name.
+  transferred. Promotion references some of this state by name, such as datasources and
+  workspaces. API keys and their bindings stay entirely local.
 - **derived** — data this deployment's own activity produced (executions, events, audit);
   per-environment by construction, never authored, never promoted.
 

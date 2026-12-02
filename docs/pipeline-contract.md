@@ -1,9 +1,9 @@
 # Pipeline Contract Specification
 
-**Status:** v1.113 (revised — see Change Log)
+**Status:** v1.115 (revised — see Change Log)
 **Owner:** datapipelines.co core
 **Depends on:** [Type System spec](type-system.md)
-**Last updated:** 2026-11-22
+**Last updated:** 2026-12-02
 
 ---
 
@@ -1519,7 +1519,7 @@ response whose `details.errors[]` names every defect at once.
 | `endpoint.dependency_unavailable` | 503 | A dependency a published mutation needs before admission was unavailable and no more specific code applies — the metadata store while the route's pin is resolved, or the run's fail-closed execution record (#1039). Nothing ran; the same key may be retried |
 | `endpoint.not_acceptable` | 406 | An `Accept` this surface cannot satisfy (v1 serves `application/json`) |
 | `endpoint.key_not_bound` | 403 | The presented key is not among those bound at the first ancestor of the request path carrying any binding. A deeper binding REPLACES an inherited one, so a key bound higher up is refused rather than inherited ([Auth §7.7](auth.md#77-key-kinds-and-published-endpoint-bindings)) |
-| `endpoint.key_kind_refused` | 403 | The key's kind is wrong for what it is doing: an `endpoint` key outside its bound endpoints and the cursor of executions it started; an `endpoint` key presented to an endpoint with no binding on any ancestor (where only `user` keys with `execute` are accepted — an unbound endpoint key authorises nothing); a `server` key anywhere but the promotion routes it opens as `DP-Promotion-Key` (091); or an issuance whose `kind` contradicts its `scopes`/`bindings`. `details.reason` names which |
+| `endpoint.key_kind_refused` | 403 | The key's kind is wrong for what it is doing: an `endpoint` key outside its bound endpoints and the cursor of executions it started; an `endpoint` key presented to an endpoint with no binding on any ancestor (the published route serves no key until an administrator binds one); a `server` key anywhere but the promotion routes it opens as `DP-Promotion-Key` (091); or an issuance whose `kind` contradicts its `scopes`/`bindings`. `details.reason` names which |
 | `endpoint.promotion.method_unsupported` | 409 | A method-bearing route (`POST`, `PUT`, `DELETE`) cannot travel EXACTLY (#1037; narrowed by #1040 — such a route now travels on its exact pipeline version, [REST §18.2](rest-api.md#182-promotion-push)). On the SENDER, the target's fresh inventory does not advertise the route's method, exact pins or its body mode (`endpoint_capabilities`; a receiver that predates #1040 answers none), so the whole batch is refused before anything is pushed: `details.unsupported_routes` names each route's `method` and `path` (the sender's own workspace) and `details.target_advertises` whether the target answered capabilities at all. On the RECEIVER, a method entry with no `pipeline_version`, no `pipeline_body_hash`, an unknown `request_body` mode or a method outside `POST`/`PUT`/`DELETE` refuses the whole batch before anything is imported, `details.unsupported_routes` naming each entry's `path`. Either way the target is left byte-unchanged — a route is never reinterpreted as `GET` or on another pin |
 | `endpoint.version.not_found` | 404 | The API has no version with that number, or the API is not visible to the caller — one answer for both (#786, dependency-graph record §24) |
 | `endpoint.version.conflict` | 409 | A draft save's `If-Match` is not the body hash of the version the edit is based on (the working draft, or the current version when there is no draft); `details.current_body_hash` names what is stored. Nothing was written (#786) |
