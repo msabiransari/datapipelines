@@ -197,6 +197,8 @@ object PromotionWire {
          * `NON_NULL`: a sender built without the reader writes today's batch byte for byte.
          */
         @field:JsonProperty("lake_references") @get:JsonProperty("lake_references") @param:JsonProperty("lake_references")
+        @field:JsonSetter(contentNulls = Nulls.FAIL)
+        @param:JsonSetter(contentNulls = Nulls.FAIL)
         @JsonInclude(JsonInclude.Include.NON_NULL)
         val lakeReferences: List<LakeReference>? = null,
     )
@@ -214,7 +216,11 @@ object PromotionWire {
         val family: String,
         @field:JsonProperty("name") @get:JsonProperty("name") @param:JsonProperty("name")
         val name: String,
-        @field:JsonProperty("version") @get:JsonProperty("version") @param:JsonProperty("version")
+        @field:JsonProperty("version")
+        @get:JsonProperty("version")
+        @param:JsonProperty("version", required = true)
+        @field:JsonSetter(nulls = Nulls.FAIL)
+        @param:JsonSetter(nulls = Nulls.FAIL)
         val version: Int,
         @field:JsonProperty("node_id") @get:JsonProperty("node_id") @param:JsonProperty("node_id")
         @JsonInclude(JsonInclude.Include.NON_NULL)
@@ -270,6 +276,8 @@ object PromotionWire {
         @field:JsonProperty("total") @get:JsonProperty("total") @param:JsonProperty("total")
         val total: Int = 0,
         @field:JsonProperty("rows") @get:JsonProperty("rows") @param:JsonProperty("rows")
+        @field:JsonSetter(contentNulls = Nulls.FAIL)
+        @param:JsonSetter(contentNulls = Nulls.FAIL)
         val rows: List<LakeWarning> = emptyList(),
     ) {
         companion object {

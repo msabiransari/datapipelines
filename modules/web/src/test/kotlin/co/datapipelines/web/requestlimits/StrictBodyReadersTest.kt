@@ -236,10 +236,29 @@ class StrictBodyReadersTest {
     /** #791 — a `lake_references` row binds strictly for types: a string where the integer `version` is declared refuses. */
     @Test
     fun `the promotion batch refuses a lake reference row whose version is a string`() {
-        val reply = refused(PUSH, """{$PUSH_HEAD,"lake_references":[${lakeRow(""""version":"3"""")}]}""")
+        val reply = refused(PUSH, """{$PUSH_HEAD,"lake_references":[${lakeRow(""""version":"3",""")}]}""")
 
         reply.at("/error/details/reason").asText() shouldBe "wrong_type"
         reply.at("/error/details/path").asText() shouldBe "lake_references[0].version"
+    }
+
+    @Test
+    fun `the promotion batch refuses null entries in the lake reference array`() {
+        val reply = refused(PUSH, """{$PUSH_HEAD,"lake_references":[null]}""")
+
+        reply.at("/error/code").asText() shouldBe PipelineErrorCodes.Execution.INVALID_PARAMETER_TYPE
+        reply.at("/error/details/reason").asText() shouldBe "missing"
+        reply.at("/error/details/path").asText() shouldBe "lake_references[0]"
+    }
+
+    @Test
+    fun `the promotion batch refuses absent and null lake reference versions`() {
+        listOf("", """"version":null,""").forEach { version ->
+            val reply = refused(PUSH, """{$PUSH_HEAD,"lake_references":[${lakeRow(version)}]}""")
+
+            reply.at("/error/code").asText() shouldBe PipelineErrorCodes.Execution.INVALID_PARAMETER_TYPE
+            reply.at("/error/details/path").asText() shouldBe "lake_references[0].version"
+        }
     }
 
     /** #791 — the row type is a cross-version wire too: one unknown member inside a row is tolerated. */
@@ -247,15 +266,15 @@ class StrictBodyReadersTest {
     fun `the promotion batch tolerates an unknown member inside a lake reference row`() {
         every { receiveService.apply(any(), any()) } returns PromotionWire.Applied("w", "s", 0, 0)
 
-        val body = """{$PUSH_HEAD,"lake_references":[${lakeRow(""""version":3,"from_the_future":1""")}]}"""
+        val body = """{$PUSH_HEAD,"lake_references":[${lakeRow(""""version":3,"from_the_future":1,""")}]}"""
         val result = mvc.perform(post(PUSH).contentType(MediaType.APPLICATION_JSON).content(body)).andReturn()
 
         result.response.status shouldBe 200
         verify(exactly = 1) { receiveService.apply(any(), any()) }
     }
 
-    private fun lakeRow(version: String) =
-        """{"family":"pipeline","name":"acme/p",$version,"node_id":"read","datasource":"lake_main",""" +
+    private fun lakeRow(extraFields: String) =
+        """{"family":"pipeline","name":"acme/p",$extraFields"node_id":"read","datasource":"lake_main",""" +
             """"written":{"catalog":null,"schema":null,"table":"events"},"resolved":{"namespace":["north"],"table":"events"}}"""
 
     private fun refused(

@@ -1,10 +1,13 @@
 package co.datapipelines.web.pipelines
 
 import co.datapipelines.auth.PromotionProperties
+import co.datapipelines.pipeline.PipelineErrorCodes
 import co.datapipelines.pipeline.PipelineJson
+import co.datapipelines.web.api.ApiException
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties
 import com.fasterxml.jackson.annotation.JsonProperty
 import com.sun.net.httpserver.HttpServer
+import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.matchers.shouldBe
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry
 import org.junit.jupiter.api.AfterEach
@@ -57,6 +60,16 @@ class PromotionTargetClientLakeWarningsTest {
     @Test
     fun `a reply without the member - lakeWarnings is null (an older receiver, not compared)`() {
         push("{$counts}").lakeWarnings shouldBe null
+    }
+
+    @Test
+    fun `a reply with a null warning row is refused as malformed`() {
+        val failure =
+            shouldThrow<ApiException> {
+                push("""{$counts,"lake_warnings":{"compared":true,"total":1,"rows":[null]}}""")
+            }
+
+        failure.code shouldBe PipelineErrorCodes.Versioning.PROMOTION_TARGET_UNREACHABLE
     }
 
     @Test
