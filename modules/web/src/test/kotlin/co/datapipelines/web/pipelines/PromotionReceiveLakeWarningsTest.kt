@@ -255,6 +255,15 @@ class PromotionReceiveLakeWarningsTest {
     }
 
     @Test
+    fun `a null namespace segment is refused by the strict bind, never bound as a null the comparison would trip over`() {
+        val refused = shouldThrow<ApiException> { batch("[${senderRow("[null]")}]") }
+
+        refused.code shouldBe PipelineErrorCodes.Execution.INVALID_PARAMETER_TYPE
+        refused.details["reason"] shouldBe "missing"
+        refused.details["path"] shouldBe "lake_references[0].resolved.namespace[0]"
+    }
+
+    @Test
     fun `whitespace is not a defect - an absent table named with a space refuses 409 the same with and without the list`() {
         val space = LakeTableIdentity(listOf(" "), "events")
         val spaceTable = LakeTableIdentity(listOf("north"), " ")
