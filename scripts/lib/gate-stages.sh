@@ -110,7 +110,7 @@ gate_crash_rule() {
 }
 
 # gate_crash_ignored <log> — prints how many known lines the step's crash verdict left out.
-#   <log>.crashclass non-empty → the number stored with it (<log>.crashleftout, written by
+#   <log>.crashclass a non-empty regular file → the number stored with it (<log>.crashleftout, written by
 #     gate_after_invocation with the class): the summary reports the verdict that WAS made and
 #     never rereads the log to guess how (C41, C44). A class with no number beside it, or with
 #     something that is not a number — every record written before #1173 — left nothing out: 0.
@@ -118,8 +118,8 @@ gate_crash_rule() {
 #     (0 when it does not complete). A number with no class beside it is read by nobody.
 gate_crash_ignored() {
   local log="${1:-}" n=0 counts
-  if [ -s "$log.crashclass" ]; then
-    [ ! -s "$log.crashleftout" ] || IFS= read -r n < "$log.crashleftout" || :
+  if [ -f "$log.crashclass" ] && [ -s "$log.crashclass" ]; then
+    if [ -f "$log.crashleftout" ]; then IFS= read -r n < "$log.crashleftout" || :; fi
     case "${n:-x}" in *[!0-9]*) n=0 ;; esac
   elif counts="$(gate_crash_read "$log")"; then
     n="${counts%% *}"
@@ -238,7 +238,7 @@ PY
 #   file — or, when any part of that read fails, the raw log for the whole verdict.
 gate_crashed() {
   local log="${1:-}" cls=''
-  if [ -s "$log.crashclass" ]; then
+  if [ -f "$log.crashclass" ] && [ -s "$log.crashclass" ]; then
     IFS= read -r cls < "$log.crashclass" || :
     [ "$cls" != reported ]
     return
@@ -259,7 +259,8 @@ gate_crashed() {
 gate_after_invocation() {
   local rc="${1:-}" log="${2:-}" verdict cls=crash left tmp
   [ -n "$log" ] || return 0
-  rm -f "$log.crashclass" "$log.crashleftout" 2> /dev/null || :
+  # Both paths must be clear before mv, which treats an existing directory as a destination.
+  rm -f "$log.crashclass" "$log.crashleftout" 2> /dev/null || return 0
   [ "$rc" != 0 ] || return 0
   shift 2
   verdict="$(gate_crash_rule "$log" "$log.started" "$@")"

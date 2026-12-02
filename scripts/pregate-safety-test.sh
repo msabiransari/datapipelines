@@ -821,8 +821,8 @@ ok 'crash helper: equal mtime attributed (find -newer would not), tests/* search
 # A weak token (NoSuchFileException, EOFException, OutOfMemoryError) is a crash UNLESS a fresh
 # (not older than the step's marker), parseable JUnit XML of the step carries it in a
 # <failure>/<error>; a strong token (worker exit value, daemon disappeared) is always a crash.
-# A line GATE_CRASH_IGNORED_LINES matches whole is no signature at all (#1173, C24 to C48).
-# Every case runs; the block fails at its end on any RED or when fewer than 48 cases ran.
+# A line GATE_CRASH_IGNORED_LINES matches whole is no signature at all (#1173, C24 to C49).
+# Every case runs; the block fails at its end on any RED or when fewer than 49 cases ran.
 G="$T/crash-word"; mkdir -p "$G"
 gc_ids=''; gc_red=0
 gc_check() { # gc_check <case> <expected> <actual>
@@ -1249,9 +1249,20 @@ d="$(gc_case c48)"; gc_log "$d/step.log" 'Could not GET resource' 'java.io.EOFEx
 gc_xml "$d/buildSrc/build/test-results/test/TEST-co.x.FooTest.xml" failure "$GET_MSG" "$GET_MSG"
 gc_check C48 'fail|fail' "$(gate_classify_buildsrc 1 "$d/step.log" "$d/buildSrc/build/test-results/test" offline)|$(gc_failing_whole_count gate_classify_buildsrc 1 "$d/step.log" "$d/buildSrc/build/test-results/test" offline)"
 
+# C49: a directory at either record path blocks storage. It stays empty, and the summary
+# and classification read the log because there is no stored pair.
+d="$(gc_case c49a)"; gc_breach_log "$d/step.log" "$GC_KNOWN_LINE" 'java.io.EOFException: unexpected end of stream'
+mkdir "$d/step.log.crashleftout"
+gc_store "$d"
+gc_check C49a "|EOFException:|$GC_NOTE1" "$(find "$d" -type f -name '*crashclass*' -print)|$(gate_crash_word "$d/step.log")|$(gate_crash_note "$d/step.log")"
+d="$(gc_case c49b)"; gc_breach_log "$d/step.log"
+mkdir "$d/step.log.crashclass"
+gc_store "$d"
+gc_check C49b 'nocrash|' "$(gc_rc gate_crashed "$d/step.log")|$(find "$d" -type f -name '*crash*' -print)"
+
 gc_ran="$(printf '%s\n' $gc_ids | sort -u | wc -l | tr -d ' ')"
 [ "$gc_red" -eq 0 ] || fail "#132: $gc_red case(s) RED"
-[ "$gc_ran" -ge 48 ] || fail "#132: only $gc_ran of 48 cases ran"
+[ "$gc_ran" -ge 49 ] || fail "#132: only $gc_ran of 49 cases ran"
 ok "#132: $gc_ran cases — a crash word a fresh failed JUnit XML carries is a test failure; a known line is no signature; anything else stays a crash"
 echo '  crash-report self-test: PASS'
 
