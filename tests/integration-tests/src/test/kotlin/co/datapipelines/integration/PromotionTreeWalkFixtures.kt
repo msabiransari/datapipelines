@@ -242,29 +242,31 @@ internal class PromotionTreeWalkFixtures(
     /**
      * The next release of the visualization [name]: a draft through the route with the title [title] (content), then
      * stamped RELEASED by SQL with the pointer moved to it, as a release moves it (the evidence gate refuses a REST
-     * release: the chain fixtures' precedent).
+     * release: the chain fixtures' precedent). [description] is the document's own description (at most 2 000 chars).
      */
     fun visualizationNext(
         port: Int,
         jdbc: Jdbc,
         name: String,
         title: String,
+        description: String = CHAIN_DESCRIPTION,
     ) {
         val id = jdbc.scalar("SELECT id::text FROM visualizations WHERE name = '$name'")
         val read = get(port, "/api/v1/visualizations/$id").ok("read $name").jsonPath()
-        val document = visualizationDocument(name, title)
+        val document = visualizationDocument(name, title, description)
         val draft = put(port, "/api/v1/visualizations/$id", document, read.getString("data.body_hash")).ok("draft of $name")
         val version = draft.jsonPath().getInt("data.version")
         stamp(jdbc, "visualizations", "visualization_versions", "visualization_id", id, version)
     }
 
-    /** The chain fixtures' visualization document with its title [title]. */
+    /** The chain fixtures' visualization document with its title [title] and its description [description]. */
     fun visualizationDocument(
         name: String,
         title: String,
+        description: String = CHAIN_DESCRIPTION,
     ): String =
         """
-        {"name": "$name", "display_name": "Promotion chain viz", "description": "promotion chain",
+        {"name": "$name", "display_name": "Promotion chain viz", "description": "$description",
          "renderer": {"kind": "chart", "version": "1"},
          "inputs": {"revenue": {"columns": [{"name": "month", "type": "DATE", "nullable": false},
                                             {"name": "amount", "type": "DECIMAL", "nullable": false}]}},
@@ -594,5 +596,8 @@ internal class PromotionTreeWalkFixtures(
         const val HTTP_CREATED = 201
         const val EXCERPT = 600
         const val HTTP_WAIT_SECONDS = 60L
+
+        /** The chain fixtures' description of a visualization document. */
+        const val CHAIN_DESCRIPTION = "promotion chain"
     }
 }

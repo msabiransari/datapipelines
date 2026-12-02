@@ -1245,13 +1245,17 @@ class PromotionTreeWalkE2eTest {
      * small chart is not attempted; uat's tables are byte-equal. That receiver is closed, a THIRD is booted over the same
      * database with [LARGER_BODY_CAP], the relay is pointed at it, and the next press completes. The two receivers and
      * dev-cap are closed in the case's `finally` (D18), never left for `@AfterAll`.
+     *
+     * The big chart carries [A23_OVER_CAP] releases, below the old per-arm entry cap of 50, each made large by a
+     * description of [A23_DESCRIPTION_CHARS] characters: its step is over the byte cap by its SIZE alone, so the
+     * plant that restores the entry cap (orig. `:2154`) leaves this case green.
      */
     @Test
     @Order(151)
     fun `A23 - a step over the target's body cap stops the loop with body_too_large, uat byte-equal, a larger cap completes it`() {
         val big = "test/w523/a23cap/a_big"
         val small = "test/w523/a23cap/b_small"
-        chartWithReleases(big, A23_OVER_CAP)
+        chartWithReleases(big, A23_OVER_CAP, description = A23_DESCRIPTION)
         fixtures.visualization(portDev, devJdbc, small)
         val form = listOf("visualization" to big, "visualization" to small)
         val capRelay = PromotionRecordingRelay("http://localhost:$portUat")
@@ -1346,18 +1350,29 @@ class PromotionTreeWalkE2eTest {
     /**
      * REPOSITORY FIXTURE — no route makes 50 or 500 releases in a test's time (each REST release is a draft, a save and
      * the evidence gate's stamp): the chart [name] is made through the route and released at 1, then its release-1 row is
-     * copied as RELEASED 2 to [count] (the same small content, the same hash) and the pointer moved to [count].
+     * copied as RELEASED 2 to [count] (the same small content, the same hash) and the pointer moved to [count]. With a
+     * [description], release 2 is made through the route first (a draft with that description, stamped as the chain
+     * fixtures stamp) and ITS row is copied as 3 to [count] instead.
      */
     private fun chartWithReleases(
         name: String,
         count: Int,
+        description: String? = null,
     ) {
         val id = fixtures.visualization(portDev, devJdbc, name)
+        val copied =
+            if (description == null) {
+                1
+            } else {
+                fixtures.visualizationNext(portDev, devJdbc, name, "A23 cap", description)
+                2
+            }
         devJdbc.execute(
             "INSERT INTO visualization_versions (visualization_id, version, body_json, status, body_hash, released_at, " +
                 "released_by, created_via, updated_via, created_at, created_by) SELECT v.visualization_id, g, v.body_json, " +
                 "'RELEASED', v.body_hash, v.released_at, v.released_by, v.created_via, v.updated_via, v.created_at, v.created_by " +
-                "FROM visualization_versions v, generate_series(2, $count) g WHERE v.visualization_id = '$id' AND v.version = 1",
+                "FROM visualization_versions v, generate_series(${copied + 1}, $count) g " +
+                "WHERE v.visualization_id = '$id' AND v.version = $copied",
         )
         devJdbc.execute("UPDATE visualizations SET current_version = $count WHERE id = '$id'")
     }
@@ -3107,7 +3122,9 @@ class PromotionTreeWalkE2eTest {
         /** A23: the two counts of small releases that each travel as one step, and the count whose step is over the cap. */
         private const val A23_FEW = 51
         private const val A23_MANY = 501
-        private const val A23_OVER_CAP = 120
+        private const val A23_OVER_CAP = 40
+        private const val A23_DESCRIPTION_CHARS = 2_000
+        private val A23_DESCRIPTION = "a".repeat(A23_DESCRIPTION_CHARS)
 
         /** A23: the smallest `datapipelines.web.max-request-bytes` a deployment boots with (RequestLimits), and a larger one. */
         private const val SMALLEST_BODY_CAP = 65_536
