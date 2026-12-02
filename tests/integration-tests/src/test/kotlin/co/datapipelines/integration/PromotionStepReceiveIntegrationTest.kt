@@ -1034,19 +1034,25 @@ class PromotionStepReceiveIntegrationTest {
             } finally {
                 jdbc.execute("DROP TRIGGER IF EXISTS r3_audit_refusal ON audit_log")
             }
-        withClue("the server's error: $answer") {
-            status shouldBe 500
-            answer["error"]["details"]["reason"].asText() shouldBe "internal_error"
-        }
-        withClue("the pointer and the version rows are as before the step, no accepted row") { fingerprint() shouldBe before }
-        acceptedRows() shouldBe auditBefore
-        val (again, saved) = push(body)
-        withClue("the same step with the audit store back: $saved") { again shouldBe 200 }
-        outcomes(saved["data"]["objects"].single()) shouldBe listOf(1 to "unchanged", 2 to "added", 3 to "added")
-        withClue("exactly ONE accepted row, with this step's run_id") {
-            acceptedRows() shouldBe auditBefore + 1
-            jdbc.scalar("SELECT details_json->>'run_id' FROM audit_log WHERE event = '$ACCEPTED' ORDER BY id DESC LIMIT 1") shouldBe
-                body["run_id"].asText()
+        // Soft: the answer, the rows and the audit count each report; an audit written after the commit is seen as the
+        // stored versions it leaves, not only as a 200 where the server's error is expected.
+        assertSoftly {
+            withClue("the server's error: $answer") {
+                status shouldBe 500
+                answer["error"]?.get("details")?.get("reason")?.asText() shouldBe "internal_error"
+            }
+            withClue("the pointer and the version rows are as before the step, no accepted row") { fingerprint() shouldBe before }
+            acceptedRows() shouldBe auditBefore
+            val (again, saved) = push(body)
+            withClue("the same step with the audit store back: $saved") { again shouldBe 200 }
+            withClue("the same step's outcomes: $saved") {
+                saved["data"]?.get("objects")?.map(::outcomes) shouldBe listOf(listOf(1 to "unchanged", 2 to "added", 3 to "added"))
+            }
+            withClue("exactly ONE accepted row, with this step's run_id") {
+                acceptedRows() shouldBe auditBefore + 1
+                jdbc.scalar("SELECT details_json->>'run_id' FROM audit_log WHERE event = '$ACCEPTED' ORDER BY id DESC LIMIT 1") shouldBe
+                    body["run_id"].asText()
+            }
         }
     }
 
