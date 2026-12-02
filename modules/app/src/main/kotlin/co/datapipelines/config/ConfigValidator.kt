@@ -1,6 +1,7 @@
 package co.datapipelines.config
 
 import co.datapipelines.web.config.DeploymentEnv
+import co.datapipelines.web.config.ReleaseDependencyProperties
 import jakarta.annotation.PostConstruct
 import org.slf4j.LoggerFactory
 import org.springframework.boot.context.properties.bind.Bindable
@@ -156,6 +157,7 @@ class ConfigValidator(
             checkBootstrapActorConfigured(snapshot, violations)
             checkReservedProviderNames(snapshot, violations)
             checkPromotionTarget(snapshot, violations)
+            checkPromotionPlanBounds(snapshot, violations)
             checkPromotionServerKeyDeprecated(snapshot, warnings)
             checkLocalAuth(snapshot, violations)
             checkExecutorConcurrencyAlias(snapshot, violations, warnings)
@@ -625,6 +627,43 @@ class ConfigValidator(
         }
 
         /**
+         * §7 / §3.19 (#523, promotion-tree-walk R11) — the three keys of one press, each an integer in `1..` a ceiling this
+         * module's validation already has, referenced by name and never retyped: a plan is counted in the unit of
+         * `datapipelines.release.dependencies.max-versions` (distinct releases), and its two waits are bounded by the
+         * longest metadata wait that validation accepts. Raw strings, so a word is a NAMED violation.
+         */
+        private fun checkPromotionPlanBounds(
+            snapshot: ConfigSnapshot,
+            violations: MutableList<String>,
+        ) {
+            val bounds =
+                listOf(
+                    Triple(
+                        "datapipelines.deployment.promotion.max-plan-versions",
+                        snapshot.promotionMaxPlanVersions,
+                        ReleaseDependencyProperties.MAX_VERSIONS_CEILING,
+                    ),
+                    Triple(
+                        "datapipelines.deployment.promotion.plan-deadline-seconds",
+                        snapshot.promotionPlanDeadlineSeconds,
+                        ReleaseDependencyProperties.MAX_METADATA_TIMEOUT_SECONDS,
+                    ),
+                    Triple(
+                        "datapipelines.deployment.promotion.run-budget-seconds",
+                        snapshot.promotionRunBudgetSeconds,
+                        ReleaseDependencyProperties.MAX_METADATA_TIMEOUT_SECONDS,
+                    ),
+                )
+            bounds.forEach { (key, raw, max) ->
+                if (raw == null) return@forEach
+                val parsed = raw.trim().toIntOrNull()
+                if (parsed == null || parsed !in 1..max) {
+                    violations += "$key '$raw' is not an integer in 1..$max (§3.19)."
+                }
+            }
+        }
+
+        /**
          * §7 / §3.19 — the RECEIVER half's deprecated pre-shared value (091, auth.md §7.7).
          *
          * `datapipelines.deployment.promotion.server-key` is superseded by a `server`-kind API
@@ -902,6 +941,10 @@ class ConfigValidator(
                 promotionTargetKeySet = !environment.getProperty("datapipelines.deployment.promotion.target.server-key").isNullOrBlank(),
                 promotionServerKeySet =
                     !environment.getProperty("datapipelines.deployment.promotion.server-key").isNullOrBlank(),
+                // §3.19 (#523) — the three keys of one press, raw: a word is a NAMED violation.
+                promotionMaxPlanVersions = environment.getProperty("datapipelines.deployment.promotion.max-plan-versions"),
+                promotionPlanDeadlineSeconds = environment.getProperty("datapipelines.deployment.promotion.plan-deadline-seconds"),
+                promotionRunBudgetSeconds = environment.getProperty("datapipelines.deployment.promotion.run-budget-seconds"),
                 // §3.21 (calculators design §0.1) — org facts. Raw strings so a malformed value
                 // becomes a NAMED violation here instead of a binder crash at bean creation.
                 orgCurrencyName = environment.getProperty("datapipelines.org.currency.name"),
@@ -1178,6 +1221,12 @@ internal data class ConfigSnapshot(
     val promotionTargetKeySet: Boolean = false,
     /** §3.19 (091) — the RECEIVER's deprecated pre-shared value; presence only, never the value. */
     val promotionServerKeySet: Boolean = false,
+    /** §3.19 (#523) — `max-plan-versions`, raw. */
+    val promotionMaxPlanVersions: String? = null,
+    /** §3.19 (#523) — `plan-deadline-seconds`, raw. */
+    val promotionPlanDeadlineSeconds: String? = null,
+    /** §3.19 (#523) — `run-budget-seconds`, raw. */
+    val promotionRunBudgetSeconds: String? = null,
     /** §3.21 — org facts, raw. Never secrets; they are in every Context and every report. */
     val orgCurrencyName: String? = null,
     val orgCurrencySymbol: String? = null,

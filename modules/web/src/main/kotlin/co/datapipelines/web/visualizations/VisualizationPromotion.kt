@@ -1,12 +1,10 @@
 package co.datapipelines.web.visualizations
 
 import co.datapipelines.pipeline.PipelineVersionStatus
-import co.datapipelines.pipeline.TemplateRef
 import co.datapipelines.visualization.ArtifactExport
 import co.datapipelines.visualization.ArtifactImportReleaseRules
 import co.datapipelines.visualization.ArtifactImported
 import co.datapipelines.visualization.ArtifactTransferService
-import co.datapipelines.visualization.ArtifactVersion
 import co.datapipelines.visualization.DashboardBody
 import co.datapipelines.visualization.DashboardErrorCodes
 import co.datapipelines.visualization.DashboardRepository
@@ -17,8 +15,6 @@ import co.datapipelines.visualization.VisualizationRepository
 import co.datapipelines.visualization.VisualizationService
 import co.datapipelines.web.api.ApiErrors
 import co.datapipelines.web.api.ApiException
-import co.datapipelines.web.pipelines.PromotableView
-import co.datapipelines.web.pipelines.PromotionWire
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.node.ObjectNode
 import java.util.UUID
@@ -33,11 +29,10 @@ private const val NOT_AN_OBJECT = "The batch entry is not a JSON object."
  * of the rules.
  *
  * ## The payload
- * The batch entry is the version's payload (the body with its lifecycle fields — the wire's
- * `visualization`/`dashboard` NODE, never the §22 export envelope): the id is KEPT (P24), the hash travels,
- * the script templates do NOT — the sender merges them into the batch's template closure, and the receiver
- * lands them first. A dashboard's pinned pipelines and set travel BY REFERENCE: the receiver's validation judges
- * them against the rows its own transaction has just landed.
+ * A step entry is the version's payload (the body with its lifecycle fields — the wire's
+ * `visualization`/`dashboard` NODE, never the §22 export envelope) at the exact RELEASED version the plan sends
+ * ([VisualizationPromotion.entryAt]; #523): the id is KEPT (P24), the hash travels, and every object it uses travels
+ * in an earlier step of its own (promotion-tree-walk R3), named by the entry's `pins` rows.
  *
  * ## The receive's act (D61's order, inside the transaction)
  * Unlike the parameter-set half (#302), NOTHING here opens a customer datasource — the validators' template facts
@@ -53,71 +48,16 @@ class VisualizationPromotion(
     /** O2: a receive lands RELEASED — the RELEASE rules judge the pins before the landing, both surfaces' one judge. */
     private val releaseRules: ArtifactImportReleaseRules,
 ) {
-    /**
-     * The sender's entry for [name]'s current release, or null when it is not promotable. §10.3's guards over
-     * the FRESH inventory (released AND newer), plus the promoter's view: a visualization the view does not
-     * admit is refused like an unknown one — the promote verb never crosses what the lens hides (the brief's
-     * roles rule; 76e8af98's refuse-not-drop, the families' catalogued 404 naming the NAME submitted).
-     */
-    fun entryFor(
+    /** #523 (§C) — the step entry of visualization [id] at the exact RELEASED [version]; null when there is none. */
+    fun entryAt(
         workspaceId: UUID,
-        name: String,
-        target: PromotionWire.Entry?,
-        view: PromotableView,
-    ): JsonNode? {
-        if (!view.visualizationsLens.admits(name)) return null
-        val version = promotableRelease(workspaceId, name, target) ?: return null
-        return ArtifactTransferService.payloadOf(version)
-    }
-
-    /** The current release iff it is RELEASED and NEWER than the target's entry (§10.3's guards). */
-    private fun promotableRelease(
-        workspaceId: UUID,
-        name: String,
-        target: PromotionWire.Entry?,
-    ): ArtifactVersion<VisualizationBody>? {
-        val record = repository.findRecordByName(workspaceId, name) ?: return null
-        val current = record.currentVersion ?: return null
-        val detail = repository.findVersionDetail(workspaceId, record.id, current)
-        if (detail?.status == PipelineVersionStatus.RELEASED && PromotableView.isNewer(current, detail.bodyHash, target)) {
-            return repository.findVersion(workspaceId, record.id, current)
-        }
-        return null
-    }
-
-    /**
-     * A dashboard's pinned visualization, at the version the dashboard PINS — a dependency, not a root: §10.4's
-     * skip rule (already present at the same version AND hash is omitted, idempotent), no "newer" guard, the
-     * released check only. A missing local release REFUSES — the sender cannot build the entry the batch
-     * promises. Null (skip) is a normal answer; the exception is the refusal.
-     */
-    fun entryForPin(
-        workspaceId: UUID,
-        name: String,
+        id: UUID,
         version: Int,
-        target: PromotionWire.Entry?,
-    ): JsonNode? {
-        // A missing release, a non-RELEASED one and a missing body are the SAME refusal: the sender cannot
-        // build the entry the batch promises, addressed by the name@version the dashboard pins.
-        val address = "$name@$version"
-        val record = repository.findRecordByName(workspaceId, name)
-        val detail = record?.let { repository.findVersionDetail(workspaceId, it.id, version) }
-        if (record == null || detail == null || detail.status != PipelineVersionStatus.RELEASED) {
-            throw visualizationNotFound(address)
-        }
-        if (target != null && target.currentVersion == version && target.bodyHash == detail.bodyHash) return null
-        val found = repository.findVersion(workspaceId, record.id, version) ?: throw visualizationNotFound(address)
-        return ArtifactTransferService.payloadOf(found)
-    }
-
-    /** The transform pin of the visualization [entry] carries — merged into the batch's template closure. */
-    fun templatePins(entry: JsonNode): List<TemplateRef> =
-        entry
-            .path("transform")
-            .path("template")
-            .takeIf { ref -> ref.has("name") }
-            ?.let { listOf(TemplateRef(it.path("name").asText(), it.path("version").asInt())) }
-            .orEmpty()
+    ): JsonNode? =
+        repository
+            .findVersion(workspaceId, id, version)
+            ?.takeIf { it.detail.status == PipelineVersionStatus.RELEASED }
+            ?.let(ArtifactTransferService::payloadOf)
 
     /**
      * The receiver's BIND of one batch entry: the ONE entry bind through the family READER (the document bounds,
@@ -147,28 +87,11 @@ class VisualizationPromotion(
         entry as? ObjectNode
             ?: throw ApiException(VisualizationErrorCodes.BODY_INVALID, NOT_AN_OBJECT, mapOf("reason" to ApiErrors.REASON_WRONG_TYPE))
 
-    /** The family's catalogued 404, naming the NAME the caller submitted — never what the lens hides. */
-    private fun visualizationNotFound(name: String): ApiException =
-        ApiException(VisualizationErrorCodes.NOT_FOUND, "Visualization '$name' was not found.", mapOf("id" to name))
 }
 
 /**
- * One dashboard root's wire contribution (O1): the pinned visualizations' dependency ENTRIES — each a
- * visualization NODE the receiver binds and lands through the visualization reader — and the dashboard's
- * own payload, the ONE entry the batch's dashboard arm carries. A visualization payload inside the
- * dashboard arm reaches the receiver's DASHBOARD reader, whose key table refuses it
- * `dashboard.validation.body_invalid` and rolls the whole batch back — the sender separates the arms,
- * the receiver's D61 landing order does the rest.
- */
-data class DashboardRoot(
-    val dependencies: List<JsonNode>,
-    val dashboard: JsonNode,
-)
-
-/**
- * The dashboard twin of [VisualizationPromotion]. A dashboard ROOT carries its pinned visualizations WITH it —
- * the sender derives their dependency entries, and the receiver lands the batch's visualizations before any
- * dashboard (D61), so the dashboard's validation sees every pin RELEASED inside the transaction.
+ * The dashboard twin of [VisualizationPromotion]. The visualizations a dashboard pins travel in earlier steps of their
+ * own (#523), so the dashboard's validation sees every pin RELEASED on the target.
  */
 class DashboardPromotion(
     private val repository: DashboardRepository,
@@ -177,46 +100,16 @@ class DashboardPromotion(
     /** O2: a receive lands RELEASED — the RELEASE rules judge the pins before the landing, both surfaces' one judge. */
     private val releaseRules: ArtifactImportReleaseRules,
 ) {
-    /**
-     * The sender's entries for one dashboard root: each pinned visualization's dependency entry, the
-     * dashboard's own payload alone. Null REFUSES — the dashboard is absent, not newer, not released, or the
-     * view does not admit it (the same refuse-not-drop rule the other roots follow).
-     */
-    fun entriesForRoot(
+    /** #523 (§C) — the step entry of dashboard [id] at the exact RELEASED [version]; null when there is none. */
+    fun entryAt(
         workspaceId: UUID,
-        name: String,
-        target: PromotionWire.Entry?,
-        view: PromotableView,
-        visualizationTargets: Map<String, PromotionWire.Entry>,
-        visualizationPromotion: VisualizationPromotion,
-    ): DashboardRoot? {
-        val version = promotableDashboardRelease(workspaceId, name, target, view) ?: return null
-        val dependencies =
-            version.body.visualizations
-                .map { it.visualization }
-                .distinct()
-                .mapNotNull { pin ->
-                    visualizationPromotion.entryForPin(workspaceId, pin.name, pin.version, visualizationTargets[pin.name])
-                }
-        return DashboardRoot(dependencies, ArtifactTransferService.payloadOf(version))
-    }
-
-    /** The admitted, released, newer-than-target current release of dashboard [name] — the root guards in one read. */
-    private fun promotableDashboardRelease(
-        workspaceId: UUID,
-        name: String,
-        target: PromotionWire.Entry?,
-        view: PromotableView,
-    ): ArtifactVersion<DashboardBody>? {
-        val record = repository.findRecordByName(workspaceId, name) ?: return null
-        val current = record.currentVersion ?: return null
-        val detail = repository.findVersionDetail(workspaceId, record.id, current)
-        val promotable =
-            view.dashboardsLens.admits(name) &&
-                detail?.status == PipelineVersionStatus.RELEASED && PromotableView.isNewer(current, detail.bodyHash, target)
-        if (!promotable) return null
-        return repository.findVersion(workspaceId, record.id, current)
-    }
+        id: UUID,
+        version: Int,
+    ): JsonNode? =
+        repository
+            .findVersion(workspaceId, id, version)
+            ?.takeIf { it.detail.status == PipelineVersionStatus.RELEASED }
+            ?.let(ArtifactTransferService::payloadOf)
 
     /** The receiver's BIND of one dashboard entry — the ONE entry bind through the dashboard READER. */
     fun bind(entry: JsonNode): ArtifactExport<DashboardBody> =

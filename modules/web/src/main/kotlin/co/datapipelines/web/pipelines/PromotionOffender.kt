@@ -68,7 +68,20 @@ internal data class PromotionOffender(
             compareBy<PromotionOffender> { it.rank }
                 .thenComparing({ it.objectKey }, PromotionObjectKey.ORDER)
                 .thenComparing({ it.version }, nullsFirst(naturalOrder()))
-                .thenComparing({ it.last }, nullsFirst(PromotionObjectKey.ORDER))
+                .thenComparing({ it.last }, nullsFirst(LAST_ORDER))
+
+        /**
+         * The last key (§A), compared only between two offenders of ONE rank: rank 7's datasource name by its UTF-8
+         * bytes (a datasource has no family rank), rank 10's pinned object by the object key.
+         */
+        private val LAST_ORDER: Comparator<PromotionObjectKey> =
+            Comparator { a, b ->
+                if (a.family == FamilyKey.DATASOURCE && b.family == FamilyKey.DATASOURCE) {
+                    PromotionFamilies.BYTES.compare(a.name, b.name)
+                } else {
+                    PromotionObjectKey.ORDER.compare(a, b)
+                }
+            }
 
         /** De-duplicated BEFORE the cut, the survivor reached by the smallest planned release; then ordered. */
         fun ordered(found: List<PromotionOffender>): List<PromotionOffender> =

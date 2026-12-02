@@ -1,13 +1,10 @@
 package co.datapipelines.web.pipelines
 
 import co.datapipelines.auth.PromotionProperties
-import co.datapipelines.pipeline.PipelineErrorCodes
 import co.datapipelines.pipeline.PipelineJson
-import co.datapipelines.web.api.ApiException
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties
 import com.fasterxml.jackson.annotation.JsonProperty
 import com.sun.net.httpserver.HttpServer
-import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.matchers.shouldBe
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry
 import org.junit.jupiter.api.AfterEach
@@ -29,7 +26,8 @@ class PromotionTargetClientLakeWarningsTest {
         server?.stop(0)
     }
 
-    private fun push(data: String): PromotionWire.Applied {
+    /** The pushed outcome of ONE pipeline step (#523): the client reads the answer under §C's answer rule. */
+    private fun pushed(data: String): PromotionTargetClient.Pushed {
         val started = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         started.createContext("/api/v1/promotion/push") { exchange ->
             val bytes = """{"schema_version":1,"correlation_id":"c","data":$data}""".toByteArray(Charsets.UTF_8)
@@ -52,10 +50,33 @@ class PromotionTargetClientLakeWarningsTest {
                 meterRegistry = SimpleMeterRegistry(),
                 nowNanos = { 0L },
             )
-        return client.push(PromotionWire.Batch(sourceEnv = "dev", keyFingerprint = "fp", workspace = "acme"))
+        return client.push(
+            PromotionWire.Batch(
+                sourceEnv = "dev",
+                keyFingerprint = "fp",
+                workspace = "acme",
+                pipelines =
+                    listOf(
+                        com.fasterxml.jackson.databind.node.JsonNodeFactory.instance
+                            .objectNode()
+                            .put("id", PIPELINE_ID)
+                            .put("version", 1),
+                    ),
+                runId = "run-1",
+            ),
+        )
     }
 
-    private val counts = """"workspace":"acme","source_env":"dev","templates":0,"pipelines":1"""
+    private fun push(data: String): PromotionWire.Applied = (pushed(data) as PromotionTargetClient.Pushed.Applied).applied
+
+    /**
+     * Each answer of the class (three) carries §A's `objects` array (#523): ONE row for the step's one pipeline, with the
+     * four members inside it, and the six counts of a pipeline step.
+     */
+    private val counts =
+        """"workspace":"acme","source_env":"dev","templates":0,"pipelines":1,"endpoints":0,"parameter_sets":0,""" +
+            """"visualizations":0,"dashboards":0,"objects":[{"family":"pipeline","id":"$PIPELINE_ID",""" +
+            """"object_created":false,"serving_version":2,"outcomes":[{"version":1,"outcome":"added"}]}]"""
 
     @Test
     fun `a reply without the member - lakeWarnings is null (an older receiver, not compared)`() {
@@ -63,13 +84,9 @@ class PromotionTargetClientLakeWarningsTest {
     }
 
     @Test
-    fun `a reply with a null warning row is refused as malformed`() {
-        val failure =
-            shouldThrow<ApiException> {
-                push("""{$counts,"lake_warnings":{"compared":true,"total":1,"rows":[null]}}""")
-            }
-
-        failure.code shouldBe PipelineErrorCodes.Versioning.PROMOTION_TARGET_UNREACHABLE
+    fun `a reply with a null warning row cannot be read as this step's answer - unknown, unreadable_answer`() {
+        pushed("""{$counts,"lake_warnings":{"compared":true,"total":1,"rows":[null]}}""") shouldBe
+            PromotionTargetClient.Pushed.Unknown(PromotionTargetClient.Pushed.UNREADABLE_ANSWER)
     }
 
     @Test
@@ -146,4 +163,8 @@ class PromotionTargetClientLakeWarningsTest {
         @field:JsonProperty("dashboards") @get:JsonProperty("dashboards") @param:JsonProperty("dashboards")
         val dashboards: Int = 0,
     )
+
+    private companion object {
+        const val PIPELINE_ID = "6f1c1c1e-0000-4000-8000-000000000002"
+    }
 }

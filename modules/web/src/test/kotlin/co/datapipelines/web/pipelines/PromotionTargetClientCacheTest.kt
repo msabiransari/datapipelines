@@ -161,6 +161,245 @@ class PromotionTargetClientCacheTest {
         }
     }
 
+    // ---- #523 §C: the cache is cleared on each of the six exits of a press (a REAL client and the REAL service) ----
+
+    @Test
+    fun `exit 1 - the press's own inventory request fails - the cache is still cleared`() {
+        val press = Press(inventoryFailsOnce = true)
+        press.seed()
+
+        runCatching { press.promote("acme/p") }.isFailure shouldBe true
+
+        press.reloadSawTwoMoreGets()
+    }
+
+    @Test
+    fun `exit 2 - a refusal of R4-2 - the cache is cleared`() {
+        val press = Press()
+        press.seed()
+
+        runCatching { press.promote("acme/hidden", lensed = true) }.isFailure shouldBe true
+
+        press.reloadSawTwoMoreGets()
+    }
+
+    @Test
+    fun `exit 3 - completed - the cache is cleared`() {
+        val press = Press()
+        press.seed()
+
+        press.promote("acme/p").state shouldBe PromotionRun.STATE_COMPLETED
+
+        press.reloadSawTwoMoreGets()
+    }
+
+    @Test
+    fun `exit 4 - stopped - the cache is cleared`() {
+        val press = Press(pushStatus = 409)
+        press.seed()
+
+        press.promote("acme/p").state shouldBe PromotionRun.STATE_STOPPED
+
+        press.reloadSawTwoMoreGets()
+    }
+
+    @Test
+    fun `exit 5 - paused - the cache is cleared`() {
+        val press = Press(budgetSpent = true)
+        press.seed()
+
+        press.promote("acme/p").state shouldBe PromotionRun.STATE_PAUSED
+
+        press.reloadSawTwoMoreGets()
+    }
+
+    @Test
+    fun `exit 6 - an exception thrown from inside the run - the cache is cleared`() {
+        val press = Press(payloadThrows = true)
+        press.seed()
+
+        runCatching { press.promote("acme/p") }.isFailure shouldBe true
+
+        press.reloadSawTwoMoreGets()
+    }
+
+    /** One press of the real service through a real client, against [stepServer]; the source reads are mocks. */
+    private inner class Press(
+        private val inventoryFailsOnce: Boolean = false,
+        pushStatus: Int = 200,
+        private val budgetSpent: Boolean = false,
+        private val payloadThrows: Boolean = false,
+    ) {
+        private val workspace = java.util.UUID.randomUUID()
+        private val pipelineId = java.util.UUID.randomUUID()
+        private val url = stepServer(pushStatus)
+        private val client = client(url, ttlSeconds = 60)
+        private var spent = false
+        private val clock =
+            object : java.time.Clock() {
+                private var at = java.time.Instant.parse("2026-12-01T10:00:00Z")
+
+                override fun getZone() = java.time.ZoneOffset.UTC
+
+                override fun withZone(zone: java.time.ZoneId?) = this
+
+                override fun instant(): java.time.Instant {
+                    if (spent) at = at.plusSeconds(BUDGET_JUMP_SECONDS)
+                    return at
+                }
+            }
+        private val pipelines = io.mockk.mockk<co.datapipelines.pipeline.PipelineRepository>()
+        private val templates = io.mockk.mockk<co.datapipelines.templates.TemplateRepository>()
+        private val sets = io.mockk.mockk<co.datapipelines.parameters.ParameterSetRepository>()
+        private val visualizations = io.mockk.mockk<co.datapipelines.visualization.VisualizationRepository>()
+        private val dashboards = io.mockk.mockk<co.datapipelines.visualization.DashboardRepository>()
+        private val walk = io.mockk.mockk<co.datapipelines.application.dependencies.ReleasePlanningWalk>()
+        private val payloads = io.mockk.mockk<PromotionStepPayloads>()
+        private val stored = PromotionStoredReleases(pipelines, templates, sets, visualizations, dashboards)
+        private val service =
+            PromotionService(
+                client = client,
+                promotionProperties = PromotionProperties(target = PromotionProperties.Target(url, "sender-side-secret")),
+                deploymentName = "dev",
+                views = io.mockk.mockk(),
+                storedReleases = stored,
+                sourceReads = PromotionSourceReads(stored, walk, pipelines, templates, sets, visualizations, dashboards),
+                payloads = payloads,
+                clock = clock,
+                runIds = {
+                    spent = budgetSpent
+                    "run-1"
+                },
+            )
+
+        init {
+            io.mockk.every { templates.findStoredReleases(workspace) } returns emptyList()
+            io.mockk.every { sets.findStoredReleases(workspace) } returns emptyList()
+            io.mockk.every { visualizations.findStoredReleases(workspace) } returns emptyList()
+            io.mockk.every { dashboards.findStoredReleases(workspace) } returns emptyList()
+            io.mockk.every { pipelines.findStoredReleases(workspace) } returns
+                listOf(
+                    co.datapipelines.pipeline.release.StoredReleaseRow(
+                        pipelineId.toString(),
+                        "acme/p",
+                        "P",
+                        1,
+                        "h1",
+                        co.datapipelines.pipeline.release.StoredReleaseRow.POINTER_RELEASE,
+                        1,
+                    ),
+                )
+            io.mockk.every { pipelines.findReleasedVersions(workspace, pipelineId) } returns
+                listOf(co.datapipelines.pipeline.release.StoredReleaseVersion(1, "h1", "acme/p"))
+            io.mockk.every { walk.snapshot(any(), any(), any()) } answers { releasedRoot() }
+            io.mockk.every { payloads.entryOf(workspace, co.datapipelines.dependencies.FamilyKey.PIPELINE, any()) } answers {
+                if (payloadThrows) error("a payload read failed")
+                com.fasterxml.jackson.databind.node.JsonNodeFactory.instance
+                    .objectNode()
+                    .put("id", pipelineId.toString())
+                    .put("version", 1)
+            }
+        }
+
+        /** The cache seeded: two cached reads, ONE inventory GET. */
+        fun seed() {
+            client.cachedInventory("acme")
+            client.cachedInventory("acme")
+            withClue("the cache is seeded: two cached reads, one GET") { inventoryGets.get() shouldBe 1 }
+            inventoryGets.set(0)
+            // "Fails once" is the PRESS's own request (a 500), never the seeding read; the reload finds it healthy.
+            failNextInventory.set(inventoryFailsOnce)
+        }
+
+        fun promote(
+            name: String,
+            lensed: Boolean = false,
+        ): PromotionRun = service.promote(workspace, "acme", java.util.UUID.randomUUID(), lensed, emptyList(), emptyList(), listOf(name), emptyList(), emptyList())
+
+        /** The press's own GET (or its failed attempt) and the reload's: exactly two more. */
+        fun reloadSawTwoMoreGets() {
+            client.cachedInventory("acme")
+            withClue("the press's inventory GET and the reload's — a cache left warm would serve the reload") {
+                inventoryGets.get() shouldBe 2
+            }
+        }
+    }
+
+    private val inventoryGets = AtomicInteger()
+
+    /** A stub target: the level-1 inventory (failing once when asked), and a push answered by the step it carried. */
+    private fun stepServer(pushStatus: Int): String {
+        val started = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        started.createContext("/api/v1/promotion/inventory") { exchange ->
+            inventoryGets.incrementAndGet()
+            if (failNextInventory.getAndSet(false)) {
+                reply(exchange, 500, """{"schema_version":1,"correlation_id":"c","error":{"code":"internal","message":"x"}}""")
+            } else {
+                reply(
+                    exchange,
+                    200,
+                    """{"schema_version":1,"correlation_id":"c","data":{"deployment":"uat","authoring_enabled":false,""" +
+                        """"workspace":"acme","pipelines":[],"templates":[],"datasources":[],"promotion_steps":1,""" +
+                        """"stored_releases":{"templates":[],"parameter_sets":[],"pipelines":[],"visualizations":[],"dashboards":[]}}}""",
+                )
+            }
+        }
+        started.createContext("/api/v1/promotion/push") { exchange ->
+            val sent = MAPPER.readTree(exchange.requestBody.readAllBytes())
+            val entry = sent.path("pipelines").first()
+            if (pushStatus == 200) {
+                reply(
+                    exchange,
+                    200,
+                    """{"schema_version":1,"correlation_id":"c","data":{"workspace":"acme","source_env":"dev",""" +
+                        """"templates":0,"pipelines":1,"endpoints":0,"parameter_sets":0,"visualizations":0,"dashboards":0,""" +
+                        """"objects":[{"family":"pipeline","id":"${entry.path("id").asText()}","object_created":true,""" +
+                        """"serving_version":null,"outcomes":[{"version":1,"outcome":"added"}]}]}}""",
+                )
+            } else {
+                reply(
+                    exchange,
+                    pushStatus,
+                    """{"schema_version":1,"correlation_id":"c","error":{"code":"pipeline.version.conflict","message":"no"}}""",
+                )
+            }
+        }
+        started.start()
+        server = started
+        return "http://127.0.0.1:${started.address.port}"
+    }
+
+    private val failNextInventory = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    private fun reply(
+        exchange: com.sun.net.httpserver.HttpExchange,
+        status: Int,
+        body: String,
+    ) {
+        val bytes = body.toByteArray(Charsets.UTF_8)
+        exchange.responseHeaders.add("Content-Type", "application/json")
+        exchange.sendResponseHeaders(status, bytes.size.toLong())
+        exchange.responseBody.use { it.write(bytes) }
+    }
+
+    /** One RESOLVED, RELEASED pipeline root with no edge. */
+    private fun releasedRoot(): co.datapipelines.dependencies.GraphSnapshot {
+        val root =
+            io.mockk.mockk<co.datapipelines.dependencies.Node>(relaxed = true) {
+                io.mockk.every { nodeId } returns "n1"
+                io.mockk.every { family } returns co.datapipelines.dependencies.FamilyKey.PIPELINE
+                io.mockk.every { resolution } returns co.datapipelines.dependencies.Resolution.RESOLVED
+                io.mockk.every { lifecycle } returns co.datapipelines.dependencies.Lifecycle.RELEASED
+            }
+        return io.mockk.mockk(relaxed = true) {
+            io.mockk.every { roots } returns listOf("n1")
+            io.mockk.every { node("n1") } returns root
+            io.mockk.every { nodes } returns listOf(root)
+            io.mockk.every { edges } returns emptyList()
+            io.mockk.every { diagnostics } returns emptyList()
+        }
+    }
+
     private fun count(outcome: String): Double =
         registry
             .find(PromotionTargetClient.LENS_INVENTORY_METRIC)
@@ -203,5 +442,12 @@ class PromotionTargetClientCacheTest {
     private fun deadPort(): String {
         val port = ServerSocket(0).use { it.localPort }
         return "http://127.0.0.1:$port"
+    }
+
+    private companion object {
+        val MAPPER = co.datapipelines.pipeline.PipelineJson.objectMapper()
+
+        /** Past the default 45 s budget on every read once armed: the budget is spent before the first step. */
+        const val BUDGET_JUMP_SECONDS = 60L
     }
 }

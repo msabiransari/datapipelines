@@ -1,5 +1,6 @@
 package co.datapipelines.web.ui
 
+import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldNotContain
 import org.junit.jupiter.api.Test
@@ -12,119 +13,137 @@ import org.thymeleaf.templateresolver.ClassLoaderTemplateResolver
 import org.thymeleaf.web.servlet.JakartaServletWebApplication
 
 /**
- * The promotion page's error-flash bin (A2, L1c-c): the receiver's `body_invalid` refusal — the count
- * bounds' and strict readers' code, and therefore the aggregate batch ceiling's — must render its toast.
- * Before this round the key was UNMAPPED in the page's own bin, and an unmapped key renders nothing
- * (ui-screens §5.1's "safe direction"): a push that did not happen was silent on the very screen that
- * issued it. This is the proof it is not silent now, and that the closed set stays closed otherwise.
+ * The promotion page's toast bin (#523 §F): every outcome of a press renders from the TAKEN entry — the `result` model
+ * attribute the controller sets from [PromotionRunFlash.take] — and never from `ok`/`error`. One case per toast key
+ * the sender can refuse with before the first push, the three run states, and the two keys the query string alone may
+ * render (`nothing_selected`, `session_required`).
  *
- * The `missing_datasources` case is the witness of the L1c-c entity repair, precisely scoped (the
- * L1c-d correction): that branch was one of the two repaired for `&#39;` entities INSIDE the
- * fragment-expression string literal — attoparser decodes the entity before the expression parses,
- * the decoded apostrophe terminated the literal, and rendering the flash threw (a render-time 500 on
- * the promotion screen, worse than silence). The delivered round's handback claimed the render test
- * pinned BOTH repaired branches; in fact only `key_invalid` (and `missing_template`, the dynamic-code
- * branch) was exercised — `missing_datasources` never rendered through the test until this case. It
- * renders through the REAL template now, and the entity plant in this round's evidence shows the
- * test red on the exact literal the branch used to carry.
- *
- * Thymeleaf, no Spring context — the [PromotionSetsRenderTest] harness shape.
- *
- * #791 §C: the same bin's success and lake-warning states. The warning sentence carries an apostrophe inside a
- * `${...}` expression, where the language is SpEL and `\'` is no escape: the first browser run of the lane met a
- * render-time 500 there (`EL1046E: Cannot find terminating '`), which no controller test could see — the
- * controller returns a redirect string, never the page. These cases render the warning branch itself.
+ * Thymeleaf, no Spring context — the [PromotionSetsRenderTest] harness shape. Rendering the real template is the point:
+ * a fragment argument the restricted mode refuses, or a quote that ends a SpEL literal, is a render-time 500 no
+ * controller test can see (#791's first browser run met one).
  */
 class PromotionErrorFlashRenderTest {
     @Test
-    fun `the body_invalid flash renders its toast - a refused batch is never silent`() {
-        val rendered = render(error = "body_invalid")
+    fun `each pre-push refusal key renders its danger toast from a taken entry`() {
+        val keys =
+            mapOf(
+                "pipeline.promotion.steps_unsupported" to "does not accept promotion in steps",
+                "pipeline.promotion.plan_limit_exceeded" to "Planning was not completed",
+                "pipeline.promotion.cannot_be_ordered" to "cannot be put in an order",
+                "pipeline.promotion.name_held" to "holds one of these names under another object",
+                "pipeline.promotion.pin_name_unknown" to "uses a name the target knows under another object",
+                "pipeline.promotion.target_is_authoring" to "authoring enabled",
+                "pipeline.promotion.target_unreachable" to "The target did not answer",
+                "auth.promotion.key_invalid" to "promotion key",
+                "pipeline.version.not_newer" to "already serves that version",
+                "pipeline.version.not_released" to "has no released version",
+            )
+        keys.forEach { (code, words) ->
+            val rendered = renderResult(PromotionRunFlash.Content.Refusal(code, "the refusal's own message", emptyMap()))
+            rendered shouldContain "Nothing was promoted"
+            rendered shouldContain words
+            rendered shouldContain """data-state="refused""""
+        }
+    }
+
+    @Test
+    fun `a refusal key without a sentence shows the refusal's own message - never silence`() {
+        val rendered = renderResult(PromotionRunFlash.Content.Refusal("x.y.some_future_code", "What the code says.", emptyMap()))
 
         rendered shouldContain "Nothing was promoted"
-        rendered shouldContain "rolled all of it back"
-        rendered shouldContain "count bound on the batch"
+        rendered shouldContain "What the code says."
     }
 
     @Test
-    fun `the missing_datasources flash renders its toast through the real template`() {
-        val rendered = render(error = "missing_datasources")
-
-        rendered shouldContain "Nothing was promoted"
-        rendered shouldContain "no datasource by one of the names these pipelines reference"
-        rendered shouldContain "Register it there"
+    fun `the three run states each render their own toast`() {
+        renderResult(run("completed")) shouldContain "Promoted"
+        renderResult(run("completed")) shouldContain "1 pipeline(s), 0 template version(s) and 0 parameter set(s) were applied on the target"
+        renderResult(run("paused")) shouldContain "Promotion paused"
+        renderResult(run("stopped")) shouldContain "Promotion stopped"
     }
 
     @Test
-    fun `the other known refusals keep their toasts, and an unmapped key still renders nothing`() {
-        render(error = "missing_template") shouldContain "Its own refusal code is missing_template."
-        render(error = "key_invalid") shouldContain "promotion key"
+    fun `only nothing_selected and session_required render from the query string alone`() {
+        render(null, "error" to listOf("nothing_selected")) shouldContain "Select at least one template"
+        render(null, "error" to listOf("session_required")) shouldContain "Promoting needs a signed-in session"
 
-        val unmapped = render(error = "some_future_code")
-        unmapped shouldContain "data-toast-flash"
-        unmapped shouldNotContain "some_future_code"
+        val crafted = render(null, "error" to listOf("body_invalid"))
+        crafted shouldContain "data-toast-flash"
+        crafted shouldNotContain "Nothing was promoted"
+        val ok = render(null, "ok" to listOf("promoted"), "pipelines" to listOf("1"))
+        ok shouldNotContain "Promoted"
+        ok shouldNotContain "data-promotion-result"
     }
 
     @Test
-    fun `#791 ok alone - the success toast, no warning`() {
-        val rendered = render("ok" to listOf("promoted"), "pipelines" to listOf("1"), "templates" to listOf("2"))
+    fun `a taken result wins over the query - ok and error never choose the toast`() {
+        val rendered = render(PromotionResultView.of(run("stopped")), "ok" to listOf("promoted"), "error" to listOf("nothing_selected"))
 
-        rendered shouldContain "ds-toast-success"
-        rendered shouldContain "1 pipeline(s), 2 template version(s) and 0 parameter set(s) were applied on the target"
-        rendered shouldNotContain "ds-toast-warning"
-    }
-
-    @Test
-    fun `#791 ok with lake_warnings - ONE warning toast with the total, the samples as text and the listed count`() {
-        val rendered =
-            render(
-                "ok" to listOf("promoted"),
-                "pipelines" to listOf("1"),
-                "templates" to listOf("1"),
-                "lake_warnings" to listOf("51"),
-                "lake_warnings_listed" to listOf("50"),
-                "lake_warning" to listOf("events in tx/<b>bold</b>&co v3: north.events here", "b", "c"),
-            )
-
-        rendered shouldContain "ds-toast-warning"
-        rendered shouldNotContain "ds-toast-success"
-        rendered shouldContain "Promoted with warnings"
-        rendered shouldContain
-            "51 lake table name(s) resolve to a different table on the target: events in tx/&lt;b&gt;bold&lt;/b&gt;&amp;co"
-        rendered shouldContain "; b; c."
-        rendered shouldContain "This deployment’s log lists 50 of them (pipeline.promotion.lake_warnings)."
-        rendered shouldNotContain "<b>bold</b>"
-    }
-
-    @Test
-    fun `#791 a typed URL without lake_warnings_listed - the warning without a sentence about the log`() {
-        val rendered = render("ok" to listOf("promoted"), "lake_warnings" to listOf("2"))
-
-        rendered shouldContain "2 lake table name(s) resolve to a different table on the target."
-        rendered shouldNotContain "log lists"
-    }
-
-    @Test
-    fun `#791 error with ok and lake_warnings - the danger toast alone`() {
-        val rendered =
-            render(
-                "ok" to listOf("promoted"),
-                "error" to listOf("lake_table_unavailable"),
-                "lake_warnings" to listOf("3"),
-            )
-
-        rendered shouldContain "ds-toast-danger"
-        rendered shouldNotContain "ds-toast-warning"
-        rendered shouldNotContain "ds-toast-success"
+        rendered shouldContain "Promotion stopped"
+        rendered shouldNotContain "Select at least one"
+        COUNT_SUCCESS.findAll(rendered).count() shouldBe 0
     }
 
     // ------------------------------------------------------------------ harness
 
-    private fun render(error: String): String = render("error" to listOf(error))
+    private fun run(state: String): PromotionRunFlash.Content.Run =
+        PromotionRunFlash.Content.Run(
+            linkedMapOf(
+                "state" to state,
+                "run_id" to "run-1",
+                "planned_steps" to 2,
+                "planned_releases" to 2,
+                "applied" to
+                    listOf(
+                        mapOf(
+                            "family" to "pipeline",
+                            "objects" to
+                                listOf(
+                                    mapOf(
+                                        "id" to "id-1",
+                                        "name" to "acme/p1",
+                                        "versions" to listOf(3),
+                                        "object_created" to true,
+                                        "serving_version" to null,
+                                        "outcomes" to listOf(mapOf("version" to 3, "outcome" to "added")),
+                                    ),
+                                ),
+                        ),
+                    ),
+                "stopped" to
+                    if (state == "stopped") {
+                        mapOf(
+                            "family" to "dashboard",
+                            "objects" to listOf(mapOf("id" to "id-2", "name" to "acme/d", "versions" to listOf(1))),
+                            "kind" to "unknown",
+                            "reason" to "no_answer",
+                        )
+                    } else {
+                        null
+                    },
+                "not_attempted" to emptyList<Any>(),
+                "remaining_steps" to if (state == "completed") 0 else 1,
+            ),
+        )
 
-    private fun render(vararg parameters: Pair<String, List<String>>): String =
+    private fun renderResult(content: PromotionRunFlash.Content): String = render(PromotionResultView.of(content))
+
+    private fun render(
+        result: PromotionResultView?,
+        vararg parameters: Pair<String, List<String>>,
+    ): String =
         COMMENT
             .replace(
-                engine().process("promotion/index", context(*parameters).apply { promotionModel() }),
+                engine().process(
+                    "promotion/index",
+                    context(*parameters).apply {
+                        setVariable("currentPath", "/promotion")
+                        setVariable("hasTarget", true)
+                        setVariable("targetBaseUrl", "https://prod.example")
+                        setVariable("planError", null)
+                        setVariable("result", result)
+                    },
+                ),
                 "",
             )
 
@@ -136,13 +155,6 @@ class PromotionErrorFlashRenderTest {
                 .buildApplication(MockServletContext())
                 .buildExchange(request, MockHttpServletResponse()),
         )
-    }
-
-    private fun WebContext.promotionModel() {
-        setVariable("currentPath", "/promotion")
-        setVariable("hasTarget", true)
-        setVariable("targetBaseUrl", "https://prod.example")
-        setVariable("planError", null)
     }
 
     private fun engine(): SpringTemplateEngine =
@@ -158,5 +170,8 @@ class PromotionErrorFlashRenderTest {
 
     private companion object {
         val COMMENT = Regex("<!--.*?-->", RegexOption.DOT_MATCHES_ALL)
+
+        /** A success toast, as the toast partial marks it (`ds-toast-success`). */
+        val COUNT_SUCCESS = Regex("ds-toast-success")
     }
 }

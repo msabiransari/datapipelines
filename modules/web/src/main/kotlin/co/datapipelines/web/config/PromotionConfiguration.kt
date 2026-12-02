@@ -13,6 +13,8 @@ import co.datapipelines.web.pipelines.PromotableViews
 import co.datapipelines.web.pipelines.PromotionInventoryService
 import co.datapipelines.web.pipelines.PromotionReceiveService
 import co.datapipelines.web.pipelines.PromotionService
+import co.datapipelines.web.pipelines.PromotionSourceReads
+import co.datapipelines.web.pipelines.PromotionStepPayloads
 import co.datapipelines.web.pipelines.PromotionStoredReleases
 import co.datapipelines.web.pipelines.PromotionTargetClient
 import co.datapipelines.web.templates.TemplateImportService
@@ -272,52 +274,60 @@ class PromotionConfiguration {
      */
     @Bean
     fun promotableViews(
-        pipelines: PipelineRepository,
-        templates: TemplateRepository,
+        // #523 (§E) — R2a reads the SOURCE projection (§A's stored-release read), not the family repositories.
+        storedReleases: PromotionStoredReleases,
         client: PromotionTargetClient,
-        // #194 lane D — the set arm of §10.2. #300: REQUIRED, and wired — the bean passed a null
-        // default here since the engine landed, so the lens's set arm admitted nothing and the
-        // page's plan carried no sets.
-        parameterSets: co.datapipelines.parameters.ParameterSetRepository,
-        // #10 L1b — the dashboard and visualization lenses derive from the current released dashboards.
+        // #10 L1b — the dashboard lens's walk reads the current released dashboards.
         dashboards: co.datapipelines.visualization.DashboardService,
-        // #10 L1c — the visualization arm reads the pins against (and the page's visualization rows from).
-        visualizations: co.datapipelines.visualization.VisualizationService,
         // L5 — the `dashboard` key's bindings: the walk's only read behind the lens.
         dashboardKeyBindings: co.datapipelines.application.dashboards.DashboardKeyBindingRepository,
-    ): PromotableViews = PromotableViews(pipelines, templates, client, parameterSets, dashboards, visualizations, dashboardKeyBindings)
+    ): PromotableViews = PromotableViews(storedReleases, client, dashboards, dashboardKeyBindings)
+
+    /** #523 (§B) — the planner's reads of this server for one press: names, RELEASED numbers, one release's raw tree. */
+    @Bean
+    @Suppress("LongParameterList") // a DI factory's arity is the container's business
+    fun promotionSourceReads(
+        storedReleases: PromotionStoredReleases,
+        walk: co.datapipelines.application.dependencies.ReleasePlanningWalk,
+        pipelines: PipelineRepository,
+        templates: TemplateRepository,
+        parameterSets: co.datapipelines.parameters.ParameterSetRepository,
+        visualizations: co.datapipelines.visualization.VisualizationRepository,
+        dashboards: co.datapipelines.visualization.DashboardRepository,
+    ): PromotionSourceReads = PromotionSourceReads(storedReleases, walk, pipelines, templates, parameterSets, visualizations, dashboards)
+
+    /** #523 (§C) — each planned release as the step entry the receiver reads, `pins` included. */
+    @Bean
+    fun promotionStepPayloads(
+        pipelines: PipelineRepository,
+        templates: TemplateRepository,
+        parameterSetPromotion: co.datapipelines.web.parameters.ParameterSetPromotion,
+        visualizationPromotion: co.datapipelines.web.visualizations.VisualizationPromotion,
+        dashboardPromotion: co.datapipelines.web.visualizations.DashboardPromotion,
+    ): PromotionStepPayloads =
+        PromotionStepPayloads(pipelines, templates, parameterSetPromotion, visualizationPromotion, dashboardPromotion)
 
     @Bean
     @Suppress("LongParameterList")
     fun promotionService(
         environment: Environment,
-        pipelines: PipelineRepository,
-        templates: TemplateRepository,
         client: PromotionTargetClient,
         promotionProperties: PromotionProperties,
         views: PromotableViews,
-        // 074 — the endpoints published over the promoted pipelines.
-        endpointPromotion: EndpointPromotion,
-        // #194 lane D — the sender's set payloads. #300: REQUIRED, and wired — the bean left the
-        // default null here since the engine landed, so promote() silently sent NO parameter sets.
-        parameterSetPromotion: co.datapipelines.web.parameters.ParameterSetPromotion,
-        // #10 L1c — the transfer families' sender halves (§12, D61).
-        visualizationPromotion: co.datapipelines.web.visualizations.VisualizationPromotion,
-        dashboardPromotion: co.datapipelines.web.visualizations.DashboardPromotion,
-        // #791 §B — the sender's own lake resolutions ride every batch (`lake_references`); always wired here.
+        storedReleases: PromotionStoredReleases,
+        sourceReads: PromotionSourceReads,
+        payloads: PromotionStepPayloads,
+        // #791 §B — the sender's own lake resolutions ride every step (`lake_references`); always wired here.
         lakeReferences: co.datapipelines.web.pipelines.PromotionLakeReferences,
     ): PromotionService =
         PromotionService(
-            pipelines = pipelines,
-            templates = templates,
             client = client,
             promotionProperties = promotionProperties,
             deploymentName = deploymentName(environment),
             views = views,
-            endpointPromotion = endpointPromotion,
-            parameterSetPromotion = parameterSetPromotion,
-            visualizationPromotion = visualizationPromotion,
-            dashboardPromotion = dashboardPromotion,
+            storedReleases = storedReleases,
+            sourceReads = sourceReads,
+            payloads = payloads,
             lakeReferences = lakeReferences,
         )
 

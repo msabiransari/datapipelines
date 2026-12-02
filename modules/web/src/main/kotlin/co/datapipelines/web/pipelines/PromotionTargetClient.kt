@@ -38,18 +38,25 @@ import java.util.concurrent.ConcurrentHashMap
  */
 class PromotionTargetClient(
     private val promotionProperties: PromotionProperties,
-    private val httpClient: HttpClient =
-        HttpClient
-            .newBuilder()
-            .connectTimeout(CONNECT_TIMEOUT)
-            .followRedirects(HttpClient.Redirect.NEVER)
-            .build(),
+    /** The HTTP client; null builds today's, whose connect wait is [connectTimeout]. */
+    httpClient: HttpClient? = null,
     /** The lens's inventory counter (§4.1) — a real registry in production and in tests, never a strict mock. */
     private val meterRegistry: MeterRegistry = SimpleMeterRegistry(),
     /** Injected so the cache's TTL can be tested without sleeping — `AuthCache`'s shape. */
     private val nowNanos: () -> Long = System::nanoTime,
+    /** #523 (§C) — the wait for a connection; production passes none (today's 10 s). */
+    connectTimeout: Duration = CONNECT_TIMEOUT,
+    /** #523 (§C) — the wait for an answer once the request is sent; production passes none (today's 120 s). */
+    private val requestTimeout: Duration = REQUEST_TIMEOUT,
 ) {
     private val log = LoggerFactory.getLogger(PromotionTargetClient::class.java)
+
+    private val httpClient: HttpClient =
+        httpClient ?: HttpClient
+            .newBuilder()
+            .connectTimeout(connectTimeout)
+            .followRedirects(HttpClient.Redirect.NEVER)
+            .build()
 
     /** True when this deployment has a target at all — the screen's "promotes nowhere" state. */
     val hasTarget: Boolean get() = promotionProperties.target.isConfigured
@@ -139,20 +146,107 @@ class PromotionTargetClient(
         meterRegistry.counter(LENS_INVENTORY_METRIC, "outcome", outcome).increment()
     }
 
-    /** §18.2 — push one batch. All of it lands on the target, or none of it does. */
-    fun push(batch: PromotionWire.Batch): PromotionWire.Applied {
+    /**
+     * #523 (§C, "What one push can be") — ONE step sent, and what came back told apart: [Pushed.Applied] only for a 2xx
+     * whose `data` passes [PromotionAnswerRule] against the step that was SENT; the target's own refusal; a request that
+     * did not connect (nothing was sent); and everything else — no answer, or an answer that cannot be read as this
+     * step's — unknown. A transport or answer failure is never thrown: the runner reads the four outcomes.
+     */
+    fun push(batch: PromotionWire.Batch): Pushed {
         val body = MAPPER.writeValueAsString(batch)
+        val bytes = body.toByteArray(StandardCharsets.UTF_8).size
         val request =
             authorized(HttpRequest.newBuilder(uri("/api/v1/promotion/push")))
                 .header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8))
                 .build()
-        return read(send(request), PromotionWire.Applied::class.java)
+        val response =
+            try {
+                httpClient.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8))
+            } catch (e: java.net.ConnectException) {
+                return pushFailed(Pushed.Unreachable(Pushed.CONNECT_FAILED), e)
+            } catch (e: java.net.http.HttpConnectTimeoutException) {
+                return pushFailed(Pushed.Unreachable(Pushed.CONNECT_FAILED), e)
+            } catch (e: IOException) {
+                return pushFailed(Pushed.Unknown(Pushed.NO_ANSWER), e)
+            } catch (e: InterruptedException) {
+                Thread.currentThread().interrupt()
+                return pushFailed(Pushed.Unknown(Pushed.NO_ANSWER), e)
+            }
+        return outcomeOf(batch, response, bytes)
+    }
+
+    /** A response, read as one of [Pushed]'s answers. */
+    private fun outcomeOf(
+        batch: PromotionWire.Batch,
+        response: HttpResponse<String>,
+        bytes: Int,
+    ): Pushed {
+        val tree = runCatching { MAPPER.readTree(response.body()) }.getOrNull()
+        if (response.statusCode() in SUCCESS) {
+            val applied =
+                tree
+                    ?.get("data")
+                    ?.takeIf { PromotionAnswerRule.accepts(batch, it) }
+                    ?.let { runCatching { MAPPER.treeToValue(it, PromotionWire.Applied::class.java) }.getOrNull() }
+            return applied?.let(Pushed::Applied) ?: Pushed.Unknown(Pushed.UNREADABLE_ANSWER)
+        }
+        val error = tree?.get("error")
+        val code = error?.get("code")?.takeIf { it.isTextual && it.asText().isNotBlank() }?.asText()
+        if (error == null || code == null) return Pushed.Unknown(Pushed.UNREADABLE_ANSWER)
+        log.info("event=pipeline.promotion.target_refused target={} status={} code={}", targetBaseUrl, response.statusCode(), code)
+        val details = linkedMapOf<String, Any?>()
+        (error.get("details") as? com.fasterxml.jackson.databind.node.ObjectNode)?.properties()?.forEach { (key, value) ->
+            details[key] = MAPPER.convertValue(value, Any::class.java)
+        }
+        return Pushed.Refused(code, error.get("message")?.asText().orEmpty(), details, response.statusCode(), bytes)
+    }
+
+    private fun pushFailed(
+        outcome: Pushed,
+        cause: Throwable,
+    ): Pushed {
+        log.info("event=pipeline.promotion.push_failed target={} outcome={} cause={}", targetBaseUrl, outcome, cause.javaClass.simpleName)
+        return outcome
+    }
+
+    /** The four things one push can be (§C). */
+    sealed interface Pushed {
+        /** A 2xx that passed the answer rule: the step is applied. */
+        data class Applied(
+            val applied: PromotionWire.Applied,
+        ) : Pushed
+
+        /** The target's envelope with an error code, 4xx or 5xx: its own refusal, as it sent it. */
+        data class Refused(
+            val code: String,
+            val message: String,
+            val details: Map<String, Any?>,
+            val status: Int,
+            /** The bytes of the request body this server sent (a body-cap refusal reports them beside `limit_bytes`). */
+            val bytesSent: Int,
+        ) : Pushed
+
+        /** The request did not connect: nothing was sent. */
+        data class Unreachable(
+            val reason: String,
+        ) : Pushed
+
+        /** No answer, or one that is not this step's: whether the step was saved is not known. */
+        data class Unknown(
+            val reason: String,
+        ) : Pushed
+
+        companion object {
+            const val CONNECT_FAILED = "connect_failed"
+            const val NO_ANSWER = "no_answer"
+            const val UNREADABLE_ANSWER = "unreadable_answer"
+        }
     }
 
     private fun authorized(builder: HttpRequest.Builder): HttpRequest.Builder =
         builder
-            .timeout(REQUEST_TIMEOUT)
+            .timeout(requestTimeout)
             .header(PromotionServerKeyFilter.HEADER, requireKey())
             .header("Accept", "application/json")
 

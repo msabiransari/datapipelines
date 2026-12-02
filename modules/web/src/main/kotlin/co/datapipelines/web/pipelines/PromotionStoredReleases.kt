@@ -28,12 +28,26 @@ class PromotionStoredReleases(
     /** The five grouped reads, in family rank: each list ordered by id as UTF-8 bytes. */
     fun projection(workspaceId: UUID): Projection =
         Projection(
-            templates = templates.findStoredReleases(workspaceId),
-            parameterSets = parameterSets.findStoredReleases(workspaceId),
-            pipelines = pipelines.findStoredReleases(workspaceId),
-            visualizations = visualizations.findStoredReleases(workspaceId),
-            dashboards = dashboards.findStoredReleases(workspaceId),
+            templates = rowsOf(workspaceId, FamilyKey.TEMPLATE),
+            parameterSets = rowsOf(workspaceId, FamilyKey.PARAMETER_SET),
+            pipelines = rowsOf(workspaceId, FamilyKey.PIPELINE),
+            visualizations = rowsOf(workspaceId, FamilyKey.VISUALIZATION),
+            dashboards = rowsOf(workspaceId, FamilyKey.DASHBOARD),
         )
+
+    /** ONE family's grouped read (the lens reads the two artifact families lazily, §E). */
+    fun rowsOf(
+        workspaceId: UUID,
+        family: FamilyKey,
+    ): List<StoredReleaseRow> =
+        when (family) {
+            FamilyKey.TEMPLATE -> templates.findStoredReleases(workspaceId)
+            FamilyKey.PARAMETER_SET -> parameterSets.findStoredReleases(workspaceId)
+            FamilyKey.PIPELINE -> pipelines.findStoredReleases(workspaceId)
+            FamilyKey.VISUALIZATION -> visualizations.findStoredReleases(workspaceId)
+            FamilyKey.DASHBOARD -> dashboards.findStoredReleases(workspaceId)
+            else -> throw IllegalArgumentException("not a level-1 promotion family: $family")
+        }
 
     /**
      * The RELEASED numbers of the object [id] of [family], ascending, each with its stored hash and the name it bears. An

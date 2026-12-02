@@ -909,6 +909,43 @@ class ConfigValidatorTest {
         report.violations.forEach { it.shouldContain("lockout") }
     }
 
+    /**
+     * §3.19 (#523, R11) — each key of one press: 0, -1 and a word refuse, the largest boots, the largest plus one
+     * refuses; each refusal names the key and the range. The largest values are computed from the constants the
+     * validator reads, never retyped.
+     */
+    @Test
+    fun `the three promotion plan keys are integers in one to their ceiling`() {
+        val keys =
+            listOf(
+                Triple(
+                    "datapipelines.deployment.promotion.max-plan-versions",
+                    co.datapipelines.web.config.ReleaseDependencyProperties.MAX_VERSIONS_CEILING,
+                ) { raw: String -> validSnapshot().copy(promotionMaxPlanVersions = raw) },
+                Triple(
+                    "datapipelines.deployment.promotion.plan-deadline-seconds",
+                    co.datapipelines.web.config.ReleaseDependencyProperties.MAX_METADATA_TIMEOUT_SECONDS,
+                ) { raw: String -> validSnapshot().copy(promotionPlanDeadlineSeconds = raw) },
+                Triple(
+                    "datapipelines.deployment.promotion.run-budget-seconds",
+                    co.datapipelines.web.config.ReleaseDependencyProperties.MAX_METADATA_TIMEOUT_SECONDS,
+                ) { raw: String -> validSnapshot().copy(promotionRunBudgetSeconds = raw) },
+            )
+        keys.forEach { (key, max, snapshot) ->
+            listOf("0", "-1", "twenty", (max + 1).toString()).forEach { raw ->
+                val report = ConfigValidator.validate(snapshot(raw))
+                report.violations.shouldHaveSize(1)
+                report.violations.single().shouldContain(key)
+                report.violations.single().shouldContain("1..$max")
+            }
+            ConfigValidator.validate(snapshot(max.toString())).violations.shouldBeEmpty()
+            ConfigValidator.validate(snapshot("1")).violations.shouldBeEmpty()
+        }
+        // The three ceilings, as the constants stand: 100 001, 121 and 121 refuse.
+        (co.datapipelines.web.config.ReleaseDependencyProperties.MAX_VERSIONS_CEILING + 1) shouldBe 100_001
+        (co.datapipelines.web.config.ReleaseDependencyProperties.MAX_METADATA_TIMEOUT_SECONDS + 1) shouldBe 121
+    }
+
     @Test
     fun `a fully configured local seed passes`() {
         val report =

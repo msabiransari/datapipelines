@@ -52,8 +52,8 @@ import javax.sql.DataSource
  * dashboard whose current pointer sits on a DRAFT over an older release (Amendment 6: the filtered
  * catalog uses the inventory's membership rule, so the two agree; the UNFILTERED catalog keeps its
  * pointer rule and answers one fewer — a recorded finding, pinned here so a change to it is seen),
- * and the real promoter derivation ([PromotableView.dashboardArms], which admits only a RELEASED
- * pointer, #563, so the divergence cannot arise through it). `discarded` is asserted at the
+ * and the real promoter derivation ([PromotableView.dashboardArms] over the source projection,
+ * R2a #523, which admits only a RELEASED pointer, #563, so the divergence cannot arise through it). `discarded` is asserted at the
  * repository: the catalog does not offer it, because a discarded-only dashboard has no page.
  */
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
@@ -153,10 +153,15 @@ class OverviewDashboardsE2eTest {
         fixture()
         val arms =
             PromotableView.dashboardArms(
-                ReadLens.Everything,
-                PromotionWire.Inventory(deployment = "prod", authoringEnabled = false, workspace = "boards"),
-                emptySet(),
-                repository.findCurrentPinsAndSources(workspace),
+                PromotionWire.Inventory(
+                    deployment = "prod",
+                    authoringEnabled = false,
+                    workspace = "boards",
+                    promotionSteps = 1,
+                    storedReleases = PromotionWire.StoredReleases(emptyList(), emptyList(), emptyList(), emptyList(), emptyList()),
+                ),
+                emptyList(),
+                repository.findStoredReleases(workspace),
             )
         val view = lens(arms.dashboardsLens)
         (arms.dashboardsLens as ReadLens.Only).names shouldBe setOf("b/released", "b/released_twice", "c/both")

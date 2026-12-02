@@ -4,9 +4,7 @@ import co.datapipelines.parameters.ParameterErrorCodes
 import co.datapipelines.parameters.ParameterSetBody
 import co.datapipelines.parameters.ParameterSetImported
 import co.datapipelines.pipeline.PipelineVersionStatus
-import co.datapipelines.pipeline.TemplateRef
 import co.datapipelines.web.api.ApiErrors
-import co.datapipelines.web.pipelines.PromotionWire
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.node.ObjectNode
 import java.time.Instant
@@ -18,11 +16,10 @@ import java.util.UUID
  * so both ends of the channel use one spelling of the rules.
  *
  * ## The payload
- * The batch entry is the `parameter_set` node of the §21.4 export envelope — the body with its
- * lifecycle fields (`version`, `body_hash`, `released_at`) and the KEPT id (P24). The pinned
- * templates do NOT ride the entry: the sender merges them into the batch's template closure
- * (they must be stored first), and the receiver's import relies on that order — a pin the batch
- * does not bring is `parameter.import.missing_template`.
+ * A step entry is the `parameter_set` node of the §21.4 export envelope — the body with its
+ * lifecycle fields (`version`, `body_hash`, `released_at`) and the KEPT id (P24) — at the exact
+ * RELEASED version the plan sends ([entryAt]; #523). The pinned templates do NOT ride the entry:
+ * each travels in an earlier step of its own (promotion-tree-walk R3), named by the entry's `pins`.
  *
  * ## The receive's two acts (#302, record §18 C36)
  * The set's §4 validation (the selector probe among it — a CUSTOMER-datasource connection) runs
@@ -54,37 +51,6 @@ class ParameterSetPromotion(
         val canonical: ParameterSetBody,
     )
 
-    /**
-     * The sender's entry for [name]'s current release, or null when it is not promotable
-     * (no release). §10.3's guards: released and NEWER than the target's entry — the same
-     * rule the pipeline roots get, the page's rule verbatim.
-     */
-    fun entryFor(
-        workspaceId: UUID,
-        name: String,
-        target: PromotionWire.Entry?,
-    ): JsonNode? {
-        val record = repository.findRecordByName(workspaceId, name) ?: return null
-        val current = record.currentVersion ?: return null
-        val detail = detailOr404less(workspaceId, record.id, current) ?: return null
-        val promotable = detail.status == PipelineVersionStatus.RELEASED && newer(detail, current, target)
-        val version = if (promotable) repository.findVersion(workspaceId, record.id, current) else null
-        return payloadOf(record, detail, version, current)
-    }
-
-    private fun detailOr404less(
-        workspaceId: UUID,
-        id: UUID,
-        current: Int,
-    ): co.datapipelines.parameters.ParameterSetVersionDetail? = repository.findVersionDetail(workspaceId, id, current)
-
-    /** §10.2: same hash or not newer is nothing to push (hash is for machines). */
-    private fun newer(
-        detail: co.datapipelines.parameters.ParameterSetVersionDetail,
-        current: Int,
-        target: PromotionWire.Entry?,
-    ): Boolean = target == null || (target.bodyHash != detail.bodyHash && current > target.currentVersion)
-
     private fun payloadOf(
         record: co.datapipelines.parameters.ParameterSetRecord,
         detail: co.datapipelines.parameters.ParameterSetVersionDetail,
@@ -99,20 +65,19 @@ class ParameterSetPromotion(
         return payload
     }
 
-    /** The pinned template versions of the set [entry] carries — merged into the batch's template closure. */
-    fun templatePins(entry: JsonNode): List<TemplateRef> =
-        entry
-            .path("parameters")
-            .asSequence()
-            .asIterable()
-            .mapNotNull { parameter ->
-                parameter
-                    .path("source")
-                    .path("template")
-                    .takeIf { ref -> ref.has("id") }
-            }.map { ref -> TemplateRef(ref.path("id").asText(), ref.path("version").asInt()) }
-            .distinct()
-            .toList()
+    /**
+     * #523 (promotion-tree-walk §C) — the step entry of set [id] at the exact RELEASED [version]: the payload this class
+     * builds (the set's body with `version`, `body_hash` and `released_at`), for any release the plan sends. Null when no such RELEASED version.
+     */
+    fun entryAt(
+        workspaceId: UUID,
+        id: UUID,
+        version: Int,
+    ): JsonNode? {
+        val record = repository.findRecord(workspaceId, id) ?: return null
+        val detail = repository.findVersionDetail(workspaceId, id, version)?.takeIf { it.status == PipelineVersionStatus.RELEASED }
+        return detail?.let { payloadOf(record, it, repository.findVersion(workspaceId, id, version), version) }
+    }
 
     /**
      * The receiver's BIND of one batch entry — the #300 shape checks and the lifecycle parse (#299's
