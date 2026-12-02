@@ -36,8 +36,11 @@ import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
+import java.sql.DriverManager
 import java.time.Instant
 import java.util.UUID
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -623,6 +626,619 @@ class PromotionStepReceiveIntegrationTest {
         }
     }
 
+    // ---- C2: A10 -------------------------------------------------------------------------------------------
+
+    @Test
+    @Order(40)
+    fun `A10 - a step of 3, 4 and 5 where 5 refuses late - the refusal is 5's, and 3 is not stored`() {
+        ensureTemplate()
+        val id = newId()
+        val name = "test/r3a10_late"
+        push(step(rel(id, name, 1), rel(id, name, 2))).first shouldBe 200
+        // 3 and 4 ABSENT and valid; 5 ABSENT and its import validation refuses: it pins a pipeline this server lacks.
+        val nowhere = Call("test/r3a10_nowhere", 1, newId(), NO_SUCH_HASH)
+        val before = objectRows(id)
+        val auditBefore = acceptedRows()
+        val refusal =
+            assertRefused(step(rel(id, name, 3), rel(id, name, 4), rel(id, name, 5, calls = listOf(nowhere))), DEPENDENCY_NOT_RELEASED, 409)
+        withClue("the refusal is 5's") { refusal["error"]["details"]["pinned_by"]["version"].asInt() shouldBe 5 }
+        withClue(
+            "3 and 4 are NOT stored; the version rows, the index row and the pointer are byte-equal",
+        ) { objectRows(id) shouldBe before }
+        acceptedRows() shouldBe auditBefore
+    }
+
+    @Test
+    @Order(41)
+    fun `A10 - a DISCARDED 4 - the conflict at the first look wins over a failing check of 3`() {
+        ensureTemplate()
+        // The control: release 3's check fails on this deployment when 3 is checked at all.
+        val control = rel(newId(), "test/r3a10_check_control", 1, checks = listOf(failingCheck()))
+        assertRefused(step(control), CHECK_FAILED, 409)
+        val id = newId()
+        val name = "test/r3a10_discarded4"
+        push(step(rel(id, name, 1), rel(id, name, 2))).first shouldBe 200
+        push(step(rel(id, name, 4))).first shouldBe 200
+        // REPOSITORY FIXTURE: no discard route on a receiver with authoring off — release 4 DISCARDED by SQL.
+        setStatus(Fam.PIPELINE, id, 4, "DISCARDED")
+        val refusal =
+            assertRefused(
+                step(rel(id, name, 3, checks = listOf(failingCheck())), rel(id, name, 4), rel(id, name, 5)),
+                PIPELINE_CONFLICT,
+                409,
+            )
+        withClue("the conflict is 4's: $refusal") { refusal.toString() shouldContain "DISCARDED" }
+        pointerOf(id) shouldBe "2"
+    }
+
+    // ---- C2: A12, the three conflicts per family --------------------------------------------------------------
+
+    @Test
+    @Order(42)
+    fun `A12 - a release with a real check lands, the check would now fail, the identical step answers unchanged`() {
+        ensureTemplate()
+        checkRows(1)
+        val id = newId()
+        val release = rel(id, "test/r3a12_checked", 1, checks = listOf(rowsCheck()))
+        val (landed, first) = push(step(release))
+        withClue("the check passes while the table holds one row: $first") { landed shouldBe 200 }
+        checkRows(0)
+        // The control: the same check now fails on an ABSENT release.
+        assertRefused(step(rel(newId(), "test/r3a12_checked_control", 1, checks = listOf(rowsCheck()))), CHECK_FAILED, 409)
+        val before = versionTables()
+        val auditBefore = acceptedRows()
+        val (status, answer) = push(step(release))
+        withClue("the identical step: $answer") { status shouldBe 200 }
+        outcomes(answer["data"]["objects"].single()) shouldBe listOf(1 to "unchanged")
+        withClue("no new version row") { versionTables() shouldBe before }
+        acceptedRows() shouldBe auditBefore + 1
+    }
+
+    @Test
+    @Order(43)
+    fun `A12 - templates - a DRAFT row, a DISCARDED row and another hash each answer template_version_conflict`() {
+        assertThreeConflicts(Fam.TEMPLATE)
+    }
+
+    @Test
+    @Order(44)
+    fun `A12 - parameter sets - a DRAFT row, a DISCARDED row and another hash each answer parameter_version_conflict`() {
+        assertThreeConflicts(Fam.SET)
+    }
+
+    @Test
+    @Order(45)
+    fun `A12 - pipelines - the three conflicts answer pipeline_import_version_conflict, also when the release's check would fail`() {
+        assertThreeConflicts(Fam.PIPELINE)
+        assertThreeConflicts(Fam.PIPELINE, failingChecks = true)
+    }
+
+    @Test
+    @Order(46)
+    fun `A12 - visualizations - a DRAFT row, a DISCARDED row and another hash each answer visualization_version_conflict`() {
+        assertThreeConflicts(Fam.CHART)
+    }
+
+    @Test
+    @Order(47)
+    fun `A12 - dashboards - a DRAFT row, a DISCARDED row and another hash each answer dashboard_version_conflict`() {
+        assertThreeConflicts(Fam.DASHBOARD)
+    }
+
+    // ---- C2: A12, the holds ---------------------------------------------------------------------------------
+
+    @Test
+    @Order(48)
+    fun `A12 - two steps for one absent release held after their checks and released together - one added, one unchanged`() {
+        ensureTemplate()
+        val id = newId()
+        val body = step(rel(id, "test/r3a12_twice", 1))
+        val auditBefore = acceptedRows()
+        val answers = withGuardHeld(listOf(body, body.deepCopy().put("run_id", newId()))) {}
+        answers.forEach { (status, answer) -> withClue("both answer 200: $answer") { status shouldBe 200 } }
+        val rows = answers.map { it.second["data"]["objects"].single() }
+        rows.flatMap { outcomes(it) }.map { it.second }.sorted() shouldBe listOf("added", "unchanged")
+        withClue("object_created true in exactly one") { rows.count { it["object_created"].asBoolean() } shouldBe 1 }
+        jdbc.scalar("SELECT count(*)::text FROM pipeline_versions WHERE pipeline_id = '$id'") shouldBe "1"
+        acceptedRows() shouldBe auditBefore + 2
+    }
+
+    @Test
+    @Order(49)
+    fun `A12 - a row for 4 planted between the looks - the native conflict, and 3 is not stored`() {
+        ensureTemplate()
+        val id = newId()
+        val name = "test/r3a12_planted"
+        push(step(rel(id, name, 1), rel(id, name, 2))).first shouldBe 200
+        val before = objectRows(id)
+        val other = rel(id, name, 4, salt = "the planted row's other content")
+        val answers =
+            withGuardHeld(listOf(step(rel(id, name, 3), rel(id, name, 4)))) {
+                // The plant: a RELEASED row for 4 with another hash, written while the step waits at the writer guard.
+                jdbc.execute(
+                    "INSERT INTO pipeline_versions " +
+                        "(pipeline_id, version, body_json, body_hash, status, created_by, released_by, released_at) " +
+                        "SELECT pipeline_id, 4, body_json, '${other.entry["body_hash"].asText()}', 'RELEASED', " +
+                        "created_by, created_by, NOW() FROM pipeline_versions WHERE pipeline_id = '$id' AND version = 1",
+                )
+            }
+        val (status, answer) = answers.single()
+        withClue("the native conflict at the second look: $answer") {
+            status shouldBe 409
+            answer["error"]["code"].asText() shouldBe PIPELINE_CONFLICT
+        }
+        withClue("3 is not stored") { versionNumbers(id) shouldBe listOf(1, 2, 4) }
+        withClue("rows 1 and 2 as before") { objectRows(id).startsWith(before.substringBefore("#")) shouldBe true }
+    }
+
+    @Test
+    @Order(50)
+    fun `A12 - a release discarded between the looks is the native conflict, its object purged is target_changed - nothing saved`() {
+        ensureTemplate()
+        val discarded = newId()
+        val name = "test/r3a12_discard_between"
+        push(step(rel(discarded, name, 1))).first shouldBe 200
+        val (status, answer) =
+            withGuardHeld(listOf(step(rel(discarded, name, 1), rel(discarded, name, 2)))) {
+                setStatus(Fam.PIPELINE, discarded, 1, "DISCARDED")
+            }.single()
+        withClue("discarded between the looks: $answer") {
+            status shouldBe 409
+            answer["error"]["code"].asText() shouldBe PIPELINE_CONFLICT
+        }
+        versionNumbers(discarded) shouldBe listOf(1)
+
+        val purged = newId()
+        val purgedName = "test/r3a12_purge_between"
+        push(step(rel(purged, purgedName, 1))).first shouldBe 200
+        val auditBefore = acceptedRows()
+        val (purgeStatus, purgeAnswer) =
+            withGuardHeld(listOf(step(rel(purged, purgedName, 1), rel(purged, purgedName, 2)))) {
+                // REPOSITORY FIXTURE: the object purged (its rows deleted) while the step waits at the guard.
+                jdbc.execute("DELETE FROM pipelines WHERE id = '$purged'")
+            }.single()
+        withClue("purged between the looks: $purgeAnswer") {
+            purgeStatus shouldBe 409
+            purgeAnswer["error"]["code"].asText() shouldBe TARGET_CHANGED
+        }
+        stored(purged) shouldBe false
+        acceptedRows() shouldBe auditBefore
+    }
+
+    @Test
+    @Order(51)
+    fun `A12 - two first imports of one SET id named alpha and beta, held and released together - one saved, one refused`() {
+        assertNameRace(Fam.SET)
+    }
+
+    @Test
+    @Order(52)
+    fun `A12 - two first imports of one CHART id named alpha and beta, held and released together - one saved, one refused`() {
+        assertNameRace(Fam.CHART)
+    }
+
+    @Test
+    @Order(53)
+    fun `A12 - two first imports of one DASHBOARD id named alpha and beta, held and released together - one saved, one refused`() {
+        assertNameRace(Fam.DASHBOARD)
+    }
+
+    // ---- C2 fixtures: the five families ---------------------------------------------------------------------
+
+    /** A level-1 family as this class reads it: its arm, its tables and its native conflict code (§0's table). */
+    private enum class Fam(
+        val arm: String,
+        val table: String,
+        val versions: String,
+        val fk: String,
+        val conflict: String,
+    ) {
+        TEMPLATE("templates", "templates", "template_versions", "template_id", "template.version.conflict"),
+        SET("parameter_sets", "parameter_sets", "parameter_set_versions", "parameter_set_id", "parameter.version.conflict"),
+        PIPELINE("pipelines", "pipelines", "pipeline_versions", "pipeline_id", PIPELINE_CONFLICT),
+        CHART("visualizations", "visualizations", "visualization_versions", "visualization_id", "visualization.version.conflict"),
+        DASHBOARD("dashboards", "dashboards", "dashboard_versions", "dashboard_id", "dashboard.version.conflict"),
+        ;
+
+        /** The column an object's step id names: a template's id IS its name. */
+        val key: String get() = if (this == TEMPLATE) "name" else "id"
+    }
+
+    /** A step of ONE family's entries, in the order given, with a fresh `run_id`. */
+    private fun stepOf(
+        fam: Fam,
+        vararg entries: ObjectNode,
+    ): ObjectNode =
+        literal(TEMPLATE_FILE).apply {
+            put("run_id", UUID.randomUUID().toString())
+            putArray("templates")
+            putArray(fam.arm).apply { entries.forEach { add(it.deepCopy()) } }
+        }
+
+    /**
+     * One hand-made release of [fam], its hash recomputed by the family's own code. [id] is ignored for a template (its id
+     * is its name). A dashboard reads its [board]'s source pipeline and chart, each at 1.
+     */
+    private fun entryOf(
+        fam: Fam,
+        id: String,
+        name: String,
+        version: Int,
+        salt: String = "",
+        board: Board? = null,
+        checks: List<ObjectNode> = emptyList(),
+    ): ObjectNode =
+        when (fam) {
+            Fam.PIPELINE -> rel(id, name, version, salt = salt, checks = checks).entry
+            Fam.TEMPLATE -> templateRelease(name, version, salt)
+            Fam.SET -> artifactRelease(fam, setDocument(id, name, salt), version)
+            Fam.CHART -> artifactRelease(fam, chartDocument(id, name, salt), version)
+            Fam.DASHBOARD -> artifactRelease(fam, dashboardDocument(id, name, salt, checkNotNull(board)), version)
+        }
+
+    private fun templateRelease(
+        name: String,
+        version: Int,
+        salt: String,
+    ): ObjectNode =
+        templateEntry().apply {
+            put("id", name)
+            put("display_name", name)
+            put("version", version)
+            put("body", if (salt.isEmpty()) "SELECT 1 AS n" else "SELECT 1 AS n -- $salt")
+            put("body_hash", templateHash(this))
+        }
+
+    private fun artifactRelease(
+        fam: Fam,
+        document: ObjectNode,
+        version: Int,
+    ): ObjectNode =
+        document.apply {
+            put("version", version)
+            put("released_at", RELEASED_AT)
+            put("body_hash", "pending")
+            if (!has("pins")) putArray("pins")
+            put("body_hash", artifactHash(fam, this))
+        }
+
+    private fun setDocument(
+        id: String,
+        name: String,
+        salt: String,
+    ): ObjectNode =
+        mapper.readTree(
+            """
+            {"id": "$id", "name": "$name", "display_name": "r3 set", "description": "r3 $salt",
+             "parameters": [{"name": "region", "label": "Region", "type": "STRING", "kind": "SELECT", "cardinality": "SINGLE",
+                             "required": true, "source": {"constants": [{"value": "EMEA", "display_value": "EMEA", "is_default": true}]}}]}
+            """.trimIndent(),
+        ) as ObjectNode
+
+    private fun chartDocument(
+        id: String,
+        name: String,
+        salt: String,
+    ): ObjectNode =
+        mapper.readTree(
+            """
+            {"id": "$id", "name": "$name", "display_name": "r3 chart", "description": "r3 $salt",
+             "renderer": {"kind": "chart", "version": "1"},
+             "inputs": {"revenue": {"columns": [{"name": "month", "type": "DATE", "nullable": false},
+                                                {"name": "amount", "type": "DECIMAL", "nullable": false}]}},
+             "config": {"mark": {"type": "bar"},
+                        "encoding": {"x": {"field": "month", "type": "temporal", "sort": "ascending"},
+                                     "y": {"field": "amount", "type": "quantitative", "aggregate": "sum"}}},
+             "bindings": {"amount": "amount", "month": "month"},
+             "tests": {"cases": [{"name": "one month", "fixtures": {"revenue": [{"month": "2026-01-01", "amount": 10.5}]},
+                                  "assertions": [{"kind": "rendered"}]}]}}
+            """.trimIndent(),
+        ) as ObjectNode
+
+    /** A dashboard over [board]'s source pipeline and chart, each at 1, its `pins` WRITTEN from both. */
+    private fun dashboardDocument(
+        id: String,
+        name: String,
+        salt: String,
+        board: Board,
+    ): ObjectNode {
+        val pipeline = board.source.entry
+        val chart = board.chart
+        return (
+            mapper.readTree(
+                """
+                {"id": "$id", "name": "$name", "display_name": "r3 dashboard", "description": "r3 $salt",
+                 "sources": [{"name": "rows_source", "pipeline": {"name": "${pipeline["name"].asText()}", "version": 1}}],
+                 "visualizations": [{"name": "rows_chart", "type": "visualization",
+                                     "visualization": {"name": "${chart["name"].asText()}", "version": 1},
+                                     "inputs": {"revenue": {"source": "rows_source"}}}],
+                 "layout": {"grid": [{"name": "rows_chart", "x": 0, "y": 0, "w": 6, "h": 4}]}}
+                """.trimIndent(),
+            ) as ObjectNode
+        ).apply {
+            putArray("pins").apply {
+                addObject()
+                    .put("family", "pipeline")
+                    .put("key", pipeline["name"].asText())
+                    .put("version", 1)
+                    .put("id", pipeline["id"].asText())
+                    .put("body_hash", pipeline["body_hash"].asText())
+                addObject()
+                    .put("family", "visualization")
+                    .put("key", chart["name"].asText())
+                    .put("version", 1)
+                    .put("id", chart["id"].asText())
+                    .put("body_hash", chart["body_hash"].asText())
+            }
+        }
+    }
+
+    /** A template entry's hash by `TemplateRepository.computeBodyHash`, the family's own expression. */
+    private fun templateHash(entry: ObjectNode): String {
+        val repository = bean("co.datapipelines.templates.TemplateRepository")
+        val method = repository.javaClass.methods.single { it.name == "computeBodyHash" && it.parameterCount == TEMPLATE_HASH_ARITY }
+        return method.invoke(
+            repository,
+            entry["engine"].asText(),
+            entry["dialect"].asText(),
+            entry["is_library"].asBoolean(),
+            mapper.writeValueAsString(entry["imports"]),
+            entry["body"].asText(),
+            null,
+            null,
+            null,
+        ) as String
+    }
+
+    /**
+     * A set's, a chart's or a dashboard's hash by the family's own code: the entry bound by the receiver's own binder
+     * (`ParameterSetPromotion.bind`, `ArtifactTransferService.visualizationEntry`/`dashboardEntry`), its body hashed by the
+     * family repository's `computeBodyHash`.
+     */
+    private fun artifactHash(
+        fam: Fam,
+        entry: ObjectNode,
+    ): String {
+        val (binderClass, binderMethod, repositoryClass) =
+            when (fam) {
+                Fam.SET -> Triple(SET_BINDER, "bind", "co.datapipelines.parameters.ParameterSetRepository")
+                Fam.CHART -> Triple(ARTIFACT_BINDER, "visualizationEntry", "co.datapipelines.visualization.VisualizationRepository")
+                Fam.DASHBOARD -> Triple(ARTIFACT_BINDER, "dashboardEntry", "co.datapipelines.visualization.DashboardRepository")
+                else -> error("not an artifact family: $fam")
+            }
+        val binder = bean(binderClass)
+        val bound =
+            reflectInvoke(binder, binder.javaClass.methods.single { it.name == binderMethod }, entry.deepCopy().apply { remove("pins") })
+        val body = bound.javaClass.getMethod("getBody").invoke(bound)
+        val repository = bean(repositoryClass)
+        return repository.javaClass.methods.single { it.name == "computeBodyHash" && it.parameterCount == 1 }.invoke(
+            repository,
+            body,
+        ) as String
+    }
+
+    private fun bean(className: String): Any = context.getBean(Class.forName(className))
+
+    private fun reflectInvoke(
+        target: Any,
+        method: Method,
+        vararg args: Any?,
+    ): Any =
+        try {
+            checkNotNull(method.invoke(target, *args))
+        } catch (e: InvocationTargetException) {
+            throw e.targetException
+        }
+
+    /** One stored object of [fam]: release 1 landed, then release 2 (the pointer stays on 1). */
+    private inner class Stored(
+        val fam: Fam,
+        prefix: String,
+        failingChecks: Boolean = false,
+    ) {
+        val id = newId()
+        val name = if (fam == Fam.TEMPLATE) "$prefix.sql" else prefix
+        val board: Board? = if (fam == Fam.DASHBOARD) storedBoard(prefix) else null
+        val checks = if (failingChecks) listOf(rowsCheck()) else emptyList()
+        val v1 = entryOf(fam, id, name, 1, salt = "v1", board = board, checks = checks)
+        val v2 = entryOf(fam, id, name, 2, salt = "v2", board = board, checks = checks)
+
+        /** The step id of the object: a template's name, every other family's UUID. */
+        val key: String get() = if (fam == Fam.TEMPLATE) name else id
+
+        init {
+            if (failingChecks) checkRows(1)
+            listOf(v1, v2).forEach { release ->
+                val (status, answer) = push(stepOf(fam, release))
+                withClue("the fixture lands ${fam.name} ${release["version"]}: $answer") { status shouldBe 200 }
+            }
+            if (failingChecks) checkRows(0)
+        }
+    }
+
+    /** What a dashboard reads: a source pipeline and a chart, each stored at 1. */
+    private class Board(
+        val source: Rel,
+        val chart: ObjectNode,
+    )
+
+    /**
+     * A dashboard's source and chart, each landed at 1 by a step. The source is a hand-made pipeline whose `caller_output`
+     * supplies the chart's input (`month` DATE, `amount` DECIMAL) — the dashboard validator's input contract.
+     */
+    private fun storedBoard(prefix: String): Board {
+        val source = rel(newId(), "${prefix}_source", 1)
+        source.entry.putArray("caller_output").apply {
+            addObject().put("name", "month").put("type", "DATE")
+            addObject().put("name", "amount").put("type", "DECIMAL")
+        }
+        val (sourceStatus, sourceAnswer) = push(step(source))
+        withClue("the dashboard's source lands: $sourceAnswer") { sourceStatus shouldBe 200 }
+        val chart = entryOf(Fam.CHART, newId(), "${prefix}_chart", 1)
+        val (status, answer) = push(stepOf(Fam.CHART, chart))
+        withClue("the dashboard's chart lands: $answer") { status shouldBe 200 }
+        return Board(source, chart)
+    }
+
+    /**
+     * A12's three conflict cases for [fam] (each refused whole, nothing written, the EXACT code): a DRAFT row with the
+     * identical hash at that number, a DISCARDED row likewise, another hash at a RELEASED number. With [failingChecks] the
+     * pipeline's releases carry a real check that now fails on this deployment: the conflict is still the answer.
+     */
+    private fun assertThreeConflicts(
+        fam: Fam,
+        failingChecks: Boolean = false,
+    ) {
+        ensureTemplate()
+        val suffix = if (failingChecks) "_checked" else ""
+        val stored = Stored(fam, "test/r3a12_${fam.name.lowercase()}$suffix", failingChecks)
+        // REPOSITORY FIXTURE: a receiver makes neither a DRAFT nor a DISCARDED row; release 2's row is turned into each.
+        setStatus(fam, stored.key, 2, "DRAFT")
+        try {
+            assertRefused(stepOf(fam, stored.v2), fam.conflict, 409)
+        } finally {
+            setStatus(fam, stored.key, 2, "DISCARDED")
+        }
+        assertRefused(stepOf(fam, stored.v2), fam.conflict, 409)
+        val otherHash = entryOf(fam, stored.id, stored.name, 1, salt = "other content", board = stored.board, checks = stored.checks)
+        assertRefused(stepOf(fam, otherHash), fam.conflict, 409)
+    }
+
+    /**
+     * Two first imports of one id of [fam], same number and hash, one named `alpha` and one `beta`, both held at the
+     * writer guard and released together: exactly one is saved; the other meets the family's rename refusal and writes no
+     * accepted audit row; the winner's step sent again is `unchanged`.
+     */
+    private fun assertNameRace(fam: Fam) {
+        ensureTemplate()
+        val id = newId()
+        val prefix = "test/r3a12_race_${fam.name.lowercase()}"
+        val board = if (fam == Fam.DASHBOARD) storedBoard(prefix) else null
+        val alpha = stepOf(fam, entryOf(fam, id, "${prefix}_alpha", 1, board = board))
+        val beta = stepOf(fam, entryOf(fam, id, "${prefix}_beta", 1, board = board))
+        withClue("the two entries carry the same hash") {
+            alpha[fam.arm][0]["body_hash"].asText() shouldBe beta[fam.arm][0]["body_hash"].asText()
+        }
+        val auditBefore = acceptedRows()
+        val answers = withGuardHeld(listOf(alpha, beta)) {}
+        val winners = answers.indices.filter { answers[it].first == 200 }
+        withClue("exactly one is saved: ${answers.map { it.second }}") { winners.size shouldBe 1 }
+        val loser = answers[1 - winners.single()].second
+        withClue("the loser's refusal: $loser") {
+            loser["error"]["code"].asText() shouldBe RENAME_CODES.getValue(fam)
+            loser["error"]["details"].toString() shouldContain "immutable"
+        }
+        acceptedRows() shouldBe auditBefore + 1
+        val winnerName = listOf("${prefix}_alpha", "${prefix}_beta")[winners.single()]
+        jdbc.scalar("SELECT name FROM ${fam.table} WHERE id = '$id'") shouldBe winnerName
+        val (again, resent) = push(listOf(alpha, beta)[winners.single()].deepCopy().put("run_id", newId()))
+        withClue("the winner's step sent again: $resent") { again shouldBe 200 }
+        outcomes(resent["data"]["objects"].single()) shouldBe listOf(1 to "unchanged")
+    }
+
+    /**
+     * Sends [bodies] each on its own thread while the test's OWN connection holds the workspace's writer-guard row
+     * (`SELECT … FOR NO KEY UPDATE`, the guard's statement): a hold after the first look and after the customer-data
+     * checks. When every request is seen waiting on the holder (`pg_blocking_pids`, a bounded read), [between] runs — the
+     * test's write between the looks — and the hold is released in a `finally`. Every wait is bounded by 30 s.
+     */
+    private fun withGuardHeld(
+        bodies: List<ObjectNode>,
+        between: () -> Unit,
+    ): List<Pair<Int, JsonNode>> {
+        val workspaceId = jdbc.scalar("SELECT id::text FROM workspaces WHERE name = '$WORKSPACE'")
+        val holder = DriverManager.getConnection(database.jdbcUrl, database.username, database.password)
+        val sends = ArrayList<CompletableFuture<Pair<Int, JsonNode>>>()
+        try {
+            holder.autoCommit = false
+            holder.prepareStatement("SELECT id FROM workspaces WHERE id = ?::uuid FOR NO KEY UPDATE").use { ps ->
+                ps.setString(1, workspaceId)
+                ps.execute()
+            }
+            val pid =
+                holder.createStatement().use { statement ->
+                    statement.executeQuery("SELECT pg_backend_pid()").use { rs ->
+                        rs.next()
+                        rs.getInt(1)
+                    }
+                }
+            bodies.forEach { body -> sends += CompletableFuture.supplyAsync { push(body) } }
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(HOLD_BOUND_SECONDS)
+            // Every backend waiting on the holder, directly or behind another waiter (the tuple lock's queue), as
+            // `G0NativeTransferWritersE2eTest` counts them.
+            val waiters =
+                "WITH RECURSIVE waiting(pid) AS (SELECT a.pid FROM pg_stat_activity a WHERE $pid = ANY(pg_blocking_pids(a.pid)) " +
+                    "UNION SELECT a.pid FROM pg_stat_activity a JOIN waiting w ON w.pid = ANY(pg_blocking_pids(a.pid))) " +
+                    "SELECT count(*)::text FROM waiting"
+            while (jdbc.scalar(waiters).toInt() < bodies.size) {
+                check(sends.none { it.isDone }) { "a step answered without waiting: ${sends.filter { it.isDone }.map { it.join() }}" }
+                check(System.nanoTime() < deadline) { "the steps never all waited on the held guard row" }
+                Thread.sleep(PROBE_INTERVAL_MS)
+            }
+            between()
+        } finally {
+            holder.rollback()
+            holder.close()
+        }
+        return sends.map { it.get(HOLD_BOUND_SECONDS, TimeUnit.SECONDS) }
+    }
+
+    private fun versionNumbers(id: String): List<Int> =
+        jdbc.rows("SELECT version FROM pipeline_versions WHERE pipeline_id = '$id' ORDER BY version").map { it.getValue("version").toInt() }
+
+    /** REPOSITORY FIXTURE: one version row of [fam] put into [status] with the lifecycle's stamps. */
+    private fun setStatus(
+        fam: Fam,
+        key: String,
+        version: Int,
+        status: String,
+    ) {
+        val stamps =
+            when (status) {
+                "DRAFT" -> "released_at = NULL, released_by = NULL, discarded_at = NULL, discarded_by = NULL"
+                "DISCARDED" -> "released_at = coalesce(released_at, NOW()), discarded_at = NOW()"
+                else -> error("not a seeded status: $status")
+            }
+        val inWorkspace = if (fam == Fam.TEMPLATE) " AND workspace_id = $WORKSPACE_ID_SQL" else ""
+        jdbc.execute(
+            "UPDATE ${fam.versions} SET status = '$status', $stamps WHERE version = $version AND ${fam.fk} = " +
+                "(SELECT id FROM ${fam.table} WHERE ${fam.key} = '$key'$inWorkspace)",
+        )
+    }
+
+    /** A check that always fails: one row, three expected. */
+    private fun failingCheck(): ObjectNode =
+        mapper.createObjectNode().apply {
+            put("id", "three_rows")
+            put("name", "Three rows expected")
+            put("datasource", DATASOURCE)
+            put("sql", "SELECT 1 AS n")
+            putObject("expected").put("kind", "rows").put("rows", 3)
+        }
+
+    /** A check over a table of the datasource: it passes while the table holds exactly one row. */
+    private fun rowsCheck(): ObjectNode =
+        mapper.createObjectNode().apply {
+            put("id", "one_row")
+            put("name", "One row expected")
+            put("datasource", DATASOURCE)
+            put("sql", "SELECT n FROM r3_check_rows")
+            putObject("expected").put("kind", "rows").put("rows", 1)
+        }
+
+    /** The customer datasource's check table holds exactly [count] rows: the change that makes the check fail. */
+    private fun checkRows(count: Int) {
+        DriverManager.getConnection(h2Url(), "sa", "sa").use { connection ->
+            connection.createStatement().use { statement ->
+                statement.execute("CREATE TABLE IF NOT EXISTS r3_check_rows (n INTEGER)")
+                statement.execute("DELETE FROM r3_check_rows")
+                repeat(count) { statement.execute("INSERT INTO r3_check_rows VALUES (1)") }
+            }
+        }
+    }
+
+    private fun h2Url(): String = "jdbc:h2:mem:promo523_recv_$port;DB_CLOSE_DELAY=-1;MODE=PostgreSQL"
+
     // ---- C1 fixtures: hand-made releases ---------------------------------------------------------------------
 
     /**
@@ -730,8 +1346,10 @@ class PromotionStepReceiveIntegrationTest {
         version: Int,
         calls: List<Call> = emptyList(),
         salt: String = "",
+        checks: List<ObjectNode> = emptyList(),
     ): Rel {
         val entry = entry(literal(PIPELINE_FILE), 0).deepCopy()
+        if (checks.isNotEmpty()) entry.putArray("checks").addAll(checks)
         entry
             .put("id", id)
             .put("name", name)
@@ -1011,6 +1629,28 @@ class PromotionStepReceiveIntegrationTest {
         private const val DEPENDENCY_NOT_RELEASED = "pipeline.release.dependency_not_released"
         private const val ACCEPTED = "auth.promotion.accepted"
         private const val RECEIVE_SERVICE = "co.datapipelines.web.pipelines.PromotionReceiveService"
+        private const val CHECK_FAILED = "pipeline.check.failed"
+        private const val TARGET_CHANGED = "pipeline.promotion.target_changed"
+        private const val SET_BINDER = "co.datapipelines.web.parameters.ParameterSetPromotion"
+        private const val ARTIFACT_BINDER = "co.datapipelines.visualization.ArtifactTransferService"
+        private const val RELEASED_AT = "2026-12-02T03:30:31Z"
+        private const val TEMPLATE_HASH_ARITY = 8
+        private const val HOLD_BOUND_SECONDS = 30L
+        private const val PROBE_INTERVAL_MS = 50L
+
+        /** A hash no release carries: the `pins` row of a pipeline this server does not store. */
+        private val NO_SUCH_HASH = "0".repeat(64)
+
+        /** The literal files' workspace id, as SQL. */
+        private const val WORKSPACE_ID_SQL = "(SELECT id FROM workspaces WHERE name = '$WORKSPACE')"
+
+        /** Each artifact family's native rename refusal (`name_invalid`, `reason` `immutable`). */
+        private val RENAME_CODES =
+            mapOf(
+                Fam.SET to "parameter.validation.name_invalid",
+                Fam.CHART to "visualization.validation.name_invalid",
+                Fam.DASHBOARD to "dashboard.validation.name_invalid",
+            )
 
         /** The members `PipelineImportService.readStepEntry` strips before the body is read (its `SERVER_FIELDS`). */
         private val PIPELINE_SERVER_FIELDS =
@@ -1030,7 +1670,20 @@ class PromotionStepReceiveIntegrationTest {
         /** The six members a row may name (§A); a row's answer carries exactly its own. */
         private val ROW_MEMBERS = setOf("reason", "arm", "arms", "path", "required", "reported")
 
-        private val VERSION_TABLES = listOf("templates", "template_versions", "pipelines", "pipeline_versions")
+        /** Each level-1 family's object table and version table (A12, A26: every family's rows compared). */
+        private val VERSION_TABLES =
+            listOf(
+                "templates",
+                "template_versions",
+                "parameter_sets",
+                "parameter_set_versions",
+                "pipelines",
+                "pipeline_versions",
+                "visualizations",
+                "visualization_versions",
+                "dashboards",
+                "dashboard_versions",
+            )
 
         private val database = SharedE2e.scratchDatabase("promotion_step_receive_523")
         private val jdbc = LakeReferenceIndexE2eTest.ScratchJdbc(database.jdbcUrl, database.username, database.password)
@@ -1061,6 +1714,9 @@ class PromotionStepReceiveIntegrationTest {
             registry.add("datapipelines.env") { "receiver-523" }
             registry.add("datapipelines.deployment.authoring-enabled") { "false" }
             registry.add("datapipelines.deployment.promotion.server-key") { SERVER_KEY }
+            // r3: the writer guard's wait raised from its default 5 s, so a hold that waits for two requests and writes
+            // between the looks cannot turn into the busy refusal on a loaded box. The holds release well inside it.
+            registry.add("datapipelines.release.dependencies.lock-wait-seconds") { "20" }
         }
     }
 }
