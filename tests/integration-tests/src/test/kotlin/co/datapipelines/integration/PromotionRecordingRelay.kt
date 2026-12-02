@@ -12,6 +12,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * #523 §H's recording relay. A sender is booted against it, or pointed at it, as its promotion target. The relay
@@ -20,7 +21,9 @@ import java.util.concurrent.TimeUnit
  *
  * For one press it can also DROP the answer after the receiver gave it ([dropNextPushAnswer]: the sender's
  * connection is closed with no reply). Or it can HOLD each push answer until the test releases [hold]: a latch the
- * test counts down in a `finally`, awaited at most [HOLD_LIMIT_SECONDS].
+ * test counts down in a `finally`, awaited at most [HOLD_LIMIT_SECONDS]. Or (#523 stage E, A7's run stopped after each
+ * step in turn) it can answer the k-th push from now ITSELF, with a refusal of its own, without forwarding it
+ * ([refusePush]): the receiver never sees that step.
  *
  * "No push was made" is always two counts: exactly one more inventory read for the press ([inventoryReads]) and no
  * push after it ([pushes]). [mark] and the `since` arguments cut the record to one press.
@@ -38,12 +41,18 @@ class PromotionRecordingRelay(
 
         @Volatile var answer: String? = null
 
+        /** False for a push the relay answered itself ([refusePush]): the receiver never saw it. */
+        @Volatile var forwarded: Boolean = true
+
         val isInventoryRead: Boolean get() = method == "GET" && path == INVENTORY_PATH
 
         val isPush: Boolean get() = method == "POST" && path == PUSH_PATH
     }
 
     private val record = CopyOnWriteArrayList<Exchange>()
+
+    /** Pushes left until the one the relay answers itself; 0 = none armed. */
+    private val refuseCountdown = AtomicInteger(0)
     private val client: HttpClient = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).build()
     private val workers: ExecutorService = Executors.newCachedThreadPool()
 
@@ -69,6 +78,15 @@ class PromotionRecordingRelay(
     /** Every exchange so far, in arrival order. */
     val exchanges: List<Exchange> get() = record.toList()
 
+    /**
+     * Arms the relay to answer the [k]-th push from now (1 = the next) ITSELF: `409` with [OWN_REFUSAL_CODE], the push
+     * recorded and NOT forwarded. The pushes before it are forwarded as usual; the arming ends with that one push.
+     */
+    fun refusePush(k: Int) {
+        require(k >= 1) { "the refused push is counted from 1: $k" }
+        refuseCountdown.set(k)
+    }
+
     /** The position to read one press from: the number of exchanges recorded so far. */
     fun mark(): Int = record.size
 
@@ -86,6 +104,10 @@ class PromotionRecordingRelay(
             val body = exchange.requestBody.use { it.readAllBytes() }
             val recorded = Exchange(exchange.requestMethod, exchange.requestURI.path, String(body, Charsets.UTF_8))
             record += recorded
+            if (recorded.isPush && refuseCountdown.get() > 0 && refuseCountdown.decrementAndGet() == 0) {
+                refuseItself(exchange, recorded)
+                return
+            }
             val publisher = if (body.isEmpty()) HttpRequest.BodyPublishers.noBody() else HttpRequest.BodyPublishers.ofByteArray(body)
             val request =
                 HttpRequest
@@ -115,6 +137,24 @@ class PromotionRecordingRelay(
         }
     }
 
+    /** The relay's own refusal of a push it did not forward: a §13 envelope with [OWN_REFUSAL_CODE], recorded. */
+    private fun refuseItself(
+        exchange: HttpExchange,
+        recorded: Exchange,
+    ) {
+        val bytes =
+            (
+                """{"schema_version":1,"correlation_id":"relay","error":{"code":"$OWN_REFUSAL_CODE",""" +
+                    """"message":"The test relay answered this step itself; it was not forwarded.","details":{}}}"""
+            ).toByteArray(Charsets.UTF_8)
+        recorded.forwarded = false
+        recorded.status = OWN_REFUSAL_STATUS
+        recorded.answer = String(bytes, Charsets.UTF_8)
+        exchange.responseHeaders.add("Content-Type", "application/json")
+        exchange.sendResponseHeaders(OWN_REFUSAL_STATUS, bytes.size.toLong())
+        exchange.responseBody.use { it.write(bytes) }
+    }
+
     override fun close() {
         hold?.countDown()
         server.stop(0)
@@ -127,6 +167,10 @@ class PromotionRecordingRelay(
 
         /** The longest a held answer waits for the test: no case relies on the code under test to end a wait. */
         const val HOLD_LIMIT_SECONDS = 30L
+
+        /** The code and status of the relay's own refusal ([refusePush]): no receiver code, so never mistaken for one. */
+        const val OWN_REFUSAL_CODE = "test.relay.step_refused"
+        const val OWN_REFUSAL_STATUS = 409
 
         /** Headers the JDK client refuses to set; every other request header is forwarded as it came. */
         private val HOP_BY_HOP = setOf("connection", "content-length", "expect", "host", "upgrade")

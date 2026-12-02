@@ -14,9 +14,11 @@ import org.springframework.boot.builder.SpringApplicationBuilder
 import org.springframework.context.ApplicationContextInitializer
 import org.springframework.context.ConfigurableApplicationContext
 import java.net.URI
+import java.net.URLEncoder
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
+import java.nio.charset.StandardCharsets
 import java.time.Duration
 import java.util.UUID
 
@@ -168,6 +170,32 @@ internal class PromotionTreeWalkFixtures(
         name: String,
         nodes: List<Map<String, Any?>> = calculator(),
     ) = chain.bumpAndReleaseOn(port, jdbc, name, nodes)
+
+    /**
+     * The next release of the pipeline [id] written under the name [asName] with [nodes]: the rename at release this base
+     * still makes (a draft whose body carries another name, then released).
+     */
+    fun pipelineNextAs(
+        port: Int,
+        id: String,
+        asName: String,
+        nodes: List<Map<String, Any?>>,
+    ) {
+        val hash = get(port, "/api/v1/pipelines/$id").ok("read $id").jsonPath().getString("data.body_hash")
+        val body =
+            mapper.writeValueAsString(
+                mapOf(
+                    "schema_version" to 1,
+                    "name" to asName,
+                    "display_name" to asName,
+                    "description" to "Promotion tree E2E, ${UUID.randomUUID()}",
+                    "nodes" to nodes,
+                ),
+            )
+        put(port, "/api/v1/pipelines/$id", body, hash).ok("draft of $id as $asName")
+        val draftHash = get(port, "/api/v1/pipelines/$id").ok("read draft $id").jsonPath().getString("data.body_hash")
+        post(port, "/api/v1/pipelines/$id/release", "", draftHash).ok("release $id as $asName")
+    }
 
     /** A constants-only parameter set [name] released at 1 (its constant `EMEA`); its id. */
     fun set(
@@ -437,6 +465,67 @@ internal class PromotionTreeWalkFixtures(
         return jdbc.scalar(
             "SELECT coalesce(string_agg(status, ',' ORDER BY started_at), '') FROM pipeline_executions WHERE pipeline_id = '$id'",
         )
+    }
+
+    /** A GET of [path] on [port] in the admin's session plus the servlet [cookies]; the page's HTML (200 required). */
+    fun page(
+        port: Int,
+        path: String,
+        cookies: List<String>,
+    ): String {
+        val response =
+            http.send(
+                HttpRequest
+                    .newBuilder(URI.create("http://localhost:$port").resolve(path))
+                    .header("Cookie", (listOf(E2eSession.cookieHeader(session())) + cookies).joinToString("; "))
+                    .timeout(Duration.ofSeconds(HTTP_WAIT_SECONDS))
+                    .GET()
+                    .build(),
+                HttpResponse.BodyHandlers.ofString(),
+            )
+        require(response.statusCode() == HTTP_OK) { "GET $path: ${response.statusCode()}" }
+        return response.body()
+    }
+
+    /** A form POST of [form] to [path] on [port] in the admin's session, with the CSRF double-submit; never followed. */
+    fun postForm(
+        port: Int,
+        path: String,
+        form: List<Pair<String, String>>,
+    ): HttpResponse<String> =
+        http.send(
+            HttpRequest
+                .newBuilder(URI.create("http://localhost:$port$path"))
+                .header("Cookie", E2eSession.cookieHeader(session()))
+                .header(E2eSession.CSRF_HEADER, E2eSession.CSRF_TOKEN)
+                .header("Content-Type", "application/x-www-form-urlencoded")
+                .timeout(Duration.ofSeconds(HTTP_WAIT_SECONDS))
+                .POST(
+                    HttpRequest.BodyPublishers.ofString(
+                        form.joinToString("&") { (k, v) -> "$k=" + URLEncoder.encode(v, StandardCharsets.UTF_8) },
+                    ),
+                ).build(),
+            HttpResponse.BodyHandlers.ofString(),
+        )
+
+    /** The TEST's own step: [body] POSTed to the push route at [baseUrl] with the server [key]; the status and the envelope. */
+    fun pushThrough(
+        baseUrl: String,
+        key: String,
+        body: String,
+    ): Pair<Int, JsonNode> {
+        val response =
+            http.send(
+                HttpRequest
+                    .newBuilder(URI.create("$baseUrl/api/v1/promotion/push"))
+                    .header(PROMOTION_HEADER, key)
+                    .header("Content-Type", "application/json")
+                    .timeout(Duration.ofSeconds(HTTP_WAIT_SECONDS))
+                    .POST(HttpRequest.BodyPublishers.ofString(body))
+                    .build(),
+                HttpResponse.BodyHandlers.ofString(),
+            )
+        return response.statusCode() to mapper.readTree(response.body())
     }
 
     /** A fresh id of a run the test makes itself (a hand-made step's `run_id`). */

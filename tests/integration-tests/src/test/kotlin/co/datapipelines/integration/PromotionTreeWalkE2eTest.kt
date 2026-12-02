@@ -17,13 +17,16 @@ import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.shouldNotBe
+import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldNotContain
+import io.kotest.matchers.string.shouldStartWith
 import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.MethodOrderer
 import org.junit.jupiter.api.Order
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestMethodOrder
+import org.junit.jupiter.api.assertAll
 import org.springframework.context.ConfigurableApplicationContext
 import org.testcontainers.containers.GenericContainer
 import java.sql.Connection
@@ -45,6 +48,8 @@ import java.util.concurrent.TimeUnit
  * `finally`; no case sleeps to let another thread get somewhere.
  *
  * - **E1** — A1, §B's pin rule, A2, A3, A4 (five families, each twice), A5's three sentences, A18.
+ * - **E2** — A7, every sentence of its cell (the ties, the groups, `0`, the late refusals, the name inside a group, the
+ *   template that imports its own release, a run stopped after each step in turn, a group sent in reverse); A8.
  */
 @TestMethodOrder(MethodOrderer.OrderAnnotation::class)
 @Suppress("LargeClass") // §H's two-server table is ONE class over one pair of booted servers (r4 brief); a split re-boots both
@@ -431,6 +436,435 @@ class PromotionTreeWalkE2eTest {
         }
     }
 
+    // ------------------------------------------------------------------ E2: A7, the order and the groups
+
+    /**
+     * A7 — the fixture heavy with ties: two independent objects in each of three families whose names sort one way by
+     * bytes and the other way by a locale (`k_z` before `ka`: `_` is below `a` as a byte, ignored by a collator), and a
+     * pipeline `a/parent` whose release 2 runs `z/child`. Everything ticked, on an empty target: EXACTLY the written list,
+     * `z/child` before `a/parent`, each object one step (the parent's two releases in ONE).
+     */
+    @Test
+    @Order(70)
+    fun `A7 - the fixture heavy with ties gives exactly the written list, z-child before a-parent, each object one step`() {
+        val root = "test/w523/a7t"
+        listOf("k_z", "ka").forEach {
+            fixtures.template(portDev, "$root/$it.sql")
+            fixtures.set(portDev, devJdbc, "$root/$it")
+            fixtures.pipeline(portDev, devJdbc, "$root/$it", fixtures.calculator("2026-07-0${it.length}"))
+        }
+        fixtures.pipeline(portDev, devJdbc, "$root/z/child", fixtures.calculator("2026-07-09"))
+        fixtures.pipeline(portDev, devJdbc, "$root/a/parent", fixtures.calculator("2026-07-08"))
+        fixtures.pipelineNext(portDev, devJdbc, "$root/a/parent", listOf(fixtures.runs("$root/z/child", 1)))
+
+        val press =
+            press(
+                templates = listOf("$root/ka.sql", "$root/k_z.sql"),
+                sets = listOf("$root/ka", "$root/k_z"),
+                pipelines = listOf("$root/ka", "$root/a/parent", "$root/k_z", "$root/z/child"),
+            )
+
+        withClue("the written list") {
+            press.sent shouldBe
+                listOf(
+                    Sent("template", listOf("$root/k_z.sql" to 1)),
+                    Sent("template", listOf("$root/ka.sql" to 1)),
+                    Sent("parameter_set", listOf("$root/k_z" to 1)),
+                    Sent("parameter_set", listOf("$root/ka" to 1)),
+                    Sent("pipeline", listOf("$root/k_z" to 1)),
+                    Sent("pipeline", listOf("$root/ka" to 1)),
+                    Sent("pipeline", listOf("$root/z/child" to 1)),
+                    Sent("pipeline", listOf("$root/a/parent" to 1, "$root/a/parent" to 2)),
+                )
+        }
+    }
+
+    /**
+     * A7 — the two-pipeline group (A1 uses B1, B2 uses A1; three real releases on dev), B ticked, uat EMPTY: ONE push whose
+     * `pipelines` entries are exactly B1, A1, B2; both exist on uat and each serves its highest release; the result has one
+     * applied step with two `objects`.
+     */
+    @Test
+    @Order(71)
+    fun `A7 - the two-pipeline group on an empty target is ONE push of B1, A1, B2 - both created, each serving its highest`() {
+        val g = group("a7g")
+
+        val press = press(pipelines = listOf(g.b))
+
+        assertSoftly {
+            withClue("ONE push: B1, A1, B2") { press.sent shouldBe listOf(Sent("pipeline", listOf(g.b to 1, g.a to 1, g.b to 2))) }
+            withClue("A serves 1, B serves 2") {
+                chain.currentVersion(uatJdbc, Family.PIPELINE, g.a) shouldBe 1
+                chain.currentVersion(uatJdbc, Family.PIPELINE, g.b) shouldBe 2
+            }
+            val applied = press.tree["applied"] as List<*>
+            withClue("one applied step with two objects: $applied") {
+                applied.size shouldBe 1
+                appliedObjects(press.tree).map { it["name"] } shouldContainExactlyInAnyOrder listOf(g.a, g.b)
+                createdFlags(press.tree) shouldBe listOf(true, true)
+            }
+        }
+    }
+
+    /** A7 — the same selection on a target that stores B1: TWO pushes, A with release 1, then B with release 2; none ties two ids. */
+    @Test
+    @Order(72)
+    fun `A7 - the group with B1 already on uat is TWO pushes, A then B, none with two ids`() {
+        val g = names7("a7b1")
+        fixtures.pipeline(portDev, devJdbc, g.b, fixtures.calculator("2026-07-11"))
+        press(pipelines = listOf(g.b)).sent shouldBe listOf(Sent("pipeline", listOf(g.b to 1)))
+        fixtures.pipeline(portDev, devJdbc, g.a, listOf(fixtures.runs(g.b, 1)))
+        fixtures.pipelineNext(portDev, devJdbc, g.b, listOf(fixtures.runs(g.a, 1)))
+
+        val press = press(pipelines = listOf(g.b))
+
+        assertSoftly {
+            withClue("two pushes, A then B") {
+                press.sent shouldBe listOf(Sent("pipeline", listOf(g.a to 1)), Sent("pipeline", listOf(g.b to 2)))
+            }
+            withClue("no push carries two ids") {
+                press.pushes.forEach {
+                    entries(it).map { e -> e.path("id").asText() }.toSet().size shouldBe
+                        1
+                }
+            }
+        }
+    }
+
+    /** A7 — on a target that stores A1 and B1: one push, B with release 2. */
+    @Test
+    @Order(73)
+    fun `A7 - the group with A1 and B1 on uat is one push, B release 2`() {
+        val g = names7("a7ab1")
+        fixtures.pipeline(portDev, devJdbc, g.b, fixtures.calculator("2026-07-12"))
+        fixtures.pipeline(portDev, devJdbc, g.a, listOf(fixtures.runs(g.b, 1)))
+        press(pipelines = listOf(g.a)).sent shouldBe listOf(Sent("pipeline", listOf(g.b to 1)), Sent("pipeline", listOf(g.a to 1)))
+        fixtures.pipelineNext(portDev, devJdbc, g.b, listOf(fixtures.runs(g.a, 1)))
+
+        press(pipelines = listOf(g.b)).sent shouldBe listOf(Sent("pipeline", listOf(g.b to 2)))
+    }
+
+    /** A7 — three in a ring (X1; Y1 uses X1; Z1 uses Y1; X2 uses Z1), X ticked on an empty target: ONE push, all created. */
+    @Test
+    @Order(74)
+    fun `A7 - three pipelines in a ring are ONE push of X1, Y1, Z1, X2 on an empty target`() {
+        val root = "test/w523/a7r"
+        val (x, y, z) = listOf("$root/x", "$root/y", "$root/z")
+        fixtures.pipeline(portDev, devJdbc, x, fixtures.calculator("2026-07-13"))
+        fixtures.pipeline(portDev, devJdbc, y, listOf(fixtures.runs(x, 1)))
+        fixtures.pipeline(portDev, devJdbc, z, listOf(fixtures.runs(y, 1)))
+        fixtures.pipelineNext(portDev, devJdbc, x, listOf(fixtures.runs(z, 1)))
+
+        val press = press(pipelines = listOf(x))
+
+        assertSoftly {
+            withClue("ONE push") { press.sent shouldBe listOf(Sent("pipeline", listOf(x to 1, y to 1, z to 1, x to 2))) }
+            withClue("all three created, each serving its highest") {
+                createdFlags(press.tree) shouldBe listOf(true, true, true)
+                listOf(x to 2, y to 1, z to 1).forEach { (name, v) -> chain.currentVersion(uatJdbc, Family.PIPELINE, name) shouldBe v }
+            }
+        }
+    }
+
+    /** A7 — pipeline `0` (its release 2 runs B2) ticked on the empty target: its own push AFTER the group's, not in it. */
+    @Test
+    @Order(75)
+    fun `A7 - pipeline 0 that uses the group, ticked, is its own push after the group's and not in it`() {
+        val g = group("a7z")
+        val zero = "test/w523/a7z/0"
+        fixtures.pipeline(portDev, devJdbc, zero, fixtures.calculator("2026-07-14"))
+        fixtures.pipelineNext(portDev, devJdbc, zero, listOf(fixtures.runs(g.b, 2)))
+
+        press(pipelines = listOf(zero)).sent shouldBe
+            listOf(Sent("pipeline", listOf(g.b to 1, g.a to 1, g.b to 2)), Sent("pipeline", listOf(zero to 1, zero to 2)))
+    }
+
+    /** A7 — the same with `0` NOT ticked (B ticked): no push names `0`, and uat does not have it. */
+    @Test
+    @Order(76)
+    fun `A7 - pipeline 0 not ticked is in no push and uat does not have it`() {
+        val g = group("a7n")
+        val zero = "test/w523/a7n/0"
+        fixtures.pipeline(portDev, devJdbc, zero, fixtures.calculator("2026-07-15"))
+        fixtures.pipelineNext(portDev, devJdbc, zero, listOf(fixtures.runs(g.b, 2)))
+
+        val press = press(pipelines = listOf(g.b))
+
+        assertSoftly {
+            withClue("only the group's push") { press.sent shouldBe listOf(Sent("pipeline", listOf(g.b to 1, g.a to 1, g.b to 2))) }
+            withClue("uat does not have 0") { uatJdbc.scalar("SELECT count(*)::text FROM pipelines WHERE name = '$zero'") shouldBe "0" }
+        }
+    }
+
+    /**
+     * A7 — the group's late refusal (the record's `c` fixture): B2 also reads the template `c` at 1, which uat stores up to
+     * 2 with OTHER content at 1 (the sender sees T = 2 with dev's hash, so planning passes). ONE push; the receiver refuses
+     * it inside the save with the pinned family's conflict; neither A nor B on uat, uat's tables byte-equal, no accepted
+     * audit row; the result's ONE stopped step names both objects.
+     */
+    @Test
+    @Order(77)
+    fun `A7 - the group's late refusal - nothing of A or B on uat, the tables byte-equal, the stopped step names both`() {
+        val names = names7("a7c")
+        val c = "test/w523/a7c/c.sql"
+        templateWithOtherContentOnUat(c)
+        val g = groupOn(names, lastNodes = { listOf(fixtures.runs(names.a, 1), fixtures.reader(DATASOURCE, c, 1)) })
+        val before = uatTables()
+
+        val press = pressRefusedLate(pipelines = listOf(g.b))
+
+        assertLateRefusal(press, g, before)
+    }
+
+    /**
+     * A7 R7.4 — THE NAME INSIDE A GROUP: B released as `old` at 1 and as `new` at 2 through dev's real routes, A1 calling
+     * `new` at 1, B3 calling A1; B ticked, uat EMPTY: ONE push with the four releases in an order of the version graph,
+     * saved; uat knows B as `new` and serves 3, A serves 1, and a real execute of A on uat runs B's release 1.
+     */
+    @Test
+    @Order(78)
+    fun `A7 - the name inside a group - ONE push of four releases, B known as new serving 3, A's run on uat runs B's release 1`() {
+        val root = "test/w523/a7nm"
+        val g = renamedGroup(root)
+
+        val press = press(pipelines = listOf("$root/new"))
+
+        val order = press.pushes.single().let { push -> entries(push).map { it.path("id").asText() to it.path("version").asInt() } }
+        assertSoftly {
+            withClue("one push, the four releases") { order shouldContainExactlyInAnyOrder listOf(g.b to 1, g.b to 2, g.a to 1, g.b to 3) }
+            withClue("an order of the version graph: $order") {
+                order.indexOf(g.b to 1) shouldBe 0
+                (order.indexOf(g.b to 2) > order.indexOf(g.b to 1)) shouldBe true
+                (order.indexOf(g.a to 1) > order.indexOf(g.b to 1)) shouldBe true
+                order.last() shouldBe (g.b to 3)
+            }
+            withClue("uat knows B as new and serves 3; A serves 1") {
+                uatJdbc.scalar("SELECT name || '@' || current_version FROM pipelines WHERE id = '${g.b}'") shouldBe "$root/new@3"
+                uatJdbc.scalar("SELECT current_version::text FROM pipelines WHERE id = '${g.a}'") shouldBe "1"
+            }
+            withClue("A's real run on uat runs B's release 1") {
+                fixtures.execute(portUat, uatJdbc, g.a) shouldBe "SUCCESS"
+                uatJdbc.scalar(
+                    "SELECT coalesce(string_agg(pipeline_version::text, ','), '') FROM pipeline_executions WHERE pipeline_id = '${g.b}'",
+                ) shouldBe
+                    "1"
+            }
+        }
+    }
+
+    /**
+     * A7 R7.4 — the same group refused late: B3 also reads `c` at 1 (other content on uat). ONE push; the receiver's answer
+     * is the pinned family's conflict, recorded; the run is `stopped` and its ONE stopped step names both objects; on uat
+     * afterwards: no row of A or B, no pipeline named `new` or `old`, no pointer, no accepted audit row.
+     */
+    @Test
+    @Order(79)
+    fun `A7 - the name inside a group refused late - no row of A or B, no new or old in the registry, no audit row`() {
+        val root = "test/w523/a7nl"
+        val c = "$root/c.sql"
+        templateWithOtherContentOnUat(c)
+        val g = renamedGroup(root, lastExtra = listOf(fixtures.reader(DATASOURCE, c, 1)))
+        val auditBefore = auditRows().size
+
+        val press = pressRefusedLate(pipelines = listOf("$root/new"))
+
+        assertSoftly {
+            withClue("ONE push, refused by the pinned family's conflict") {
+                press.pushes.size shouldBe 1
+                press.pushes.single().status shouldBe HTTP_CONFLICT
+                mapper
+                    .readTree(press.pushes.single().answer)
+                    .path("error")
+                    .path("code")
+                    .asText() shouldBe TEMPLATE_CONFLICT
+            }
+            withClue("the run stopped; its one stopped step names both objects") {
+                stoppedIds(press.tree) shouldContainExactlyInAnyOrder
+                    listOf(g.a, g.b)
+            }
+            withClue("no row of A or B on uat") {
+                uatJdbc.scalar("SELECT count(*)::text FROM pipelines WHERE id IN ('${g.a}', '${g.b}')") shouldBe "0"
+                uatJdbc.scalar("SELECT count(*)::text FROM pipeline_versions WHERE pipeline_id IN ('${g.a}', '${g.b}')") shouldBe "0"
+            }
+            withClue("no pipeline named new or old") {
+                uatJdbc.scalar("SELECT count(*)::text FROM pipelines WHERE name IN ('$root/new', '$root/old')") shouldBe "0"
+            }
+            withClue("no accepted audit row") { auditRows().size shouldBe auditBefore }
+        }
+    }
+
+    /**
+     * A7 — a template whose release 2 imports its own release 1. The product releases one when the template is a LIBRARY
+     * (the save refuses an import of a non-library, `template.validation.import_not_library`; the other four families have
+     * no self-pin at all): ONE push with releases 1 and 2 on an empty target; release 2 alone where uat stores 1.
+     */
+    @Test
+    @Order(80)
+    fun `A7 - a template whose release 2 imports its own release 1 - one push of 1 and 2, release 2 alone where 1 is stored`() {
+        val fresh = "test/w523/a7s/fresh.sql"
+        fixtures.template(portDev, fresh, "<#macro one>1</#macro>", isLibrary = true)
+        fixtures.templateNext(portDev, fresh, "<#macro one>2</#macro>", imports = listOf(fresh to 1), isLibrary = true)
+        val stored = "test/w523/a7s/stored.sql"
+        fixtures.template(portDev, stored, "<#macro one>1</#macro>", isLibrary = true)
+        press(templates = listOf(stored))
+        fixtures.templateNext(portDev, stored, "<#macro one>2</#macro>", imports = listOf(stored to 1), isLibrary = true)
+
+        assertSoftly {
+            withClue("empty target: one push, 1 then 2") {
+                press(templates = listOf(fresh)).sent shouldBe listOf(Sent("template", listOf(fresh to 1, fresh to 2)))
+            }
+            withClue("1 stored: 2 alone") { press(templates = listOf(stored)).sent shouldBe listOf(Sent("template", listOf(stored to 2))) }
+        }
+    }
+
+    /**
+     * A7 — a run stopped after each step in turn: a tree of three steps (`r` at 1; `p` at 1 and 2, reading `r`; `q` running
+     * `p` 2), a fresh copy per k; the relay answers step k ITSELF with a refusal (not forwarded). Every object on uat has
+     * all its planned releases or none, and the next press sends exactly the remaining steps, as written.
+     */
+    @Test
+    @Order(81)
+    fun `A7 - a run stopped after each step in turn - every object has all its releases or none, the next press sends the rest`() {
+        (1..STOPPED_TREE_STEPS).forEach { k ->
+            val root = "test/w523/a7k$k"
+            val (r, p, q) = Triple("$root/r.sql", "$root/p", "$root/q")
+            fixtures.template(portDev, r)
+            fixtures.pipeline(portDev, devJdbc, p, listOf(fixtures.reader(DATASOURCE, r, 1)))
+            fixtures.pipelineNext(portDev, devJdbc, p, listOf(fixtures.reader(DATASOURCE, r, 1)))
+            fixtures.pipeline(portDev, devJdbc, q, listOf(fixtures.runs(p, 2)))
+            val written =
+                listOf(Sent("template", listOf(r to 1)), Sent("pipeline", listOf(p to 1, p to 2)), Sent("pipeline", listOf(q to 1)))
+            relay.refusePush(k)
+            val stopped = pressRefusedLate(pipelines = listOf(q))
+            val landed =
+                listOf(Family.TEMPLATE to r, Family.PIPELINE to p, Family.PIPELINE to q).map { (f, name) ->
+                    storedVersions(uatJdbc, f, name)
+                }
+
+            val next = press(pipelines = listOf(q))
+
+            assertSoftly {
+                withClue("k=$k: the press stopped at step k, the relay's own refusal") {
+                    stopped.tree["state"] shouldBe "stopped"
+                    stopped.sent shouldBe written.take(k)
+                    stopped.pushes.last().forwarded shouldBe false
+                }
+                withClue("k=$k: every object has all its planned releases or none") {
+                    landed shouldBe written.mapIndexed { i, step -> if (i < k - 1) step.entries.map { it.second } else emptyList() }
+                }
+                withClue("k=$k: the next press sends exactly the remaining steps") { next.sent shouldBe written.drop(k - 1) }
+            }
+        }
+    }
+
+    /**
+     * A7 — ONE GROUP SENT IN REVERSE (the record's last sentence): the body the relay recorded for a group's push (the relay
+     * answered that push itself, so uat stores neither A nor B), its `pipelines` reversed to B2, A1, B1 with the entries
+     * unchanged and a `run_id` of its own, sent as the TEST's request through the relay: the relay recorded that one push
+     * in that order; the receiver refuses it by its own validation (§A row 12: B's numbers descend); nothing is stored.
+     */
+    @Test
+    @Order(82)
+    fun `A7 - one group sent in reverse is refused by the receiver's own validation - B's numbers descend, nothing stored`() {
+        val g = group("a7rev")
+        relay.refusePush(1)
+        val recorded = pressRefusedLate(pipelines = listOf(g.b)).pushes.single()
+        val original = mapper.readTree(recorded.body) as ObjectNode
+        val reversed =
+            original.deepCopy().apply {
+                putArray("pipelines").addAll(original.path("pipelines").toList().reversed())
+                put("run_id", fixtures.newRunId())
+            }
+        val auditBefore = auditRows().size
+        val mark = relay.mark()
+
+        val answer = fixtures.pushThrough(relay.url, UAT_KEY, reversed.toString())
+
+        val sent = relay.pushes(mark)
+        assertSoftly {
+            withClue("the relay recorded that ONE push, B2, A1, B1, the entries unchanged") {
+                sent.size shouldBe 1
+                sentOf(sent.single()) shouldBe Sent("pipeline", listOf(g.b to 2, g.a to 1, g.b to 1))
+                entries(sent.single()) shouldBe original.path("pipelines").toList().reversed()
+            }
+            withClue("the receiver's own refusal: ${answer.second}") {
+                answer.first shouldBe HTTP_BAD_REQUEST
+                answer.second
+                    .path("error")
+                    .path("code")
+                    .asText() shouldBe STEP_MALFORMED
+                answer.second
+                    .path("error")
+                    .path("details")
+                    .path("reason")
+                    .asText() shouldBe "versions_not_ascending"
+            }
+            withClue("uat has neither A nor B, and no accepted audit row") {
+                uatJdbc.scalar("SELECT count(*)::text FROM pipelines WHERE id IN ('${g.aId}', '${g.bId}')") shouldBe "0"
+                auditRows().size shouldBe auditBefore
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ E2: A8
+
+    /**
+     * A8 — the record's graph as SEEDED: a template whose release 1 imports its OWN release 2 (a repository fixture: the
+     * save rules refuse that import), and a pipeline that pins release 1. No exact-version cycle; the VERSION graph has one.
+     * Three assertions, each evaluated by itself: (i) the page's POST answers the redirect to a held result whose state is
+     * `refused`, its code a `pipeline.promotion.` one; (ii) the code is exactly `cannot_be_ordered` with §A's details
+     * naming the template's releases 1 and 2 (the service's refusal) and the held message carries the four sentences and
+     * neither calls it a loop nor tells anyone to release; (iii) nothing was sent — with the floor — and uat is byte-equal.
+     */
+    @Test
+    @Order(90)
+    fun `A8 - a library whose release 1 imports its own release 2 is refused before any push with cannot_be_ordered`() {
+        val lib = "test/w523/a8/lib.sql"
+        val user = "test/w523/a8/user"
+        fixtures.template(portDev, lib, "SELECT 1 AS n")
+        fixtures.templateNext(portDev, lib, "SELECT 2 AS n")
+        fixtures.pipeline(portDev, devJdbc, user, listOf(fixtures.reader(DATASOURCE, lib, 1)))
+        plantOwnImport(lib)
+        val before = uatTables()
+
+        val page = pagePress(listOf("name" to user))
+        val service = refusedBefore(pipelines = listOf(user))
+
+        val message = page.message
+        val wording = message.replace("template $lib version 1", "").replace("template $lib version 2", "")
+        assertAll(
+            {
+                withClue("(i) refused before any push: ${page.block}") {
+                    page.location shouldContain "error=cannot_be_ordered"
+                    page.state shouldBe "refused"
+                    page.code shouldStartWith "pipeline.promotion."
+                }
+            },
+            {
+                withClue("(ii) the code, the details and the way on: ${service.details}") {
+                    page.code shouldBe CANNOT_BE_ORDERED
+                    service.code shouldBe CANNOT_BE_ORDERED
+                    // §A: a held refusal carries `offenders`; ONE offender, rank 6, with the case's details inside it.
+                    val offender = ((service.details as Map<*, *>)["offenders"] as List<*>).single() as Map<*, *>
+                    offender["code"] shouldBe CANNOT_BE_ORDERED
+                    val details = offender["details"] as Map<*, *>
+                    details["case"] shouldBe "release_cycle"
+                    (details["releases"] as List<*>).map { (it as Map<*, *>)["name"] to it["version"] } shouldBe listOf(lib to 1, lib to 2)
+                    WAY_ON.forEach { message shouldContain it }
+                    wording.lowercase() shouldNotContain "loop"
+                    wording shouldNotContain Regex("""(?i)\b(release it|release again|rename)\b""")
+                }
+            },
+            {
+                withClue("(iii) nothing sent, with the floor; uat byte-equal") {
+                    listOf(page.inventoryReads, service.inventoryReads) shouldBe listOf(1, 1)
+                    listOf(page.pushes, service.pushes.size) shouldBe listOf(0, 0)
+                    uatTables() shouldBe before
+                }
+            },
+        )
+    }
+
     // ------------------------------------------------------------------ the press and the record
 
     /** One recorded step: its family and its entries (name, number), in the body's order. */
@@ -465,6 +899,9 @@ class PromotionTreeWalkE2eTest {
         val pushes = relay.pushes(mark)
         return Press(tree, pushes.map(::sentOf), pushes, relay.inventoryReads(mark))
     }
+
+    /** A press whose run the target stops: a run like any other (the stop is in its tree), never a throw. */
+    private fun pressRefusedLate(pipelines: List<String>): Press = press(pipelines = pipelines)
 
     private fun press(selection: Selection): Press =
         press(selection.templates, selection.sets, selection.pipelines, selection.visualizations, selection.dashboards)
@@ -612,6 +1049,202 @@ class PromotionTreeWalkE2eTest {
                     "SELECT count(*)::text FROM waiting",
             ).toInt()
 
+    // ------------------------------------------------------------------ E2's fixtures
+
+    /** A two-pipeline group's names (`a`, `b`) and, once made, dev's ids of them. */
+    data class Group(
+        val a: String,
+        val b: String,
+        val aId: String = "",
+        val bId: String = "",
+    )
+
+    private fun names7(case: String) = Group("test/w523/$case/a", "test/w523/$case/b")
+
+    /** The record's group made by three real releases on dev: B1 (free), A1 runs B1, B2 runs A1 (plus [lastNodes]' rest). */
+    private fun groupOn(
+        g: Group,
+        lastNodes: () -> List<Map<String, Any?>> = { listOf(fixtures.runs(g.a, 1)) },
+    ): Group {
+        val bId = fixtures.pipeline(portDev, devJdbc, g.b, fixtures.calculator("2026-07-21"))
+        val aId = fixtures.pipeline(portDev, devJdbc, g.a, listOf(fixtures.runs(g.b, 1)))
+        fixtures.pipelineNext(portDev, devJdbc, g.b, lastNodes())
+        return g.copy(aId = aId, bId = bId)
+    }
+
+    private fun group(case: String): Group = groupOn(names7(case))
+
+    /**
+     * R7.4's history on dev through its real routes: B released as `old` at 1 and renamed `new` at 2, A1 calling `new` at
+     * 1, B3 (still `new`) calling A1 plus [lastExtra]. The two ids (A's, B's) as [Group.a] and [Group.b].
+     */
+    private fun renamedGroup(
+        root: String,
+        lastExtra: List<Map<String, Any?>> = emptyList(),
+    ): Group {
+        val b = fixtures.pipeline(portDev, devJdbc, "$root/old", fixtures.calculator("2026-07-31"))
+        fixtures.pipelineNextAs(portDev, b, "$root/new", fixtures.calculator("2026-07-30"))
+        val a = fixtures.pipeline(portDev, devJdbc, "$root/a", listOf(fixtures.runs("$root/new", 1)))
+        fixtures.pipelineNextAs(portDev, b, "$root/new", listOf(fixtures.runs("$root/a", 1)) + lastExtra)
+        return Group(a, b)
+    }
+
+    /**
+     * The record's `c`: a template released on dev at 1 and 2, and SEEDED on uat (a repository fixture: no route writes on
+     * a receiver) with dev's rows, its release 1 then given OTHER content (body and hash) — uat stores `c` up to 2, the
+     * same as dev's at 2, different at 1.
+     */
+    private fun templateWithOtherContentOnUat(c: String) {
+        fixtures.template(portDev, c, "SELECT 1 AS n")
+        fixtures.templateNext(portDev, c, "SELECT 2 AS n")
+        seedTemplateOnUat(c)
+        uatJdbc.execute(
+            "UPDATE template_versions SET body = 'SELECT 9 AS n', body_hash = '$OTHER_HASH' WHERE version = 1 AND template_id = " +
+                "(SELECT id FROM templates WHERE name = '$c')",
+        )
+    }
+
+    /** REPOSITORY FIXTURE — the save rules refuse a template importing its own later release: [lib]'s RELEASED 1 imports its 2. */
+    private fun plantOwnImport(lib: String) {
+        devJdbc.execute(
+            "UPDATE template_versions SET imports_json = " +
+                "jsonb_build_array(jsonb_build_object('id', '$lib', 'version', 2, 'alias', 'lib')) WHERE version = 1 AND template_id = " +
+                "(SELECT id FROM templates WHERE name = '$lib')",
+        )
+    }
+
+    /** A late refusal as A7 asserts it: neither object on uat, uat byte-equal, the ONE stopped step naming both. */
+    private fun assertLateRefusal(
+        press: Press,
+        g: Group,
+        before: Map<String, String>,
+    ) {
+        assertSoftly {
+            withClue("ONE push, the group's, refused inside the save: ${press.pushes.map { it.answer }}") {
+                press.sent shouldBe listOf(Sent("pipeline", listOf(g.b to 1, g.a to 1, g.b to 2)))
+                press.pushes.single().status shouldBe HTTP_CONFLICT
+                mapper
+                    .readTree(press.pushes.single().answer)
+                    .path("error")
+                    .path("code")
+                    .asText() shouldBe TEMPLATE_CONFLICT
+            }
+            withClue("the result: ${press.tree}") {
+                press.tree["state"] shouldBe "stopped"
+                stoppedIds(press.tree) shouldContainExactlyInAnyOrder listOf(g.aId, g.bId)
+            }
+            withClue("neither A nor B on uat") {
+                uatJdbc.scalar("SELECT count(*)::text FROM pipelines WHERE id IN ('${g.aId}', '${g.bId}')") shouldBe "0"
+            }
+            withClue("uat's tables byte-equal (no accepted audit row)") { uatTables() shouldBe before }
+        }
+    }
+
+    private fun stoppedIds(tree: Map<String, Any?>): List<Any?> =
+        ((tree["stopped"] as Map<*, *>)["objects"] as List<*>).map {
+            (it as Map<*, *>)["id"]
+        }
+
+    /** The RELEASED-or-not version numbers [name] of [family] stores (empty when it stores none). */
+    private fun storedVersions(
+        jdbc: Jdbc,
+        family: Family,
+        name: String,
+    ): List<Int> =
+        jdbc
+            .scalar(
+                "SELECT coalesce(string_agg(v.version::text, ',' ORDER BY v.version), '') FROM ${family.versions} v " +
+                    "JOIN ${family.table} o ON o.id = v.${family.fk} WHERE o.${family.key} = '$name'",
+            ).split(',')
+            .filter { it.isNotEmpty() }
+            .map { it.toInt() }
+
+    /** uat's object, version and audit tables, each read whole in byte order. */
+    private fun uatTables(): Map<String, String> =
+        UAT_TABLES.associateWith { table ->
+            uatJdbc.scalar(
+                "SELECT count(*) || ':' || coalesce(md5(string_agg(t::text, '|' ORDER BY t::text COLLATE \"C\")), '') FROM $table t",
+            )
+        }
+
+    // ------------------------------------------------------------------ a press refused before the run, by the service and by the page
+
+    /** A refusal before the first push as the service threw it, with the relay's record of the press. */
+    class RefusedPress(
+        val code: String,
+        val details: Any?,
+        val message: String,
+        val inventoryReads: Int,
+        val pushes: List<PromotionRecordingRelay.Exchange>,
+    )
+
+    /** A press the service must refuse before the run; a run is a failure. */
+    private fun refusedBefore(
+        templates: List<String> = emptyList(),
+        pipelines: List<String> = emptyList(),
+    ): RefusedPress {
+        val mark = relay.mark()
+        val refused =
+            try {
+                val tree = dev().promote(templates = templates, pipelines = pipelines)
+                throw AssertionError("the press ran; a refusal before the run was expected: $tree")
+            } catch (e: Refused) {
+                e
+            }
+        return RefusedPress(refused.code, refused.details, refused.cause?.message.orEmpty(), relay.inventoryReads(mark), relay.pushes(mark))
+    }
+
+    /** A press through the page as a user makes it, and the held block the redirect shows. */
+    class PagePress(
+        val location: String,
+        val block: String,
+        val inventoryReads: Int,
+        val pushes: Int,
+    ) {
+        val state: String get() =
+            STATE
+                .find(block)
+                ?.groupValues
+                ?.get(1)
+                .orEmpty()
+        val code: String get() =
+            CODE
+                .find(block)
+                ?.groupValues
+                ?.get(1)
+                .orEmpty()
+
+        /** The refusal's message as the held block renders it (`th:text`, its entities read back). */
+        val message: String get() =
+            unescape(
+                MESSAGE
+                    .find(block)
+                    ?.groupValues
+                    ?.get(1)
+                    .orEmpty(),
+            )
+    }
+
+    /**
+     * The page's press as the admin, in one session: the page is read first (D12 — the press is made from the page), the
+     * relay is marked, the form is POSTed, the relay's counts are read BEFORE the redirect is followed, then the redirect
+     * is followed with the servlet's cookie and the held result block is cut out.
+     */
+    private fun pagePress(form: List<Pair<String, String>>): PagePress {
+        fixtures.page(portDev, "/promotion", emptyList())
+        val mark = relay.mark()
+        val response = fixtures.postForm(portDev, "/promotion/promote", form)
+        val reads = relay.inventoryReads(mark)
+        val pushes = relay.pushes(mark).size
+        withClue("the press answers a redirect: ${response.body()}") { response.statusCode() shouldBe HTTP_FOUND }
+        val location = response.headers().firstValue("Location").orElse("")
+        val html = fixtures.page(portDev, location, response.headers().allValues("Set-Cookie").map { it.substringBefore(';') })
+        val marker = html.indexOf("data-promotion-result")
+        withClue("the held result block ($location)") { marker shouldNotBe -1 }
+        val start = html.lastIndexOf("<section", marker)
+        return PagePress(location, html.substring(start, html.indexOf("</section>", start) + "</section>".length), reads, pushes)
+    }
+
     // ------------------------------------------------------------------ names and kits
 
     /** One case's names, all under `test/w523/<case>/`. */
@@ -735,6 +1368,54 @@ class PromotionTreeWalkE2eTest {
         private const val REFRESH_SECONDS = 300
         private const val HOLD_BOUND_SECONDS = 30L
         private const val PROBE_INTERVAL_MS = 25L
+        private const val HTTP_FOUND = 302
+        private const val HTTP_BAD_REQUEST = 400
+        private const val HTTP_CONFLICT = 409
+        private const val STOPPED_TREE_STEPS = 3
+        private const val TEMPLATE_CONFLICT = "template.version.conflict"
+        private const val STEP_MALFORMED = "pipeline.promotion.step_malformed"
+        private const val CANNOT_BE_ORDERED = "pipeline.promotion.cannot_be_ordered"
+
+        /** A hash no release has: uat's "other content" at a number. */
+        private val OTHER_HASH = "0".repeat(64)
+
+        /** §A's way on for `release_cycle`: the four sentences, word for word. */
+        private val WAY_ON =
+            listOf(
+                "Releasing a new version does not clear this.",
+                "It clears when a release that ties them is discarded on the source.",
+                "A release that a live release pins can be discarded only after the releases that pin it, so the discarding " +
+                    "starts from the top.",
+                "Whether to discard a release is the author's decision.",
+            )
+
+        private val UAT_TABLES =
+            listOf(
+                "templates",
+                "template_versions",
+                "parameter_sets",
+                "parameter_set_versions",
+                "pipelines",
+                "pipeline_versions",
+                "visualizations",
+                "visualization_versions",
+                "dashboards",
+                "dashboard_versions",
+                "audit_log",
+            )
+
+        private val STATE = Regex("""data-state="([a-z]+)"""")
+        private val CODE = Regex("""<code>([a-z0-9_.]+)</code>""")
+        private val MESSAGE = Regex("""</code>\s*<span>([^<]*)</span>""")
+
+        /** The entities `th:text` writes, read back. */
+        private fun unescape(html: String): String =
+            html
+                .replace("&#39;", "'")
+                .replace("&quot;", "\"")
+                .replace("&lt;", "<")
+                .replace("&gt;", ">")
+                .replace("&amp;", "&")
 
         /** The receiver's writer-guard wait: the `lock_wait_seconds` a held step's busy refusal reports (A11 (3)). */
         private const val UAT_LOCK_WAIT_SECONDS = 10
