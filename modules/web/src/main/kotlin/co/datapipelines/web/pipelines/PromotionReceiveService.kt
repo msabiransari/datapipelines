@@ -192,7 +192,7 @@ class PromotionReceiveService(
                         family = step.family.wire,
                         id = id,
                         objectCreated = created.getValue(id),
-                        servingVersion = port.storedObject(workspaceId, id)?.currentVersion,
+                        servingVersion = servingVersionOf(id),
                         outcomes =
                             releases.map {
                                 val outcome =
@@ -212,6 +212,15 @@ class PromotionReceiveService(
             // (7) the accepted audit row, LAST inside the transaction.
             audit(batch, applied, lakeWarnings)
             return Saved(applied, lakeWarnings)
+        }
+
+        /**
+         * R7.5 — the release [id] serves after the save: its pointer when the pointer names a RELEASED version, else null. A
+         * pointer parked on a draft (R10's `pointer` `other`) serves no release, and no draft number travels on the wire.
+         */
+        private fun servingVersionOf(id: String): Int? {
+            val pointer = port.storedObject(workspaceId, id)?.currentVersion ?: return null
+            return pointer.takeIf { port.storedVersion(workspaceId, id, it)?.released == true }
         }
 
         private fun secondLook(
