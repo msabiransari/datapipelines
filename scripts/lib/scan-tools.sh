@@ -382,20 +382,26 @@ scan_tools_verify_sha256() {
 }
 
 # Fixture-only server and cache; no installer URL or verification pin is
-# overridden. Four NAMED cases (828b), each forcing its interleaving through
-# server-side holds (never by hoping for a race):
-#   concurrent-installs  — the retained two-caller race (#828): both callers
-#                          install through the lock, both exit 0, the published
-#                          binary is byte-identical to the fixture.
-#   reader-outside-lock  — while a second installer holds the lock mid-install,
-#                          the first caller's reader phase (per-run verify and
-#                          exec) must still see a runnable binary.
-#   publish-is-runnable  — from the moment the binary exists under its final
-#                          name until the install completes, a concurrent reader
-#                          must never observe it non-executable.
-#   verify-under-lock    — a lock-holding installer whose verify FAILS must not
-#                          destroy cache state that another caller's per-run
-#                          verify then trips over.
+# overridden, and the cache root is private to the run (828 r4, C). Seven
+# NAMED cases; each forces its interleaving through server-side parks and
+# marker handshakes observed on the lock (never by hoping for a race or a
+# sleep), and reports its first failed assertion:
+#   concurrent-installs          — two overlapping direct installs of one
+#                                  version download once (#828).
+#   reader-outside-lock          — the installer's re-check is made in its own
+#                                  hold; a caller queued behind another
+#                                  installer re-checks after it and skips.
+#   publish-is-runnable          — a smoke sampler: a reader never sees the
+#                                  published binary at a mode other than 755.
+#   verify-under-lock            — a ready call that arrives during an install
+#                                  waits, verifies after it, never downloads.
+#   publish-stops-at-rename      — at the rename the binary is already 755 and
+#                                  runs (828 r4 D1).
+#   warm-ready-holds-lock        — every ready call verifies inside the hold,
+#                                  warm included; failures stop the caller on
+#                                  every hook path (828 r4 D2).
+#   sidecar-names-published-file — the sidecar names the published binary
+#                                  (828 r4 D3).
 scan_tools::self_test() (
   set -euo pipefail
   local scratch server_pid url bin attempt i trial first second rc1 rc2 mode m counts_base fixture_key markers
@@ -474,7 +480,6 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.wfile.write(payload[offset:offset + 65536])
             self.wfile.flush()
             time.sleep(0.02 if second else 0.001)
-        (root / ('ready-' + key)).touch()
 
     def arm_fires(self, name, n):
         try:
@@ -514,15 +519,18 @@ PY
     rm -f "$scratch/sums-hold-at" "$scratch/sums-bad-at" "$scratch/manifest-held" \
       "$scratch/bad-served" "$scratch/release" "$scratch/hold-expired"
   }
+  # Markers are never reused: every handshake marker the SHELL side writes
+  # lives in a new, empty directory per case (or per trial).
+  new_markers() {
+    markers=$(mktemp -d "$scratch/markers.XXXXXX")
+  }
   fresh_case() {
     export SCAN_TOOLS_DIR="$scratch/cache/$1"
     bin="$(scan_tools_dir fixture)/fixture-1.0-linux-amd64"
     fixture_key=binary
-    # Markers are never reused: every handshake marker the SHELL side writes
-    # lives in a new, empty directory per case (or per trial).
-    markers=$(mktemp -d "$scratch/markers.XXXXXX")
+    new_markers
     disarm_arms
-    rm -f "$scratch"/started-* "$scratch"/ready-* "$scratch/hold-probe"
+    rm -f "$scratch"/started-* "$scratch/hold-probe"
     counts_base=0
     if [ -f "$scratch/counts" ]; then
       counts_base=$(wc -l < "$scratch/counts")
@@ -547,14 +555,26 @@ PY
     echo "scan-tools self-test: case $1 FAIL (tooling, not a verdict) — $2" >&2
     exit 1
   }
+  # The server's deadline is a failure, never a release: read BEFORE
+  # disarm_arms and before any other assertion of a case that arms a hold.
+  hold_expired_check() {   # <case> <prefix>
+    [ ! -f "$scratch/hold-expired" ] || tooling_fail "$1" "${2}handshake timeout: the server released the parked manifest at its deadline"
+  }
+  # The queue observation of one caller (use_queue_flock): `<caller>-contended`
+  # present, `<caller>-uncontended` absent, and queue.log exactly one line.
+  queue_check() {   # <case> <caller> <status of the wait for <caller>-contended> <prefix>
+    local who="$2" log
+    log=$(tr '\n' ';' < "$markers/queue.log" 2>/dev/null || true)
+    [ ! -f "$markers/$who-flock-error" ] || tooling_fail "$1" "${4}the queue observation failed (queue.log: $log)"
+    if [ ! -f "$markers/$who-contended" ] && [ ! -f "$markers/$who-uncontended" ] && [ "$3" -ne 0 ]; then
+      tooling_fail "$1" "${4}handshake timeout waiting for $who-contended (queue.log: $log)"
+    fi
+    if [ ! -f "$markers/$who-contended" ] || [ -f "$markers/$who-uncontended" ]; then
+      fail_case "$1" "${4}no queue was observed (queue.log: $log)"
+    fi
+    [ "$(cat "$markers/queue.log")" = "$who contended" ] || fail_case "$1" "${4}no queue was observed (queue.log: $log)"
+  }
 
-  # The install shape the FIXED installers use (828b): lock, re-check under
-  # the lock (D1 — skip the redundant reinstall), download the binary with
-  # mode 0755 so it is runnable AT publication (D2), download the manifest,
-  # verify, prune, then run the per-run verification hook INSIDE the hold
-  # (D3). The optional argument is the served binary key; concurrent-installs
-  # uses per-trial keys so each trial's first download is identifiable in the
-  # request counts.
   # The hold probe (828 r4): ONE word on stdout, from a fresh descriptor and
   # `flock -n -E 42` — `unlocked` (status 0; closing the descriptor releases
   # it again), `locked` (42: somebody holds the lock right now, and nothing
@@ -583,14 +603,25 @@ PY
     hold_probe
     scan_tools_verify_sha256 self-test "$bin" "$bin.sums" fixture
   }
+  # The install shape the production installers use: lock, re-check under the
+  # lock (828b D1 — skip the redundant reinstall), download the binary with
+  # mode 0755 so it is runnable AT publication (828 r4 D1), download the
+  # manifest, verify, prune, then run the per-run verification hooks INSIDE
+  # the hold through the one runner (828 r4 D2), on the skip path too. The
+  # re-check is logged with the hold probe (`<caller> probe=<word>
+  # result=cached|cold`), the evidence of concurrent-installs and
+  # reader-outside-lock; it stands in for the five production installers'
+  # re-checks, which no case drives (no real download in a test).
   fixture_install() (
     set -euo pipefail
     # The served key comes from fixture_key (set per case/trial), NOT from an
     # argument: scan_tools_ready forwards the verification HOOKS as the
     # installer's arguments, so a positional key would collide with them.
-    local key="${fixture_key:-binary}" hook
+    local key="${fixture_key:-binary}" hook recheck=0
     scan_tools_install_lock fixture
-    if fixture_ready; then
+    fixture_ready || recheck=$?
+    echo "${queue_caller:-main} probe=$(probe_lock) result=$([ "$recheck" -eq 0 ] && echo cached || echo cold)" >> "$markers/recheck.log"
+    if [ "$recheck" -eq 0 ]; then
       echo "self-test: fixture appeared while this caller waited for the install lock — skipping the reinstall"
       scan_tools_run_hooks "$@"
       return 0
@@ -624,204 +655,6 @@ PY
   counts_base=0
   counts_in_case() {
     tail -n "+$((counts_base + 1))" "$scratch/counts" 2>/dev/null | grep -c "$1" || true
-  }
-
-  # Named case: concurrent-installs (#828, retained). Two concurrent installs
-  # of the SAME pinned version: the first downloads and publishes, the second
-  # — committed cold, parked on the lock — re-checks under the lock (D1) and
-  # skips the redundant reinstall. Both exit 0 and the published binary
-  # matches the expected hash; the counts prove exactly one download.
-  case_concurrent_installs() {
-    fresh_case concurrent-installs
-    for trial in {1..5}; do
-      # Each trial starts from a COLD cache (fresh per-trial SCAN_TOOLS_DIR):
-      # the D1 skip under test is the SECOND install's, not the first's.
-      export SCAN_TOOLS_DIR="$scratch/cache/concurrent-installs/trial-$trial"
-      bin="$(scan_tools_dir fixture)/fixture-1.0-linux-amd64"
-      mkdir -p "$(scan_tools_dir fixture)"
-      fixture_key="binary-$trial"
-      fixture_install >"$scratch/first.log" 2>&1 & first=$!
-      for attempt in {1..500}; do
-        if [ -f "$scratch/ready-binary-$trial" ]; then break; fi
-        sleep 0.01
-      done
-      if [ ! -f "$scratch/ready-binary-$trial" ]; then
-        wait "$first" || true
-        cat "$scratch/first.log"
-        fail_case concurrent-installs "trial $trial: the first install never finished its download"
-      fi
-      fixture_install >"$scratch/second.log" 2>&1 & second=$!
-      rc1=0; wait "$first" || rc1=$?
-      rc2=0; wait "$second" || rc2=$?
-      if [ "$rc1" -ne 0 ] || [ "$rc2" -ne 0 ]; then
-        echo "scan-tools self-test: case concurrent-installs trial $trial FAIL ($rc1, $rc2)"
-        cat "$scratch/first.log" "$scratch/second.log"
-        exit 1
-      fi
-      if [ "$(shasum -a 256 "$bin" | awk '{print $1}')" != "$(cat "$scratch/expected")" ]; then
-        fail_case concurrent-installs "trial $trial: the published binary does not match the expected hash"
-      fi
-      if [ "$(counts_in_case "^binary binary-$trial\$")" != "1" ]; then
-        fail_case concurrent-installs "trial $trial: the binary was downloaded $(counts_in_case "^binary binary-$trial\$") times — the second install re-downloaded under the lock instead of skipping (D1)"
-      fi
-      echo "scan-tools self-test: case concurrent-installs trial $trial PASS (one download, both installs verified and ran)"
-    done
-  }
-
-  # Named case: reader-outside-lock (828b B.2). The first caller installs
-  # with its binary already published (0755) and PARKS on the held manifest —
-  # a deterministic point where the lock is held, the binary exists runnable
-  # and the manifest does not. The second caller's ready check therefore
-  # fails deterministically (no .sums yet): it commits to installing and
-  # parks on the lock. On release the first caller finishes its in-hold
-  # verification and its reader phase (exec, outside the hold) while the
-  # second caller holds the lock through its own re-check skip; both must
-  # exit 0, exactly one download must have happened (D1) and every
-  # verification must have run inside a hold (D3).
-  case_reader_outside_lock() {
-    fresh_case reader-outside-lock
-    arm_sums_hold 1
-    fixture_main >"$scratch/rol-first.log" 2>&1 & first=$!
-    if ! wait_marker "$scratch/manifest-held"; then
-      touch "$scratch/release"
-      wait "$first" || true
-      cat "$scratch/rol-first.log"
-      fail_case reader-outside-lock "the first install never parked on the held manifest"
-    fi
-    fixture_main >"$scratch/rol-second.log" 2>&1 & second=$!
-    # Give the second caller time to pass its ready check — it must observe
-    # the cache WITHOUT the manifest (the first caller still parks on it) —
-    # before releasing the park. The check is two stat calls, milliseconds
-    # after fork; if this grace were ever too short the hold-probe assertion
-    # below fails loudly (an `unlocked` line), so the case cannot silently
-    # degrade into testing nothing.
-    sleep 0.5
-    touch "$scratch/release"
-    rc1=0; wait "$first" || rc1=$?
-    rc2=0; wait "$second" || rc2=$?
-    disarm_arms
-    if [ "$rc1" -ne 0 ]; then
-      cat "$scratch/rol-first.log"
-      fail_case reader-outside-lock "the first caller failed ($rc1)"
-    fi
-    if [ "$rc2" -ne 0 ]; then
-      cat "$scratch/rol-second.log"
-      fail_case reader-outside-lock "the second caller failed ($rc2)"
-    fi
-    if [ "$(counts_in_case '^binary binary')" != "1" ] || [ "$(counts_in_case '^sums ')" != "1" ]; then
-      fail_case reader-outside-lock "requests in case: binary=$(counts_in_case '^binary binary') sums=$(counts_in_case '^sums ') (want 1/1) — the second caller re-downloaded under the lock instead of skipping (D1)"
-    fi
-    local probe_lines=0
-    [ -f "$scratch/hold-probe" ] && probe_lines=$(wc -l < "$scratch/hold-probe")
-    if [ "$probe_lines" -ne 2 ]; then
-      fail_case reader-outside-lock "expected exactly 2 verifications (one per caller), recorded $probe_lines — the harness did not exercise the verification paths"
-    fi
-    if [ "$(sort -u "$scratch/hold-probe")" != "locked" ]; then
-      fail_case reader-outside-lock "verifications ran outside the install hold ($(sort -u "$scratch/hold-probe" | tr '\n' ' ')) — the per-run verify must run inside the hold (D3)"
-    fi
-    mode=$(stat -c %a "$bin")
-    if [ "$mode" != "755" ]; then
-      fail_case reader-outside-lock "the published mode is $mode, not 755 (D2)"
-    fi
-    echo "scan-tools self-test: case reader-outside-lock PASS (both callers ran while the lock was held; one download; verifications in-hold; published mode $mode)"
-  }
-
-  # Named case: publish-is-runnable (828b B.3). The install parks on the held
-  # manifest AFTER the binary is published under its final name; a concurrent
-  # reader samples the published mode every 10ms for the whole park and must
-  # never see it non-executable — with mode-on-the-part-file (D2) the only
-  # observable states are 755 and absent.
-  case_publish_is_runnable() {
-    fresh_case publish-is-runnable
-    arm_sums_hold 1
-    : > "$scratch/modes"
-    fixture_install >"$scratch/pir-install.log" 2>&1 & first=$!
-    if ! wait_marker "$scratch/manifest-held"; then
-      touch "$scratch/release"
-      wait "$first" || true
-      cat "$scratch/pir-install.log"
-      fail_case publish-is-runnable "the install never parked on the held manifest"
-    fi
-    for i in {1..30}; do
-      if m=$(stat -c %a "$bin" 2>/dev/null); then
-        echo "$m" >> "$scratch/modes"
-      else
-        echo absent >> "$scratch/modes"
-      fi
-      sleep 0.01
-    done
-    touch "$scratch/release"
-    rc1=0; wait "$first" || rc1=$?
-    disarm_arms
-    if [ "$rc1" -ne 0 ]; then
-      cat "$scratch/pir-install.log"
-      fail_case publish-is-runnable "the install failed ($rc1)"
-    fi
-    if grep -qx 664 "$scratch/modes"; then
-      fail_case publish-is-runnable "a reader observed the published binary non-executable mid-install (modes seen: $(sort -u "$scratch/modes" | tr '\n' ' '))"
-    fi
-    if [ "$(grep -cv '^absent$' "$scratch/modes")" -eq 0 ]; then
-      fail_case publish-is-runnable "the reader never saw the published binary at all (modes: $(sort -u "$scratch/modes" | tr '\n' ' ')) — the case sampled nothing"
-    fi
-    echo "scan-tools self-test: case publish-is-runnable PASS (modes seen by the concurrent reader: $(sort -u "$scratch/modes" | tr '\n' ' '))"
-  }
-
-  # Named case: verify-under-lock (828b B.4). Same deterministic forcing as
-  # reader-outside-lock: the first caller parks mid-install (binary already
-  # published, manifest held), so the second caller commits cold and parks on
-  # the lock. A bad-manifest substitution is ARMED for the second sums
-  # request — and must NEVER fire: the second caller's re-check skip (D1)
-  # means no second download happens, so a lock-holding installer's failure
-  # can no longer destroy cache state the reader depends on. Assertions: both
-  # callers exit 0, exactly one sums request was served (the good one), the
-  # armed substitution never fired, every verification ran in-hold (D3) and
-  # the published binary is intact and runnable.
-  case_verify_under_lock() {
-    fresh_case verify-under-lock
-    arm_sums_hold 1
-    arm_sums_bad 2
-    fixture_main >"$scratch/vul-first.log" 2>&1 & first=$!
-    if ! wait_marker "$scratch/manifest-held"; then
-      touch "$scratch/release"
-      wait "$first" || true
-      cat "$scratch/vul-first.log"
-      fail_case verify-under-lock "the first install never parked on the held manifest"
-    fi
-    fixture_main >"$scratch/vul-second.log" 2>&1 & second=$!
-    # Release after the second caller has passed its ready check (see
-    # reader-outside-lock for why this grace cannot degrade the case
-    # silently).
-    sleep 0.5
-    touch "$scratch/release"
-    rc1=0; wait "$first" || rc1=$?
-    rc2=0; wait "$second" || rc2=$?
-    disarm_arms
-    if [ "$rc1" -ne 0 ]; then
-      cat "$scratch/vul-first.log"
-      fail_case verify-under-lock "the first caller failed ($rc1)"
-    fi
-    if [ "$rc2" -ne 0 ]; then
-      cat "$scratch/vul-second.log"
-      fail_case verify-under-lock "the second caller failed ($rc2)"
-    fi
-    if [ -f "$scratch/bad-served" ]; then
-      fail_case verify-under-lock "the substituted manifest was served ($(counts_in_case '^sums ') sums requests) — the second caller re-downloaded under the lock instead of skipping (D1), and its failure then mutated cache state under the first caller"
-    fi
-    if [ "$(counts_in_case '^binary binary')" != "1" ] || [ "$(counts_in_case '^sums ')" != "1" ]; then
-      fail_case verify-under-lock "requests in case: binary=$(counts_in_case '^binary binary') sums=$(counts_in_case '^sums ') (want 1/1) — the second caller re-downloaded (D1)"
-    fi
-    local probe_lines=0
-    [ -f "$scratch/hold-probe" ] && probe_lines=$(wc -l < "$scratch/hold-probe")
-    if [ "$probe_lines" -ne 2 ]; then
-      fail_case verify-under-lock "expected exactly 2 verifications (one per caller), recorded $probe_lines — the harness did not exercise the verification paths"
-    fi
-    if [ "$(sort -u "$scratch/hold-probe")" != "locked" ]; then
-      fail_case verify-under-lock "verifications ran outside the install hold ($(sort -u "$scratch/hold-probe" | tr '\n' ' ')) — the per-run verify must run inside the hold (D3)"
-    fi
-    if [ ! -x "$bin" ] || [ "$(shasum -a 256 "$bin" | awk '{print $1}')" != "$(cat "$scratch/expected")" ]; then
-      fail_case verify-under-lock "the published binary is missing, non-executable or does not match the expected hash — cache state was destroyed under the readers"
-    fi
-    echo "scan-tools self-test: case verify-under-lock PASS (armed substitution never served; both callers verified in-hold and ran; binary intact)"
   }
 
   # ---- the shared rules of the 828 r4 cases --------------------------------
@@ -1193,18 +1026,241 @@ PY
     echo "scan-tools self-test: cache root PASS (the fallback root lies under the self-test's scratch and holds no entry)"
   }
 
-  # Bare invocation (pregate) runs all four cases; named arguments run just
-  # those cases — the red/green evidence runs cite one case at a time.
-  if [ "$#" -gt 0 ]; then
-    for name in "$@"; do
-      "case_${name//-/_}"
+  # Named case: concurrent-installs (#828, retained). Two direct installers of
+  # the SAME pinned version that overlap download once. Per trial, with that
+  # trial's own markers and a cold cache: installer A is parked by the server
+  # on its manifest request, inside its hold; on that the case starts
+  # installer B, whose lock call is observed on the lock; on `b-contended` the
+  # case releases A. B re-checks under the lock (828b D1) and skips.
+  case_concurrent_installs() (
+    local c=concurrent-installs waited
+    fresh_case "$c"
+    use_queue_flock
+    for trial in {1..5}; do
+      export SCAN_TOOLS_DIR="$scratch/cache/concurrent-installs/trial-$trial"
+      bin="$(scan_tools_dir fixture)/fixture-1.0-linux-amd64"
+      mkdir -p "$(scan_tools_dir fixture)"
+      fixture_key="binary-$trial"
+      new_markers
+      disarm_arms
+      counts_base=$(lines_of "$scratch/counts")
+      arm_sums_hold 1
+      ( queue_caller=a; fixture_install ) > "$markers/a.log" 2>&1 & first=$!
+      if ! wait_marker "$scratch/manifest-held"; then
+        touch "$scratch/release"
+        wait "$first" || true
+        cat "$markers/a.log" >&2
+        tooling_fail "$c" "trial $trial: installer A never parked on its manifest request"
+      fi
+      : > "$markers/b-armed"
+      ( queue_caller=b; fixture_install ) > "$markers/b.log" 2>&1 & second=$!
+      waited=0; wait_marker "$markers/b-contended" || waited=$?
+      touch "$scratch/release"   # concurrent-installs: release A on b-contended
+      rc1=0; wait "$first" || rc1=$?
+      rc2=0; wait "$second" || rc2=$?
+      hold_expired_check "$c" "trial $trial: "
+      queue_check "$c" b "$waited" "trial $trial: "
+      if [ "$rc1" -ne 0 ] || [ "$rc2" -ne 0 ]; then
+        cat "$markers/a.log" "$markers/b.log" >&2
+        fail_case "$c" "trial $trial: the installers exited $rc1 and $rc2, not 0 and 0"
+      fi
+      [ "$(counts_in_case "^binary binary-$trial\$")/$(counts_in_case '^sums ')" = "1/1" ] || fail_case "$c" "trial $trial: requests binary=$(counts_in_case "^binary binary-$trial\$") sums=$(counts_in_case '^sums '), want 1/1 — the second install re-downloaded under the lock instead of skipping (D1)"
+      grep -q '^a probe=[a-z-]* result=cold$' "$markers/recheck.log" 2>/dev/null || fail_case "$c" "trial $trial: no re-check line of A finding the cache cold ($(tr '\n' ';' < "$markers/recheck.log" 2>/dev/null))"
+      grep -q '^b probe=[a-z-]* result=cached$' "$markers/recheck.log" 2>/dev/null || fail_case "$c" "trial $trial: no re-check line of B finding the cache published ($(tr '\n' ';' < "$markers/recheck.log" 2>/dev/null))"
+      if [ "$(shasum -a 256 "$bin" | awk '{print $1}')" != "$(cat "$scratch/expected")" ]; then
+        fail_case "$c" "trial $trial: the published binary does not match the expected hash"
+      fi
+      disarm_arms
+      echo "scan-tools self-test: case $c trial $trial PASS (B queued on A's hold, re-checked under it and skipped; one download; both exited 0)"
     done
+  )
+
+  # Named case: reader-outside-lock (828b B.2, rewritten 828 r4). (1) The
+  # installer's re-check is made inside the installer's own hold: phase 1 has
+  # ONE caller, so a `locked` probe at the re-check can only be its own hold.
+  # (2) A caller that already decided to install, then queued behind another
+  # installer, re-checks after it and skips; execution needs no lock.
+  case_reader_outside_lock() (
+    local c=reader-outside-lock rc line waited
+    fresh_case "$c"
+    use_queue_flock
+    rc=0; fixture_install > "$markers/setup.log" 2>&1 || rc=$?
+    if [ "$rc" -ne 0 ]; then
+      cat "$markers/setup.log" >&2
+      tooling_fail "$c" "setup: the cold install exited $rc"
+    fi
+    # Phase 1 — one caller, a warm cache, a direct install with no hooks.
+    probe_preflight "$c" "phase 1"
+    rm -f "${markers:?}/recheck.log"
+    counts_base=$(lines_of "$scratch/counts")
+    rc=0; ( queue_caller=p1; fixture_install ) > "$markers/p1.log" 2>&1 || rc=$?
+    [ "$rc" -eq 0 ] || { cat "$markers/p1.log" >&2; fail_case "$c" "phase 1: the install exited $rc"; }
+    [ "$(lines_of "$markers/recheck.log")" -eq 1 ] || fail_case "$c" "phase 1: $(lines_of "$markers/recheck.log") re-check lines, not one — the installer made no re-check under its lock"
+    line=$(cat "$markers/recheck.log")
+    case "$line" in
+      *probe-error*) tooling_fail "$c" "phase 1: hold probe error — $line" ;;
+    esac
+    [ "${line#p1 probe=}" != "$line" ] || tooling_fail "$c" "phase 1: the re-check line '$line' is not the caller's"
+    line="${line#p1 probe=}"
+    [ "${line%% *}" = locked ] || fail_case "$c" "phase 1: the re-check's probe line is '${line%% *}', not 'locked' — the installer's re-check ran outside its own hold"
+    [ "${line#* }" = result=cached ] || fail_case "$c" "phase 1: the re-check found '${line#* }', not the warm cache"
+    [ "$(counts_in_case '^binary ')/$(counts_in_case '^sums ')" = "0/0" ] || fail_case "$c" "phase 1: requests binary=$(counts_in_case '^binary ') sums=$(counts_in_case '^sums '), want 0/0"
+
+    # Phase 2 — two callers, an empty cache.
+    rm -f "${bin:?}" "${bin:?}.sums" "${markers:?}/recheck.log" "${markers:?}/installs"
+    counts_base=$(lines_of "$scratch/counts")
+    disarm_arms
+    arm_sums_hold 1
+    b_install() {   # B's installer: after B's ready check released its lock
+      echo b >> "$markers/installs"
+      : > "$markers/b-at-install"
+      : > "$markers/b-armed"
+      wait_marker "$markers/a-parked" || return 93
+      fixture_install "$@"
+    }
+    ( queue_caller=b; ready_call fixture_ready b_install fixture_verify_run && { echo b >> "$markers/execs"; "$bin" >/dev/null 2>&1; } ) > "$markers/b.log" 2>&1 & second=$!
+    if ! wait_marker "$markers/b-at-install"; then
+      wait "$second" || true
+      cat "$markers/b.log" >&2
+      tooling_fail "$c" "phase 2: caller B never reached its installer"
+    fi
+    ( queue_caller=a; fixture_main ) > "$markers/a.log" 2>&1 & first=$!
+    if ! wait_marker "$scratch/manifest-held"; then
+      touch "$scratch/release"
+      : > "$markers/a-parked"
+      wait "$first" || true
+      wait "$second" || true
+      cat "$markers/a.log" >&2
+      tooling_fail "$c" "phase 2: caller A never parked on its manifest request"
+    fi
+    : > "$markers/a-parked"
+    waited=0; wait_marker "$markers/b-contended" || waited=$?
+    touch "$scratch/release"   # reader-outside-lock: release A on b-contended
+    rc1=0; wait "$first" || rc1=$?
+    rc2=0; wait "$second" || rc2=$?
+    hold_expired_check "$c" "phase 2: "
+    queue_check "$c" b "$waited" "phase 2: "
+    [ "$(cat "$markers/installs" 2>/dev/null)" = b ] || fail_case "$c" "phase 2: B's installer was entered $(lines_of "$markers/installs") times, not once"
+    [ "$(grep -c '^b ' "$markers/recheck.log" 2>/dev/null || true)" = 1 ] || fail_case "$c" "phase 2: B logged $(grep -c '^b ' "$markers/recheck.log" 2>/dev/null || true) re-check lines, not one"
+    grep -q '^b probe=[a-z-]* result=cached$' "$markers/recheck.log" || fail_case "$c" "phase 2: B's re-check did not find the published cache ($(grep '^b ' "$markers/recheck.log"))"
+    [ "$(counts_in_case '^binary ')/$(counts_in_case '^sums ')" = "1/1" ] || fail_case "$c" "phase 2: requests binary=$(counts_in_case '^binary ') sums=$(counts_in_case '^sums '), want 1/1 — B re-downloaded under the lock instead of skipping (D1)"
+    if [ "$rc1" -ne 0 ] || [ "$rc2" -ne 0 ]; then
+      cat "$markers/a.log" "$markers/b.log" >&2
+      fail_case "$c" "phase 2: the callers exited $rc1 (A) and $rc2 (B), not 0 and 0"
+    fi
+    mode=$(stat -c %a "$bin")
+    [ "$mode" = 755 ] || fail_case "$c" "phase 2: the published mode is $mode, not 755"
+    [ "$(lines_of "$markers/execs")" -eq 1 ] || fail_case "$c" "phase 2: B's execution did not run"
+    disarm_arms
+    echo "scan-tools self-test: case $c PASS (phase 1: the installer's re-check held its own lock; phase 2: B queued, re-checked after A and skipped; one download; both executions exited 0)"
+  )
+
+  # Named case: publish-is-runnable (828b B.3, a smoke case). The install
+  # parks on the held manifest AFTER the binary is published under its final
+  # name; a concurrent reader samples the published mode every 10 ms for the
+  # park. It cannot see a window under 10 ms: the proof at the rename is
+  # publish-stops-at-rename. Only 755 and absent may ever be seen.
+  case_publish_is_runnable() (
+    local c=publish-is-runnable modes
+    umask 022
+    fresh_case "$c"
+    arm_sums_hold 1
+    modes="$markers/modes"
+    : > "$modes"
+    fixture_install > "$markers/install.log" 2>&1 & first=$!
+    if ! wait_marker "$scratch/manifest-held"; then
+      touch "$scratch/release"
+      wait "$first" || true
+      cat "$markers/install.log" >&2
+      tooling_fail "$c" "the install never parked on the held manifest"
+    fi
+    for i in {1..30}; do
+      if m=$(stat -c %a "$bin" 2>/dev/null); then
+        echo "$m" >> "$modes"
+      else
+        echo absent >> "$modes"
+      fi
+      sleep 0.01
+    done
+    touch "$scratch/release"   # publish-is-runnable: release after the sampling
+    rc1=0; wait "$first" || rc1=$?
+    hold_expired_check "$c" ""
+    disarm_arms
+    if [ "$rc1" -ne 0 ]; then
+      cat "$markers/install.log" >&2
+      fail_case "$c" "the install failed ($rc1)"
+    fi
+    if grep -qvxE '755|absent' "$modes"; then
+      fail_case "$c" "a reader observed the published binary with a mode other than 755 mid-install (modes seen: $(sort -u "$modes" | tr '\n' ' '))"
+    fi
+    grep -qx 755 "$modes" || fail_case "$c" "the reader never saw the published binary at mode 755 (modes: $(sort -u "$modes" | tr '\n' ' ')) — the case sampled nothing"
+    echo "scan-tools self-test: case $c PASS (modes seen by the concurrent reader: $(sort -u "$modes" | tr '\n' ' '))"
+  )
+
+  # Named case: verify-under-lock (828b B.4, rewritten 828 r4). A ready call
+  # that arrives while an installer holds the lock waits, verifies after it,
+  # and never downloads again. A parks on the manifest inside its install
+  # hold; B's ready call makes its first lock call, observed on the lock; on
+  # `b-contended` the case releases A. A bad manifest is ARMED for a second
+  # manifest request and must never be served.
+  case_verify_under_lock() (
+    local c=verify-under-lock waited
+    fresh_case "$c"
+    use_queue_flock
+    arm_sums_hold 1
+    arm_sums_bad 2
+    b_verify() {   # B's verification, recording whether A had been released
+      if [ -f "$scratch/release" ]; then echo after; else echo before; fi >> "$markers/b-verify"
+      fixture_verify_run
+    }
+    ( queue_caller=a; fixture_main ) > "$markers/a.log" 2>&1 & first=$!
+    if ! wait_marker "$scratch/manifest-held"; then
+      touch "$scratch/release"
+      wait "$first" || true
+      cat "$markers/a.log" >&2
+      tooling_fail "$c" "the first install never parked on the held manifest"
+    fi
+    : > "$markers/b-armed"
+    ( queue_caller=b; ready_call fixture_ready entered_install b_verify && { echo b >> "$markers/execs"; "$bin" >/dev/null 2>&1; } ) > "$markers/b.log" 2>&1 & second=$!
+    waited=0; wait_marker "$markers/b-contended" || waited=$?
+    touch "$scratch/release"   # verify-under-lock: release A on b-contended
+    rc1=0; wait "$first" || rc1=$?
+    rc2=0; wait "$second" || rc2=$?
+    hold_expired_check "$c" ""
+    queue_check "$c" b "$waited" ""
+    [ "$(lines_of "$markers/installs")" -eq 0 ] || fail_case "$c" "B's installer was entered — B's ready call did not verify the published cache under the lock"
+    if [ -f "$scratch/bad-served" ]; then
+      fail_case "$c" "the substituted manifest was served ($(counts_in_case '^sums ') sums requests) — a second download happened under the lock"
+    fi
+    disarm_arms
+    [ "$(counts_in_case '^binary ')/$(counts_in_case '^sums ')" = "1/1" ] || fail_case "$c" "requests binary=$(counts_in_case '^binary ') sums=$(counts_in_case '^sums '), want 1/1 — B downloaded again"
+    [ "$(cat "$markers/b-verify" 2>/dev/null)" = after ] || fail_case "$c" "B's verification did not run exactly once after the release ($(tr '\n' ';' < "$markers/b-verify" 2>/dev/null))"
+    if [ "$rc1" -ne 0 ] || [ "$rc2" -ne 0 ]; then
+      cat "$markers/a.log" "$markers/b.log" >&2
+      fail_case "$c" "the callers exited $rc1 (A) and $rc2 (B), not 0 and 0"
+    fi
+    if [ ! -x "$bin" ] || [ "$(shasum -a 256 "$bin" | awk '{print $1}')" != "$(cat "$scratch/expected")" ]; then
+      fail_case "$c" "the published binary is missing, non-executable or does not match the expected hash"
+    fi
+    rc1=0; "$bin" >/dev/null 2>&1 || rc1=$?
+    [ "$rc1" -eq 0 ] || fail_case "$c" "the binary exited $rc1"
+    echo "scan-tools self-test: case $c PASS (B queued on A's hold, verified after the release without installing; the armed substitution never served; binary intact and runs)"
+  )
+
+  # The bare invocation (`./scripts/pregate.sh --self-test`) runs all seven
+  # cases; named arguments run just those cases. The cache-root assertion runs
+  # after the cases in both forms, and the last line counts what THIS
+  # invocation ran (a case that fails exits before it).
+  local -a run_cases
+  if [ "$#" -gt 0 ]; then
+    run_cases=("$@")
   else
-    case_concurrent_installs
-    case_reader_outside_lock
-    case_publish_is_runnable
-    case_verify_under_lock
+    run_cases=(concurrent-installs reader-outside-lock publish-is-runnable verify-under-lock
+      publish-stops-at-rename warm-ready-holds-lock sidecar-names-published-file)
   fi
+  for name in "${run_cases[@]}"; do
+    "case_${name//-/_}"
+  done
   cache_root_check
-  echo 'scan-tools self-test: 4/4 cases PASS'
+  echo "scan-tools self-test: ${#run_cases[@]}/${#run_cases[@]} cases PASS"
 )
