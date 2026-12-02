@@ -1302,7 +1302,8 @@ endpoints are specified in [REST API §18](rest-api.md#18-promotion-endpoints-re
 The wire inventory ([REST API §18.1](rest-api.md#181-promotion-inventory)) obeys the same released-pointer rule for all five families, omitting draft-pointer and never-released objects (#575).
 
 **APIs in a batch (#786, minimal preservation; owner ruling 2026-11-08).** The wire is unchanged: the sender reads each
-API's CURRENT API version (pipeline name, timeout, description) and key bindings still travel by name. The receiver
+API's CURRENT API version (pipeline name, timeout, description). No key binding or grant travels (#1153): who may call
+an API is decided on each server, by its own bindings ([REST API §18.2](rest-api.md#182-promotion-push)). The receiver
 creates an absent API through a receiver-only import whose v1 pins the receiver's CURRENT version of that pipeline at
 receive time — RELEASED when that version is, DRAFT otherwise — so an API serves at the target exactly when it would
 have before #786. A pipeline with no CURRENT refuses the batch (`endpoint.pipeline_not_released`). Promotion of exact
@@ -1716,6 +1717,7 @@ re-opening it.
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-02 | v1.42 | #1153 promotion keys leave the wire | **§10.2:** no key binding or grant travels in a batch; who may call an API is decided on each server (promotion-tree-walk D5, R9). |
 | 2026-12-01 | v1.41 | #1152 promotion chain | **§10.1:** a receiver may itself be a sender. Only the receiver's authoring is restricted, never the sender's (owner ruling 2026-11-28: the sender is never required to author), so a chain is each server configured with the next as its one target. `PromotionChainE2eTest` proves dev → uat → prod with uat's authoring off. |
 | 2026-11-12 | v1.40 | #876 shared release dialog, alias flip | **§5.3:** `LegacyReleaseAlias.LEGACY_ALIAS_WITHOUT_PLAN_ADMITTED` is `false`: a bare `release_pinned_templates` (pipeline, parameter set, visualization) or `release_pinned_visualizations` (dashboard) without a plan — REST or dialog — is `428 <family>.release.plan_required` and nothing flips; the five release dialogs (pipeline, template, parameter set — its first one — visualization, dashboard) render the one release plan (each DRAFT dependency its own checked `include_dependencies` box, the plan's `tree_hash`, datasource prerequisites as text) and post it; a dialog POST without `tree_hash` is the same 428. A release with neither the alias nor a plan is unchanged (the root alone). §3.5 (D61) and the §13 test list say so. The dialogs' plan also carries a DRAFT pipeline row's own optional `check_overrides` entry. |
 | 2026-11-11 | v1.39 | #877 G7 incoming queries | **§3.5.3:** a template version's `imports[i]` is a fourth reverse arrow into templates — the discard, the draft purges, the entity purge, the pipeline purge's exclusive-draft offer and MCP `templates_purge_draft` refuse `template.in_use` with `referencing_templates` (LIVE importers for the exact question, every stored version of an importer that keeps a live version for the ANY one). The `template.in_use` echo narrows uniformly by the caller's view (`pins_hidden`). The adoption table: every reverse-arrow caller is an adapter over `findIncoming` or shares the native bounded query, except the exclusive-draft offer's candidate scan and the two RELEASED-version discard statements (#913). A pipeline release always runs through the release coordinator; the native release path is retired (§5.3 is unchanged in behavior). |

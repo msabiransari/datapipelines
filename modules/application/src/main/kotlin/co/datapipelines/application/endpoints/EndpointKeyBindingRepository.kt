@@ -22,7 +22,7 @@ import java.util.UUID
  * A binding row records the workspace it was written in, and its key carries its own. Before #1111 the by-name bind
  * resolved the caller's key across every workspace they own, so a row could pair a key with ANOTHER workspace. Such a
  * row is preserved for an operator to inspect (docs/metadata-db.md §4.14, mismatched binding rows), but the
- * authorization reads — [findByPrefixes], [findMutationGrantsByKey] — and the promotion/tree read [findByWorkspace]
+ * authorization reads — [findByPrefixes], [findMutationGrantsByKey] — and the tree read [findByWorkspace]
  * exclude it IN SQL (`VALID_KEY_WORKSPACE`): it neither decides nor shadows a node, and the nearest legitimate
  * ancestor decides again.
  */
@@ -61,12 +61,12 @@ class EndpointKeyBindingRepository(
     }
 
     /**
-     * Every binding of ONE workspace — what its tree screen and its promotion batch may see.
+     * Every binding of ONE workspace — what its tree screen may see. Promotion reads no binding (#1153).
      *
      * The same D11 rule as [findByPrefixes] (#199): the predicate is in the query, so a
      * neighbour's row bound at an equal node — legal, since only the exact `path_pattern` +
      * `method` is globally unique (V65) while path trees may overlap — never reaches a reader
-     * that would carry its key name into another workspace's batch.
+     * of another workspace.
      *
      * There is deliberately no unscoped read of this table any more: the `findAll()` this
      * replaced was filtered after the fetch by two readers and not at all by a third (#199),
@@ -118,8 +118,8 @@ class EndpointKeyBindingRepository(
      * Records one grant — a GET binding at a tree node, or a mutation grant naming its entity.
      *
      * Idempotent by `ON CONFLICT DO NOTHING` on the full grant key `(path_prefix, api_key_id,
-     * method)` (V65): recording the same grant twice is the same state, and a promotion batch
-     * that re-pushes an unchanged binding must not fail on it. The [EndpointKeyBinding] shape
+     * method)` (V65): recording the same grant twice is the same state, so an administrator who
+     * binds an existing grant again does not fail on it. The [EndpointKeyBinding] shape
      * rule — GET rows carry no entity, mutation rows must — is the caller's to satisfy; the
      * table's CHECK is the backstop.
      */

@@ -4,7 +4,6 @@ import ch.qos.logback.classic.Level
 import ch.qos.logback.classic.Logger
 import ch.qos.logback.classic.spi.ILoggingEvent
 import ch.qos.logback.core.read.ListAppender
-import co.datapipelines.application.endpoints.EndpointKeyBindingRepository
 import co.datapipelines.application.endpoints.EndpointRow
 import co.datapipelines.application.endpoints.PublishedEndpointRepository
 import co.datapipelines.pipeline.PipelineRecord
@@ -35,8 +34,7 @@ import java.util.UUID
 class EndpointPromotionLegacyOmissionTest {
     private val endpoints = mockk<PublishedEndpointRepository>()
     private val pipelines = mockk<PipelineRepository>()
-    private val bindings = mockk<EndpointKeyBindingRepository> { every { findByWorkspace(WORKSPACE_ID) } returns emptyList() }
-    private val promotion = EndpointPromotion(mockk(), mockk(), mockk(), endpoints, bindings, mockk(), pipelines, mockk())
+    private val promotion = EndpointPromotion(mockk(), mockk(), endpoints, pipelines, mockk())
 
     private val logger = LoggerFactory.getLogger(EndpointPromotion::class.java) as Logger
 
