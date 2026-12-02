@@ -196,9 +196,10 @@ class PromotionReceiveStepShapeTest {
     @Test
     fun `row 8 - an entry without a non-empty string id answers identity_missing with its path, before row 9`() {
         val noIdNoVersion = mapper.createObjectNode().apply { putArray("pins") }
+        // An entry valid but for its id comes first: with row 8 gone it is the case that answers another code.
         listOf<JsonNode>(
-            noIdNoVersion,
             entry(A, 1).put("id", ""),
+            noIdNoVersion,
             entry(A, 1).put("id", 7),
             mapper.createArrayNode(),
         ).forEach { bad ->
