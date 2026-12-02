@@ -1,6 +1,6 @@
 # UI Screens Inventory
 
-**Status:** v1.245
+**Status:** v1.246
 **Owner:** datapipelines.co core
 **Depends on:** [Pipeline Editor](pipeline-editor.md), [Design System](pipeline-editor.md#34-design-system-acmedesign-tokens), [REST API](rest-api.md), [Auth & Security](auth.md), [Templates](templates.md), [Configuration Reference](configuration.md)
 **Last updated:** 2026-11-22
@@ -2017,6 +2017,28 @@ promotes both families to uat, version and hash equal, read from uat's database)
 dark screens; the reader arm with no input anywhere — against a stub target, the browser harness
 boots one app).
 
+**#791 — the lake toasts.** The bin renders exactly ONE of three states. `error` present → the
+danger toast of its code and nothing else, even when `ok` is also present. `ok` alone → today's
+success toast, unchanged. `ok` with `lake_warnings` → ONE toast of the `warning` variant, title
+"Promoted with warnings", and no success toast: today's counts sentence, then "`<lake_warnings>`
+lake table name(s) resolve to a different table on the target: `<samples joined by "; ">`. This
+deployment's log lists `<lake_warnings_listed>` of them (pipeline.promotion.lake_warnings)." — the
+page never calls the log complete (51 differences: it says 51, and that the log lists 50), and
+without `lake_warnings_listed` (a typed URL) the sentence about the log is not rendered. The
+redirect appends `&lake_warnings=<total>&lake_warnings_listed=<rows in the reply>` and one
+`&lake_warning=<sample>` for each of the reply's first three rows only when the target reported a
+total above 0 — otherwise the redirect is byte for byte the earlier one. A sample is
+`<written> in <name> v<version>: <sender> here, <target> on the target` (dotted parts), ISO control
+characters replaced by a space, cut to 200 characters, percent-encoded as a UTF-8 query value. Every
+parameter is untrusted text rendered through the partial's `th:text`, never arithmetic. A new danger
+case `lake_table_unavailable` ("Nothing was promoted — the target cannot serve a lake table these
+objects read: the table is not registered there, or its name is written without a namespace and
+cannot be resolved there…") ends the silence that refusal had on this page. The sender logs one line
+`event=pipeline.promotion.lake_warnings` carrying the reply's rows as one JSON string. Guards:
+`PromotionUiControllerTest` (the redirect strings), `PromotionTransferBrowserTest` (the warning
+toast with 51 differences and a `<b>` name shown as text, light and dark; the danger toast; a reply
+without the member shows the success toast).
+
 **178 — the listing IS the lens.** The plan this page renders is `PromotableView`, the same
 computation every other read a promoter makes narrows by ([Auth §11A.1](auth.md#11a1-the-404-rule),
 [Versioning §10.2](versioning.md#102-the-listing-rule-what-the-ui-shows)): what is listed here is
@@ -3244,6 +3266,7 @@ reachability gap this round left open and the one-line fix it needs.
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-01 | v1.246 | #791 promotion lake warnings | **§4.17:** the promotion page's toast bin renders one of three states — the error's danger toast alone, the success toast, or a `warning` toast "Promoted with warnings" naming the exact count of lake table names that resolve to a different table on the target, up to three samples and how many the log lists; a new danger toast for `lake_table_unavailable`. The success redirect gains `lake_warnings`, `lake_warnings_listed` and up to three `lake_warning` samples only when the target reported a difference. Tests: `PromotionUiControllerTest`, `PromotionTransferBrowserTest`. |
 | 2026-11-22 | v1.245 | 1043 (#1043, runtime capture) | New **§4.18c** the API versions page's Runtime capture card (administrators, mutation routes only: disabled/active, remaining time, optional exact correlation UUID, start, stop by window id, the personal-data warning, recent windows with their captured executions) and **§4.18d** the captured execution diagnostic view (escaped text values, omission chips, capture status, no-store, audited). |
 | 2026-11-22 | v1.244 | 1040 (#1040, authoring published mutations) | **§4.18b:** the versions page names its route's method; the version card shows the selected version's request-body mode and reading transformers; the key list is labelled by method; the draft dialog shows the method as fixed and each option's body. **§4.19:** method grants on the Keys page (one checkbox per POST/PUT/DELETE route, offered-only delta on `api_key.bind`); the create and delete redraws fill the same pickers as the page. No route or permission added. |
 | 2026-11-15 | v1.243 | 990 (#990, js-rendered F6) | **§4.21, §4.22, §4.24** the JS rows: the chart interaction layer `datapipelines-chart-interactions.js` loads directly before the chart adapter (dashboards §6.3). |

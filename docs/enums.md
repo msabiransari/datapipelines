@@ -1,6 +1,6 @@
 # Enumerations Reference
 
-**Status:** v1.78 (living document — updated as enums evolve)
+**Status:** v1.79 (living document — updated as enums evolve)
 **Owner:** datapipelines.co core
 **Purpose:** Single source of truth for every enum value used across the system. Prevents spelling drift across specs and across the codebase.
 
@@ -453,7 +453,7 @@ Pre-created and fixed: the three member roles are the ONLY roles an `mcp` key ca
 | Value | Trigger |
 |---|---|
 | `auth.promotion.rejected` | A request on `/api/v1/promotion/**` was refused by the peer-credential gate — wrong key, missing key, or no key configured on this receiver. `details` carries the path and a `reason` of `key_mismatch` or `no_key_configured`; it never carries the credential ([Versioning §10.6](versioning.md#106-the-promotion-peer-credential--a-shared-server-key-ratified-2026-09-01)) |
-| `auth.promotion.accepted` | A promotion batch was applied by the receiver, in one transaction. The rejected/accepted pair is the promotion CHANNEL's two outcomes, which is why both sit in the auth domain beside the credential that gates them. `details` carries `source_env` (the sender's `deployment.name`), `key_fingerprint` (a truncated SHA-256 of the key presented, never the key), the target workspace, and the template/pipeline counts. The actor is the system service account every promoted row is stamped with ([Auth §4.5](auth.md#45-the-system-service-account-r7)) |
+| `auth.promotion.accepted` | A promotion batch was applied by the receiver, in one transaction. The rejected/accepted pair is the promotion CHANNEL's two outcomes, which is why both sit in the auth domain beside the credential that gates them. `details` carries `source_env` (the sender's `deployment.name`), `key_fingerprint` (a truncated SHA-256 of the key presented, never the key), the target workspace, the template/pipeline counts, and (#791) `lake_compared` (whether the sender's lake resolutions were compared) and `lake_warnings` (how many positions resolve to a different table here; never a row of either list). The actor is the system service account every promoted row is stamped with ([Auth §4.5](auth.md#45-the-system-service-account-r7)) |
 
 **MCP audit events** (same `audit_log` table, defined in [MCP §14](mcp-server.md#14-audit)):
 
@@ -1442,6 +1442,7 @@ The `floor` of a cleanup part's `parts_json` entry and of `lake.cleanup.stopped`
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-01 | v1.79 | #791 promotion lake check | `auth.promotion.accepted`: `details` gains `lake_compared` and `lake_warnings`. |
 | 2026-11-27 | v1.78 | 1077 (#1077) | Radar: category spokes, shared radial scale, polygons and selected-point cards. |
 | 2026-11-27 | v1.77 | 1076 (#1076) | Sparkline: one measure, bare frame, last-value fit and selected-point card. |
 | 2026-11-27 | v1.76 | 1071 (#1071) | **§63:** Add histogram with a quantitative position, fieldless count and optional series. |
