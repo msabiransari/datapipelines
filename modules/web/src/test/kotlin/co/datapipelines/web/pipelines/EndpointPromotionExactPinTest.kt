@@ -55,20 +55,15 @@ class EndpointPromotionExactPinTest {
 
     private val promotion = EndpointPromotion(publishing, importer, endpoints, pipelines, pins)
 
+    // #523 — the receiver saves one STEP of the five level-1 families; an endpoints arm answers before any family is
+    // reached (§A rows 3 and 7), so the families are a STRICT double: touching one would throw.
     private val service =
         PromotionReceiveService(
             inventory,
-            mockk<PipelineImportService>(relaxed = true),
-            mockk<co.datapipelines.web.templates.TemplateImportService>(relaxed = true),
+            mockk<PromotionStepFamilies>(),
             mockk(relaxed = true),
             TransactionTemplate(mockk(relaxed = true)),
             false,
-            promotion,
-            mockk(relaxed = true),
-            mockk<co.datapipelines.web.parameters.ParameterSetPromotion>(),
-            mockk<co.datapipelines.web.visualizations.VisualizationPromotion>(),
-            mockk<co.datapipelines.web.visualizations.DashboardPromotion>(),
-            co.datapipelines.visualization.VisualizationConfig(),
         )
 
     // ---------------------------------------------------------------------------------------
@@ -152,11 +147,26 @@ class EndpointPromotionExactPinTest {
     // Receiver
     // ---------------------------------------------------------------------------------------
 
+    /**
+     * #523 — `apply` no longer imports an endpoint (O10 removes the caller, not the code): the body without `run_id` is an
+     * old sender's (row 3), with one it is a level-2 step (row 7); the endpoint importer is not reached either way. The
+     * import assertion this case made is kept on the collaborator `apply` used to call, [EndpointPromotion.apply].
+     */
     @Test
     fun `an exact method entry is imported on the sender's pin`() {
         stubReceiver()
 
-        service.apply(batch(exactEntry()), peer)
+        val outdated = shouldThrow<co.datapipelines.web.api.ApiException> { service.apply(batch(exactEntry()), peer) }
+        val unsupported =
+            shouldThrow<co.datapipelines.web.api.ApiException> { service.apply(batch(exactEntry()).copy(runId = RUN_ID), peer) }
+        assertSoftly {
+            outdated.code shouldBe PipelineErrorCodes.Versioning.PROMOTION_SENDER_OUTDATED
+            unsupported.code shouldBe PipelineErrorCodes.Versioning.PROMOTION_STEPS_UNSUPPORTED
+        }
+        verify(exactly = 0) { importer.importExact(any(), any(), any(), any(), any()) }
+        verify(exactly = 0) { inventory.contextFor(any()) }
+
+        promotion.apply(exactEntry(), promoter)
 
         verify(exactly = 1) {
             importer.importExact(
@@ -171,6 +181,10 @@ class EndpointPromotionExactPinTest {
         verify(exactly = 0) { importer.importPromoted(any(), any(), any(), any(), any(), any()) }
     }
 
+    /**
+     * #523 — through `apply` each body answers row 3 or row 7 and nothing is imported; the refusal this case asserted is
+     * kept on [EndpointPromotion.refuseIfMethodUnsupported], called directly with the same entries.
+     */
     @Test
     fun `a method entry that cannot be imported exactly refuses the whole batch before anything is imported`() {
         stubReceiver()
@@ -183,11 +197,18 @@ class EndpointPromotionExactPinTest {
             )
 
         broken.forEach { entry ->
-            val refused = shouldThrow<DatapipelinesException> { service.apply(batch(validGetEntry(), entry), peer) }
+            val outdated = shouldThrow<co.datapipelines.web.api.ApiException> { service.apply(batch(validGetEntry(), entry), peer) }
+            outdated.code shouldBe PipelineErrorCodes.Versioning.PROMOTION_SENDER_OUTDATED
+            val unsupported =
+                shouldThrow<co.datapipelines.web.api.ApiException> {
+                    service.apply(batch(validGetEntry(), entry).copy(runId = RUN_ID), peer)
+                }
+            unsupported.code shouldBe PipelineErrorCodes.Versioning.PROMOTION_STEPS_UNSUPPORTED
+
+            val refused = shouldThrow<DatapipelinesException> { promotion.refuseIfMethodUnsupported(listOf(validGetEntry(), entry)) }
             refused.code shouldBe PipelineErrorCodes.Endpoint.PROMOTION_METHOD_UNSUPPORTED
             refused.details["unsupported_routes"] shouldBe listOf(mapOf("path" to "/lending/v1/applications"))
         }
-        // The valid GET entry beside each broken one never landed either: the refusal is whole.
         verify(exactly = 0) { importer.importExact(any(), any(), any(), any(), any()) }
         verify(exactly = 0) { importer.importPromoted(any(), any(), any(), any(), any(), any()) }
     }
@@ -235,6 +256,9 @@ class EndpointPromotionExactPinTest {
             keyRole = KeyRole.PROMOTION_RECEIVER,
         )
 
+    /** The principal the receiver handed [EndpointPromotion.apply] before #523: the peer, stamped with the workspace. */
+    private val promoter = peer.copy(workspaceName = WORKSPACE_NAME, workspace = WorkspaceContext(WORKSPACE_ID, WORKSPACE_NAME))
+
     private fun published(
         path: String,
         method: EndpointMethod,
@@ -269,5 +293,6 @@ class EndpointPromotionExactPinTest {
         val ACTOR: UUID = UUID.fromString("00000000-0000-0000-0000-0000000000aa")
         const val WORKSPACE_NAME = "default"
         const val PIPELINE = "lending/applications"
+        const val RUN_ID = "0b6c2f4e-1d3a-4c5b-8e7f-9a0b1c2d3e4f"
     }
 }
