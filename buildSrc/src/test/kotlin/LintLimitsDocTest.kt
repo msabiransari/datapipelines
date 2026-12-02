@@ -1,14 +1,20 @@
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.DynamicTest
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.TestFactory
 import java.io.File
 
 /**
  * #1147 — the lint's limits are written where a lane reads them before it writes code: the table of
  * `DEVELOPMENT.md` §10.0 and the short list of `AGENTS.md`'s section "Lint before the lane check". This
  * test keeps both from going stale silently:
- *  - every numeric setting of `config/detekt/detekt.yml` (`threshold`, `functionThreshold`,
- *    `constructorThreshold`, `thresholdIn*`, `maxLineLength`, `max`) is a row of the table with the same number;
+ *  - every limit of `config/detekt/detekt.yml` — a `key: <integer>` under a rule under a ruleset, whatever
+ *    the key is called — is a row of the table with the same number;
+ *  - every other line of that file that still holds a digit after its comment is dropped is red, unless its
+ *    path is in [ALLOWED] with a reason: a number written in a shape [LimitsReader] does not read (quoted,
+ *    in braces, through an anchor, on the next line) is refused, never skipped. The reader's own rows are
+ *    the factory test below;
  *  - every row whose source says `detekt.yml` names a setting the file has, and no row sourced from the
  *    default names one the file overrides;
  *  - the detekt and ktlint versions the table names are the pinned ones. The default-sourced rows were read
@@ -53,15 +59,106 @@ class LintLimitsDocTest {
             .drop(1)
             .takeWhile { !it.startsWith("## ") && !it.startsWith("### ") }
 
-    private fun settings(): List<Setting> {
-        var rule: String? = null
-        return read(DETEKT_CONFIG).lines().mapNotNull { line ->
-            RULE_LINE.matchEntire(line)?.let { rule = it.groupValues[1] }
-            val setting = SETTING_LINE.matchEntire(line)
-            val owner = rule
-            if (setting != null && owner != null) Setting(owner, setting.groupValues[1], setting.groupValues[2].toInt()) else null
+    /** What [LimitsReader] found: the limits it read, the lines it refused, and the [ALLOWED] paths a line used. */
+    private data class Reading(
+        val settings: List<Setting>,
+        val problems: List<String>,
+        val allowedUsed: Set<String>,
+    )
+
+    /**
+     * The reader of `detekt.yml`'s limits. Not a YAML parser, and safe because it refuses what it cannot read:
+     *  - a `#` at the start of a line or after a blank, outside a quoted scalar, starts a comment (dropped first);
+     *  - structure is relative indentation: a key line closes every open mapping indented as deep as it or
+     *    deeper, and a key line with no value opens one; any other line (a list item) closes nothing;
+     *  - a limit is `key: <integer>` (no quotes, sign only `-`, no leading zero) with exactly a ruleset and a
+     *    rule (a capitalised name) open, for any key name;
+     *  - any other line that holds a digit is a problem unless its dotted path is in [allowed];
+     *  - a ruleset, a rule or a rule's key read a second time is a problem: parsers disagree on which one wins.
+     */
+    private class LimitsReader(
+        private val allowed: Set<String>,
+    ) {
+        private val open = ArrayDeque<Pair<Int, String>>()
+        private val seen = mutableSetOf<String>()
+        private val settings = mutableListOf<Setting>()
+        private val problems = mutableListOf<String>()
+        private val allowedUsed = mutableSetOf<String>()
+
+        fun read(text: String): Reading {
+            text.lines().forEachIndexed { index, raw ->
+                val line = withoutComment(raw).trimEnd()
+                if (line.isNotBlank()) line(index + 1, line)
+            }
+            return Reading(settings.toList(), problems.toList(), allowedUsed.toSet())
+        }
+
+        private fun line(
+            number: Int,
+            line: String,
+        ) {
+            val body = line.trim()
+            val indent = line.length - line.trimStart(' ').length
+            val key = KEY_LINE.matchEntire(body)
+            val name = key?.groupValues?.get(1)
+            if (name != null) {
+                while (open.isNotEmpty() && open.last().first >= indent) open.removeLast()
+            }
+            val path = (open.map { it.second } + listOfNotNull(name)).joinToString(".")
+            if (name != null && open.size <= 2 && !seen.add(path)) {
+                problems += "line $number ($path): `$body` — read a second time; YAML readers disagree on which one wins"
+            }
+            val value = key?.groups?.get(2)?.value
+            if (name != null && value == null) open.addLast(indent to name)
+            if (name == null || value == null || !setting(name, value)) refuseDigits(number, body, path)
+        }
+
+        /** A limit: `key: <integer>` with exactly a ruleset and a rule open. */
+        private fun setting(
+            key: String,
+            value: String,
+        ): Boolean {
+            val rule =
+                open
+                    .takeIf { it.size == 2 }
+                    ?.last()
+                    ?.second
+                    ?.takeIf { RULE_NAME.matches(it) }
+            val number = value.takeIf { INTEGER.matches(it) }?.toIntOrNull()
+            if (rule == null || number == null) return false
+            settings += Setting(rule, key, number)
+            return true
+        }
+
+        /** A line that is not a limit and still holds a digit is refused, unless its path is allowed. */
+        private fun refuseDigits(
+            number: Int,
+            body: String,
+            path: String,
+        ) {
+            when {
+                body.none { it.isDigit() } -> Unit
+                path in allowed -> allowedUsed += path
+                else -> problems += "line $number (${path.ifEmpty { "top level" }}): `$body`"
+            }
+        }
+
+        private fun withoutComment(line: String): String {
+            var quote: Char? = null
+            line.forEachIndexed { i, c ->
+                when {
+                    quote != null -> if (c == quote) quote = null
+                    c == '\'' || c == '"' -> quote = c
+                    c == '#' && (i == 0 || line[i - 1] == ' ' || line[i - 1] == '\t') -> return line.substring(0, i)
+                }
+            }
+            return line
         }
     }
+
+    private fun limits(): Reading = LimitsReader(ALLOWED.keys).read(read(DETEKT_CONFIG))
+
+    private fun settings(): List<Setting> = limits().settings
 
     private fun limitsSection(): List<String> = section(read(DEVELOPMENT), LIMITS_HEADING)
 
@@ -151,6 +248,39 @@ class LintLimitsDocTest {
     }
 
     @Test
+    fun `every number in the detekt configuration is a limit the table can be compared with, and every allowlist entry is used`() {
+        val reading = limits()
+        val ways = "write the limit as `key: <integer>` under its rule, or add the path to ALLOWED in LintLimitsDocTest with the reason"
+        assertEquals(emptyList<String>(), reading.problems, "$DETEKT_CONFIG holds numbers this test cannot read — $ways")
+        assertEquals(emptySet<String>(), ALLOWED.keys - reading.allowedUsed, "ALLOWED entries no line of $DETEKT_CONFIG uses — remove them")
+    }
+
+    /** One row of the reader's own table: a text, the limits it must read, and the line it must refuse (or none). */
+    private data class ReaderRow(
+        val id: String,
+        val text: String,
+        val settings: List<Setting>,
+        val refusedLine: Int?,
+        val allowed: Set<String> = ALLOWED.keys,
+    )
+
+    @TestFactory
+    fun `the reader reads each limit as a YAML parser does, or refuses the line`(): List<DynamicTest> =
+        READER_ROWS.map { row -> DynamicTest.dynamicTest(row.id) { checkReaderRow(row) } }
+
+    private fun checkReaderRow(row: ReaderRow) {
+        val reading = LimitsReader(row.allowed).read(row.text)
+        assertEquals(row.settings, reading.settings, "${row.id}: the limits read")
+        val line = row.refusedLine
+        if (line == null) {
+            assertEquals(emptyList<String>(), reading.problems, "${row.id}: lines refused")
+        } else {
+            val named = reading.problems.any { it.startsWith("line $line (") }
+            assertTrue(named, "${row.id}: no problem names line $line: ${reading.problems}")
+        }
+    }
+
+    @Test
     fun `AGENTS md names each rule it lists with the table's number for that rule`() {
         val numbers = rows().groupBy({ it.rule }, { it.limit })
         val pairs =
@@ -195,9 +325,220 @@ class LintLimitsDocTest {
         const val MIN_ROWS = 10
         const val MIN_AGENTS_PAIRS = 6
 
-        val RULE_LINE = Regex("""^ {2}([A-Z][A-Za-z]+):\s*$""")
-        val SETTING_LINE =
-            Regex("""^ {4}(threshold|functionThreshold|constructorThreshold|thresholdIn[A-Za-z]+|maxLineLength|max):\s*(\d+)\s*$""")
+        val KEY_LINE = Regex("""([A-Za-z][A-Za-z0-9_-]*):(?:[ \t]+(.*))?""")
+        val RULE_NAME = Regex("""[A-Z][A-Za-z]+""")
+        val INTEGER = Regex("""0|-?[1-9][0-9]*""")
+
+        /** Paths whose digits are not a rule's limit, each with the reason; an entry no line uses is red. */
+        val ALLOWED = mapOf("build.maxIssues" to "the build's issue budget, not a rule's limit")
+
+        /** The reader's own rows: each text is read as `detekt.yml` would be; a red names its row. */
+        val READER_ROWS =
+            listOf(
+                ReaderRow(
+                    "R1 a limit under its rule",
+                    """
+                    complexity:
+                      LongMethod:
+                        threshold: 61
+                    """.trimIndent(),
+                    listOf(Setting("LongMethod", "threshold", 61)),
+                    null,
+                ),
+                ReaderRow(
+                    "R2 a comment after the number",
+                    """
+                    complexity:
+                      LongMethod:
+                        threshold: 61 # revised limit
+                    """.trimIndent(),
+                    listOf(Setting("LongMethod", "threshold", 61)),
+                    null,
+                ),
+                ReaderRow(
+                    "R3 the key indented six spaces",
+                    """
+                    complexity:
+                      LongMethod:
+                          threshold: 61
+                    """.trimIndent(),
+                    listOf(Setting("LongMethod", "threshold", 61)),
+                    null,
+                ),
+                ReaderRow(
+                    "R4 a comment on the rule line",
+                    """
+                    complexity:
+                      LargeClass:
+                        threshold: 620
+                      LongMethod: # shorter
+                        threshold: 61
+                    """.trimIndent(),
+                    listOf(Setting("LargeClass", "threshold", 620), Setting("LongMethod", "threshold", 61)),
+                    null,
+                ),
+                ReaderRow(
+                    "R5 a rule at four spaces, its key at eight",
+                    """
+                    complexity:
+                        LongMethod:
+                            threshold: 61
+                    """.trimIndent(),
+                    listOf(Setting("LongMethod", "threshold", 61)),
+                    null,
+                ),
+                ReaderRow(
+                    "R6 a key no list names",
+                    """
+                    complexity:
+                      LoopWithTooManyJumpStatements:
+                        maxJumpCount: 2
+                    """.trimIndent(),
+                    listOf(Setting("LoopWithTooManyJumpStatements", "maxJumpCount", 2)),
+                    null,
+                ),
+                ReaderRow(
+                    "R7 a hash inside quotes",
+                    """
+                    complexity:
+                      LongMethod:
+                        note: 'a # b'
+                        threshold: 61
+                    """.trimIndent(),
+                    listOf(Setting("LongMethod", "threshold", 61)),
+                    null,
+                ),
+                ReaderRow(
+                    "R8 list items at the key indentation",
+                    """
+                    complexity:
+                      ForbiddenImport:
+                        imports:
+                        - value: 'a.b'
+                          reason: 'x'
+                        - value: 'c.d'
+                          reason: 'y'
+                        active: true
+                      LongMethod:
+                        threshold: 61
+                    """.trimIndent(),
+                    listOf(Setting("LongMethod", "threshold", 61)),
+                    null,
+                ),
+                ReaderRow(
+                    "R9 a quoted number",
+                    """
+                    complexity:
+                      LongMethod:
+                        threshold: "61"
+                    """.trimIndent(),
+                    emptyList(),
+                    3,
+                ),
+                ReaderRow(
+                    "R10 a quoted key",
+                    """
+                    complexity:
+                      LongMethod:
+                        "threshold": 61
+                    """.trimIndent(),
+                    emptyList(),
+                    3,
+                ),
+                ReaderRow(
+                    "R11 a flow mapping",
+                    """
+                    complexity:
+                      LongMethod: {threshold: 61}
+                    """.trimIndent(),
+                    emptyList(),
+                    2,
+                ),
+                ReaderRow(
+                    "R12 an anchor and its alias",
+                    """
+                    complexity:
+                      LongMethod:
+                        threshold: &n 61
+                      LargeClass:
+                        threshold: *n
+                    """.trimIndent(),
+                    emptyList(),
+                    3,
+                ),
+                ReaderRow(
+                    "R13 a hexadecimal number",
+                    """
+                    complexity:
+                      LongMethod:
+                        threshold: 0x3D
+                    """.trimIndent(),
+                    emptyList(),
+                    3,
+                ),
+                ReaderRow(
+                    "R14 a leading zero",
+                    """
+                    complexity:
+                      LongMethod:
+                        threshold: 061
+                    """.trimIndent(),
+                    emptyList(),
+                    3,
+                ),
+                ReaderRow(
+                    "R15 a rule twice in one ruleset",
+                    """
+                    complexity:
+                      LongMethod:
+                        threshold: 61
+                      LongMethod:
+                        threshold: 61
+                    """.trimIndent(),
+                    listOf(Setting("LongMethod", "threshold", 61), Setting("LongMethod", "threshold", 61)),
+                    4,
+                ),
+                ReaderRow(
+                    "R16 the number on the next line",
+                    """
+                    complexity:
+                      LongMethod:
+                        threshold:
+                          61
+                    """.trimIndent(),
+                    emptyList(),
+                    4,
+                ),
+                ReaderRow(
+                    "R17 a digit inside a pattern",
+                    """
+                    complexity:
+                      ClassNaming:
+                        classPattern: '[A-Z][a-zA-Z0-9]*'
+                    """.trimIndent(),
+                    emptyList(),
+                    3,
+                ),
+                ReaderRow(
+                    "R18 build.maxIssues is allowlisted",
+                    """
+                    build:
+                      maxIssues: 0
+                    """.trimIndent(),
+                    emptyList(),
+                    null,
+                ),
+                ReaderRow(
+                    "R18 build.maxIssues with an empty allowlist",
+                    """
+                    build:
+                      maxIssues: 0
+                    """.trimIndent(),
+                    emptyList(),
+                    2,
+                    allowed = emptySet(),
+                ),
+            )
         val BACKTICKED = Regex("""`([A-Za-z]+)`""")
         val FIRST_NUMBER = Regex("""(\d+)""")
         val DETEKT_IN_DOC = Regex("""detekt `([0-9][0-9.]*)`""")

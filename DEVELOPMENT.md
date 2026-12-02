@@ -1688,7 +1688,9 @@ sourced from `detekt.yml` is a deviation set in `config/detekt/detekt.yml`; one 
 detekt's own, read from `default-detekt-config.yml` inside the pinned `detekt-core` jar
 (`unzip -p "$(find ~/.gradle/caches/modules-2 -name 'detekt-core-<version>.jar' | head -1)" default-detekt-config.yml`).
 `LintLimitsDocTest` (buildSrc) fails when this table and `detekt.yml` disagree, and when either version above
-is no longer the pinned one: after an upgrade, re-read the defaults with that command. Read from detekt
+is no longer the pinned one: after an upgrade, re-read the defaults with that command. A limit in
+`config/detekt/detekt.yml` is written as `key: <integer>` under its rule; the test refuses a number written any
+other way (quoted, in braces, through an anchor), because it could not compare it with the table. Read from detekt
 1.23.8's bytecode: for `LongMethod`, `LargeClass`, `CyclomaticComplexMethod`, `ComplexCondition` and
 `NestedBlockDepth` reaching the number is already a finding; for `MaxLineLength`, `ReturnCount` and
 `ThrowsCount` the number itself is allowed and one more is a finding.
