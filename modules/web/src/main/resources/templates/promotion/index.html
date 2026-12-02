@@ -25,9 +25,25 @@
        into the layout's code→text map would put one screen's language in every screen's
        shell. So this screen renders its OWN bin, marked [data-toast-flash]; toast.js drains
        every marked bin, not only the layout's #toast-flash. -->
+  <!-- #791 §C — exactly one of three states: `error` → its danger toast and nothing else (even with `ok`); `ok`
+       alone → the success toast; `ok` with `lake_warnings` → ONE warning toast and no success toast. Every parameter
+       is untrusted (anyone can type the URL): text only, through the partial's th:text, no arithmetic. The page never
+       calls the log complete: it repeats the listed count the redirect carried, and says nothing about the log when
+       that count is absent. -->
   <div data-toast-flash hidden>
-    <th:block th:if="${param.ok}">
-      <div th:replace="~{partials/toast :: toast('success', 'Promoted', ${(param.pipelines != null ? param.pipelines[0] : '0') + ' pipeline(s), ' + (param.templates != null ? param.templates[0] : '0') + ' template version(s) and ' + (param.parameter_sets != null ? param.parameter_sets[0] : '0') + ' parameter set(s) were applied on the target, in one transaction.'})}"></div>
+    <th:block th:if="${param.ok != null and param.error == null}"
+              th:with="counts=${(param.pipelines != null ? param.pipelines[0] : '0') + ' pipeline(s), ' + (param.templates != null ? param.templates[0] : '0') + ' template version(s) and ' + (param.parameter_sets != null ? param.parameter_sets[0] : '0') + ' parameter set(s) were applied on the target, in one transaction.'}">
+      <th:block th:if="${param.lake_warnings == null}">
+        <div th:replace="~{partials/toast :: toast('success', 'Promoted', ${counts})}"></div>
+      </th:block>
+      <!-- The message is computed HERE, in th:with: a fragment's arguments are evaluated in Thymeleaf's restricted
+           mode, which refuses request parameters (the success toast passes its th:with local the same way). -->
+      <th:block th:if="${param.lake_warnings != null}"
+                th:with="samples=${param.lake_warning != null ? ': ' + #strings.listJoin(param.lake_warning, '; ') : ''},
+                         logged=${param.lake_warnings_listed != null ? ' This deployment’s log lists ' + param.lake_warnings_listed[0] + ' of them (pipeline.promotion.lake_warnings).' : ''},
+                         warned=${counts + ' ' + param.lake_warnings[0] + ' lake table name(s) resolve to a different table on the target' + samples + '.' + logged}">
+        <div th:replace="~{partials/toast :: toast('warning', 'Promoted with warnings', ${warned})}"></div>
+      </th:block>
     </th:block>
     <th:block th:if="${param.error}" th:with="code=${param.error[0]}">
       <th:block th:if="${code == 'nothing_selected'}"><div th:replace="~{partials/toast :: toast('danger', 'Nothing was promoted', 'Select at least one pipeline, parameter set, visualization or dashboard first.')}"></div></th:block>
@@ -48,6 +64,7 @@
            carries the bound's count, max and config key. -->
       <th:block th:if="${code == 'body_invalid'}"><div th:replace="~{partials/toast :: toast('danger', 'Nothing was promoted', 'The target’s validation refused the batch — for example a count bound on the batch’s size — and rolled all of it back. Nothing was pushed. The REST promotion response names the bound, the count and the key.')}"></div></th:block>
       <th:block th:if="${code == 'session_required'}"><div th:replace="~{partials/toast :: toast('danger', 'Nothing was promoted', 'Promoting needs a signed-in session — an API key cannot drive a deployment-to-deployment push.')}"></div></th:block>
+      <th:block th:if="${code == 'lake_table_unavailable'}"><div th:replace="~{partials/toast :: toast('danger', 'Nothing was promoted', 'The target cannot serve a lake table these objects read: the table is not registered there, or its name is written without a namespace and cannot be resolved there. Register the table on the target, or release a version that writes the namespace.')}"></div></th:block>
       <th:block th:if="${code == 'not_found'}"><div th:replace="~{partials/toast :: toast('danger', 'Nothing was promoted', 'The target has no workspace by this name. Create it there first.')}"></div></th:block>
     </th:block>
   </div>

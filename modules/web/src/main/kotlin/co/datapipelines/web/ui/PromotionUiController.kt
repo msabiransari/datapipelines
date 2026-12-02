@@ -8,6 +8,7 @@ import co.datapipelines.auth.WorkspaceSessionRequiredException
 import co.datapipelines.typesystem.DatapipelinesException
 import co.datapipelines.web.pipelines.PromotionService
 import co.datapipelines.web.pipelines.PromotionTargetClient
+import co.datapipelines.web.pipelines.PromotionWire
 import jakarta.servlet.http.HttpServletRequest
 import org.slf4j.LoggerFactory
 import org.springframework.security.core.context.SecurityContextHolder
@@ -16,6 +17,8 @@ import org.springframework.ui.Model
 import org.springframework.web.bind.annotation.GetMapping
 import org.springframework.web.bind.annotation.PostMapping
 import org.springframework.web.bind.annotation.RequestParam
+import java.net.URLEncoder
+import java.nio.charset.StandardCharsets
 
 /**
  * The promotion screen (ui-screens.md §4.17, versioning §10.1 D8).
@@ -119,7 +122,8 @@ class PromotionUiController(
             val applied =
                 promotionService.promote(workspace.id, workspace.name, selected, selectedSets, selectedVisualizations, selectedDashboards)
             "redirect:/promotion?ok=promoted&pipelines=${applied.pipelines}&templates=${applied.templates}" +
-                "&parameter_sets=${applied.parameterSets}&visualizations=${applied.visualizations}&dashboards=${applied.dashboards}"
+                "&parameter_sets=${applied.parameterSets}&visualizations=${applied.visualizations}&dashboards=${applied.dashboards}" +
+                lakeWarningsQuery(applied.lakeWarnings)
         } catch (e: DatapipelinesException) {
             // The code's LAST segment is the flash key the template renders — the same idiom
             // the workspaces screen uses. The full code and message are already logged and,
@@ -128,6 +132,38 @@ class PromotionUiController(
             "redirect:/promotion?error=${e.code.substringAfterLast('.')}"
         }
     }
+
+    /**
+     * #791 §C — the lake warnings' part of the success redirect: nothing when the target did not compare or found no
+     * difference (today's string, byte for byte); otherwise the EXACT total, the number of rows the reply listed, and
+     * the first [MAX_SAMPLES] rows as samples. The page renders them as text only.
+     */
+    private fun lakeWarningsQuery(warnings: PromotionWire.LakeWarnings?): String {
+        if (warnings == null || warnings.total <= 0) return ""
+        return "&lake_warnings=${warnings.total}&lake_warnings_listed=${warnings.rows.size}" +
+            warnings.rows.take(MAX_SAMPLES).joinToString("") { "&lake_warning=" + encode(sample(it)) }
+    }
+
+    /**
+     * `<written> in <name> v<version>: <sender> here, <target> on the target` — the written name's non-null parts and
+     * each identity's segments and table joined by a dot; every ISO control character a space; cut to
+     * [MAX_SAMPLE_LENGTH] characters (never inside a surrogate pair).
+     */
+    private fun sample(warning: PromotionWire.LakeWarning): String {
+        val written = listOfNotNull(warning.written.catalog, warning.written.schema, warning.written.table).joinToString(".")
+        val text =
+            "$written in ${warning.name} v${warning.version}: ${dotted(warning.sender)} here, ${dotted(warning.target)} on the target"
+                .map { if (it.isISOControl()) ' ' else it }
+                .joinToString("")
+        if (text.length <= MAX_SAMPLE_LENGTH) return text
+        val cut = if (text[MAX_SAMPLE_LENGTH - 1].isHighSurrogate()) MAX_SAMPLE_LENGTH - 1 else MAX_SAMPLE_LENGTH
+        return text.take(cut)
+    }
+
+    private fun dotted(identity: PromotionWire.LakeIdentity): String = (identity.namespace + identity.table).joinToString(".")
+
+    /** A query VALUE, percent-encoded as UTF-8: `&`, `#`, `%`, `+` and a space inside a name cannot change the query. */
+    private fun encode(value: String): String = URLEncoder.encode(value, StandardCharsets.UTF_8).replace("+", "%20")
 
     /** The form's selection: trimmed, empty entries dropped, null-safe to an empty list (the 313 mould). */
     private fun List<String>?.selection(): List<String> = orEmpty().map { it.trim() }.filter { it.isNotEmpty() }
@@ -148,5 +184,9 @@ class PromotionUiController(
 
     private companion object {
         const val VIEW = "promotion/index"
+
+        /** #791 — the redirect carries at most this many warning samples, each at most [MAX_SAMPLE_LENGTH] characters. */
+        const val MAX_SAMPLES = 3
+        const val MAX_SAMPLE_LENGTH = 200
     }
 }

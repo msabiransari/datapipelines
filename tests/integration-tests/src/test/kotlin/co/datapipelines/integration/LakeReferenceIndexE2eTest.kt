@@ -56,6 +56,13 @@ import java.util.concurrent.atomic.AtomicBoolean
  *   the table is registered there.
  * - #790: on a FILE-backed lake datasource, a three-part name in the file's own catalog indexes under the one-segment
  *   namespace (the datasource's default catalog is the file's name, not the parser's `memory`).
+ * - #791 (the owner's ruling option C): a BARE name the receiver cannot resolve — its registry for the datasource holds
+ *   no namespace, or several — is refused like an absent table (state `unresolved`); a position both sides resolve to
+ *   DIFFERENT tables lands and is reported (`lake_warnings`), and the warning names the version the batch CARRIED (a
+ *   pinned child at its pin, never its current version). Cases 9 to 11 promote through the SENDER'S OWN
+ *   `PromotionService` bean (this context's target is the receiver; reached by name and reflection, as
+ *   `PromotionTwoDeploymentE2eTest` does); 12 and 13 push a hand-built batch, because their claim is the receiver's
+ *   alone. Each registers its own lake datasource on both servers, so no case depends on another's registrations.
  *
  * Every assertion about what a deployment holds reads its DATABASE, not a service's report.
  */
@@ -231,6 +238,271 @@ class LakeReferenceIndexE2eTest {
         sourceJdbc.scalar("SELECT scanner_version::text FROM lake_reference_scans WHERE entity_id = '$id'") shouldBe SCANNER_VERSION
     }
 
+    @Test
+    @Order(9)
+    fun `#791 a bare name the receiver cannot resolve - its registry is EMPTY - refuses the real sender's push whole`() {
+        val datasource = "lk791a_$RUN"
+        lakeDatasourceOnBoth(datasource, source = listOf("north" to "events"), receiver = emptyList())
+        val pipeline = releasedBareReader(datasource, "a")
+        val before = receiverFingerprint()
+
+        val (code, details) = refusalOf { promoteThroughSender(listOf(pipeline)) }
+
+        code shouldBe "pipeline.promotion.lake_table_unavailable"
+        assertOneUnresolvedRow(details, pipeline)
+        withClue("a refused batch leaves the receiver byte-unchanged") { receiverFingerprint() shouldBe before }
+    }
+
+    @Test
+    @Order(10)
+    fun `#791 a bare name the receiver cannot resolve - its registry holds SEVERAL namespaces - is refused the same way`() {
+        val datasource = "lk791b_$RUN"
+        lakeDatasourceOnBoth(datasource, source = listOf("north" to "events"), receiver = listOf("north" to "events", "south" to "other"))
+        val pipeline = releasedBareReader(datasource, "b")
+        val before = receiverFingerprint()
+
+        val (code, details) = refusalOf { promoteThroughSender(listOf(pipeline)) }
+
+        code shouldBe "pipeline.promotion.lake_table_unavailable"
+        assertOneUnresolvedRow(details, pipeline)
+        receiverFingerprint() shouldBe before
+    }
+
+    @Test
+    @Order(11)
+    @Suppress("LongMethod") // one two-server story: release, re-pin, promote, then the reply, the audit and the log read together
+    fun `#791 another namespace on the receiver lands and warns - the pinned child at its PIN, never its current version`() {
+        val datasource = "lk791c_$RUN"
+        lakeDatasourceOnBoth(
+            datasource,
+            source = listOf("north" to "events", "north" to "events_next"),
+            receiver =
+                listOf("south" to "events"),
+        )
+        val child = releasedBareReader(datasource, "c_child")
+        // The child's version 2 reads ANOTHER bare name; the parent still pins version 1.
+        val nextTemplate = "lk$RUN/791c_events_next.sql"
+        createTemplate(nextTemplate, "SELECT id FROM events_next")
+        releaseTemplate(nextTemplate)
+        val childId = pipelineId(child)
+        val (updated, updateBody) =
+            rest(
+                "PUT",
+                "/api/v1/pipelines/$childId",
+                mapper.writeValueAsString(pipelineDocument(child, listOf("read_events" to nextTemplate), datasource)),
+                mapOf("If-Match" to currentHash(childId)),
+            )
+        withClue("the child's second draft must save: $updateBody") { updated shouldBe 200 }
+        val (_, draft) = rest("GET", "/api/v1/pipelines/$childId")
+        release(childId, draft.path("data").path("body_hash").asText()).first shouldBe 200
+        sourceJdbc.scalar("SELECT current_version::text FROM pipelines WHERE id = '$childId'") shouldBe "2"
+
+        val parentTemplate = "lk$RUN/791c_parent.sql"
+        createTemplate(parentTemplate, "SELECT id FROM events")
+        releaseTemplate(parentTemplate)
+        val parent = "lk$RUN/lake/791c_parent"
+        val runChild =
+            mapOf(
+                "id" to "run_child",
+                "description" to "run the child at its pin",
+                "type" to "PIPELINE",
+                "pipeline" to mapOf("name" to child, "version" to 1),
+                "depends_on" to emptyList<String>(),
+            )
+        val (parentId, parentHash) = createPipeline(parent, listOf("read_events" to parentTemplate), datasource, listOf(runChild))
+        release(parentId, parentHash).first shouldBe 200
+
+        val warnings = mapper.valueToTree<JsonNode>(promoteThroughSender(listOf(parent))).path("lake_warnings")
+
+        withClue("the sender's list must be compared: $warnings") { warnings.path("compared").asBoolean() shouldBe true }
+        warnings.path("total").asInt() shouldBe 2
+        warnings.path("rows").map { row ->
+            listOf(
+                row.path("name").asText(),
+                row.path("version").asText(),
+                row.path("node_id").asText(),
+                row.path("sender").path("namespace").toString(),
+                row.path("target").path("namespace").toString(),
+                row.path("written").path("table").asText(),
+            )
+        } shouldBe
+            listOf(
+                listOf(child, "1", "read_events", """["north"]""", """["south"]""", "events"),
+                listOf(parent, "1", "read_events", """["north"]""", """["south"]""", "events"),
+            )
+        receiverJdbc.scalar("SELECT status FROM pipeline_versions WHERE pipeline_id = '$childId' AND version = 1") shouldBe "RELEASED"
+        receiverJdbc.scalar("SELECT status FROM pipeline_versions WHERE pipeline_id = '$parentId' AND version = 1") shouldBe "RELEASED"
+        receiverJdbc.scalar("SELECT count(*) FROM lake_table_references WHERE entity_id = '$childId' AND version = 2") shouldBe "0"
+        val audit = lastAcceptedAudit()
+        withClue("the receiver's audit row: $audit") {
+            audit.path("lake_compared").asBoolean() shouldBe true
+            audit.path("lake_warnings").asInt() shouldBe 2
+        }
+    }
+
+    @Test
+    @Order(12)
+    fun `#791 a sender row whose resolved namespace is EMPTY refuses the push 400, nothing written`() {
+        val datasource = "lk791d_$RUN"
+        lakeDatasourceOnBoth(datasource, source = listOf("north" to "events"), receiver = listOf("north" to "events"))
+        val pipeline = releasedBareReader(datasource, "d")
+        val batch = batch(pipeline)
+        batch.putArray("lake_references").add(
+            mapper.readTree(
+                """{"family": "pipeline", "name": "$pipeline", "version": 1, "node_id": "read_events", "datasource": "$datasource",
+                   "written": {"catalog": null, "schema": null, "table": "events"}, "resolved": {"namespace": [], "table": "events"}}""",
+            ),
+        )
+        val before = receiverFingerprint()
+
+        val (status, body) = pushBatch(batch)
+
+        withClue("the empty namespace must refuse: $body") { status shouldBe 400 }
+        val error = body.path("error")
+        error.path("code").asText() shouldBe "pipeline.execution.invalid_parameter_type"
+        error.path("details").path("reason").asText() shouldBe "wrong_type"
+        error.path("details").path("path").asText() shouldBe "lake_references[0].resolved.namespace"
+        error.path("details").path("expected").asText() shouldBe "a non-empty array"
+        receiverFingerprint() shouldBe before
+    }
+
+    @Test
+    @Order(13)
+    fun `#791 the older sender - no list - is refused on a bare name the receiver cannot resolve, then lands not compared`() {
+        val datasource = "lk791e_$RUN"
+        lakeDatasourceOnBoth(datasource, source = listOf("north" to "events"), receiver = emptyList())
+        val pipeline = releasedBareReader(datasource, "e")
+        val before = receiverFingerprint()
+
+        val (refused, refusal) = pushBatch(batch(pipeline))
+
+        withClue("the receiver must refuse the bare name: $refusal") { refused shouldBe 409 }
+        refusal.path("error").path("code").asText() shouldBe "pipeline.promotion.lake_table_unavailable"
+        assertOneUnresolvedRow(mapper.convertValue(refusal.path("error").path("details"), Map::class.java), pipeline)
+        receiverFingerprint() shouldBe before
+
+        registerEventsTableOn(receiverPort, datasource, "north", "events")
+        val (landed, applied) = pushBatch(batch(pipeline))
+
+        withClue("the receiver must accept the batch now: $applied") { landed shouldBe 200 }
+        applied.path("data").path("lake_warnings").toString() shouldBe """{"compared":false,"total":0,"rows":[]}"""
+
+        // The handback's count: no fixture of this class writes an unresolved CATALOG-AND-SCHEMA name (kind (a)).
+        val kindA =
+            "SELECT count(*) FROM lake_table_references " +
+                "WHERE NOT resolved AND written_catalog IS NOT NULL AND written_schema IS NOT NULL"
+        println("#791 kind (a) rows: source=${sourceJdbc.scalar(kindA)} receiver=${receiverJdbc.scalar(kindA)}")
+        sourceJdbc.scalar(kindA) shouldBe "0"
+        receiverJdbc.scalar(kindA) shouldBe "0"
+    }
+
+    // ---- #791 helpers ----------------------------------------------------------------------------
+
+    /** The lake datasource [name] on both deployments, each with its own registry (namespace to table). */
+    private fun lakeDatasourceOnBoth(
+        name: String,
+        source: List<Pair<String, String>>,
+        receiver: List<Pair<String, String>>,
+    ) {
+        registerLakeDatasourceOn(port, name)
+        registerLakeDatasourceOn(receiverPort, name)
+        source.forEach { (namespace, table) -> registerEventsTableOn(port, name, namespace, table) }
+        receiver.forEach { (namespace, table) -> registerEventsTableOn(receiverPort, name, namespace, table) }
+    }
+
+    /** A RELEASED pipeline of one node `read_events` reading the BARE name `events` from [datasource]; answers its name. */
+    private fun releasedBareReader(
+        datasource: String,
+        tag: String,
+    ): String {
+        val template = "lk$RUN/791${tag}_events.sql"
+        createTemplate(template, "SELECT id FROM events")
+        releaseTemplate(template)
+        val name = "lk$RUN/lake/791${tag}_events_read"
+        val (id, hash) = createPipeline(name, listOf("read_events" to template), datasource)
+        release(id, hash).first shouldBe 200
+        return name
+    }
+
+    /** The SENDER's own six-argument `promote` on this context's bean: the returned `Applied`, or the exception it threw. */
+    private fun promoteThroughSender(pipelines: List<String>): Any {
+        val service = context.getBean(Class.forName("co.datapipelines.web.pipelines.PromotionService"))
+        val method =
+            service.javaClass.getMethod(
+                "promote",
+                UUID::class.java,
+                String::class.java,
+                List::class.java,
+                List::class.java,
+                List::class.java,
+                List::class.java,
+            )
+        return try {
+            method.invoke(service, WORKSPACE_ID, WORKSPACE, pipelines, emptyList<String>(), emptyList<String>(), emptyList<String>())
+        } catch (e: java.lang.reflect.InvocationTargetException) {
+            throw e.targetException
+        }
+    }
+
+    /** The refusal [block] threw: its catalogued code and its details (read reflectively: the type is runtime-only here). */
+    private fun refusalOf(block: () -> Unit): Pair<String, Map<*, *>> {
+        val error =
+            try {
+                block()
+                null
+            } catch (
+                @Suppress("TooGenericExceptionCaught") e: Exception,
+            ) {
+                e
+            }
+        val thrown = checkNotNull(error) { "the push was expected to be refused, and it landed" }
+        val code = thrown.javaClass.getMethod("getCode").invoke(thrown) as String
+        return code to (thrown.javaClass.getMethod("getDetails").invoke(thrown) as Map<*, *>)
+    }
+
+    /** One `unresolved` row for the bare `events` of [pipeline]'s node, with its `via`; not truncated. */
+    private fun assertOneUnresolvedRow(
+        details: Map<*, *>,
+        pipeline: String,
+    ) {
+        val tree = mapper.valueToTree<JsonNode>(details)
+        withClue("the refusal's details: $tree") {
+            val unavailable = tree.path("unavailable")
+            unavailable.size() shouldBe 1
+            val row = unavailable.path(0)
+            row.path("name").asText() shouldBe pipeline
+            row.path("table").asText() shouldBe "events"
+            row.path("state").asText() shouldBe "unresolved"
+            row.path("node_id").asText() shouldBe "read_events"
+            row.path("via").isArray shouldBe true
+            tree.path("unavailable_truncated").asBoolean() shouldBe false
+        }
+    }
+
+    /** The details of the receiver's LAST `auth.promotion.accepted` row (audit rows may land after the reply: polled). */
+    private fun lastAcceptedAudit(): JsonNode {
+        val sql =
+            "SELECT details_json::text FROM audit_log WHERE event = 'auth.promotion.accepted' AND details_json ? 'lake_compared' " +
+                "ORDER BY id DESC LIMIT 1"
+        val deadline =
+            System.nanoTime() +
+                java.time.Duration
+                    .ofSeconds(AUDIT_WAIT_SECONDS)
+                    .toNanos()
+        while (true) {
+            val rows = receiverJdbc.rows(sql)
+            if (rows.isNotEmpty()) return mapper.readTree(rows.first().values.first())
+            check(System.nanoTime() < deadline) { "no auth.promotion.accepted row with lake_compared on the receiver" }
+            Thread.sleep(AUDIT_POLL_MILLIS)
+        }
+    }
+
+    private fun currentHash(id: String): String =
+        sourceJdbc.scalar(
+            "SELECT v.body_hash FROM pipeline_versions v JOIN pipelines p ON p.id = v.pipeline_id " +
+                "WHERE p.id = '$id' AND v.version = p.current_version",
+        )
+
     // ---- fixture helpers ----------------------------------------------------------------------
 
     private fun rest(
@@ -244,32 +516,46 @@ class LakeReferenceIndexE2eTest {
         headers.forEach { (name, value) -> request = request.header(name, value) }
         if (body != null) request = request.body(body)
         val sent = request.`when`()
-        val response = (if (method == "POST") sent.post(path) else sent.get(path)).then().extract()
+        val response =
+            when (method) {
+                "POST" -> sent.post(path)
+                "PUT" -> sent.put(path)
+                else -> sent.get(path)
+            }.then().extract()
         val text = response.asString()
         return response.statusCode() to (if (text.isBlank()) mapper.createObjectNode() else mapper.readTree(text))
     }
 
-    private fun registerLakeDatasourceOn(target: Int) {
+    private fun registerLakeDatasourceOn(
+        target: Int,
+        name: String = DATASOURCE,
+    ) {
         val (status, body) =
             rest(
                 "POST",
                 "/api/v1/datasources",
-                """{"name": "$DATASOURCE", "display_name": "778 lake", "dialect": "LAKE",
+                """{"name": "$name", "display_name": "778 lake", "dialect": "LAKE",
                    "jdbc_url": "jdbc:duckdb::memory:", "credential": {"kind": "none"}}""",
                 target = target,
             )
         withClue("the lake datasource must register: $body") { status shouldBe 201 }
     }
 
-    private fun registerEventsTableOn(target: Int) {
+    private fun registerEventsTableOn(
+        target: Int,
+        datasource: String = DATASOURCE,
+        namespace: String = "lk",
+        table: String = "events",
+    ) {
         val (status, body) =
             rest(
                 "POST",
-                "/api/v1/datasources/$DATASOURCE/tables",
-                """{"namespace": ["lk"], "name": "events", "format": "parquet", "location": "file://${eventsParquet.toAbsolutePath()}"}""",
+                "/api/v1/datasources/$datasource/tables",
+                """{"namespace": ["$namespace"], "name": "$table", "format": "parquet", """ +
+                    """"location": "file://${eventsParquet.toAbsolutePath()}"}""",
                 target = target,
             )
-        withClue("lk.events must register: $body") { status shouldBe 201 }
+        withClue("$namespace.$table must register on $datasource: $body") { status shouldBe 201 }
     }
 
     private fun createTemplate(
@@ -286,12 +572,34 @@ class LakeReferenceIndexE2eTest {
         withClue("template $id must create: $created") { status shouldBe 201 }
     }
 
-    /** Creates a DRAFT pipeline of one independent DQL node per (node id, template); answers its id and draft body hash. */
+    /**
+     * Creates a DRAFT pipeline of one independent DQL node per (node id, template), then [extraNodes] as given (#791: a
+     * PIPELINE node); answers its id and draft body hash.
+     */
     private fun createPipeline(
         name: String,
         nodes: List<Pair<String, String>>,
         source: String = DATASOURCE,
+        extraNodes: List<Map<String, Any?>> = emptyList(),
     ): Pair<String, String> {
+        val (status, created) =
+            rest(
+                "POST",
+                "/api/v1/pipelines",
+                mapper.writeValueAsString(pipelineDocument(name, nodes, source, extraNodes)),
+            )
+        withClue("pipeline $name must create: $created") { status shouldBe 201 }
+        val data = created.path("data")
+        return data.path("id").asText() to data.path("draft").path("body_hash").asText()
+    }
+
+    /** The pipeline document [createPipeline] sends; the last DQL node answers the caller, the others stage into tempdb. */
+    private fun pipelineDocument(
+        name: String,
+        nodes: List<Pair<String, String>>,
+        source: String,
+        extraNodes: List<Map<String, Any?>> = emptyList(),
+    ): ObjectNode {
         val document = mapper.createObjectNode().put("name", name)
         val array = document.putArray("nodes")
         nodes.forEachIndexed { index, (nodeId, template) ->
@@ -312,10 +620,8 @@ class LakeReferenceIndexE2eTest {
                     node.putArray("depends_on")
                 }
         }
-        val (status, created) = rest("POST", "/api/v1/pipelines", mapper.writeValueAsString(document))
-        withClue("pipeline $name must create: $created") { status shouldBe 201 }
-        val data = created.path("data")
-        return data.path("id").asText() to data.path("draft").path("body_hash").asText()
+        extraNodes.forEach { array.add(mapper.valueToTree<JsonNode>(it)) }
+        return document
     }
 
     /** Releases the DRAFT template [id] v1 through its own route, at its stored hash (the legacy cascade flag is gone, #876 r3). */
@@ -357,22 +663,22 @@ class LakeReferenceIndexE2eTest {
 
     private fun pipelineId(name: String): String = sourceJdbc.scalar("SELECT id::text FROM pipelines WHERE name = '$name'")
 
-    /** The source's export of [PIPELINE], as the sender ships it: body + id, version, body_hash, server fields stripped. */
-    private fun export(): JsonNode {
-        val (status, body) = rest("GET", "/api/v1/pipelines/${pipelineId(PIPELINE)}/export")
+    /** The source's export of [name], as the sender ships it: body + id, version, body_hash, server fields stripped. */
+    private fun export(name: String = PIPELINE): JsonNode {
+        val (status, body) = rest("GET", "/api/v1/pipelines/${pipelineId(name)}/export")
         withClue("the export must answer: $body") { status shouldBe 200 }
         return body.path("data")
     }
 
-    private fun pipelinePayload(): ObjectNode {
-        val payload = export().path("pipeline").deepCopy<ObjectNode>()
+    private fun pipelinePayload(name: String = PIPELINE): ObjectNode {
+        val payload = export(name).path("pipeline").deepCopy<ObjectNode>()
         listOf("status", "owner", "created_at", "updated_at", "current_version", "draft").forEach { payload.remove(it) }
         return payload
     }
 
     /** The §10.4 batch: the pipeline's pinned templates first, then the pipeline. */
-    private fun batch(): ObjectNode {
-        val exported = export()
+    private fun batch(name: String = PIPELINE): ObjectNode {
+        val exported = export(name)
         return mapper
             .createObjectNode()
             .put("source_env", "lk-src")
@@ -380,7 +686,7 @@ class LakeReferenceIndexE2eTest {
             .put("workspace", WORKSPACE)
             .also { batch ->
                 batch.set<JsonNode>("templates", exported.path("templates"))
-                batch.set<JsonNode>("pipelines", mapper.createArrayNode().add(pipelinePayload()))
+                batch.set<JsonNode>("pipelines", mapper.createArrayNode().add(pipelinePayload(name)))
             }
     }
 
@@ -408,6 +714,9 @@ class LakeReferenceIndexE2eTest {
         private const val PROMOTION_HEADER = "DP-Promotion-Key"
         private val RUN: String = UUID.randomUUID().toString().substring(0, 8)
         private val WORKSPACE = "lk_$RUN"
+        private val WORKSPACE_ID: UUID = UUID.nameUUIDFromBytes(WORKSPACE.toByteArray(Charsets.UTF_8))
+        private const val AUDIT_WAIT_SECONDS = 10L
+        private const val AUDIT_POLL_MILLIS = 100L
         private val DATASOURCE = "lk778_$RUN"
         private val EXACT_TEMPLATE = "lk$RUN/events_exact.sql"
         private val BRANCHING_TEMPLATE = "lk$RUN/events_branching.sql"
@@ -461,6 +770,10 @@ class LakeReferenceIndexE2eTest {
             registry.add("datapipelines.db.encryption-key") { ENCRYPTION_KEY }
             registry.add("datapipelines.auth.local.enabled") { "true" }
             registry.add("datapipelines.auth.base-url") { "http://localhost:8080" }
+            // #791 — this context is the SENDER of cases 9 to 11: its target is the receiver, booted in [bootReceiver]
+            // before these suppliers are read (the two keys `PromotionTwoDeploymentE2eTest` passes its dev deployment).
+            registry.add("datapipelines.deployment.promotion.target.base-url") { "http://localhost:$receiverPort" }
+            registry.add("datapipelines.deployment.promotion.target.server-key") { SERVER_KEY }
         }
 
         /**
