@@ -124,10 +124,12 @@ scan_tools_arch() {
 # curl wrapper whose failure diagnostic NAMES the URL — a bare `curl -sfL`
 # under `set -euo pipefail` dies with no message, which inside the pre-commit
 # hook reads as a silent commit failure and trains people toward --no-verify.
-# The optional <mode> (828b D2) chmods the PART file BEFORE the rename, so the
-# instant <dest> exists under its final name it is already runnable — a
-# concurrent reader can never observe a published-but-not-executable binary
-# (the 664 window the 828b review proved). chmod/mv failure is a named
+# The optional <mode> is set on the PART file (private: `.part.$BASHPID` in
+# the destination directory) BEFORE the rename that publishes it (828 r4 D1),
+# so the instant <dest> exists under its final name it is already runnable: a
+# reader can never observe a published-but-not-executable binary (the 644
+# window at the rename the 828b review observed). The rename is the one
+# publication step. chmod/mv failure removes the part file and is a named
 # no-verdict exit, never a silent half-publish.
 scan_tools_download() {
   local script="$1" url="$2" dest="$3" mode="${4:-}"
@@ -139,13 +141,14 @@ scan_tools_download() {
     echo "  (network unreachable, or no release asset for this platform — see scan_tools_arch)" >&2
     exit "$SCAN_EXIT_BROKEN"
   fi
+  if [ -n "$mode" ] && ! chmod "$mode" "$part"; then
+    rm -f "$part"
+    echo "$script: no verdict — cannot chmod $part to $mode before publishing $dest" >&2
+    exit "$SCAN_EXIT_BROKEN"
+  fi
   if ! mv -f "$part" "$dest"; then
     rm -f "$part"
     echo "$script: no verdict — cannot publish $dest" >&2
-    exit "$SCAN_EXIT_BROKEN"
-  fi
-  if [ -n "$mode" ] && ! chmod "$mode" "$dest"; then
-    echo "$script: no verdict — cannot chmod $dest to $mode after publishing" >&2
     exit "$SCAN_EXIT_BROKEN"
   fi
 }
