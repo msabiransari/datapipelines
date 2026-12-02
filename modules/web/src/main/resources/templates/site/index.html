@@ -59,8 +59,8 @@
         <div class="hero-copy">
           <p class="eyebrow">Self-hosted SQL pipelines. Built by your AI agent. Released by you.</p>
           <h1 id="hero-title" class="ds-display">Your data.<br>Clear answers.<br><span>Ready to share.</span></h1>
-          <!-- claim: docs/deployment.md §1 (a self-hosted server), docs/pipeline-contract.md §3.1 (the pipeline's JSON structure: its name, version, parameters and the nodes' SQL), docs/pipeline-contract.md §4.1 (a node and its output target), docs/staging.md §3 (a step runs on your database or in the run's own in-memory database), docs/mcp-server.md §6.2.4 (an agent's create lands a draft; it runs and fixes it, then stops for review), docs/versioning.md §3 (a person releases; a release is immutable), docs/rest-api.md §19 (a released version is served as an API), docs/dashboards.md §1 (dashboards pin released pipeline versions), docs/scheduler.md §1 (a schedule runs a pipeline), docs/staging.md §3 (nothing is copied into a warehouse) -->
-          <p class="intro">datapipelines is a self-hosted server that runs SQL pipelines over the databases you already have. A pipeline is a saved document: a chain of SQL steps, each run on one of your databases or in a temporary in-memory database that lives only for that run. You, or an AI agent connected to the server, create it as a draft, run it and fix it until the numbers are right. A person releases it. The released version becomes a versioned API endpoint, a dashboard source or a scheduled job. Nothing is copied into a warehouse.</p>
+          <!-- claim: docs/deployment.md §1 (a self-hosted server), docs/pipeline-contract.md §3.1 (the pipeline's JSON structure: its name, version, parameters and the nodes' SQL), docs/pipeline-contract.md §4.1 (a node and its output target), docs/staging.md §3 (a step runs on your database or in the run's own staging database), docs/staging.md §10.1 (with the DuckDB engine that database is a file per execution, deleted when the execution closes), docs/mcp-server.md §6.2.4 (an agent's create lands a draft; it runs and fixes it, then stops for review), docs/versioning.md §3 (a person releases; a release is immutable), docs/rest-api.md §19 (a released version is served as an API), docs/dashboards.md §1 (dashboards pin released pipeline versions), docs/scheduler.md §1 (a schedule runs a pipeline), docs/staging.md §3 (nothing is copied into a warehouse) -->
+          <p class="intro">datapipelines is a self-hosted server that runs SQL pipelines over the databases you already have. A pipeline is a saved document: a chain of SQL steps, each run on one of your databases or in a temporary database that belongs to that one run. You, or an AI agent connected to the server, create it as a draft, run it and fix it until the numbers are right. A person releases it. A released version can then be served as a versioned API endpoint, feed a dashboard or run on a schedule. Nothing is copied into a warehouse.</p>
           <div class="actions">
             <a class="btn btn-primary" href="#example">Explore a worked example <span aria-hidden="true">&rarr;</span></a>
             <a class="btn btn-secondary" th:href="@{/how-it-works#quickstart}">Self-hosted quickstart</a>
@@ -157,8 +157,8 @@
       <ol class="steps">
         <li>
           <h3>Run the server</h3>
-          <!-- claim: docs/deployment.md §2 (a stateless app with externalized state in Postgres and Redis), docs/deployment.md §6.2 (multiple instances behind a load balancer serve requests interchangeably) -->
-          <p>datapipelines is one stateless server. Run a single instance or several behind a load balancer. Its state lives in your Postgres and Redis, never on the instance.</p>
+          <!-- claim: docs/deployment.md §2 (a stateless app with externalized state in Postgres and Redis), docs/deployment.md §6.2 (multiple instances behind a load balancer serve requests interchangeably; pipelines and execution metadata are in Postgres and results in Redis; a running execution stays on the instance that started it) -->
+          <p>datapipelines is one stateless server. Run a single instance or several behind a load balancer. The instances share your Postgres, which holds the pipelines and the run records, and your Redis, which holds finished results. A run in progress stays on the instance that started it.</p>
         </li>
         <li>
           <h3>Add your databases</h3>
@@ -182,13 +182,13 @@
         </li>
         <li>
           <h3>Serve it as an API or a dashboard</h3>
-          <!-- claim: docs/mcp-server.md §6.2.23 (publish a released pipeline as a GET endpoint), docs/rest-api.md §19 (a published endpoint serves a pipeline with a released version), docs/mcp-server.md §6.2.57 (version 1 of a dashboard lands as a DRAFT and a human releases it), docs/dashboards.md §1 (a dashboard pins pipeline versions as its sources) -->
-          <p>The agent can publish the released pipeline as a versioned API and build a dashboard over it. The dashboard is a draft too until a person releases it.</p>
+          <!-- claim: docs/mcp-server.md §6.2.23 (the tool creates the API's first draft, pinned to an exact pipeline version; no tool releases it), docs/rest-api.md §19 (a published endpoint serves a pipeline with a released version), docs/mcp-server.md §6.2.57 (version 1 of a dashboard lands as a DRAFT and a human releases it), docs/dashboards.md §1 (a dashboard pins pipeline versions as its sources) -->
+          <p>The agent can draft a versioned API over the released pipeline and build a dashboard over it. Each is a draft too until a person releases it.</p>
         </li>
         <li>
           <h3>Embed it in your own application</h3>
-          <!-- claim: docs/dashboards.md §6 (the client runtime is one vendored script with no dependencies publishing window.DatapipelinesDashboard), docs/dashboards.md §6.1 (init takes a container element and the server credentials), docs/dashboards.md §6.5 (an external application's backend holds the dashboard key and proxies the runtime routes; the key never reaches the browser) -->
-          <p>A released dashboard mounts in any web page from one plain script with no dependencies, whatever framework your application uses. A small reference proxy keeps your key on your server.</p>
+          <!-- claim: docs/dashboards.md §6.4 (an embedding host loads the client library and its stylesheet from the product's origin), docs/dashboards.md §6.1 (init takes a container element and the server credentials), docs/dashboards.md §6.5 (an external application's backend holds the dashboard key and proxies the runtime routes; the key never reaches the browser) -->
+          <p>A released dashboard mounts in any web page from one script and one stylesheet served by your datapipelines server, whatever framework your application uses. A small reference proxy keeps your key on your server.</p>
         </li>
         <li>
           <h3>Put it on a schedule</h3>
