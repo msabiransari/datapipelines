@@ -823,6 +823,220 @@ class PromotionStepReceiveIntegrationTest {
         assertNameRace(Fam.DASHBOARD)
     }
 
+    // ---- C3: the name on show, target_changed, the pointerless all-unchanged step -----------------------------
+
+    @Test
+    @Order(60)
+    fun `the name on show - a release named as another pipeline is duplicate_name, stored pointerless or not stored`() {
+        ensureTemplate()
+        val holder = rel(newId(), "test/r3c3_taken", 1)
+        push(step(holder)).first shouldBe 200
+        val pointerless = newId()
+        push(step(rel(pointerless, "test/r3c3_pointerless", 1))).first shouldBe 200
+        // REPOSITORY FIXTURE: a stored pipeline without a pointer — no route makes it.
+        jdbc.execute("UPDATE pipelines SET current_version = NULL WHERE id = '$pointerless'")
+        val holderBefore = objectRows(holder.id)
+        val stored = assertRefused(step(rel(pointerless, holder.name, 2)), DUPLICATE_NAME, 409)
+        withClue("the refusal names the name: $stored") { stored["error"].toString() shouldContain holder.name }
+        val unstored = newId()
+        val fresh = assertRefused(step(rel(unstored, holder.name, 1)), DUPLICATE_NAME, 409)
+        withClue("the refusal names the name: $fresh") { fresh["error"].toString() shouldContain holder.name }
+        stored(unstored) shouldBe false
+        objectRows(holder.id) shouldBe holderBefore
+        registryRow(pointerless).getValue("name") shouldBe "test/r3c3_pointerless"
+    }
+
+    @Test
+    @Order(61)
+    fun `the name on show - an unstored pipeline sent as old then new - saved when new is free, refused when new is held`() {
+        ensureTemplate()
+        val holdsOld = rel(newId(), "test/r3c3_ctl_old", 1)
+        push(step(holdsOld)).first shouldBe 200
+        val holderBefore = objectRows(holdsOld.id)
+        val id = newId()
+        val one = rel(id, holdsOld.name, 1)
+        val two = rel(id, "test/r3c3_ctl_new", 2)
+        val (status, answer) = push(step(one, two))
+        withClue("old held elsewhere, new free: $answer") { status shouldBe 200 }
+        jdbc
+            .rows(
+                "SELECT body_hash FROM pipeline_versions WHERE pipeline_id = '$id' ORDER BY version",
+            ).map { it.getValue("body_hash") } shouldBe
+            listOf(one.entry["body_hash"].asText(), two.entry["body_hash"].asText())
+        registryRow(id).getValue("name") shouldBe "test/r3c3_ctl_new"
+        pointerOf(id) shouldBe "2"
+        withClue("the other pipeline still holds old, its rows byte-equal") { objectRows(holdsOld.id) shouldBe holderBefore }
+
+        val holdsNew = rel(newId(), "test/r3c3_ctl_new_held", 1)
+        push(step(holdsNew)).first shouldBe 200
+        val refusedId = newId()
+        val refusal = assertRefused(step(rel(refusedId, "test/r3c3_ctl_old2", 1), rel(refusedId, holdsNew.name, 2)), DUPLICATE_NAME, 409)
+        withClue("the refusal names new: $refusal") { refusal["error"].toString() shouldContain holdsNew.name }
+        stored(refusedId) shouldBe false
+    }
+
+    @Test
+    @Order(62)
+    fun `target_changed - a duplicate purged under the hold beside a release whose pin the target lacks - not the missing dependency`() {
+        ensureTemplate()
+        val id = newId()
+        val name = "test/r3c3_changed"
+        push(step(rel(id, name, 1))).first shouldBe 200
+        val nowhere = Call("test/r3c3_nowhere", 1, newId(), NO_SUCH_HASH)
+        val auditBefore = acceptedRows()
+        val (status, answer) =
+            withGuardHeld(listOf(step(rel(id, name, 1), rel(id, name, 2, calls = listOf(nowhere))))) {
+                // REPOSITORY FIXTURE: the object purged while the step waits at the writer guard.
+                jdbc.execute("DELETE FROM pipelines WHERE id = '$id'")
+            }.single()
+        withClue("the answer is target_changed: $answer") {
+            status shouldBe 409
+            answer["error"]["code"].asText() shouldBe TARGET_CHANGED
+        }
+        withClue("no row was written") { stored(id) shouldBe false }
+        acceptedRows() shouldBe auditBefore
+    }
+
+    @Test
+    @Order(63)
+    fun `an all-unchanged step for an object without a pointer - no pointer, serving_version null, one audit row`() {
+        ensureTemplate()
+        val id = newId()
+        val release = rel(id, "test/r3c3_unchanged_nopointer", 1)
+        push(step(release)).first shouldBe 200
+        // REPOSITORY FIXTURE: the pointer cleared — a stored object without a pointer.
+        jdbc.execute("UPDATE pipelines SET current_version = NULL WHERE id = '$id'")
+        val auditBefore = acceptedRows()
+        val (status, answer) = push(step(release))
+        withClue("the all-unchanged step: $answer") { status shouldBe 200 }
+        val row = answer["data"]["objects"].single()
+        outcomes(row) shouldBe listOf(1 to "unchanged")
+        row["serving_version"].toString() shouldBe "null"
+        pointerOf(id) shouldBe ""
+        acceptedRows() shouldBe auditBefore + 1
+    }
+
+    // ---- C3: #791 inherited, A18, A24 -----------------------------------------------------------------------
+
+    @Test
+    @Order(64)
+    fun `#791 inherited - a step with lake_references reaches the comparison, and two landing steps write two audit rows`() {
+        ensureTemplate()
+        val child = rel(newId(), "test/r3c3_lake_child", 1)
+        val parent = rel(newId(), "test/r3c3_lake_parent", 1, calls = listOf(child.call()))
+        val auditBefore = lastAuditId()
+        listOf(child, parent).forEach { release ->
+            val body =
+                step(release).apply {
+                    // One sender row for the release's read node: a position this target resolves to no lake table.
+                    putArray("lake_references").addObject().apply {
+                        put("family", "pipeline")
+                        put("name", release.name)
+                        put("version", 1)
+                        put("node_id", "read")
+                        put("datasource", DATASOURCE)
+                        putObject("written").putNull("catalog").putNull("schema").put("table", "t")
+                        putObject("resolved").put("table", "t").putArray("namespace").add("main")
+                    }
+                }
+            val (status, answer) = push(body)
+            withClue("the step of ${release.name}: $answer") { status shouldBe 200 }
+            withClue("it reached the comparison") {
+                answer["data"]["lake_warnings"].toString() shouldBe """{"compared":true,"total":0,"rows":[]}"""
+            }
+        }
+        val audits =
+            jdbc
+                .rows("SELECT details_json::text AS d FROM audit_log WHERE event = '$ACCEPTED' AND id > $auditBefore ORDER BY id")
+                .map { mapper.readTree(it.getValue("d")) }
+        withClue("two accepted audit rows, one per landing step") { audits.size shouldBe 2 }
+        audits.zip(listOf(child, parent)).forEach { (audit, release) ->
+            withClue("the audit row of ${release.name}: $audit") {
+                audit["objects"].single()["id"].asText() shouldBe release.id
+                audit["lake_compared"].asBoolean() shouldBe true
+                audit["lake_warnings"].asInt() shouldBe 0
+            }
+        }
+    }
+
+    @Test
+    @Order(65)
+    fun `A18 - the audit insert fails after the import work - the server's error, rows as before, then the same step commits once`() {
+        ensureTemplate()
+        val id = newId()
+        val name = "test/r3c3_audit"
+        push(step(rel(id, name, 1))).first shouldBe 200
+        val body = step(rel(id, name, 1), rel(id, name, 2), rel(id, name, 3))
+        val before = fingerprint()
+        val auditBefore = acceptedRows()
+        // REPOSITORY FIXTURE: the audit store made to refuse the accepted row — a trigger of the test's own, dropped in
+        // the finally. It fires at (7), after every import of the step.
+        jdbc.execute(AUDIT_REFUSAL_FUNCTION)
+        jdbc.execute("CREATE TRIGGER r3_audit_refusal BEFORE INSERT ON audit_log FOR EACH ROW EXECUTE FUNCTION r3_refuse_accepted()")
+        val (status, answer) =
+            try {
+                push(body)
+            } finally {
+                jdbc.execute("DROP TRIGGER IF EXISTS r3_audit_refusal ON audit_log")
+            }
+        withClue("the server's error: $answer") {
+            status shouldBe 500
+            answer["error"]["details"]["reason"].asText() shouldBe "internal_error"
+        }
+        withClue("the pointer and the version rows are as before the step, no accepted row") { fingerprint() shouldBe before }
+        acceptedRows() shouldBe auditBefore
+        val (again, saved) = push(body)
+        withClue("the same step with the audit store back: $saved") { again shouldBe 200 }
+        outcomes(saved["data"]["objects"].single()) shouldBe listOf(1 to "unchanged", 2 to "added", 3 to "added")
+        withClue("exactly ONE accepted row, with this step's run_id") {
+            acceptedRows() shouldBe auditBefore + 1
+            jdbc.scalar("SELECT details_json->>'run_id' FROM audit_log WHERE event = '$ACCEPTED' ORDER BY id DESC LIMIT 1") shouldBe
+                body["run_id"].asText()
+        }
+    }
+
+    @Test
+    @Order(66)
+    fun `A24 - the three inventory states from real stored states, no draft number or hash in the bytes, the startup refusal by itself`() {
+        ensureTemplate()
+        val served = newId()
+        val parked = newId()
+        val pointerless = newId()
+        val draftOnly = newId()
+        push(step(rel(served, "test/r3a24_served", 1), rel(served, "test/r3a24_served", 2))).first shouldBe 200
+        push(step(rel(parked, "test/r3a24_parked", 1))).first shouldBe 200
+        push(step(rel(pointerless, "test/r3a24_pointerless", 1))).first shouldBe 200
+        // REPOSITORY FIXTURES: a draft pointer (a DRAFT 2 with a hash of its own, the pointer parked on it), a stored
+        // object without a pointer, and an object whose only row is a DRAFT — states a receiver's routes never make.
+        val draftHash = "r3-draft-hash-${UUID.randomUUID()}"
+        seedDraft(parked, 2, pointerOnIt = true, hash = draftHash)
+        jdbc.execute("UPDATE pipelines SET current_version = NULL WHERE id = '$pointerless'")
+        seedDraftOnly(draftOnly, "test/r3a24_draft_only", draftHash)
+        try {
+            val document = inventoryDocument()
+            val rows = document["data"]["stored_releases"]["pipelines"]
+
+            fun row(id: String) = rows.single { it["id"].asText() == id }
+            withClue("a served release") {
+                listOf(row(served)["pointer"].asText(), row(served)["newest_version"].asInt()) shouldBe listOf("release", 2)
+            }
+            withClue("a draft pointer: T is the newest RELEASE, the word is other") {
+                listOf(row(parked)["pointer"].asText(), row(parked)["newest_version"].asInt()) shouldBe listOf("other", 1)
+            }
+            withClue("a stored object without a pointer") { row(pointerless)["pointer"].asText() shouldBe "none" }
+            withClue("an object with no release has no row") { rows.none { it["id"].asText() == draftOnly } shouldBe true }
+            withClue("no draft hash anywhere in the bytes") { document.toString().contains(draftHash) shouldBe false }
+            withClue("the startup check refuses the held drafts, by itself") {
+                val refusal = shouldThrow<IllegalStateException> { runStartupCheck() }
+                refusal.message shouldContain "pipeline: test/r3a24_parked"
+            }
+        } finally {
+            retireDraft(parked, 2)
+            jdbc.execute("DELETE FROM pipelines WHERE id = '$draftOnly'")
+        }
+        withClue("with the drafts retired the check passes: the refusal was theirs") { runStartupCheck() }
+    }
+
     // ---- C2 fixtures: the five families ---------------------------------------------------------------------
 
     /** A level-1 family as this class reads it: its arm, its tables and its native conflict code (§0's table). */
@@ -1449,10 +1663,12 @@ class PromotionStepReceiveIntegrationTest {
         id: String,
         version: Int,
         pointerOnIt: Boolean,
+        hash: String? = null,
     ) {
+        val hashColumn = hash?.let { "'$it'" } ?: "body_hash"
         jdbc.execute(
             "INSERT INTO pipeline_versions (pipeline_id, version, body_json, body_hash, status, created_by) " +
-                "SELECT pipeline_id, $version, body_json, body_hash, 'DRAFT', created_by FROM pipeline_versions " +
+                "SELECT pipeline_id, $version, body_json, $hashColumn, 'DRAFT', created_by FROM pipeline_versions " +
                 "WHERE pipeline_id = '$id' AND version = 1",
         )
         if (pointerOnIt) jdbc.execute("UPDATE pipelines SET current_version = $version WHERE id = '$id'")
@@ -1480,8 +1696,35 @@ class PromotionStepReceiveIntegrationTest {
         }
     }
 
-    /** The pipeline's row of the inventory's `stored_releases`, read through the real route with the server key. */
-    private fun inventoryRow(id: String): JsonNode {
+    /**
+     * REPOSITORY FIXTURE: a pipeline whose only version is a DRAFT (an authoring state no receiver route makes), its body
+     * the literal file's first entry.
+     */
+    private fun seedDraftOnly(
+        id: String,
+        name: String,
+        hash: String,
+    ) {
+        val body =
+            entry(
+                literal(PIPELINE_FILE),
+                0,
+            ).deepCopy().apply { (listOf("id", "pins") + PIPELINE_SERVER_FIELDS).forEach { remove(it) } }
+        body.put("name", name)
+        jdbc.execute(
+            "INSERT INTO pipelines (id, name, display_name, description, owner_id, workspace_id, current_version) " +
+                "VALUES ('$id', '$name', '$name', '', '$ADMIN_ID', $WORKSPACE_ID_SQL, NULL)",
+        )
+        jdbc.execute(
+            "INSERT INTO pipeline_versions (pipeline_id, version, body_json, body_hash, status, created_by) " +
+                "VALUES ('$id', 1, '${mapper.writeValueAsString(body)}'::jsonb, '$hash', 'DRAFT', '$ADMIN_ID')",
+        )
+    }
+
+    private fun lastAuditId(): Long = jdbc.scalar("SELECT coalesce(max(id), 0)::text FROM audit_log").toLong()
+
+    /** The whole inventory document, read through the real route with the server key. */
+    private fun inventoryDocument(): JsonNode {
         val request =
             HttpRequest
                 .newBuilder(URI.create("http://localhost:$port/api/v1/promotion/inventory?workspace=$WORKSPACE"))
@@ -1490,8 +1733,12 @@ class PromotionStepReceiveIntegrationTest {
                 .build()
         val response = http.send(request, HttpResponse.BodyHandlers.ofString())
         check(response.statusCode() == 200) { "inventory ${response.statusCode()}: ${response.body()}" }
-        return mapper.readTree(response.body())["data"]["stored_releases"]["pipelines"].single { it["id"].asText() == id }
+        return mapper.readTree(response.body())
     }
+
+    /** The pipeline's row of the inventory's `stored_releases`, read through the real route with the server key. */
+    private fun inventoryRow(id: String): JsonNode =
+        inventoryDocument()["data"]["stored_releases"]["pipelines"].single { it["id"].asText() == id }
 
     private fun adminSession(): String = E2eSession.jwt(JWT_SECRET, ADMIN_ID, ADMIN_EMAIL, workspace = WORKSPACE)
 
@@ -1631,6 +1878,13 @@ class PromotionStepReceiveIntegrationTest {
         private const val RECEIVE_SERVICE = "co.datapipelines.web.pipelines.PromotionReceiveService"
         private const val CHECK_FAILED = "pipeline.check.failed"
         private const val TARGET_CHANGED = "pipeline.promotion.target_changed"
+        private const val DUPLICATE_NAME = "pipeline.validation.duplicate_name"
+
+        /** A18's audit store that refuses: the accepted row only, so every other audit write still lands. */
+        private val AUDIT_REFUSAL_FUNCTION =
+            "CREATE OR REPLACE FUNCTION r3_refuse_accepted() RETURNS trigger LANGUAGE plpgsql AS " +
+                "\$\$ BEGIN IF NEW.event = '$ACCEPTED' THEN RAISE EXCEPTION 'r3: the audit store refuses'; END IF; " +
+                "RETURN NEW; END \$\$"
         private const val SET_BINDER = "co.datapipelines.web.parameters.ParameterSetPromotion"
         private const val ARTIFACT_BINDER = "co.datapipelines.visualization.ArtifactTransferService"
         private const val RELEASED_AT = "2026-12-02T03:30:31Z"
