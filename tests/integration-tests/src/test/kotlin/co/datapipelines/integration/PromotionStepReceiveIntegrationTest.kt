@@ -1567,18 +1567,23 @@ class PromotionStepReceiveIntegrationTest {
         val auditBefore = acceptedRows()
         val answers = withGuardHeld(listOf(alpha, beta)) {}
         val winners = answers.indices.filter { answers[it].first == 200 }
-        withClue("exactly one is saved: ${answers.map { it.second }}") { winners.size shouldBe 1 }
-        val loser = answers[1 - winners.single()].second
-        withClue("the loser's refusal: $loser") {
-            loser["error"]["code"].asText() shouldBe RENAME_CODES.getValue(fam)
-            loser["error"]["details"].toString() shouldContain "immutable"
+        // Soft, and read without a throwing lookup: when both answer 200 the loser's answer and the audit count are
+        // still reported (the first 200 is taken as the winner, the other as the loser).
+        val winner = winners.firstOrNull() ?: 0
+        assertSoftly {
+            withClue("exactly one is saved: ${answers.map { it.second }}") { winners.size shouldBe 1 }
+            val loser = answers[1 - winner].second
+            withClue("the loser's refusal: $loser") {
+                loser.path("error").path("code").asText() shouldBe RENAME_CODES.getValue(fam)
+                loser.path("error").path("details").toString() shouldContain "immutable"
+            }
+            withClue("the pair's accepted audit rows") { acceptedRows() shouldBe auditBefore + 1 }
+            val winnerName = listOf("${prefix}_alpha", "${prefix}_beta")[winner]
+            jdbc.scalar("SELECT name FROM ${fam.table} WHERE id = '$id'") shouldBe winnerName
+            val (again, resent) = push(listOf(alpha, beta)[winner].deepCopy().put("run_id", newId()))
+            withClue("the winner's step sent again: $resent") { again shouldBe 200 }
+            outcomes(resent["data"]["objects"].single()) shouldBe listOf(1 to "unchanged")
         }
-        acceptedRows() shouldBe auditBefore + 1
-        val winnerName = listOf("${prefix}_alpha", "${prefix}_beta")[winners.single()]
-        jdbc.scalar("SELECT name FROM ${fam.table} WHERE id = '$id'") shouldBe winnerName
-        val (again, resent) = push(listOf(alpha, beta)[winners.single()].deepCopy().put("run_id", newId()))
-        withClue("the winner's step sent again: $resent") { again shouldBe 200 }
-        outcomes(resent["data"]["objects"].single()) shouldBe listOf(1 to "unchanged")
     }
 
     /**
