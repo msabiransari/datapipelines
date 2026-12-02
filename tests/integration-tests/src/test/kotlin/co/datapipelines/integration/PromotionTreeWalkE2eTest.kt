@@ -1228,14 +1228,15 @@ class PromotionTreeWalkE2eTest {
     fun `A23 - a chart with 51 releases and one with 501 each travel as ONE push and are saved whole on uat`() {
         val charts = listOf(A23_FEW, A23_MANY).associateWith { "test/w523/a23/c$it" }
         charts.forEach { (count, name) -> chartWithReleases(name, count) }
-        charts.forEach { (count, name) ->
-            val pressed = press(visualizations = listOf(name))
-            println("A23: the step of $name ($count releases) is ${pressed.pushes.map(::stepBytes)} bytes")
-            assertSoftly {
+        // ONE soft block over both charts: the 51-release chart failing does not leave the 501-release chart unpressed.
+        assertSoftly {
+            charts.forEach { (count, name) ->
+                val pressed = press(visualizations = listOf(name))
+                println("A23: the step of $name ($count releases) is ${pressed.pushes.map(::stepBytes)} bytes")
                 withClue("the run of $name: ${pressed.tree["state"]}") { pressed.tree["state"] shouldBe "completed" }
                 withClue("ONE push carrying 1 to $count") {
                     pressed.sent shouldBe listOf(Sent("visualization", (1..count).map { name to it }))
-                    pressed.pushes.single().status shouldBe HTTP_OK
+                    pressed.pushes.map { it.status } shouldBe listOf(HTTP_OK)
                 }
                 withClue("uat stores every release of $name with dev's hash") {
                     storedVersions(uatJdbc, Family.VISUALIZATION, name) shouldBe (1..count).toList()
