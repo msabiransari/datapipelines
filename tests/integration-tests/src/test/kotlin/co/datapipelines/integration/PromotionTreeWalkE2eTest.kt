@@ -1033,7 +1033,8 @@ class PromotionTreeWalkE2eTest {
             } finally {
                 relay.dropNextPushAnswer = false
             }
-        val stopped = dropped.tree["stopped"] as Map<*, *>
+        // Read without a cast that throws: a run that did not stop still reports every assertion below.
+        val stopped = dropped.tree["stopped"] as? Map<*, *> ?: emptyMap<Any?, Any?>()
         val next = dev().plan().pipelines.map { it.name }
         assertAll(
             { assertEquals("stopped", dropped.tree["state"]) },
