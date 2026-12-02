@@ -2004,22 +2004,26 @@ class PromotionTreeWalkE2eTest {
             pressChangingUatAfterFirstStep(withFirst(root, Selection(pipelines = listOf("$root/parent")))) {
                 owner = nameTakenOnUat(Family.PIPELINE, child)
             }
-        val refusal = refusalOf(refused)
+        // Read null-safe, both presses as values: a press not refused, or refused, is reported below, never thrown here.
+        val refusal = (refused.tree["stopped"] as? Map<*, *>)?.get("refusal") as? Map<*, *>
         val auditNamingParent = auditNaming(parent)
         uatJdbc.execute("UPDATE pipelines SET name = '$root/child_other' WHERE id = '$owner'")
         uatJdbc.execute("UPDATE pipelines SET name = '$root/child' WHERE id = '$child'")
-        val intended = press(pipelines = listOf("$root/parent"))
+        val intended = runCatching { press(pipelines = listOf("$root/parent")) }
 
         assertAll(
             { assertEquals(listOf("template", "pipeline"), refused.sent.map { it.family }, "the first step, then the parent's") },
             { assertEquals("stopped", refused.tree["state"]) },
-            { assertEquals(PIN_IDENTITY_MISMATCH, refusal["code"], "refused by its pins row: $refusal") },
+            { assertEquals(PIN_IDENTITY_MISMATCH, refusal?.get("code"), "refused by its pins row: $refusal") },
             {
-                val details = refusal["details"] as Map<*, *>
-                assertEquals(listOf(child, owner), listOf(details["expected_id"], details["found_id"]), "naming both")
+                val details = refusal?.get("details") as? Map<*, *>
+                assertEquals(listOf(child, owner), listOf(details?.get("expected_id"), details?.get("found_id")), "naming both")
             },
             { assertEquals(0, auditNamingParent, "no accepted audit row names the parent") },
-            { assertEquals("completed", intended.tree["state"], "the intended id: saved") },
+            {
+                val state = intended.getOrNull()?.tree?.get("state")
+                assertEquals("completed", state, "the intended id: saved: ${intended.exceptionOrNull()?.message}")
+            },
             { assertEquals("$root/parent@1", nameOnUat(parent), "the parent saved") },
         )
     }
