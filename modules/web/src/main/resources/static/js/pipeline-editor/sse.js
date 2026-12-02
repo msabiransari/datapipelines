@@ -119,6 +119,7 @@
     })
       .then(function (response) {
         if (self.disposed) return;
+        if (window.DpSession.leaveIfSignedOut(response)) return new Promise(function () {}); // #1146: the page is leaving
         if (!response.ok) {
           // 404 (unknown/foreign) or 410 (log past retention): nothing to follow.
           self.editor.isExecuting = false;
@@ -208,6 +209,7 @@
     })
       .then(function (response) {
         if (self.disposed) return;
+        if (window.DpSession.leaveIfSignedOut(response)) return new Promise(function () {}); // #1146: the page is leaving
         if (!response.ok) {
           return response.json().then(function (err) {
             if (self.disposed) return;
@@ -675,6 +677,7 @@
     })
       .then(function (res) {
         if (self.disposed) return;
+        if (window.DpSession.leaveIfSignedOut(res)) return new Promise(function () {}); // #1146: the page is leaving
         if (res.ok) {
           self.cancelTimer = setTimeout(function () {
             if (self.disposed) return;
@@ -763,6 +766,7 @@
     fetch("/api/v1/executions/" + self.executionId, { signal: self.pollController.signal })
       .then(function (res) {
         if (self.disposed) return;
+        if (window.DpSession.leaveIfSignedOut(res)) return new Promise(function () {}); // #1146: the page is leaving
         if (!res.ok) {
           if (self.pollCount < self.maxPolls) {
             self.schedulePoll();
