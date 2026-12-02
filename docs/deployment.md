@@ -1,9 +1,9 @@
 # Deployment & Packaging Specification
 
-**Status:** v1.82
+**Status:** v1.83
 **Owner:** datapipelines.co core
 **Depends on:** all other specs
-**Last updated:** 2026-11-22
+**Last updated:** 2026-12-02
 
 ---
 
@@ -556,8 +556,10 @@ What each setting buys, and what goes wrong without it:
 | A promotion credential on the receiver | **Nothing configured means promotion is refused, always.** Fail closed. Since 091 the credential is a `server`-kind API key an `admin` mints on the receiver's API screen ([Auth §7.7](auth.md#77-key-kinds-and-published-endpoint-bindings)); the older `server-key` config value still works for one release and WARNs at boot |
 | `target.base-url` + `target.server-key` on the sender | A base-url without a key **refuses startup**, naming both. A key that does not match the receiver's gets `401 auth.promotion.key_invalid` at push time |
 | Matching workspace NAMES on both | Promotion addresses workspaces by name (names are a global namespace; ids are not). A workspace that does not exist on the receiver is `404 workspace.not_found` — create it there first |
-| The datasources the promoted pipelines reference, registered on the receiver | Pre-validated before anything is pushed; a missing one fails the whole batch with `pipeline.promotion.missing_datasources` and leaves the receiver untouched. **Register them with the receiver's own credentials** — a pipeline body never carries environment-specific connection details |
-| The RECEIVER's request-body cap, `datapipelines.web.max-request-bytes` (default 2 MiB, at most 64 MiB — [Configuration §3.31](configuration.md#331-web-request-limits)) | A promotion is ONE push body (`POST /api/v1/promotion/push`); over the receiver's cap it is refused `413 request.body_too_large` (`details.limit_bytes`) before anything applies — atomic, nothing lands — and the sender reports the receiver's refusal verbatim. Measured 2026-09-28 (#291): the product's whole shipped example content — 40 templates and pipelines across the nyc, trade and lake families — is 73 KiB, 3.6% of the default; its largest document is 5.6 KiB. A single template may hold up to 256K characters (`datapipelines.templates.max-body-chars`), so a batch of several near-maximum templates can pass 2 MiB: raise the RECEIVER's key (the sender's cap is not involved) rather than splitting the promotion. |
+| The datasources the promoted pipelines reference, registered on the receiver | Pre-validated before the first step is pushed; a missing one refuses the whole press with `pipeline.promotion.missing_datasources` and leaves the receiver untouched. **Register them with the receiver's own credentials** — a pipeline body never carries environment-specific connection details |
+| The RECEIVER's request-body cap, `datapipelines.web.max-request-bytes` (default 2 MiB, at most 64 MiB — [Configuration §3.31](configuration.md#331-web-request-limits)) | Since #523 each STEP of a promotion is one push body (`POST /api/v1/promotion/push`) — one object's releases, or one group's; a step over the receiver's cap is refused `413 request.body_too_large` (`details.limit_bytes`) before anything of it applies, the steps saved before it stay, and the sender's result shows the bytes sent and the limit. Measured 2026-09-28 (#291): the product's whole shipped example content — 40 templates and pipelines across the nyc, trade and lake families — is 73 KiB, 3.6% of the default; its largest document is 5.6 KiB. A single template may hold up to 256K characters (`datapipelines.templates.max-body-chars`), so a step of several near-maximum releases of one template can pass 2 MiB: raise the RECEIVER's key (the sender's cap is not involved). |
+
+**Upgrade order (#523).** The two servers may be upgraded in either order: a sender of this version refuses an older target before the first push with `pipeline.promotion.steps_unsupported` and the upgrade sentence, and a target of this version refuses an older sender's batch whole with `pipeline.promotion.sender_outdated`. Nothing is half-sent either way; promotion resumes when both run this version. Between this version and #879 no API is promoted.
 
 **Minting the receiver's key** (091; the page is `/api-keys` since 179): on the RECEIVER, sign in as a super admin → the avatar menu's **API keys** → New API key → kind **Server** → name it after the sender (`dev → uat`) → copy the plaintext, shown once. Paste it into the SENDER's `DATAPIPELINES_DEPLOYMENT_PROMOTION_TARGET_KEY`. **Rotation:** mint a second `server` key on the receiver, set it in the sender configuration, restart the sender to bind the new credential, then revoke the first key. The receiver does not need a restart for stored-key issuance or revocation. (With the deprecated config value instead: set the new value on both sides and restart both.) The stored credential authenticates as its key identity rather than a human account; offboarding a human does not revoke that promotion credential.
 
@@ -1711,6 +1713,7 @@ operator.
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-02 | v1.83 | 523 (#523, promotion walks the tree) | **§6.3A:** the upgrade order (either server first: `steps_unsupported` from a new sender, `sender_outdated` from a new target; no API promoted until #879); the datasource pre-check runs before the first step; the request-body cap applies per step, and the steps saved before a refused one stay. |
 | 2026-11-22 | v1.82 | 1064 (#1064, js-rendered T13) — renumbered at final sync after #1039's v1.81 | **What the edge sets (§6.2's table):** a row for `Access-Control-Allow-Origin: *` on a font file's successful answer under `/vendor/fonts/` only (never on an error answer, never with a credentials header), so a page of another origin that loads the client library's stylesheet can use its fonts. |
 | 2026-11-21 | v1.81 | 1039 (#1039) | **§8 rollback:** V67 needs no barrier — an older image refuses mutations by itself; drain with `mutations-enabled=false` (which now withholds fresh mutations only, so retries and polling of admitted runs still answer). New note: the replay digests derive from `DATAPIPELINES_JWT_SECRET`, so rotating it during the replay window turns retries into new requests — rotate with mutations drained. |
 | 2026-11-21 | v1.80 | 1036 r2 (#1036) | **§8.3 step 5:** the report runs before the migrations, so it reads the previous release's schema — a route stored before V65 is reported as a `GET` route (held by `LocalWriteCompatibilityPackagedIntegrationTest`: the packaged command on V64, then on the current schema). |

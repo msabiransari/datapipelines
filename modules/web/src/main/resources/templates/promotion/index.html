@@ -129,7 +129,7 @@
         Promoting workspace <code th:text="${plan.workspace}">acme</code>
         to <strong th:text="${plan.targetDeployment}">uat</strong>
         at <code th:text="${plan.targetBaseUrl}">https://uat.example.com</code>.
-        Only objects whose <strong>released</strong> version is newer than the target's are listed.
+        Only objects whose current version is <strong>released</strong> and newer than the newest one the target stores are listed.
       </p>
       <!-- #523 (R2a) — outside the three wrappers: shown whenever the plan was computed against a level-1 target.
            #879 replaces it with the rows. -->
@@ -241,10 +241,9 @@
         </table>
           </div>
         </div>
-        <!-- #10 L1c — the visualization and dashboard rows (the spec's §12, D61): the admitted
-             dashboards' pins newer than the target, and the admitted dashboards themselves. A
-             dashboard brings its pinned visualizations with it; the target lands the batch's
-             visualizations before any dashboard. The same frame, the same Send column and the
+        <!-- #10 L1c — the visualization and dashboard rows (the spec's §12, D61); since #523 each
+             family by its own R2a rows. A ticked dashboard's pins travel as steps of their own,
+             sent before it. The same frame, the same Send column and the
              same role guard as the pipelines table; the field names are `visualization` and
              `dashboard`, the action's third and fourth inputs. -->
         <h2 class="ds-title" th:if="${!#lists.isEmpty(plan.promotableVisualizations)}">Visualizations</h2>

@@ -19,8 +19,8 @@ import java.util.UUID
 
 /**
  * `dashboards_list` (mcp-server.md §6.2.55) — browse one level of the dashboard tree, the `visualizations_list`
- * shape. Permission: `dashboard.read`; a promoter's key sees the RELEASED dashboards whose every source pipeline
- * its pipeline lens admits.
+ * shape. Permission: `dashboard.read`; a promoter's key sees only the dashboards whose current version is released
+ * and that have a released version newer than the newest one the promotion target stores (#523, R2a).
  */
 class DashboardsListTool(
     private val dashboards: DashboardService,
@@ -34,7 +34,8 @@ class DashboardsListTool(
                     "dashboard pins exact pipeline versions as sources, maps their results onto pinned visualizations' " +
                     "inputs and lays them out; every row carries the id the other dashboards_* tools take. Names are " +
                     "FOLDER PATHS (acme/dashboards/revenue_overview): prefix:\"\" lists the roots. A promoter's key sees " +
-                    "only released dashboards whose every source pipeline its lens admits.",
+                    "only the dashboards whose current version is released and that have a released version newer " +
+                    "than the newest one the promotion target stores.",
             schema = ArtifactTools.listSchema("dashboard"),
         )
 

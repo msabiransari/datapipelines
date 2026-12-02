@@ -119,7 +119,8 @@ internal object ArtifactTools {
 /**
  * `visualizations_list` (mcp-server.md §6.2.50) — browse one level of the visualization tree, the
  * `parameter_sets_list` shape, each row carrying `used_by`: the dashboards that pin it (D30) — through the caller's
- * lens, so a promoter sees only her admitted dashboards. Permission: `visualization.read`.
+ * lens. A promoter's key sees only the visualizations whose current version is released and that have a released
+ * version newer than the newest one the promotion target stores (#523, R2a). Permission: `visualization.read`.
  */
 class VisualizationsListTool(
     private val visualizations: VisualizationService,
@@ -135,7 +136,8 @@ class VisualizationsListTool(
                     "every row carries the id the other visualizations_* tools take, and used_by — the dashboards that " +
                     "pin it (name@version). Names are FOLDER PATHS (acme/visualizations/monthly_revenue): prefix:\"\" " +
                     "lists the roots, prefix:\"acme\" what is directly under acme; folders and visualizations are " +
-                    "answered apart. A promoter's key sees only the visualizations a released dashboard its lens admits pins.",
+                    "answered apart. A promoter's key sees only the visualizations whose current version is released and " +
+                    "that have a released version newer than the newest one the promotion target stores.",
             schema = ArtifactTools.listSchema("visualization"),
         )
 

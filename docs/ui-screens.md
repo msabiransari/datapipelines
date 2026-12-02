@@ -1,6 +1,6 @@
 # UI Screens Inventory
 
-**Status:** v1.246
+**Status:** v1.247
 **Owner:** datapipelines.co core
 **Depends on:** [Pipeline Editor](pipeline-editor.md), [Design System](pipeline-editor.md#34-design-system-acmedesign-tokens), [REST API](rest-api.md), [Auth & Security](auth.md), [Templates](templates.md), [Configuration Reference](configuration.md)
 **Last updated:** 2026-12-02
@@ -1987,9 +1987,9 @@ The signed-in index's page header carries the app's second **Report a problem** 
 | htmx | No — a plain form POST with a redirect flash. A promotion is a whole-environment action, not a fragment swap |
 
 **#194 lane D — parameter-set rows.** The plan carries the workspace's parameter sets in the
-same `PromotableView` computation (the record's §8.3): a released set newer than the target's
-is one more row (Name / Here / On target), pushed AFTER the templates and BEFORE the pipelines
-when selected. The rows ride the model (`Plan.promotableParameterSets`); the table markup is
+same `PromotableView` computation (the record's §8.3): a set by R2a's rule (§10.2, since #523) is
+one more row (Name / Here / On target), sent as its own step after the templates it pins and before
+the pipelines and charts that pin it. The rows ride the model (`Plan.promotableParameterSets`); the table markup is
 owned by the 282 round. **Since 313 the rows are their own table** — the pipelines table's
 frame, Send column and role guard, heading "Parameter sets", checkboxes `name="parameter_set"`
 — rendered whenever the plan carries set candidates, for the promoter inside the form and for
@@ -2002,22 +2002,20 @@ BOTH lists arrive empty.
 and "Dashboards", checkboxes `name="visualization"` / `name="dashboard"` (`value` = the
 artifact's NAME, the address the promotion travels by), the same Send column and role guard —
 inside the form for a promoter, read-only tables (`data-promotion-plan-visualizations` /
-`-dashboards`) for a reader. A dashboard row brings its pinned visualizations with it: the
-sender derives their entries (§10.4's skip rule — already on the target at the same version and
-hash is omitted, idempotent) and the receiver lands the batch's visualizations before any
-dashboard (D61). The plan's lists are the LENS: the dashboards whose every source pipeline the
-pipeline lens admits AND that are newer than the target's entry — a dashboard the target already
-holds at the same version and hash is hidden — and the pins of admitted dashboards that are
-newer. The empty state and the form's condition now cover ALL FOUR lists; the flash carries
-`visualizations=N dashboards=N`; the action reads the two new fields and calls the sender's
-six-argument `promote`. Guards: `PromotionUiControllerTest` (the six-argument call, the counts
-in the flash), `PromotionTwoDeploymentE2eTest` Orders 60–61 (the sender's promote; the form post
+`-dashboards`) for a reader. A ticked dashboard brings what it pins: the sender plans each
+pinned visualization, template and parameter set the target does not store as a step of its own,
+sent before the dashboard ([Versioning §10.4](versioning.md#104-promotion-as-steps)). The plan's lists
+are the LENS, R2a since #523: the dashboards whose current version is released and that have a
+released version newer than the newest one the promotion target stores, and the visualizations of
+the same rule — each family by its own row, whatever a dashboard sources or pins. The empty state
+and the form's condition cover every list (five since #523, below). Guards:
+`PromotionTwoDeploymentE2eTest` Orders 60–61 (the sender's promote; the form post
 promotes both families to uat, version and hash equal, read from uat's database),
 `PromotionTransferBrowserTest` (the family tables inside the form for a promoter, light and
 dark screens; the reader arm with no input anywhere — against a stub target, the browser harness
 boots one app).
 
-**#791 — the lake toasts.** The bin renders exactly ONE of three states. `error` present → the
+**#791 — the lake toasts** (since #523 the values below come from the HELD result, not from the URL: the redirect parameters this paragraph names were retired — see the #523 paragraph and its toast table)**.** The bin renders exactly ONE of three states. `error` present → the
 danger toast of its code and nothing else, even when `ok` is also present. `ok` alone → today's
 success toast, unchanged. `ok` with `lake_warnings` → ONE toast of the `warning` variant, title
 "Promoted with warnings", and no success toast: today's counts sentence, then "`<lake_warnings>`
@@ -2039,6 +2037,62 @@ cannot be resolved there…") ends the silence that refusal had on this page. Th
 toast with 51 differences and a `<b>` name shown as text, light and dark; the danger toast; a reply
 without the member shows the success toast).
 
+**#523 — the tree walk, five tables, the held result.** The listing is [Versioning §10.2](versioning.md#102-the-listing-rule-what-the-ui-shows)'s
+R2a rule for five families, each table by its own rows: Pipelines, Parameter sets, Visualizations,
+Dashboards and — new, after Dashboards, a copy of the Parameter sets table with checkboxes
+`name="template"` — Templates. Each row shows N here and T, the newest release the target stores
+(`absent` when it stores none). The empty state, the promoter's form and the read-only block each
+test all five lists; the empty state reads "Nothing in this workspace is newer than what the target
+stores." One line, outside those wrappers, shows whenever the plan was computed against a level-1
+target: "APIs are not listed: this target does not accept API promotion yet"
+(`data-promotion-apis-note`; #879 replaces it with rows). Beside the Promote button
+(`data-promotion-steps-note`): "Objects are sent one step at a time, each after the objects it
+uses. A step is one object; objects whose releases need each other travel together in one step. If
+a step cannot be saved, nothing of that step is stored, the steps already saved stay on the target,
+and the rest is not sent."
+
+**The result is HELD, the redirect carries a token.** What a press did — per step, per release —
+does not fit a query string, so `POST /promotion/promote` holds it in the session
+(`PromotionRunFlash`: one entry per session, a random token, the actor, the workspace, 60 s; a new
+press replaces it; a take that does not match removes nothing) and redirects with `result=<token>`:
+`?ok=promoted&result=…` for a `completed` run, `?ok=paused&result=…` for `paused`,
+`?error=stopped&result=…` for `stopped`, and `?error=<the code's last segment>&result=…` for a
+refusal before the first push. `nothing_selected` and `session_required` carry no token. The count
+parameters and #791's `lake_warnings`, `lake_warnings_listed` and `lake_warning` samples left the URL:
+their values are in the held result. `GET /promotion` renders the block AND the toast from the TAKEN
+entry only — never from `ok` or `error`; a `result` it cannot take (reloaded, another session,
+expired) renders no block and no toast. The token is never logged.
+
+**The result block** (`data-promotion-result`, `data-state` = `completed`, `stopped`, `paused` or
+`refused`) renders outside the listing's wrappers and outside the plan-error branch, so a result shows
+on a page whose listing is empty or cannot be computed. It shows the planned steps and releases; each
+applied step (`data-promotion-step="applied"`) with one `data-promotion-object` per object — its name,
+`created` when the step created it, each release with `added` or `unchanged`, and for an object that
+existed "still serves version C; switch on the target when ready" ("serves no version yet" when it
+serves none); the stopped step (`data-promotion-step="stopped"`) with its objects and releases and the
+target's code and message — or, when no answer came, the sentence saying the target may or may not
+have saved it and the next press tells; the steps not attempted (`data-promotion-step="not-attempted"`);
+for `paused` the remaining steps and "press Promote again"; for `refused` the code, the message and the
+offenders with their total. #791's `lake_warnings` rows are listed under their own step whatever the
+run's state, with "<total> in all; <rows> listed" when the list is cut. Every value is escaped by
+`th:text`; the template writes no colour, size or spacing.
+
+**The toast is chosen by the run's STATE; warnings never change which toast it is.** W is the sum of
+the applied steps' `lake_warnings` totals, L the sum of the rows they list.
+
+| State | W = 0 | W > 0 |
+|---|---|---|
+| `completed` | the success toast | #791's toast as it is: variant `warning`, title "Promoted with warnings", its sentence with W and L, and no success toast |
+| `paused` | the paused toast | the paused toast, then " W lake table name(s) in the steps already sent resolve to a different table on the target; the result below lists L of them." |
+| `stopped` | the stopped toast, variant `danger` | the stopped toast, variant `danger`, then the same sentence |
+| `refused` | the danger toast of its code (`steps_unsupported`, `plan_limit_exceeded`, `cannot_be_ordered`, `name_held`, `pin_name_unknown` beside the earlier ones) | cannot occur: nothing was sent |
+
+Only a `completed` run ever shows "Promoted with warnings" or a success toast. Guards:
+`PromotionUiControllerTest` (each redirect with its held entry; the fifth field; the principal's actor
+and lens), `PromotionRunFlashTest` (the take rules and the replacement race), `PromotionSetsRenderTest`
+(five tables, the two notes, a block per state, the toast table, the cut list), `PromotionErrorFlashRenderTest`
+(each toast key from a taken entry).
+
 **178 — the listing IS the lens.** The plan this page renders is `PromotableView`, the same
 computation every other read a promoter makes narrows by ([Auth §11A.1](auth.md#11a1-the-404-rule),
 [Versioning §10.2](versioning.md#102-the-listing-rule-what-the-ui-shows)): what is listed here is
@@ -2050,12 +2104,12 @@ read the target", with the code) is the one place the target's state is shown as
 promoter — every list screen shows the same sentence as its empty state instead, and no read
 ever answers a 502.
 
-**The `body_invalid` flash is a toast (L1c-c).** The receiver's count bounds and strict readers refuse
-`visualization.validation.body_invalid` / `dashboard.validation.body_invalid` — the aggregate batch ceiling among
-them — and the action flashes that code's last segment. Until L1c-c the key was UNMAPPED in this page's bin, and an
-unmapped key renders nothing: a push that did not happen was silent on the very screen that issued it. The page now
-renders the toast ("the target's validation refused the batch — for example a count bound on the batch's size — and
-rolled all of it back"), pointing the operator at the REST answer, which names the bound, the count and the key.
+**The `body_invalid` refusal (L1c-c, #523).** The receiver's strict readers refuse
+`visualization.validation.body_invalid` / `dashboard.validation.body_invalid` — the per-document ceiling among them;
+since #523 there is no batch ceiling (O19). Until L1c-c the key was UNMAPPED in this page's bin, and an unmapped key
+renders nothing: a push that did not happen was silent on the very screen that issued it. Since #523 such a refusal
+stops the press at its step: the `stopped` block names the step, the target's code and its message, which names the
+bound, the count and the key; the steps saved before it stay.
 Apostrophes inside these fragment-expression literals are TYPOGRAPHIC (`’`): an `&#39;` entity is decoded before the
 expression parses, where the apostrophe terminates the string literal — the `missing_datasources` and `key_invalid`
 branches shipped with exactly that latent render-500 and were fixed in the same round.
@@ -2071,7 +2125,7 @@ language in every screen's shell. So this screen renders its OWN hidden bin, mar
 
 **This screen is the only way to promote.** [Versioning §10.1](versioning.md#101-policy) D8 makes promotion a human, UI-triggered action: there is no MCP tool and no schedule, and 055's fence excluded `modules/mcp-server` so that is mechanical rather than remembered.
 
-The listing is exactly [§10.2](versioning.md#102-the-listing-rule-what-the-ui-shows)'s set — RELEASED, and a version strictly greater than the target's, with same-hash entries dropped. Drafts and same-version entries never appear. The rule lives in the sender service, not in the template, so the screen cannot drift from it.
+The listing is exactly [§10.2](versioning.md#102-the-listing-rule-what-the-ui-shows)'s set — current version RELEASED, and a released number strictly greater than the newest one the target stores (R2a). Drafts and objects at N = T never appear. The rule lives in the sender service (`PromotableView.of`), not in the template, so the screen cannot drift from it.
 
 Three states, told apart because the operator's next step differs in each:
 
@@ -2083,7 +2137,7 @@ Three states, told apart because the operator's next step differs in each:
 
 A target with `authoring-enabled: true` renders its own banner and disables the button ([D7](versioning.md#101-policy): dev is where drafts live). That is a courtesy, not the control — the sender re-checks it and the receiver refuses independently.
 
-Each row shows the pipeline's version here and on the target (`absent` when the target does not have it). Selection defaults to all. The Promote action re-runs every §10.3 guard against a FRESH inventory server-side and recomputes the dependency closure from scratch: what the screen showed may be minutes old, and a release that landed in between must not sail through on a stale decision. Outcomes return as `?ok=` / `?error=` flashes rendered by the layout's toast stack (§5.1), so a refusal lands on the listing the operator can act on.
+Each row shows the object's newest release here and the newest one the target stores (`absent` when the target stores none). Selection defaults to all. The Promote action re-runs every §10.3 guard against a FRESH inventory server-side and plans the tree from scratch: what the screen showed may be minutes old, and a release that landed in between must not sail through on a stale decision. Outcomes return as the held result above, rendered by the layout's toast stack (§5.1) and the result block, so a refusal lands on the listing the operator can act on.
 
 ---
 
@@ -2444,7 +2498,7 @@ Guards: `ScheduleSummaryTest` (every run state in exactly one bucket; the counts
 | Attribute | Value |
 |---|---|
 | URL | `GET /dashboards` (`?q=&lifecycle=&offset=` the deep links) |
-| Auth required | Yes — `dashboard.read`, every role (a promoter through the lens: released dashboards whose every source pipeline her pipeline lens admits; a hidden one is absent from the list) |
+| Auth required | Yes — `dashboard.read`, every role (a promoter through the lens, R2a: the dashboards whose current version is released and that have a released version newer than the newest one the promotion target stores; a hidden one is absent from the list) |
 | Purpose | The flat catalog landing (since #580 the menu's Dashboards item links `/overview/dashboards`, §4.25, which reaches this page through View all, the summary strip's linked metrics and Review your drafts — since #599): every dashboard the caller may read — or the matches of `q` (a dashboard whose name, display name or description contains the term, case-insensitive, `%` and `_` literal; the term trimmed and cut to 200 characters first, #504b) — one row each, a row linking the workspace. The page and the pager's total come from the lensed SQL read, so a match past the 200th dashboard is listed and counted (#512). With `lifecycle` (#580) the list is one lifecycle bucket, chosen by the inventory's own predicate (§4.3's rule): `draft`, `released`, `released-with-draft`, `with-drafts` or `with-releases`; `discarded` is not offered, since a discarded-only dashboard has no workspace page, and an unknown or unoffered value is the house 400 |
 | Design primitives | §4.3's catalog shape ([Pipelines](#43-pipelines--the-catalog-page-and-the-resource-browser-350-554), #350's owner ruling — one flat, server-paged list, no tree, no detail pane): `.app-catalog-search`, `.tpl-results`, the shared pager; `dashboards.css` dresses the page's own bits |
 | JS | None of its own — the search control is the htmx SPA pattern (a debounced `hx-get` into the stable `#dash-list-wrapper` root, focus and value preserved) |
@@ -2725,7 +2779,7 @@ the set's id per workspace and states the body's shape hash; the examples file c
 | Attribute | Value |
 |---|---|
 | URL | `GET /visualizations` (`?q=&lifecycle=&offset=` the deep links) |
-| Auth required | Yes — `visualization.read`, every role (a promoter through the lens: the visualizations a dashboard her lens admits pins; a hidden one is absent — not listed, not counted, not paged) |
+| Auth required | Yes — `visualization.read`, every role (a promoter through the lens, R2a: the visualizations whose current version is released and that have a released version newer than the newest one the promotion target stores; a hidden one is absent — not listed, not counted, not paged) |
 | Purpose | The flat catalog (View all; the menu's Visualizations item leads to `/overview/visualizations` since #581, §4.25): every visualization the caller may read — or the matches of `q` over name, display name and description — one row each, a row linking the workspace |
 | Design primitives | §4.21's catalog shape exactly (`.app-catalog-search`, `.tpl-results`, the shared pager); `visualizations.css` (head-loaded, §3.0) dresses the page's own bits with design tokens only |
 | JS | None of its own — the search is the htmx SPA pattern (a debounced `hx-get` into the stable `#viz-list-wrapper` root) |
@@ -3023,14 +3077,14 @@ current-pointer rule; the two can differ for an object whose current pointer is 
 
 **Each object home reads its own arm of the lens (#599).** `FamilyInventory.chartsFor` picks the same
 member of the promoter's view that `forFamily` picks, so a family's charts are never narrowed by
-another family's arm. Templates and Parameter Sets are narrowed as Pipelines are: a RELEASED current
-version newer than the target's entry (absent there, or a different body at a higher version). The
-Dashboards and Visualizations arms are **derived** (#330, `PromotableView.dashboardArms`, computed once
-on the first read of either): a dashboard is admitted when its current version is RELEASED, EVERY
-pipeline it sources is admitted by the pipeline arm, and it is newer than the target's entry; a
-visualization is admitted when an admitted dashboard pins it and it is RELEASED (#563). So a draft
-dashboard, a dashboard the target already holds, or a visualization pinned only by that dashboard
-moves no number on either home (`PromoterLensSweepTest` seeds each).
+another family's arm. Since #523 every family is narrowed by the same rule, R2a ([Versioning
+§10.2](versioning.md#102-the-listing-rule-what-the-ui-shows)), each by its own row: an object is
+admitted when its current version is RELEASED and it has a released version newer than the newest one
+the promotion target stores (T, by identity; 0 when the target stores none). No arm is derived from
+another: a dashboard is judged by its own row whatever it sources, and a visualization by its own
+row whatever pins it. So a draft dashboard, or a dashboard whose newest release the target
+already stores, moves no number on either home, and a visualization moves numbers by its own row
+(`PromoterLensSweepTest` seeds each).
 
 **States.** An inventory that cannot be read says "The inventory is unavailable." with a reason in
 the strip's place. The page then shows no number at all: no panel, no badge, no worded count (the
@@ -3266,6 +3320,7 @@ reachability gap this round left open and the one-line fix it needs.
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-02 | v1.247 | #523 promotion walks the tree | **§4.17:** five tables (Templates added), R2a's listing (N here, T the newest release the target stores), the APIs line, the steps note, the HELD result (`result=<token>` redirects, `PromotionRunFlash`), the result block per state and the toast table by state; the `body_invalid` paragraph without the batch ceiling. **§4.25** and the Dashboards / Visualizations "Auth required" rows: the lens is R2a for every family, no derived arm. |
 | 2026-12-01 | v1.246 | #791 promotion lake warnings | **§4.17:** the promotion page's toast bin renders one of three states — the error's danger toast alone, the success toast, or a `warning` toast "Promoted with warnings" naming the exact count of lake table names that resolve to a different table on the target, up to three samples and how many the log lists; a new danger toast for `lake_table_unavailable`. The success redirect gains `lake_warnings`, `lake_warnings_listed` and up to three `lake_warning` samples only when the target reported a difference. Tests: `PromotionUiControllerTest`, `PromotionTransferBrowserTest`. |
 | 2026-11-22 | v1.245 | 1043 (#1043, runtime capture) | New **§4.18c** the API versions page's Runtime capture card (administrators, mutation routes only: disabled/active, remaining time, optional exact correlation UUID, start, stop by window id, the personal-data warning, recent windows with their captured executions) and **§4.18d** the captured execution diagnostic view (escaped text values, omission chips, capture status, no-store, audited). |
 | 2026-11-22 | v1.244 | 1040 (#1040, authoring published mutations) | **§4.18b:** the versions page names its route's method; the version card shows the selected version's request-body mode and reading transformers; the key list is labelled by method; the draft dialog shows the method as fixed and each option's body. **§4.19:** method grants on the Keys page (one checkbox per POST/PUT/DELETE route, offered-only delta on `api_key.bind`); the create and delete redraws fill the same pickers as the page. No route or permission added. |

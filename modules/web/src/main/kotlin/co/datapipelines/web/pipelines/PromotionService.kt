@@ -170,7 +170,7 @@ class PromotionService(
                 )
             val runId = runIds()
             log.info(
-                "event=promotion.plan.ready run_id={} target={} workspace={} steps={} releases={}",
+                "event=pipeline.promotion.plan_ready run_id={} target={} workspace={} steps={} releases={}",
                 runId,
                 client.targetBaseUrl,
                 workspaceName,
