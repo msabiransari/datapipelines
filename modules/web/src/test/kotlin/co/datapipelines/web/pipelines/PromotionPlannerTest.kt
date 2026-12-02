@@ -26,6 +26,7 @@ import co.datapipelines.pipeline.release.ReleaseRefusal
 import co.datapipelines.pipeline.release.StoredReleaseRow
 import co.datapipelines.web.api.ApiErrors
 import co.datapipelines.web.api.ApiException
+import io.kotest.assertions.assertSoftly
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.assertions.withClue
 import io.kotest.matchers.collections.shouldContainExactly
@@ -294,6 +295,36 @@ class PromotionPlannerTest {
         refusal.code shouldBe PipelineErrorCodes.Versioning.PROMOTION_CANNOT_BE_ORDERED
         offenders(refusal).single()["category"] shouldBe "unorderable"
         (offenders(refusal).single()["details"] as Map<*, *>)["case"] shouldBe PromotionOrder.CASE_RELEASE_CYCLE
+    }
+
+    /**
+     * A8's message at U, on two fixtures: a template whose release 1 imports its OWN release 2, named `acme/lib` and named
+     * `acme/loop` (the second name holds the word the wording must not use, so the check reads the message with the named
+     * releases taken out). THE RELEASES: the message names both releases. THE WORDING: it never calls them a loop. THE WAY
+     * ON: its four sentences, word for word.
+     */
+    @Test
+    fun `A8 - the cycle's message on acme_lib and on acme_loop - THE RELEASES, THE WORDING and THE WAY ON`() {
+        assertSoftly {
+            listOf("acme/lib", "acme/loop").forEach { name -> assertCycleMessage(name) }
+        }
+    }
+
+    /** A8's three checks of the release-cycle message over one fixture name; each is reported by itself under `assertSoftly`. */
+    private fun assertCycleMessage(name: String) {
+        withClue(name) {
+            val world = World().apply { template(name, 2, pins = mapOf(1 to listOf(pin(name, 2, FamilyKey.TEMPLATE)))) }
+
+            val refusal = refused(world, templates = listOf(name))
+
+            refusal.code shouldBe PipelineErrorCodes.Versioning.PROMOTION_CANNOT_BE_ORDERED
+            val message = refusal.message.orEmpty()
+            val releases = listOf("template $name version 1", "template $name version 2")
+            withClue("THE RELEASES: $message") { releases.forEach { message shouldContain it } }
+            val wording = releases.fold(message) { text, release -> text.replace(release, "") }
+            withClue("THE WORDING: $wording") { wording.lowercase() shouldNotContain "loop" }
+            withClue("THE WAY ON: $message") { CYCLE_WAY_ON.forEach { message shouldContain it } }
+        }
     }
 
     // ---- R4.4: the ranks, the order, the cut --------------------------------------------------------------
@@ -934,5 +965,15 @@ class PromotionPlannerTest {
         val WS: UUID = UUID.fromString("00000000-0000-4000-8000-0000000000a1")
         const val MAX_VERSIONS = 1000
         const val DEADLINE_SECONDS = 20
+
+        /** A8's way on, the four sentences of the release-cycle message (record R4.4), word for word. */
+        val CYCLE_WAY_ON =
+            listOf(
+                "Releasing a new version does not clear this.",
+                "It clears when a release that ties them is discarded on the source.",
+                "A release that a live release pins can be discarded only after the releases that pin it, so the discarding " +
+                    "starts from the top.",
+                "Whether to discard a release is the author's decision.",
+            )
     }
 }
