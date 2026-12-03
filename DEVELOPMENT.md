@@ -352,10 +352,13 @@ Read the exit. The three modes of the script (`write` here, `inventory` and `rep
   non-regular file, or has a second name (a hard link).
 - `3` and `129`, `130`, `131`, `141`, `143` belong to `inventory` (step 1 of "Pruning").
 - Any other value means a step failed after the run was admitted, and the metadata is incomplete.
-  The last lines name the FIRST failing step and its exit, and the script exits with that value,
-  except when it is one of the values above: then the script exits `1`, so a Gradle or helper exit
-  of `2`, `75` or `130` never reads as a refusal or a signal. A later failure (putting the
-  committed file back, removing the home) is reported too and never replaces the first.
+  The last lines name the FIRST failing step and its exit: the exit of the command that failed in
+  it (a copy, a byte comparison, a Gradle call, the daemon helper, the check against `HEAD`), or
+  `1` when one of the script's own checks failed (and it says which on its own line). The script
+  exits with that value, except when it is one of the values above: then the script exits `1`, so
+  a Gradle or helper exit of `2`, `75` or `130` never reads as a refusal or a signal. A later
+  failure (putting the committed file back, removing the home) is reported too, with its own
+  exit, and never replaces the first.
 
 The script takes the lock of §9.4 ("Focused iteration with existing tasks") before it touches
 anything, and holds it until it has removed what it made. It uses ONE cold Gradle home at a time,
@@ -432,12 +435,23 @@ no report, whatever the exit code.
    directory or anything else that is not a plain file at that name is refused with `2` before
    anything is touched), and compares the copy byte for byte; then it empties `<components>` (keeping the lines above it and the two closing lines), runs the four
    writer passes of "Updating the metadata" on an empty home, and saves their output as
-   `build/verification-prune/inventory.xml`. It puts the committed file back on every exit; a
-   signal (Ctrl-C, a closed terminal, `kill`) puts it back first. Only a kill that cannot be caught
-   leaves the working file as the writer had it; then type
-   `git restore --source=HEAD --worktree -- gradle/verification-metadata.xml` (the next inventory
-   refuses the tree until you do). The inventory is published last, after the committed file is
-   back and the cold home is removed. Read the exit before the file:
+   `build/verification-prune/inventory.xml`. It puts the committed file back on every exit and
+   every signal a shell can catch (Ctrl-C, a closed terminal, `kill`: the signal puts it back
+   first). Two cases leave the working file not the committed one:
+   - A kill that cannot be caught (`kill -9`) leaves it as the writer had it, and prints nothing.
+   - Putting it back fails (the copy, or the check against `HEAD`). The script then prints
+     `verification-metadata-cold: RESTORE FAILED. Run: git restore --source=HEAD --worktree -- gradle/verification-metadata.xml`
+     once for each attempt that fails. The run tries at its end and, when that failed or a signal
+     cut the run short, once more as it exits. When an attempt works the file is back; when none
+     does, the working file is the emptied copy or what the writer passes left. The exit does not
+     say which; it stays the first failure's, the signal's or `3`. No `inventory.xml` and no
+     pending file are left.
+
+   In both cases type `git restore --source=HEAD --worktree -- gradle/verification-metadata.xml`
+   (it changes nothing when the file is already back); then `git status --porcelain` prints
+   nothing. The next inventory refuses the tree with `2` until you do. The inventory is published
+   last, after the committed file is back and the cold home is removed. Read the exit before the
+   file:
    - `0` is done: `inventory.xml` is this run's, and no `inventory.xml.part` is left.
    - `75` (the lock refused) and `2` (the script refused: the tree is not clean, a file under
      `build/verification-prune/` is in the way, or as in "Updating the metadata") mean nothing was
@@ -451,7 +465,8 @@ no report, whatever the exit code.
      (`1` when the step's own exit was one of the values in this list).
 
    Every exit but `0`, `75` and `2` leaves no inventory, an earlier one included, and no pending
-   file, and the committed file is back. The writer's output is an inventory: it is never
+   file, and the committed file is back unless the last lines say `RESTORE FAILED` (above). A
+   `kill -9` ends the script before any of this. The writer's output is an inventory: it is never
    committed.
 2. Compare the inventory with the committed file, artifact by artifact (component coordinate
    and artifact file name). An inventory artifact the committed file lacks, or holds with another
