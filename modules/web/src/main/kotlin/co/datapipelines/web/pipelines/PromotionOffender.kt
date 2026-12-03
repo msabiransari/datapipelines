@@ -96,7 +96,7 @@ internal data class PromotionOffender(
                 clock.tick(PromotionPlanDeadline.Phase.OFFENDERS)
                 survivors.merge(offender.identity, offender) { kept, next -> if (byReach.compare(kept, next) > 0) next else kept }
             }
-            return survivors.values.sortedWith(clock.ticking(PromotionPlanDeadline.Phase.OFFENDERS, ORDER))
+            return clock.whole { survivors.values.sortedWith(clock.ticking(PromotionPlanDeadline.Phase.OFFENDERS, ORDER)) }
         }
 
         private fun rootOf(reach: Reach): Map<String, Any?> =

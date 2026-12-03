@@ -62,9 +62,12 @@ internal class PromotionPlanWalk(
 
     /** Plans every ticked row, then every release its trees reach (R2); stops at R11's first limit. */
     fun plan(roots: List<PromotionRow>) {
-        roots
-            .sortedWith(clock.ticking(Phase.WALK, compareBy(PromotionObjectKey.ORDER) { PromotionObjectKey(it.family, it.name, it.id) }))
-            .forEach {
+        clock
+            .whole {
+                roots.sortedWith(
+                    clock.ticking(Phase.WALK, compareBy(PromotionObjectKey.ORDER) { PromotionObjectKey(it.family, it.name, it.id) }),
+                )
+            }.forEach {
                 clock.tick(Phase.WALK)
                 require(ObjRef(it.family, it.id), it.name, Int.MAX_VALUE)
             }
@@ -136,13 +139,15 @@ internal class PromotionPlanWalk(
             if (it.family in PromotionFamilies.RANKED && it.resolution == Resolution.RESOLVED) pinned += pinOf(it)
         }
         val pins =
-            pinned.sortedWith(
-                clock.ticking(
-                    Phase.WALK,
-                    compareBy<PlannedPin> { it.family.wire }.thenComparing({ it.key }, PromotionFamilies.BYTES).thenBy { it.version },
-                ),
-            )
-        walked[rel] = RelState(release, pins, named.toList())
+            clock.whole {
+                pinned.sortedWith(
+                    clock.ticking(
+                        Phase.WALK,
+                        compareBy<PlannedPin> { it.family.wire }.thenComparing({ it.key }, PromotionFamilies.BYTES).thenBy { it.version },
+                    ),
+                )
+            }
+        walked[rel] = RelState(release, pins, clock.whole { named.toList() })
         direct
             .filter {
                 clock.tick(Phase.WALK)
@@ -160,7 +165,7 @@ internal class PromotionPlanWalk(
      * uncounted pass on its first call.
      */
     private fun nodeIndex(snapshot: GraphSnapshot): (String) -> Node {
-        val byId = HashMap<String, Node>((snapshot.nodes.size / LOAD_FACTOR).toInt() + 1)
+        val byId = clock.whole { HashMap<String, Node>((snapshot.nodes.size / LOAD_FACTOR).toInt() + 1) }
         snapshot.nodes.forEach {
             clock.tick(Phase.WALK)
             byId[it.nodeId] = it

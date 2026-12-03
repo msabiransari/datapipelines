@@ -151,21 +151,29 @@ class StoredReleaseSql(
             return StoredReleaseVersion(rs.getInt("version"), rs.getString("body_hash"), rs.getString("release_name"))
         }
 
-        /** The rows in R10's order: by id as UTF-8 bytes; #523 r11: each comparison one unit of [progress]. */
+        /**
+         * The rows in R10's order: by id as UTF-8 bytes; #523 r11: each comparison one unit of [progress]. #523 r13 (D50.3):
+         * the sort's array copy sits between two reads of [progress]'s clock ([ReadProgress.check]).
+         */
         fun rows(
             unordered: List<StoredReleaseRow>,
             progress: ReadProgress = ReadProgress.NONE,
-        ): List<StoredReleaseRow> =
-            unordered.sortedWith(
-                if (progress === ReadProgress.NONE) {
-                    StoredReleaseRow.BY_ID_BYTES
-                } else {
-                    Comparator { a, b ->
-                        progress.unit()
-                        StoredReleaseRow.BY_ID_BYTES.compare(a, b)
-                    }
-                },
-            )
+        ): List<StoredReleaseRow> {
+            progress.check()
+            val sorted =
+                unordered.sortedWith(
+                    if (progress === ReadProgress.NONE) {
+                        StoredReleaseRow.BY_ID_BYTES
+                    } else {
+                        Comparator { a, b ->
+                            progress.unit()
+                            StoredReleaseRow.BY_ID_BYTES.compare(a, b)
+                        }
+                    },
+                )
+            progress.check()
+            return sorted
+        }
     }
 }
 

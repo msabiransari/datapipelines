@@ -111,9 +111,20 @@ class PromotionPlanDeadline(
 
     /**
      * #523 r11 — the callback a bounded source read counts its JVM work on (rows mapped, comparisons, conversions): one
-     * unit of [phase] each. [ReadProgress.NONE] for [unbounded], so the page's and the lens's reads are unchanged.
+     * unit of [phase] each. [ReadProgress.NONE] for [unbounded], so the page's and the lens's reads are unchanged. #523
+     * r13: its [ReadProgress.check] is this deadline's [check].
      */
-    fun progress(phase: Phase): ReadProgress = if (bounded) ReadProgress { tick(phase) } else ReadProgress.NONE
+    fun progress(phase: Phase): ReadProgress =
+        if (bounded) {
+            // #523 r13: the read's own clock reads (ReadProgress.check, around a unit operation) are this deadline's.
+            object : ReadProgress {
+                override fun unit() = tick(phase)
+
+                override fun check() = this@PromotionPlanDeadline.check()
+            }
+        } else {
+            ReadProgress.NONE
+        }
 
     /**
      * #523 r11 — [value], a completed ordinary refusal (R4.2, R4.4), once the clock has been read NOW: built past the
@@ -127,6 +138,19 @@ class PromotionPlanDeadline(
     /** #523 r11 — R3's ordering has appended its [steps]-th step (the observer is told; nothing for [unbounded]). */
     fun emitted(steps: Int) {
         if (bounded) observer.emitted(steps)
+    }
+
+    /**
+     * #523 r13 (D50.3) — [step], one library step over a whole collection that counted work produced (a sort's array copy,
+     * a presized allocation), between two clock reads: an expired press starts no such step, and ends as soon as the one
+     * in flight returns. Its limit is the limit on that collection. A sort inside [step] still counts each comparison
+     * ([ticking]).
+     */
+    inline fun <T> whole(step: () -> T): T {
+        check()
+        val value = step()
+        check()
+        return value
     }
 
     /** [order] with one unit of [phase] counted per comparison, so a long sort is ended in progress. */

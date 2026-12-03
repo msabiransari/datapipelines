@@ -132,7 +132,9 @@ class PromotableView private constructor(
                     } else {
                         null
                     }
-                }.sortedWith(clock.ticking(PromotionPlanDeadline.Phase.ROWS, compareBy { it.name }))
+                }.let { candidates ->
+                    clock.whole { candidates.sortedWith(clock.ticking(PromotionPlanDeadline.Phase.ROWS, compareBy { it.name })) }
+                }
 
         /** The two artifact arms from their projection lists (#330's one derivation, page and lens). */
         fun dashboardArms(

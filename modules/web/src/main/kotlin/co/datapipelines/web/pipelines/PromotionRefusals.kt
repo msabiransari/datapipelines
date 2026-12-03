@@ -58,12 +58,14 @@ object PromotionRefusals {
         clock: PromotionPlanDeadline = PromotionPlanDeadline.UNBOUNDED,
     ): ApiException {
         val ordered =
-            failures.sortedWith(
-                clock.ticking(
-                    PromotionPlanDeadline.Phase.SELECTION,
-                    compareBy<NameOffender> { PromotionFamilies.rank(it.family) }.thenComparing({ it.name }, PromotionFamilies.BYTES),
-                ),
-            )
+            clock.whole {
+                failures.sortedWith(
+                    clock.ticking(
+                        PromotionPlanDeadline.Phase.SELECTION,
+                        compareBy<NameOffender> { PromotionFamilies.rank(it.family) }.thenComparing({ it.name }, PromotionFamilies.BYTES),
+                    ),
+                )
+            }
         val first = ordered.first()
         return ApiException(
             first.code,

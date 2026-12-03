@@ -178,13 +178,16 @@ class PromotionPressDeadlineTest {
 
     /**
      * #523 r11 (R4.2) — a lensed promoter ticks four names the listing does not hold. The control (held clock) is the
-     * ordinary absent refusal, and the same body whether the names are hidden (they exist, unlisted) or do not exist. The
-     * witness moves the clock at the first comparison of the refusal's sort — fewer than [PromotionPlanDeadline.INTERVAL]
-     * units in the whole press, so no periodic clock read can come before the refusal is complete: only the completion
-     * check can turn it into the standalone refusal.
+     * ordinary absent refusal, and the same body whether the names are hidden (they exist, unlisted) or do not exist.
+     * Fewer than [PromotionPlanDeadline.INTERVAL] units run in the whole press, so no periodic clock read can refuse.
+     *
+     * r13 refresh (D50.3): the refusal's sort is a whole-collection step between two clock reads, so a move at the sort's
+     * first comparison is refused at the sort's after-read, before any listed row is built. The completion check is
+     * witnessed by a second move, at the first listed row after the sort: only it can turn that refusal into the
+     * standalone refusal.
      */
     @Test
-    fun `r11 B - an R4_2 refusal completed after the deadline passed inside its sort is the standalone refusal`() {
+    fun `r11 B - an R4_2 refusal - a move inside its sort stops at the sort's after-read, one inside its rows at completion`() {
         val ticked = listOf("acme/z", "acme/m", "acme/d", "acme/a")
         refusalWorld(hidden = true, ticked)
         val hidden = press(ticked, expireAt = null, lensed = true)
@@ -198,22 +201,35 @@ class PromotionPressDeadlineTest {
                 listOf(hidden.refused?.code, hidden.refused?.message, hidden.refused?.details)
             listOf(hidden.minted, hidden.planReady.size, hidden.pushes) shouldBe listOf(0, 0, 0)
         }
+        // The control's SELECTION units: one per ticked name, then each comparison of the sort, then one per listed row.
+        val sortEnd = hidden.progress.at(Phase.SELECTION) - ticked.size
         refusalWorld(hidden = true, ticked)
         val firstComparison = ticked.size + 1L
-        val witness = press(ticked, expireAt = Phase.SELECTION to firstComparison, lensed = true)
+        val inSort = press(ticked, expireAt = Phase.SELECTION to firstComparison, lensed = true)
+        refusalWorld(hidden = true, ticked)
+        val firstRow = sortEnd + 1
+        val inRows = press(ticked, expireAt = Phase.SELECTION to firstRow, lensed = true)
 
         println(
-            "event=promotion.r11.witness op=r4_2_completion move_at=$firstComparison selection=${witness.progress.at(Phase.SELECTION)} " +
-                "control_selection=${hidden.progress.at(Phase.SELECTION)} press_units=${witness.progress.total()}",
+            "event=promotion.r13.witness op=r4_2_completion sort_move_at=$firstComparison " +
+                "sort_selection=${inSort.progress.at(Phase.SELECTION)} " +
+                "row_move_at=$firstRow row_selection=${inRows.progress.at(Phase.SELECTION)} " +
+                "control_selection=${hidden.progress.at(Phase.SELECTION)} sort_end=$sortEnd",
         )
-        withClue("the clock moved inside the refusal's sort, and the refusal was then built in full") {
-            witness.progress.moved?.get(Phase.SELECTION) shouldBe firstComparison
-            hidden.progress.at(Phase.SELECTION) shouldBeGreaterThan firstComparison
-            witness.progress.at(Phase.SELECTION) shouldBe hidden.progress.at(Phase.SELECTION)
-            witness.progress.total() shouldBeLessThan PromotionPlanDeadline.INTERVAL.toLong()
+        withClue("the clock moved inside the refusal's sort, which ended at the sort's after-read, no listed row built") {
+            inSort.progress.moved?.get(Phase.SELECTION) shouldBe firstComparison
+            sortEnd shouldBeGreaterThan firstComparison
+            inSort.progress.at(Phase.SELECTION) shouldBe sortEnd
         }
-        witness.assertStandaloneRefusal()
-        verify(exactly = 3) { client.invalidate("acme") }
+        inSort.assertStandaloneRefusal()
+        withClue("the clock moved at the first listed row, after the sort's after-read, and the refusal was then built in full") {
+            inRows.progress.moved?.get(Phase.SELECTION) shouldBe firstRow
+            hidden.progress.at(Phase.SELECTION) shouldBeGreaterThan firstRow
+            inRows.progress.at(Phase.SELECTION) shouldBe hidden.progress.at(Phase.SELECTION)
+            inRows.progress.total() shouldBeLessThan PromotionPlanDeadline.INTERVAL.toLong()
+        }
+        inRows.assertStandaloneRefusal()
+        verify(exactly = 4) { client.invalidate("acme") }
     }
 
     /**

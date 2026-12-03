@@ -61,15 +61,15 @@ object PromotionOrder {
         phase: Phase,
     ) {
         val objects: List<PlannedObjectReleases> =
-            objects.sortedWith(clock.ticking(phase, compareBy(PromotionObjectKey.ORDER) { it.key }))
-        private val index = HashMap<Pair<FamilyKey, String>, Int>(capacity(this.objects.size))
+            clock.whole { objects.sortedWith(clock.ticking(phase, compareBy(PromotionObjectKey.ORDER) { it.key })) }
+        private val index = clock.whole { HashMap<Pair<FamilyKey, String>, Int>(capacity(this.objects.size)) }
         val releases = ArrayList<Rel>()
 
         /** Each node's planned release: its object's FIRST release of that number. */
         val planned = ArrayList<PlannedRelease>()
 
         /** Object o's nodes are `first[o] until first[o + 1]`. */
-        val first = IntArray(this.objects.size + 1)
+        val first = clock.whole { IntArray(this.objects.size + 1) }
         private val position: HashMap<Rel, Int>
         private val lower = ArrayList<Int?>()
         val uses: List<List<Int>>
@@ -88,7 +88,7 @@ object PromotionOrder {
                     planned += firstOf.getOrPut(release.version) { release.also { versions += it.version } }
                 }
                 // The next lower planned number of each number: the distinct numbers ascending, each after the one below.
-                versions.sortWith(clock.ticking(phase, naturalOrder()))
+                clock.whole { versions.sortWith(clock.ticking(phase, naturalOrder())) }
                 val below = HashMap<Int, Int>()
                 for (j in 1 until versions.size) {
                     clock.tick(phase)
@@ -100,7 +100,7 @@ object PromotionOrder {
                 }
             }
             first[this.objects.size] = releases.size
-            position = HashMap(capacity(releases.size))
+            position = clock.whole { HashMap(capacity(releases.size)) }
             releases.forEachIndexed { i, rel ->
                 clock.tick(phase)
                 position[rel] = i
@@ -174,15 +174,19 @@ object PromotionOrder {
             cycles
                 .map { set ->
                     clock.tick(phase)
-                    set.sortedWith(clock.ticking(phase, inSet))
-                }.sortedWith(
-                    clock.ticking(
-                        phase,
-                        compareBy<List<Int>, PromotionObjectKey>(PromotionObjectKey.ORDER) {
-                            graph.key(it.first())
-                        }.thenBy { graph.releases[it.first()].version },
-                    ),
-                )
+                    clock.whole { set.sortedWith(clock.ticking(phase, inSet)) }
+                }.let { sets ->
+                    clock.whole {
+                        sets.sortedWith(
+                            clock.ticking(
+                                phase,
+                                compareBy<List<Int>, PromotionObjectKey>(PromotionObjectKey.ORDER) {
+                                    graph.key(it.first())
+                                }.thenBy { graph.releases[it.first()].version },
+                            ),
+                        )
+                    }
+                }
         val described = ordered.first()
         val rows =
             described.take(LISTED).map { r ->
@@ -246,8 +250,12 @@ object PromotionOrder {
                     }
                 }.map { group ->
                     clock.tick(phase)
-                    group.sortedWith(clock.ticking(phase, byKey))
-                }.sortedWith(clock.ticking(phase, compareBy(PromotionObjectKey.ORDER) { graph.objects[it.first()].key }))
+                    clock.whole { group.sortedWith(clock.ticking(phase, byKey)) }
+                }.let { sorted ->
+                    clock.whole {
+                        sorted.sortedWith(clock.ticking(phase, compareBy(PromotionObjectKey.ORDER) { graph.objects[it.first()].key }))
+                    }
+                }
         if (mixed.isEmpty()) return null
         val described = mixed.first()
         return Unorderable(
@@ -293,7 +301,7 @@ object PromotionOrder {
         val groups = groups(graph, Phase.STEPS_GRAPH)
         val groupOf = groupOf(graph, groups, clock)
         // What each group waits for, and who waits for it: the groups its objects use, each once.
-        val waiting = IntArray(groups.size)
+        val waiting = clock.whole { IntArray(groups.size) }
         val waitedBy =
             List(groups.size) {
                 clock.tick(Phase.STEPS_GRAPH)
@@ -349,7 +357,7 @@ object PromotionOrder {
         groups: List<List<Int>>,
         clock: PromotionPlanDeadline,
     ): IntArray {
-        val groupOf = IntArray(graph.objects.size)
+        val groupOf = clock.whole { IntArray(graph.objects.size) }
         groups.forEachIndexed { g, members ->
             clock.tick(Phase.STEPS_GRAPH)
             val family = graph.objects[members.first()].family
@@ -433,7 +441,7 @@ object PromotionOrder {
     ): List<List<Int>> =
         stronglyConnected(graph.objects.size, graph.clock, phase) { graph.objectEdges[it] }.map {
             graph.clock.tick(phase)
-            it.sortedWith(graph.clock.ticking(phase, naturalOrder()))
+            graph.clock.whole { it.sortedWith(graph.clock.ticking(phase, naturalOrder())) }
         }
 
     /** Tarjan's strongly connected components, iterative (a plan can hold thousands of releases); each step one unit. */
@@ -452,9 +460,9 @@ object PromotionOrder {
         private val next: (Int) -> Iterable<Int>,
     ) {
         /** A node's index PLUS ONE; 0 = not visited yet (a zeroed array: no initializing pass over the nodes). */
-        private val index = IntArray(size)
-        private val low = IntArray(size)
-        private val onStack = BooleanArray(size)
+        private val index = clock.whole { IntArray(size) }
+        private val low = clock.whole { IntArray(size) }
+        private val onStack = clock.whole { BooleanArray(size) }
         private val stack = ArrayDeque<Int>()
         private val frames = ArrayDeque<Pair<Int, Iterator<Int>>>()
         private val result = ArrayList<List<Int>>()
