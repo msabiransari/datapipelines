@@ -88,9 +88,10 @@ sha256 fed-h10-monthly   0c30977c56feaabbac7adfbee7aa90ed04358b7137369f064b9aa46
 # .duckdb FILE as the DUCKDB-engine datasource artifact. Same pinned CLI
 # builds it; the pinned JDBC driver in the product (org.duckdb:duckdb_jdbc
 # 1.5.5.1, ships in core, MIT) reads it.
+# tool rows re-derived 2026-11-05 (#828): shasum -a 256 of the downloaded archives — see the lane's evidence
 tool   duckdb-osx-universal         v1.5.5 https://github.com/duckdb/duckdb/releases/download/v1.5.5/duckdb_cli-osx-universal.zip 7a4bc3a93f7f92f5b40cd09c21afaf98e415c6cb9d9170064993782e779f4115
-tool   duckdb-linux-amd64           v1.5.5 https://github.com/duckdb/duckdb/releases/download/v1.5.5/duckdb_cli-linux-amd64.zip 08c0ca1171116fcede14239d0093792352befdc174218c344d232c13279643d05
-tool   duckdb-linux-arm64           v1.5.5 https://github.com/duckdb/duckdb/releases/download/v1.5.5/duckdb_cli-linux-arm64.zip 02163197042a42149147364d31fa67cac82108517a4be43304a1cc226eaef07a
+tool   duckdb-linux-amd64           v1.5.5 https://github.com/duckdb/duckdb/releases/download/v1.5.5/duckdb_cli-linux-amd64.zip 08c0ca117111fcede14239d0093792352befdc174218c344d232c13279643d05
+tool   duckdb-linux-arm64           v1.5.5 https://github.com/duckdb/duckdb/releases/download/v1.5.5/duckdb_cli-linux-arm64.zip 02163197027a42149147364d31fa67cac82108517a4be43304a1cc226eaef07a
 
 # Throwaway build engine for the MySQL artifact.
 image  mysql                        mysql:8.4@sha256:b3b90af2a6552ae30c266fdb7d5dd55f3afb72404bb78d37fe8a23eb857fd3fb

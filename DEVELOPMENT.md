@@ -1213,6 +1213,23 @@ FAIL after any failure. Skipped stages with no selected module, deferred tests a
 covered by stage 2 have separate dispositions. Deferred full-suite coverage still belongs to
 Gate A (integration) and CI's `browser` job on `next`; it is not a claim that pregate exercised those classes.
 
+**Lint first (#1147).** `./scripts/pregate.sh --lint-only [base]` runs stage 1 alone: the exact command
+the plan prints as `stage=1 command=` (one definition, `PG_1` plus `PG_COMMON`), over the whole tree as it
+is on disk, uncommitted edits included. `--lint-fix [base]` first runs ONE Gradle call,
+`<project>:ktlintFormat` for each Gradle project (`:modules:<m>`, `:tests:<t>`, `:buildSrc`) that owns a
+changed `.kt` or `.kts` file, prints every file whose content it changed (and, under a second heading that is
+normally empty, any of those outside the lane's changed files), then runs the same stage-1 command; the
+formatter's own exit never decides the outcome. Both take the same lock as a full run (exit 75 when busy) and
+run under its serial limits; neither runs stage 0, stages 2 to 4 or the temp-hygiene step. Neither creates a
+run directory, prunes, or touches `0-verdict.log` or `1-lint.log`: the Gradle output goes to
+`.pregate-logs/lint-only.log` (overwritten), and one line is appended to `.pregate-logs/lint-only-verdict.log`:
+`LINT-ONLY PASS|FAIL base= merge-base= head= dirty= at= lint= fix= formatted= elapsed_ms=`, where `dirty` counts
+the `git status --porcelain` lines when the check started and `formatted` the files the formatter changed. Each
+of the two names must be absent or a plain single-link file, or the run refuses before any Gradle call. On a
+failure it prints the distinct lines of the log that name a Kotlin source position (`<file>.kt:<line>:<col>`;
+at most 200), or the last 24 lines when there is none. A lint-only result describes a working tree, not a
+commit: it is never a lane verdict, and is never reported as one (§10.0).
+
 Each run retains `PLAN.txt` (intended commands and selections), `COMMANDS.txt` (actual commands
 and dispositions), the completed stage logs, and per-stage plus total monotonic milliseconds
 in `MANIFEST.txt`; the verdict includes total elapsed time. Stage timing includes evidence
@@ -1315,9 +1332,19 @@ failure-run snapshots are retained under the same policy.
 results` (two builds sharing one `build/`), a corrupted result store — re-run before drawing any
 conclusion. `scripts/gate.sh` classifies these for you and is the scripted form of all of the
 above. A word such as `EOFException` that a test prints is a test failure when a fresh failed
-JUnit XML of that step carries it; with no such XML the log is still classified as a crash. The
-gate decides this right after each Gradle invocation, because the next one rewrites the result
-files.
+JUnit XML of that step carries it; with no such XML the log is still classified as a crash. Known
+lines are left out of that read: a line that `GATE_CRASH_IGNORED_LINES` in
+`scripts/lib/gate-stages.sh` matches whole, from its first character to its last, counts as no
+crash word at all, with or without a result file. Today the list holds one line, the script
+sandbox's retained-size thread refusing at its bounded heap (`Exception in thread "Sandbox [n]
+Retained Size Computation Thread-n" java.lang.OutOfMemoryError: …`), which the breach suite
+prints in passing runs too; every other line that carries a crash word still counts. That read is
+whole or not at all: when any part of it fails, the step is classified on the raw log with nothing
+left out, and the gate stores, with each failed step's class, how many known lines that verdict
+left out, which is the number the summary prints. Under each failed step the summary shows the crash
+word from a counted line and says how many known lines it left out. A new entry needs the line read
+from a kept log and a case in `scripts/pregate-safety-test.sh`. The gate decides all this right
+after each Gradle invocation, because the next one rewrites the result files.
 
 ### 9.5 Sizing the build for your machine
 
@@ -1787,6 +1814,54 @@ CI runs all three. No code merges with violations.
 pre-gate's stage 1 and a CI step run that; `scripts/gate.sh`'s buildSrc stage combines
 those task paths with `:buildSrc:cleanTest :buildSrc:test --continue` (see §6.3).
 
+### 10.0 Lint first: what the lint enforces
+
+**The working agreement (#1147).** Before the lane check, run `./scripts/pregate.sh --lint-fix <base>`.
+When it passes, commit, then run the lane check (`./scripts/pregate.sh <base>`). A lint-only pass is never a
+lane verdict and is never reported as one: it judges the working tree, writes its own files and leaves
+`.pregate-logs/0-verdict.log` alone (§9.4, "Lint first").
+
+The limits below were read at detekt `1.23.8` and the ktlint engine `1.8.0` (Gradle plugin 14.2.0). A number
+sourced from `detekt.yml` is a deviation set in `config/detekt/detekt.yml`; one sourced from the default is
+detekt's own, read from `default-detekt-config.yml` inside the pinned `detekt-core` jar
+(`unzip -p "$(find ~/.gradle/caches/modules-2 -name 'detekt-core-<version>.jar' | head -1)" default-detekt-config.yml`).
+`LintLimitsDocTest` (buildSrc) fails when this table and `detekt.yml` disagree, and when either version above
+is no longer the pinned one: after an upgrade, re-read the defaults with that command. A limit in
+`config/detekt/detekt.yml` is written as `key: <integer>` under its rule; the test refuses a number written any
+other way (quoted, in braces, through an anchor), because it could not compare it with the table. Read from detekt
+1.23.8's bytecode: for `LongMethod`, `LargeClass`, `CyclomaticComplexMethod`, `ComplexCondition` and
+`NestedBlockDepth` reaching the number is already a finding; for `MaxLineLength`, `ReturnCount` and
+`ThrowsCount` the number itself is allowed and one more is a finding.
+
+| Rule | Setting | Limit | Source | What it counts |
+|---|---|---|---|---|
+| `MaxLineLength` | `maxLineLength` | 140 | `detekt.yml` (default 120) | characters on one line; ktlint's own line-length rule fires at the same width on a code line, not on a comment-only line |
+| `LongMethod` | `threshold` | 60 | default | lines of one function |
+| `NestedBlockDepth` | `threshold` | 4 | default | blocks nested inside one function |
+| `CyclomaticComplexMethod` | `threshold` | 15 | default | the cyclomatic complexity of one function: one, plus one for each branch point |
+| `ComplexCondition` | `threshold` | 4 | default | conditions joined in one `if`, `while` or `when` test |
+| `ThrowsCount` | `max` | 2 | default | `throw` statements in one function |
+| `ReturnCount` | `max` | 4 | `detekt.yml` (default 2) | `return` statements in one function |
+| `LoopWithTooManyJumpStatements` | `maxJumpCount` | 1 | default | `break` and `continue` in one loop |
+| `LongParameterList` | `functionThreshold` | 8 | `detekt.yml` (default 6) | parameters of a function; defaulted ones are not counted (`ignoreDefaultParameters`) |
+| `LongParameterList` | `constructorThreshold` | 10 | `detekt.yml` (default 7) | parameters of a constructor; defaulted ones are not counted |
+| `LargeClass` | `threshold` | 620 | `detekt.yml` (default 600) | lines of one class |
+| `TooManyFunctions` | `thresholdInClasses` | 20 | `detekt.yml` (default 11) | functions in a class; private ones are not counted (`ignorePrivate`) |
+| `TooManyFunctions` | `thresholdInObjects` | 20 | `detekt.yml` (default 11) | functions in an object; private ones are not counted |
+| `TooManyFunctions` | `thresholdInFiles`, `thresholdInInterfaces`, `thresholdInEnums` | 11 | default | functions in a file, an interface or an enum |
+
+Rules with no number that fail often:
+- `InjectDispatcher` — `Dispatchers.IO`, `Dispatchers.Default` or `Dispatchers.Unconfined` named in code; inject the dispatcher instead.
+- `SwallowedException` — a `catch` that drops the exception it caught (set active in `detekt.yml`); pass it on as the cause.
+- `UnreachableCode` — a statement after a `return`, `throw`, `break` or `continue`.
+- `VarCouldBeVal` — a `var` that is never reassigned.
+
+**What the formatter fixes.** `ktlintFormat`, and so `--lint-fix`, rewrites ktlint's layout findings: wrapping,
+indentation, trailing commas, chain continuations. It fixes no detekt finding, and it does not shorten a line
+longer than 140 characters. On a code line ktlint itself reports that as one it cannot auto-correct
+(`Exceeded max line length (140)`); a comment-only line is reported by detekt's `MaxLineLength` alone. Those are
+yours to fix.
+
 ### 10.1 Documentation audit
 
 Any change under `docs/` (or to this file) must pass the documentation audit:
@@ -2121,8 +2196,8 @@ stage; exit 200 warns and does NOT fail the gate (the scan is meaningless
 without osv.dev — the skip is printed with the script's own WARNING lines,
 never silent); exits 1 and 2 fail it.
 
-**Where the scanners live (#193).** All three scanner binaries (osv-scanner,
-gitleaks, trivy) install through `scan_tools_dir` in `scripts/lib/scan-tools.sh`:
+**Where the scanners live (#193).** All five tools (osv-scanner,
+gitleaks, trivy, helm, kubeconform) install through `scan_tools_dir` in `scripts/lib/scan-tools.sh`:
 
 - `SCAN_TOOLS_DIR` (env), when set — an absolute path, or a path relative to
   the repo root. `SCAN_TOOLS_DIR=./.tools` is the pre-#193 per-checkout layout
@@ -2132,6 +2207,50 @@ gitleaks, trivy) install through `scan_tools_dir` in `scripts/lib/scan-tools.sh`
   worktree no longer starts cold, so a GitHub outage cannot turn a green build
   into a red gate once the machine has downloaded the pinned version once.
   CI sets nothing and caches under the runner's `$HOME`.
+
+Installs are serialized and reader-safe (828b, corrected in #828 round 4):
+every install runs under a per-tool lock (`flock -w 120`: the wait for ONE
+acquisition is bounded, a timeout exits `2`, no verdict; nothing bounds how
+long a holder keeps the lock, and waiters are not served in order), so
+concurrent pre-gates on a cold cache cannot download over each other (#836).
+An installer that waited for the lock RE-CHECKS its cache predicate under it
+and skips the redundant reinstall when a concurrent installer already
+published the tool. A binary is runnable the moment it is published: the mode
+is set on the download's private part file before the rename that publishes
+it, and tar-extracted binaries are chmod 0755 and renamed into place by
+`scan_tools_publish_binary` together with a per-binary `.sha256` sidecar that
+names the PUBLISHED file (the versioned name the per-run check asks for, not
+the extracted `gitleaks`/`trivy`). Every `scan_tools_ready` call, warm or
+cold, verifies INSIDE the per-tool hold and the scan itself runs outside it:
+the ready call takes the lock, only then evaluates the cache predicate (a miss
+is cold; a predicate that errors exits `2`), and on a warm cache runs the
+per-run verification in that hold — osv-scanner: pin + manifest (below);
+gitleaks and trivy: the per-binary sidecar, a check they did not have before
+828b; helm/kubeconform: pin + tarball manifest. On a miss it releases the
+hold and calls the installer, which takes the lock itself, re-checks and
+verifies in its own hold. The cost of a warm run is one lock acquisition per
+ready call and, inside the hold, the predicate (two file tests) plus the
+tool's own hooks: OSV, Helm and kubeconform hash a manifest against its
+in-repo pin and then the payload against the manifest; gitleaks and trivy hash
+the binary against its sidecar. A cold call takes the lock twice (so it can
+wait twice), and `helm-check.sh` makes two ready calls in a run. Every hook
+runs in its own subshell through `scan_tools_run_hooks`, whose first failure
+exits `2`: a ready call returns 0 or the script exits, even when a caller
+tests the call. Two limits remain. A binary and its manifest or sidecar are
+published by two renames, so the pair is not atomic: only a reader that goes
+through `scan_tools_ready` is protected, and a process that executes a cached
+path without it is outside the guarantee. And between a ready call's return
+and the execution, an installer of ANOTHER version of the same tool may prune
+this one (`scan_tools_prune`). `scripts/lib/scan-tools.sh`'s self-test pins
+each behavior with seven named cases (concurrent-installs,
+reader-outside-lock, publish-is-runnable, verify-under-lock,
+publish-stops-at-rename, warm-ready-holds-lock,
+sidecar-names-published-file) and a final assertion that the run's fallback
+cache root is private and empty; they force their interleavings with
+fixture-server parks and handshakes observed on the lock, not timing races,
+and the mode is observed at the rename itself, not by sampling. They run
+under `./scripts/pregate.sh --self-test`, which `scripts/gate.sh` and CI
+call; a bare `./scripts/pregate.sh` does not run them.
 
 osv-scanner's release manifest is cached beside the binary
 (`osv-scanner-<version>-<os>-<arch>.SHA256SUMS`) and the binary is
@@ -2194,7 +2313,7 @@ the script. A schema that cannot be fetched exits `2` (tooling), never a chart
 verdict.
 
 The shared install helpers in `scripts/lib/scan-tools.sh` (download, SHA256
-verify) exit `2` on failure for **all three** scanner scripts —
+verify) exit `2` on failure for **all five** tools —
 secret-scan (`1` = leaks found) and container-scan (`1` = trivy finding)
 publish the same distinction between a findings verdict and a tooling
 failure, so an install-side breakage can never masquerade as a scan result
