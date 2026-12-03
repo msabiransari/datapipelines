@@ -26,6 +26,7 @@ import co.datapipelines.dependencies.ResolvedIdentity
 import co.datapipelines.dependencies.Selector
 import co.datapipelines.dependencies.SelectorKind
 import co.datapipelines.dependencies.VersionInfo
+import co.datapipelines.dependencies.WorkMeter
 import java.nio.ByteBuffer
 import java.security.MessageDigest
 import java.util.UUID
@@ -97,6 +98,10 @@ object DatasourceDependencyFamily {
  * The node shows `name`, `display_name`, `subtype` (the dialect) and `operational.readonly`; its identity is the NAME at
  * deployment scope; its fingerprint input is [DatasourceDependencyFamily.fingerprintGeneration] of the stored row's
  * incarnation and generation, taken from the [DatasourceGraphFacts] the read returned — never from a request or a default.
+ *
+ * #523 r13 (the cooperative deadline): under a metered walk each request filtered, each name collected, each request
+ * grouped, each row the statement maps and each row indexed, and each request answered is one unit of the walk's
+ * [WorkMeter]. Unmetered, it reads and answers exactly as before.
  */
 internal class DatasourceDependencyProvider(
     private val datasources: DatasourceRepository,
@@ -121,39 +126,86 @@ internal class DatasourceDependencyProvider(
     override fun resolveMany(
         requests: List<ObjectRequest>,
         context: ResolveContext,
+    ): Map<ObjectRequest, Outcome<DatasourceGraphFacts>> = resolveMany(requests, context, WorkMeter.NONE)
+
+    override fun resolveMany(
+        requests: List<ObjectRequest>,
+        context: ResolveContext,
+        work: WorkMeter,
     ): Map<ObjectRequest, Outcome<DatasourceGraphFacts>> {
-        val answerable = requests.filter { it.family == DatasourceDependencyFamily.KEY && it.selector == Selector.Entity }
+        val answerable =
+            requests.filter { request ->
+                work.unit()
+                answerable(request)
+            }
         val found: (ObjectRequest) -> DatasourceGraphFacts? =
             if (answerable.isEmpty()) {
                 { null }
             } else {
-                BoundedGraphRead.run(DatasourceDependencyFamily.KEY, requests, context, ceiling) { read(answerable, context.authority) }
+                BoundedGraphRead.run(DatasourceDependencyFamily.KEY, requests, context, ceiling) {
+                    read(answerable, context.authority, work)
+                }
             }
         return requests.associateWith { request ->
-            if (request !in answerable) Outcome.Unsupported else found(request)?.let(::resolved) ?: Outcome.Missing
+            work.unit()
+            if (!answerable(request)) Outcome.Unsupported else found(request)?.let(::resolved) ?: Outcome.Missing
         }
     }
 
-    /** Reads the rows [requests] name under [authority] and answers each request's row, or null when none came back. */
+    /** The one test both passes apply: an ENTITY request of this family (constant work, no list membership scan). */
+    private fun answerable(request: ObjectRequest): Boolean =
+        request.family == DatasourceDependencyFamily.KEY && request.selector == Selector.Entity
+
+    /**
+     * Reads the rows [requests] name under [authority] and answers each request's row, or null when none came back. Each
+     * name collected, request grouped, row mapped and row indexed is one unit of [work].
+     */
     private fun read(
         requests: List<ObjectRequest>,
         authority: Authority,
+        work: WorkMeter,
     ): (ObjectRequest) -> DatasourceGraphFacts? =
         when (authority) {
             Authority.System -> {
-                val byName = datasources.findLiveGraphFacts(requests.map { it.address.lookupKey }.distinct()).associateBy { it.name }
+                val byName = indexed(datasources.findLiveGraphFacts(namesOf(requests, work), row = work::unit), work)
                 ({ request -> byName[request.address.lookupKey] })
             }
 
             is Authority.Member -> {
+                val grouped =
+                    requests.groupBy { request ->
+                        work.unit()
+                        request.address.lookupScope.workspaceId
+                    }
                 val byWorkspace =
-                    requests.groupBy { it.address.lookupScope.workspaceId }.mapValues { (workspaceId, inWorkspace) ->
-                        datasources
-                            .findVisibleGraphFacts(inWorkspace.map { it.address.lookupKey }.distinct(), workspaceId)
-                            .associateBy { it.name }
+                    grouped.mapValues { (workspaceId, inWorkspace) ->
+                        indexed(datasources.findVisibleGraphFacts(namesOf(inWorkspace, work), workspaceId, row = work::unit), work)
                     }
                 ({ request -> byWorkspace[request.address.lookupScope.workspaceId]?.get(request.address.lookupKey) })
             }
+        }
+
+    /** The distinct lookup names of [requests], in first-seen order, one unit per request. */
+    private fun namesOf(
+        requests: List<ObjectRequest>,
+        work: WorkMeter,
+    ): List<String> {
+        val names = LinkedHashSet<String>()
+        requests.forEach { request ->
+            work.unit()
+            names.add(request.address.lookupKey)
+        }
+        return names.toList()
+    }
+
+    /** The rows by name, one unit per row. */
+    private fun indexed(
+        rows: List<DatasourceGraphFacts>,
+        work: WorkMeter,
+    ): Map<String, DatasourceGraphFacts> =
+        rows.associateBy { facts ->
+            work.unit()
+            facts.name
         }
 
     private fun resolved(facts: DatasourceGraphFacts): Outcome.Resolved<DatasourceGraphFacts> =
