@@ -337,13 +337,62 @@ download).
 deliberate, in the same commit as the lockfile update:
 
 ```bash
-GRADLE_USER_HOME=$(mktemp -d) ./gradlew --write-verification-metadata sha256 --write-locks \
-  resolveAndLockAll :buildSrc:resolveAndLockAll help :modules:app:bootJar resolveDependencyVerificationSurface
+./scripts/verification-metadata-cold.sh write; echo "exit=$?"
 ```
 
-This resolves every configuration (the point of `resolveAndLockAll`) and
-records each artifact's checksum. **Run it against a COLD `GRADLE_USER_HOME`** (the
-`mktemp -d` above) with the same surface tasks CI's cold-verify job runs: a warm cache
+Read the exit. The three modes of the script (`write` here, `inventory` and `replay` under
+"Pruning") share one contract, and the usage text at the top of the script says the same:
+
+- `0` is done.
+- `75` means the checkout's verification lock refused (it is busy, or the machine is below the
+  lock's memory floor) and nothing was touched, so wait and run it again.
+- `2` means the script refused before touching anything and says why on its last lines: a wrong
+  argument; it was not started from the top of a checkout; the lock could not be set up; a path it
+  uses is reached through a symbolic link; or a file it writes by name is a directory or another
+  non-regular file, or has a second name (a hard link).
+- `3` and `129`, `130`, `131`, `141`, `143` belong to `inventory` (step 1 of "Pruning").
+- Any other value means a step failed after the run was admitted, and the metadata is incomplete.
+  The last lines name the FIRST failing step and its exit: the exit of the command that failed in
+  it (a copy, a byte comparison, a Gradle call, the daemon helper, the check against `HEAD`), or
+  `1` when one of the script's own checks failed (and it says which on its own line). The script
+  exits with that value, except when it is one of the values above: then the script exits `1`, so
+  a Gradle or helper exit of `2`, `75` or `130` never reads as a refusal or a signal. A later
+  failure (putting the committed file back, removing the home) is reported too, with its own
+  exit, and never replaces the first.
+
+The script takes the lock of §9.4 ("Focused iteration with existing tasks") before it touches
+anything, and holds it until it has removed what it made. It uses ONE cold Gradle home at a time,
+`build/verification-cold/`, on disk and never under `/tmp`, empty at the start. Afterwards it stops
+the Gradle and Kotlin daemons that run from that home (`scripts/lib/gradle-home-daemons.py`: a
+daemon is the home's when its classpath lies in the home, never because the path appears somewhere
+on its command line; never `./gradlew --stop`, which stops the daemons of every checkout on the
+machine) and removes the home only once nothing runs from it. It writes and removes only inside
+the checkout: when `build/verification-cold`, `build/verification-prune`, a TestKit cache, or a
+directory above one of them is a symbolic link, it names the path and stops with `2`.
+
+The script runs four writer passes, all in that one home, so what one downloads is recorded once:
+
+- `resolveAndLockAll :buildSrc:resolveAndLockAll help :modules:app:bootJar resolveDependencyVerificationSurface`, with `--write-locks`;
+- `-Pmysql :modules:app:bootJar :modules:app:generateThirdPartyNotices --rerun`;
+- `-Poracle :modules:app:bootJar :modules:app:generateThirdPartyNotices --rerun`;
+- `-Pmysql -Poracle :modules:app:generateThirdPartyNotices --rerun`.
+
+The first resolves every configuration (the point of `resolveAndLockAll`) and records each artifact's checksum; it is
+the only one that writes locks and the only one that asks every project. The other three ask
+for the documented driver builds, the jar (`./gradlew -Pmysql :modules:app:bootJar`,
+`./gradlew -Poracle bootJar`, [deployment.md](docs/deployment.md)) and the notices task with
+both flags (§10, "Third-party notices"), and nothing wider. MySQL is on the default test runtime, so the first
+pass already records the driver; its own pass adds what the MySQL JAR's runtime graph and
+its notices walk need. Oracle exists only under its flag, so a regeneration without its pass
+drops the driver from the file. A flag never goes on the all-project surface
+(`resolveDependencyVerificationSurface`, `resolveAndLockAll`): the drivers are excluded from
+lock validation only in `modules/app` and `modules/datasources` (MySQL also in `modules/dag`
+and `tests/integration-tests`), so in every other project that depends on
+`:modules:datasources` a flagged resolution meets a strict lock that does not hold the driver:
+it fails there, or under `--write-locks` writes the driver into that lockfile.
+
+**Run it against a COLD `GRADLE_USER_HOME`** (the
+empty home the script makes) with the same surface tasks CI's cold-verify job runs: a warm cache
 already holds parent POMs Gradle reads off the metadata graph, so the writer never
 records them and only CI's cold job finds the gap (2026-09-29, the jackson 2.21.6 bump:
 `jackson-modules-java8-2.21.6.pom` was missing on every CI job while the laptop was green). Review the diff like the lockfile diff:
@@ -353,9 +402,126 @@ test runtime included: #8's test-only isolate aggregator records all four platfo
 
 On a DuckDB bump this command runs after [deployment.md §3.1](docs/deployment.md#31-docker-image)'s
 steps 3–5, never between the catalog edit and the Dockerfile `ARG`: its `:modules:app:bootJar`
-runs the notices task, which refuses a catalog core ahead of the `ARG` (#936). The writer adds
-new components and keeps the ones nothing resolves any more (the old driver's block stayed in
-#936): remove those by hand and say so in the review.
+runs the notices task, which refuses a catalog core ahead of the `ARG` (#936).
+
+The writer adds new components and keeps the ones nothing resolves any more (the old driver's
+block stayed in #936). Removing those is a second operation, never mixed with the first:
+
+- A **bump** adds checksums. The writer adds, and you review the additions as above; it is
+  committed with its lockfiles.
+- A **prune** adds nothing. It runs against the committed, reviewed result of a bump, as
+  "Pruning" below says, and only deletes.
+
+Never delete an old version by name, or because no lockfile lists it any more: several versions
+of one library resolve at once (buildSrc's lockfile holds five `kotlin-stdlib` versions on
+different classpaths), the build tools resolve parent and platform POMs no lockfile lists, and only a
+cold resolution shows that nothing asks for one.
+
+#### Pruning
+
+The report `python3 -I scripts/verification-metadata-unlocked.py` tags what to look at; it
+decides nothing. Section (a) lists every component no tracked `gradle.lockfile` or
+`settings-gradle.lockfile` names, (b) the Kotlin 2.4.20-RC / RC3 components, (c) the part of (a)
+whose `group:name` is locked at another version. The sections overlap, and every one of them can
+hold an entry the build needs (an unlocked tool classpath, a profile driver, a parent or platform
+POM). It only reports and always exits 0; a `REPORT INCOMPLETE` line on stderr means there is
+no report, whatever the exit code.
+
+1. Start from a clean tree whose metadata and lockfiles are committed, and take the inventory:
+   ```bash
+   ./scripts/verification-metadata-cold.sh inventory; echo "exit=$?"
+   ```
+   It saves the committed file as `build/verification-prune/committed.xml`, that exact file (a
+   directory or anything else that is not a plain file at that name is refused with `2` before
+   anything is touched), and compares the copy byte for byte; then it empties `<components>` (keeping the lines above it and the two closing lines), runs the four
+   writer passes of "Updating the metadata" on an empty home, and saves their output as
+   `build/verification-prune/inventory.xml`. It puts the committed file back on every exit and
+   every signal a shell can catch (Ctrl-C, a closed terminal, `kill`: the signal puts it back
+   first). Two cases leave the working file not the committed one:
+   - A kill that cannot be caught (`kill -9`) leaves it as the writer had it, and prints nothing.
+   - Putting it back fails (the copy, or the check against `HEAD`). The script then prints
+     `verification-metadata-cold: RESTORE FAILED. Run: git restore --source=HEAD --worktree -- gradle/verification-metadata.xml`
+     once for each attempt that fails. The run tries at its end and, when that failed or a signal
+     cut the run short, once more as it exits. When an attempt works the file is back; when none
+     does, the working file is the emptied copy or what the writer passes left. The exit does not
+     say which; it stays the first failure's, the signal's or `3`. No `inventory.xml` and no
+     pending file are left.
+
+   In both cases type `git restore --source=HEAD --worktree -- gradle/verification-metadata.xml`
+   (it changes nothing when the file is already back); then `git status --porcelain` prints
+   nothing. The next inventory refuses the tree with `2` until you do. The inventory is published
+   last, after the committed file is back and the cold home is removed. Read the exit before the
+   file:
+   - `0` is done: `inventory.xml` is this run's, and no `inventory.xml.part` is left.
+   - `75` (the lock refused) and `2` (the script refused: the tree is not clean, a file under
+     `build/verification-prune/` is in the way, or as in "Updating the metadata") mean nothing was
+     touched, so an inventory from an earlier run is still there, byte for byte, and is still
+     that run's.
+   - `3` means a pass changed a lockfile: the committed locks are not what this tree resolves, so
+     the inventory would describe another graph. Read the diff, restore the lockfiles with
+     `git restore`, and prune nothing.
+   - `129`, `130`, `131`, `141` and `143` mean a HUP, INT, QUIT, PIPE or TERM reached the script.
+   - Any other value is a failed step, named on the last lines, as in "Updating the metadata"
+     (`1` when the step's own exit was one of the values in this list).
+
+   Every exit but `0`, `75` and `2` leaves no inventory, an earlier one included, and no pending
+   file, and the committed file is back unless the last lines say `RESTORE FAILED` (above). A
+   `kill -9` ends the script before any of this. The writer's output is an inventory: it is never
+   committed.
+2. Compare the inventory with the committed file, artifact by artifact (component coordinate
+   and artifact file name). An inventory artifact the committed file lacks, or holds with another
+   sha256, is a **STOP**: a prune approves nothing, so that artifact belongs to a bump and its
+   review, never to this change.
+3. Delete from the committed file only the `<artifact>` blocks the inventory lacks, and each
+   `<component>` block left without an artifact, whole. Keep every artifact of the components in
+   the hand-verified table below. Nothing is added, reordered or rewritten.
+4. Review it mechanically: `git diff --numstat -- gradle/verification-metadata.xml` prints `0` as
+   its first field (no added line), and the diff touches no line above `<components>` (the XML
+   declaration, the namespaces and the two policy lines).
+5. Replay it strictly:
+   ```bash
+   ./scripts/verification-metadata-cold.sh replay; echo "exit=$?"
+   ```
+   It runs on a NEW empty home, `build/verification-cold/replay`, with cold TestKit caches (it
+   removes `buildSrc/build/tmp/test/work/.gradle-test-kit` and `build/703-probes/gradle-user-home`
+   first, under the same lock and daemon check) and no `--write-*` argument anywhere. `75` and `2`
+   mean what they mean in step 1: nothing was touched. Any other exit is a failed step: a red row
+   prints its own exit in its `replay row <n> exit=<e>` line, and the script exits with it, or
+   with `1` when it is one of the values in "Updating the metadata". Its seven rows,
+   in order, stopping at the first red one:
+   1. `help :modules:app:bootJar :modules:app:generateThirdPartyNotices --rerun resolveDependencyVerificationSurface`;
+   2. `-Pmysql :modules:app:bootJar :modules:app:generateThirdPartyNotices --rerun`;
+   3. `-Poracle :modules:app:bootJar :modules:app:generateThirdPartyNotices --rerun`;
+   4. `-Pmysql -Poracle :modules:app:generateThirdPartyNotices --rerun`;
+   5. `:buildSrc:resolveEveryConfiguration`, a task registered by the init script the script writes
+      to `build/verification-prune/resolve-all.init.gradle.kts` (buildSrc has no task that
+      resolves all of its configurations without `--write-locks`);
+   6. `:buildSrc:ktlintCheck :buildSrc:detekt --rerun-tasks`;
+   7. `:buildSrc:cleanTest :buildSrc:test`, then `./scripts/test-recount.sh buildSrc/build/test-results/test`.
+
+   The first row is CI's cold-verify surface with the notices walk forced; the next three are
+   the driver builds of the writer; the last three are buildSrc's whole graph, its lint tools and
+   its TestKit probes (each probe verifies against this file, so a probe-only artifact shows
+   here). A `Third-party notices:` line in each of the first four logs says the walk ran. Each
+   row's log is `build/verification-prune/replay-logs/row-<n>.log`, and the script prints
+   `replay row <n> exit=<e> log=<path>`. These are red: a row 1 to 4 that exits 0 without its
+   `Third-party notices:` line, a row 5 without its `> Task :buildSrc:resolveEveryConfiguration`
+   line, a recount with a failure or an error, and a replay that changes the file. The logs stay; the home
+   and both caches are removed as in "Updating the metadata".
+6. A red replay whose `Dependency verification failed` block names an artifact missing from the
+   file: copy that `<artifact>` block back from the committed history
+   (`git show HEAD:gradle/verification-metadata.xml`), never from a download, and name it in the
+   commit message with the replay line that needed it. A changed checksum, or an artifact the
+   committed file never had, is the STOP of step 2; any other red (a compile error, a lock
+   refusal, a test failure) is diagnosed, not restored. After ANY repair the whole replay runs
+   again (the script starts from a new empty home by itself): a replay repaired on the way proves
+   nothing about the final file.
+7. Run `./gradlew verifyVerificationMetadataDocs`, run the report again, and commit the deletion on
+   its own, listing the components it removes.
+
+After editing `scripts/verification-metadata-cold.sh` or `scripts/lib/gradle-home-daemons.py`, run
+`./scripts/verification-metadata-cold-test.sh` and
+`python3 -I scripts/lib/gradle-home-daemons.py --self-test`; no check runs them automatically yet.
 
 #### Hand-verified entries
 
