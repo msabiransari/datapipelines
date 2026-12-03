@@ -275,7 +275,9 @@ class PromotionUiControllerTest {
             withClue("the capture sees the controller: the refusal's line is there") {
                 lines.count { it == "event=ui.promotion.refused code=pipeline.promotion.name_held" } shouldBe 1
             }
-            withClue("no log line of either press carries its token") { lines.filter { line -> tokens.any { it in line } } shouldBe emptyList() }
+            withClue("no log line of either press carries its token") {
+                lines.filter { line -> tokens.any { it in line } } shouldBe emptyList()
+            }
         }
     }
 
