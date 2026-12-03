@@ -7,8 +7,10 @@ import co.datapipelines.datasources.DatasourceRegistry
 import co.datapipelines.persistence.FailureShape
 import co.datapipelines.pipeline.PipelineErrorCodes
 import co.datapipelines.pipeline.PipelineNameGrammar
+import co.datapipelines.pipeline.RequestLimits
 import co.datapipelines.web.TestRepoFiles
 import co.datapipelines.web.api.ApiException
+import co.datapipelines.web.config.RequestLimitsProperties
 import co.datapipelines.web.parameters.ParameterSetTransferService
 import co.datapipelines.web.pipelines.PipelineImportService
 import co.datapipelines.web.templates.TemplateImportService
@@ -27,6 +29,7 @@ import io.mockk.verify
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.EnumSource
 import org.junit.jupiter.params.provider.ValueSource
 import org.slf4j.LoggerFactory
 import java.nio.file.Path
@@ -58,8 +61,17 @@ class ExampleContentSeederTest {
 
     private fun file(json: String): String = tempDir.resolve("examples.json").also { it.writeText(json) }.toString()
 
-    private fun seeder(examplesFile: String?) =
-        ExampleContentSeeder(BootstrapProperties(examplesFile = examplesFile), pipelines, templates, parameterSets, datasources)
+    private fun seeder(
+        examplesFile: String?,
+        maxRequestBytes: Long = RequestLimitsProperties().maxRequestBytes,
+    ) = ExampleContentSeeder(
+        BootstrapProperties(examplesFile = examplesFile),
+        pipelines,
+        templates,
+        parameterSets,
+        datasources,
+        RequestLimitsProperties(maxRequestBytes = maxRequestBytes),
+    )
 
     /** The gate's answer per datasource name: these names are registered and visible, nothing else. */
     private fun visibleDatasources(vararg names: String) {
@@ -610,5 +622,142 @@ class ExampleContentSeederTest {
             logger.level = previousLevel
             appender.stop()
         }
+    }
+
+    /**
+     * #523 D54 — one entry of each kind, sized to an exact number of import bytes as the seeder
+     * serializes it: the pipeline's import body, the parameter set's envelope, the template's
+     * element of the templates envelope. The padding carries [CONTENT_MARKER] so a refusal that
+     * quoted the entry would be seen.
+     */
+    enum class EntryKind(
+        val array: String,
+        val word: String,
+        val entryName: String,
+    ) {
+        TEMPLATE("templates", "template", "nyc/sized/entry.sql"),
+        PARAMETER_SET("parameter_sets", "parameter_set", "nyc/sized/entry_set"),
+        PIPELINE("pipelines", "pipeline", "nyc/sized/entry_pipeline"),
+    }
+
+    private fun entryJson(
+        kind: EntryKind,
+        pad: String,
+    ): String =
+        when (kind) {
+            EntryKind.TEMPLATE -> {
+                """{"id":"${kind.entryName}","dialect":"POSTGRES","display_name":"T","description":"$pad","body":"SELECT 1"}"""
+            }
+
+            EntryKind.PARAMETER_SET -> {
+                """{"name":"${kind.entryName}","display_name":"S","description":"$pad","parameters":[]}"""
+            }
+
+            EntryKind.PIPELINE -> {
+                """{"schema_version":1,"name":"${kind.entryName}","display_name":"$pad","nodes":[]}"""
+            }
+        }
+
+    /** The import bytes of one entry, measured the way the seeder serializes it — independently of the seeder's own code. */
+    private fun importBytes(
+        kind: EntryKind,
+        entry: String,
+    ): Int {
+        val node = mapper.readTree(entry)
+        val body =
+            when (kind) {
+                EntryKind.PARAMETER_SET -> ParameterSetFixture.parse(node, 0, tempDir).envelope(UUID.randomUUID(), mapper)
+                EntryKind.TEMPLATE, EntryKind.PIPELINE -> mapper.writeValueAsString(node)
+            }
+        return body.toByteArray(Charsets.UTF_8).size
+    }
+
+    /** An entry of exactly [bytes] import bytes: the marker, then ASCII padding to the size. */
+    private fun sizedEntry(
+        kind: EntryKind,
+        bytes: Int,
+    ): String {
+        val base = importBytes(kind, entryJson(kind, CONTENT_MARKER))
+        val entry = entryJson(kind, CONTENT_MARKER + "Q".repeat(bytes - base))
+        importBytes(kind, entry) shouldBe bytes
+        return entry
+    }
+
+    private fun sizedFile(
+        kind: EntryKind,
+        bytes: Int,
+    ): String = file("""{"${kind.array}":[${sizedEntry(kind, bytes)}]}""")
+
+    private fun verifyImports(
+        kind: EntryKind?,
+        times: Int,
+    ) {
+        verify(exactly = if (kind == EntryKind.TEMPLATE) times else 0) { templates.import(any(), any(), any()) }
+        verify(exactly = if (kind == EntryKind.PARAMETER_SET) times else 0) { parameterSets.import(any(), any(), any()) }
+        verify(exactly = if (kind == EntryKind.PIPELINE) times else 0) { pipelines.import(any(), any(), any()) }
+    }
+
+    @ParameterizedTest
+    @EnumSource(EntryKind::class)
+    fun `an entry of exactly the request cap seeds - the cap passes, as on REST`(kind: EntryKind) {
+        every { templates.import(any(), any(), any()) } returns emptyList()
+
+        seeder(sizedFile(kind, MIN_CAP.toInt()), maxRequestBytes = MIN_CAP).seed(workspaceId, userId)
+
+        verifyImports(kind, times = 1)
+    }
+
+    @ParameterizedTest
+    @EnumSource(EntryKind::class)
+    fun `an entry one byte over the request cap is refused at construction - no import runs, and the refusal quotes no content`(
+        kind: EntryKind,
+    ) {
+        val over = MIN_CAP.toInt() + 1
+        val path = sizedFile(kind, over)
+
+        val error = shouldThrow<ExampleContentFileException> { seeder(path, maxRequestBytes = MIN_CAP) }
+
+        verifyImports(null, times = 0)
+        val message = requireNotNull(error.message)
+        message.shouldContain("'$path'")
+        message.shouldContain("${kind.word} '${kind.entryName}'")
+        message.shouldContain("is $over bytes")
+        message.shouldContain("limit of $MIN_CAP bytes")
+        message.shouldContain("datapipelines.web.max-request-bytes")
+        message.shouldNotContain(CONTENT_MARKER)
+        message.shouldNotContain("QQQQ")
+    }
+
+    @Test
+    fun `the cap is the configured bean's value - the same entry passes a larger cap`() {
+        val path = sizedFile(EntryKind.PIPELINE, MIN_CAP.toInt() + 1)
+
+        seeder(path, maxRequestBytes = MIN_CAP + 1).seed(workspaceId, userId)
+
+        verifyImports(EntryKind.PIPELINE, times = 1)
+    }
+
+    @Test
+    fun `the three shipped example files load under the request cap's minimum`() {
+        val shipped =
+            listOf(
+                "scripts/sample-data/content/examples.json",
+                "scripts/sample-data/content/examples-lake.json",
+                "scripts/sample-data-trade/content/examples.json",
+            ).joinToString(",") { relative ->
+                tempDir.resolve(relative.replace('/', '_')).also { it.writeText(TestRepoFiles.read(relative)) }.toString()
+            }
+
+        visibleDatasources()
+
+        seeder(shipped, maxRequestBytes = MIN_CAP).seedablePipelines(workspaceId).shouldNotBeEmpty()
+    }
+
+    private companion object {
+        /** The cap's legal minimum: the strictest a deployment can set. */
+        const val MIN_CAP: Long = RequestLimits.MIN_REQUEST_BYTES
+
+        /** Planted in every sized entry: a refusal message that quoted the entry would carry it. */
+        const val CONTENT_MARKER = "ENTRYCONTENTMARKER"
     }
 }

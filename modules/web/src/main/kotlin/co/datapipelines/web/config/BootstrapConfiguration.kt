@@ -55,6 +55,7 @@ class BootstrapConfiguration {
     /**
      * The D9 hook `auth` consumes through an `ObjectProvider`. Constructing it reads and checks
      * the examples file, so a broken file fails startup here rather than at someone's first login.
+     * [requestLimits] is the bean the request filter reads: each entry is held to its cap (#523 D54).
      */
     @Bean
     fun workspaceContentSeeder(
@@ -63,8 +64,16 @@ class BootstrapConfiguration {
         templateImportService: TemplateImportService,
         parameterSetImportService: ParameterSetTransferService,
         datasources: DatasourceRegistry,
+        requestLimits: RequestLimitsProperties,
     ): WorkspaceContentSeeder =
-        ExampleContentSeeder(properties, pipelineImportService, templateImportService, parameterSetImportService, datasources)
+        ExampleContentSeeder(
+            properties,
+            pipelineImportService,
+            templateImportService,
+            parameterSetImportService,
+            datasources,
+            requestLimits,
+        )
 
     /**
      * #224 — the demo workspace's public API: one endpoint per seeded pipeline, one configured
