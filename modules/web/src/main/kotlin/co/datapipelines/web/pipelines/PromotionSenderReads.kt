@@ -55,6 +55,26 @@ class PromotionSourceReads(
     private val transactions: TransactionOperations = TransactionOperations.withoutTransaction(),
     private val statementLimit: Duration? = null,
 ) {
+    /**
+     * #523 r9 (R11) — the press's source projection (§A's stored-release read on this server): the five grouped reads in
+     * family rank, ONE data statement each, each a bounded read of its family under the press's [deadline] (its own
+     * planning transaction, the ceiling, the statement limit). The page and the lens keep [PromotionStoredReleases]'s
+     * unbounded entry; only the press reads through here.
+     */
+    fun projection(
+        workspaceId: UUID,
+        deadline: Deadline,
+    ): PromotionStoredReleases.Projection {
+        fun rows(family: FamilyKey) = bounded(family, deadline) { storedReleases.rowsOf(workspaceId, family) }
+        return PromotionStoredReleases.Projection(
+            templates = rows(FamilyKey.TEMPLATE),
+            parameterSets = rows(FamilyKey.PARAMETER_SET),
+            pipelines = rows(FamilyKey.PIPELINE),
+            visualizations = rows(FamilyKey.VISUALIZATION),
+            dashboards = rows(FamilyKey.DASHBOARD),
+        )
+    }
+
     /** The source of ONE press in [workspaceId], walked as [actor] (`Authority.Member`). */
     fun forPress(
         workspaceId: UUID,

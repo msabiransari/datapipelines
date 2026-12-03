@@ -156,14 +156,21 @@ internal class PromotionPlanWalk(
         }
     }
 
-    /** Every offender planning found, de-duplicated and ordered (R4.4); empty when the plan stands. */
+    /**
+     * Every offender planning found, de-duplicated and ordered (R4.4); empty when the plan stands. #523 r9 (R11): the
+     * press's deadline is read between the gathering phases, so a computation that runs past it ends at the next boundary.
+     */
     fun offenders(): List<PromotionOffender> {
         val planned = planned()
+        checkDeadline()
         PromotionOrder.unorderable(planned)?.let { add(PromotionOffender.unorderable(it)) }
+        checkDeadline()
         missingDatasources()
         contentDiffers()
+        checkDeadline()
         namesHeld(planned)
         pinNames()
+        checkDeadline()
         return PromotionOffender.ordered(found)
     }
 

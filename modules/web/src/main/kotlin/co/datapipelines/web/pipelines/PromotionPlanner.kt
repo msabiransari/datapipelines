@@ -219,15 +219,54 @@ class PromotionPlanner(
         if (steps == null || steps < 1) throw PromotionRefusals.stepsUnsupported(required = 1, reported = steps)
     }
 
-    /** R4.2 to R4.4 and R4a: the plan of [input], or its one refusal. */
-    fun plan(input: Input): PromotionPlan {
-        val roots = selected(input)
-        val walk = PromotionPlanWalk(input, maxPlanVersions, planDeadlineSeconds)
-        walk.plan(roots)
-        val offenders = walk.offenders()
-        if (offenders.isNotEmpty()) throw PromotionRefusals.offenders(offenders)
-        return PromotionPlan(PromotionOrder.steps(walk.planned()))
+    /**
+     * R4.2 to R4.4 and R4a: the plan of [input], or its one refusal. #523 r9 (R11): the whole of it runs under the press's
+     * deadline ([withinDeadline]) — the name reads of R4.2 included — and the clock is read again at each phase boundary:
+     * after R4.2, after the walk, before an offender refusal is given back and before the complete plan is returned.
+     */
+    fun plan(input: Input): PromotionPlan =
+        withinDeadline(input.deadline) {
+            val roots = selected(input)
+            checkDeadline(input.deadline)
+            val walk = PromotionPlanWalk(input, maxPlanVersions, planDeadlineSeconds)
+            walk.plan(roots)
+            checkDeadline(input.deadline)
+            val offenders = walk.offenders()
+            checkDeadline(input.deadline)
+            if (offenders.isNotEmpty()) throw PromotionRefusals.offenders(offenders)
+            val steps = PromotionOrder.steps(walk.planned())
+            checkDeadline(input.deadline)
+            PromotionPlan(steps)
+        }
+
+    /**
+     * #523 r9 (R11) — one planning phase of a press under its [deadline]: refused before it starts when the deadline is
+     * spent, a [DeadlineExceeded] raised inside it (a bounded source read the press's deadline ended) translated, and
+     * refused after it when the deadline ran out while it ran. The ONE refusal is `plan_limit_exceeded` for
+     * `plan_deadline_seconds`, with no offender. Every other failure passes unchanged: a family's own
+     * `metadata_unavailable`, the distinct-version limit, an unrelated runtime failure.
+     */
+    fun <T> withinDeadline(
+        deadline: Deadline,
+        phase: () -> T,
+    ): T {
+        checkDeadline(deadline)
+        val value =
+            try {
+                phase()
+            } catch (expired: DeadlineExceeded) {
+                throw deadlineRefusal(expired)
+            }
+        checkDeadline(deadline)
+        return value
     }
+
+    private fun checkDeadline(deadline: Deadline) {
+        if (deadline.expired()) throw deadlineRefusal()
+    }
+
+    private fun deadlineRefusal(cause: Throwable? = null): ApiException =
+        PromotionRefusals.planLimitExceeded(PromotionRefusals.LIMIT_DEADLINE, planDeadlineSeconds, cause)
 
     /** R4.2 — each ticked name, by caller; every name that fails is named in the one refusal. */
     private fun selected(input: Input): List<PromotionRow> {
@@ -244,7 +283,10 @@ class PromotionPlanner(
                 }
             }
         }
-        if (failures.isNotEmpty()) throw PromotionRefusals.names(failures)
+        if (failures.isNotEmpty()) {
+            checkDeadline(input.deadline)
+            throw PromotionRefusals.names(failures)
+        }
         return roots
     }
 

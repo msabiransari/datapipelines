@@ -5,6 +5,7 @@ import co.datapipelines.auth.PromotionServerKeys
 import co.datapipelines.dependencies.Deadline
 import co.datapipelines.dependencies.FamilyKey
 import co.datapipelines.pipeline.PipelineErrorCodes
+import co.datapipelines.typesystem.DatapipelinesException
 import co.datapipelines.web.api.ApiException
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.node.ObjectNode
@@ -26,6 +27,10 @@ import java.util.UUID
  * rows from the source projection against THAT inventory, plans (R4.2 to R4.4, the pure [PromotionPlanner]), mints the
  * run id, opens the budget and runs the plan one step per push ([PromotionRunner]). A refusal before the run is thrown;
  * everything after is a [PromotionRun]. The inventory cache is cleared on every exit.
+ *
+ * #523 r9: the planning deadline bounds the projection and everything after it up to the complete plan (R11); a step
+ * whose body cannot be built on this server once the run started is that run's stopped step, `source_failed`, never a
+ * refusal that loses the steps already applied (D2, R5–R6).
  */
 @Suppress("LongParameterList")
 class PromotionService(
@@ -34,9 +39,7 @@ class PromotionService(
     private val deploymentName: String,
     /** 178 — the rule computed once for the page and the lens; the page reads THIS, never its own copy of the rule. */
     private val views: PromotableViews,
-    /** #523 — the source projection (§A's stored-release read), the rule's and the planner's input. */
-    private val storedReleases: PromotionStoredReleases,
-    /** #523 — the planner's reads of this server for one press. */
+    /** #523 — the planner's reads of this server for one press; since r9 also the press's bounded source projection. */
     private val sourceReads: PromotionSourceReads,
     /** #523 — each planned release as the step entry the receiver reads. */
     private val payloads: PromotionStepPayloads,
@@ -154,8 +157,10 @@ class PromotionService(
             val inventory = client.inventory(workspaceName)
             val deadline = Deadline.after(Duration.ofSeconds(promotionProperties.planDeadlineSeconds.toLong()), clock)
             planner.checkPosture(inventory)
-            val projection = storedReleases.projection(workspaceId)
-            val view = PromotableView.of(projection, inventory)
+            val (projection, view) =
+                planner.withinDeadline(deadline) {
+                    sourceReads.projection(workspaceId, deadline).let { it to PromotableView.of(it, inventory) }
+                }
             val plan =
                 planner.plan(
                     PromotionPlanner.Input(
@@ -179,13 +184,33 @@ class PromotionService(
                 plan.plannedReleases,
             )
             val budget = Deadline.after(Duration.ofSeconds(promotionProperties.runBudgetSeconds.toLong()), clock)
-            return runner.run(plan, runId, budget) { step ->
-                client.push(stepOf(workspaceId, workspaceName, runId, step)).also { pushed ->
-                    if (pushed is PromotionTargetClient.Pushed.Applied) logLakeWarnings(pushed.applied.lakeWarnings, workspaceName)
-                }
-            }
+            return runner.run(plan, runId, budget) { step -> send(workspaceId, workspaceName, runId, step) }
         } finally {
             client.invalidate(workspaceName)
+        }
+    }
+
+    /**
+     * One step of the run: its body built on this server, then ONE push. #523 r9 — a catalogued failure while BUILDING
+     * the body (a planned release discarded on the source since the plan, `PromotionStepPayloads`' family not-found) is
+     * [PromotionStepOutcome.SourceFailed]: no request is sent and the runner stops there. The catch covers construction
+     * only; the push's own four outcomes are the client's, and any other failure passes unchanged.
+     */
+    private fun send(
+        workspaceId: UUID,
+        workspaceName: String,
+        runId: String,
+        step: PlannedStep,
+    ): PromotionStepOutcome {
+        val batch =
+            try {
+                stepOf(workspaceId, workspaceName, runId, step)
+            } catch (e: DatapipelinesException) {
+                // The runner's one step event says `outcome=source_failed`; no event of its own (§C: no new log key).
+                return PromotionStepOutcome.SourceFailed(e.code, e.message ?: e.code)
+            }
+        return client.push(batch).also { pushed ->
+            if (pushed is PromotionTargetClient.Pushed.Applied) logLakeWarnings(pushed.applied.lakeWarnings, workspaceName)
         }
     }
 

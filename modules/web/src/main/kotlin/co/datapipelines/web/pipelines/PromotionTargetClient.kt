@@ -64,11 +64,39 @@ class PromotionTargetClient(
     /** The configured target's base URL, for display. Never the key. */
     val targetBaseUrl: String get() = promotionProperties.target.baseUrl.orEmpty()
 
-    /** §18.1 — the target's inventory for [workspace], FRESH: the push path's read (§10.3 guards against a fresh inventory). */
+    /**
+     * §18.1 — the target's inventory for [workspace], FRESH: the push path's read (§10.3 guards against a fresh inventory).
+     *
+     * #523 r9 (§A, R10) — an answer that advertises `promotion_steps` 1 or more is returned only when it carries
+     * `stored_releases` with all five families' lists (an empty list is a valid one): T is read from those lists by
+     * identity, so an absent list would read as "the target stores none" and plan a release the target may hold. Such an
+     * answer is `malformed_response`, here, before posture, the page, the lens or the planner can read it. An answer with
+     * no level, a null one or one below 1 is an older target's and passes unchanged (R4.1's upgrade sentence).
+     */
     fun inventory(workspace: String): PromotionWire.Inventory {
         val uri = uri("/api/v1/promotion/inventory?workspace=" + java.net.URLEncoder.encode(workspace, StandardCharsets.UTF_8))
         val request = authorized(HttpRequest.newBuilder(uri).GET()).build()
-        return read(send(request), PromotionWire.Inventory::class.java)
+        val response = send(request)
+        return read(response, PromotionWire.Inventory::class.java).also { requireStoredReleases(response, it) }
+    }
+
+    /** §A — a step-capable [inventory] names all five stored-release lists; the members it lacks are named, never its bytes. */
+    private fun requireStoredReleases(
+        response: HttpResponse<String>,
+        inventory: PromotionWire.Inventory,
+    ) {
+        val level = inventory.promotionSteps ?: return
+        if (level < 1) return
+        if (inventory.storedReleases == null) {
+            throw malformed(response, "reports promotion_steps $level with no 'stored_releases'")
+        }
+        val absent = PromotionFamilies.RANKED.filter { PromotionStoredReleases.targetRows(inventory, it) == null }
+        if (absent.isNotEmpty()) {
+            throw malformed(
+                response,
+                "reports promotion_steps $level with no 'stored_releases' list for ${absent.joinToString { PromotionFamilies.arm(it) }}",
+            )
+        }
     }
 
     /**
@@ -214,8 +242,8 @@ class PromotionTargetClient(
         return outcome
     }
 
-    /** The four things one push can be (§C). */
-    sealed interface Pushed {
+    /** The four things one push can be (§C): the dispatched arm of a step's [PromotionStepOutcome]. */
+    sealed interface Pushed : PromotionStepOutcome {
         /** A 2xx that passed the answer rule: the step is applied. */
         data class Applied(
             val applied: PromotionWire.Applied,

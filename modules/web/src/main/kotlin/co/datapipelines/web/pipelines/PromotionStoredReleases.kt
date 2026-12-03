@@ -126,7 +126,11 @@ class PromotionStoredReleases(
             }
         }
 
-        /** True when [inventory] is a level-1 answer the planner can read: steps reported AND all five lists present. */
+        /**
+         * True when [inventory] is a level-1 answer the planner can read: steps reported AND all five lists present. Since
+         * #523 r9 the client refuses a step-capable answer without the five lists (`malformed_response`), so through the
+         * client this is the level test; the list test stays for an inventory built by hand.
+         */
         fun readable(inventory: PromotionWire.Inventory): Boolean =
             (inventory.promotionSteps ?: 0) >= 1 &&
                 PromotionFamilies.RANKED.all { targetRows(inventory, it) != null }

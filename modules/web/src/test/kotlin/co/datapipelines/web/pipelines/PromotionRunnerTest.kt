@@ -291,6 +291,62 @@ class PromotionRunnerTest {
         events.last().formattedMessage shouldBe "event=pipeline.promotion.run_ended run_id=$RUN_ID state=completed"
     }
 
+    // ---- r9 §C: a step whose body fails on the SOURCE ------------------------------------------------------------
+
+    /**
+     * #523 r9 (D2, R5–R6) — the middle step's body cannot be built on the source: the runner records it as the stopped
+     * step with the additive `source_failed` shape (`kind`, `source_error` with the code and message, no remote member),
+     * the first step stays applied, the third is `not_attempted`, ONE request was sent, and the events are the normal
+     * ones — one step event per reached step (`outcome=source_failed` for this one) and the stopped run-end event.
+     */
+    @Test
+    fun `r9 - a step that fails on the source stops the run - source_failed, the earlier step applied, the later not attempted`() {
+        answers += ::rightAnswer
+        val client = client()
+        val failed = PromotionStepOutcome.SourceFailed("pipeline.execution.not_found", "Pipeline 'acme/a@3' not found.")
+        var run: PromotionRun? = null
+
+        val events =
+            captured {
+                run =
+                    PromotionRunner().run(
+                        PromotionPlan(listOf(templateStep, pipelineStep, dashboardStep)),
+                        RUN_ID,
+                        Deadline.after(Duration.ofSeconds(BUDGET_SECONDS), clock),
+                    ) { step -> if (step === pipelineStep) failed else client.push(batchOf(step)) }
+            }
+
+        val tree = checkNotNull(run).asTree()
+        assertSoftly {
+            withClue("one request: the first step's") { sent shouldHaveSize 1 }
+            tree["state"] shouldBe "stopped"
+            (tree["applied"] as List<*>) shouldHaveSize 1
+            tree["stopped"] shouldBe
+                mapOf(
+                    "family" to "pipeline",
+                    "objects" to listOf(mapOf("id" to PIPELINE_A, "name" to "acme/a", "versions" to listOf(3, 5))),
+                    "kind" to "source_failed",
+                    "source_error" to mapOf("code" to "pipeline.execution.not_found", "message" to "Pipeline 'acme/a@3' not found."),
+                )
+            tree["not_attempted"] shouldBe
+                listOf(
+                    mapOf(
+                        "family" to "dashboard",
+                        "objects" to listOf(mapOf("id" to DASHBOARD, "name" to "acme/board", "versions" to listOf(2))),
+                    ),
+                )
+            tree["remaining_steps"] shouldBe 2
+            withClue("the normal events: one per reached step, then the stopped run-end") {
+                events.map { it.formattedMessage } shouldBe
+                    listOf(
+                        "event=pipeline.promotion.step run_id=$RUN_ID family=template objects=acme/lib outcome=applied",
+                        "event=pipeline.promotion.step run_id=$RUN_ID family=pipeline objects=$PIPELINE_A outcome=source_failed",
+                        "event=pipeline.promotion.run_ended run_id=$RUN_ID state=stopped",
+                    )
+            }
+        }
+    }
+
     // ---- Security point 11: the server key travels in the header alone --------------------------------------
 
     @Test

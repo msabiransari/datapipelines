@@ -339,7 +339,6 @@ class PromotionConfiguration {
         client: PromotionTargetClient,
         promotionProperties: PromotionProperties,
         views: PromotableViews,
-        storedReleases: PromotionStoredReleases,
         sourceReads: PromotionSourceReads,
         payloads: PromotionStepPayloads,
         // #791 §B — the sender's own lake resolutions ride every step (`lake_references`); always wired here.
@@ -350,7 +349,6 @@ class PromotionConfiguration {
             promotionProperties = promotionProperties,
             deploymentName = deploymentName(environment),
             views = views,
-            storedReleases = storedReleases,
             sourceReads = sourceReads,
             payloads = payloads,
             lakeReferences = lakeReferences,

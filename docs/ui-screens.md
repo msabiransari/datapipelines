@@ -2071,7 +2071,9 @@ applied step (`data-promotion-step="applied"`) with one `data-promotion-object` 
 existed "still serves version C; switch on the target when ready" ("serves no version yet" when it
 serves none); the stopped step (`data-promotion-step="stopped"`) with its objects and releases and the
 target's code and message — or, when no answer came, the sentence saying the target may or may not
-have saved it and the next press tells; the steps not attempted (`data-promotion-step="not-attempted"`);
+have saved it and the next press tells; or, when this server could no longer build the step
+(`data-kind="source_failed"`, #523 r9), this server's code and the sentence saying no request for
+it reached the target; the steps not attempted (`data-promotion-step="not-attempted"`);
 for `paused` the remaining steps and "press Promote again"; for `refused` the code, the message and the
 offenders with their total. #791's `lake_warnings` rows are listed under their own step whatever the
 run's state, with "<total> in all; <rows> listed" when the list is cut. Every value is escaped by

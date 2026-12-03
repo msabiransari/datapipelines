@@ -1383,7 +1383,10 @@ the receiver holds but not RELEASED, or lacks, refuses with the family's release
 (`<family>.release.dependency_not_released`).
 
 **What stays after a failure.** The steps answered before stay saved; the step that was refused,
-unreachable or unanswered stopped the press, and the steps after it were not sent. Nothing is
+unreachable or unanswered stopped the press, and the steps after it were not sent. A step whose
+body this server can no longer build — a planned release discarded here after the plan was made —
+stops the press the same way, as `source_failed`: no request is sent for it, so the target holds
+nothing of it, and the result names the source's error code. Nothing is
 rolled back across steps and no step is retried by itself: the next press reads a fresh
 inventory, plans again from what the target now stores, and so sends only what is still missing.
 A press also stops STARTING steps when `run-budget-seconds` is spent — a step in flight is never

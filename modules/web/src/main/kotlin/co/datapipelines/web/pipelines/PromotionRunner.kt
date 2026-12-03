@@ -4,6 +4,20 @@ import co.datapipelines.dependencies.Deadline
 import org.slf4j.LoggerFactory
 
 /**
+ * #523 r9 (§C, D2, R5–R6) — what ONE step of a run came to. A [PromotionTargetClient.Pushed] is a step whose request was
+ * dispatched, with §C's four meanings (applied, refused, unreachable, unknown); [SourceFailed] is a step whose body could
+ * not be built on THIS server — a planned release the source no longer holds as RELEASED — so NO request was sent for it
+ * and its delivery state is known: nothing reached the target.
+ */
+sealed interface PromotionStepOutcome {
+    /** The step's body failed to build on the source with the catalogued [code] and its public [message]; nothing was sent. */
+    data class SourceFailed(
+        val code: String,
+        val message: String,
+    ) : PromotionStepOutcome
+}
+
+/**
  * One press, after planning (promotion-tree-walk R5, R6, O4; #523 §C): what was applied, the step that stopped the loop
  * and why, and what was never started. [asTree] is the ONE tree of JDK types the page holds, the template renders and
  * the reflective tests read; every key is always present.
@@ -22,10 +36,13 @@ class PromotionRun(
         val answer: PromotionWire.Applied,
     )
 
-    /** The step that stopped the loop, and what one push was (§C's table). */
+    /**
+     * The step that stopped the loop, and what one push was (§C's table) — or, #523 r9, that it was never sent
+     * ([PromotionStepOutcome.SourceFailed]).
+     */
     data class StoppedStep(
         val step: PlannedStep,
-        val outcome: PromotionTargetClient.Pushed,
+        val outcome: PromotionStepOutcome,
     )
 
     fun asTree(): Map<String, Any?> =
@@ -85,6 +102,11 @@ class PromotionRun(
                 tree["reason"] = outcome.reason
             }
 
+            is PromotionStepOutcome.SourceFailed -> {
+                tree["kind"] = KIND_SOURCE_FAILED
+                tree["source_error"] = linkedMapOf("code" to outcome.code, "message" to outcome.message)
+            }
+
             is PromotionTargetClient.Pushed.Applied -> {
                 error("an applied step never stops the loop")
             }
@@ -99,6 +121,9 @@ class PromotionRun(
         const val KIND_REFUSED = "refused"
         const val KIND_UNREACHABLE = "unreachable"
         const val KIND_UNKNOWN = "unknown"
+
+        /** #523 r9 — the step's body could not be built on the source; no request was sent for it. */
+        const val KIND_SOURCE_FAILED = "source_failed"
 
         /** The receiver's body cap (request-limits): its refusal also reports the bytes sent beside `limit_bytes`. */
         const val BODY_TOO_LARGE = "request.body_too_large"
@@ -142,7 +167,9 @@ class PromotionRun(
 /**
  * The loop of one press (R5, O4; #523 §C): the budget is read before each step, the first included — spent means
  * `paused`, and a step in flight is never cut; ONE push per step; the first step that is not applied ends the loop.
- * Pure of HTTP: [push] sends one step and says what it was.
+ * Pure of HTTP: [push] sends one step and says what it was — or, without sending, that its body could not be built on
+ * the source (#523 r9): that step stops the run like any other, the earlier applied steps kept, the later ones
+ * `not_attempted`.
  */
 class PromotionRunner {
     private val log = LoggerFactory.getLogger(PromotionRunner::class.java)
@@ -151,7 +178,7 @@ class PromotionRunner {
         plan: PromotionPlan,
         runId: String,
         budget: Deadline,
-        push: (PlannedStep) -> PromotionTargetClient.Pushed,
+        push: (PlannedStep) -> PromotionStepOutcome,
     ): PromotionRun {
         val applied = ArrayList<PromotionRun.AppliedStep>()
         plan.steps.forEachIndexed { index, step ->
@@ -174,12 +201,13 @@ class PromotionRunner {
         return finish(PromotionRun(PromotionRun.STATE_COMPLETED, runId, plan, applied, null, emptyList()))
     }
 
-    private fun kindOf(outcome: PromotionTargetClient.Pushed): String =
+    private fun kindOf(outcome: PromotionStepOutcome): String =
         when (outcome) {
             is PromotionTargetClient.Pushed.Applied -> OUTCOME_APPLIED
             is PromotionTargetClient.Pushed.Refused -> PromotionRun.KIND_REFUSED
             is PromotionTargetClient.Pushed.Unreachable -> PromotionRun.KIND_UNREACHABLE
             is PromotionTargetClient.Pushed.Unknown -> PromotionRun.KIND_UNKNOWN
+            is PromotionStepOutcome.SourceFailed -> PromotionRun.KIND_SOURCE_FAILED
         }
 
     /** One event per step: the run, the family, EVERY object's id in the plan's order, and what the push was. */

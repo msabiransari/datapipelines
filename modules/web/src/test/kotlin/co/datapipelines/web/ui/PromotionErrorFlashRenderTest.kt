@@ -77,6 +77,35 @@ class PromotionErrorFlashRenderTest {
         renderResult(run("stopped")) shouldContain "Promotion stopped"
     }
 
+    /**
+     * #523 r9 §C — a run stopped by a step whose body failed on the SOURCE renders in the existing stopped block: its kind,
+     * the source's code, the no-request sentence, the source's message as text (escaped, never markup), the planned
+     * object and release; the toast is the stopped one.
+     */
+    @Test
+    fun `a source_failed stopped step renders the source's code, the no-request sentence and its escaped message`() {
+        val tree = LinkedHashMap(run("stopped").tree)
+        tree["stopped"] =
+            mapOf(
+                "family" to "pipeline",
+                "objects" to listOf(mapOf("id" to "id-2", "name" to "acme/gone", "versions" to listOf(4))),
+                "kind" to "source_failed",
+                "source_error" to mapOf("code" to "pipeline.execution.not_found", "message" to "Pipeline 'acme/<b>gone</b>@4' not found."),
+            )
+
+        val view = PromotionResultView.of(PromotionRunFlash.Content.Run(tree))
+        val rendered = render(view)
+
+        view.stopped?.lines shouldBe listOf(PromotionResultView.SOURCE_FAILED, "Pipeline 'acme/<b>gone</b>@4' not found.")
+        rendered shouldContain "Promotion stopped"
+        rendered shouldContain """data-kind="source_failed""""
+        rendered shouldContain "<code>pipeline.execution.not_found</code>"
+        rendered shouldContain "No request for this step reached the target."
+        rendered shouldContain "acme/&lt;b&gt;gone&lt;/b&gt;@4"
+        rendered shouldNotContain "<b>gone</b>"
+        rendered shouldContain "acme/gone"
+    }
+
     @Test
     fun `only nothing_selected and session_required render from the query string alone`() {
         render(null, "error" to listOf("nothing_selected")) shouldContain "Select at least one template"

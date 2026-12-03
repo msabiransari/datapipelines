@@ -57,7 +57,6 @@ class PromotionServiceTest {
             promotionProperties = PromotionProperties(target = PromotionProperties.Target("https://uat.example", "dpk_x.y")),
             deploymentName = "dev",
             views = views,
-            storedReleases = stored,
             sourceReads = PromotionSourceReads(stored, walk, pipelines, templates, sets, visualizations, dashboards, StatementCeiling.NONE),
             payloads = payloads,
             runIds = { "run-1" },
@@ -330,7 +329,6 @@ class PromotionServiceTest {
                 promotionProperties = PromotionProperties(target = PromotionProperties.Target("https://uat.example", "dpk_x.y")),
                 deploymentName = "dev",
                 views = views,
-                storedReleases = stored,
                 sourceReads =
                     PromotionSourceReads(
                         stored,
@@ -490,7 +488,6 @@ class PromotionServiceTest {
                 promotionProperties = PromotionProperties(target = PromotionProperties.Target("https://uat.example", "dpk_x.y")),
                 deploymentName = "dev",
                 views = views,
-                storedReleases = stored,
                 sourceReads =
                     PromotionSourceReads(
                         stored,
@@ -522,6 +519,163 @@ class PromotionServiceTest {
         read.get("lake_references").isArray shouldBe true
         read.get("lake_references").size() shouldBe 0
         sentBy(service).has("lake_references") shouldBe false
+    }
+
+    // ---- r9 §B: the planning deadline from the projection to the complete plan (R11) -----------------------
+
+    /**
+     * #523 r9 (R11) — a press of an administrator (not lensed) whose ticked name is not in the projection reads the name
+     * on the source; that read runs past the deadline. The press answers the ONE standalone refusal: `plan_limit_exceeded`
+     * with exactly `{limit: plan_deadline_seconds, maximum}`, no offender; no run id, no plan-ready event, no push.
+     */
+    @Test
+    fun `r9 B - the deadline passing in the administrator's name lookup is the standalone plan_limit_exceeded`() {
+        val clock = MutableClock(Instant.parse("2026-12-02T00:00:00Z"))
+        inventory()
+        projection()
+        every { pipelines.findByNameAnyStatus(workspace, "acme/x") } answers {
+            clock.advance(PAST_THE_DEADLINE)
+            null
+        }
+
+        val pressed = deadlinePress(clock, "acme/x")
+
+        pressed.assertDeadlineRefusal()
+        verify(exactly = 1) { pipelines.findByNameAnyStatus(workspace, "acme/x") }
+    }
+
+    /**
+     * #523 r9 (R11) — the FIRST grouped projection read (templates) runs past the deadline: the same standalone refusal,
+     * and none of the four later grouped reads is issued.
+     */
+    @Test
+    fun `r9 B - the deadline passing in a grouped projection read is the standalone plan_limit_exceeded, no later read`() {
+        val clock = MutableClock(Instant.parse("2026-12-02T00:00:00Z"))
+        inventory()
+        projection()
+        every { templates.findStoredReleases(workspace) } answers {
+            clock.advance(PAST_THE_DEADLINE)
+            emptyList()
+        }
+
+        val pressed = deadlinePress(clock, "acme/p")
+
+        pressed.assertDeadlineRefusal()
+        verify(exactly = 0) { sets.findStoredReleases(any()) }
+        verify(exactly = 0) { pipelines.findStoredReleases(any()) }
+    }
+
+    /**
+     * #523 r9 (R11) — every read of a one-release plan returns in time; the clock passes the deadline right AFTER the
+     * walk's own check of its last read (the snapshot), while the planner computes the offenders and the order. The press
+     * answers the standalone refusal before any plan is given back: no run id, no plan-ready event, no push.
+     */
+    @Test
+    fun `r9 B - the deadline passing after the last read and before the plan is complete is the standalone plan_limit_exceeded`() {
+        stubOnePipeline()
+        val clock = CountingClock(Instant.parse("2026-12-02T00:00:00Z"))
+        every { walk.snapshot(any(), actor, any()) } answers {
+            // The walk reads the clock once more after this read returns (its own check); every read after that is late.
+            clock.jumpAt = clock.calls + 2
+            snapshotOfOneReleasedPipeline()
+        }
+
+        val pressed = deadlinePress(clock, "acme/p")
+
+        pressed.assertDeadlineRefusal()
+        verify(exactly = 1) { walk.snapshot(any(), actor, any()) }
+    }
+
+    // ---- r9 §C: a step whose body fails on the SOURCE -----------------------------------------------------
+
+    /**
+     * #523 r9 (D2, R5–R6) — the planned release is no longer RELEASED on the source when its body is built: the family's
+     * catalogued not-found from [PromotionStepPayloads] is the run's stopped step `source_failed`, and no push is made.
+     */
+    @Test
+    fun `r9 C - a catalogued failure building the step's body is the stopped step source_failed and no push`() {
+        stubOnePipeline()
+        every { payloads.entryOf(workspace, FamilyKey.PIPELINE, any()) } throws PromotionFamilies.notFound(FamilyKey.PIPELINE, "acme/p@1")
+
+        val run = press(lensed = false, "acme/p")
+
+        val stopped = run.asTree()["stopped"] as Map<*, *>
+        run.state shouldBe PromotionRun.STATE_STOPPED
+        stopped["kind"] shouldBe PromotionRun.KIND_SOURCE_FAILED
+        stopped["source_error"] shouldBe
+            mapOf("code" to PipelineErrorCodes.Execution.NOT_FOUND, "message" to "Pipeline 'acme/p@1' not found.")
+        run.applied shouldBe emptyList()
+        verify(exactly = 0) { client.push(any()) }
+        verify(exactly = 1) { client.invalidate("acme") }
+    }
+
+    /** A deadline press: its refusal (or null), the run ids minted, the plan-ready events logged. */
+    private class DeadlinePress(
+        val refused: ApiException?,
+        val minted: Int,
+        val planReady: Int,
+        val pushes: Int,
+    ) {
+        fun assertDeadlineRefusal() {
+            io.kotest.assertions.assertSoftly {
+                io.kotest.assertions.withClue("the standalone refusal") {
+                    refused?.code shouldBe PipelineErrorCodes.Versioning.PROMOTION_PLAN_LIMIT_EXCEEDED
+                    refused?.details shouldBe
+                        mapOf("limit" to PromotionRefusals.LIMIT_DEADLINE, "maximum" to PromotionProperties().planDeadlineSeconds)
+                }
+                io.kotest.assertions.withClue("no run id, no plan-ready event, no push") {
+                    listOf(minted, planReady, pushes) shouldBe listOf(0, 0, 0)
+                }
+            }
+        }
+    }
+
+    private fun deadlinePress(
+        clock: java.time.Clock,
+        name: String,
+    ): DeadlinePress {
+        var pushes = 0
+        every { client.push(any()) } answers {
+            pushes++
+            appliedFor(firstArg())
+        }
+        var minted = 0
+        val service = serviceWith(clock) { "run-${++minted}" }
+        val logger = org.slf4j.LoggerFactory.getLogger(PromotionService::class.java) as ch.qos.logback.classic.Logger
+        // raw-list-appender: synchronous — the service logs on the test thread
+        val appender =
+            ch.qos.logback.core.read
+                .ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>()
+                .apply { start() }
+        logger.addAppender(appender)
+        val refused =
+            try {
+                service.promote(workspace, "acme", actor, false, emptyList(), emptyList(), listOf(name), emptyList(), emptyList())
+                null
+            } catch (e: ApiException) {
+                e
+            } finally {
+                logger.detachAppender(appender)
+            }
+        val planReady = appender.list.count { it.formattedMessage.startsWith("event=pipeline.promotion.plan_ready") }
+        return DeadlinePress(refused, minted, planReady, pushes)
+    }
+
+    /** A clock that stands still until [jumpAt] reads have been made, then reads an hour later; [calls] counts the reads. */
+    private class CountingClock(
+        private val start: Instant,
+    ) : java.time.Clock() {
+        var calls = 0
+        var jumpAt = Int.MAX_VALUE
+
+        override fun getZone(): java.time.ZoneId = java.time.ZoneOffset.UTC
+
+        override fun withZone(zone: java.time.ZoneId): java.time.Clock = this
+
+        override fun instant(): Instant {
+            calls++
+            return if (calls >= jumpAt) start.plus(PAST_THE_DEADLINE) else start
+        }
     }
 
     /** One RESOLVED, RELEASED pipeline root with no edge: a plan of one release. */
@@ -579,7 +733,6 @@ class PromotionServiceTest {
         promotionProperties = PromotionProperties(target = PromotionProperties.Target("https://uat.example", "dpk_x.y")),
         deploymentName = "dev",
         views = views,
-        storedReleases = stored,
         sourceReads = PromotionSourceReads(stored, walk, pipelines, templates, sets, visualizations, dashboards, StatementCeiling.NONE),
         payloads = payloads,
         clock = clock,
@@ -622,5 +775,8 @@ class PromotionServiceTest {
         val NOT_NEWER_ID = UUID.randomUUID().toString()
         const val SLOW_INVENTORY_SECONDS = 100L
         const val SLOW_WALK_SECONDS = 15L
+
+        /** Past any configured planning deadline. */
+        val PAST_THE_DEADLINE: Duration = Duration.ofHours(1)
     }
 }

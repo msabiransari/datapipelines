@@ -53,7 +53,10 @@ data class PromotionResultView(
         val lakeNote: String? = null,
     )
 
-    /** The step that stopped the run and why: the target's code and message, or R6's and R11's lines. */
+    /**
+     * The step that stopped the run and why: the target's code and message, or R6's and R11's lines; for a step whose body
+     * this server could not build (#523 r9, `source_failed`), the source's code and the no-request sentence.
+     */
     data class Stopped(
         val step: Step,
         val kind: String,
@@ -219,9 +222,14 @@ data class PromotionResultView(
         private fun stoppedStep(stopped: Map<String, Any?>): Stopped {
             val kind = stopped["kind"] as String
             val refusal = stopped["refusal"].asMap()
-            val code = refusal?.get("code") as? String
+            val sourceError = stopped["source_error"].asMap()
+            val code = (refusal ?: sourceError)?.get("code") as? String
             val lines =
                 when (kind) {
+                    PromotionRun.KIND_SOURCE_FAILED -> {
+                        listOf(SOURCE_FAILED, sourceError?.get("message") as? String ?: "")
+                    }
+
                     PromotionRun.KIND_UNKNOWN -> {
                         listOf(PromotionMessages.UNKNOWN, PromotionMessages.UNKNOWN_EXTRA)
                     }
@@ -313,6 +321,15 @@ data class PromotionResultView(
                 "pin_name_unknown" to
                     "Nothing was sent: an object uses a name the target knows under another object. The result below lists them.",
             )
+
+        /**
+         * #523 r9 — the stopped block's first line for a `source_failed` step: the failure is THIS server's, and no request
+         * was sent for the step, so the target holds nothing of it.
+         */
+        const val SOURCE_FAILED =
+            "This step was not sent: this server could not read one of its planned releases, which may have been discarded " +
+                "since the plan was made. No request for this step reached the target. Press Promote again to plan from the " +
+                "target as it is now."
 
         /** The stopped toast's sentence (§F; the run's state chooses it). */
         const val STOPPED_TEXT =
