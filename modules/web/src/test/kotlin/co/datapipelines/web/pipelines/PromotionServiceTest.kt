@@ -8,6 +8,7 @@ import co.datapipelines.dependencies.GraphSnapshot
 import co.datapipelines.dependencies.Lifecycle
 import co.datapipelines.dependencies.Node
 import co.datapipelines.dependencies.Resolution
+import co.datapipelines.logcapture.capturingLogEvents
 import co.datapipelines.parameters.ParameterSetRepository
 import co.datapipelines.pipeline.PipelineErrorCodes
 import co.datapipelines.pipeline.PipelineRepository
@@ -642,22 +643,18 @@ class PromotionServiceTest {
         var minted = 0
         val service = serviceWith(clock) { "run-${++minted}" }
         val logger = org.slf4j.LoggerFactory.getLogger(PromotionService::class.java) as ch.qos.logback.classic.Logger
-        // raw-list-appender: synchronous — the service logs on the test thread
-        val appender =
-            ch.qos.logback.core.read
-                .ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>()
-                .apply { start() }
-        logger.addAppender(appender)
-        val refused =
-            try {
-                service.promote(workspace, "acme", actor, false, emptyList(), emptyList(), listOf(name), emptyList(), emptyList())
-                null
-            } catch (e: ApiException) {
-                e
-            } finally {
-                logger.detachAppender(appender)
+        var refused: ApiException? = null
+        val events =
+            capturingLogEvents(logger) {
+                refused =
+                    try {
+                        service.promote(workspace, "acme", actor, false, emptyList(), emptyList(), listOf(name), emptyList(), emptyList())
+                        null
+                    } catch (e: ApiException) {
+                        e
+                    }
             }
-        val planReady = appender.list.count { it.formattedMessage.startsWith("event=pipeline.promotion.plan_ready") }
+        val planReady = events.count { it.formattedMessage.startsWith("event=pipeline.promotion.plan_ready") }
         return DeadlinePress(refused, minted, planReady, pushes)
     }
 
