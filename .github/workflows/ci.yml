@@ -150,9 +150,10 @@
 #         relay rule on its own fixture, and RelayCheckIntegrationTest runs the checking tool
 #         (examples/dashboard-relay-check) against it twice: the full profile with
 #         observations and both certificates, then the connect-limit probe. The runner's
-#         Node and openssl serve the tool and the test certificates; CI=true makes a missing
-#         one a failure, never a skip. No path filter: the workflow has none, so the job runs
-#         on every push and pull request. Uploads the example's test reports on failure.
+#         Node and openssl serve the tool and the test certificates; a missing one fails the
+#         build wherever it runs, and the job sets no standalone switch. No path filter: the
+#         workflow has none, so the job runs on every push and pull request. Uploads the
+#         example's test reports on failure.
 #
 # WHAT IS DELIBERATELY NOT HERE —
 #   scripts/sample-data/verify.sh   Docker + GBs + minutes; a documented build-record
