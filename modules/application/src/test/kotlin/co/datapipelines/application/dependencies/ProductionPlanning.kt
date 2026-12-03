@@ -9,13 +9,16 @@ import co.datapipelines.datasources.DatasourceRepository
 import co.datapipelines.dependencies.Authority
 import co.datapipelines.dependencies.CycleHandling
 import co.datapipelines.dependencies.Deadline
+import co.datapipelines.dependencies.DependencyProvider
 import co.datapipelines.dependencies.DependencyWalker
+import co.datapipelines.dependencies.FamilyDescriptor
 import co.datapipelines.dependencies.FamilyRegistry
 import co.datapipelines.dependencies.GraphSnapshot
 import co.datapipelines.dependencies.MetadataSnapshot
 import co.datapipelines.dependencies.Purpose
 import co.datapipelines.dependencies.ResolveContext
 import co.datapipelines.parameters.ParameterSetRepository
+import co.datapipelines.pipeline.PipelineDeserializer
 import co.datapipelines.pipeline.PipelineRepository
 import co.datapipelines.pipeline.release.ReleaseBounds
 import co.datapipelines.pipeline.release.ReleaseNodeIdentity
@@ -34,16 +37,34 @@ import java.util.UUID
  * provider over one [PostgresStatementCeiling], as `ReleaseConfiguration` and the graph configuration build them.
  */
 internal object ProductionPlanning {
-    /** The six reachable families' production descriptors; [dashboards] lets a control spy the real dashboard reader. */
+    /**
+     * The six reachable families' production descriptors. A control may spy a real reader ([dashboards], [templates] — the
+     * template provider's own, not the parameter-set provider's dialect read — and [sets]), spy the pipeline [deserializer],
+     * or observe the production pipeline provider through [pipelineProvider] (#523 r14: a wrapper that delegates every
+     * call to it, never a fake).
+     */
     fun registry(
         ceiling: PostgresStatementCeiling,
         dashboards: DashboardRepository = DashboardRepository(ceiling.jdbc),
+        templates: TemplateRepository = TemplateRepository(ceiling.jdbc),
+        sets: ParameterSetRepository = ParameterSetRepository(ceiling.jdbc),
+        deserializer: PipelineDeserializer = PipelineDeserializer(),
+        pipelineProvider: (DependencyProvider<PipelineReleaseNode>) -> DependencyProvider<PipelineReleaseNode> = { it },
     ): FamilyRegistry =
         FamilyRegistry.production(
             listOf(
-                PipelineReleaseFamily.descriptor(PipelineRepository(ceiling.jdbc), ceiling),
-                TemplateReleaseProvider(TemplateRepository(ceiling.jdbc), ceiling).descriptor(),
-                ParameterSetReleaseProvider(ParameterSetRepository(ceiling.jdbc), TemplateRepository(ceiling.jdbc), ceiling).descriptor(),
+                PipelineReleaseFamily.descriptor(PipelineRepository(ceiling.jdbc), ceiling, deserializer).let { descriptor ->
+                    FamilyDescriptor(
+                        descriptor.key,
+                        descriptor.rootSelectors,
+                        descriptor.capabilities,
+                        descriptor.extractorSchemaVersion,
+                        pipelineProvider(descriptor.provider),
+                        descriptor.safeSummary,
+                    )
+                },
+                TemplateReleaseProvider(templates, ceiling).descriptor(),
+                ParameterSetReleaseProvider(sets, TemplateRepository(ceiling.jdbc), ceiling).descriptor(),
                 VisualizationReleaseProvider(VisualizationRepository(ceiling.jdbc), ceiling).descriptor(),
                 DashboardReleaseProvider(dashboards, ceiling).descriptor(),
                 DatasourceDependencyFamily.descriptor(DatasourceRepository(ceiling.jdbc), ceiling),
