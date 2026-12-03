@@ -89,7 +89,7 @@ class PromotionSourceReadsBoundTest {
 
     @Test
     fun `a read inside the deadline is bounded by the time left, in its own transaction`() {
-        every { templates.findReleasedVersions(workspace, NAME) } returns listOf(StoredReleaseVersion(1, HASH, NAME))
+        every { templates.findReleasedVersions(workspace, NAME, any()) } returns listOf(StoredReleaseVersion(1, HASH, NAME))
         val deadline = Deadline.after(Duration.ofSeconds(DEADLINE_SECONDS), clock)
 
         source().releases(FamilyKey.TEMPLATE, NAME, deadline).map { it.version } shouldContainExactly listOf(1)
@@ -138,13 +138,13 @@ class PromotionSourceReadsBoundTest {
         shouldThrow<DeadlineExceeded> { source().releases(FamilyKey.TEMPLATE, NAME, deadline) }
 
         bounds shouldBe emptyList()
-        verify(exactly = 0) { templates.findReleasedVersions(any(), any()) }
+        verify(exactly = 0) { templates.findReleasedVersions(any(), any(), any()) }
     }
 
     @Test
     fun `a result read past the deadline is refused, never returned`() {
         val deadline = Deadline.after(Duration.ofSeconds(DEADLINE_SECONDS), clock)
-        every { templates.findReleasedVersions(workspace, NAME) } answers {
+        every { templates.findReleasedVersions(workspace, NAME, any()) } answers {
             clock.advance(Duration.ofSeconds(DEADLINE_SECONDS))
             listOf(StoredReleaseVersion(1, HASH, NAME))
         }

@@ -53,6 +53,7 @@ import java.time.ZoneId
 import java.time.ZoneOffset
 import java.util.EnumMap
 import java.util.UUID
+import io.kotest.matchers.ints.shouldBeLessThan as shouldBeLessThanInt
 
 /**
  * #523 r10 (R11, R3, R4.3) — the press's planning deadline ends CPU work IN PROGRESS, through [PromotionService.promote].
@@ -118,38 +119,132 @@ class PromotionPressDeadlineTest {
         witness.assertStoppedInside(Phase.CHECK_TRAVERSAL, control)
         withClue("the check's graphs were built in time; nothing after the check ran") {
             witness.progress.at(Phase.CHECK_GRAPH) shouldBe control.progress.at(Phase.CHECK_GRAPH)
-            listOf(Phase.OFFENDERS, Phase.STEPS_GRAPH, Phase.STEPS_ORDER).map(witness.progress::at) shouldBe listOf(0L, 0L, 0L)
+            listOf(Phase.OFFENDERS, Phase.STEPS_GRAPH, Phase.STEPS_ORDER, Phase.STEPS_EMIT).map(witness.progress::at) shouldBe
+                listOf(0L, 0L, 0L, 0L)
         }
         verify(exactly = 2) { client.invalidate("acme") }
     }
 
     /**
-     * The step ordering (`PromotionOrder.steps`) of a plan that stands: the control plans all [COUNT] steps and logs
-     * the plan-ready event; the witness's clock passes the deadline inside the ordering loop after the graphs, the
-     * offender check and the offenders all completed in time, and the press answers the standalone refusal.
+     * #523 r11 — the step ordering (`PromotionOrder.steps`) of a plan that stands, expired while it EMITS steps: the
+     * control plans all [COUNT] steps and logs the plan-ready event; in the witness the graphs, the offender check, the
+     * offenders and the ready queue's initialization all complete on the held clock, and the clock moves after the
+     * [EMIT_AT]-th step has been appended. The observation is the steps appended ([PromotionPlanDeadline.Observer.emitted],
+     * told by the loop that appends them), not a unit count a bypass removes; the press answers the standalone refusal
+     * with steps left unemitted, within one clock-read interval of emission work after the move.
      */
     @Test
-    fun `r10 A - expiry inside the step ordering loop, after the check and the offenders completed, is the standalone refusal`() {
+    fun `r11 C - expiry while the steps are emitted, after a real group was appended, is the standalone refusal with steps left`() {
         val names = world()
 
         val control = press(names, expireAt = null)
-        withClue("the control completes the order: every step planned, the run minted") {
+        withClue("the control completes the order: every step planned and emitted, the run minted") {
             control.refused shouldBe null
             control.planReady.single() shouldBe
                 "event=pipeline.promotion.plan_ready run_id=run-1 target=https://uat.example workspace=acme steps=$COUNT releases=$COUNT"
             val planned = checkNotNull(control.run).plan.steps
             planned.map { it.objects.single().name } shouldBe names
             control.run.state shouldBe PromotionRun.STATE_STOPPED
+            control.progress.emitted shouldBe COUNT
         }
-        val witness = press(names, expireAt = Phase.STEPS_ORDER to EXPIRE_AT)
+        val witness = press(names, expireAt = null, expireAtEmitted = EMIT_AT)
 
         witness.assertStandaloneRefusal()
-        witness.assertStoppedInside(Phase.STEPS_ORDER, control)
-        withClue("the graphs, the offender check and the offenders completed in time") {
-            listOf(Phase.CHECK_GRAPH, Phase.CHECK_TRAVERSAL, Phase.OFFENDERS, Phase.STEPS_GRAPH).forEach { phase ->
+        val emitted = witness.progress.emitted
+        val emitUnits = witness.progress.at(Phase.STEPS_EMIT) - checkNotNull(witness.progress.moved).getValue(Phase.STEPS_EMIT)
+        println(
+            "event=promotion.r11.witness op=steps_emit expire_at_emitted=$EMIT_AT emitted=$emitted total=${control.progress.emitted} " +
+                "unemitted=${control.progress.emitted - emitted} emit_units_after_move=$emitUnits",
+        )
+        withClue("the clock moved after the $EMIT_AT-th step was appended, with steps left to emit") {
+            witness.progress.emittedAtMove shouldBe EMIT_AT
+            (control.progress.emitted - EMIT_AT > PromotionPlanDeadline.INTERVAL) shouldBe true
+        }
+        withClue("emission left steps unemitted: $emitted of ${control.progress.emitted}") {
+            emitted shouldBeLessThanInt control.progress.emitted
+        }
+        withClue("emission stopped within one clock-read interval of its work after the move") {
+            emitUnits shouldBeLessThanOrEqual PromotionPlanDeadline.INTERVAL.toLong()
+        }
+        withClue("the graphs, the offender check, the offenders and the queue's initialization completed in time") {
+            listOf(Phase.CHECK_GRAPH, Phase.CHECK_TRAVERSAL, Phase.OFFENDERS, Phase.STEPS_GRAPH, Phase.STEPS_ORDER).forEach { phase ->
                 withClue(phase) { witness.progress.at(phase) shouldBe control.progress.at(phase) }
             }
         }
+        verify(exactly = 2) { client.invalidate("acme") }
+    }
+
+    // ---- r11: completed ordinary refusals are held to the deadline ---------------------------------------
+
+    /**
+     * #523 r11 (R4.2) — a lensed promoter ticks four names the listing does not hold. The control (held clock) is the
+     * ordinary absent refusal, and the same body whether the names are hidden (they exist, unlisted) or do not exist. The
+     * witness moves the clock at the first comparison of the refusal's sort — fewer than [PromotionPlanDeadline.INTERVAL]
+     * units in the whole press, so no periodic clock read can come before the refusal is complete: only the completion
+     * check can turn it into the standalone refusal.
+     */
+    @Test
+    fun `r11 B - an R4_2 refusal completed after the deadline passed inside its sort is the standalone refusal`() {
+        val ticked = listOf("acme/z", "acme/m", "acme/d", "acme/a")
+        refusalWorld(hidden = true, ticked)
+        val hidden = press(ticked, expireAt = null, lensed = true)
+        refusalWorld(hidden = false, ticked)
+        val absent = press(ticked, expireAt = null, lensed = true)
+        withClue("the held clock: the ordinary absent refusal, one body for hidden and nonexistent names") {
+            hidden.refused?.code shouldBe PromotionFamilies.notFound(FamilyKey.PIPELINE, "acme/a").code
+            hidden.refused?.details?.get("total") shouldBe ticked.size
+            offenders(hidden.refused).map { it["name"] } shouldBe ticked.sorted()
+            listOf(absent.refused?.code, absent.refused?.message, absent.refused?.details) shouldBe
+                listOf(hidden.refused?.code, hidden.refused?.message, hidden.refused?.details)
+            listOf(hidden.minted, hidden.planReady.size, hidden.pushes) shouldBe listOf(0, 0, 0)
+        }
+        refusalWorld(hidden = true, ticked)
+        val firstComparison = ticked.size + 1L
+        val witness = press(ticked, expireAt = Phase.SELECTION to firstComparison, lensed = true)
+
+        println(
+            "event=promotion.r11.witness op=r4_2_completion move_at=$firstComparison selection=${witness.progress.at(Phase.SELECTION)} " +
+                "control_selection=${hidden.progress.at(Phase.SELECTION)} press_units=${witness.progress.total()}",
+        )
+        withClue("the clock moved inside the refusal's sort, and the refusal was then built in full") {
+            witness.progress.moved?.get(Phase.SELECTION) shouldBe firstComparison
+            hidden.progress.at(Phase.SELECTION) shouldBeGreaterThan firstComparison
+            witness.progress.at(Phase.SELECTION) shouldBe hidden.progress.at(Phase.SELECTION)
+            witness.progress.total() shouldBeLessThan PromotionPlanDeadline.INTERVAL.toLong()
+        }
+        witness.assertStandaloneRefusal()
+        verify(exactly = 3) { client.invalidate("acme") }
+    }
+
+    /**
+     * #523 r11 (R4.4) — [SMALL] pipelines, each using a datasource the target does not report: the control is the
+     * completed offender refusal. The witness moves the clock inside the offender ENVELOPE's construction (its last listed
+     * row but one), after the last clock read planning makes before it, with an offender pending and fewer than
+     * [PromotionPlanDeadline.INTERVAL] units in the press — only the completion check can refuse it.
+     */
+    @Test
+    fun `r11 B - an R4_4 offender refusal completed after the deadline passed inside its envelope is the standalone refusal`() {
+        val names = world(missingDatasources = true, count = SMALL)
+        val control = press(names, expireAt = null)
+        withClue("the held clock: every missing datasource, the completed refusal") {
+            control.refused?.code shouldBe PipelineErrorCodes.Versioning.PROMOTION_MISSING_DATASOURCES
+            control.refused?.details?.get("total") shouldBe SMALL
+            offenders(control.refused).size shouldBe SMALL
+        }
+        val insideEnvelope = control.progress.at(Phase.OFFENDERS) - 1
+
+        val witness = press(names, expireAt = Phase.OFFENDERS to insideEnvelope)
+
+        println(
+            "event=promotion.r11.witness op=r4_4_completion move_at=$insideEnvelope offenders=${witness.progress.at(Phase.OFFENDERS)} " +
+                "control_offenders=${control.progress.at(Phase.OFFENDERS)} press_units=${witness.progress.total()}",
+        )
+        withClue("the clock moved inside the envelope, which was then built in full") {
+            witness.progress.moved?.get(Phase.OFFENDERS) shouldBe insideEnvelope
+            witness.progress.at(Phase.OFFENDERS) shouldBe control.progress.at(Phase.OFFENDERS)
+            witness.progress.total() shouldBeLessThan PromotionPlanDeadline.INTERVAL.toLong()
+        }
+        witness.assertStandaloneRefusal()
         verify(exactly = 2) { client.invalidate("acme") }
     }
 
@@ -203,11 +298,31 @@ class PromotionPressDeadlineTest {
     private class Progress(
         private val clock: MutableClock,
         private val expireAt: Pair<Phase, Long>?,
+        /** #523 r11 — move the clock once this many steps have been appended (the emission witness). */
+        private val expireAtEmitted: Int? = null,
     ) : PromotionPlanDeadline.Observer {
         private val units = EnumMap<Phase, Long>(Phase::class.java)
 
         /** The counts at the moment the clock moved; null when it never did. */
         var moved: Map<Phase, Long>? = null
+
+        /** #523 r11 — the steps R3's ordering appended, as its emitting loop reports them. */
+        var emitted = 0
+
+        /** The steps appended when the clock moved; -1 when it did not move on an emission. */
+        var emittedAtMove = -1
+
+        override fun emitted(steps: Int) {
+            emitted = steps
+            if (moved == null && expireAtEmitted == steps) {
+                clock.advance(PAST_THE_DEADLINE)
+                moved = Phase.entries.associateWith(::at)
+                emittedAtMove = steps
+            }
+        }
+
+        /** Every unit the press counted, all phases together. */
+        fun total(): Long = units.values.sum()
 
         override fun visited(
             phase: Phase,
@@ -216,7 +331,7 @@ class PromotionPressDeadlineTest {
             this.units[phase] = units
             if (moved == null && expireAt == phase to units) {
                 clock.advance(PAST_THE_DEADLINE)
-                moved = this.units.toMap()
+                moved = Phase.entries.associateWith(::at)
             }
         }
 
@@ -272,9 +387,11 @@ class PromotionPressDeadlineTest {
     private fun press(
         names: List<String>,
         expireAt: Pair<Phase, Long>?,
+        expireAtEmitted: Int? = null,
+        lensed: Boolean = false,
     ): Pressed {
         val clock = MutableClock(START)
-        val progress = Progress(clock, expireAt)
+        val progress = Progress(clock, expireAt, expireAtEmitted)
         var minted = 0
         val service =
             PromotionService(
@@ -301,7 +418,7 @@ class PromotionPressDeadlineTest {
         val events =
             capturingLogEvents(logger) {
                 try {
-                    run = service.promote(workspace, "acme", actor, false, emptyList(), emptyList(), names, emptyList(), emptyList())
+                    run = service.promote(workspace, "acme", actor, lensed, emptyList(), emptyList(), names, emptyList(), emptyList())
                 } catch (e: ApiException) {
                     refused = e
                 }
@@ -318,8 +435,9 @@ class PromotionPressDeadlineTest {
     private fun world(
         limitOnFirst: Boolean = false,
         missingDatasources: Boolean = false,
+        count: Int = COUNT,
     ): List<String> {
-        val names = (0 until COUNT).map { "acme/p_%05d".format(it) }
+        val names = (0 until count).map { "acme/p_%05d".format(it) }
         val ids = names.associateWith { UUID.nameUUIDFromBytes(it.toByteArray()) }
         val nameOf = ids.entries.associate { (name, id) -> id to name }
         every { client.targetBaseUrl } returns "https://uat.example"
@@ -332,13 +450,13 @@ class PromotionPressDeadlineTest {
                 promotionSteps = 1,
                 storedReleases = PromotionWire.StoredReleases(emptyList(), emptyList(), emptyList(), emptyList(), emptyList()),
             )
-        every { templates.findStoredReleases(workspace) } returns emptyList()
-        every { sets.findStoredReleases(workspace) } returns emptyList()
-        every { visualizations.findStoredReleases(workspace) } returns emptyList()
-        every { dashboards.findStoredReleases(workspace) } returns emptyList()
-        every { pipelines.findStoredReleases(workspace) } returns
+        every { templates.findStoredReleases(workspace, any()) } returns emptyList()
+        every { sets.findStoredReleases(workspace, any()) } returns emptyList()
+        every { visualizations.findStoredReleases(workspace, any()) } returns emptyList()
+        every { dashboards.findStoredReleases(workspace, any()) } returns emptyList()
+        every { pipelines.findStoredReleases(workspace, any()) } returns
             names.map { StoredReleaseRow(ids.getValue(it).toString(), it, it, 1, "h-$it", StoredReleaseRow.POINTER_RELEASE, 1) }
-        every { pipelines.findReleasedVersions(workspace, any()) } answers {
+        every { pipelines.findReleasedVersions(workspace, any(), any()) } answers {
             releaseReads++
             val name = nameOf.getValue(secondArg())
             listOf(StoredReleaseVersion(1, "h-$name", name))
@@ -359,6 +477,33 @@ class PromotionPressDeadlineTest {
             throw AssertionError("a push was made")
         }
         return names
+    }
+
+    /**
+     * #523 r11 — the R4.2 world: no listed row. [hidden]: each of [ticked] exists on the source with its pointer on a
+     * version that is not released (so no promoter lists it); otherwise none of them exists. No release is read.
+     */
+    private fun refusalWorld(
+        hidden: Boolean,
+        ticked: List<String>,
+    ) {
+        world(count = 0)
+        every { pipelines.findStoredReleases(workspace, any()) } returns
+            if (hidden) {
+                ticked.map {
+                    StoredReleaseRow(
+                        UUID.nameUUIDFromBytes(it.toByteArray()).toString(),
+                        it,
+                        it,
+                        1,
+                        "h-$it",
+                        StoredReleaseRow.POINTER_OTHER,
+                        null,
+                    )
+                }
+            } else {
+                emptyList()
+            }
     }
 
     private fun snapshotOf(
@@ -451,6 +596,8 @@ class PromotionPressDeadlineTest {
 
     private companion object {
         const val COUNT = 2000
+        const val SMALL = 3
+        const val EMIT_AT = 500
         const val MAX_VERSIONS = 5000
         const val DEADLINE_SECONDS = 20
         const val EXPIRE_AT = 1000L

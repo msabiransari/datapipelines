@@ -64,11 +64,11 @@ class PromotionServiceTest {
         )
 
     private fun projection(vararg pipelineRows: StoredReleaseRow) {
-        every { templates.findStoredReleases(workspace) } returns emptyList()
-        every { sets.findStoredReleases(workspace) } returns emptyList()
-        every { pipelines.findStoredReleases(workspace) } returns pipelineRows.toList()
-        every { visualizations.findStoredReleases(workspace) } returns emptyList()
-        every { dashboards.findStoredReleases(workspace) } returns emptyList()
+        every { templates.findStoredReleases(workspace, any()) } returns emptyList()
+        every { sets.findStoredReleases(workspace, any()) } returns emptyList()
+        every { pipelines.findStoredReleases(workspace, any()) } returns pipelineRows.toList()
+        every { visualizations.findStoredReleases(workspace, any()) } returns emptyList()
+        every { dashboards.findStoredReleases(workspace, any()) } returns emptyList()
     }
 
     private fun inventory(vararg targetPipelines: PromotionWire.StoredRelease) {
@@ -106,7 +106,7 @@ class PromotionServiceTest {
         verify(exactly = 1) { client.inventory("acme") }
         verify(exactly = 1) { client.invalidate("acme") }
         // Strict mocks: any by-name or release read would have thrown "no answer found" above.
-        verify(exactly = 1) { pipelines.findStoredReleases(workspace) }
+        verify(exactly = 1) { pipelines.findStoredReleases(workspace, any()) }
     }
 
     @Test
@@ -161,7 +161,7 @@ class PromotionServiceTest {
 
         verifyOrder {
             client.inventory("acme")
-            pipelines.findStoredReleases(workspace)
+            pipelines.findStoredReleases(workspace, any())
             pipelines.findByNameAnyStatus(workspace, "acme/x")
             client.invalidate("acme")
         }
@@ -177,7 +177,7 @@ class PromotionServiceTest {
 
         refused.code shouldBe PipelineErrorCodes.Versioning.PROMOTION_STEPS_UNSUPPORTED
         refused.message shouldBe PromotionMessages.UPGRADE
-        verify(exactly = 0) { pipelines.findStoredReleases(any()) }
+        verify(exactly = 0) { pipelines.findStoredReleases(any(), any()) }
         verify(exactly = 1) { client.invalidate("acme") }
     }
 
@@ -186,7 +186,7 @@ class PromotionServiceTest {
         val id = UUID.randomUUID()
         inventory()
         projection(StoredReleaseRow(id.toString(), "acme/p", "P", 1, "h1", StoredReleaseRow.POINTER_RELEASE, 1))
-        every { pipelines.findReleasedVersions(workspace, id) } returns listOf(StoredReleaseVersion(1, "h1", "acme/p"))
+        every { pipelines.findReleasedVersions(workspace, id, any()) } returns listOf(StoredReleaseVersion(1, "h1", "acme/p"))
         every { walk.snapshot(any(), actor, any()) } returns snapshotOfOneReleasedPipeline()
         every { payloads.entryOf(workspace, FamilyKey.PIPELINE, any()) } returns
             JsonNodeFactory.instance
@@ -279,8 +279,8 @@ class PromotionServiceTest {
             StoredReleaseRow(pipelineId.toString(), "acme/p", "P", 1, "h1", StoredReleaseRow.POINTER_RELEASE, 1),
             StoredReleaseRow(other.toString(), "acme/q", "Q", 1, "h2", StoredReleaseRow.POINTER_RELEASE, 1),
         )
-        every { pipelines.findReleasedVersions(workspace, pipelineId) } returns listOf(StoredReleaseVersion(1, "h1", "acme/p"))
-        every { pipelines.findReleasedVersions(workspace, other) } returns listOf(StoredReleaseVersion(1, "h2", "acme/q"))
+        every { pipelines.findReleasedVersions(workspace, pipelineId, any()) } returns listOf(StoredReleaseVersion(1, "h1", "acme/p"))
+        every { pipelines.findReleasedVersions(workspace, other, any()) } returns listOf(StoredReleaseVersion(1, "h2", "acme/q"))
         every { walk.snapshot(any(), actor, any()) } returns snapshotOfOneReleasedPipeline()
         every { payloads.entryOf(workspace, FamilyKey.PIPELINE, any()) } answers {
             val release = thirdArg<PlannedRelease>()
@@ -554,7 +554,7 @@ class PromotionServiceTest {
         val clock = MutableClock(Instant.parse("2026-12-02T00:00:00Z"))
         inventory()
         projection()
-        every { templates.findStoredReleases(workspace) } answers {
+        every { templates.findStoredReleases(workspace, any()) } answers {
             clock.advance(PAST_THE_DEADLINE)
             emptyList()
         }
@@ -562,8 +562,8 @@ class PromotionServiceTest {
         val pressed = deadlinePress(clock, "acme/p")
 
         pressed.assertDeadlineRefusal()
-        verify(exactly = 0) { sets.findStoredReleases(any()) }
-        verify(exactly = 0) { pipelines.findStoredReleases(any()) }
+        verify(exactly = 0) { sets.findStoredReleases(any(), any()) }
+        verify(exactly = 0) { pipelines.findStoredReleases(any(), any()) }
     }
 
     /**
@@ -682,7 +682,7 @@ class PromotionServiceTest {
     private fun stubOnePipeline(): UUID {
         inventory()
         projection(StoredReleaseRow(pipelineId.toString(), "acme/p", "P", 1, "h1", StoredReleaseRow.POINTER_RELEASE, 1))
-        every { pipelines.findReleasedVersions(workspace, pipelineId) } returns listOf(StoredReleaseVersion(1, "h1", "acme/p"))
+        every { pipelines.findReleasedVersions(workspace, pipelineId, any()) } returns listOf(StoredReleaseVersion(1, "h1", "acme/p"))
         every { walk.snapshot(any(), actor, any()) } returns snapshotOfOneReleasedPipeline()
         every { payloads.entryOf(workspace, FamilyKey.PIPELINE, any()) } returns
             JsonNodeFactory.instance

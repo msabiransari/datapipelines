@@ -416,11 +416,11 @@ class PromotionTargetClientCacheTest {
             )
 
         init {
-            io.mockk.every { templates.findStoredReleases(workspace) } returns emptyList()
-            io.mockk.every { sets.findStoredReleases(workspace) } returns emptyList()
-            io.mockk.every { visualizations.findStoredReleases(workspace) } returns emptyList()
-            io.mockk.every { dashboards.findStoredReleases(workspace) } returns emptyList()
-            io.mockk.every { pipelines.findStoredReleases(workspace) } returns
+            io.mockk.every { templates.findStoredReleases(workspace, any()) } returns emptyList()
+            io.mockk.every { sets.findStoredReleases(workspace, any()) } returns emptyList()
+            io.mockk.every { visualizations.findStoredReleases(workspace, any()) } returns emptyList()
+            io.mockk.every { dashboards.findStoredReleases(workspace, any()) } returns emptyList()
+            io.mockk.every { pipelines.findStoredReleases(workspace, any()) } returns
                 listOf(
                     co.datapipelines.pipeline.release.StoredReleaseRow(
                         pipelineId.toString(),
@@ -432,7 +432,7 @@ class PromotionTargetClientCacheTest {
                         1,
                     ),
                 )
-            io.mockk.every { pipelines.findReleasedVersions(workspace, pipelineId) } returns
+            io.mockk.every { pipelines.findReleasedVersions(workspace, pipelineId, any()) } returns
                 listOf(
                     co.datapipelines.pipeline.release
                         .StoredReleaseVersion(1, "h1", "acme/p"),
@@ -475,8 +475,8 @@ class PromotionTargetClientCacheTest {
 
         /** r9 §A — the press ended at its inventory: no grouped source read, no run id minted, no push. */
         fun assertNoSourceReadNoRunNoPush() {
-            io.mockk.verify(exactly = 0) { templates.findStoredReleases(any()) }
-            io.mockk.verify(exactly = 0) { pipelines.findStoredReleases(any()) }
+            io.mockk.verify(exactly = 0) { templates.findStoredReleases(any(), any()) }
+            io.mockk.verify(exactly = 0) { pipelines.findStoredReleases(any(), any()) }
             minted shouldBe 0
             pushes.get() shouldBe 0
         }

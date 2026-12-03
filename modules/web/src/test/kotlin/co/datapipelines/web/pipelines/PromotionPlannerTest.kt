@@ -21,6 +21,7 @@ import co.datapipelines.dependencies.Selector
 import co.datapipelines.dependencies.VersionInfo
 import co.datapipelines.pipeline.PipelineErrorCodes
 import co.datapipelines.pipeline.PipelineJson
+import co.datapipelines.pipeline.release.ReadProgress
 import co.datapipelines.pipeline.release.ReleaseFamily
 import co.datapipelines.pipeline.release.ReleaseRefusal
 import co.datapipelines.pipeline.release.StoredReleaseRow
@@ -861,6 +862,7 @@ class PromotionPlannerTest {
                     family: FamilyKey,
                     id: String,
                     deadline: Deadline,
+                    progress: ReadProgress,
                 ): List<SourceRelease> {
                     reads++
                     val obj = objects.single { it.family == family && it.id == id }
