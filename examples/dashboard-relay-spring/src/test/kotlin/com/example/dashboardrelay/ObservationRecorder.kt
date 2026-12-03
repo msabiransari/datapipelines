@@ -53,6 +53,8 @@ class ObservationRecorder(
 
         override fun writerPaused(retained: Long) = event("writer_paused", "retained" to retained)
 
+        override fun writerProgress(retained: Long) = event("writer_progress", "retained" to retained)
+
         override fun writerResumed() = event("writer_resumed")
 
         override fun completed(

@@ -3,7 +3,7 @@ package com.example.dashboardrelay
 /**
  * The observation seam: the moments of one relayed answer, as the checking tool's observation records name them
  * (examples/dashboard-relay-check/README.md, "The observation interchange"). The relay calls these at the moment each
- * happens, on the request's own event loop; by default nothing listens. The example's own tests install a recorder
+ * happens, from the request's coroutine on its own event loop; by default nothing listens. The example's own tests install a recorder
  * that writes the tool's records, which is how the tool sees what a browser cannot: the dial, the handshake, the
  * paused writer and the release.
  */
@@ -53,6 +53,9 @@ interface RelayTap {
     fun readTerminal() {}
 
     fun writerPaused(retained: Long) {}
+
+    /** While paused, a pending write completed and others are still pending; [retained] is what is still held. */
+    fun writerProgress(retained: Long) {}
 
     fun writerResumed() {}
 

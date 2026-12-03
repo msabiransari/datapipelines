@@ -43,7 +43,7 @@ class RelayApplication {
         log: RequestLog,
         // The observation seam: no bean in the application, so nothing is observed. The example's own tests add one.
         taps: ObjectProvider<RelayTaps>,
-    ): WebFilter = RelayFilter(settings, callers, access, upstream, log, taps.getIfAvailable { RelayTaps.NONE })
+    ): RelayFilter = RelayFilter(settings, callers, access, upstream, log, taps.getIfAvailable { RelayTaps.NONE })
 
     @Bean
     fun relayExceptionHandler(settings: RelaySettings): RelayExceptionHandler = RelayExceptionHandler(settings)

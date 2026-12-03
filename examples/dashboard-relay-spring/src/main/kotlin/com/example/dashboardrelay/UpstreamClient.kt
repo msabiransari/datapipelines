@@ -5,15 +5,13 @@ import io.netty.channel.ChannelInboundHandlerAdapter
 import io.netty.channel.ChannelOption
 import io.netty.handler.codec.http.HttpHeaderNames
 import io.netty.handler.ssl.SslHandler
-import org.springframework.core.io.buffer.DataBuffer
+import org.springframework.http.HttpHeaders
 import org.springframework.http.HttpMethod
 import org.springframework.http.ReactiveHttpOutputMessage
-import org.springframework.http.ResponseEntity
 import org.springframework.http.client.reactive.ReactorClientHttpConnector
 import org.springframework.web.reactive.function.BodyExtractors
 import org.springframework.web.reactive.function.BodyInserter
 import org.springframework.web.reactive.function.client.WebClient
-import reactor.core.publisher.Flux
 import reactor.core.publisher.Mono
 import reactor.netty.http.Http11SslContextSpec
 import reactor.netty.http.client.HttpClient
@@ -41,7 +39,8 @@ import java.time.Duration
  */
 class UpstreamClient(
     private val settings: RelaySettings,
-) : AutoCloseable {
+) : UpstreamCalls,
+    AutoCloseable {
     private val connections: ConnectionProvider =
         ConnectionProvider
             .builder("dashboard-relay")
@@ -84,16 +83,16 @@ class UpstreamClient(
         }
 
     /**
-     * One upstream request. The answer arrives as the status and headers with a body that is read only when
-     * subscribed, piece by piece, as the relay asks for each piece (R18). Every status is an answer, not an error.
+     * One upstream request: suspends until the status and headers arrive, with a body that is read only as the relay
+     * asks for each piece (R18). Every status is an answer, not an error.
      */
-    fun call(
+    override suspend fun call(
         method: HttpMethod,
         relPath: String,
         headers: Map<String, String>,
         body: ByteArray?,
         hooks: UpstreamHooks,
-    ): Mono<ResponseEntity<Flux<DataBuffer>>> {
+    ): UpstreamAnswer {
         val request =
             webClient
                 .method(method)
@@ -107,11 +106,14 @@ class UpstreamClient(
         // The body as the browser sent it, byte for byte: no encoder sees it, so no content type is added or changed.
         val spec: WebClient.RequestHeadersSpec<*> =
             if (body == null) request else request.body(rawBody(body))
-        return spec
-            .retrieve()
-            .onStatus({ true }) { Mono.empty() }
-            .toEntityFlux(BodyExtractors.toDataBuffers())
-            .contextWrite(Context.of(HOOKS, hooks))
+        val entity =
+            spec
+                .retrieve()
+                .onStatus({ true }) { Mono.empty() }
+                .toEntityFlux(BodyExtractors.toDataBuffers())
+                .contextWrite(Context.of(HOOKS, hooks))
+                .awaitAnswer { late -> late.body?.let { PieceReader(it).close() } }
+        return UpstreamAnswer(entity.statusCode.value(), entity.headers, entity.body?.let { PieceReader(it) } ?: PieceSource.EMPTY)
     }
 
     private fun rawBody(body: ByteArray): BodyInserter<ByteArray, ReactiveHttpOutputMessage> =
@@ -149,6 +151,38 @@ class UpstreamClient(
         const val PLAIN_CONNECTIONS = 64
     }
 }
+
+/** What one relayed answer needs: the upstream request, and what the answer passes and sets. */
+class CallPlan(
+    val method: HttpMethod,
+    val relPath: String,
+    val upstreamHeaders: Map<String, String>,
+    val body: ByteArray?,
+    val stream: Boolean,
+    val file: Boolean,
+    val passHeaders: List<String>,
+    val setHeaders: Map<String, String>,
+    val cors: Map<String, String>,
+)
+
+/** The upstream call as [RelayCall] makes it (R7, R9); [UpstreamClient] is the real one. */
+interface UpstreamCalls {
+    /** One upstream request: suspends until the answer's status and headers arrive. Every status is an answer. */
+    suspend fun call(
+        method: HttpMethod,
+        relPath: String,
+        headers: Map<String, String>,
+        body: ByteArray?,
+        hooks: UpstreamHooks,
+    ): UpstreamAnswer
+}
+
+/** The upstream's status and headers, and its body, read one piece at a time. */
+class UpstreamAnswer(
+    val status: Int,
+    val headers: HttpHeaders,
+    val body: PieceSource,
+)
 
 /** The moments of one upstream call, reported by [UpstreamClient] on the client's event loop. */
 interface UpstreamHooks {

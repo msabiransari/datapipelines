@@ -1,6 +1,7 @@
 package com.example.dashboardrelay
 
 import org.springframework.boot.context.properties.ConfigurationProperties
+import org.springframework.core.Ordered
 import java.net.URI
 import java.nio.file.Files
 import java.nio.file.Path
@@ -27,6 +28,8 @@ class RelayProperties(
     val answerMs: String,
     val silenceMs: String,
     val upstreamCaFile: String,
+    /** The relay filter's order among the host's filters; empty = first of all. Not in application.yml: a host sets it. */
+    val filterOrder: String = "",
 ) {
     /** The checked settings; computed once, at the first read, which the configuration below makes the start. */
     val settings: RelaySettings by lazy { validate() }
@@ -52,7 +55,14 @@ class RelayProperties(
             answerMs = number(answerMs, "RELAY_ANSWER_MS", 1, MAX_MS),
             silenceMs = number(silenceMs, "RELAY_SILENCE_MS", 1, MAX_MS),
             upstreamCaFile = caFile(),
+            filterOrder = filterOrder(),
         )
+    }
+
+    /** Empty for the default, first among the host's filters; else a whole number (negative ones included). */
+    private fun filterOrder(): Int {
+        if (filterOrder.isEmpty()) return Ordered.HIGHEST_PRECEDENCE
+        return filterOrder.takeIf { ORDER.matches(it) }?.toIntOrNull() ?: throw RelaySettingException("relay.filter-order")
     }
 
     /** `*` for every dashboard the key covers, or a comma-separated list of UUIDs. */
@@ -85,6 +95,7 @@ class RelayProperties(
     private companion object {
         const val MAX_MS = 2_147_483_647L
         val UUID_ANY_CASE = Regex(RelayContract.UUID, RegexOption.IGNORE_CASE)
+        val ORDER = Regex("^-?[0-9]{1,10}$")
         val BASE_PATH = Regex("^/[a-zA-Z0-9._~-]+(/[a-zA-Z0-9._~-]+)*$")
 
         /** An `http` or `https` origin with no user, path, query or fragment, or null. */
@@ -156,6 +167,8 @@ data class RelaySettings(
     val answerMs: Long,
     val silenceMs: Long,
     val upstreamCaFile: Path?,
+    /** The relay filter's order (`relay.filter-order`): first of all unless a host orders its own filters before it. */
+    val filterOrder: Int = Ordered.HIGHEST_PRECEDENCE,
 )
 
 /** A setting that is missing or invalid. The message names the setting only. */

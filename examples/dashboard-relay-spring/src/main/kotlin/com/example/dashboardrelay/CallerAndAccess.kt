@@ -1,22 +1,25 @@
 package com.example.dashboardrelay
 
-import org.springframework.http.server.reactive.ServerHttpRequest
+import org.springframework.web.server.ServerWebExchange
 
 /**
  * WHO IS CALLING (R3). The first of the two places a host replaces with its own rules. Return the signed-in person's
- * id, or null when nobody is signed in. A real application reads its own session here, normally through its security
- * filter chain (a session cookie, a token); the example's header check below is not security.
+ * id, or null when nobody is signed in. It is resolved once, when the request arrives (R22). A real application reads
+ * the person its own sign-in established on [exchange] (with Spring Security, the exchange's principal, which its
+ * security filter sets when it runs before the relay: README, "Your sign-in and forged requests"). It is a suspending
+ * function, so awaiting that sign-in never blocks an event loop. The example's header check below is not security.
  */
-fun interface CallerResolver {
-    fun caller(request: ServerHttpRequest): String?
+interface CallerResolver {
+    suspend fun caller(exchange: ServerWebExchange): String?
 }
 
 /**
  * MAY THIS PERSON OPEN THIS DASHBOARD (R4). The second place a host replaces: answer whether [caller] may open the
- * dashboard [dashboardId]. A refusal is the same 404 as an unknown id.
+ * dashboard [dashboardId]. A refusal is the same 404 as an unknown id. A suspending function, so a host's own lookup is
+ * awaited, never blocking.
  */
-fun interface DashboardAccess {
-    fun mayOpen(
+interface DashboardAccess {
+    suspend fun mayOpen(
         caller: String,
         dashboardId: String,
     ): Boolean
@@ -26,10 +29,10 @@ fun interface DashboardAccess {
 class ExampleHeaderCallerResolver(
     private val mode: SignIn,
 ) : CallerResolver {
-    override fun caller(request: ServerHttpRequest): String? =
+    override suspend fun caller(exchange: ServerWebExchange): String? =
         when (mode) {
             SignIn.NONE -> "anonymous"
-            SignIn.HEADER -> request.headers.getFirst(HEADER)?.takeIf { it.isNotEmpty() }
+            SignIn.HEADER -> exchange.request.headers.getFirst(HEADER)?.takeIf { it.isNotEmpty() }
         }
 
     companion object {
@@ -41,7 +44,7 @@ class ExampleHeaderCallerResolver(
 class AllowListDashboardAccess(
     private val allowed: Set<String>?,
 ) : DashboardAccess {
-    override fun mayOpen(
+    override suspend fun mayOpen(
         caller: String,
         dashboardId: String,
     ): Boolean = allowed == null || dashboardId in allowed

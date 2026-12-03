@@ -1,6 +1,6 @@
 import org.gradle.api.artifacts.dsl.LockMode
 
-// The Kotlin/Spring example relay: Spring WebFlux on Reactor Netty, WebClient for the upstream call.
+// The Kotlin/Spring example relay: Spring WebFlux on Reactor Netty with Kotlin coroutines, WebClient for the upstream call.
 // Every library version comes from Spring Boot's dependency management (one version, named once below),
 // except Kotlin's, which follows the Kotlin plugin; the lock file and gradle/verification-metadata.xml pin
 // what was resolved. The README's "Dependencies" table says why each one is here.
@@ -41,11 +41,15 @@ dependencies {
     implementation(platform("org.springframework.boot:spring-boot-dependencies:$springBootVersion"))
     implementation(platform("org.jetbrains.kotlin:kotlin-bom:$kotlinVersion"))
     implementation("org.springframework.boot:spring-boot-starter-webflux")
+    // Kotlin coroutines on Reactor: one request is one coroutine (CoWebFilter, await on Reactor's types).
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-reactor")
     implementation("org.jetbrains.kotlin:kotlin-reflect")
 
     testImplementation(platform("org.springframework.boot:spring-boot-dependencies:$springBootVersion"))
     testImplementation(platform("org.jetbrains.kotlin:kotlin-bom:$kotlinVersion"))
     testImplementation("org.springframework.boot:spring-boot-starter-webflux-test")
+    // Virtual time for the stream's clocks (runTest), so no test waits a real silence limit.
+    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 }
 
@@ -58,10 +62,11 @@ dependencyLocking {
 
 tasks.test {
     useJUnitPlatform()
-    // The integration class runs the checking tool (examples/dashboard-relay-check) with Node. In CI, a missing
-    // Node or tool fails the class; a copy of this folder outside the repository skips it (README, "Tests").
+    // The integration class runs the checking tool (examples/dashboard-relay-check) with Node; a missing Node, tool
+    // or openssl fails it. The one skip: -PrelayCheckStandalone=true, for a copy of this folder outside the repository
+    // (README, "Tests"); with the tool beside this folder the switch itself fails the class.
     systemProperty("relay.check.dir", rootDir.resolve("../dashboard-relay-check").absolutePath)
-    systemProperty("relay.check.required", System.getenv("CI") == "true")
+    systemProperty("relay.check.standalone", providers.gradleProperty("relayCheckStandalone").orNull == "true")
     // Everything a test writes (records, logs, certificates) goes under build/.
     systemProperty("java.io.tmpdir", layout.buildDirectory.dir("tmp/test-run").get().asFile.absolutePath)
     doFirst { layout.buildDirectory.dir("tmp/test-run").get().asFile.mkdirs() }
