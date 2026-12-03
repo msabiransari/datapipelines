@@ -24,10 +24,11 @@ class ExampleContentFileException(
 ) : IllegalStateException(message, cause)
 
 /**
- * The D9 seeder (sample-data design §6.1): imports the configured example templates and pipelines
- * into every freshly provisioned `auto-per-user` personal workspace, **through the same import
- * services the REST endpoints use** — so §12 validation, id handling and error codes are
- * identical on both paths.
+ * The D9 seeder (sample-data design §6.1): imports the configured example templates, parameter
+ * sets and pipelines into the `demo` workspace when startup CREATES it ([co.datapipelines.auth.DemoWorkspaceSeeder],
+ * configuration.md §3.18 `examples-file`), as the system actor; an existing workspace is not
+ * reseeded. It imports **through the same import services the REST endpoints use** — so §12
+ * validation, id handling and error codes are identical on both paths.
  *
  * ## File shape (`datapipelines.bootstrap.examples-file`)
  * ```json
@@ -48,11 +49,12 @@ class ExampleContentFileException(
  *
  * ## Two different failure moments, both loud
  * The files are read and structurally checked **in the constructor**, i.e. while the context is
- * building — a typo in a mounted file fails startup, not somebody's first login. Content
- * validation is the import services' job and therefore happens at seeding time; a fixture that
- * references a datasource this deployment lacks fails workspace provisioning, and the login with
- * it. That is deliberate (see [PersonalWorkspaceSeeder]): a personal workspace silently missing
- * its examples is indistinguishable from a seeded one, so it must never be handed out.
+ * building — a typo in a mounted file fails startup before anything is seeded. Content
+ * validation is the import services' job and therefore happens at seeding time, when startup
+ * creates `demo`; a fixture that references a datasource this deployment lacks fails that
+ * seeding, and the startup with it. That is deliberate (the
+ * [co.datapipelines.auth.WorkspaceContentSeeder] contract): a `demo` workspace silently missing
+ * its examples is indistinguishable from a seeded one.
  *
  * ## The `requires_datasources` gate (089 §E)
  * A file may declare top-level `"requires_datasources": ["sample-lake", …]`: the seeder then
@@ -60,7 +62,7 @@ class ExampleContentFileException(
  * visible to it (a global datasource is visible to every workspace). An absent key is no gate —
  * the pre-089 behaviour, which the two original families keep. The gate exists because the fail
  * above is REAL: 088 found that a lake pipeline in a file the deployment mounts without the
- * lake family would fail every first login, so the file travels with the demo profile that
+ * lake family would fail the seeding, so the file travels with the demo profile that
  * registers its datasource and the gate makes a partial family selection (`--demo nyc` alone)
  * skip the file instead of breaking on it. A skipped file is logged, never silent — and a file
  * whose gate PASSES still fails loudly on any genuinely broken reference, exactly as before.
@@ -179,8 +181,9 @@ class ExampleContentSeeder(
     /**
      * Makes the refusal legible without softening it (021/F1 residual, reported by 042 as T63).
      *
-     * A fixture the deployment cannot import fails workspace provisioning and the login with it —
-     * deliberately (see [PersonalWorkspaceSeeder]). What the operator saw was a bare 500 with
+     * A fixture the deployment cannot import fails the seeding of `demo`, and the startup with it —
+     * deliberately (the [co.datapipelines.auth.WorkspaceContentSeeder] contract). When this seeder
+     * still ran at a personal workspace's first login, what the operator saw was a bare 500 with
      * nothing to grep: the support report "I can't log in" had no event behind it. So every
      * import this seeder performs is bracketed with the structured counterpart of the success
      * line, carrying the workspace, the user, the fixture and the catalogued code, and then
