@@ -46,6 +46,20 @@ class PromotionErrorFlashRenderTest {
         }
     }
 
+    /** The planner's datasource refusal (r8 D45, base line 55): its own danger sentence, not the refusal's message. */
+    @Test
+    fun `the missing_datasources refusal renders its own danger sentence from a taken entry`() {
+        val rendered =
+            renderResult(
+                PromotionRunFlash.Content.Refusal("pipeline.promotion.missing_datasources", "the refusal's own message", emptyMap()),
+            )
+
+        rendered shouldContain "Nothing was promoted"
+        rendered shouldContain "The target has no datasource by one of the names these objects reference."
+        rendered shouldContain """data-state="refused""""
+        rendered shouldNotContain "the refusal's own message"
+    }
+
     @Test
     fun `a refusal key without a sentence shows the refusal's own message - never silence`() {
         val rendered = renderResult(PromotionRunFlash.Content.Refusal("x.y.some_future_code", "What the code says.", emptyMap()))
