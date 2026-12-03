@@ -252,6 +252,29 @@ class PromotionPlannerTest {
             listOf("acme/lib" to listOf(2, 3), "acme/p" to listOf(3))
     }
 
+    /**
+     * O7 (the #344 rule; r8 D45, base line 45a): the promoter's lens selects ROOTS only. A dependency the lens hides — here
+     * a child whose source pointer is parked on a draft, so it is no row of the view — still travels when a lensed caller
+     * ticks the root that pins it, ahead of the root.
+     */
+    @Test
+    fun `O7 - a dependency the promoter's lens hides still travels - a lensed press of its root carries it first`() {
+        val world =
+            World().apply {
+                pipeline("acme/child", 1, pointer = StoredReleaseRow.POINTER_OTHER)
+                pipeline("acme/p", 1, pins = mapOf(1 to listOf(pin("acme/child", 1))))
+            }
+        val input = input(world, lensed = true, templates = emptyList(), pipelines = listOf("acme/p"))
+        withClue("the control: the lens hides the child - it is no row of the view, its root is") {
+            input.rows.getValue(FamilyKey.PIPELINE).map { it.name } shouldBe listOf("acme/p")
+        }
+
+        val plan = PromotionPlanner(MAX_VERSIONS, DEADLINE_SECONDS).plan(input)
+
+        plan.steps.map { step -> step.objects.map { it.name } to step.releases.map { it.version } } shouldBe
+            listOf(listOf("acme/child") to listOf(1), listOf("acme/p") to listOf(1))
+    }
+
     @Test
     fun `the template-pin case - key and id are the name, the node's UUID is nowhere in the plan, a pipeline pin's id is its id`() {
         val world =
