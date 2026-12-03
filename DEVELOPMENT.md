@@ -435,23 +435,23 @@ no report, whatever the exit code.
    directory or anything else that is not a plain file at that name is refused with `2` before
    anything is touched), and compares the copy byte for byte; then it empties `<components>` (keeping the lines above it and the two closing lines), runs the four
    writer passes of "Updating the metadata" on an empty home, and saves their output as
-   `build/verification-prune/inventory.xml`. It puts the committed file back on every exit and
-   every signal a shell can catch (Ctrl-C, a closed terminal, `kill`: the signal puts it back
-   first). Two cases leave the working file not the committed one:
-   - A kill that cannot be caught (`kill -9`) leaves it as the writer had it, and prints nothing.
-   - Putting it back fails (the copy, or the check against `HEAD`). The script then prints
+   `build/verification-prune/inventory.xml`. Once it starts replacing the working file, the
+   script tries to restore it before exit, including when it catches a signal. Two cases can
+   leave the working file different from the committed one:
+   - A kill that cannot be caught (`kill -9`) can leave the writer's output in place without a recovery message.
+   - A copy or a check against `HEAD` fails during restoration. The script prints
      `verification-metadata-cold: RESTORE FAILED. Run: git restore --source=HEAD --worktree -- gradle/verification-metadata.xml`
-     once for each attempt that fails. The run tries at its end and, when that failed or a signal
-     cut the run short, once more as it exits. When an attempt works the file is back; when none
-     does, the working file is the emptied copy or what the writer passes left. The exit does not
-     say which; it stays the first failure's, the signal's or `3`. No `inventory.xml` and no
-     pending file are left.
+     once for each attempt that fails. The run tries at its end and again on exit if the file
+     still needs restoration or verification. An early signal can leave only the exit attempt.
+     If verification never succeeds, the working file may still be the emptied copy or the
+     writer's output. A copy can also succeed before its verification fails. The exit stays the
+     first failure's, the signal's or `3`. No `inventory.xml` or pending file is left.
 
    In both cases type `git restore --source=HEAD --worktree -- gradle/verification-metadata.xml`
-   (it changes nothing when the file is already back); then `git status --porcelain` prints
-   nothing. The next inventory refuses the tree with `2` until you do. The inventory is published
-   last, after the committed file is back and the cold home is removed. Read the exit before the
-   file:
+   (safe when the file is already back), then check `git status --porcelain`. Review any other
+   paths it lists, including lockfiles after exit `3`. The next inventory returns `2` while
+   the tree is dirty. The inventory is published last, after the committed file is back and the
+   cold home is removed. Read the exit before the file:
    - `0` is done: `inventory.xml` is this run's, and no `inventory.xml.part` is left.
    - `75` (the lock refused) and `2` (the script refused: the tree is not clean, a file under
      `build/verification-prune/` is in the way, or as in "Updating the metadata") mean nothing was
@@ -465,9 +465,8 @@ no report, whatever the exit code.
      (`1` when the step's own exit was one of the values in this list).
 
    Every exit but `0`, `75` and `2` leaves no inventory, an earlier one included, and no pending
-   file, and the committed file is back unless the last lines say `RESTORE FAILED` (above). A
-   `kill -9` ends the script before any of this. The writer's output is an inventory: it is never
-   committed.
+   file. If stderr reports `RESTORE FAILED`, follow the recovery steps above. A `kill -9` can
+   interrupt cleanup. Never commit the inventory.
 2. Compare the inventory with the committed file, artifact by artifact (component coordinate
    and artifact file name). An inventory artifact the committed file lacks, or holds with another
    sha256, is a **STOP**: a prune approves nothing, so that artifact belongs to a bump and its

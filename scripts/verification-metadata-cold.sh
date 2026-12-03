@@ -48,15 +48,15 @@
 #   stderr carries this line:
 #     verification-metadata-cold: RESTORE FAILED. Run: git restore --source=HEAD --worktree -- gradle/verification-metadata.xml
 #   Each attempt to put the file back that fails (the copy, or the check against HEAD) prints it.
-#   The run tries at its end and, when that failed or a signal cut the run short, once more as it
-#   exits; when no attempt succeeds the working file is not the committed one (it is the emptied
-#   copy or what the writer passes left). The exit value does not say whether a later attempt
-#   worked: it stays the first failure's, the signal's or 3. Run the printed command (it changes
-#   nothing when the file is already back); then `git status --porcelain` prints nothing. No
-#   inventory.xml and no pending file are left, and the next inventory refuses the tree with 2
-#   until the file is back.
-#   The other case: a kill that cannot be caught (kill -9) ends the script with no line at all and
-#   leaves the working file as the writer had it. Type the same command.
+#   The run tries at its end and again on exit if the file still needs restoration or verification.
+#   An early signal can leave only the exit attempt. If verification never succeeds, the working
+#   file may still be the emptied copy or the writer's output. A copy can also succeed before
+#   its verification fails. The exit stays the first failure's, the signal's or 3.
+#   Run the printed command (safe when the file is already back), then check `git status --porcelain`.
+#   Review any other paths it lists, including lockfiles after exit 3. No inventory.xml or pending
+#   file is left. The next inventory returns 2 while the tree is dirty.
+#   A kill that cannot be caught (kill -9) can leave the writer's output in the working file
+#   without a recovery message. Type the same command.
 # Self-test: ./scripts/verification-metadata-cold-test.sh.
 set -u
 # Assigned here, never read from the environment: no variable can redirect a removal.
@@ -202,8 +202,8 @@ vmc::_restore() {
 
 # The EXIT trap of an inventory run, armed before its first write to the staging directory: any
 # exit but 0 leaves no inventory (pending or published, this run's or an earlier one's), and the
-# committed bytes are put back once more (vmc::_restore says when that fails). The exit status is not changed here. A second signal (Ctrl-C pressed twice)
-# is ignored from here on, by this shell and by the cp it starts, so it cannot cut the restore short.
+# restore is attempted if it still needs to be verified. The exit status stays the same. This
+# shell and the cp it starts ignore a second signal (Ctrl-C pressed twice) during this attempt.
 vmc::_on_exit() {
   local rc=$?
   trap '' HUP INT QUIT PIPE TERM
