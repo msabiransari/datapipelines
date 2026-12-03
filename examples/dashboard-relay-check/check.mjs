@@ -184,6 +184,8 @@ const T = PROFILE === "fast"
     hopHbWindow: 3000,           // H3 (C5, D5): the hop heartbeat-only stream's open window
     r23Ms: 2000,                 // R23: the abort is answered within 2 s
     blockStreamMs: 200, blockFileMs: 100, // R18/S5: the reader's block, under the silence cut
+    // R18: how long the check waits for a stream's end after its last byte arrived — the tool's patience, no rule's deadline
+    endWaitMs: 1000,
     acceptedBound: 32 * 1024 * 1024,       // the record's bound: < 32 MiB in the block. Absorption
     // is window-independent — it is both kernel socket buffers filling (bounded by tcp_rmem/tcp_wmem
     // autotuning, ~10-12 MiB under Linux defaults), not the block length; a relay that never pauses
@@ -200,6 +202,8 @@ const T = PROFILE === "fast"
     hopHbWindow: 90000,          // H3 (C5, D5): 90 s distinguishes a hop cutoff from the relay's 60 s idle
     r23Ms: 2000,
     blockStreamMs: 3000, blockFileMs: 3000,
+    // R18: how long the check waits for a stream's end after its last byte arrived — the tool's patience, no rule's deadline
+    endWaitMs: 10000,
     acceptedBound: 32 * 1024 * 1024,      // less than 32 MiB accepted upstream in the 3 s block
     retainedBound: 1024 * 1024,
     r19ReadMs: 2000, slowGated: OPT.slow, // without --slow the 60 s checks are SKIP (brief line 66)
@@ -1491,6 +1495,8 @@ async function main() {
     const accepted = rec ? rec.sentBytes : 0;
     s.resume();
     while (s.ended === null && s.bytes < BIG_TOTAL) await delay(50);
+    // Every byte has arrived; the stream's end is a separate event, so it is waited for (bounded) before the verdict.
+    { const tAll = Date.now(); while (s.ended === null && Date.now() - tAll < T.endWaitMs) await delay(10); }
     const recEnd = (await recordsNow(ID.big)).at(-1); // a fresh snapshot: sentSha is set only at the end
     const bigPattern = patternBody(0, BIG_TOTAL);
     const sha = s.sha();

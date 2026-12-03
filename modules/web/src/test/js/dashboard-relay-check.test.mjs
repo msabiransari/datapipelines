@@ -2851,6 +2851,48 @@ test("D6 the observation contract refuses every fault it exists to catch", { tim
   await pool(rounds, 4);
 });
 
+// ------------------------------------------------------------------------------------------------ R18 ordered completion waits for the end
+
+// Issue 1185: every byte of the 48 MiB stream can arrive before the stream's end does, and the
+// end is a separate event. A relay whose end follows its last byte by 200 ms must PASS ordered
+// completion (the check waits for the end, bounded by its endWaitMs); a relay that never ends
+// the stream must still FAIL, within that bound. Both plants sit on the one place where the
+// reference relay ends a normally finished answer.
+const R18_END_ANCHOR = "          finished = true;\n          res.end();\n";
+const R18_LATE_END = surgery(
+  "r18-late-end",
+  R18_END_ANCHOR,
+  "          finished = true;\n          await new Promise((r) => setTimeout(r, 200)); // PLANT: the answer's end follows its last byte by 200 ms\n          res.end();\n",
+);
+const R18_NO_END = surgery(
+  "r18-no-end",
+  R18_END_ANCHOR,
+  "          finished = true;\n          if (writtenBytes < 48 * 1024 * 1024) res.end(); // PLANT: the 48 MiB stream is never ended after its last byte\n",
+);
+
+test("R18.ordered-completion: the verdict waits for the stream's end", { timeout: 60000 }, async () => {
+  await round("R18 late end", {
+    source: R18_LATE_END,
+    args: ["--only", "R18"],
+    verify: (code, out) => {
+      assert.equal(code, 1, "a partial run (--only R18) exits 1");
+      assert.match(out, /^  PASS R18\.ordered-completion /m, "an end 200 ms after the last byte is waited for, not judged missing");
+      assert.match(out, /^  PASS R18\.backpressure /m);
+      assert.deepEqual(failLines(out), [], "the late end is no fault of the relay");
+    },
+  });
+  await round("R18 missing end", {
+    source: R18_NO_END,
+    args: ["--only", "R18"],
+    timeoutMs: 15000,
+    verify: (code, out) => {
+      assert.equal(code, 1);
+      assert.match(out, /^  FAIL R18\.ordered-completion .*read ended null with 50331648 of 50331648 bytes/m, "a stream that never ends is refused within the bound");
+      assert.deepEqual(failLines(out), ["R18"], "the missing end is the only behavior the plant removes");
+    },
+  });
+});
+
 // ------------------------------------------------------------------------------------------------ TLS (full profile)
 
 // ------------------------------------------------------------------------------------------------ H3
