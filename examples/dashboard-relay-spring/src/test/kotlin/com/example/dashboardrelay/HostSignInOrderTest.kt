@@ -57,7 +57,7 @@ class HostSignInOrderTest {
         // Each Spring start resets logback, which detaches and stops every appender: start and attach after them.
         if (!lines.isStarted) lines.start()
         if (!requests.isAttached(lines)) requests.addAppender(lines)
-        lines.list.clear()
+        synchronized(lines) { lines.list.clear() }
         standIn.drain(0)
         callersSeen.clear()
     }
@@ -127,7 +127,9 @@ class HostSignInOrderTest {
         ): Mono<Void> = body(exchange, chain)
     }
 
-    private fun logLines() = lines.list.filter { it.loggerName == RequestLog.LOGGER }.map { it.formattedMessage }
+    /** The recorded lines; read under the appender's own lock, which logback holds while it appends from the relay's loop. */
+    private fun logLines(): List<String> =
+        synchronized(lines) { lines.list.toList() }.filter { it.loggerName == RequestLog.LOGGER }.map { it.formattedMessage }
 
     private val session = listOf(SESSION_HEADER to SESSION)
     private val json = "content-type" to "application/json"

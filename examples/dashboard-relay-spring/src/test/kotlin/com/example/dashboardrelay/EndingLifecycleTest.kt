@@ -82,7 +82,7 @@ class EndingLifecycleTest {
     @BeforeEach
     fun clear() {
         attach()
-        lines.list.clear()
+        synchronized(lines) { lines.list.clear() }
         upstreamCalls.clear()
     }
 
@@ -114,7 +114,9 @@ class EndingLifecycleTest {
         return Held(body, exchange, filter.filter(exchange, chain).subscribe())
     }
 
-    private fun logLines() = lines.list.filter { it.loggerName == RequestLog.LOGGER }.map { it.formattedMessage }
+    /** The recorded lines; read under the appender's own lock, which logback holds while it appends from the relay's loop. */
+    private fun logLines(): List<String> =
+        synchronized(lines) { lines.list.toList() }.filter { it.loggerName == RequestLog.LOGGER }.map { it.formattedMessage }
 
     /** With the limit at 1: the next stream proceeds to read its body, and a second beside it gets 503, place unchanged. */
     private fun nextStreamProceedsOnce() {
@@ -213,7 +215,7 @@ class EndingLifecycleTest {
                         "upstream failure" to { _, x -> x.breakOff() },
                     )
                 for ((name, behavior) in endings) {
-                    lines.list.clear()
+                    synchronized(lines) { lines.list.clear() }
                     standIn.drain(0)
                     standIn.behavior = behavior
                     Browser.post(relay.port, visualizations())
@@ -222,7 +224,7 @@ class EndingLifecycleTest {
                     assertThat(places.inUse()).describedAs(name).isZero()
                     assertThat(standIn.drain(0)).describedAs(name).hasSize(1)
                 }
-                lines.list.clear()
+                synchronized(lines) { lines.list.clear() }
                 standIn.drain(0)
                 val gate = CountDownLatch(1)
                 val called = CountDownLatch(1)
