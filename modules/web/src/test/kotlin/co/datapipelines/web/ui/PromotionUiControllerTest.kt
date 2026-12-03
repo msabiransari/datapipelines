@@ -1,5 +1,8 @@
 package co.datapipelines.web.ui
 
+import ch.qos.logback.classic.Logger
+import ch.qos.logback.classic.spi.ILoggingEvent
+import ch.qos.logback.core.read.ListAppender
 import co.datapipelines.auth.AuthMethod
 import co.datapipelines.auth.AuthenticatedPrincipal
 import co.datapipelines.auth.WorkspaceContext
@@ -14,6 +17,8 @@ import co.datapipelines.web.pipelines.PromotionRun
 import co.datapipelines.web.pipelines.PromotionService
 import co.datapipelines.web.pipelines.PromotionTargetClient
 import co.datapipelines.web.pipelines.PromotionWire
+import io.kotest.assertions.assertSoftly
+import io.kotest.assertions.withClue
 import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
@@ -25,6 +30,7 @@ import io.mockk.mockk
 import io.mockk.verify
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Test
+import org.slf4j.LoggerFactory
 import org.springframework.mock.web.MockHttpServletRequest
 import org.springframework.mock.web.MockHttpSession
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken
@@ -249,6 +255,45 @@ class PromotionUiControllerTest {
     }
 
     @Test
+    fun `point 9 - the held result's token travels in the redirect alone - random per press, never a log line`() {
+        authenticate()
+        promotes(pipelines = listOf("p1"), answer = run(PromotionRun.STATE_COMPLETED))
+        val completed = mutableListOf<String>()
+        val first = capturedEverywhere { completed += press(names = listOf("p1")) }
+        every { promotionService.promote(any(), any(), any(), any(), any(), any(), any(), any(), any()) } throws
+            DatapipelinesException("pipeline.promotion.name_held", "held", mapOf("total" to 1))
+        val refused = mutableListOf<String>()
+        val second = capturedEverywhere { refused += press(names = listOf("p1")) }
+
+        val tokens = (completed + refused).map(::tokenOf)
+        val lines = (first + second).map { it.formattedMessage }
+        assertSoftly {
+            withClue("each press's token is a fresh random UUID") {
+                tokens.map { UUID.fromString(it).version() } shouldBe listOf(RANDOM_UUID_VERSION, RANDOM_UUID_VERSION)
+                tokens.toSet().size shouldBe 2
+            }
+            withClue("the capture sees the controller: the refusal's line is there") {
+                lines.count { it == "event=ui.promotion.refused code=pipeline.promotion.name_held" } shouldBe 1
+            }
+            withClue("no log line of either press carries its token") { lines.filter { line -> tokens.any { it in line } } shouldBe emptyList() }
+        }
+    }
+
+    /** Every event logged on the test thread, whatever its logger: the controller and the flash log there (synchronous). */
+    private fun capturedEverywhere(block: () -> Unit): List<ILoggingEvent> {
+        val root = LoggerFactory.getLogger(org.slf4j.Logger.ROOT_LOGGER_NAME) as Logger
+        // raw-list-appender: synchronous — the controller and the flash log on the test thread
+        val appender = ListAppender<ILoggingEvent>().apply { start() }
+        root.addAppender(appender)
+        try {
+            block()
+        } finally {
+            root.detachAppender(appender)
+        }
+        return appender.list.toList()
+    }
+
+    @Test
     fun `the fifth field reaches the service, and a POST with name only is served`() {
         authenticate()
         promotes(templates = listOf("acme/sql/t"), answer = run(PromotionRun.STATE_COMPLETED))
@@ -347,5 +392,6 @@ class PromotionUiControllerTest {
 
     private companion object {
         const val ID = "6f1c1c1e-0000-4000-8000-000000000001"
+        const val RANDOM_UUID_VERSION = 4
     }
 }
