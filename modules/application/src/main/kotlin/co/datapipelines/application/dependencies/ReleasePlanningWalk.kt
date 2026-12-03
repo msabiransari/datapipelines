@@ -142,9 +142,10 @@ class ReleasePlanningWalk(
     /**
      * #523 (promotion-tree-walk R1; brief §B) — the RAW tree of one exact release, for the promotion planner: `planned`'s
      * walk (same walker, registry, planning transaction, speculative reads, purpose and member authority) with three
-     * differences. (1) Its time: it opens with the SMALLER of its configured deadline ([deadline] `.open()`) and the
-     * caller's [deadline] time left, and each statement is bounded by the smaller of the configured statement limit and
-     * that. (2) Its result: the [GraphSnapshot] itself — no closure is built, so nothing is refused inside it; a draft
+     * differences. (1) Its time: it runs under the EARLIER of its configured deadline ([deadline] `.open()`) and the
+     * caller's [deadline] — the two expiries as they were opened ([Deadline.earlierOf], #523 r16 D67: the time left is
+     * never measured into a new deadline, so the walk can never outlive the press) — and each statement is bounded by the
+     * smaller of the configured statement limit and the time left under both. (2) Its result: the [GraphSnapshot] itself — no closure is built, so nothing is refused inside it; a draft
      * dependency is a node. (3) Its two endings by time: when a bound is reached, the CALLER's deadline is asked —
      * expired: [DeadlineExceeded] propagates (the planner's `plan_limit_exceeded`); not expired: it was the walk's own
      * bound, and the walk answers what [planned] answers, [metadataUnavailable].
@@ -161,9 +162,7 @@ class ReleasePlanningWalk(
     ): GraphSnapshot =
         checkNotNull(
             planningTransactions.execute {
-                val own = this.deadline.open()
-                val left = listOfNotNull(own.remaining(), deadline.remaining()).minOrNull()
-                val bounded = (left?.let { Deadline.after(it, clock) } ?: Deadline.none()).withStatementLimit(planning.statementTimeout)
+                val bounded = this.deadline.open().earlierOf(deadline).withStatementLimit(planning.statementTimeout)
                 val context =
                     ResolveContext(
                         root.workspaceId,

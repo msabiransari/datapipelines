@@ -6,6 +6,7 @@ import co.datapipelines.application.dependencies.ReleasePlanningLimits
 import co.datapipelines.application.dependencies.ReleasePlanningWalk
 import co.datapipelines.application.dependencies.dashboard.DashboardReleaseProvider
 import co.datapipelines.auth.PromotionProperties
+import co.datapipelines.dependencies.Deadline
 import co.datapipelines.dependencies.FamilyKey
 import co.datapipelines.dependencies.FamilyRegistry
 import co.datapipelines.dependencies.WorkMeter
@@ -56,6 +57,9 @@ import java.time.ZoneOffset
  * `maximum` = the configured seconds; the target's inventory cache is invalidated; no run id is minted, no
  * `pipeline.promotion.plan_ready` event is logged, no step payload is built and nothing is pushed. The binding loop
  * stopped in progress, within one meter interval of the move. The held clock is the control: the same press plans.
+ *
+ * #523 r16 (D67): the same boundary when the clock passes the press deadline as the snapshot opens (its own deadline
+ * opened, far longer than the press's): the walk runs under the press's expiry as it was opened, so it ends there.
  */
 class PromotionProviderExpiryPressTest {
     private val dataSource = SharedPostgres.dataSource()
@@ -112,6 +116,28 @@ class PromotionProviderExpiryPressTest {
         }
     }
 
+    @Test
+    fun `the clock passes the press deadline as the snapshot opens - only plan_limit_exceeded, no provider work, nothing pushed`() {
+        val witness = press(moveAt = null, passPressAtOpen = true)
+
+        println(
+            "event=promotion.r16.press.open code=${witness.refused?.code} details=${witness.refused?.details} bindings=${witness.visited}",
+        )
+        withClue("the ONE standalone refusal, exactly") {
+            witness.refused?.code shouldBe "pipeline.promotion.plan_limit_exceeded"
+            witness.refused?.details shouldBe mapOf("limit" to "plan_deadline_seconds", "maximum" to DEADLINE_SECONDS)
+        }
+        withClue("no run id, no plan-ready event, no step payload, no push, no binding visited") {
+            listOf(witness.minted, witness.planReady, witness.payloadsBuilt, witness.visited) shouldBe listOf(0, 0, 0, 0)
+        }
+        withClue("the target was asked for its inventory once and its cache invalidated once, nothing else") {
+            verify(exactly = 1) { witness.client.inventory(seed.workspaceName()) }
+            verify(exactly = 1) { witness.client.invalidate(seed.workspaceName()) }
+            verify(atLeast = 0) { witness.client.targetBaseUrl }
+            confirmVerified(witness.client)
+        }
+    }
+
     private class Pressed(
         val client: PromotionTargetClient,
         val payloadsBuilt: Int,
@@ -122,8 +148,15 @@ class PromotionProviderExpiryPressTest {
         val visited: Int,
     )
 
-    /** One press of the stored dashboard; the clock moves past every deadline at the [moveAt]-th binding taken. */
-    private fun press(moveAt: Int?): Pressed {
+    /**
+     * One press of the stored dashboard; the clock moves past every deadline at the [moveAt]-th binding taken. With
+     * [passPressAtOpen], the snapshot's own deadline is [OWN_AT_OPEN] long and the clock moves past the press deadline
+     * (and not past the snapshot's own) right after that deadline opens.
+     */
+    private fun press(
+        moveAt: Int?,
+        passPressAtOpen: Boolean = false,
+    ): Pressed {
         val clock = MutableClock(START)
         var visited = 0
         val counted: () -> Unit = { if (++visited == moveAt) clock.advance(PAST_EVERY_DEADLINE) }
@@ -150,7 +183,12 @@ class PromotionProviderExpiryPressTest {
                     ),
                 deploymentName = "dev",
                 views = mockk(),
-                sourceReads = sourceReads(clock, counted),
+                sourceReads =
+                    if (passPressAtOpen) {
+                        sourceReads(clock, counted, OWN_AT_OPEN) { clock.advance(Duration.ofSeconds(DEADLINE_SECONDS.toLong())) }
+                    } else {
+                        sourceReads(clock, counted)
+                    },
                 payloads = payloads,
                 clock = clock,
                 runIds = { "run-${++minted}" },
@@ -201,6 +239,8 @@ class PromotionProviderExpiryPressTest {
     private fun sourceReads(
         clock: Clock,
         counted: () -> Unit,
+        own: Duration? = null,
+        opened: () -> Unit = {},
     ): PromotionSourceReads {
         val release = ReleaseConfiguration()
         val dashboards =
@@ -228,7 +268,7 @@ class PromotionProviderExpiryPressTest {
                 ReleaseBounds(),
                 ReleasePlanningWalk.planningTransaction(manager),
                 ReleasePlanningWalk.speculativeReads(manager),
-                ReleasePlanningDeadline.after(limits.metadataTimeout, clock),
+                ReleasePlanningDeadline { Deadline.after(own ?: limits.metadataTimeout, clock).also { opened() } },
                 clock = clock,
                 planning = limits,
             )
@@ -311,6 +351,7 @@ class PromotionProviderExpiryPressTest {
         const val BINDINGS = 300
         const val MOVE_AT = 500
         const val DEADLINE_SECONDS = 120
+        val OWN_AT_OPEN: Duration = Duration.ofSeconds(DEADLINE_SECONDS * 10L)
         const val PIPELINE = "acme/feeds/source"
         const val BOARD = "acme/boards/board"
         val FAMILIES =
