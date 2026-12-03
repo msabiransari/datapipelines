@@ -365,11 +365,21 @@ class PromotionSenderIntegrationTest {
         val window = events.filter { it.seq > start }
         val answered = window.first { it.kind == Kind.INVENTORY }
         val refused = window.first { it.kind == Kind.LOG && it.text.startsWith(REFUSED_EVENT) }
-        val between = window.filter { it.kind == Kind.STATEMENT && it.thread == refused.thread && it.seq in answered.seq..refused.seq }
-        between.forEach { println("event=trace.statement seq=${it.seq} text=${it.text}") }
+        val statements = window.filter { it.kind == Kind.STATEMENT && it.thread == refused.thread && it.seq in answered.seq..refused.seq }
+        statements.forEach { println("event=trace.statement seq=${it.seq} bookkeeping=${it.bookkeeping} text=${it.text}") }
+        // r9 (R11): each grouped read is a bounded read now — its timeout bookkeeping is counted apart from the data.
+        val between = statements.filter { !it.bookkeeping }
+        println("event=trace.counts data=${between.size} bookkeeping=${statements.size - between.size}")
         assertSoftly {
             codeOf(press.block) shouldBe ABSENT_PIPELINE
-            withClue("exactly the five projection statements") { between.size shouldBe PROJECTION_STATEMENTS }
+            withClue("exactly the five projection DATA statements") { between.size shouldBe PROJECTION_STATEMENTS }
+            withClue("nothing else but the bounded reader's own bookkeeping") {
+                statements
+                    .filter { it.bookkeeping }
+                    .map { it.text }
+                    .distinct()
+                    .forEach { BOOKKEEPING.contains(it) shouldBe true }
+            }
             withClue("one per family's version table") {
                 FAMILY_VERSION_TABLES.map { table -> between.count { Regex("\\b$table\\b").containsMatchIn(it.text) } } shouldBe
                     FAMILY_VERSION_TABLES.map { 1 }
@@ -424,6 +434,210 @@ class PromotionSenderIntegrationTest {
         println("event=promotion.cancel_time largest_millis=${runs.maxOf { it.cancelMillis }} values=${runs.map { it.cancelMillis }}")
     }
 
+    // ------------------------------------------------------------------ r9 §A: an incomplete step-capable inventory
+
+    /**
+     * #523 r9 §A at the press: the stub answers a step-capable inventory without `stored_releases` (level 1), then one
+     * whose `stored_releases` has a null family list (level 2). Each press is refused with the client's
+     * `target_unreachable` / `malformed_response` before posture and the projection: on the request's thread no statement
+     * at all ran between the stub's answer and the refusal, no plan-ready event, one inventory GET, no push. With the five
+     * lists present and empty, the same name is promoted.
+     */
+    @Test
+    @Order(17)
+    fun `r9 A - a step-capable inventory without its lists is refused malformed before the projection, then five empty lists promote`() {
+        val name = releasedCalculator("test/s523/r9/malformed")
+        incompleteInventories.forEach { (label, document) ->
+            stub.answer(document)
+            val start = counter.get()
+            val press = refusedBefore(ADMIN, "name" to name, state = label)
+            val window = events.filter { it.seq > start }
+            val refused = window.first { it.kind == Kind.LOG && it.text.startsWith(REFUSED_EVENT) }
+            val answered = window.last { it.kind == Kind.INVENTORY && it.seq < refused.seq }
+            val between = window.filter { it.kind == Kind.STATEMENT && it.thread == refused.thread && it.seq in answered.seq..refused.seq }
+            println("event=r9a.press label=$label statements=${between.size} block=${press.block}")
+            assertSoftly {
+                withClue("$label: the malformed refusal") {
+                    codeOf(press.block) shouldBe TARGET_UNREACHABLE
+                    press.heldCode shouldBe TARGET_UNREACHABLE
+                    press.heldDetails?.get("reason") shouldBe "malformed_response"
+                }
+                withClue("$label: no source statement after the answer") { between.shouldBeEmpty() }
+                withClue("$label: no plan-ready event") { window.none { it.text.startsWith(PLAN_READY_EVENT) } shouldBe true }
+            }
+        }
+        stub.answer(inventory())
+        val promoted = press(ADMIN, listOf("name" to name))
+        withClue("five empty lists: the press completes: ${promoted.block}") { promoted.block shouldContain "data-state=\"completed\"" }
+    }
+
+    // ------------------------------------------------------------------ r9 §B: an EARLY planning read blocked
+
+    /**
+     * #523 r9 §B (R11) at the real boundary, on the boot whose `plan-deadline-seconds` is 2: the press's FIRST planning
+     * data statement — the template family's grouped projection read, run 1's first — is held by the test's own
+     * `ACCESS EXCLUSIVE` lock, taken on a separate connection by a hook armed after the page's GET. The statement is seen
+     * WAITING on the lock in `pg_stat_activity`, then cancelled by the database (SQLSTATE 57014) at the press deadline
+     * while the lock is still held. The refusal is the standalone `plan_limit_exceeded` whose held `details` are exactly
+     * `{limit: plan_deadline_seconds, maximum: 2}`; one inventory GET, no push, no plan-ready event, and after the
+     * cancelled statement the request thread ran no planning data statement.
+     */
+    @Test
+    @Order(18)
+    fun `r9 B - an early grouped projection read blocked by a lock ends at the press deadline, cancelled with the lock held`() {
+        val run = earlyBlocked()
+        println(
+            "event=r9b.early table=${run.table} cancel_after_deadline_millis=${run.cancelMillis} " +
+                "elapsed_from_inventory_millis=${run.elapsedMillis} waiting_seen_before_cancel_millis=${run.waitingBeforeCancelMillis} " +
+                "lock_released_after_cancel_millis=${run.releasedAfterCancelMillis}",
+        )
+        run.afterCancel.forEach { println("event=r9b.after_cancel seq=${it.seq} bookkeeping=${it.bookkeeping} text=${it.text}") }
+        assertSoftly {
+            withClue("the first planning data statement is the template family's grouped read") { run.firstIsTemplates shouldBe true }
+            withClue("the hook took its lock") { run.failure.shouldBeNull() }
+            withClue("the statement was reached on the request thread") { run.reached shouldBe true }
+            withClue("it was seen WAITING on the lock before it ended") { run.seenWaiting shouldBe true }
+            withClue("the database cancelled it (57014)") { run.cancelled shouldBe true }
+            withClue("at the press deadline, not before it: ${run.cancelMillis}ms") { run.atTheDeadline shouldBe true }
+            withClue("with the lock still held") { run.lockHeldAtCancel shouldBe true }
+            withClue("the refusal, alone: ${run.press.block}") {
+                codeOf(run.press.block) shouldBe PLAN_LIMIT
+                run.press.block shouldContain "planning took longer than $LATE_DEADLINE_SECONDS seconds"
+                run.press.block shouldNotContain "data-promotion-offenders"
+                run.press.heldCode shouldBe PLAN_LIMIT
+                run.press.heldDetails shouldBe mapOf("limit" to "plan_deadline_seconds", "maximum" to LATE_DEADLINE_SECONDS.toInt())
+            }
+            withClue("the floor: one inventory GET, no push, no plan-ready event") {
+                listOf(run.press.gets, run.press.pushes, run.planReady) shouldBe listOf(1, 0, 0)
+            }
+            withClue("no planning data statement after the cancelled one") { run.afterCancel.filter { !it.bookkeeping }.shouldBeEmpty() }
+        }
+    }
+
+    /** r9 §B — what one early-blocked press showed: the press, the statement's three moments, and what ran after it. */
+    private class EarlyBlocked(
+        val press: Press,
+        /** Run 1's first planning data statement: the one the hook held. */
+        first: Event,
+        val failure: Throwable?,
+        val reached: Boolean,
+        val cancelledAt: Long?,
+        val waitingSeenAt: Long,
+        val releasedAt: Long,
+        val afterCancel: List<Event>,
+        val planReady: Int,
+    ) {
+        private val deadlineAt = press.inventoryAt + TimeUnit.SECONDS.toNanos(LATE_DEADLINE_SECONDS)
+        val table: String? = TABLE.find(first.text)?.groupValues?.get(1)
+        val firstIsTemplates: Boolean = Regex("\\b${FAMILY_VERSION_TABLES.first()}\\b").containsMatchIn(first.text)
+        val cancelled: Boolean get() = cancelledAt != null
+        val cancelMillis: Long? get() = cancelledAt?.let { TimeUnit.NANOSECONDS.toMillis(it - deadlineAt) }
+        val elapsedMillis: Long get() = TimeUnit.NANOSECONDS.toMillis(press.returnedAt - press.inventoryAt)
+        val waitingBeforeCancelMillis: Long? get() = cancelledAt?.let { TimeUnit.NANOSECONDS.toMillis(it - waitingSeenAt) }
+        val releasedAfterCancelMillis: Long? get() = cancelledAt?.let { TimeUnit.NANOSECONDS.toMillis(releasedAt - it) }
+        val seenWaiting: Boolean get() = waitingSeenAt > 0 && (cancelledAt ?: Long.MIN_VALUE) > waitingSeenAt
+        val lockHeldAtCancel: Boolean get() = releasedAt > (cancelledAt ?: Long.MAX_VALUE)
+        val atTheDeadline: Boolean
+            get() = (cancelMillis ?: Long.MIN_VALUE) in -MARK_TOLERANCE_MILLIS..TimeUnit.SECONDS.toMillis(ALLOWANCE_SECONDS)
+    }
+
+    /**
+     * r9 §B — one press on the late boot whose FIRST planning data statement (run 1's) is held by the test's own lock: the
+     * hook is armed after the page's GET (which runs the same projection text for the listing) and takes
+     * `ACCESS EXCLUSIVE` on the statement's table on its own connection, then starts the `pg_stat_activity` watcher; the
+     * lock is released when the POST returned (or 30 s after the send at the latest).
+     */
+    private fun earlyBlocked(): EarlyBlocked {
+        val first = planning.firstData
+        val table = checkNotNull(TABLE.find(first.text)?.groupValues?.get(1)) { "the first read names no table: ${first.text}" }
+        val held = AtomicReference<Connection?>()
+        val failure = AtomicReference<Throwable?>()
+        val waitingSeenAt = AtomicLong(-1)
+        val releasedAt = AtomicLong(-1)
+        val hook =
+            Hook(first.text, 1) {
+                try {
+                    held.set(lockHolder(table))
+                    Thread { waitingSeenAt.set(waitingOn(table)) }.apply { isDaemon = true }.start()
+                } catch (e: java.sql.SQLException) {
+                    failure.set(e)
+                }
+            }
+
+        fun release() {
+            held.getAndSet(null)?.let { connection ->
+                releasedAt.compareAndSet(-1, System.nanoTime())
+                runCatching { connection.rollback() }
+                connection.close()
+            }
+        }
+        val root = a13Root()
+        val start = counter.get()
+        val press =
+            try {
+                press(ADMIN, listOf("name" to root), port = portLate, beforePost = { recorder.hook = hook }, release = ::release)
+            } finally {
+                recorder.hook = null
+                release()
+            }
+        val window = events.filter { it.seq > start }
+        val reached = window.firstOrNull { it.kind == Kind.STATEMENT && it.seq == hook.ranAt.get() }
+        val cancelled = window.firstOrNull { it.kind == Kind.CANCELLED && it.thread == reached?.thread && it.text == first.text }
+        val refused = window.firstOrNull { it.kind == Kind.LOG && it.text.startsWith(REFUSED_EVENT) }
+        val afterCancel =
+            cancelled
+                ?.let { c ->
+                    window.filter {
+                        it.kind == Kind.STATEMENT && it.thread == c.thread && it.seq > c.seq && it.seq < (refused?.seq ?: Long.MAX_VALUE)
+                    }
+                }.orEmpty()
+        return EarlyBlocked(
+            press = press,
+            first = first,
+            failure = failure.get(),
+            reached = reached != null,
+            cancelledAt = cancelled?.at,
+            waitingSeenAt = waitingSeenAt.get(),
+            releasedAt = releasedAt.get(),
+            afterCancel = afterCancel,
+            planReady = window.count { it.text.startsWith(PLAN_READY_EVENT) },
+        )
+    }
+
+    /** r9 — a connection of the test's own holding `ACCESS EXCLUSIVE` on [table] in an open transaction. */
+    private fun lockHolder(table: String): Connection {
+        val connection = DriverManager.getConnection(database.jdbcUrl, database.username, database.password)
+        connection.autoCommit = false
+        connection.createStatement().use { it.execute("SET lock_timeout = '2s'") }
+        connection.createStatement().use { it.execute("LOCK TABLE $table IN ACCESS EXCLUSIVE MODE") }
+        return connection
+    }
+
+    /** r9 — polls `pg_stat_activity` on its OWN connection until a backend waits on a lock reading [table]; when (nanoTime), or -1. */
+    private fun waitingOn(table: String): Long =
+        DriverManager.getConnection(database.jdbcUrl, database.username, database.password).use { connection ->
+            val until = System.nanoTime() + TimeUnit.SECONDS.toNanos(BLOCK_SEEN_SECONDS)
+            var seen = -1L
+            while (seen < 0 && System.nanoTime() < until) {
+                if (lockWaiters(connection, table) > 0) seen = System.nanoTime() else Thread.sleep(PROBE_MILLIS)
+            }
+            seen
+        }
+
+    /** The backends other than [connection]'s that wait on a lock with a query naming [table]. */
+    private fun lockWaiters(
+        connection: Connection,
+        table: String,
+    ): Int =
+        connection
+            .prepareStatement(
+                "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND state = 'active' " +
+                    "AND pid <> pg_backend_pid() AND query ~ ?",
+            ).use { statement ->
+                statement.setString(1, "\\m$table\\M")
+                statement.executeQuery().use { if (it.next()) it.getInt(1) else 0 }
+            }
+
     // ------------------------------------------------------------------ A13's machinery
 
     /** What run 1 found: the result block, the plan-ready line, B and its table, both statement lists, B's occurrence. */
@@ -436,6 +650,8 @@ class PromotionSenderIntegrationTest {
         val planningTexts: Set<String>,
         val afterTexts: Set<String>,
         val earlierOnTable: List<Event>,
+        /** r9 — the planning list's FIRST data statement: the first grouped projection read (the template family's). */
+        val firstData: Event,
     )
 
     /** One run 2: its block, the floor, whether B was reached, the statements after B, and the measured times. */
@@ -482,6 +698,7 @@ class PromotionSenderIntegrationTest {
             planningTexts = planningList.filter { !it.bookkeeping }.map { it.text }.toSet(),
             afterTexts = afterList.filter { !it.bookkeeping }.map { it.text }.toSet(),
             earlierOnTable = earlier,
+            firstData = planningList.first { !it.bookkeeping },
         )
     }
 
@@ -580,6 +797,9 @@ class PromotionSenderIntegrationTest {
         val returnedAt: Long,
         /** When the stub answered the press's inventory GET: the press's deadline opens right after it. */
         val inventoryAt: Long,
+        /** r9 — the refusal the session HELD for the redirect (code, details), read before the redirect took it; null for a run. */
+        val heldCode: String? = null,
+        val heldDetails: Map<*, *>? = null,
     )
 
     /**
@@ -592,10 +812,13 @@ class PromotionSenderIntegrationTest {
         user: User,
         form: List<Pair<String, String>>,
         port: Int = portSource,
+        /** r9 — runs after the page's GET and before the POST (a hook armed here sees the press's statements only). */
+        beforePost: () -> Unit = {},
         release: () -> Unit = {},
     ): Press {
         val jwt = E2eSession.jwt(JWT_SECRET, user.id, user.email, workspace = WORKSPACE)
         page(port, jwt, "/promotion", emptyList())
+        beforePost()
         val gets = stub.gets.get()
         val pushes = stub.pushes.size
         val body = form.joinToString("&") { (k, v) -> "$k=" + URLEncoder.encode(v, StandardCharsets.UTF_8) }
@@ -626,12 +849,38 @@ class PromotionSenderIntegrationTest {
         withClue("the press answers a redirect: ${response.body()}") { response.statusCode() shouldBe HTTP_FOUND }
         val location = response.headers().firstValue("Location").orElse("")
         val servlet = response.headers().allValues("Set-Cookie").map { it.substringBefore(';') }
+        val held = heldRefusal(checkNotNull(if (port == portLate) late else source), servlet)
         val html = page(port, jwt, location, servlet)
         val marker = html.indexOf("data-promotion-result")
         withClue("the press's own session reads the result block ($location)") { marker shouldNotBe -1 }
         val start = html.lastIndexOf("<section", marker)
         val block = html.substring(start, html.indexOf("</section>", start) + "</section>".length)
-        return Press(location, block, pressGets, pressPushes, sentAt, returnedAt, inventoryAt)
+        return Press(location, block, pressGets, pressPushes, sentAt, returnedAt, inventoryAt, held?.first, held?.second)
+    }
+
+    /**
+     * r9 — the refusal `PromotionRunFlash` held in the servlet session named by [cookies] (Tomcat's in-memory session),
+     * read by reflection before the redirect's page load takes it (`PromotionTreeWalkE2eTest.heldTree`'s way): its code
+     * and its `details`, which the page does not render. Null when the session holds a run or nothing.
+     */
+    private fun heldRefusal(
+        context: ConfigurableApplicationContext,
+        cookies: List<String>,
+    ): Pair<String, Map<*, *>>? {
+        val server = context.javaClass.getMethod("getWebServer").invoke(context)
+        val tomcat = server.javaClass.getMethod("getTomcat").invoke(server)
+        val host = tomcat.javaClass.getMethod("getHost").invoke(tomcat)
+        val web = checkNotNull((host.javaClass.getMethod("findChildren").invoke(host) as Array<*>).single())
+        val manager = web.javaClass.getMethod("getManager").invoke(web)
+        val session =
+            cookies.firstNotNullOfOrNull { cookie ->
+                manager.javaClass.getMethod("findSession", String::class.java).invoke(manager, cookie.substringAfter('='))
+            } ?: return null
+        val http = session.javaClass.getMethod("getSession").invoke(session)
+        val entry = http.javaClass.getMethod("getAttribute", String::class.java).invoke(http, FLASH_KEY) ?: return null
+        val content = entry.javaClass.getMethod("getContent").invoke(entry)
+        val details = runCatching { content.javaClass.getMethod("getDetails").invoke(content) as Map<*, *> }.getOrNull() ?: return null
+        return content.javaClass.getMethod("getCode").invoke(content) as String to details
     }
 
     /**
@@ -949,6 +1198,26 @@ class PromotionSenderIntegrationTest {
             authoringEnabled = authoring,
         )
 
+    /** r9 §A — step-capable inventories the client must refuse: the older lists, a level, and incomplete stored releases. */
+    private val incompleteInventories: List<Pair<String, String>> =
+        listOf(
+            "level 1, no stored_releases" to stepCapable(1, ""),
+            "level 2, a null family list" to
+                stepCapable(
+                    2,
+                    ""","stored_releases":{"templates":[],"parameter_sets":[],"pipelines":null,"visualizations":[],""" +
+                        """"dashboards":[]}""",
+                ),
+        )
+
+    private fun stepCapable(
+        level: Int,
+        storedReleases: String,
+    ): String =
+        """{"schema_version":1,"correlation_id":"stub","data":{"deployment":"r9","authoring_enabled":false,""" +
+            """"workspace":"$WORKSPACE","pipelines":[],"templates":[],"datasources":["$DATASOURCE"],"promotion_steps":$level""" +
+            """$storedReleases}}"""
+
     /** An older target: the inventory without `promotion_steps` and `stored_releases`. */
     private fun withoutSteps(): String =
         """{"schema_version":1,"correlation_id":"stub","data":{"deployment":"pre-523","authoring_enabled":false,""" +
@@ -978,7 +1247,7 @@ class PromotionSenderIntegrationTest {
     // ------------------------------------------------------------------ the recorder, the capture and the stub
 
     /** What the one counter stamps. */
-    enum class Kind { STATEMENT, BEGIN, END, INVENTORY, LOG }
+    enum class Kind { STATEMENT, BEGIN, END, INVENTORY, LOG, CANCELLED }
 
     /** One stamped event: its number from the ONE counter, its kind, its thread, its connection (a checkout) and its text. */
     class Event(
@@ -987,6 +1256,8 @@ class PromotionSenderIntegrationTest {
         val thread: Long,
         val connection: Int,
         val text: String,
+        /** r9 — when it was stamped (`System.nanoTime`, this JVM's: the booted servers run in it). */
+        val at: Long = System.nanoTime(),
     ) {
         /** The bounded reader's own statements (`StatementCeiling`): they read no table, and are never B. */
         val bookkeeping: Boolean get() = kind == Kind.STATEMENT && text in BOOKKEEPING
@@ -1082,7 +1353,13 @@ class PromotionSenderIntegrationTest {
                         val text = (args?.firstOrNull() as? String) ?: prepared.orEmpty()
                         val event = stamp(Kind.STATEMENT, id, text)
                         armed(event)
-                        call(target, method, args)
+                        try {
+                            call(target, method, args)
+                        } catch (e: java.sql.SQLException) {
+                            // r9 — a statement the database cancelled at its timeout (SQLSTATE 57014), stamped when it ended.
+                            if (e.sqlState == QUERY_CANCELED) stamp(Kind.CANCELLED, id, text)
+                            throw e
+                        }
                     }
 
                     else -> {
@@ -1216,6 +1493,15 @@ class PromotionSenderIntegrationTest {
         private const val HOLD_BOUND_SECONDS = 30L
         private const val CLIENT_WAIT_SECONDS = 40L
         private const val LOG_CUT = 400
+        private const val QUERY_CANCELED = "57014"
+        private const val FLASH_KEY = "dp.promotion.run.flash"
+        private const val TARGET_UNREACHABLE = "pipeline.promotion.target_unreachable"
+        private const val PLAN_LIMIT = "pipeline.promotion.plan_limit_exceeded"
+        private const val BLOCK_SEEN_SECONDS = 10L
+        private const val PROBE_MILLIS = 20L
+
+        /** r9 — the cancelled statement may end up to this long before the test's deadline mark (clock reads differ). */
+        private const val MARK_TOLERANCE_MILLIS = 50L
 
         private val ARMS = listOf("templates", "parameter_sets", "pipelines", "visualizations", "dashboards")
         private val FAMILY_WORDS = listOf("template", "parameter_set", "pipeline", "visualization", "dashboard")

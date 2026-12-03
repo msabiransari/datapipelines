@@ -2192,6 +2192,110 @@ class PromotionTreeWalkE2eTest {
         )
     }
 
+    // ------------------------------------------------------------------ r9 §C: a step that fails on the SOURCE
+
+    /**
+     * #523 r9 §C (D2, R5–R6) — a planned step whose body cannot be built on the SOURCE once the run started is the run's
+     * stopped step, `source_failed`, and never a refusal that loses what was applied. Three ordered steps: the template
+     * `first.sql` (rank 1), the pipeline `a_gone` (its one RELEASED version, pinned by nothing) and the pipeline
+     * `b_reader`, which pins `first.sql` at 1. The relay HOLDS the first step's answer (the receiver has saved it); while
+     * it is held, `a_gone`'s release 1 is DISCARDED on dev through the supported discard verb and read back DISCARDED;
+     * then the answer is released. The held run and the rendered page show exactly: applied `first.sql` 1; stopped
+     * `a_gone` 1, `source_failed`, the pipeline family's not-found code and the no-request sentence; not attempted
+     * `b_reader` 1 — and the relay saw ONE push. The next press of `b_reader` (still promotable) reads a fresh inventory,
+     * plans against the first save and sends `b_reader` alone, its `pins` row naming `first.sql` at 1, never resending it.
+     */
+    @Test
+    @Order(196)
+    fun `r9 C - a later step discarded on the source while the first answer is held - stopped source_failed, then sent alone`() {
+        val root = "test/w523/r9c"
+        val first = "$root/first.sql"
+        val gone = "$root/a_gone"
+        val reader = "$root/b_reader"
+        fixtures.template(portDev, first)
+        val goneId = fixtures.pipeline(portDev, devJdbc, gone)
+        fixtures.pipeline(portDev, devJdbc, reader, listOf(fixtures.reader(DATASOURCE, first, 1)))
+        var discarded = ""
+        val pressed =
+            pagePressChangingDevAfterFirstStep(listOf("template" to first, "name" to gone, "name" to reader)) {
+                chain.discardOn(portDev, devJdbc, gone, 1)
+                discarded = devJdbc.scalar("SELECT status FROM pipeline_versions WHERE pipeline_id = '$goneId' AND version = 1")
+            }
+        val tree = checkNotNull(pressed.tree) { "the session held no run: ${pressed.block}" }
+        val stopped = tree["stopped"] as Map<*, *>
+        val sourceError = stopped["source_error"] as? Map<*, *>
+        val firstOnUat = fixtures.storedRow(fixtures.inventory(portUat, UAT_KEY), "templates", first)
+        val page = unescape(pressed.block)
+        val next = press(pipelines = listOf(reader))
+        val nextEntry = next.pushes.singleOrNull()?.let { entries(it).single() }
+        println("event=r9c.tree $tree\nevent=r9c.next ${next.sent} pins=${nextEntry?.path("pins")}")
+
+        assertAll(
+            { assertEquals("DISCARDED", discarded, "the discard completed before the answer was released") },
+            { assertEquals("stopped", tree["state"]) },
+            { assertEquals(listOf(3, 3, 1, 2), numbers(tree), "planned steps, releases, applied, remaining") },
+            { assertEquals(listOf(first), appliedObjects(tree).map { it["name"] }, "applied: first.sql") },
+            { assertEquals(listOf(Triple(first, 1, "added")), outcomes(tree), "first.sql 1 added") },
+            { assertEquals(listOf("pipeline", "source_failed"), listOf(stopped["family"], stopped["kind"]), "stopped: $stopped") },
+            {
+                val objects = (stopped["objects"] as List<*>).map { it as Map<*, *> }.map { listOf(it["id"], it["name"], it["versions"]) }
+                assertEquals(listOf(listOf(goneId, gone, listOf(1))), objects, "a_gone at 1")
+            },
+            { assertEquals(PIPELINE_NOT_FOUND, sourceError?.get("code"), "the pipeline family's not-found: $sourceError") },
+            { assertTrue((sourceError?.get("message") as? String).orEmpty().contains("$gone@1"), "the message names the release") },
+            { assertFalse(stopped.containsKey("refusal") || stopped.containsKey("reason"), "no remote member: $stopped") },
+            { assertEquals(listOf(listOf(reader)), notAttempted(tree), "b_reader not attempted") },
+            {
+                val pushed = pressed.recorded.filter { it.isPush }.map(::sentOf)
+                assertEquals(listOf(Sent("template", listOf(first to 1))), pushed, "ONE push: none for a_gone or b_reader")
+            },
+            { assertEquals(1, firstOnUat?.path("newest_version")?.asInt(), "uat kept first.sql 1: $firstOnUat") },
+            { listOf("""data-kind="source_failed"""", "<code>$PIPELINE_NOT_FOUND</code>").forEach { pressed.block shouldContain it } },
+            { page shouldContain SOURCE_FAILED_LINE },
+            {
+                val blocks = STEP_BLOCK.findAll(pressed.block).map { it.groupValues[1] }.toList()
+                assertEquals(listOf("applied", "stopped", "not-attempted"), blocks, "the page's three step blocks")
+            },
+            { assertEquals(listOf(first, gone, reader), PATH.findAll(page).map { it.groupValues[1] }.toList(), "the steps' objects") },
+            { assertEquals(1, next.inventoryReads, "the next press read a fresh inventory") },
+            { assertEquals("completed", next.tree["state"]) },
+            { assertEquals(listOf(Sent("pipeline", listOf(reader to 1))), next.sent, "b_reader alone, first.sql not resent") },
+            {
+                val pin = nextEntry?.path("pins")?.singleOrNull()
+                val named = listOf(pin?.path("family")?.asText(), pin?.path("id")?.asText(), pin?.path("version")?.asInt())
+                assertEquals(listOf("template", first, 1), named, "b_reader's pins row: first.sql at 1")
+            },
+        )
+    }
+
+    /**
+     * r9 §C — a PAGE press of [form] whose FIRST step's answer the relay holds (the receiver has answered) while [between]
+     * changes dev; the press must still be running when [between] ends; then released. The latch is released in a
+     * `finally` and awaited at most 30 s.
+     */
+    private fun pagePressChangingDevAfterFirstStep(
+        form: List<Pair<String, String>>,
+        between: () -> Unit,
+    ): PagePress {
+        val release = CountDownLatch(1)
+        val held = CountDownLatch(1)
+        relay.held = held
+        relay.hold = release
+        try {
+            val running = CompletableFuture.supplyAsync { pagePress(form) }
+            check(held.await(HOLD_BOUND_SECONDS, TimeUnit.SECONDS)) { "the first step's answer never reached the relay" }
+            relay.hold = null
+            between()
+            check(!running.isDone) { "the press answered before the held answer was released" }
+            release.countDown()
+            return running.get(HOLD_BOUND_SECONDS, TimeUnit.SECONDS)
+        } finally {
+            relay.hold = null
+            relay.held = null
+            release.countDown()
+        }
+    }
+
     /** The pipeline [name] released on dev at 1 and pressed: uat serves it at 1. Its id. */
     private fun servedOnUat(name: String): String {
         val id = fixtures.pipeline(portDev, devJdbc, name, fixtures.calculator("2026-06-13"))
@@ -3086,6 +3190,17 @@ class PromotionTreeWalkE2eTest {
 
         /** `PromotionRunFlash.SESSION_KEY`: where the servlet session holds a press's run for its redirect. */
         private const val FLASH_KEY = "dp.promotion.run.flash"
+
+        /** r9 §C — the family not-found of a planned pipeline release the source no longer holds as RELEASED. */
+        private const val PIPELINE_NOT_FOUND = "pipeline.execution.not_found"
+
+        /** r9 §C — the stopped block's first line for a `source_failed` step (`PromotionResultView.SOURCE_FAILED`). */
+        private const val SOURCE_FAILED_LINE =
+            "This step was not sent: this server could not read one of its planned releases, which may have been discarded " +
+                "since the plan was made. No request for this step reached the target. Press Promote again to plan from the " +
+                "target as it is now."
+        private val STEP_BLOCK = Regex("""data-promotion-step="([a-z-]+)"""")
+        private val PATH = Regex("""<span class="app-path">([^<]*)</span>""")
 
         /** R6's two sentences of an unknown step (`PromotionMessages.UNKNOWN`, `UNKNOWN_EXTRA`), as the page renders them. */
         private const val R6_UNKNOWN = "unknown: the target may or may not have saved it; press Promote again"
