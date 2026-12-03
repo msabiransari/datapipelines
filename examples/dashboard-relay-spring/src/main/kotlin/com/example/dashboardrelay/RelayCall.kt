@@ -321,7 +321,8 @@ class RelayCall(
      * The release's measurement (R18). After a cut or a departure the channel fails its pending writes as it closes;
      * this waits for them, bounded. Writes still pending when the bound runs out are disposed of: the browser's
      * connection is closed (the cut's action, unless this answer already closed it) and the channel is waited for once
-     * more, with the same bound. After this answer's own cut there is no second close and no second wait. Returns what is still held, read from the relay's own count: 0 when every write settled.
+     * more, with the same bound. After this answer's own cut there is no second close and no second wait. Returns what
+     * is still held, read from the relay's own count: 0 when every write settled.
      */
     override suspend fun settleWrites(): Long {
         // After this answer's own cut the one bounded wait decides: a second close would dispose of nothing new (L9).
