@@ -474,6 +474,56 @@ class PromotionServiceTest {
         }
     }
 
+    /**
+     * #791 §B on the wire, restored from the base's two cases (r8 D45, base lines 28 and 46): with the reader a step whose
+     * entries have no lake row serializes `lake_references` as an EMPTY ARRAY; built without the reader the member is
+     * absent from the serialized step, so an older receiver reads exactly the bytes it read before.
+     */
+    @Test
+    fun `#791 lake_references is an empty array with the reader and no row, and no key at all without the reader`() {
+        stubOnePipeline()
+        val index = mockk<co.datapipelines.application.lake.LakeReferenceIndexRepository>()
+        every { index.references(any()) } returns emptyList()
+        val withReader =
+            PromotionService(
+                client = client,
+                promotionProperties = PromotionProperties(target = PromotionProperties.Target("https://uat.example", "dpk_x.y")),
+                deploymentName = "dev",
+                views = views,
+                storedReleases = stored,
+                sourceReads =
+                    PromotionSourceReads(
+                        stored,
+                        walk,
+                        pipelines,
+                        templates,
+                        sets,
+                        visualizations,
+                        dashboards,
+                        StatementCeiling.NONE,
+                    ),
+                payloads = payloads,
+                lakeReferences = PromotionLakeReferences(index),
+                runIds = { "run-1" },
+            )
+        val mapper =
+            co.datapipelines.pipeline.PipelineJson
+                .objectMapper()
+
+        fun sentBy(promotion: PromotionService): com.fasterxml.jackson.databind.JsonNode {
+            val sent = slot<PromotionWire.Batch>()
+            every { client.push(capture(sent)) } answers { appliedFor(firstArg()) }
+            promotion.promote(workspace, "acme", actor, false, emptyList(), emptyList(), listOf("acme/p"), emptyList(), emptyList())
+            return mapper.readTree(mapper.writeValueAsString(sent.captured))
+        }
+
+        val read = sentBy(withReader)
+        read.has("lake_references") shouldBe true
+        read.get("lake_references").isArray shouldBe true
+        read.get("lake_references").size() shouldBe 0
+        sentBy(service).has("lake_references") shouldBe false
+    }
+
     /** One RESOLVED, RELEASED pipeline root with no edge: a plan of one release. */
     private val pipelineId: UUID = UUID.randomUUID()
 
