@@ -948,6 +948,12 @@ class PromotionStepReceiveIntegrationTest {
             status shouldBe 409
             answer["error"]["code"].asText() shouldBe TARGET_CHANGED
         }
+        // r8 D44: the details the code's row names - the object (family, id) and the release that was gone.
+        withClue("target_changed names the object and the release that was gone: $answer") {
+            answer["error"]["details"]["object"]["family"].asText() shouldBe "pipeline"
+            answer["error"]["details"]["object"]["id"].asText() shouldBe id
+            answer["error"]["details"]["version"].asInt() shouldBe 1
+        }
         withClue("no row was written") { stored(id) shouldBe false }
         acceptedRows() shouldBe auditBefore
     }
