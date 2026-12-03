@@ -4,7 +4,15 @@ import co.datapipelines.dependencies.FamilyKey
 import co.datapipelines.pipeline.PipelineRepository
 import co.datapipelines.pipeline.PipelineVersionDetail
 import co.datapipelines.pipeline.PipelineVersionStatus
+import co.datapipelines.pipeline.TemplateType
+import co.datapipelines.templates.ContractColumn
+import co.datapipelines.templates.ScriptContract
+import co.datapipelines.templates.ScriptInput
+import co.datapipelines.templates.ScriptMode
+import co.datapipelines.templates.ScriptOutput
+import co.datapipelines.templates.Template
 import co.datapipelines.templates.TemplateRepository
+import co.datapipelines.typesystem.LogicalType
 import co.datapipelines.web.parameters.ParameterSetPromotion
 import co.datapipelines.web.visualizations.DashboardPromotion
 import co.datapipelines.web.visualizations.VisualizationPromotion
@@ -52,6 +60,52 @@ class PromotionStepPayloadsTest {
         recordedEntry["caller_output"][0]["type"].asText() shouldBe "DATE"
         bareEntry["version"].asInt() shouldBe 1
         bareEntry.has("caller_output") shouldBe false
+    }
+
+    /**
+     * 7b §A.3(4) (r8 D45, base line 27): a script template's entry is built field by field, so its contract, invariants
+     * and tests ride only because the builder sets them — and the receiver's hash guard recomputes over them.
+     */
+    @Test
+    fun `a script template's entry carries its contract, invariants and tests`() {
+        val contract =
+            ScriptContract(
+                mode = ScriptMode.ROW,
+                inputs = mapOf("orders" to ScriptInput.Table(listOf(ContractColumn("order_id", LogicalType.INTEGER)))),
+                output = ScriptOutput.Table(listOf(ContractColumn("order_id", LogicalType.INTEGER))),
+            )
+        every { templates.findVersion(workspace, "acme/xform.jsonata", 1) } returns
+            Template(
+                id = "acme/xform.jsonata",
+                version = 1,
+                dialect = null,
+                displayName = "Xform",
+                description = "",
+                body = "rows",
+                createdAt = EPOCH,
+                createdBy = UUID.randomUUID(),
+                bodyHash = "hash-xform",
+                type = TemplateType.JSONATA,
+                engine = Template.NONE_ENGINE,
+                contract = contract,
+                invariants = emptyList(),
+                tests = emptyList(),
+            )
+
+        val entry =
+            payloads.entryOf(
+                workspace,
+                FamilyKey.TEMPLATE,
+                PlannedRelease("acme/xform.jsonata", 1, "hash-xform", "acme/xform.jsonata", emptyList()),
+            )
+
+        entry["type"].asText() shouldBe "jsonata"
+        entry["engine"].asText() shouldBe "none"
+        entry.has("contract") shouldBe true
+        entry["contract"]["mode"].asText() shouldBe "row"
+        entry["contract"]["inputs"]["orders"]["kind"].asText() shouldBe "table"
+        entry["invariants"].isArray shouldBe true
+        entry["tests"].isArray shouldBe true
     }
 
     private fun stubPipeline(
