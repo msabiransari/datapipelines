@@ -63,6 +63,21 @@ class PromotionPlannerTest {
         }
     }
 
+    /**
+     * D43 (r8 D44): the sender's `target_is_authoring` as built — the code, its one `details` member `authoring_enabled`
+     * true, and the sender's own sentence (the spec tip named the target deployment and carried three members).
+     */
+    @Test
+    fun `D43 - the sender's target_is_authoring carries authoring_enabled true and the sender's own sentence`() {
+        val planner = PromotionPlanner(MAX_VERSIONS, DEADLINE_SECONDS)
+
+        val refusal = shouldThrow<ApiException> { planner.checkPosture(inventory(authoring = true)) }
+
+        refusal.code shouldBe PipelineErrorCodes.Versioning.PROMOTION_TARGET_IS_AUTHORING
+        refusal.details shouldBe mapOf("authoring_enabled" to true)
+        refusal.message shouldBe "The promotion target has authoring enabled and does not accept promoted content (versioning D7)."
+    }
+
     @Test
     fun `a lensed caller's miss is absent, and nothing about the object is read`() {
         // Not a row (its source pointer is on a draft): a lensed caller cannot tell it from an object that does not exist.
