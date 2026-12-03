@@ -87,7 +87,8 @@ class ParameterSetReleaseProvider(
     /**
      * The dialect of every template a datasource-bearing selector of [stored] pins, keyed `(id, version)`: one statement,
      * or none. #523 r12: each parameter visited, each pinned template version and each template row is one unit of
-     * [progress] (the template rows' bodies are read between two of its clock reads).
+     * [progress] (the template rows' bodies are read between two of its clock reads). #523 r16 (D69): the read takes the
+     * set itself, never a copy; its keys are counted where the read prepares them.
      */
     private fun dialectsOf(
         workspaceId: UUID,
@@ -104,7 +105,7 @@ class ParameterSetReleaseProvider(
         }
         if (wanted.isEmpty()) return emptyMap()
         val dialects = HashMap<Pair<String, Int>, String>()
-        templates.findReleaseVersions(workspaceId, wanted.toList(), progress).forEach { row ->
+        templates.findReleaseVersions(workspaceId, wanted, progress).forEach { row ->
             progress.unit()
             row.template.dialect?.let { dialects[row.template.id to row.template.version] = it.wire }
         }
@@ -126,19 +127,23 @@ class ParameterSetReleaseProvider(
                 }
             }
 
-        /** The dialect each datasource-bearing selector of [body] requires, by parameter index, from [dialects]. */
+        /**
+         * The dialect each datasource-bearing selector of [body] requires, by parameter index, from [dialects], in
+         * parameter order. #523 r16 (D69): the map is filled inside the counted pass, one unit per parameter, never
+         * copied after it.
+         */
         fun selectorDialects(
             body: ParameterSetBody,
             dialects: Map<Pair<String, Int>, String>,
             progress: ReadProgress = ReadProgress.NONE,
-        ): Map<Int, String> =
-            body.parameters
-                .withIndex()
-                .mapNotNull { (index, parameter) ->
-                    progress.unit()
-                    val source = parameter.source?.takeIf { it.datasource != null } ?: return@mapNotNull null
-                    val template = source.template ?: return@mapNotNull null
-                    dialects[template.id to template.version]?.let { index to it }
-                }.toMap()
+        ): Map<Int, String> {
+            val byIndex = LinkedHashMap<Int, String>()
+            body.parameters.forEachIndexed { index, parameter ->
+                progress.unit()
+                val template = parameter.source?.takeIf { it.datasource != null }?.template ?: return@forEachIndexed
+                dialects[template.id to template.version]?.let { byIndex[index] = it }
+            }
+            return byIndex
+        }
     }
 }

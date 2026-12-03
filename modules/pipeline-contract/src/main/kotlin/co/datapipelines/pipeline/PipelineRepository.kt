@@ -10,6 +10,7 @@ import co.datapipelines.pipeline.release.ReadProgress
 import co.datapipelines.pipeline.release.StoredReleaseRow
 import co.datapipelines.pipeline.release.StoredReleaseSql
 import co.datapipelines.pipeline.release.StoredReleaseVersion
+import co.datapipelines.pipeline.release.countedKeyArrays
 import co.datapipelines.typesystem.DatapipelinesException
 import org.springframework.dao.DuplicateKeyException
 import org.springframework.jdbc.core.RowMapper
@@ -513,7 +514,7 @@ class PipelineRepository(
               JOIN pipelines p ON p.id = v.pipeline_id
              WHERE p.workspace_id = :workspaceId AND (p.name, v.version) IN (:keys)
             """.trimIndent(),
-            mapOf("workspaceId" to workspaceId, "keys" to keys.map { (name, version) -> arrayOf<Any>(name, version) }),
+            mapOf("workspaceId" to workspaceId, "keys" to countedKeyArrays(keys, progress)),
         ) { rs, _ ->
             // #523 r12: one unit per row; the body's column read finishes as a unit, between two clock reads.
             progress.unit()

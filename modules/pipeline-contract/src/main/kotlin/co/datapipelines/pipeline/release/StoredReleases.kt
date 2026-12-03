@@ -67,6 +67,28 @@ fun interface ReadProgress {
     }
 }
 
+/**
+ * #523 r16 (D68) — the bind arrays of a batch read's `(name or id, version)` [keys], one array per key, in [keys]' order:
+ * the preparation of a read's keys, counted. One unit of [progress] for each key before its array is built, then ONE
+ * clock read ([ReadProgress.check]) after the pass, which the caller makes immediately before its statement — so an
+ * expired caller issues no statement, and a long pass (the dialect read's keys) also stops inside, every interval.
+ * With [ReadProgress.NONE] it makes no call: the same list in the same order as `keys.map`, as before. The SQL text, the
+ * bind order and the statement count are the caller's and do not change.
+ */
+fun <K : Any> countedKeyArrays(
+    keys: Collection<Pair<K, Int>>,
+    progress: ReadProgress,
+): List<Array<Any>> {
+    if (progress === ReadProgress.NONE) return keys.map { (key, version) -> arrayOf<Any>(key, version) }
+    val arrays = ArrayList<Array<Any>>(keys.size)
+    for ((key, version) in keys) {
+        progress.unit()
+        arrays.add(arrayOf<Any>(key, version))
+    }
+    progress.check()
+    return arrays
+}
+
 /** Compares two strings by their UTF-8 bytes, unsigned — the one byte order promotion uses for names and ids. */
 object Utf8Bytes : Comparator<String> {
     override fun compare(

@@ -13,6 +13,7 @@ import co.datapipelines.pipeline.release.ReadProgress
 import co.datapipelines.pipeline.release.StoredReleaseRow
 import co.datapipelines.pipeline.release.StoredReleaseSql
 import co.datapipelines.pipeline.release.StoredReleaseVersion
+import co.datapipelines.pipeline.release.countedKeyArrays
 import co.datapipelines.typesystem.DatapipelinesException
 import com.fasterxml.jackson.databind.JsonNode
 import org.springframework.dao.DuplicateKeyException
@@ -136,7 +137,7 @@ open class ArtifactRepository<B : Any>(
         if (keys.isEmpty()) return emptyList()
         return jdbc.query(
             "${sql.selectVersion} WHERE s.workspace_id = :workspaceId AND (s.name, v.version) IN (:keys)",
-            mapOf("workspaceId" to workspaceId, "keys" to keys.map { (name, version) -> arrayOf<Any>(name, version) }),
+            mapOf("workspaceId" to workspaceId, "keys" to countedKeyArrays(keys, progress)),
         ) { rs, _ -> versionOf(rs, progress) }
     }
 
@@ -157,7 +158,7 @@ open class ArtifactRepository<B : Any>(
         return jdbc.query(
             "SELECT x.*, $columns FROM (${sql.selectVersion} WHERE s.workspace_id = :workspaceId AND (s.name, v.version) IN (:keys)) x" +
                 " $lateral",
-            mapOf("workspaceId" to workspaceId, "keys" to keys.map { (name, version) -> arrayOf<Any>(name, version) }),
+            mapOf("workspaceId" to workspaceId, "keys" to countedKeyArrays(keys, progress)),
         ) { rs, _ -> versionOf(rs, progress) to extra(rs) }
     }
 

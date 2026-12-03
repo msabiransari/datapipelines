@@ -16,6 +16,7 @@ import co.datapipelines.pipeline.release.StepObject
 import co.datapipelines.pipeline.release.StoredReleaseRow
 import co.datapipelines.pipeline.release.StoredReleaseSql
 import co.datapipelines.pipeline.release.StoredReleaseVersion
+import co.datapipelines.pipeline.release.countedKeyArrays
 import co.datapipelines.typesystem.Dialect
 import org.springframework.jdbc.core.RowMapper
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
@@ -216,7 +217,7 @@ class TemplateRepository(
         if (keys.isEmpty()) return emptyList()
         return jdbc.query(
             "$SELECT_RELEASE_ROW WHERE t.workspace_id = :workspaceId AND (t.name, v.version) IN (:keys)",
-            mapOf("workspaceId" to workspaceId, "keys" to keys.map { (id, version) -> arrayOf<Any>(id, version) }),
+            mapOf("workspaceId" to workspaceId, "keys" to countedKeyArrays(keys, progress)),
         ) { rs, rowNum ->
             // #523 r12 (owner ruling 2026-12-03): one unit per row; the stored template's columns (body, imports,
             // contract, invariants, tests, citations) are read and decoded as a unit, between two clock reads.

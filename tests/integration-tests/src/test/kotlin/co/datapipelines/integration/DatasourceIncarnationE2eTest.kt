@@ -384,10 +384,15 @@ class DatasourceIncarnationE2eTest {
         )
     }
 
-    /** The provider's own batch read (§C.0) of [name], as the identity pair it carries. */
+    /**
+     * The provider's own batch read (§C.0) of [name], as the identity pair it carries. The read's three optional callbacks
+     * (#523: a name placed, the clock read before the statement, a row mapped; the promotion planner's walk passes them)
+     * are passed as their defaults, since a reflective call names every parameter.
+     */
     private fun graphRead(name: String): Pair<UUID, Long> {
-        val facts =
-            checkNotNull((ProductionInternals.call(repository, "findVisibleGraphFacts", listOf(name), WORKSPACE) as List<*>).single())
+        val noRow: () -> Unit = {}
+        val read = ProductionInternals.call(repository, "findVisibleGraphFacts", listOf(name), WORKSPACE, null, null, noRow)
+        val facts = checkNotNull((read as List<*>).single())
         return ProductionInternals.call(facts, "getIncarnationId") as UUID to ProductionInternals.call(facts, "getGeneration") as Long
     }
 

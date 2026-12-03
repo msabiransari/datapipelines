@@ -167,7 +167,7 @@ internal class DatasourceDependencyProvider(
     ): (ObjectRequest) -> DatasourceGraphFacts? =
         when (authority) {
             Authority.System -> {
-                val byName = indexed(datasources.findLiveGraphFacts(namesOf(requests, work), row = work::unit), work)
+                val byName = indexed(datasources.findLiveGraphFacts(namesOf(requests, work), name = work::unit, check = work::check, row = work::unit), work)
                 ({ request -> byName[request.address.lookupKey] })
             }
 
@@ -179,23 +179,34 @@ internal class DatasourceDependencyProvider(
                     }
                 val byWorkspace =
                     grouped.mapValues { (workspaceId, inWorkspace) ->
-                        indexed(datasources.findVisibleGraphFacts(namesOf(inWorkspace, work), workspaceId, row = work::unit), work)
+                        val rows =
+                            datasources.findVisibleGraphFacts(
+                                namesOf(inWorkspace, work),
+                                workspaceId,
+                                name = work::unit,
+                                check = work::check,
+                                row = work::unit,
+                            )
+                        indexed(rows, work)
                     }
                 ({ request -> byWorkspace[request.address.lookupScope.workspaceId]?.get(request.address.lookupKey) })
             }
         }
 
-    /** The distinct lookup names of [requests], in first-seen order, one unit per request. */
+    /**
+     * The distinct lookup names of [requests], in first-seen order, one unit per request. #523 r16 (D69): the set itself
+     * (a [LinkedHashSet] keeps the order), never a copy of it — the read counts its own pass over the names.
+     */
     private fun namesOf(
         requests: List<ObjectRequest>,
         work: WorkMeter,
-    ): List<String> {
+    ): Collection<String> {
         val names = LinkedHashSet<String>()
         requests.forEach { request ->
             work.unit()
             names.add(request.address.lookupKey)
         }
-        return names.toList()
+        return names
     }
 
     /** The rows by name, one unit per row. */
