@@ -110,6 +110,37 @@ inv=build/verification-prune/inventory.xml
 probe_kit=buildSrc/build/tmp/test/work/.gradle-test-kit
 probe_703=build/703-probes/gradle-user-home
 
+# ---- seams added in round six: appended here, so lines 17 to 111 stay as round five's reviewer read them ----
+# Both copies are logged in $CALLS (backup-copy, restore-copy <n>). BACKUP_FAIL_RC fails the backup's copy
+# before it writes. RESTORE_FAIL_TIMES=<n> (with RESTORE_FAIL_RC) fails only the first n restore copies.
+# EMPTIED_FAIL_RC fails the emptied copy's generation; RESTORE_CHECK_RC fails the restore's check against HEAD.
+cat >> "$T/seams.sh" <<'SEAMS'
+eval "$(declare -f cp | command sed '1s/^cp /vmc_cp_r5 /')"
+cp() {
+  local n
+  if [ "$#" -eq 4 ] && [ "$1" = -T ] && [ "$4" = "$VMC_PRUNE/committed.xml" ]; then
+    [ -n "${BACKUP_WRONG_BYTES:-}" ] || echo "backup-copy $*" >> "$CALLS"
+    [ -z "${BACKUP_FAIL_RC:-}" ] || return "$BACKUP_FAIL_RC"
+  elif [ "$#" -eq 3 ] && [ "$2" = "$VMC_PRUNE/committed.xml" ] && [ "$3" = "$VMC_META" ]; then
+    n=$(( $(grep -c '^restore-copy ' "$CALLS") + 1 )); echo "restore-copy $n" >> "$CALLS"
+    [ "$n" -le "${RESTORE_FAIL_TIMES:-9}" ] || { RESTORE_FAIL_RC='' vmc_cp_r5 "$@"; return; }
+  fi
+  vmc_cp_r5 "$@"
+}
+sed() {
+  if [ -n "${EMPTIED_FAIL_RC:-}" ] && [ "$#" -eq 3 ] && [ "$1" = -n ] && [ "$3" = "$VMC_PRUNE/committed.xml" ]; then
+    echo "emptied-generation" >> "$CALLS"; return "$EMPTIED_FAIL_RC"
+  fi
+  command sed "$@"
+}
+git() {
+  if [ -n "${RESTORE_CHECK_RC:-}" ] && [ "${1:-}" = diff ] && [ "${2:-}" = --quiet ]; then
+    echo "restore-check" >> "$CALLS"; return "$RESTORE_CHECK_RC"
+  fi
+  command git "$@"
+}
+SEAMS
+
 row T1 "inventory on a repository with no build/"
 fixture t1; run inventory; rc=$?
 check "exit 0" '[ $rc -eq 0 ]'
@@ -423,14 +454,79 @@ done
 check "inventory, the final stop fails: no inventory and no pending file, the committed bytes back" 'CO="$T/t20-final-inventory/co"; ORIG="$T/t20-final-inventory/orig.xml"; same && gone "$inv" && gone "$inv.part"'
 fixture t20-restore; prior; GRADLE_FAIL_AT=3 GRADLE_FAIL_RC=7 RESTORE_FAIL_RC=4 run inventory; rc=$?
 check "inventory, Gradle 7 then the restore fails: exit 7, no inventory, no pending file" '[ $rc -eq 7 ] && gone "$inv" && gone "$inv.part"'
-check "… RESTORE FAILED said, the restore reported as a later failure" 'grep -q "RESTORE FAILED" "$T/err" && grep -q "the restore of the committed gradle/verification-metadata.xml also failed (exit 1)" "$T/err"'
+check "… RESTORE FAILED said, the restore reported as a later failure with ITS status 4" 'grep -q "RESTORE FAILED" "$T/err" && grep -q "the restore of the committed gradle/verification-metadata.xml also failed (exit 4); the exit stays that of the first failure (writer pass 3 of 4 (-Poracle))$" "$T/err"'
 fixture t20-restore-first; prior; RESTORE_FAIL_RC=4 run inventory; rc=$?
-check "inventory, only the restore fails: exit 1, no inventory published, no pending file" '[ $rc -eq 1 ] && gone "$inv" && gone "$inv.part"'
-check "… the restore named as the first failure" 'grep -q "the restore of the committed gradle/verification-metadata.xml failed with exit 1$" "$T/err"'
+check "inventory, only the restore fails: exit 4 (its own), no inventory published, no pending file" '[ $rc -eq 4 ] && gone "$inv" && gone "$inv.part"'
+check "… the restore named as the first failure, with 4" 'grep -q "the restore of the committed gradle/verification-metadata.xml failed with exit 4$" "$T/err"'
 fixture t20-drift; prior; TOUCH_LOCKFILE=1 run inventory; rc=$?
 check "the real lockfile drift is still 3 (an outcome, not a step status), no inventory" '[ $rc -eq 3 ] && grep -q "the writer changed more than" "$T/err" && ! grep -q "failed with exit" "$T/err" && gone "$inv" && same'
 fixture t20-ok; prior; run inventory; rc=$?
 check "success after an earlier inventory: exit 0, this writer's output replaces it, no pending file, stderr silent" '[ $rc -eq 0 ] && cmp -s "$CO/$inv" "$FX/after-4.xml" && ! prior_kept && gone "$inv.part" && [ ! -s "$T/err" ]'
 
-echo "verification-metadata-cold self-test: script=$SUT rows=23 checks=$CHECKS failures=$FAILS"
+# ---- rows added in round six ----
+trace() { cut -d" " -f1 "$CALLS" | tr "\n" " "; }
+restore_line='verification-metadata-cold: RESTORE FAILED. Run: git restore --source=HEAD --worktree -- gradle/verification-metadata.xml'
+said() { grep -c -x -F "$restore_line" "$T/err"; }
+recover() { gitq "$CO" restore --source=HEAD --worktree -- gradle/verification-metadata.xml; }   # the command of $restore_line
+bk='the backup of gradle/verification-metadata.xml'; rs='the restore of the committed gradle/verification-metadata.xml'
+reserved='a status this script reserves for its own outcomes: exit 1'
+
+row T21 "a failed copy, generation or restore check hands the recorder ITS status"
+fixture t21-backup-7; prior; BACKUP_FAIL_RC=7 run inventory; rc=$?
+check "the backup copy exits 7: the script exits 7" '[ $rc -eq 7 ]'
+check "… stderr names the step and 7" 'grep -q "^verification-metadata-cold: $bk failed with exit 7$" "$T/err" && grep -q "no backup of" "$T/err"'
+check "… working XML untouched, tree clean, no inventory (the earlier one included), no pending file" 'same && clean_tree && gone "$inv" && gone "$inv.part"'
+check "… calls: the lock, the backup copy, nothing else" '[ "$(trace)" = "lock backup-copy " ]'
+fixture t21-backup-75; prior; BACKUP_FAIL_RC=75 run inventory; rc=$?
+check "the backup copy exits 75 (reserved): the script exits 1" '[ $rc -eq 1 ]'
+check "… stderr names the step and its own 75" 'grep -q "^verification-metadata-cold: $bk failed with exit 75, $reserved$" "$T/err"'
+check "… working XML untouched, no inventory, no pending file, nothing after the backup copy" 'same && clean_tree && gone "$inv" && gone "$inv.part" && [ "$(trace)" = "lock backup-copy " ]'
+fixture t21-emptied-7; prior; EMPTIED_FAIL_RC=7 run inventory; rc=$?
+check "the emptied copy's generation exits 7: the script exits 7" '[ $rc -eq 7 ]'
+check "… stderr names the step and 7" 'grep -q "^verification-metadata-cold: the emptied copy failed with exit 7$" "$T/err"'
+check "… working XML untouched, no inventory, no pending file; calls end at the generation" 'same && clean_tree && gone "$inv" && gone "$inv.part" && [ "$(trace)" = "lock backup-copy emptied-generation " ]'
+fixture t21-emptied-2; prior; EMPTIED_FAIL_RC=2 run inventory; rc=$?
+check "the generation exits 2 (reserved): the script exits 1, stderr names 2" '[ $rc -eq 1 ] && grep -q "^verification-metadata-cold: the emptied copy failed with exit 2, $reserved$" "$T/err" && same && gone "$inv" && gone "$inv.part"'
+
+full='lock backup-copy stop gradle gradle gradle gradle restore-copy stop restore-copy '
+fixture t21-retry-4; prior; RESTORE_FAIL_RC=4 RESTORE_FAIL_TIMES=1 run inventory; rc=$?
+check "the first restore copy exits 4, the retry at exit succeeds: the script exits 4" '[ $rc -eq 4 ]'
+check "… stderr names the step and 4; RESTORE FAILED said once" 'grep -q "^verification-metadata-cold: $rs failed with exit 4$" "$T/err" && [ "$(said)" = 1 ]'
+check "… the committed bytes ARE back, tree clean, no inventory, no pending file, the home removed" 'same && clean_tree && gone "$inv" && gone "$inv.part" && gone build/verification-cold'
+check "… calls in order: four passes, the failed copy, the final stop, the retry" '[ "$(trace)" = "$full" ]'
+check "… the printed command changes nothing when the file is already back" 'recover && same && clean_tree'
+fixture t21-retry-75; prior; RESTORE_FAIL_RC=75 RESTORE_FAIL_TIMES=1 run inventory; rc=$?
+check "the first restore copy exits 75 (reserved), the retry succeeds: the script exits 1" '[ $rc -eq 1 ]'
+check "… stderr names the step and its own 75; bytes back; no inventory, no pending file" 'grep -q "^verification-metadata-cold: $rs failed with exit 75, $reserved$" "$T/err" && same && clean_tree && gone "$inv" && gone "$inv.part" && [ "$(trace)" = "$full" ]'
+fixture t21-check-6; prior; RESTORE_CHECK_RC=6 run inventory; rc=$?
+check "the restore's check against HEAD exits 6 on both attempts: the script exits 6" '[ $rc -eq 6 ]'
+check "… stderr names the step and 6; RESTORE FAILED said by both attempts; no inventory, no pending file" 'grep -q "^verification-metadata-cold: $rs failed with exit 6$" "$T/err" && [ "$(said)" = 2 ] && gone "$inv" && gone "$inv.part"'
+check "… calls: copy, check, the final stop, copy, check" '[ "$(trace)" = "lock backup-copy stop gradle gradle gradle gradle restore-copy restore-check stop restore-copy restore-check " ]'
+
+fixture t21-later-75; prior; GRADLE_FAIL_AT=3 GRADLE_FAIL_RC=7 RESTORE_FAIL_RC=75 RESTORE_FAIL_TIMES=1 run inventory; rc=$?
+check "Gradle 7, then the first restore copy 75, the retry succeeds: exit 7 (the first failure decides)" '[ $rc -eq 7 ]'
+check "… the later failure carries its own 75; one 'failed with exit' line; bytes back; no inventory, no pending file" 'grep -q "^verification-metadata-cold: $rs also failed (exit 75); the exit stays that of the first failure (writer pass 3 of 4 (-Poracle))$" "$T/err" && [ "$(grep -c "failed with exit" "$T/err")" = 1 ] && same && clean_tree && gone "$inv" && gone "$inv.part"'
+check "… calls in order: three passes, the failed copy, the final stop, the retry" '[ "$(trace)" = "lock backup-copy stop gradle gradle gradle restore-copy stop restore-copy " ]'
+
+row T22 "the restore fails on every attempt: the working file is NOT back, and stderr says how to put it back"
+fixture t22-first; prior; RESTORE_FAIL_RC=4 run inventory; rc=$?
+check "only the restore fails, both attempts: exit 4, the step named with 4" '[ $rc -eq 4 ] && grep -q "^verification-metadata-cold: $rs failed with exit 4$" "$T/err"'
+check "… RESTORE FAILED and the command, once per attempt" '[ "$(said)" = 2 ]'
+check "… the working file is the writer's output, not the committed bytes" '! same && cmp -s "$CO/gradle/verification-metadata.xml" "$FX/after-4.xml"'
+check "… neither a published nor a pending inventory (the earlier one included); the home removed" 'gone "$inv" && gone "$inv.part" && gone build/verification-cold'
+check "… calls in order" '[ "$(trace)" = "$full" ]'
+check "… the next inventory refuses the tree with 2 and changes nothing" '{ run inventory; [ $? -eq 2 ]; } && ! same'
+check "… the printed command puts the committed bytes back, tree clean" 'recover && same && clean_tree'
+run; check "… the usage text carries that same line, word for word" 'grep -q -F "$restore_line" "$T/err"'
+fixture t22-later; prior; GRADLE_FAIL_AT=3 GRADLE_FAIL_RC=7 RESTORE_FAIL_RC=4 run inventory; rc=$?
+check "Gradle 7, then the restore fails on both attempts: exit 7" '[ $rc -eq 7 ]'
+check "… the restore reported with its own 4, RESTORE FAILED twice" 'grep -q "^verification-metadata-cold: $rs also failed (exit 4); the exit stays that of the first failure (writer pass 3 of 4 (-Poracle))$" "$T/err" && [ "$(said)" = 2 ]'
+check "… the working file is what pass 3 left; no inventory, no pending file; the printed command restores it" '! same && cmp -s "$CO/gradle/verification-metadata.xml" "$FX/after-3.xml" && gone "$inv" && gone "$inv.part" && recover && same && clean_tree'
+fixture t22-signal; prior; SIGNAL=TERM SIGNAL_AT=2 RESTORE_FAIL_RC=4 run inventory; rc=$?
+check "SIGTERM during pass 2 and the restore at exit fails: exit 143, RESTORE FAILED once, no step line" '[ $rc -eq 143 ] && [ "$(said)" = 1 ] && ! grep -q "failed with exit\|also failed" "$T/err"'
+check "… the working file is not back; no inventory, no pending file; the printed command restores it" '! same && gone "$inv" && gone "$inv.part" && recover && same && clean_tree'
+fixture t22-drift; prior; TOUCH_LOCKFILE=1 RESTORE_FAIL_RC=4 run inventory; rc=$?
+check "lockfile drift and the restore fails: exit 3, the restore reported with its own 4" '[ $rc -eq 3 ] && grep -q "^verification-metadata-cold: $rs also failed (exit 4); the exit stays that of the first failure (the lockfile check)$" "$T/err" && [ "$(said)" = 2 ] && ! same && gone "$inv" && gone "$inv.part"'
+
+echo "verification-metadata-cold self-test: script=$SUT rows=25 checks=$CHECKS failures=$FAILS"
 [ "$FAILS" -eq 0 ]

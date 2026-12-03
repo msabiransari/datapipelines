@@ -8,7 +8,8 @@
 #                                                       four passes, saves their output as
 #                                                       build/verification-prune/inventory.xml and puts the
 #                                                       committed file back on every exit and every signal
-#                                                       a shell can catch
+#                                                       a shell can catch, unless putting it back fails
+#                                                       (RESTORE FAILED, below)
 #   ./scripts/verification-metadata-cold.sh replay      a prune, step 5: the strict replay of the file in the
 #                                                       tree on a new empty home and cold TestKit caches
 #
@@ -31,15 +32,31 @@
 #        that is not clean. An earlier run's inventory.xml is as it was.
 #   75   the verification lock refused (busy, or the box is below its memory floor): nothing was
 #        touched, an earlier inventory.xml included. Wait and run it again.
-#   3    inventory: the writer changed a lockfile. The committed file is back; no inventory.xml.
-#   129 130 131 141 143   inventory: a HUP, INT, QUIT, PIPE or TERM reached this script. The committed
-#        file is back (a second signal cannot cut that short); no inventory.xml and no pending file.
+#   3    inventory: the writer changed a lockfile. No inventory.xml.
+#   129 130 131 141 143   inventory: a HUP, INT, QUIT, PIPE or TERM reached this script (a second
+#        signal cannot cut the restore short). No inventory.xml and no pending file.
 #   any other value: a step failed after the run was admitted. stderr names the FIRST failing step
-#        and its exit. The script exits with that step's status, or with 1 when the status is one
-#        of the values above (so 2, 75, 3 and the signal values only ever mean what this list says).
-#        A later failure (the restore, a cleanup) is reported too and never replaces the first.
-#        inventory: the committed file is back; no inventory.xml (an earlier run's included) and no
-#        pending file.
+#        and its exit: the exit of the command that failed in it (for example a copy, the backup's
+#        comparison, a Gradle call, the daemon helper, the restore's check against HEAD), or 1 when
+#        one of the script's own checks failed (the emptied copy's shape, a replay row's witness,
+#        the recount, a file the replay changed, a path that became a link). The script exits with
+#        that status, or with 1 when it is one of the values above (so 2, 75, 3 and the signal
+#        values only ever mean what this list says). A later failure (the restore, a cleanup) is
+#        reported too, with its own exit, and never replaces the first. inventory: no inventory.xml
+#        (an earlier run's included) and no pending file.
+# The committed file, in inventory: after 3, a signal value or a failed step it is back, UNLESS
+#   stderr carries this line:
+#     verification-metadata-cold: RESTORE FAILED. Run: git restore --source=HEAD --worktree -- gradle/verification-metadata.xml
+#   Each attempt to put the file back that fails (the copy, or the check against HEAD) prints it.
+#   The run tries at its end and, when that failed or a signal cut the run short, once more as it
+#   exits; when no attempt succeeds the working file is not the committed one (it is the emptied
+#   copy or what the writer passes left). The exit value does not say whether a later attempt
+#   worked: it stays the first failure's, the signal's or 3. Run the printed command (it changes
+#   nothing when the file is already back); then `git status --porcelain` prints nothing. No
+#   inventory.xml and no pending file are left, and the next inventory refuses the tree with 2
+#   until the file is back.
+#   The other case: a kill that cannot be caught (kill -9) ends the script with no line at all and
+#   leaves the working file as the writer had it. Type the same command.
 # Self-test: ./scripts/verification-metadata-cold-test.sh.
 set -u
 # Assigned here, never read from the environment: no variable can redirect a removal.
@@ -173,18 +190,19 @@ vmc::_emptied_ok() { # <file>
 }
 
 # Puts the committed bytes back; called on every path once the working file was replaced, and by the EXIT trap.
+# A failed attempt prints RESTORE FAILED with the command to type and returns the failing command's own status.
 vmc::_restore() {
+  local rc=0
   [ "$VMC_RESTORE" -eq 1 ] || return 0
-  if cp -- "$VMC_PRUNE/committed.xml" "$VMC_META" && git diff --quiet HEAD -- "$VMC_META"; then
-    VMC_RESTORE=0; return 0
-  fi
+  cp -- "$VMC_PRUNE/committed.xml" "$VMC_META" && git diff --quiet HEAD -- "$VMC_META" || rc=$?
+  [ "$rc" -ne 0 ] || { VMC_RESTORE=0; return 0; }
   echo "verification-metadata-cold: RESTORE FAILED. Run: git restore --source=HEAD --worktree -- $VMC_META" >&2
-  return 1
+  return "$rc"
 }
 
 # The EXIT trap of an inventory run, armed before its first write to the staging directory: any
-# exit but 0 leaves no inventory (pending or published, this run's or an earlier one's) and the
-# committed bytes back. The exit status is not changed here. A second signal (Ctrl-C pressed twice)
+# exit but 0 leaves no inventory (pending or published, this run's or an earlier one's), and the
+# committed bytes are put back once more (vmc::_restore says when that fails). The exit status is not changed here. A second signal (Ctrl-C pressed twice)
 # is ignored from here on, by this shell and by the cp it starts, so it cannot cut the restore short.
 vmc::_on_exit() {
   local rc=$?
@@ -196,12 +214,14 @@ vmc::_on_exit() {
 # The backup goes to exactly the file named (-T: never into a directory of that name) and is
 # compared byte for byte before the emptied copy is built from it.
 vmc::_backup() { # <backup file>
-  cp -T -- "$VMC_META" "$1" && cmp -s -- "$VMC_META" "$1" || {
-    echo "verification-metadata-cold: no backup of $VMC_META in $1; nothing was changed" >&2; return 1; }
+  local rc=0
+  cp -T -- "$VMC_META" "$1" && cmp -s -- "$VMC_META" "$1" || rc=$?
+  [ "$rc" -eq 0 ] || {
+    echo "verification-metadata-cold: no backup of $VMC_META in $1; nothing was changed" >&2; return "$rc"; }
 }
 
 vmc::_emptied() { # <backup file> <emptied file>
-  { sed -n '1,/^   <components>$/p' "$1" && tail -n 2 "$1"; } > "$2" || return 1
+  { sed -n '1,/^   <components>$/p' "$1" && tail -n 2 "$1"; } > "$2" || return $?
   vmc::_emptied_ok "$2" || {
     echo "verification-metadata-cold: the emptied copy is not the head plus two closing lines; nothing was changed" >&2
     return 1; }
