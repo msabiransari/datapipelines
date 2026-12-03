@@ -12,7 +12,7 @@ import org.junit.jupiter.api.Test
  * Every public route, in a real browser, at the four widths the transition is judged at
  * (145 §8.5: 320, 390, 768, 1440). The routes are DISCOVERED from `/sitemap.xml` — the
  * registry plus the packaged docs — so a page added to the site is measured the day it is
- * listed, and the floor is asserted (59 baseline + 2 additions, plus the docs).
+ * listed, and the floor is asserted.
  *
  * Per route and width: the response is a direct 200 (no redirect — the application route's
  * requirement, distinct from the static export's directory redirects), exactly one `<h1>`,
@@ -30,7 +30,7 @@ class SitePublicRoutesBrowserTest : BrowserSuite() {
                 .findAll(xml)
                 .map { it.groupValues[1].removePrefix("https://datapipelines.co").ifEmpty { "/" } }
                 .toList()
-        withClue("route discovery is non-vacuous (the 59 baseline routes + the 2 additions)") {
+        withClue("the sitemap includes the baseline marketing and documentation routes") {
             routes.size shouldBeGreaterThanOrEqual MIN_ROUTES
         }
         routes.count { !it.startsWith("/docs") } shouldBe MARKETING_ROUTES
@@ -99,10 +99,10 @@ class SitePublicRoutesBrowserTest : BrowserSuite() {
 
         /**
          * 35 baseline marketing routes + 24 docs routes + the two 145 additions + the 173 comparison
-         * page, then #699's three capability pages and the scheduler doc.
+         * page, then #699's three capability pages and the scheduler doc, and #855's services page.
          */
-        const val MIN_ROUTES = 66
-        const val MARKETING_ROUTES = 41
+        const val MIN_ROUTES = 67
+        const val MARKETING_ROUTES = 42
 
         /** The page's shape: h1 count, document overflow, the landmarks, and the widest culprits. */
         const val SHAPE_JS =
