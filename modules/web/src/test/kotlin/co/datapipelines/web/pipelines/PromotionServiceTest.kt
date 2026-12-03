@@ -428,6 +428,52 @@ class PromotionServiceTest {
         plan.targetDeployment shouldBe "uat"
     }
 
+    /**
+     * #791 §C at the sender, restored from the base's two cases (r8 D45, base lines 25 and 26): a step's reply with lake
+     * warnings logs ONE line whose rows are ONE JSON string from the mapper, so a line break in a name stays escaped; a
+     * reply without warnings, with total 0 or not compared, logs no lake line.
+     */
+    @Test
+    fun `#791 a step reply with lake warnings logs ONE line - the rows as one escaped JSON string - and none without`() {
+        stubOnePipeline()
+        val warning =
+            PromotionWire.LakeWarning(
+                family = "pipeline",
+                name = "acme/p",
+                version = 1,
+                nodeId = "n0",
+                datasource = "lake_main",
+                written = PromotionWire.LakeWrittenName(null, null, "ev\nents"),
+                sender = PromotionWire.LakeIdentity(listOf("north"), "ev\nents"),
+                target = PromotionWire.LakeIdentity(listOf("south"), "ev\nents"),
+            )
+        val logger = org.slf4j.LoggerFactory.getLogger(PromotionService::class.java) as ch.qos.logback.classic.Logger
+
+        fun lakeLinesOf(warnings: PromotionWire.LakeWarnings?): List<String> {
+            every { client.push(any()) } answers {
+                val applied = appliedFor(firstArg()) as PromotionTargetClient.Pushed.Applied
+                PromotionTargetClient.Pushed.Applied(applied.applied.copy(lakeWarnings = warnings))
+            }
+            return co.datapipelines.logcapture
+                .capturingLogEvents(logger) { press(lensed = false, "acme/p") }
+                .map { it.formattedMessage }
+                .filter { it.startsWith("event=pipeline.promotion.lake_warnings") }
+        }
+
+        val lines = lakeLinesOf(PromotionWire.LakeWarnings(true, 51, listOf(warning)))
+        lines.size shouldBe 1
+        lines.single() shouldBe
+            "event=pipeline.promotion.lake_warnings target=https://uat.example workspace=acme total=51 listed=1 rows=" +
+            "[{\"family\":\"pipeline\",\"name\":\"acme/p\",\"version\":1,\"node_id\":\"n0\",\"datasource\":\"lake_main\"," +
+            "\"written\":{\"catalog\":null,\"schema\":null,\"table\":\"ev\\nents\"}," +
+            "\"sender\":{\"namespace\":[\"north\"],\"table\":\"ev\\nents\"}," +
+            "\"target\":{\"namespace\":[\"south\"],\"table\":\"ev\\nents\"}}]"
+        lines.single().contains('\n') shouldBe false
+        listOf(null, PromotionWire.LakeWarnings(true, 0, emptyList()), PromotionWire.LakeWarnings.NOT_COMPARED).forEach {
+            lakeLinesOf(it) shouldBe emptyList()
+        }
+    }
+
     /** One RESOLVED, RELEASED pipeline root with no edge: a plan of one release. */
     private val pipelineId: UUID = UUID.randomUUID()
 
