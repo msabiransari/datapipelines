@@ -65,6 +65,7 @@ class RelayCall(
     private var headersArrived = false
     private var headersClock: Job? = null
     private var held = 0L
+    private var closedBrowser = false
     private var readBytes = 0L
     private var writtenBytes = 0L
 
@@ -217,7 +218,7 @@ class RelayCall(
         head: Pending,
         taken: Boolean,
     ): Boolean {
-        pending.removeFirst()
+        pending.remove(head)
         held -= head.size
         if (taken) {
             writtenBytes += head.size
@@ -309,16 +310,32 @@ class RelayCall(
         body?.close()
     }
 
-    override fun cut() = wire.cut()
+    /** R17, L9: closes the browser's connection, at most once for this answer. */
+    override fun cut() {
+        if (closedBrowser) return
+        closedBrowser = true
+        wire.cut()
+    }
 
     /**
-     * The release's measurement: after a cut or a departure the channel fails or disposes of its pending writes; this
-     * waits for them (bounded) and returns what is still held, read from the relay's own count.
+     * The release's measurement (R18). After a cut or a departure the channel fails its pending writes as it closes;
+     * this waits for them, bounded. Writes still pending when the bound runs out are disposed of: the browser's
+     * connection is closed (the cut's action, unless this answer already closed it) and the channel is waited for once
+     * more, with the same bound. After this answer's own cut there is no second close and no second wait. Returns what is still held, read from the relay's own count: 0 when every write settled.
      */
     override suspend fun settleWrites(): Long {
-        withTimeoutOrNull(RelayRequest.SETTLE_MS) { pending.forEach { it.taken.await() } }
-        while (pending.firstOrNull()?.taken?.isCompleted == true) settle(pending.first(), outcomeOf(pending.first()))
+        // After this answer's own cut the one bounded wait decides: a second close would dispose of nothing new (L9).
+        if (writesSettled() || closedBrowser) return held
+        cut()
+        writesSettled()
         return held
+    }
+
+    /** Waits, bounded, for every pending write; settles the ones that completed. True when none is pending. */
+    private suspend fun writesSettled(): Boolean {
+        withTimeoutOrNull(RelayRequest.SETTLE_MS) { pending.toList().forEach { it.taken.await() } }
+        pending.filter { it.taken.isCompleted }.forEach { settle(it, outcomeOf(it)) }
+        return pending.isEmpty()
     }
 
     private companion object {

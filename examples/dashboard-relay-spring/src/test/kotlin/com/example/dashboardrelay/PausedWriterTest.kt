@@ -35,10 +35,12 @@ import org.springframework.mock.http.server.reactive.MockServerHttpResponse
 class PausedWriterTest {
     private val requests = LoggerFactory.getLogger(RequestLog.LOGGER) as Logger
     private val lines = ListAppender<ILoggingEvent>().apply { start() }.also { requests.addAppender(it) }
+    private val log = LogRecorder()
 
     @AfterEach
     fun detach() {
         requests.detachAppender(lines)
+        log.close()
     }
 
     /** The upstream body: [reads] counts each read the relay asks for; the test feeds pieces, or null for the end. */
@@ -59,10 +61,12 @@ class PausedWriterTest {
 
     /**
      * The browser's channel. Writability is the test's ([writable]) or, with [highWater], Netty's rule: not writable
-     * while the bytes not yet taken reach the mark. A cut fails the pending writes, as closing a Netty channel does.
+     * while the bytes not yet taken reach the mark. A cut fails the pending writes, as closing a Netty channel does;
+     * with [closeSettles] false the cut is counted and leaves them pending, so a release can be told from a bound running out.
      */
     private class Wire(
         private val highWater: Long? = null,
+        private val closeSettles: Boolean = true,
     ) : BrowserWire {
         val writes = mutableListOf<Pair<Long, CompletableDeferred<Boolean>>>()
         val gone = CompletableDeferred<Unit>()
@@ -90,7 +94,7 @@ class PausedWriterTest {
 
         override fun cut() {
             cuts++
-            failPending()
+            if (closeSettles) failPending()
         }
 
         fun take(index: Int) = writes[index].second.complete(true)
@@ -317,7 +321,7 @@ class PausedWriterTest {
         }
 
     @Test
-    fun `R18 case 5b, the release reports what is still held when pending writes never settle`() =
+    fun `R18 C3 row a, pending writes that do not settle by the bound are disposed of by a close, then the release is 0`() =
         runTest {
             val s = Stream()
             with(s) {
@@ -327,10 +331,88 @@ class PausedWriterTest {
                 wire.gone.complete(Unit)
                 runCurrent()
                 assertThat(taps.released).describedAs("before the bound, nothing is released").isNull()
+                advanceTimeBy(RelayRequest.SETTLE_MS - 1)
+                runCurrent()
+                assertThat(taps.released).describedAs("1 ms before the bound").isNull()
+                assertThat(wire.cuts).describedAs("closes before the bound").isZero()
+                advanceTimeBy(1)
+                runCurrent()
+                assertThat(taps.released).describedAs("the release, after the close disposed of the writes").isZero()
+                assertThat(wire.cuts).describedAs("the disposal's one close").isEqualTo(1)
+                assertThat(wire.outstanding).describedAs("held").isZero()
+                assertThat(ended).isTrue()
+                assertThat(taps.events.takeLast(2)).containsExactly("disconnected", "released")
+                assertThat(logLines).hasSize(1)
+                assertThat(log.warnings()).isEmpty()
+            }
+        }
+
+    @Test
+    fun `R18 C3 row b, writes that a close does not settle are never reported released, one warning`() =
+        runTest {
+            val s = Stream(Wire(closeSettles = false))
+            with(s) {
+                start()
+                pauseWithFivePending()
+                take(0)
+                wire.gone.complete(Unit)
+                runCurrent()
                 advanceTimeBy(RelayRequest.SETTLE_MS)
                 runCurrent()
+                assertThat(taps.released).describedAs("at the bound, writes still pending").isNull()
+                assertThat(wire.cuts).describedAs("the disposal's close, at the bound").isEqualTo(1)
+                advanceTimeBy(RelayRequest.SETTLE_MS)
+                runCurrent()
+                assertThat(ended).describedAs("the request has ended after the second bound").isTrue()
+                assertThat(taps.released).describedAs("never released while bytes are held").isNull()
+                assertThat(log.warnings().single()).contains("fixture", (4L * PIECE).toString())
+                assertThat(logLines).hasSize(1)
+                assertThat(wire.cuts).describedAs("one close in all").isEqualTo(1)
+            }
+        }
+
+    @Test
+    fun `R18 C3 row c, writes that settle 1 ms before the bound are released with no close`() =
+        runTest {
+            val s = Stream()
+            with(s) {
+                start()
+                pauseWithFivePending()
+                take(0)
+                wire.gone.complete(Unit)
+                runCurrent()
+                advanceTimeBy(RelayRequest.SETTLE_MS - 1)
+                (1..4).forEach { take(it) }
                 assertThat(ended).isTrue()
-                assertThat(taps.released).describedAs("the relay's own count of the four writes never taken").isEqualTo(4L * PIECE)
+                assertThat(taps.released).isZero()
+                assertThat(wire.cuts).describedAs("no disposal was needed").isZero()
+                assertThat(logLines).hasSize(1)
+            }
+        }
+
+    @Test
+    fun `R18 C3 row e, the stall's cut on a channel whose close does not settle its writes, no second close, one warning`() =
+        runTest {
+            val s = Stream(Wire(closeSettles = false))
+            with(s) {
+                start()
+                pauseWithFivePending()
+                advanceTimeBy(STEP)
+                take(0)
+                advanceTimeBy(SILENCE)
+                runCurrent()
+                assertThat(wire.cuts).describedAs("the stall's cut").isEqualTo(1)
+                assertThat(taps.released).isNull()
+                advanceTimeBy(RelayRequest.SETTLE_MS - 1)
+                runCurrent()
+                assertThat(ended).describedAs("1 ms before the bound").isFalse()
+                advanceTimeBy(1)
+                runCurrent()
+                assertThat(ended).isTrue()
+                assertThat(taps.released).describedAs("never released while bytes are held").isNull()
+                assertThat(log.warnings().single()).contains("fixture", (4L * PIECE).toString())
+                assertThat(logLines).hasSize(1)
+                assertThat(wire.cuts).describedAs("one close in all: the cut").isEqualTo(1)
             }
         }
 

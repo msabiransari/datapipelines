@@ -166,6 +166,60 @@ class StreamTest {
         }
     }
 
+    /** The moments row f reads: when the writer last paused or progressed, and when and with what the release came. */
+    private class ReleaseTap : RelayTaps, RelayTap {
+        @Volatile var lastStallStart = 0L
+
+        @Volatile var releasedAt = 0L
+        val released = CompletableFuture<Long>()
+
+        override fun open(answer: TappedAnswer): RelayTap = this
+
+        override fun writerPaused(retained: Long) {
+            lastStallStart = System.nanoTime()
+        }
+
+        override fun writerProgress(retained: Long) {
+            lastStallStart = System.nanoTime()
+        }
+
+        override fun released(retained: Long) {
+            releasedAt = System.nanoTime()
+            released.complete(retained)
+        }
+    }
+
+    @Test
+    fun `R18 C3 row f, a browser that stops reading is cut and the real channel's close settles the writes, released 0`() {
+        val piece = ByteArray(64 * 1024) { 'z'.code.toByte() }
+        val silenceMs = 500L
+        val taps = ReleaseTap()
+        StandIn().use { upstream ->
+            upstream.behavior = { _, x ->
+                x.startChunked(200, StandIn.EVENT_STREAM)
+                runCatching { repeat(1024) { x.chunk(piece) } }
+            }
+            RelayUnderTest("http://127.0.0.1:${upstream.port}", mapOf("relay.silence-ms" to "$silenceMs"), taps).use { relay ->
+                LogRecorder().use { log ->
+                    Browser(relay.port, timeoutMs = 20_000).use { browser ->
+                        browser.send("POST", visualizations(), Browser.SIGNED_IN, "{}".toByteArray())
+                        assertThat(browser.head().first).isEqualTo(200)
+                        // The browser reads nothing more: the relay's writes stop completing, and the stall cuts it.
+                        val retained = taps.released.get(20, TimeUnit.SECONDS)
+                        val cutAt = taps.lastStallStart + TimeUnit.MILLISECONDS.toNanos(silenceMs)
+                        val afterCutMs = (taps.releasedAt - cutAt) / 1_000_000
+                        assertThat(retained).describedAs("what the relay held at its release").isZero()
+                        assertThat(afterCutMs).describedAs("from the cut to the release, ms").isLessThan(RelayRequest.SETTLE_MS)
+                        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+                        while (log.lines().isEmpty() && System.nanoTime() < deadline) Thread.onSpinWait()
+                        assertThat(log.lines()).hasSize(1)
+                        println("R18 C3 row f: released $retained bytes, $afterCutMs ms after the cut (silence $silenceMs ms)")
+                    }
+                }
+            }
+        }
+    }
+
     @Test
     fun `R18 a stream on a reused upstream connection arrives whole, its first read included`() {
         StandIn(keepAlive = true).use { kept ->

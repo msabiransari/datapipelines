@@ -166,17 +166,25 @@ class RelayFilter(
         return out
     }
 
-    /** R8: the body byte for byte, at most the limit; above it, the read stops with [DataBufferLimitException]. */
+    /**
+     * R8: the body byte for byte, at most the limit; above it, the read stops with [DataBufferLimitException]. The
+     * joined buffer is copied and released inside the publisher chain, before the value reaches this coroutine, so a
+     * request cancelled between the buffer's delivery and the coroutine's resumption holds no counted buffer (L7).
+     */
     private suspend fun readBody(
         exchange: ServerWebExchange,
         method: String,
     ): ByteArray {
         if (method != "POST") return ByteArray(0)
-        val joined = DataBufferUtils.join(exchange.request.body, settings.maxBodyBytes).awaitSingleOrNull() ?: return ByteArray(0)
-        val bytes = ByteArray(joined.readableByteCount())
-        joined.read(bytes)
-        DataBufferUtils.release(joined)
-        return bytes
+        return DataBufferUtils
+            .join(exchange.request.body, settings.maxBodyBytes)
+            .map { joined ->
+                try {
+                    ByteArray(joined.readableByteCount()).also { bytes -> joined.read(bytes) }
+                } finally {
+                    DataBufferUtils.release(joined)
+                }
+            }.awaitSingleOrNull() ?: ByteArray(0)
     }
 
     /** R21: the relay's own answer; R25's headers ride on it once a route matched (the request's [RelayRequest.cors]). */

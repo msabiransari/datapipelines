@@ -10,11 +10,13 @@ import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.channels.Channel as Queue
 import kotlinx.coroutines.reactor.awaitSingleOrNull
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
 import org.reactivestreams.Subscription
 import org.springframework.core.io.buffer.DataBuffer
 import org.springframework.core.io.buffer.DataBufferUtils
 import org.springframework.core.io.buffer.NettyDataBufferFactory
 import org.springframework.http.server.reactive.ServerHttpResponse
+import reactor.core.Disposable
 import reactor.core.publisher.BaseSubscriber
 import reactor.core.publisher.Flux
 import reactor.core.publisher.Mono
@@ -108,6 +110,28 @@ suspend fun ChannelFuture.awaitDone() {
         val listener = ChannelFutureListener { waiting.resume(Unit) }
         addListener(listener)
         waiting.invokeOnCancellation { removeListener(listener) }
+    }
+}
+
+/**
+ * Starts this publisher now (it is subscribed here, so its effects begin before this returns) and hands back its end,
+ * for a bounded wait elsewhere. The relay's own answers use it: the claim starts the envelope or the preflight's 204, and
+ * the request's settlement waits for it (docs/dashboard-relay.md "One ending").
+ */
+fun Mono<Void>.startedNow(): StartedAnswer {
+    val done = CompletableDeferred<Unit>()
+    val subscription = subscribe({}, { error -> done.completeExceptionally(error) }, { done.complete(Unit) })
+    return StartedAnswer(done, subscription)
+}
+
+/** A started answer: [await] waits for its end, bounded, and stops it when the bound runs out. */
+class StartedAnswer internal constructor(
+    private val done: Deferred<Unit>,
+    private val subscription: Disposable,
+) {
+    /** Returns when the answer has been sent; throws when it failed; stops it after [ms] milliseconds. */
+    suspend fun await(ms: Long) {
+        if (withTimeoutOrNull(ms) { done.await() } == null) subscription.dispose()
     }
 }
 
