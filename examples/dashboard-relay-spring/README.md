@@ -144,16 +144,27 @@ filter's entry to its one ending, and everything that runs beside it is a child 
 
 - `RelayFilter.kt`: a `CoWebFilter`, whose `filter` is a suspending function. The steps of the document's section 5,
   in its order, on the raw request target: the route, the caller and the access (both awaited), the stream place, the
-  body (awaited, at most the limit), then the call. The request's coroutine runs on the event loop of the browser's
-  connection, so its steps and its clocks never run at the same time as each other.
+  body (awaited, at most the limit), then the call. The body's joined buffer is copied and released inside the
+  publisher chain, before the bytes reach the coroutine, so a request cancelled while the body is handed over holds no
+  buffer. The request's coroutine runs on the event loop of the browser's connection, so its steps and its clocks
+  never run at the same time as each other.
 - `RelayRequest.kt`: the one ending (the document's "One ending"). The claim is one synchronous step under the
   request's own lock: the first claim wins, decides there between an envelope and a cut by whether the headers were
-  sent, and cancels the request's work; every later claim does nothing. The winner's effects run in one `finally`
-  that every exit reaches, a cancellation included, under `NonCancellable` and bounded (5 s for each wait): the
-  upstream call is closed, the stream place is given back, the answer (envelope, preflight or cut) is sent, the
-  pending writes are waited for, the release is reported with the bytes still held, and the one log line is written,
-  even when the answer failed. So a request that ends while its body is still being read, or whose body fails, gives
-  its place back and writes its line like any other (`EndingLifecycleTest`).
+  sent, cancels the request's work (every clock with it) and closes the upstream call, and **starts** that answer, all
+  in the same step and without waiting for the request's children or for any I/O: the cut closes the browser's
+  connection, and the envelope's or the preflight's publisher is subscribed (`startedNow` in `Boundaries.kt`), so the
+  response is committed when the claim returns. The upstream is closed before the answer starts, so Datapipelines sees
+  its request closed no later than the browser sees the answer's end. Every later claim does nothing, and the header commitment takes the same lock, so a commit
+  after a claim applies nothing. A start that throws is an ordinary ending: the claim stands. The rest runs in one
+  `finally` that every exit reaches, a cancellation included, under `NonCancellable` and bounded (5 s for each wait),
+  in this order: the upstream call is closed once more, the stream place is given back, the started answer is waited
+  for, the pending writes are settled (`RelayCall.kt`, below), the release is reported, and the one log line is written
+  last. The release is reported only when the relay holds nothing of the answer; when it still holds bytes, it reports
+  no release and writes one warning instead. A step that throws (the upstream's close, the writes' settlement, the
+  tap) is one warning, and the steps after it still run. The warnings go to the logger `dashboard.relay`, never to the
+  request log, and carry the correlation id with the step's name and the exception's class name, or with the bytes
+  held, and nothing else. So a request that ends while its body is still being read, or whose body fails, gives its
+  place back and writes its line like any other (`EndingLifecycleTest`, `TerminalClaimTest`).
 - `RelayCall.kt`: one relayed answer, from the upstream call to its ending. The headers are flushed when the
   upstream's headers arrive (R14); each piece is written to the channel and flushed alone. The next piece is read
   while the browser's channel is writable (its outbound buffer under Netty's high-water mark, 64 KiB by default); when
@@ -161,8 +172,11 @@ filter's entry to its one ending, and everything that runs beside it is a child 
   write restarts the paused-writer deadline, the silence limit from that completion, so a browser that keeps taking
   pieces is never cut and one that takes nothing is cut one silence limit after its last completed write. Progress is
   counted per completed piece. At the resume the silence clock starts again from zero. After the upstream's end the
-  same rule holds until every write is taken. The release reports the relay's own count of bytes written but not yet
-  taken. The five clocks of the document's section 4 are coroutine time limits on the event loop: the connect,
+  same rule holds until every write is taken. At the ending, the pending writes are waited for (5 s); closing the
+  connection makes Netty fail them, so after a cut or a departure they normally settle at once. Writes still pending
+  when that wait ends are disposed of: the relay closes the browser's connection (unless this answer's cut already
+  closed it; the connection is closed at most once) and waits once more, 5 s. The release then reports the relay's
+  own count of bytes written but not yet taken, which is 0 when every write settled. The five clocks of the document's section 4 are coroutine time limits on the event loop: the connect,
   headers and answer clocks are child coroutines that wait (`delay`) and then claim the ending; the silence limit and
   the paused-writer deadline bound each read and each wait for a write (`withTimeoutOrNull`). When the
   browser leaves, a child coroutine watching the connection claims the ending, and the upstream call is closed at
@@ -199,7 +213,14 @@ certificate), `AnswerTest` (R11 to R13, R20, R21), `StreamTest` (R14, R16 to R19
 every ending, a body read that is cancelled or fails included) and `LogAndKeyTest` (R6, R24, and the key that never
 shows). `PausedWriterTest` holds the paused writer's cases (R18, R10, R16) with a browser channel the test controls
 and the coroutine test library's virtual time, so no case waits a real silence limit; it also measures the most one
-stream holds against the 1 MiB bound.
+stream holds against the 1 MiB bound, and holds the release's cases: writes that settle, writes the closing of the
+connection disposes of, and writes that a close leaves pending (no release, one warning). `TerminalClaimTest` holds
+the claim (R16, R19, R24): with a child of the request held in its cleanup, the cut, the envelope and the preflight's
+204 have started, and the upstream call is closed, when the winning claim returns; a later claim does nothing; a
+response action or a step of the settlement that throws still ends the request once, with its place back and its one
+line. `CountedBufferTest` reads the reference count of every Netty buffer the relay receives (R8, R19): the request
+body, cancelled between its delivery and the coroutine's resumption included, and the upstream's pieces, on a
+dispatcher the test steps one task at a time.
 
 `RelayCheckIntegrationTest` runs the checking tool (`examples/dashboard-relay-check/check.mjs`) against this relay
 twice: the full profile with the tool's observation records, both certificate pairs, the client's files and an
