@@ -444,7 +444,7 @@ class PromotionSenderIntegrationTest {
      * lists present and empty, the same name is promoted.
      */
     @Test
-    @Order(17)
+    @Order(18)
     fun `r9 A - a step-capable inventory without its lists is refused malformed before the projection, then five empty lists promote`() {
         val name = releasedCalculator("test/s523/r9/malformed")
         incompleteInventories.forEach { (label, document) ->
@@ -483,7 +483,7 @@ class PromotionSenderIntegrationTest {
      * cancelled statement the request thread ran no planning data statement.
      */
     @Test
-    @Order(18)
+    @Order(19)
     fun `r9 B - an early grouped projection read blocked by a lock ends at the press deadline, cancelled with the lock held`() {
         val run = earlyBlocked()
         println(
