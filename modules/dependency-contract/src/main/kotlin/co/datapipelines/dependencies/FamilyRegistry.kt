@@ -25,25 +25,42 @@ class FamilyDescriptor<B : Any>(
     internal fun fetch(
         requests: List<ObjectRequest>,
         context: ResolveContext,
-    ): Map<ObjectRequest, Outcome<B>> = provider.resolveMany(requests, context)
+        work: WorkMeter = WorkMeter.NONE,
+    ): Map<ObjectRequest, Outcome<B>> = provider.resolveMany(requests, context, work)
 
     /**
      * Binds each of [answers]' resolved outcomes to this provider's [DependencyProvider.outgoing], so the walk holds no
      * generic body type. Refuses (a defect, never swallowed) a provider that answered a different key set than it was
      * asked or resolved another family's identity.
+     *
+     * #523 r12: each request bound, and each request of the key-set comparison, is one unit of [work]; the bound
+     * reference producer hands [work] to the provider's [DependencyProvider.outgoing], so the extraction is metered too.
      */
     internal fun bind(
         requests: List<ObjectRequest>,
         answers: Map<ObjectRequest, Outcome<B>>,
+        work: WorkMeter = WorkMeter.NONE,
     ): Map<ObjectRequest, Loaded> {
-        check(answers.keys == requests.toSet()) {
-            "family $key answered ${answers.size} outcomes for ${requests.toSet().size} requests; every request needs exactly one"
+        val asked = HashSet<ObjectRequest>()
+        requests.forEach {
+            work.unit()
+            asked += it
+        }
+        val sameKeys =
+            answers.size == asked.size &&
+                answers.keys.all {
+                    work.unit()
+                    it in asked
+                }
+        check(sameKeys) {
+            "family $key answered ${answers.size} outcomes for ${asked.size} requests; every request needs exactly one"
         }
         return requests.associateWith { request ->
+            work.unit()
             when (val outcome = answers.getValue(request)) {
                 is Outcome.Resolved -> {
                     check(outcome.identity.family == key) { "family $key resolved a ${outcome.identity.family} identity" }
-                    Loaded.Found(outcome.identity, outcome.facts) { provider.outgoing(outcome) }
+                    Loaded.Found(outcome.identity, outcome.facts) { provider.outgoing(outcome, work) }
                 }
 
                 Outcome.Missing -> {

@@ -446,6 +446,7 @@ class DatasourceRepository(
     fun findVisibleGraphFacts(
         names: Collection<String>,
         workspaceId: UUID,
+        row: () -> Unit = {},
     ): List<DatasourceGraphFacts> =
         if (names.isEmpty()) {
             emptyList()
@@ -453,7 +454,7 @@ class DatasourceRepository(
             jdbc.query(
                 "$GRAPH_FACTS_SELECT WHERE d.is_deleted = FALSE AND d.name = ANY(:names) AND $GRANTED_PREDICATE",
                 MapSqlParameterSource().addValue("names", textArray(names)).addValue("workspaceId", workspaceId),
-                graphFactsMapper(),
+                graphFactsMapper(row),
             )
         }
 
@@ -462,23 +463,31 @@ class DatasourceRepository(
      * super-admin inventory authority (§12 "Super admin: Native READ"), asked only for the requested names — never
      * [findAll]'s whole inventory. ONE statement, the names bound as one array parameter.
      */
-    fun findLiveGraphFacts(names: Collection<String>): List<DatasourceGraphFacts> =
+    fun findLiveGraphFacts(
+        names: Collection<String>,
+        row: () -> Unit = {},
+    ): List<DatasourceGraphFacts> =
         if (names.isEmpty()) {
             emptyList()
         } else {
             jdbc.query(
                 "$GRAPH_FACTS_SELECT WHERE d.is_deleted = FALSE AND d.name = ANY(:names)",
                 MapSqlParameterSource().addValue("names", textArray(names)),
-                graphFactsMapper(),
+                graphFactsMapper(row),
             )
         }
 
     @Suppress("SpreadOperator") // SqlArrayValue takes a vararg; the copy is one bounded batch (ScheduleRepository precedent)
     private fun textArray(values: Collection<String>): SqlArrayValue = SqlArrayValue("text", *values.toTypedArray())
 
-    /** The ONE construction site of [DatasourceGraphFacts]: its identity facts come from the stored row only. */
-    private fun graphFactsMapper(): RowMapper<DatasourceGraphFacts> =
+    /**
+     * The ONE construction site of [DatasourceGraphFacts]: its identity facts come from the stored row only. #523 r12:
+     * [row] is told each row before it is mapped (the promotion planner's walk counts it as one unit of its work); the
+     * graph reads' callers pass nothing.
+     */
+    private fun graphFactsMapper(row: () -> Unit): RowMapper<DatasourceGraphFacts> =
         RowMapper { rs: ResultSet, _: Int ->
+            row()
             DatasourceGraphFacts(
                 name = rs.getString("name"),
                 displayName = rs.getString("display_name"),

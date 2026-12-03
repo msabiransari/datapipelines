@@ -54,6 +54,13 @@ data class StoredReleaseVersion(
 fun interface ReadProgress {
     fun unit()
 
+    /**
+     * #523 r12 (owner ruling 2026-12-03) — the caller's clock read NOW, immediately before and immediately after an
+     * operation that finishes as a unit (one stored body's column read and decode): an expired caller starts no further
+     * body and ends as soon as the one in flight returns. Nothing for [NONE], or for a caller that only counts units.
+     */
+    fun check() {}
+
     companion object {
         /** Nothing counted: the page's, the lens's and the target inventory's reads. */
         val NONE: ReadProgress = ReadProgress { }

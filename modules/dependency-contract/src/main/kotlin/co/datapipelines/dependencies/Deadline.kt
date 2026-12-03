@@ -80,33 +80,52 @@ class DeadlineExceeded(
  * edge copied into the snapshot, a fingerprint record built or compared), counted so that a caller whose deadline must
  * also bound the work between and after the metadata reads can end it in progress. [NONE] counts nothing: every walk
  * except the promotion planner's snapshot runs with it, exactly as before.
+ *
+ * #523 r12 (owner ruling 2026-12-03, the cooperative deadline): the meter also reaches the providers — each row a batch
+ * read maps and each element their reference extraction visits is a [unit] — and [check] reads the deadline NOW, immediately
+ * before and immediately after an operation that finishes as a unit (one stored body's read and decode, one library step
+ * over a whole collection), so an expired walk starts no further such operation and ends as soon as the one in flight
+ * returns.
  */
 fun interface WorkMeter {
+    /** One counted unit; every [INTERVAL] units the meter reads its deadline. */
     fun unit()
+
+    /** Reads the deadline now (nothing for [NONE]); the next [INTERVAL] units are counted from here. */
+    fun check() {}
 
     companion object {
         /** Units of work between two reads of the deadline by [reading]. */
         const val INTERVAL = 256
 
         /** No meter: the walk's work is bounded only by its reads' checks, as it always was. */
-        val NONE: WorkMeter = WorkMeter { }
+        val NONE: WorkMeter =
+            object : WorkMeter {
+                override fun unit() {}
+
+                override fun toString(): String = "WorkMeter.NONE"
+            }
 
         /**
-         * A meter that reads [deadline] every [INTERVAL] units and, once it has passed, ends the work in progress with
-         * [DeadlineExceeded] for [family] — the same exception an expired read raises, so the caller's existing translation
-         * applies unchanged.
+         * A meter that reads [deadline] every [INTERVAL] units and at every [check], and, once it has passed, ends the work
+         * in progress with [DeadlineExceeded] for [family] — the same exception an expired read raises, so the caller's
+         * existing translation applies unchanged.
          */
         fun reading(
             deadline: Deadline,
             family: FamilyKey,
-        ): WorkMeter {
-            var since = 0
-            return WorkMeter {
-                if (++since >= INTERVAL) {
+        ): WorkMeter =
+            object : WorkMeter {
+                private var since = 0
+
+                override fun unit() {
+                    if (++since >= INTERVAL) check()
+                }
+
+                override fun check() {
                     since = 0
                     if (deadline.expired()) throw DeadlineExceeded(family)
                 }
             }
-        }
     }
 }

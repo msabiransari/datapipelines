@@ -9,6 +9,7 @@ import co.datapipelines.dependencies.ObjectRequest
 import co.datapipelines.dependencies.Reference
 import co.datapipelines.dependencies.Relationship
 import co.datapipelines.dependencies.Selector
+import co.datapipelines.dependencies.WorkMeter
 import co.datapipelines.parameters.ParameterSetBody
 import co.datapipelines.pipeline.NodeOutput
 import co.datapipelines.pipeline.NodeSource
@@ -41,8 +42,11 @@ object DatasourceEdges {
     fun ofPipeline(
         workspaceId: UUID,
         pipeline: Pipeline,
+        work: WorkMeter = WorkMeter.NONE,
     ): List<Reference> =
         pipeline.nodes.withIndex().flatMap { (index, node) ->
+            // #523 r12: each node visited is one unit of [work] (nothing by default).
+            work.unit()
             when (node.type) {
                 NodeType.CALCULATOR, NodeType.SCRIPT -> {
                     emptyList()
@@ -71,13 +75,17 @@ object DatasourceEdges {
      * datasource must speak the pinned template's dialect. [selectorDialect] answers that dialect's wire token for a
      * parameter index — read from the template's stored row, never by executing the selector — or null when the selector
      * pins no template or the pinned version is not stored (its own `PARAMETER_SOURCE_TEMPLATE` edge is then MISSING).
+     * #523 r12: each parameter visited is one unit of [work] (nothing by default); [selectorDialect] stays the last
+     * parameter, so a trailing lambda still binds to it.
      */
     fun ofParameterSet(
         workspaceId: UUID,
         body: ParameterSetBody,
+        work: WorkMeter = WorkMeter.NONE,
         selectorDialect: (Int) -> String?,
     ): List<Reference> =
         body.parameters.withIndex().mapNotNull { (index, parameter) ->
+            work.unit()
             parameter.source?.datasource?.let { name ->
                 val dialect = selectorDialect(index)?.let(Constraint::DatasourceDialect)
                 reference(workspaceId, name, Relationship.PARAMETER_SOURCE_DATASOURCE, "parameters[$index].source.datasource", dialect)

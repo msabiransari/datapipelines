@@ -5,7 +5,9 @@ import co.datapipelines.application.dependencies.StatementCeiling
 import co.datapipelines.application.dependencies.StoredVersion
 import co.datapipelines.dependencies.Constraint
 import co.datapipelines.dependencies.Reference
+import co.datapipelines.dependencies.WorkMeter
 import co.datapipelines.parameters.ParameterSetBody
+import co.datapipelines.pipeline.release.ReadProgress
 import co.datapipelines.pipeline.release.ReleaseFamily
 import co.datapipelines.pipeline.release.ReleaseNodeIdentity
 import co.datapipelines.visualization.DashboardBody
@@ -32,8 +34,10 @@ class DashboardReleaseProvider(
     override fun read(
         workspaceId: UUID,
         keys: List<Pair<String, Int>>,
+        progress: ReadProgress,
     ): List<StoredVersion<DashboardBody>> =
-        dashboards.findVersionsByName(workspaceId, keys).map { stored ->
+        dashboards.findVersionsByName(workspaceId, keys, progress).map { stored ->
+            progress.unit()
             StoredVersion(
                 identity = ReleaseNodeIdentity(workspaceId, ReleaseFamily.DASHBOARD, stored.record.name, stored.detail.version),
                 entityUuid = stored.record.id,
@@ -45,11 +49,15 @@ class DashboardReleaseProvider(
             )
         }
 
-    override fun references(stored: StoredVersion<DashboardBody>): List<Reference> {
+    override fun references(
+        stored: StoredVersion<DashboardBody>,
+        work: WorkMeter,
+    ): List<Reference> {
         val workspaceId = stored.identity.workspaceId
         val body = stored.body
-        val names = parameterNames(body)
-        return pinsOf(workspaceId, body).map { (target, path) ->
+        val names = parameterNames(body, work)
+        return pinsOf(workspaceId, body, work).map { (target, path) ->
+            work.unit()
             val constrained = target.family == ReleaseFamily.PARAMETER_SET && names.isNotEmpty()
             val constraints = if (constrained) listOf(Constraint.ParameterNames(names)) else emptyList()
             reference(target, path, constraints)
@@ -59,32 +67,60 @@ class DashboardReleaseProvider(
     companion object {
         const val PARAMETER_SET_PATH = "parameter_set"
 
-        /** Every dependency occurrence of [body] in body order: the set, each source pipeline, each visualization. */
+        /**
+         * Every dependency occurrence of [body] in body order: the set, each source pipeline, each visualization. #523 r12:
+         * each occurrence is one unit of [work] (nothing by default).
+         */
         fun pinsOf(
             workspaceId: UUID,
             body: DashboardBody,
-        ): List<Pair<ReleaseNodeIdentity, String>> =
-            listOfNotNull(
-                body.parameterSet?.let {
-                    ReleaseNodeIdentity(workspaceId, ReleaseFamily.PARAMETER_SET, it.name, it.version) to PARAMETER_SET_PATH
-                },
-            ) +
-                body.sources.mapIndexed { index, source ->
-                    ReleaseNodeIdentity(workspaceId, ReleaseFamily.PIPELINE, source.pipeline.name, source.pipeline.version) to
-                        "sources[$index].pipeline"
-                } +
-                body.visualizations.mapIndexed { index, occurrence ->
-                    val ref = occurrence.visualization
-                    ReleaseNodeIdentity(workspaceId, ReleaseFamily.VISUALIZATION, ref.name, ref.version) to
-                        "visualizations[$index].visualization"
-                }
+            work: WorkMeter = WorkMeter.NONE,
+        ): List<Pair<ReleaseNodeIdentity, String>> {
+            val pins = ArrayList<Pair<ReleaseNodeIdentity, String>>()
+            body.parameterSet?.let {
+                work.unit()
+                pins += ReleaseNodeIdentity(workspaceId, ReleaseFamily.PARAMETER_SET, it.name, it.version) to PARAMETER_SET_PATH
+            }
+            body.sources.forEachIndexed { index, source ->
+                work.unit()
+                pins += ReleaseNodeIdentity(workspaceId, ReleaseFamily.PIPELINE, source.pipeline.name, source.pipeline.version) to
+                    "sources[$index].pipeline"
+            }
+            body.visualizations.forEachIndexed { index, occurrence ->
+                work.unit()
+                val ref = occurrence.visualization
+                pins += ReleaseNodeIdentity(workspaceId, ReleaseFamily.VISUALIZATION, ref.name, ref.version) to
+                    "visualizations[$index].visualization"
+            }
+            return pins
+        }
 
-        /** The `parameter_names` constraint's names: every `{parameter}` source binding's set parameter, distinct and sorted. */
-        fun parameterNames(body: DashboardBody): List<String> =
-            body.sources
-                .flatMap { source -> source.parameters.values.mapNotNull { it.parameter } }
-                .distinct()
-                .sorted()
+        /**
+         * The `parameter_names` constraint's names: every `{parameter}` source binding's set parameter, distinct and sorted.
+         * #523 r12: each source and each binding visited, and each comparison of the sort, is one unit of [work]; the sort's
+         * copy finishes as a unit between two clock reads ([WorkMeter.check]). The names are the same whatever the meter.
+         */
+        fun parameterNames(
+            body: DashboardBody,
+            work: WorkMeter = WorkMeter.NONE,
+        ): List<String> {
+            val distinct = LinkedHashSet<String>()
+            body.sources.forEach { source ->
+                work.unit()
+                source.parameters.values.forEach { binding ->
+                    work.unit()
+                    binding.parameter?.let { distinct += it }
+                }
+            }
+            work.check()
+            val sorted =
+                distinct.sortedWith { a, b ->
+                    work.unit()
+                    a.compareTo(b)
+                }
+            work.check()
+            return sorted
+        }
 
         /**
          * A34 — the constraint names [set] does not declare: a dashboard edge whose set lacks a bound name violates its

@@ -211,17 +211,22 @@ class TemplateRepository(
     fun findReleaseVersions(
         workspaceId: UUID,
         keys: Collection<Pair<String, Int>>,
+        progress: ReadProgress = ReadProgress.NONE,
     ): List<TemplateReleaseRow> {
         if (keys.isEmpty()) return emptyList()
         return jdbc.query(
             "$SELECT_RELEASE_ROW WHERE t.workspace_id = :workspaceId AND (t.name, v.version) IN (:keys)",
             mapOf("workspaceId" to workspaceId, "keys" to keys.map { (id, version) -> arrayOf<Any>(id, version) }),
         ) { rs, rowNum ->
-            TemplateReleaseRow(
-                entityUuid = rs.getObject("entity_uuid", UUID::class.java),
-                currentVersion = rs.getObject("live_current_version") as Int?,
-                template = checkNotNull(MAPPER.mapRow(rs, rowNum)),
-            )
+            // #523 r12 (owner ruling 2026-12-03): one unit per row; the stored template's columns (body, imports,
+            // contract, invariants, tests, citations) are read and decoded as a unit, between two clock reads.
+            progress.unit()
+            val entityUuid = rs.getObject("entity_uuid", UUID::class.java)
+            val currentVersion = rs.getObject("live_current_version") as Int?
+            progress.check()
+            val template = checkNotNull(MAPPER.mapRow(rs, rowNum))
+            progress.check()
+            TemplateReleaseRow(entityUuid = entityUuid, currentVersion = currentVersion, template = template)
         }
     }
 

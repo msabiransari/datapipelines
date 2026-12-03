@@ -5,6 +5,8 @@ import co.datapipelines.application.dependencies.IncomingArms
 import co.datapipelines.application.dependencies.StatementCeiling
 import co.datapipelines.application.dependencies.StoredVersion
 import co.datapipelines.dependencies.Reference
+import co.datapipelines.dependencies.WorkMeter
+import co.datapipelines.pipeline.release.ReadProgress
 import co.datapipelines.pipeline.release.ReleaseFamily
 import co.datapipelines.pipeline.release.ReleaseNodeIdentity
 import co.datapipelines.templates.Template
@@ -27,8 +29,10 @@ class TemplateReleaseProvider(
     override fun read(
         workspaceId: UUID,
         keys: List<Pair<String, Int>>,
+        progress: ReadProgress,
     ): List<StoredVersion<Template>> =
-        templates.findReleaseVersions(workspaceId, keys).map { row ->
+        templates.findReleaseVersions(workspaceId, keys, progress).map { row ->
+            progress.unit()
             val template = row.template
             StoredVersion(
                 identity = ReleaseNodeIdentity(workspaceId, ReleaseFamily.TEMPLATE, template.id, template.version),
@@ -45,10 +49,15 @@ class TemplateReleaseProvider(
      * One `IMPORT` reference per `imports[i]` occurrence, carrying that occurrence's declared alias verbatim as provenance
      * (#873 R2, record §6 "Preserve alias/path as provenance", §23.3 item 1): a library imported twice under two aliases
      * is two edges, each with its own alias. The alias is the author's own, already bounded by the save validator's
-     * `IMPORT_ALIAS` rule; it is never hashed (`tree_hash` v1 unchanged) and never rendered.
+     * `IMPORT_ALIAS` rule; it is never hashed (`tree_hash` v1 unchanged) and never rendered. #523 r12: each import is
+     * one unit of [work] as its pin is built and one as its reference is.
      */
-    override fun references(stored: StoredVersion<Template>): List<Reference> =
-        importsOf(stored.identity.workspaceId, stored.body).zip(stored.body.imports) { (target, path), import ->
+    override fun references(
+        stored: StoredVersion<Template>,
+        work: WorkMeter,
+    ): List<Reference> =
+        importsOf(stored.identity.workspaceId, stored.body.imports, work).zip(stored.body.imports) { (target, path), import ->
+            work.unit()
             reference(target, path, alias = import.alias)
         }
 
@@ -66,8 +75,10 @@ class TemplateReleaseProvider(
         fun importsOf(
             workspaceId: UUID,
             imports: List<TemplateImport>,
+            work: WorkMeter = WorkMeter.NONE,
         ): List<Pair<ReleaseNodeIdentity, String>> =
             imports.mapIndexed { index, import ->
+                work.unit()
                 ReleaseNodeIdentity(workspaceId, ReleaseFamily.TEMPLATE, import.id, import.version) to importPath(index)
             }
     }

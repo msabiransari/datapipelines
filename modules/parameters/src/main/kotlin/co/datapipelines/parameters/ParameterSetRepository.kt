@@ -145,13 +145,13 @@ class ParameterSetRepository(
     fun findVersionsByName(
         workspaceId: UUID,
         keys: Collection<Pair<String, Int>>,
+        progress: ReadProgress = ReadProgress.NONE,
     ): List<ParameterSetVersion> {
         if (keys.isEmpty()) return emptyList()
         return jdbc.query(
             "$SELECT_VERSION WHERE s.workspace_id = :workspaceId AND (s.name, v.version) IN (:keys)",
             mapOf("workspaceId" to workspaceId, "keys" to keys.map { (name, version) -> arrayOf<Any>(name, version) }),
-            VERSION,
-        )
+        ) { rs, _ -> versionOf(rs, progress) }
     }
 
     /**
@@ -1305,25 +1305,35 @@ class ParameterSetRepository(
         /** A discard/restore row: the touched version's detail beside the pointer pair its statement answered (#372). */
         private val MOVED = RowMapper { rs: ResultSet, _: Int -> movedOf(rs) }
 
-        private val VERSION =
-            RowMapper { rs: ResultSet, _: Int ->
-                ParameterSetVersion(
-                    record =
-                        ParameterSetRecord(
-                            id = rs.getObject("id", UUID::class.java),
-                            workspaceId = rs.getObject("workspace_id", UUID::class.java),
-                            name = rs.getString("name"),
-                            displayName = rs.getString("display_name"),
-                            description = rs.getString("description"),
-                            currentVersion = rs.getObject("current_version") as Int?,
-                            createdAt = rs.instant("set_created_at")!!,
-                            updatedAt = rs.instant("set_updated_at")!!,
-                            createdBy = rs.getObject("set_created_by", UUID::class.java),
-                        ),
-                    detail = detailOf(rs),
-                    body = ParameterSetJson.readBody(rs.getString("body_json")),
+        private val VERSION = RowMapper { rs: ResultSet, _: Int -> versionOf(rs, ReadProgress.NONE) }
+
+        /**
+         * One version row. #523 r12 (owner ruling 2026-12-03): one unit of [progress] per row, and the body's column read
+         * and decode finish as a unit between two clock reads ([ReadProgress.check]); [ReadProgress.NONE] elsewhere.
+         */
+        private fun versionOf(
+            rs: ResultSet,
+            progress: ReadProgress,
+        ): ParameterSetVersion {
+            progress.unit()
+            val record =
+                ParameterSetRecord(
+                    id = rs.getObject("id", UUID::class.java),
+                    workspaceId = rs.getObject("workspace_id", UUID::class.java),
+                    name = rs.getString("name"),
+                    displayName = rs.getString("display_name"),
+                    description = rs.getString("description"),
+                    currentVersion = rs.getObject("current_version") as Int?,
+                    createdAt = rs.instant("set_created_at")!!,
+                    updatedAt = rs.instant("set_updated_at")!!,
+                    createdBy = rs.getObject("set_created_by", UUID::class.java),
                 )
-            }
+            val detail = detailOf(rs)
+            progress.check()
+            val body = ParameterSetJson.readBody(rs.getString("body_json"))
+            progress.check()
+            return ParameterSetVersion(record = record, detail = detail, body = body)
+        }
 
         private fun detailOf(rs: ResultSet) =
             ParameterSetVersionDetail(

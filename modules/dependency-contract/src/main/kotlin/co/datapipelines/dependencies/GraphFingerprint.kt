@@ -58,12 +58,12 @@ object GraphFingerprint {
         extractorVersion: (FamilyKey) -> Int?,
         work: WorkMeter,
     ): String {
-        val keys = HashMap<String, String>(capacity(nodes.size))
+        val keys = whole(work) { HashMap<String, String>(capacity(nodes.size)) }
         nodes.forEach {
             work.unit()
             keys[it.nodeId] = key(it)
         }
-        val records = ArrayList<ByteArray>(roots.size + nodes.size + edges.size)
+        val records = whole(work) { ArrayList<ByteArray>(roots.size + nodes.size + edges.size) }
         roots.forEach {
             work.unit()
             records += array(str("root"), keys.getValue(it)).toByteArray(Charsets.UTF_8)
@@ -76,9 +76,11 @@ object GraphFingerprint {
             work.unit()
             records += edge(it, keys.getValue(it.fromNodeId), keys.getValue(it.toNodeId), work).toByteArray(Charsets.UTF_8)
         }
-        records.sortWith { a, b ->
-            work.unit()
-            UTF8_ORDER.compare(a, b)
+        whole(work) {
+            records.sortWith { a, b ->
+                work.unit()
+                UTF8_ORDER.compare(a, b)
+            }
         }
         val sha = MessageDigest.getInstance("SHA-256")
         sha.update("$DOMAIN\n$FORMAT\n".toByteArray(Charsets.UTF_8))
@@ -154,7 +156,7 @@ object GraphFingerprint {
                     .map {
                         work.unit()
                         constraint(it, work)
-                    }.sortedWith(metered(STRING_UTF8_ORDER, work)),
+                    }.let { whole(work) { it.sortedWith(metered(STRING_UTF8_ORDER, work)) } },
             ),
         )
 
@@ -169,7 +171,7 @@ object GraphFingerprint {
                         .map {
                             work.unit()
                             str(it)
-                        }.sortedWith(metered(STRING_UTF8_ORDER, work))
+                        }.let { whole(work) { it.sortedWith(metered(STRING_UTF8_ORDER, work)) } }
                 array(str(constraint.kind.wire), list(names))
             }
 
@@ -207,6 +209,18 @@ object GraphFingerprint {
     private val NEWLINE = byteArrayOf('\n'.code.toByte())
 
     private const val LOAD_FACTOR = 0.75f
+
+    /**
+     * #523 r12 (D50.3) — [step], a library step over a whole collection the counted work produced (a presized allocation,
+     * a sort's copy and merge buffers), between two reads of the deadline ([WorkMeter.check]); nothing for an unmetered digest.
+     */
+    private inline fun <T> whole(
+        work: WorkMeter,
+        step: () -> T,
+    ): T {
+        work.check()
+        return step().also { work.check() }
+    }
 
     /** [order] with one unit of [work] per comparison; [order] itself when nothing is metered. */
     private fun <T> metered(

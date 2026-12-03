@@ -158,12 +158,12 @@ class DependencyWalker(
         private fun finish(frame: Frame) {
             onPath.remove(frame.index)
             // A back edge's target is still on the active path and has no height yet: it adds no depth.
-            height[frame.index] =
-                frame.targets
-                    .mapNotNull {
-                        work.unit()
-                        height[it]
-                    }.maxOfOrNull { it + 1 } ?: 0
+            var tallest = 0
+            frame.targets.forEach {
+                work.unit()
+                height[it]?.let { known -> tallest = maxOf(tallest, known + 1) }
+            }
+            height[frame.index] = tallest
             postOrder.add(frame.index)
         }
 
@@ -254,7 +254,12 @@ class DependencyWalker(
                 }
             // Bounded without truncation: the active path never holds more than depth + 1 frames (the depth bound is
             // enforced before a frame is entered), so the trail is the whole cycle — what the release refusal names.
-            val trail = active.subList(active.indexOf(target), active.size) + target
+            val trail = ArrayList<Int>()
+            active.forEach {
+                work.unit()
+                if (it == target || trail.isNotEmpty()) trail += it
+            }
+            trail += target
             diagnostics.add(
                 Diagnostic(
                     DiagnosticKind.CYCLE,
@@ -322,12 +327,16 @@ class DependencyWalker(
             if (diagnostics.overflowed) incomplete = true
             val complete = !stopped && !incomplete
             val acyclic = if (complete) !cyclic else null
+            // #523 r12 (D50.3): each whole-list copy finishes as a unit, between two reads of the deadline.
+            val nodeList = copied(nodes)
+            val edgeList = copied(edges)
+            val diagnosticList = diagnostics.entries().also { work.check() }
             return GraphSnapshot(
                 schemaVersion = GraphSnapshot.SCHEMA_VERSION,
                 roots = rootIds,
-                nodes = nodes.toList(),
-                edges = edges.toList(),
-                diagnostics = diagnostics.entries(),
+                nodes = nodeList,
+                edges = edgeList,
+                diagnostics = diagnosticList,
                 complete = complete,
                 acyclic = acyclic,
                 dependencyFirst =
@@ -342,6 +351,12 @@ class DependencyWalker(
                 observedAt = clock.instant(),
                 internalFingerprint = fingerprint(rootIds),
             )
+        }
+
+        /** [list] copied whole, the deadline read immediately before and after the copy ([WorkMeter.check]). */
+        private fun <T> copied(list: List<T>): List<T> {
+            work.check()
+            return list.toList().also { work.check() }
         }
 
         /**

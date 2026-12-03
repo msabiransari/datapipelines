@@ -23,6 +23,7 @@ import co.datapipelines.dependencies.ResolvedIdentity
 import co.datapipelines.dependencies.Selector
 import co.datapipelines.dependencies.SelectorKind
 import co.datapipelines.dependencies.VersionInfo
+import co.datapipelines.dependencies.WorkMeter
 import co.datapipelines.pipeline.release.DependencySource
 import co.datapipelines.pipeline.release.ReleaseFamily
 import co.datapipelines.pipeline.release.ReleaseNodeIdentity
@@ -146,12 +147,17 @@ object ReleaseDependencyFamilies {
         )
     }
 
-    /** A [family] node's release [pins] as outgoing references, in pin order, each with its §6 [Relationship]. */
+    /**
+     * A [family] node's release [pins] as outgoing references, in pin order, each with its §6 [Relationship]. #523 r12:
+     * each pin is one unit of [work] (nothing by default).
+     */
     fun pinReferences(
         family: ReleaseFamily,
         pins: List<ReleasePin>,
+        work: WorkMeter = WorkMeter.NONE,
     ): List<Reference> =
         pins.map { pin ->
+            work.unit()
             Reference(
                 request = request(pin.target),
                 relationship =

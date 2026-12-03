@@ -6,8 +6,11 @@ import co.datapipelines.application.dependencies.StatementCeiling
 import co.datapipelines.application.dependencies.StoredVersion
 import co.datapipelines.application.dependencies.prerequisites.DatasourceEdges
 import co.datapipelines.dependencies.Reference
+import co.datapipelines.dependencies.WorkMeter
 import co.datapipelines.parameters.ParameterSetBody
 import co.datapipelines.parameters.ParameterSetRepository
+import co.datapipelines.parameters.ParameterSetVersion
+import co.datapipelines.pipeline.release.ReadProgress
 import co.datapipelines.pipeline.release.ReleaseFamily
 import co.datapipelines.pipeline.release.ReleaseNodeIdentity
 import co.datapipelines.templates.TemplateRepository
@@ -45,10 +48,12 @@ class ParameterSetReleaseProvider(
     override fun read(
         workspaceId: UUID,
         keys: List<Pair<String, Int>>,
+        progress: ReadProgress,
     ): List<StoredVersion<ParameterSetReleaseBody>> {
-        val stored = sets.findVersionsByName(workspaceId, keys)
-        val dialects = dialectsOf(workspaceId, stored.map { it.body })
+        val stored = sets.findVersionsByName(workspaceId, keys, progress)
+        val dialects = dialectsOf(workspaceId, stored, progress)
         return stored.map { version ->
+            progress.unit()
             StoredVersion(
                 identity = ReleaseNodeIdentity(workspaceId, ReleaseFamily.PARAMETER_SET, version.record.name, version.detail.version),
                 entityUuid = version.record.id,
@@ -56,33 +61,54 @@ class ParameterSetReleaseProvider(
                 status = version.detail.status,
                 bodyHash = version.detail.bodyHash,
                 currentVersion = version.record.currentVersion,
-                body = ParameterSetReleaseBody(version.body, selectorDialects(version.body, dialects)),
+                body = ParameterSetReleaseBody(version.body, selectorDialects(version.body, dialects, progress)),
             )
         }
     }
 
-    override fun references(stored: StoredVersion<ParameterSetReleaseBody>): List<Reference> {
+    override fun references(
+        stored: StoredVersion<ParameterSetReleaseBody>,
+        work: WorkMeter,
+    ): List<Reference> {
         val workspaceId = stored.identity.workspaceId
         val body = stored.body
-        return templatePins(workspaceId, body.set).map { (target, path) -> reference(target, path) } +
-            DatasourceEdges.ofParameterSet(workspaceId, body.set, body.selectorDialects::get)
+        val references = ArrayList<Reference>()
+        templatePins(workspaceId, body.set, work).forEach { (target, path) ->
+            work.unit()
+            references += reference(target, path)
+        }
+        DatasourceEdges.ofParameterSet(workspaceId, body.set, work, body.selectorDialects::get).forEach {
+            work.unit()
+            references += it
+        }
+        return references
     }
 
-    /** The dialect of every template a datasource-bearing selector of [bodies] pins, keyed `(id, version)`: one statement, or none. */
+    /**
+     * The dialect of every template a datasource-bearing selector of [stored] pins, keyed `(id, version)`: one statement,
+     * or none. #523 r12: each parameter visited, each pinned template version and each template row is one unit of
+     * [progress] (the template rows' bodies are read between two of its clock reads).
+     */
     private fun dialectsOf(
         workspaceId: UUID,
-        bodies: List<ParameterSetBody>,
+        stored: List<ParameterSetVersion>,
+        progress: ReadProgress,
     ): Map<Pair<String, Int>, String> {
-        val wanted =
-            bodies
-                .flatMap { body -> body.parameters.mapNotNull { it.source?.takeIf { source -> source.datasource != null }?.template } }
-                .map { it.id to it.version }
-                .distinct()
+        val wanted = LinkedHashSet<Pair<String, Int>>()
+        stored.forEach { version ->
+            version.body.parameters.forEach { parameter ->
+                progress.unit()
+                val template = parameter.source?.takeIf { source -> source.datasource != null }?.template
+                if (template != null) wanted += template.id to template.version
+            }
+        }
         if (wanted.isEmpty()) return emptyMap()
-        return templates
-            .findReleaseVersions(workspaceId, wanted)
-            .mapNotNull { row -> row.template.dialect?.let { (row.template.id to row.template.version) to it.wire } }
-            .toMap()
+        val dialects = HashMap<Pair<String, Int>, String>()
+        templates.findReleaseVersions(workspaceId, wanted.toList(), progress).forEach { row ->
+            progress.unit()
+            row.template.dialect?.let { dialects[row.template.id to row.template.version] = it.wire }
+        }
+        return dialects
     }
 
     companion object {
@@ -90,8 +116,10 @@ class ParameterSetReleaseProvider(
         fun templatePins(
             workspaceId: UUID,
             body: ParameterSetBody,
+            work: WorkMeter = WorkMeter.NONE,
         ): List<Pair<ReleaseNodeIdentity, String>> =
             body.parameters.withIndex().mapNotNull { (index, parameter) ->
+                work.unit()
                 parameter.source?.template?.let { template ->
                     ReleaseNodeIdentity(workspaceId, ReleaseFamily.TEMPLATE, template.id, template.version) to
                         "parameters[$index].source.template"
@@ -102,10 +130,12 @@ class ParameterSetReleaseProvider(
         fun selectorDialects(
             body: ParameterSetBody,
             dialects: Map<Pair<String, Int>, String>,
+            progress: ReadProgress = ReadProgress.NONE,
         ): Map<Int, String> =
             body.parameters
                 .withIndex()
                 .mapNotNull { (index, parameter) ->
+                    progress.unit()
                     val source = parameter.source?.takeIf { it.datasource != null } ?: return@mapNotNull null
                     val template = source.template ?: return@mapNotNull null
                     dialects[template.id to template.version]?.let { index to it }

@@ -131,13 +131,13 @@ open class ArtifactRepository<B : Any>(
     fun findVersionsByName(
         workspaceId: UUID,
         keys: Collection<Pair<String, Int>>,
+        progress: ReadProgress = ReadProgress.NONE,
     ): List<ArtifactVersion<B>> {
         if (keys.isEmpty()) return emptyList()
         return jdbc.query(
             "${sql.selectVersion} WHERE s.workspace_id = :workspaceId AND (s.name, v.version) IN (:keys)",
             mapOf("workspaceId" to workspaceId, "keys" to keys.map { (name, version) -> arrayOf<Any>(name, version) }),
-            versionMapper,
-        )
+        ) { rs, _ -> versionOf(rs, progress) }
     }
 
     /**
@@ -150,6 +150,7 @@ open class ArtifactRepository<B : Any>(
         keys: Collection<Pair<String, Int>>,
         columns: String,
         lateral: String,
+        progress: ReadProgress = ReadProgress.NONE,
         extra: (ResultSet) -> E,
     ): List<Pair<ArtifactVersion<B>, E>> {
         if (keys.isEmpty()) return emptyList()
@@ -157,7 +158,7 @@ open class ArtifactRepository<B : Any>(
             "SELECT x.*, $columns FROM (${sql.selectVersion} WHERE s.workspace_id = :workspaceId AND (s.name, v.version) IN (:keys)) x" +
                 " $lateral",
             mapOf("workspaceId" to workspaceId, "keys" to keys.map { (name, version) -> arrayOf<Any>(name, version) }),
-        ) { rs, row -> checkNotNull(versionMapper.mapRow(rs, row)) to extra(rs) }
+        ) { rs, _ -> versionOf(rs, progress) to extra(rs) }
     }
 
     /** The version the pointer names, or null (never released, or every release discarded). */
@@ -725,25 +726,35 @@ open class ArtifactRepository<B : Any>(
     /** A discard/restore row: the touched version's detail beside the pointer pair its statement answered (#372). */
     private val moved = RowMapper { rs: ResultSet, _: Int -> movedOf(rs) }
 
-    private val versionMapper =
-        RowMapper { rs: ResultSet, _: Int ->
-            ArtifactVersion(
-                record =
-                    ArtifactRecord(
-                        id = rs.getObject("id", UUID::class.java),
-                        workspaceId = rs.getObject("workspace_id", UUID::class.java),
-                        name = rs.getString("name"),
-                        displayName = rs.getString("display_name"),
-                        description = rs.getString("description"),
-                        currentVersion = rs.getObject("current_version") as Int?,
-                        createdAt = checkNotNull(rs.instant("set_created_at")),
-                        updatedAt = checkNotNull(rs.instant("set_updated_at")),
-                        createdBy = rs.getObject("set_created_by", UUID::class.java),
-                    ),
-                detail = detailOf(rs),
-                body = codec.read(rs.getString("body_json")),
+    private val versionMapper = RowMapper { rs: ResultSet, _: Int -> versionOf(rs, ReadProgress.NONE) }
+
+    /**
+     * One version row. #523 r12 (owner ruling 2026-12-03): one unit of [progress] per row, and the body's column read and
+     * decode finish as a unit between two clock reads ([ReadProgress.check]); [ReadProgress.NONE] for every other read.
+     */
+    private fun versionOf(
+        rs: ResultSet,
+        progress: ReadProgress,
+    ): ArtifactVersion<B> {
+        progress.unit()
+        val record =
+            ArtifactRecord(
+                id = rs.getObject("id", UUID::class.java),
+                workspaceId = rs.getObject("workspace_id", UUID::class.java),
+                name = rs.getString("name"),
+                displayName = rs.getString("display_name"),
+                description = rs.getString("description"),
+                currentVersion = rs.getObject("current_version") as Int?,
+                createdAt = checkNotNull(rs.instant("set_created_at")),
+                updatedAt = checkNotNull(rs.instant("set_updated_at")),
+                createdBy = rs.getObject("set_created_by", UUID::class.java),
             )
-        }
+        val detail = detailOf(rs)
+        progress.check()
+        val body = codec.read(rs.getString("body_json"))
+        progress.check()
+        return ArtifactVersion(record = record, detail = detail, body = body)
+    }
 
     private fun detailOf(rs: ResultSet) =
         ArtifactVersionDetail(
@@ -812,11 +823,13 @@ class VisualizationRepository(
     fun findVersionsWithLatestRun(
         workspaceId: UUID,
         keys: Collection<Pair<String, Int>>,
+        progress: ReadProgress = ReadProgress.NONE,
     ): List<Pair<ArtifactVersion<VisualizationBody>, LatestRunFacts?>> =
         findVersionsByNameJoined(
             workspaceId,
             keys,
             columns = "lr.status AS latest_run_status, lr.body_hash AS latest_run_body_hash, lr.expires_at AS latest_run_expires_at",
+            progress = progress,
             lateral =
                 "LEFT JOIN LATERAL (SELECT r.status, r.body_hash, r.expires_at FROM visualization_test_runs r" +
                     " WHERE r.visualization_id = x.id AND r.version = x.version ORDER BY r.started_at DESC, r.id DESC LIMIT 1) lr ON TRUE",

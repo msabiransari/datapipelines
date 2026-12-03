@@ -29,6 +29,10 @@ package co.datapipelines.dependencies
  * - #523 r11: the bookkeeping around the reads — each request queued, each pending request scanned for speculation, each
  *   request grouped, chunked and cleared — counts one unit on the walk's [work] meter ([WorkMeter.NONE] but for the
  *   promotion planner's raw tree), so that work too ends in progress at a metered caller's deadline.
+ * - #523 r12: the meter also reaches the providers ([FamilyDescriptor.fetch] and [FamilyDescriptor.bind] pass it to
+ *   [DependencyProvider.resolveMany] and [DependencyProvider.outgoing]), and each outcome memoized is a unit. A provider's
+ *   [DeadlineExceeded] raised inside a speculative call is forgiven like any failure of that call; the walk still ends by
+ *   time, because the deadline it read is the one [requireTime], [readSpeculative] and the meter read next.
  */
 internal class Resolutions(
     private val registry: FamilyRegistry,
@@ -57,7 +61,12 @@ internal class Resolutions(
     /** The outcome of [needed], read now — with speculation — when it was not read before. */
     fun resolve(needed: ObjectRequest): Loaded {
         memo[needed]?.let { return it }
-        val wanted = listOf(needed) + speculation(needed)
+        val wanted = ArrayList<ObjectRequest>()
+        wanted += needed
+        speculation(needed).forEach {
+            work.unit()
+            wanted += it
+        }
         // `needed` leads `wanted`, so its family's group comes first and `needed` sits in that group's first chunk.
         wanted
             .groupBy {
@@ -117,20 +126,20 @@ internal class Resolutions(
     ) {
         requireTime(descriptor.key)
         if (chunk.size == 1) {
-            memo.putAll(descriptor.bind(chunk, descriptor.fetch(chunk, context)))
+            remember(descriptor.bind(chunk, descriptor.fetch(chunk, context, work), work))
             return
         }
         val answers = fenced(descriptor, chunk)
         if (answers != null) {
-            memo.putAll(descriptor.bind(chunk, answers))
+            remember(descriptor.bind(chunk, answers, work))
             return
         }
         // The speculation may be what failed: the needed request alone decides, as a one-at-a-time walk's read would —
         // on the state the fence restored, so a failure here is the needed read's own.
-        notSpeculated += chunk - needed
+        forgive(chunk, except = needed)
         requireTime(descriptor.key)
         val alone = listOf(needed)
-        memo.putAll(descriptor.bind(alone, descriptor.fetch(alone, context)))
+        remember(descriptor.bind(alone, descriptor.fetch(alone, context, work), work))
     }
 
     /**
@@ -146,7 +155,7 @@ internal class Resolutions(
         try {
             context.readIsolation.isolate {
                 try {
-                    descriptor.fetch(chunk, context)
+                    descriptor.fetch(chunk, context, work)
                 } catch (failure: RuntimeException) {
                     throw ForgivableRead(failure)
                 }
@@ -159,6 +168,25 @@ internal class Resolutions(
     private class ForgivableRead(
         cause: RuntimeException,
     ) : RuntimeException(cause.message, cause, false, false)
+
+    /** [chunk] but [except] is never speculated on again; #523 r12: each request one unit of [work]. */
+    private fun forgive(
+        chunk: List<ObjectRequest>,
+        except: ObjectRequest?,
+    ) {
+        chunk.forEach {
+            work.unit()
+            if (it != except) notSpeculated += it
+        }
+    }
+
+    /** #523 r12: each outcome memoized is one unit of [work]. */
+    private fun remember(loaded: Map<ObjectRequest, Loaded>) {
+        loaded.forEach { (request, outcome) ->
+            work.unit()
+            memo[request] = outcome
+        }
+    }
 
     /** A needed read never starts after the deadline: [DeadlineExceeded], never a partial graph (§25.4). */
     private fun requireTime(family: FamilyKey) {
@@ -174,9 +202,9 @@ internal class Resolutions(
         val answers = fenced(descriptor, chunk)
         if (answers == null) {
             // Not needed yet: each of these is read again as a needed request if the walk ever reaches it.
-            notSpeculated += chunk
+            forgive(chunk, except = null)
         } else {
-            memo.putAll(descriptor.bind(chunk, answers))
+            remember(descriptor.bind(chunk, answers, work))
         }
         return true
     }

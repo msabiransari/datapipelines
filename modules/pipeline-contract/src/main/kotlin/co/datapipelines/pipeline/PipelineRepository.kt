@@ -502,6 +502,7 @@ class PipelineRepository(
     fun findVersionNodesByName(
         workspaceId: UUID,
         keys: Collection<Pair<String, Int>>,
+        progress: ReadProgress = ReadProgress.NONE,
     ): List<PipelineVersionNode> {
         if (keys.isEmpty()) return emptyList()
         return jdbc.query(
@@ -514,15 +515,18 @@ class PipelineRepository(
             """.trimIndent(),
             mapOf("workspaceId" to workspaceId, "keys" to keys.map { (name, version) -> arrayOf<Any>(name, version) }),
         ) { rs, _ ->
-            PipelineVersionNode(
-                pipelineId = rs.getObject("pipeline_id", UUID::class.java),
-                name = rs.getString("name"),
-                version = rs.getInt("version"),
-                currentVersion = rs.getInt("current_version").takeUnless { rs.wasNull() },
-                status = PipelineVersionStatus.fromWire(rs.getString("status")),
-                bodyHash = rs.getString("body_hash"),
-                bodyJson = rs.getString("body_json"),
-            )
+            // #523 r12: one unit per row; the body's column read finishes as a unit, between two clock reads.
+            progress.unit()
+            val pipelineId = rs.getObject("pipeline_id", UUID::class.java)
+            val name = rs.getString("name")
+            val version = rs.getInt("version")
+            val currentVersion = rs.getInt("current_version").takeUnless { rs.wasNull() }
+            val status = PipelineVersionStatus.fromWire(rs.getString("status"))
+            val bodyHash = rs.getString("body_hash")
+            progress.check()
+            val bodyJson = rs.getString("body_json")
+            progress.check()
+            PipelineVersionNode(pipelineId, name, version, currentVersion, status, bodyHash, bodyJson)
         }
     }
 

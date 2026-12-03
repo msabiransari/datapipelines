@@ -60,8 +60,11 @@ class PipelineDependencySource(
         fun pinsOf(
             workspaceId: UUID,
             pipeline: Pipeline,
+            progress: ReadProgress = ReadProgress.NONE,
         ): List<ReleasePin> =
             pipeline.nodes.withIndex().mapNotNull { (index, node) ->
+                // #523 r12: each node visited is one unit of the caller's progress (nothing by default).
+                progress.unit()
                 when (node.type) {
                     NodeType.CALCULATOR -> {
                         null
