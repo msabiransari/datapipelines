@@ -11,15 +11,20 @@ import co.datapipelines.dependencies.Selector
 import co.datapipelines.pipeline.PipelineErrorCodes
 import co.datapipelines.pipeline.release.ReleaseRefusal
 import co.datapipelines.pipeline.release.StoredReleaseRow
+import co.datapipelines.web.pipelines.PromotionPlanDeadline.Phase
 
 /**
  * One press's planning (R2, R4.3, R4.4, R4a; #523 §B): from the ticked rows down every planned release's tree, then
  * every offender gathered. Package-private machinery of [PromotionPlanner]; it holds the press's mutable state.
+ *
+ * #523 r10 (R11): every in-memory pass counts its work on the press's [clock] — release admission, snapshot processing
+ * and the planned releases handed to R3 as [Phase.WALK], the offenders as [Phase.OFFENDERS], R3's check as its own two
+ * phases — so an expired deadline ends a pass in progress with the standalone refusal, never a partial offender list.
  */
 internal class PromotionPlanWalk(
     private val input: PromotionPlanner.Input,
     private val maxPlanVersions: Int,
-    private val planDeadlineSeconds: Int,
+    private val clock: PromotionPlanDeadline,
 ) {
     private data class ObjRef(
         val family: FamilyKey,
@@ -58,8 +63,11 @@ internal class PromotionPlanWalk(
     /** Plans every ticked row, then every release its trees reach (R2); stops at R11's first limit. */
     fun plan(roots: List<PromotionRow>) {
         roots
-            .sortedWith(compareBy(PromotionObjectKey.ORDER) { PromotionObjectKey(it.family, it.name, it.id) })
-            .forEach { require(ObjRef(it.family, it.id), it.name, Int.MAX_VALUE) }
+            .sortedWith(clock.ticking(Phase.WALK, compareBy(PromotionObjectKey.ORDER) { PromotionObjectKey(it.family, it.name, it.id) }))
+            .forEach {
+                clock.tick(Phase.WALK)
+                require(ObjRef(it.family, it.id), it.name, Int.MAX_VALUE)
+            }
         while (queue.isNotEmpty()) walk(queue.removeFirst())
     }
 
@@ -75,10 +83,13 @@ internal class PromotionPlanWalk(
             }
         if (upTo <= state.bound) return
         state.bound = upTo
-        val target = PromotionPlanner.targetVersion(input.inventory, ref.family, ref.id)
+        val target = PromotionPlanner.targetVersion(input.inventory, ref.family, ref.id, clock, Phase.WALK)
         state.releases
-            .filter { it.version > target && it.version <= upTo && it.version !in state.planned }
-            .forEach { release ->
+            .filter {
+                clock.tick(Phase.WALK)
+                it.version > target && it.version <= upTo && it.version !in state.planned
+            }.forEach { release ->
+                clock.tick(Phase.WALK)
                 state.planned += release.version
                 count++
                 if (count > maxPlanVersions) {
@@ -91,7 +102,11 @@ internal class PromotionPlanWalk(
     /** R1: the tree of one planned release, read through the builder; its pins, datasources and ranks 1 to 5. */
     private fun walk(rel: RelRef) {
         val state = objects.getValue(rel.obj)
-        val release = state.releases.first { it.version == rel.version }
+        val release =
+            state.releases.first {
+                clock.tick(Phase.WALK)
+                it.version == rel.version
+            }
         val snapshot = read { input.source.snapshot(rel.obj.family, state.name, rel.version, input.deadline) }
         val reach = Reach(state.key, rel.version, release.name)
         val root = snapshot.node(snapshot.roots.single())
@@ -101,24 +116,34 @@ internal class PromotionPlanWalk(
             return
         }
         scan(snapshot, root, reach)
-        val direct =
-            snapshot.edges
-                .filter { it.fromNodeId == root.nodeId }
-                .map { it.toNodeId }
-                .distinct()
-                .map(snapshot::node)
-        val datasources = direct.filter { it.family == FamilyKey.DATASOURCE }.map { it.requestedAddress.lookupKey }.distinct()
+        // The root's direct nodes, each once, in the order of the snapshot's edges.
+        val reached = HashSet<String>()
+        val direct = ArrayList<Node>()
+        snapshot.edges.forEach {
+            clock.tick(Phase.WALK)
+            if (it.fromNodeId == root.nodeId && reached.add(it.toNodeId)) direct += snapshot.node(it.toNodeId)
+        }
+        val named = LinkedHashSet<String>()
+        val pinned = ArrayList<PlannedPin>()
+        direct.forEach {
+            clock.tick(Phase.WALK)
+            if (it.family == FamilyKey.DATASOURCE) named += it.requestedAddress.lookupKey
+            if (it.family in PromotionFamilies.RANKED && it.resolution == Resolution.RESOLVED) pinned += pinOf(it)
+        }
         val pins =
-            direct
-                .filter { it.family in PromotionFamilies.RANKED && it.resolution == Resolution.RESOLVED }
-                .map(::pinOf)
-                .sortedWith(
+            pinned.sortedWith(
+                clock.ticking(
+                    Phase.WALK,
                     compareBy<PlannedPin> { it.family.wire }.thenComparing({ it.key }, PromotionFamilies.BYTES).thenBy { it.version },
-                )
-        walked[rel] = RelState(release, pins, datasources)
+                ),
+            )
+        walked[rel] = RelState(release, pins, named.toList())
         direct
-            .filter { it.family in PromotionFamilies.RANKED && it.resolution == Resolution.RESOLVED && it.lifecycle == Lifecycle.RELEASED }
-            .forEach { node ->
+            .filter {
+                clock.tick(Phase.WALK)
+                it.family in PromotionFamilies.RANKED && it.resolution == Resolution.RESOLVED && it.lifecycle == Lifecycle.RELEASED
+            }.forEach { node ->
+                clock.tick(Phase.WALK)
                 val pin = pinOf(node)
                 require(ObjRef(pin.family, pin.id), node.name ?: pin.key, pin.version)
             }
@@ -131,8 +156,11 @@ internal class PromotionPlanWalk(
         reach: Reach,
     ) {
         snapshot.nodes
-            .filter { it.family != FamilyKey.DATASOURCE }
-            .forEach { node ->
+            .filter {
+                clock.tick(Phase.WALK)
+                it.family != FamilyKey.DATASOURCE
+            }.forEach { node ->
+                clock.tick(Phase.WALK)
                 when {
                     node.resolution == Resolution.MISSING -> {
                         add(PromotionOffender.unresolved(CATEGORY_MISSING, node, reach))
@@ -148,9 +176,10 @@ internal class PromotionPlanWalk(
                 }
             }
         snapshot.diagnostics.forEach { diagnostic ->
+            clock.tick(Phase.WALK)
             when (diagnostic.kind) {
                 DiagnosticKind.LIMIT -> add(PromotionOffender.incomplete(diagnostic, root, idOf(root), reach))
-                DiagnosticKind.CYCLE -> add(PromotionOffender.cycle(diagnostic, snapshot, root, idOf(root), reach))
+                DiagnosticKind.CYCLE -> add(PromotionOffender.cycle(diagnostic, snapshot, root, idOf(root), reach, clock))
                 else -> Unit
             }
         }
@@ -158,33 +187,37 @@ internal class PromotionPlanWalk(
 
     /**
      * Every offender planning found, de-duplicated and ordered (R4.4); empty when the plan stands. #523 r9 (R11): the
-     * press's deadline is read between the gathering phases, so a computation that runs past it ends at the next boundary.
+     * press's deadline is read between the gathering phases; #523 r10: and inside each of them, R3's graph check
+     * included, so a computation that runs past it ends where it stands.
      */
     fun offenders(): List<PromotionOffender> {
         val planned = planned()
-        checkDeadline()
-        PromotionOrder.unorderable(planned)?.let { add(PromotionOffender.unorderable(it)) }
-        checkDeadline()
+        clock.check()
+        PromotionOrder.unorderable(planned, clock)?.let { add(PromotionOffender.unorderable(it, clock)) }
+        clock.check()
         missingDatasources()
         contentDiffers()
-        checkDeadline()
+        clock.check()
         namesHeld(planned)
         pinNames()
-        checkDeadline()
-        return PromotionOffender.ordered(found)
+        clock.check()
+        return PromotionOffender.ordered(found, clock)
     }
 
     /** The planned objects with their planned releases and pins, the input of R3. */
     fun planned(): List<PromotionOrder.PlannedObjectReleases> =
         objects.values
-            .filter { it.planned.isNotEmpty() }
-            .map { state ->
+            .filter {
+                clock.tick(Phase.WALK)
+                it.planned.isNotEmpty()
+            }.map { state ->
                 PromotionOrder.PlannedObjectReleases(
                     family = state.ref.family,
                     id = state.ref.id,
                     name = state.name,
                     releases =
                         state.planned.map { version ->
+                            clock.tick(Phase.WALK)
                             val rel = walked.getValue(RelRef(state.ref, version))
                             PlannedRelease(state.ref.id, version, rel.release.bodyHash, rel.release.name, rel.pins)
                         },
@@ -193,19 +226,31 @@ internal class PromotionPlanWalk(
 
     /** Rank 7: one offender per datasource name the target does not report (§10.5). */
     private fun missingDatasources() {
-        val known = input.inventory.datasources.toSet()
+        val known = HashSet<String>()
+        input.inventory.datasources.forEach {
+            clock.tick(Phase.OFFENDERS)
+            known += it
+        }
         walked.forEach { (rel, state) ->
-            state.datasources.filter { it !in known }.forEach { name ->
-                add(PromotionOffender.missingDatasource(name, reachOf(rel)))
+            clock.tick(Phase.OFFENDERS)
+            state.datasources.forEach { name ->
+                clock.tick(Phase.OFFENDERS)
+                if (name !in known) add(PromotionOffender.missingDatasource(name, reachOf(rel)))
             }
         }
     }
 
     /** Rank 8: T(X) stored with another hash than the source's release of that number, when the source holds it as a release. */
     private fun contentDiffers() {
-        objects.values.filter { it.planned.isNotEmpty() }.forEach { state ->
+        objects.values.forEach { state ->
+            clock.tick(Phase.OFFENDERS)
+            if (state.planned.isEmpty()) return@forEach
             val row = targetRow(state.ref) ?: return@forEach
-            val source = state.releases.firstOrNull { it.version == row.newestVersion } ?: return@forEach
+            val source =
+                state.releases.firstOrNull {
+                    clock.tick(Phase.OFFENDERS)
+                    it.version == row.newestVersion
+                } ?: return@forEach
             if (source.bodyHash != row.newestHash) add(PromotionOffender.contentDiffers(state.key, row.newestVersion))
         }
     }
@@ -213,11 +258,13 @@ internal class PromotionPlanWalk(
     /** Rank 9: a step would put a name ON SHOW that the target holds for another identity (R4.4). */
     private fun namesHeld(planned: List<PromotionOrder.PlannedObjectReleases>) {
         planned.forEach { obj ->
+            clock.tick(Phase.OFFENDERS)
             val row = targetRow(ObjRef(obj.family, obj.id))
             if (row != null && row.pointer != StoredReleaseRow.POINTER_NONE) return@forEach
             val highest = obj.releases.last()
             val holder =
                 PromotionStoredReleases.targetRows(input.inventory, obj.family).orEmpty().firstOrNull {
+                    clock.tick(Phase.OFFENDERS)
                     it.name == highest.name &&
                         it.id != obj.id
                 }
@@ -229,7 +276,11 @@ internal class PromotionPlanWalk(
     /** Rank 10 (R4a): a pin to a pipeline by a name the target will not know it by after this plan. */
     private fun pinNames() {
         walked.forEach { (rel, state) ->
-            state.pins.filter { it.family == FamilyKey.PIPELINE }.forEach { pin -> pinName(rel, pin) }
+            clock.tick(Phase.OFFENDERS)
+            state.pins.forEach { pin ->
+                clock.tick(Phase.OFFENDERS)
+                if (pin.family == FamilyKey.PIPELINE) pinName(rel, pin)
+            }
         }
     }
 
@@ -247,9 +298,18 @@ internal class PromotionPlanWalk(
             return
         }
         if (pinnedState == null || travels == null) return
-        val predicted = pinnedState.releases.first { it.version == travels }.name
+        val predicted =
+            pinnedState.releases
+                .first {
+                    clock.tick(Phase.OFFENDERS)
+                    it.version == travels
+                }.name
         if (predicted == pin.key) return
-        val listed = input.rows[FamilyKey.PIPELINE].orEmpty().any { it.id == pin.id }
+        val listed =
+            input.rows[FamilyKey.PIPELINE].orEmpty().any {
+                clock.tick(Phase.OFFENDERS)
+                it.id == pin.id
+            }
         val canTick = listed && pinnedState.releases.lastOrNull()?.name == pin.key
         add(PromotionOffender.notYetNamed(reachOf(rel), pin, travels, predicted, canTick))
     }
@@ -260,13 +320,18 @@ internal class PromotionPlanWalk(
     }
 
     private fun targetRow(ref: ObjRef): PromotionWire.StoredRelease? =
-        PromotionStoredReleases.targetRows(input.inventory, ref.family).orEmpty().firstOrNull { it.id == ref.id }
+        PromotionStoredReleases.targetRows(input.inventory, ref.family).orEmpty().firstOrNull {
+            clock.tick(Phase.OFFENDERS)
+            it.id == ref.id
+        }
 
     private fun sourceName(ref: ObjRef): String? =
         input.projection[ref.family]
             .orEmpty()
-            .firstOrNull { it.id == ref.id }
-            ?.name
+            .firstOrNull {
+                clock.tick(Phase.WALK)
+                it.id == ref.id
+            }?.name
 
     private fun add(offender: PromotionOffender) {
         found += offender
@@ -274,23 +339,16 @@ internal class PromotionPlanWalk(
 
     /** One source read under R11's deadline: the clock is read before it starts AND after it returns. */
     private fun <T> read(block: () -> T): T {
-        checkDeadline()
+        clock.check()
         val result =
             try {
                 block()
             } catch (expired: DeadlineExceeded) {
-                throw deadlineRefusal(expired)
+                throw clock.refusal(expired)
             }
-        checkDeadline()
+        clock.check()
         return result
     }
-
-    private fun checkDeadline() {
-        if (input.deadline.expired()) throw deadlineRefusal()
-    }
-
-    private fun deadlineRefusal(cause: Throwable? = null) =
-        PromotionRefusals.planLimitExceeded(PromotionRefusals.LIMIT_DEADLINE, planDeadlineSeconds, cause)
 
     companion object {
         const val CATEGORY_NOT_RELEASED = "not_released"

@@ -83,13 +83,22 @@ internal data class PromotionOffender(
                 .thenComparing({ it.version }, nullsFirst(naturalOrder()))
                 .thenComparing({ it.last }, nullsFirst(LAST_ORDER))
 
-        /** De-duplicated BEFORE the cut, the survivor reached by the smallest planned release; then ordered. */
-        fun ordered(found: List<PromotionOffender>): List<PromotionOffender> =
-            found
-                .groupBy { it.identity }
-                .values
-                .map { same -> same.minWith(compareBy(nullsLast(naturalOrder<Reach>())) { it.reach }) }
-                .sortedWith(ORDER)
+        /**
+         * De-duplicated BEFORE the cut, the survivor reached by the smallest planned release (the first of equals); then
+         * ordered. #523 r10 (R11): each offender and each comparison is one unit on the press's [clock].
+         */
+        fun ordered(
+            found: List<PromotionOffender>,
+            clock: PromotionPlanDeadline = PromotionPlanDeadline.UNBOUNDED,
+        ): List<PromotionOffender> {
+            val byReach = compareBy<PromotionOffender, Reach?>(nullsLast(naturalOrder())) { it.reach }
+            val survivors = LinkedHashMap<List<Any?>, PromotionOffender>()
+            found.forEach { offender ->
+                clock.tick(PromotionPlanDeadline.Phase.OFFENDERS)
+                survivors.merge(offender.identity, offender) { kept, next -> if (byReach.compare(kept, next) > 0) next else kept }
+            }
+            return survivors.values.sortedWith(clock.ticking(PromotionPlanDeadline.Phase.OFFENDERS, ORDER))
+        }
 
         private fun rootOf(reach: Reach): Map<String, Any?> =
             linkedMapOf("family" to reach.key.family.wire, "id" to reach.key.id, "name" to reach.key.name, "version" to reach.version)
@@ -205,9 +214,11 @@ internal data class PromotionOffender(
             root: Node,
             id: String,
             reach: Reach,
+            clock: PromotionPlanDeadline = PromotionPlanDeadline.UNBOUNDED,
         ): PromotionOffender {
             val path =
                 diagnostic.trail.map { nodeId ->
+                    clock.tick(PromotionPlanDeadline.Phase.WALK)
                     val node = snapshot.node(nodeId)
                     linkedMapOf(
                         "family" to node.family.wire,
@@ -230,20 +241,22 @@ internal data class PromotionOffender(
             )
         }
 
-        /** Rank 6: R3's refusal, ONE offender whatever the number of sets and groups. */
-        fun unorderable(found: PromotionOrder.Unorderable) =
-            PromotionOffender(
-                rank = RANK_UNORDERABLE,
-                category = "unorderable",
-                code = PipelineErrorCodes.Versioning.PROMOTION_CANNOT_BE_ORDERED,
-                message = PromotionMessages.cannotBeOrdered(found),
-                family = found.first.family,
-                id = found.first.id,
-                key = null,
-                name = found.first.name,
-                version = found.firstVersion,
-                details = found.details,
-            )
+        /** Rank 6: R3's refusal, ONE offender whatever the number of sets and groups; its message counted on [clock]. */
+        fun unorderable(
+            found: PromotionOrder.Unorderable,
+            clock: PromotionPlanDeadline = PromotionPlanDeadline.UNBOUNDED,
+        ) = PromotionOffender(
+            rank = RANK_UNORDERABLE,
+            category = "unorderable",
+            code = PipelineErrorCodes.Versioning.PROMOTION_CANNOT_BE_ORDERED,
+            message = PromotionMessages.cannotBeOrdered(found, clock),
+            family = found.first.family,
+            id = found.first.id,
+            key = null,
+            name = found.first.name,
+            version = found.firstVersion,
+            details = found.details,
+        )
 
         /** Rank 7: one datasource name the target does not report, about the smallest planned release that uses it. */
         fun missingDatasource(

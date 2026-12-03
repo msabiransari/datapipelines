@@ -48,11 +48,20 @@ object PromotionRefusals {
             cause,
         )
 
-    /** R4.2 — every failing ticked name in ONE refusal, by family rank then the submitted name's bytes. */
-    fun names(failures: List<NameOffender>): ApiException {
+    /**
+     * R4.2 — every failing ticked name in ONE refusal, by family rank then the submitted name's bytes. #523 r10: the sort
+     * counts each comparison on the press's [clock] (R11), so a long list is ended in progress by an expired deadline.
+     */
+    fun names(
+        failures: List<NameOffender>,
+        clock: PromotionPlanDeadline = PromotionPlanDeadline.UNBOUNDED,
+    ): ApiException {
         val ordered =
             failures.sortedWith(
-                compareBy<NameOffender> { PromotionFamilies.rank(it.family) }.thenComparing({ it.name }, PromotionFamilies.BYTES),
+                clock.ticking(
+                    PromotionPlanDeadline.Phase.SELECTION,
+                    compareBy<NameOffender> { PromotionFamilies.rank(it.family) }.thenComparing({ it.name }, PromotionFamilies.BYTES),
+                ),
             )
         val first = ordered.first()
         return ApiException(
@@ -141,11 +150,17 @@ object PromotionMessages {
         }
 
     /** §A's `release_cycle` message: the releases named, then the four sentences word for word. */
-    fun cannotBeOrdered(found: PromotionOrder.Unorderable): String {
+    fun cannotBeOrdered(
+        found: PromotionOrder.Unorderable,
+        clock: PromotionPlanDeadline = PromotionPlanDeadline.UNBOUNDED,
+    ): String {
         val named =
             found.named.joinToString(
                 ", ",
-            ) { (family, name, version) -> "${family.wire} $name${version?.let { " version $it" } ?: ""}" }
+            ) { (family, name, version) ->
+                clock.tick(PromotionPlanDeadline.Phase.OFFENDERS)
+                "${family.wire} $name${version?.let { " version $it" } ?: ""}"
+            }
         return if (found.case == PromotionOrder.CASE_RELEASE_CYCLE) {
             "These releases need each other in a way no order of steps can satisfy: $named. " +
                 "Releasing a new version does not clear this. " +

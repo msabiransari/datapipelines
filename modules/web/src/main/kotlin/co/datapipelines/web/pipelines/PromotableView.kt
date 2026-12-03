@@ -66,14 +66,17 @@ class PromotableView private constructor(
     /** The dashboard rows, name-ordered. */
     val dashboards: List<Candidate> get() = arms.dashboards
 
-    /** The name lens the reads of pipelines run through (auth.md §11A.1's 404 rule). */
-    val pipelineLens: ReadLens = ReadLens.Only(pipelines.mapTo(LinkedHashSet()) { it.name })
+    /**
+     * The name lens the reads of pipelines run through (auth.md §11A.1's 404 rule). #523 r10: built on its first read, so
+     * a press — which reads rows, never a lens — does no work for it under its planning deadline.
+     */
+    val pipelineLens: ReadLens by lazy { ReadLens.Only(pipelines.mapTo(LinkedHashSet()) { it.name }) }
 
     /** The name lens for templates. */
-    val templateLens: ReadLens = ReadLens.Only(templates.mapTo(LinkedHashSet()) { it.name })
+    val templateLens: ReadLens by lazy { ReadLens.Only(templates.mapTo(LinkedHashSet()) { it.name }) }
 
     /** The name lens for parameter sets. */
-    val parameterSetLens: ReadLens = ReadLens.Only(parameterSets.mapTo(LinkedHashSet()) { it.name })
+    val parameterSetLens: ReadLens by lazy { ReadLens.Only(parameterSets.mapTo(LinkedHashSet()) { it.name }) }
 
     val visualizationsLens: ReadLens get() = arms.visualizationsLens
 
@@ -85,9 +88,15 @@ class PromotableView private constructor(
     /** The parameter-set row the lens admits by name, or null when it is hidden. */
     fun parameterSet(name: String): Candidate? = parameterSets.firstOrNull { it.name == name }
 
-    /** The rows of [family], as the planner reads them. */
-    fun rows(family: FamilyKey): List<PromotionRow> =
-        candidates(family).map { PromotionRow(family, it.id, it.name, it.displayName, it.localVersion, it.targetVersion) }
+    /** The rows of [family], as the planner reads them; #523 r10: each row one unit of the press's [clock] (R11). */
+    fun rows(
+        family: FamilyKey,
+        clock: PromotionPlanDeadline = PromotionPlanDeadline.UNBOUNDED,
+    ): List<PromotionRow> =
+        candidates(family).map {
+            clock.tick(PromotionPlanDeadline.Phase.ROWS)
+            PromotionRow(family, it.id, it.name, it.displayName, it.localVersion, it.targetVersion)
+        }
 
     private fun candidates(family: FamilyKey): List<Candidate> =
         when (family) {
@@ -100,41 +109,54 @@ class PromotableView private constructor(
         }
 
     companion object {
-        /** The rule over one family's projection rows against [inventory] (R2a). */
+        /**
+         * The rule over one family's projection rows against [inventory] (R2a). #523 r10: the press passes its deadline
+         * [clock] (R11) — each projection row, target row read and comparison of the name sort is one unit of it, so an
+         * expired deadline ends the derivation in progress; the page and the lens keep the unbounded default.
+         */
         fun rowsOf(
             family: FamilyKey,
             projection: List<StoredReleaseRow>,
             inventory: PromotionWire.Inventory,
+            clock: PromotionPlanDeadline = PromotionPlanDeadline.UNBOUNDED,
         ): List<Candidate> =
             projection
-                .filter { it.pointer == StoredReleaseRow.POINTER_RELEASE }
-                .mapNotNull { row ->
-                    val target = PromotionPlanner.targetVersion(inventory, family, row.id)
+                .filter {
+                    clock.tick(PromotionPlanDeadline.Phase.ROWS)
+                    it.pointer == StoredReleaseRow.POINTER_RELEASE
+                }.mapNotNull { row ->
+                    clock.tick(PromotionPlanDeadline.Phase.ROWS)
+                    val target = PromotionPlanner.targetVersion(inventory, family, row.id, clock, PromotionPlanDeadline.Phase.ROWS)
                     if (row.newestVersion > target) {
                         Candidate(row.name, row.displayName ?: row.name, row.newestVersion, target, row.newestHash, row.id)
                     } else {
                         null
                     }
-                }.sortedBy { it.name }
+                }.sortedWith(clock.ticking(PromotionPlanDeadline.Phase.ROWS, compareBy { it.name }))
 
         /** The two artifact arms from their projection lists (#330's one derivation, page and lens). */
         fun dashboardArms(
             inventory: PromotionWire.Inventory,
             visualizations: List<StoredReleaseRow>,
             dashboards: List<StoredReleaseRow>,
+            clock: PromotionPlanDeadline = PromotionPlanDeadline.UNBOUNDED,
         ): DashboardArms =
             DashboardArms(
-                rowsOf(FamilyKey.VISUALIZATION, visualizations, inventory),
-                rowsOf(FamilyKey.DASHBOARD, dashboards, inventory),
+                rowsOf(FamilyKey.VISUALIZATION, visualizations, inventory, clock),
+                rowsOf(FamilyKey.DASHBOARD, dashboards, inventory, clock),
             )
 
-        /** The whole view over the source [projection] against [inventory]: the page's, the lens's, the guard's. */
+        /**
+         * The whole view over the source [projection] against [inventory]: the page's, the lens's, the guard's. The press
+         * passes its deadline [clock] (#523 r10, R11); the page and the lens read unbounded.
+         */
         fun of(
             projection: PromotionStoredReleases.Projection,
             inventory: PromotionWire.Inventory,
+            clock: PromotionPlanDeadline = PromotionPlanDeadline.UNBOUNDED,
         ): PromotableView =
-            of(projection.templates, projection.parameterSets, projection.pipelines, inventory) {
-                dashboardArms(inventory, projection.visualizations, projection.dashboards)
+            of(projection.templates, projection.parameterSets, projection.pipelines, inventory, clock) {
+                dashboardArms(inventory, projection.visualizations, projection.dashboards, clock)
             }
 
         /** As [of], with the artifact arms supplied by [arms] — read eagerly here; the lens reads them lazily. */
@@ -143,12 +165,13 @@ class PromotableView private constructor(
             parameterSets: List<StoredReleaseRow>,
             pipelines: List<StoredReleaseRow>,
             inventory: PromotionWire.Inventory,
+            clock: PromotionPlanDeadline = PromotionPlanDeadline.UNBOUNDED,
             arms: () -> DashboardArms,
         ): PromotableView =
             PromotableView(
-                rowsOf(FamilyKey.PIPELINE, pipelines, inventory),
-                rowsOf(FamilyKey.TEMPLATE, templates, inventory),
-                rowsOf(FamilyKey.PARAMETER_SET, parameterSets, inventory),
+                rowsOf(FamilyKey.PIPELINE, pipelines, inventory, clock),
+                rowsOf(FamilyKey.TEMPLATE, templates, inventory, clock),
+                rowsOf(FamilyKey.PARAMETER_SET, parameterSets, inventory, clock),
                 arms(),
                 examinedPipelines = pipelines.size,
                 examinedTemplates = templates.size,

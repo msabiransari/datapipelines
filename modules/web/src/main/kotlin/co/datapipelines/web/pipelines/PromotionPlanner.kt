@@ -17,6 +17,7 @@ import co.datapipelines.pipeline.release.StoredReleaseRow
 import co.datapipelines.pipeline.release.Utf8Bytes
 import co.datapipelines.web.api.ApiErrors
 import co.datapipelines.web.api.ApiException
+import co.datapipelines.web.pipelines.PromotionPlanDeadline.Phase
 import java.util.UUID
 
 /**
@@ -198,6 +199,8 @@ interface PromotionSource {
 class PromotionPlanner(
     private val maxPlanVersions: Int,
     private val planDeadlineSeconds: Int,
+    /** #523 r10 — told each unit of planning work counted on the press's deadline; [PromotionPlanDeadline.Observer.NONE] in production. */
+    private val observer: PromotionPlanDeadline.Observer = PromotionPlanDeadline.Observer.NONE,
 ) {
     /** One press's input (§B). [selection] holds the SUBMITTED names per family. */
     data class Input(
@@ -220,72 +223,87 @@ class PromotionPlanner(
     }
 
     /**
+     * #523 r10 (R11) — the press's [deadline] as planning reads it inside its work: the configured seconds for the refusal
+     * and this planner's observer. Every in-memory pass of one press counts its work on one of these, over the ONE
+     * deadline the press opened when the fresh inventory arrived.
+     */
+    fun deadlineOf(deadline: Deadline): PromotionPlanDeadline = PromotionPlanDeadline(deadline, planDeadlineSeconds, observer)
+
+    /**
      * R4.2 to R4.4 and R4a: the plan of [input], or its one refusal. #523 r9 (R11): the whole of it runs under the press's
      * deadline ([withinDeadline]) — the name reads of R4.2 included — and the clock is read again at each phase boundary:
      * after R4.2, after the walk, before an offender refusal is given back and before the complete plan is returned.
+     * #523 r10: and INSIDE each phase — the selection, the walk, both graphs of R3 and the offenders count their work on
+     * the press's [PromotionPlanDeadline], which ends a pass in progress once the deadline has passed.
      */
-    fun plan(input: Input): PromotionPlan =
-        withinDeadline(input.deadline) {
-            val roots = selected(input)
-            checkDeadline(input.deadline)
-            val walk = PromotionPlanWalk(input, maxPlanVersions, planDeadlineSeconds)
+    fun plan(input: Input): PromotionPlan {
+        val clock = deadlineOf(input.deadline)
+        return withinDeadline(clock) {
+            val roots = selected(input, clock)
+            clock.check()
+            val walk = PromotionPlanWalk(input, maxPlanVersions, clock)
             walk.plan(roots)
-            checkDeadline(input.deadline)
+            clock.check()
             val offenders = walk.offenders()
-            checkDeadline(input.deadline)
+            clock.check()
             if (offenders.isNotEmpty()) throw PromotionRefusals.offenders(offenders)
-            val steps = PromotionOrder.steps(walk.planned())
-            checkDeadline(input.deadline)
+            val steps = PromotionOrder.steps(walk.planned(), clock)
+            clock.check()
             PromotionPlan(steps)
         }
+    }
 
     /**
-     * #523 r9 (R11) — one planning phase of a press under its [deadline]: refused before it starts when the deadline is
-     * spent, a [DeadlineExceeded] raised inside it (a bounded source read the press's deadline ended) translated, and
+     * #523 r9 (R11) — one planning phase of a press under its deadline [clock]: refused before it starts when the deadline
+     * is spent, a [DeadlineExceeded] raised inside it (a bounded source read the press's deadline ended) translated, and
      * refused after it when the deadline ran out while it ran. The ONE refusal is `plan_limit_exceeded` for
-     * `plan_deadline_seconds`, with no offender. Every other failure passes unchanged: a family's own
-     * `metadata_unavailable`, the distinct-version limit, an unrelated runtime failure.
+     * `plan_deadline_seconds`, with no offender; #523 r10: the phase's own counted work raises that same refusal in
+     * progress. Every other failure passes unchanged: a family's own `metadata_unavailable`, the distinct-version limit,
+     * an unrelated runtime failure.
      */
     fun <T> withinDeadline(
-        deadline: Deadline,
+        clock: PromotionPlanDeadline,
         phase: () -> T,
     ): T {
-        checkDeadline(deadline)
+        clock.check()
         val value =
             try {
                 phase()
             } catch (expired: DeadlineExceeded) {
-                throw deadlineRefusal(expired)
+                throw clock.refusal(expired)
             }
-        checkDeadline(deadline)
+        clock.check()
         return value
     }
 
-    private fun checkDeadline(deadline: Deadline) {
-        if (deadline.expired()) throw deadlineRefusal()
-    }
-
-    private fun deadlineRefusal(cause: Throwable? = null): ApiException =
-        PromotionRefusals.planLimitExceeded(PromotionRefusals.LIMIT_DEADLINE, planDeadlineSeconds, cause)
-
     /** R4.2 — each ticked name, by caller; every name that fails is named in the one refusal. */
-    private fun selected(input: Input): List<PromotionRow> {
+    private fun selected(
+        input: Input,
+        clock: PromotionPlanDeadline,
+    ): List<PromotionRow> {
         val roots = ArrayList<PromotionRow>()
         val failures = ArrayList<NameOffender>()
         input.selection.forEach { (family, names) ->
-            val byName = input.rows[family].orEmpty().associateBy { it.name }
-            names.distinct().forEach { name ->
+            val byName = HashMap<String, PromotionRow>()
+            input.rows[family].orEmpty().forEach { row ->
+                clock.tick(Phase.SELECTION)
+                byName[row.name] = row
+            }
+            val seen = HashSet<String>()
+            names.forEach { name ->
+                clock.tick(Phase.SELECTION)
+                if (!seen.add(name)) return@forEach
                 val row = byName[name]
                 when {
                     row != null -> roots += row
                     input.lensed -> failures += NameOffender.absent(family, name)
-                    else -> failures += classify(input, family, name)
+                    else -> failures += classify(input, family, name, clock)
                 }
             }
         }
         if (failures.isNotEmpty()) {
-            checkDeadline(input.deadline)
-            throw PromotionRefusals.names(failures)
+            clock.check()
+            throw PromotionRefusals.names(failures, clock)
         }
         return roots
     }
@@ -295,29 +313,41 @@ class PromotionPlanner(
         input: Input,
         family: FamilyKey,
         name: String,
+        clock: PromotionPlanDeadline,
     ): NameOffender {
-        val stored = input.projection[family].orEmpty().firstOrNull { it.name == name }
+        val stored =
+            input.projection[family].orEmpty().firstOrNull {
+                clock.tick(Phase.SELECTION)
+                it.name == name
+            }
         if (stored == null) {
             val exists = input.source.exists(family, name, input.deadline)
             return if (exists) NameOffender.notReleased(family, name) else NameOffender.absent(family, name)
         }
         if (stored.pointer != StoredReleaseRow.POINTER_RELEASE) return NameOffender.notReleased(family, name)
-        val target = targetVersion(input.inventory, family, stored.id)
+        val target = targetVersion(input.inventory, family, stored.id, clock, Phase.SELECTION)
         return NameOffender.notNewer(family, name, target)
     }
 
     companion object {
-        /** T(X) by identity (R10): the target's highest stored RELEASED number of [id], 0 when it stores none. */
+        /**
+         * T(X) by identity (R10): the target's highest stored RELEASED number of [id], 0 when it stores none. #523 r10: each
+         * target row read is one unit of [phase] on [clock] (none for the page's and the lens's unbounded reads).
+         */
         fun targetVersion(
             inventory: PromotionWire.Inventory,
             family: FamilyKey,
             id: String,
+            clock: PromotionPlanDeadline = PromotionPlanDeadline.UNBOUNDED,
+            phase: Phase = Phase.ROWS,
         ): Int =
             PromotionStoredReleases
                 .targetRows(inventory, family)
                 .orEmpty()
-                .firstOrNull { it.id == id }
-                ?.newestVersion ?: 0
+                .firstOrNull {
+                    clock.tick(phase)
+                    it.id == id
+                }?.newestVersion ?: 0
     }
 }
 

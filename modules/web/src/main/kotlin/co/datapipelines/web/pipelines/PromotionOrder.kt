@@ -1,6 +1,7 @@
 package co.datapipelines.web.pipelines
 
 import co.datapipelines.dependencies.FamilyKey
+import co.datapipelines.web.pipelines.PromotionPlanDeadline.Phase
 import java.util.PriorityQueue
 
 /**
@@ -8,6 +9,12 @@ import java.util.PriorityQueue
  * ORDERING ([steps]) are two functions: the ordering's precondition is a version graph without a cycle and groups of
  * one family each, and handed anything else it throws [IllegalStateException] — never a refusal code, never a partial
  * order, so a planner that lost its check can neither push nor answer a catalogued refusal.
+ *
+ * #523 r10 (R11): both take the press's [PromotionPlanDeadline] and count every element they visit on it, so an
+ * expired planning deadline ends them in progress with the standalone refusal — never a partial order or offender. Each
+ * object's releases are one contiguous range of the version graph's nodes, and the groups and the releases inside a
+ * group are ordered by two priority queues over what each waits for: the same order as before (record R3), in work
+ * proportional to the nodes, edges and pins rather than their products.
  */
 object PromotionOrder {
     /** One planned object: its family, identity, current source name and its planned releases, ascending. */
@@ -36,72 +43,141 @@ object PromotionOrder {
         val version: Int,
     )
 
-    /** The version graph: node per planned release, an edge to every planned release it uses and to the next lower one. */
+    /**
+     * The version graph: a node per planned release, an edge to every planned release it uses and to the next lower one;
+     * and the object graph over it (X -> Y when a planned release of X uses a planned release of another object Y).
+     * #523 r10 (R11): every element visited is one unit of [phase] on [clock], and each object's nodes are ONE contiguous
+     * range of [releases] (objects in key order), so no pass scans the releases of another object.
+     */
     private class Graph(
         objects: List<PlannedObjectReleases>,
+        val clock: PromotionPlanDeadline,
+        phase: Phase,
     ) {
-        val objects = objects.sortedWith(compareBy(PromotionObjectKey.ORDER) { it.key })
-        val index = this.objects.withIndex().associate { (i, o) -> (o.family to o.id) to i }
-        val releases: List<Rel> = this.objects.flatMapIndexed { i, o -> o.releases.map { Rel(i, it.version) } }
-        val position = releases.withIndex().associate { (i, r) -> r to i }
-        val uses: List<List<Int>> =
-            releases.map { rel ->
-                val release = this.objects[rel.obj].releases.first { it.version == rel.version }
-                val out = LinkedHashSet<Int>()
-                release.pins.forEach { pin ->
-                    val target = index[pin.family to pin.id] ?: return@forEach
-                    position[Rel(target, pin.version)]?.let(out::add)
+        val objects: List<PlannedObjectReleases> =
+            objects.sortedWith(clock.ticking(phase, compareBy(PromotionObjectKey.ORDER) { it.key }))
+        private val index = HashMap<Pair<FamilyKey, String>, Int>()
+        val releases = ArrayList<Rel>()
+
+        /** Each node's planned release: its object's FIRST release of that number. */
+        val planned = ArrayList<PlannedRelease>()
+
+        /** Object o's nodes are `first[o] until first[o + 1]`. */
+        val first = IntArray(this.objects.size + 1)
+        private val position = HashMap<Rel, Int>()
+        private val lower = ArrayList<Int?>()
+        val uses: List<List<Int>>
+        val objectEdges: List<Set<Int>>
+
+        init {
+            this.objects.forEachIndexed { i, o ->
+                clock.tick(phase)
+                index[o.family to o.id] = i
+                first[i] = releases.size
+                val firstOf = HashMap<Int, PlannedRelease>()
+                val versions = ArrayList<Int>()
+                o.releases.forEach { release ->
+                    clock.tick(phase)
+                    releases += Rel(i, release.version)
+                    planned += firstOf.getOrPut(release.version) { release.also { versions += it.version } }
                 }
-                this.objects[rel.obj]
-                    .releases
-                    .map { it.version }
-                    .filter { it < rel.version }
-                    .maxOrNull()
-                    ?.let { lower -> out += position.getValue(Rel(rel.obj, lower)) }
-                out.toList()
+                // The next lower planned number of each number: the distinct numbers ascending, each after the one below.
+                versions.sortWith(clock.ticking(phase, naturalOrder()))
+                val below = HashMap<Int, Int>()
+                for (j in 1 until versions.size) {
+                    clock.tick(phase)
+                    below[versions[j]] = versions[j - 1]
+                }
+                o.releases.forEach { release ->
+                    clock.tick(phase)
+                    lower += below[release.version]
+                }
             }
+            first[this.objects.size] = releases.size
+            releases.forEachIndexed { i, rel ->
+                clock.tick(phase)
+                position[rel] = i
+            }
+            uses = releases.indices.map { usesOf(it, phase) }
+            objectEdges = this.objects.indices.map { edgesOf(it, phase) }
+        }
+
+        /** The planned releases node [r] uses — each pin's, when planned — then its next lower one; each once. */
+        private fun usesOf(
+            r: Int,
+            phase: Phase,
+        ): List<Int> {
+            val out = ArrayList<Int>()
+            val seen = HashSet<Int>()
+            planned[r].pins.forEach { pin ->
+                clock.tick(phase)
+                val target = index[pin.family to pin.id] ?: return@forEach
+                position[Rel(target, pin.version)]?.let { if (seen.add(it)) out += it }
+            }
+            lower[r]?.let { version ->
+                clock.tick(phase)
+                position.getValue(Rel(releases[r].obj, version)).let { if (seen.add(it)) out += it }
+            }
+            return out
+        }
+
+        /** The other objects object [o]'s planned releases use, in the order its nodes first reach them. */
+        private fun edgesOf(
+            o: Int,
+            phase: Phase,
+        ): Set<Int> {
+            val out = LinkedHashSet<Int>()
+            for (r in first[o] until first[o + 1]) {
+                clock.tick(phase)
+                uses[r].forEach { used ->
+                    clock.tick(phase)
+                    val other = releases[used].obj
+                    if (other != o) out += other
+                }
+            }
+            return out
+        }
 
         fun key(rel: Int): PromotionObjectKey = objects[releases[rel].obj].key
-
-        /** The object graph: X -> Y when a planned release of X uses a planned release of another object Y. */
-        fun objectEdges(): List<Set<Int>> =
-            objects.indices.map { o ->
-                releases.indices
-                    .filter { releases[it].obj == o }
-                    .flatMap { r -> uses[r].map { releases[it].obj } }
-                    .filter { it != o }
-                    .toSet()
-            }
     }
 
-    /** R3's check, before any push: a version-graph cycle (reported first), or a group of more than one family; null when orderable. */
-    fun unorderable(objects: List<PlannedObjectReleases>): Unorderable? {
-        val graph = Graph(objects)
+    /**
+     * R3's check, before any push: a version-graph cycle (reported first), or a group of more than one family; null when
+     * orderable. #523 r10: the work is counted on [clock] — the graphs as [Phase.CHECK_GRAPH], the components and their
+     * description as [Phase.CHECK_TRAVERSAL] — and ends with the standalone refusal once the press's deadline has passed.
+     */
+    fun unorderable(
+        objects: List<PlannedObjectReleases>,
+        clock: PromotionPlanDeadline = PromotionPlanDeadline.UNBOUNDED,
+    ): Unorderable? {
+        val graph = Graph(objects, clock, Phase.CHECK_GRAPH)
         return releaseCycle(graph) ?: mixedFamilies(graph)
     }
 
     /** A version-graph cycle, the first one in key order described; null when the version graph has none. */
     private fun releaseCycle(graph: Graph): Unorderable? {
-        val cycles =
-            stronglyConnected(graph.releases.size) { graph.uses[it] }
-                .filter { set -> set.size > 1 || set.single().let { r -> r in graph.uses[r] } }
+        val clock = graph.clock
+        val phase = Phase.CHECK_TRAVERSAL
+        val cycles = stronglyConnected(graph.releases.size, clock, phase) { graph.uses[it] }.filter { isCycle(graph, it, phase) }
         if (cycles.isEmpty()) return null
+        val inSet = compareBy<Int, PromotionObjectKey>(PromotionObjectKey.ORDER) { graph.key(it) }.thenBy { graph.releases[it].version }
         val ordered =
             cycles
                 .map { set ->
-                    set.sortedWith(
-                        compareBy<Int, PromotionObjectKey>(
-                            PromotionObjectKey.ORDER,
-                        ) { graph.key(it) }.thenBy { graph.releases[it].version },
-                    )
+                    clock.tick(phase)
+                    set.sortedWith(clock.ticking(phase, inSet))
                 }.sortedWith(
-                    compareBy<List<Int>, PromotionObjectKey>(PromotionObjectKey.ORDER) {
-                        graph.key(it.first())
-                    }.thenBy { graph.releases[it.first()].version },
+                    clock.ticking(
+                        phase,
+                        compareBy<List<Int>, PromotionObjectKey>(PromotionObjectKey.ORDER) {
+                            graph.key(it.first())
+                        }.thenBy { graph.releases[it.first()].version },
+                    ),
                 )
         val described = ordered.first()
         val rows =
-            described.map { r ->
+            described.take(LISTED).map { r ->
+                clock.tick(phase)
                 val o = graph.objects[graph.releases[r].obj]
                 linkedMapOf<String, Any?>(
                     "family" to o.family.wire,
@@ -117,21 +193,52 @@ object PromotionOrder {
                     "case" to CASE_RELEASE_CYCLE,
                     "sets" to cycles.size,
                     "releases_total" to described.size,
-                    "releases" to rows.take(LISTED),
+                    "releases" to rows,
                 ),
             first = graph.key(described.first()),
             firstVersion = graph.releases[described.first()].version,
-            named = described.map { r -> graph.key(r).let { Triple(it.family, it.name, graph.releases[r].version) } },
+            named =
+                described.map { r ->
+                    clock.tick(phase)
+                    graph.key(r).let { Triple(it.family, it.name, graph.releases[r].version) }
+                },
         )
+    }
+
+    /** A strongly connected set of the version graph is a cycle: more than one release, or one that uses itself. */
+    private fun isCycle(
+        graph: Graph,
+        set: List<Int>,
+        phase: Phase,
+    ): Boolean {
+        graph.clock.tick(phase)
+        return set.size > 1 ||
+            set.single().let { r ->
+                graph.uses[r].any {
+                    graph.clock.tick(phase)
+                    it == r
+                }
+            }
     }
 
     /** A group of more than one family, the first in key order described; null when every group is one family. */
     private fun mixedFamilies(graph: Graph): Unorderable? {
+        val clock = graph.clock
+        val phase = Phase.CHECK_TRAVERSAL
+        val byKey = compareBy<Int, PromotionObjectKey>(PromotionObjectKey.ORDER) { graph.objects[it].key }
         val mixed =
-            groups(graph)
-                .filter { group -> group.map { graph.objects[it].family }.toSet().size > 1 }
-                .map { group -> group.sortedWith(compareBy(PromotionObjectKey.ORDER) { graph.objects[it].key }) }
-                .sortedWith(compareBy(PromotionObjectKey.ORDER) { graph.objects[it.first()].key })
+            groups(graph, phase)
+                .filter { group ->
+                    clock.tick(phase)
+                    val family = graph.objects[group.first()].family
+                    group.any {
+                        clock.tick(phase)
+                        graph.objects[it].family != family
+                    }
+                }.map { group ->
+                    clock.tick(phase)
+                    group.sortedWith(clock.ticking(phase, byKey))
+                }.sortedWith(clock.ticking(phase, compareBy(PromotionObjectKey.ORDER) { graph.objects[it.first()].key }))
         if (mixed.isEmpty()) return null
         val described = mixed.first()
         return Unorderable(
@@ -143,13 +250,18 @@ object PromotionOrder {
                     "objects_total" to described.size,
                     "objects" to
                         described.take(LISTED).map { o ->
+                            clock.tick(phase)
                             val obj = graph.objects[o]
                             linkedMapOf<String, Any?>("family" to obj.family.wire, "id" to obj.id, "name" to obj.name)
                         },
                 ),
             first = graph.objects[described.first()].key,
             firstVersion = null,
-            named = described.map { o -> graph.objects[o].key.let { Triple(it.family, it.name, null) } },
+            named =
+                described.map { o ->
+                    clock.tick(phase)
+                    graph.objects[o].key.let { Triple(it.family, it.name, null) }
+                },
         )
     }
 
@@ -157,92 +269,147 @@ object PromotionOrder {
      * The steps, in R3's order: a group after every group it uses, among those that may come next the one whose smallest
      * object key is smallest; inside a group the releases in an order of the version graph, the smallest object key and
      * then the lower number first. Precondition: [unorderable] answered null — otherwise [IllegalStateException].
+     * #523 r10: the graphs and groups are counted as [Phase.STEPS_GRAPH], the ordering of the groups and of the releases
+     * inside each as [Phase.STEPS_ORDER], on [clock]; an expired press deadline ends it with the standalone refusal.
      */
-    fun steps(objects: List<PlannedObjectReleases>): List<PlannedStep> {
+    fun steps(
+        objects: List<PlannedObjectReleases>,
+        clock: PromotionPlanDeadline = PromotionPlanDeadline.UNBOUNDED,
+    ): List<PlannedStep> {
         if (objects.isEmpty()) return emptyList()
-        val graph = Graph(objects)
-        val groups = groups(graph)
-        groups.forEach { group ->
-            check(group.map { graph.objects[it].family }.toSet().size == 1) { "a group of more than one family cannot be a step" }
-        }
+        val graph = Graph(objects, clock, Phase.STEPS_GRAPH)
+        val groups = groups(graph, Phase.STEPS_GRAPH)
         val groupOf = IntArray(graph.objects.size)
-        groups.forEachIndexed { g, members -> members.forEach { groupOf[it] = g } }
-        val objectEdges = graph.objectEdges()
-        val needs =
-            groups.map { members ->
-                members
-                    .flatMap { objectEdges[it] }
-                    .map { groupOf[it] }
-                    .filter { it != groupOf[members.first()] }
-                    .toSet()
+        groups.forEachIndexed { g, members ->
+            val family = graph.objects[members.first()].family
+            members.forEach {
+                clock.tick(Phase.STEPS_GRAPH)
+                check(graph.objects[it].family == family) { "a group of more than one family cannot be a step" }
+                groupOf[it] = g
             }
-        val smallest = groups.map { members -> members.minOf { it } } // objects are sorted by key: the lowest index is the smallest key
-        val done = BooleanArray(groups.size)
-        val steps = ArrayList<PlannedStep>()
-        repeat(groups.size) {
-            val next =
-                groups.indices
-                    .filter { !done[it] && needs[it].all { n -> done[n] } }
-                    .minByOrNull { smallest[it] }
-            checkNotNull(next) { "no group may come next: the object graph has a cycle between groups" }
-            done[next] = true
-            steps += step(graph, groups[next])
         }
+        // What each group waits for, and who waits for it: the groups its objects use, each once.
+        val waiting = IntArray(groups.size)
+        val waitedBy = List(groups.size) { ArrayList<Int>() }
+        groups.forEachIndexed { g, members ->
+            val needs = HashSet<Int>()
+            members.forEach { o ->
+                clock.tick(Phase.STEPS_GRAPH)
+                graph.objectEdges[o].forEach { other ->
+                    clock.tick(Phase.STEPS_GRAPH)
+                    val need = groupOf[other]
+                    if (need != g && needs.add(need)) {
+                        waiting[g]++
+                        waitedBy[need] += g
+                    }
+                }
+            }
+        }
+        // Among the groups that may come next, the one whose smallest object key is smallest (members ascend by key).
+        val ready = PriorityQueue(clock.ticking(Phase.STEPS_ORDER, compareBy<Int> { groups[it].first() }))
+        groups.indices.forEach {
+            clock.tick(Phase.STEPS_ORDER)
+            if (waiting[it] == 0) ready += it
+        }
+        val steps = ArrayList<PlannedStep>(groups.size)
+        while (ready.isNotEmpty()) {
+            val next = ready.poll()
+            steps += step(graph, groups[next], groupOf, next)
+            waitedBy[next].forEach { other ->
+                clock.tick(Phase.STEPS_ORDER)
+                if (--waiting[other] == 0) ready += other
+            }
+        }
+        check(steps.size == groups.size) { "no group may come next: the object graph has a cycle between groups" }
         return steps
     }
 
     private fun step(
         graph: Graph,
         members: List<Int>,
+        groupOf: IntArray,
+        g: Int,
     ): PlannedStep {
-        val inGroup = members.toSet()
-        val rels =
-            graph.releases.indices
-                .filter { graph.releases[it].obj in inGroup }
-                .toSet()
-        val waiting = rels.associateWith { r -> graph.uses[r].filter { it in rels }.toMutableSet() }
+        val clock = graph.clock
+        val phase = Phase.STEPS_ORDER
+        val rels = ArrayList<Int>()
+        members.forEach { o ->
+            for (r in graph.first[o] until graph.first[o + 1]) {
+                clock.tick(phase)
+                rels += r
+            }
+        }
+        // Each release waits for the releases of this group it uses; once they are sent it may come next.
+        val waiting = HashMap<Int, Int>()
+        val waitedBy = HashMap<Int, MutableList<Int>>()
+        rels.forEach { r ->
+            var count = 0
+            graph.uses[r].forEach { used ->
+                clock.tick(phase)
+                if (groupOf[graph.releases[used].obj] == g) {
+                    count++
+                    waitedBy.getOrPut(used) { ArrayList() } += r
+                }
+            }
+            waiting[r] = count
+        }
         val order = compareBy<Int> { graph.releases[it].obj }.thenBy { graph.releases[it].version }
-        val ready = PriorityQueue(order)
-        waiting.filterValues { it.isEmpty() }.keys.forEach(ready::add)
-        val sent = ArrayList<Int>()
-        val placed = HashSet<Int>()
+        val ready = PriorityQueue(clock.ticking(phase, order))
+        rels.forEach { r ->
+            clock.tick(phase)
+            if (waiting.getValue(r) == 0) ready += r
+        }
+        val sent = ArrayList<Int>(rels.size)
         while (ready.isNotEmpty()) {
             val r = ready.poll()
             sent += r
-            placed += r
-            waiting.forEach { (other, needs) ->
-                if (other !in placed && needs.remove(r) && needs.isEmpty()) ready += other
+            waitedBy[r]?.forEach { other ->
+                clock.tick(phase)
+                val left = waiting.getValue(other) - 1
+                waiting[other] = left
+                if (left == 0) ready += other
             }
         }
         check(sent.size == rels.size) { "releases remain and none may come next: the version graph has a cycle" }
-        val sorted = members.sorted()
         return PlannedStep(
-            family = graph.objects[sorted.first()].family,
-            objects = sorted.map { PlannedObject(graph.objects[it].id, graph.objects[it].name) },
+            family = graph.objects[members.first()].family,
+            objects =
+                members.map {
+                    clock.tick(phase)
+                    PlannedObject(graph.objects[it].id, graph.objects[it].name)
+                },
             releases =
-                sent.map { r ->
-                    val rel = graph.releases[r]
-                    graph.objects[rel.obj].releases.first { it.version == rel.version }
+                sent.map {
+                    clock.tick(phase)
+                    graph.planned[it]
                 },
         )
     }
 
     /** The groups: strongly connected sets of the object graph, each sorted (ascending object index = object key). */
-    private fun groups(graph: Graph): List<List<Int>> {
-        val edges = graph.objectEdges()
-        return stronglyConnected(graph.objects.size) { edges[it].toList() }.map { it.sorted() }
-    }
+    private fun groups(
+        graph: Graph,
+        phase: Phase,
+    ): List<List<Int>> =
+        stronglyConnected(graph.objects.size, graph.clock, phase) { graph.objectEdges[it] }.map {
+            graph.clock.tick(phase)
+            it.sortedWith(graph.clock.ticking(phase, naturalOrder()))
+        }
 
-    /** Tarjan's strongly connected components, iterative (a plan can hold thousands of releases). */
+    /** Tarjan's strongly connected components, iterative (a plan can hold thousands of releases); each step one unit. */
     internal fun stronglyConnected(
         size: Int,
-        next: (Int) -> List<Int>,
-    ): List<List<Int>> = Tarjan(size, next).run()
+        clock: PromotionPlanDeadline = PromotionPlanDeadline.UNBOUNDED,
+        phase: Phase = Phase.CHECK_TRAVERSAL,
+        next: (Int) -> Iterable<Int>,
+    ): List<List<Int>> = Tarjan(size, clock, phase, next).run()
 
     /** The state of one [stronglyConnected] run: an explicit frame stack instead of recursion. */
     private class Tarjan(
         private val size: Int,
-        private val next: (Int) -> List<Int>,
+        private val clock: PromotionPlanDeadline,
+        private val phase: Phase,
+        private val next: (Int) -> Iterable<Int>,
     ) {
         private val index = IntArray(size) { -1 }
         private val low = IntArray(size)
@@ -254,6 +421,7 @@ object PromotionOrder {
 
         fun run(): List<List<Int>> {
             for (start in 0 until size) {
+                clock.tick(phase)
                 if (index[start] != -1) continue
                 enter(start)
                 while (frames.isNotEmpty()) step()
@@ -271,6 +439,7 @@ object PromotionOrder {
         }
 
         private fun step() {
+            clock.tick(phase)
             val (node, children) = frames.last()
             if (!children.hasNext()) {
                 leave(node)
@@ -290,6 +459,7 @@ object PromotionOrder {
             if (low[node] != index[node]) return
             val component = ArrayList<Int>()
             do {
+                clock.tick(phase)
                 val member = stack.removeLast()
                 onStack[member] = false
                 component += member

@@ -30,7 +30,8 @@ import java.util.UUID
  *
  * #523 r9: the planning deadline bounds the projection and everything after it up to the complete plan (R11); a step
  * whose body cannot be built on this server once the run started is that run's stopped step, `source_failed`, never a
- * refusal that loses the steps already applied (D2, R5–R6).
+ * refusal that loses the steps already applied (D2, R5–R6). #523 r10: the rows and their materialization for the
+ * planner count their work on that deadline too ([PromotionPlanDeadline]), so planning stops in progress when it ends.
  */
 @Suppress("LongParameterList")
 class PromotionService(
@@ -50,12 +51,18 @@ class PromotionService(
     private val lakeReferences: PromotionLakeReferences? = null,
     private val clock: Clock = Clock.systemUTC(),
     private val runner: PromotionRunner = PromotionRunner(),
+    /**
+     * #523 r10 — told each unit of planning work the press counts on its deadline (tests observe progress through it);
+     * nothing in production.
+     */
+    planningObserver: PromotionPlanDeadline.Observer = PromotionPlanDeadline.Observer.NONE,
     /** The run id of one press: a fresh UUID each time (A18). */
     private val runIds: () -> String = { UUID.randomUUID().toString() },
 ) {
     private val log = LoggerFactory.getLogger(PromotionService::class.java)
 
-    private val planner = PromotionPlanner(promotionProperties.maxPlanVersions, promotionProperties.planDeadlineSeconds)
+    private val planner =
+        PromotionPlanner(promotionProperties.maxPlanVersions, promotionProperties.planDeadlineSeconds, planningObserver)
 
     /** One listed row: the object's name, N as [localVersion] and T as [targetVersion]. */
     data class Candidate(
@@ -157,9 +164,12 @@ class PromotionService(
             val inventory = client.inventory(workspaceName)
             val deadline = Deadline.after(Duration.ofSeconds(promotionProperties.planDeadlineSeconds.toLong()), clock)
             planner.checkPosture(inventory)
-            val (projection, view) =
-                planner.withinDeadline(deadline) {
-                    sourceReads.projection(workspaceId, deadline).let { it to PromotableView.of(it, inventory) }
+            val planning = planner.deadlineOf(deadline)
+            val (projection, rows) =
+                planner.withinDeadline(planning) {
+                    val projection = sourceReads.projection(workspaceId, deadline)
+                    val view = PromotableView.of(projection, inventory, planning)
+                    projection to PromotionFamilies.RANKED.associateWith { view.rows(it, planning) }
                 }
             val plan =
                 planner.plan(
@@ -167,7 +177,7 @@ class PromotionService(
                         workspaceId = workspaceId,
                         lensed = lensed,
                         selection = selection,
-                        rows = PromotionFamilies.RANKED.associateWith(view::rows),
+                        rows = rows,
                         projection = PromotionFamilies.RANKED.associateWith(projection::of),
                         inventory = inventory,
                         source = sourceReads.forPress(workspaceId, actor),
