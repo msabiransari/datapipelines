@@ -119,6 +119,20 @@ vmc::_file_or_absent() { # <path relative to the checkout>…
   done
 }
 
+# Gradle rewrites the metadata and dependency lockfiles in place on writer runs.
+vmc::_writer_outputs() {
+  local -a paths=()
+  mapfile -d '' -t paths < <(
+    git ls-files -z --cached --others --exclude-standard -- ':(glob)**/gradle.lockfile' ':(glob)**/settings-gradle.lockfile'
+    printf 'rc=%s\0' "$?")
+  if [ "${#paths[@]}" -eq 0 ] || [ "${paths[-1]}" != rc=0 ]; then
+    echo "verification-metadata-cold: cannot list Gradle lockfiles: refused, nothing was touched" >&2
+    return 2
+  fi
+  paths[-1]="$VMC_META"
+  vmc::_inside "${paths[@]}" && vmc::_file_or_absent "${paths[@]}" && vmc::_one_name "${paths[@]}"
+}
+
 # The statuses that mean an outcome of this script (see Exit above). A step that returns one of them
 # after admission is reported with its own number, and the script exits 1 instead.
 VMC_RESERVED=" 2 3 75 129 130 131 141 143 "
@@ -175,7 +189,7 @@ vmc::_fresh_home() { # <name> [<more directories to clear>…]: stop and remove 
 # Each mode: its refusals return 2 before anything is written (the lock's 75 and 2 came first, in
 # main). After them the run is admitted, and every status goes through vmc::_step / vmc::_failed.
 vmc::write() {
-  vmc::_inside "$VMC_META" "$VMC_COLD" || return $?
+  vmc::_inside "$VMC_COLD" && vmc::_writer_outputs || return $?
   vmc::_step "the leftover cold home's stop and removal, or the new home" vmc::_fresh_home writer || return "$VMC_STATUS"
   vmc::_writer
   vmc::_step "the final stop and removal of the cold home" vmc::_clean "$VMC_COLD"
@@ -235,9 +249,10 @@ vmc::inventory() {
     echo "verification-metadata-cold: inventory needs a clean tree (metadata and lockfiles committed):" >&2
     printf '%s\n' "$others" >&2; return 2
   }
-  vmc::_inside "$VMC_META" "$VMC_COLD" "$VMC_PRUNE" "$committed" "$emptied" "$inventory" "$pending" || return $?
-  vmc::_file_or_absent "$VMC_META" "$committed" "$emptied" "$inventory" "$pending" || return $?
-  vmc::_one_name "$committed" "$VMC_META" || return $?   # both are overwritten in place below
+  vmc::_writer_outputs || return $?
+  vmc::_inside "$VMC_COLD" "$VMC_PRUNE" "$committed" "$emptied" "$inventory" "$pending" || return $?
+  vmc::_file_or_absent "$committed" "$emptied" "$inventory" "$pending" || return $?
+  vmc::_one_name "$committed" || return $?   # overwritten in place below
   # Up to here a refusal touched nothing, an earlier run's inventory included. From here the run is
   # this one's: the earlier inventory goes first, and only exit 0 leaves one.
   trap 'vmc::_on_exit' EXIT

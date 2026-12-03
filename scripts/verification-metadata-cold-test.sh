@@ -386,6 +386,20 @@ check "the working metadata file has a second name outside: the tree is still cl
 run inventory; rc=$?
 check "the working metadata file is a hard link: exit 2, the path named, Gradle never called, XML intact" '[ $rc -eq 2 ] && grep -q "gradle/verification-metadata.xml has a second name" "$T/err" && [ "$(gradle_calls)" = 0 ] && same'
 check "… and the sibling directory is byte-identical" 'untouched'
+fixture t17-write-meta-hard; outside; ln "$CO/gradle/verification-metadata.xml" "$OUT/metadata-link.xml"; snap before
+run write; rc=$?
+check "write refuses hard-linked metadata before cleanup or Gradle" '[ $rc -eq 2 ] && grep -q "gradle/verification-metadata.xml has a second name" "$T/err" && [ "$(cat "$CALLS")" = "lock write" ] && same && untouched'
+fixture t17-write-meta-dir; rm -- "$CO/gradle/verification-metadata.xml"; mkdir "$CO/gradle/verification-metadata.xml"
+run write; rc=$?
+check "write refuses a directory at the metadata path before cleanup or Gradle" '[ $rc -eq 2 ] && grep -q "gradle/verification-metadata.xml exists and is not a regular file" "$T/err" && [ "$(cat "$CALLS")" = "lock write" ]'
+for m in write inventory; do
+  fixture "t17-lock-hard-$m"; outside; ln "$CO/gradle.lockfile" "$OUT/lock-link"; snap before
+  run "$m"; rc=$?
+  check "$m refuses a hard-linked lockfile before cleanup or Gradle" '[ $rc -eq 2 ] && grep -q "gradle.lockfile has a second name" "$T/err" && [ "$(cat "$CALLS")" = "lock $m" ] && same && untouched'
+done
+fixture t17-settings-lock-link; outside; ln -s "$OUT/witness" "$CO/settings-gradle.lockfile"; snap before
+run write; rc=$?
+check "write refuses a linked settings lockfile before cleanup or Gradle" '[ $rc -eq 2 ] && grep -q "settings-gradle.lockfile is reached through a symbolic link" "$T/err" && [ "$(cat "$CALLS")" = "lock write" ] && same && untouched'
 for f in inventory.xml inventory.xml.part emptied.xml; do
   fixture "t17-$f"; outside; mkdir -p "$CO/build/verification-prune"; ln -s "$OUT/witness" "$CO/build/verification-prune/$f"; snap before
   run inventory; rc=$?
