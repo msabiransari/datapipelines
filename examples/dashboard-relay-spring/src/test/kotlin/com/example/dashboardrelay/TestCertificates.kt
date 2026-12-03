@@ -1,6 +1,5 @@
 package com.example.dashboardrelay
 
-import org.junit.jupiter.api.Assumptions
 import java.nio.file.Files
 import java.nio.file.Path
 import java.security.KeyFactory
@@ -35,8 +34,8 @@ class CertificatePair(
 
 /**
  * Self-signed certificates made by `openssl` for the tests, under the build's temporary folder: one for 127.0.0.1 the
- * relay is told to trust, one for 127.0.0.1 it is not, and one it trusts but issued for another name. In CI a missing
- * `openssl` fails the test (the job installs nothing else); in a copy of this folder elsewhere it skips.
+ * relay is told to trust, one for 127.0.0.1 it is not, and one it trusts but issued for another name. `openssl` is
+ * required wherever the tests run: a missing one fails the test that needs it, never skips it.
  */
 object TestCertificates {
     val dir: Path by lazy { Files.createTempDirectory("relay-tls") }
@@ -45,10 +44,11 @@ object TestCertificates {
     val untrusted: CertificatePair by lazy { make("untrusted", "IP:127.0.0.1") }
     val otherName: CertificatePair by lazy { make("other-name", "DNS:other.example") }
 
+    /** Whether `openssl` runs here. */
+    val opensslPresent: Boolean by lazy { runCatching { run(listOf("openssl", "version")) }.isSuccess }
+
     fun requireOpenssl() {
-        val present = runCatching { run(listOf("openssl", "version")) }.isSuccess
-        if (!present && Prerequisites.required) error("openssl is required in CI for the TLS tests and was not found")
-        Assumptions.assumeTrue(present, "openssl is not installed: the TLS tests are skipped outside CI")
+        check(opensslPresent) { "openssl is required for the TLS tests and was not found" }
     }
 
     private fun make(
@@ -76,7 +76,51 @@ object TestCertificates {
     }
 }
 
-/** The tests' prerequisites outside the JVM (openssl, Node and the checking tool): required in CI, optional elsewhere. */
-object Prerequisites {
-    val required: Boolean = System.getProperty("relay.check.required") == "true"
+/**
+ * Whether the checking tool's rounds run here ([RelayCheckIntegrationTest]): one decision, tested row by row in
+ * [RelayCheckPrerequisitesTest]. In a checkout of the Datapipelines repository the tool is beside this folder and both
+ * rounds are required: a missing Node 18 or later, tool or `openssl` fails, never skips, whatever `CI` says. The one skip
+ * is the explicit switch for a copy of this folder outside the repository (`-PrelayCheckStandalone=true`, README
+ * "Tests"), and only where the tool is indeed absent; `openssl` is still required there, for the TLS tests.
+ */
+object RelayCheckPrerequisites {
+    sealed interface Decision {
+        data object Run : Decision
+
+        data class Skip(
+            val reason: String,
+        ) : Decision
+
+        data class Fail(
+            val message: String,
+        ) : Decision
+    }
+
+    const val STANDALONE_SKIP =
+        "a copy of this folder outside the Datapipelines repository (relayCheckStandalone): the checking tool is not here, so its rounds are skipped"
+
+    fun decide(
+        standalone: Boolean,
+        toolPresent: Boolean,
+        nodeMajor: Int?,
+        opensslPresent: Boolean,
+    ): Decision {
+        if (standalone && toolPresent) {
+            return Decision.Fail("relayCheckStandalone is set, but the checking tool is here: in the repository both rounds are required")
+        }
+        val missing = mutableListOf<String>()
+        if (!standalone && (nodeMajor == null || nodeMajor < MIN_NODE)) missing += "Node $MIN_NODE or later (found ${nodeMajor ?: "none"})"
+        if (!standalone && !toolPresent) missing += "the checking tool (../dashboard-relay-check/check.mjs)"
+        if (!opensslPresent) missing += "openssl"
+        return when {
+            missing.isNotEmpty() -> Decision.Fail("missing, and required by this folder's tests: ${missing.joinToString(", ")}")
+            standalone -> Decision.Skip(STANDALONE_SKIP)
+            else -> Decision.Run
+        }
+    }
+
+    /** The switch, from the build: `-PrelayCheckStandalone=true`. Nothing in the repository sets it. */
+    val standalone: Boolean get() = System.getProperty("relay.check.standalone") == "true"
+
+    const val MIN_NODE = 18
 }

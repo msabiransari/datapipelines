@@ -1,0 +1,387 @@
+{
+ "exit_code": 1,
+ "incomplete_reasons": [
+  "R9.connect-timer did not pass (UNVERIFIED) — a complete verdict requires it"
+ ],
+ "rules": [
+  {
+   "rule": "R1",
+   "subchecks": [
+    {
+     "id": "R1.config",
+     "status": "PASS"
+    },
+    {
+     "id": "R1.parameters",
+     "status": "PASS"
+    },
+    {
+     "id": "R1.abort",
+     "status": "PASS"
+    },
+    {
+     "id": "R1.visualizations",
+     "status": "PASS"
+    }
+   ]
+  },
+  {
+   "rule": "R2",
+   "subchecks": [
+    {
+     "id": "R2",
+     "status": "MANUAL"
+    }
+   ]
+  },
+  {
+   "rule": "R3",
+   "subchecks": [
+    {
+     "id": "R3.fixture",
+     "status": "MANUAL"
+    }
+   ]
+  },
+  {
+   "rule": "R4",
+   "subchecks": [
+    {
+     "id": "R4",
+     "status": "MANUAL"
+    }
+   ]
+  },
+  {
+   "rule": "R5",
+   "subchecks": [
+    {
+     "id": "R5",
+     "status": "MANUAL"
+    }
+   ]
+  },
+  {
+   "rule": "R6",
+   "subchecks": [
+    {
+     "id": "R6.headers",
+     "status": "PASS"
+    },
+    {
+     "id": "R6.bodies",
+     "status": "PASS"
+    },
+    {
+     "id": "R6.startup",
+     "status": "MANUAL"
+    }
+   ]
+  },
+  {
+   "rule": "R7",
+   "subchecks": [
+    {
+     "id": "R7.closed-set",
+     "status": "PASS"
+    }
+   ]
+  },
+  {
+   "rule": "R8",
+   "subchecks": [
+    {
+     "id": "R8.at-limit-declared",
+     "status": "PASS"
+    },
+    {
+     "id": "R8.at-limit-chunked",
+     "status": "PASS"
+    },
+    {
+     "id": "R8.over-limit",
+     "status": "MANUAL"
+    }
+   ]
+  },
+  {
+   "rule": "R9",
+   "subchecks": [
+    {
+     "id": "R9.redirect",
+     "status": "PASS"
+    },
+    {
+     "id": "R9.no-headers",
+     "status": "PASS"
+    },
+    {
+     "id": "R9.port-closed",
+     "status": "PASS"
+    },
+    {
+     "id": "R9.tls",
+     "status": "PASS"
+    },
+    {
+     "id": "R9.connect-timer",
+     "status": "UNVERIFIED"
+    }
+   ]
+  },
+  {
+   "rule": "R10",
+   "subchecks": [
+    {
+     "id": "R10.non-stream-total",
+     "status": "PASS"
+    },
+    {
+     "id": "R10.stream-idle",
+     "status": "PASS"
+    },
+    {
+     "id": "R10.idle-reset",
+     "status": "PASS"
+    }
+   ]
+  },
+  {
+   "rule": "R11",
+   "subchecks": [
+    {
+     "id": "R11.statuses",
+     "status": "PASS"
+    }
+   ]
+  },
+  {
+   "rule": "R12",
+   "subchecks": [
+    {
+     "id": "R12.pass-headers",
+     "status": "PASS"
+    },
+    {
+     "id": "R12.set-headers",
+     "status": "PASS"
+    },
+    {
+     "id": "R12.forbidden-absent",
+     "status": "PASS"
+    }
+   ]
+  },
+  {
+   "rule": "R13",
+   "subchecks": [
+    {
+     "id": "R13.stream-hash",
+     "status": "PASS"
+    }
+   ]
+  },
+  {
+   "rule": "R14",
+   "subchecks": [
+    {
+     "id": "R14.headers-first",
+     "status": "PASS"
+    },
+    {
+     "id": "R14.frame-latency",
+     "status": "PASS"
+    }
+   ]
+  },
+  {
+   "rule": "R15",
+   "subchecks": [
+    {
+     "id": "R15.report",
+     "status": "PASS"
+    }
+   ]
+  },
+  {
+   "rule": "R16",
+   "subchecks": [
+    {
+     "id": "R16.heartbeat-arrival",
+     "status": "PASS"
+    },
+    {
+     "id": "R16",
+     "status": "PASS",
+     "text": "at once"
+    }
+   ]
+  },
+  {
+   "rule": "R17",
+   "subchecks": [
+    {
+     "id": "R17.upstream-break",
+     "status": "PASS"
+    },
+    {
+     "id": "R17.normal-end",
+     "status": "PASS"
+    }
+   ]
+  },
+  {
+   "rule": "R18",
+   "subchecks": [
+    {
+     "id": "R18.backpressure",
+     "status": "PASS"
+    },
+    {
+     "id": "R18.ordered-completion",
+     "status": "PASS"
+    },
+    {
+     "id": "R18.retained",
+     "status": "PASS"
+    },
+    {
+     "id": "R18.release",
+     "status": "PASS"
+    }
+   ]
+  },
+  {
+   "rule": "R19",
+   "subchecks": [
+    {
+     "id": "R19",
+     "status": "MANUAL"
+    }
+   ]
+  },
+  {
+   "rule": "R20",
+   "subchecks": [
+    {
+     "id": "R20.error-passage",
+     "status": "PASS"
+    }
+   ]
+  },
+  {
+   "rule": "R21",
+   "subchecks": [
+    {
+     "id": "R21.envelope-passive",
+     "status": "PASS"
+    }
+   ]
+  },
+  {
+   "rule": "R22",
+   "subchecks": [
+    {
+     "id": "R22",
+     "status": "MANUAL"
+    }
+   ]
+  },
+  {
+   "rule": "R23",
+   "subchecks": [
+    {
+     "id": "R23.abort-open-stream",
+     "status": "PASS"
+    }
+   ]
+  },
+  {
+   "rule": "R24",
+   "subchecks": [
+    {
+     "id": "R24.log-hygiene",
+     "status": "PASS"
+    }
+   ]
+  },
+  {
+   "rule": "R25",
+   "subchecks": [
+    {
+     "id": "R25.preflight",
+     "status": "PASS"
+    },
+    {
+     "id": "R25.real-answers",
+     "status": "PASS"
+    },
+    {
+     "id": "R25.wildcard-credentials",
+     "status": "PASS"
+    }
+   ]
+  },
+  {
+   "rule": "S2",
+   "subchecks": [
+    {
+     "id": "S2.allowed-paths",
+     "status": "PASS"
+    }
+   ]
+  },
+  {
+   "rule": "S3",
+   "subchecks": [
+    {
+     "id": "S3.file-headers",
+     "status": "PASS"
+    }
+   ]
+  },
+  {
+   "rule": "S4",
+   "subchecks": [
+    {
+     "id": "S4.conditional",
+     "status": "PASS"
+    },
+    {
+     "id": "S4.upstream-404",
+     "status": "PASS"
+    }
+   ]
+  },
+  {
+   "rule": "S5",
+   "subchecks": [
+    {
+     "id": "S5.completeness",
+     "status": "PASS"
+    },
+    {
+     "id": "S5.pause-resume",
+     "status": "PASS"
+    },
+    {
+     "id": "S5.bounded",
+     "status": "MANUAL"
+    }
+   ]
+  },
+  {
+   "rule": "S6",
+   "subchecks": [
+    {
+     "id": "S6",
+     "status": "MANUAL"
+    }
+   ]
+  },
+  {
+   "rule": "H3",
+   "subchecks": []
+  }
+ ]
+}

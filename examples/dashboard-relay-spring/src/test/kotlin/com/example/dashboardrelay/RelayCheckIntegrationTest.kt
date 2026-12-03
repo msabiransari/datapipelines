@@ -23,12 +23,9 @@ import kotlin.io.path.walk
  * transport conformance of the configured relay; the relay's refusals and access decisions are the other test classes'
  * (the tool prints them MANUAL).
  *
- * Neither round can exit 0, by the tool's design: a full run always owes R9.connect-timer, which only the
- * connect-limit probe measures, and the probe run always reports that it stopped after the probe. So each round is
- * judged from the tool's JSON: no FAIL, and exactly the one incomplete reason its design leaves.
- *
- * Node, the tool and openssl are required in CI and skip the class elsewhere (a copy of this folder outside the
- * repository has no tool).
+ * Each round is judged from the tool's JSON by [RelayCheckJudge] (neither can exit 0, by the tool's design). Node, the
+ * tool and openssl are required here; the one skip is the explicit switch for a copy of this folder outside the
+ * repository ([RelayCheckPrerequisites]).
  */
 @Tag("relay-check")
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
@@ -40,11 +37,19 @@ class RelayCheckIntegrationTest {
     @BeforeAll
     fun prerequisites() {
         val node = runCatching { exec(listOf("node", "--version"), work.resolve("node.txt"), emptyMap(), 30).second }.getOrNull()
-        val major = node?.trim()?.removePrefix("v")?.substringBefore('.')?.toIntOrNull() ?: 0
-        val present = major >= MIN_NODE && Files.exists(checkDir.resolve("check.mjs"))
-        if (!present && Prerequisites.required) error("Node 18 or later and $checkDir/check.mjs are required in CI (found node '$node')")
-        Assumptions.assumeTrue(present, "Node 18 or later and the checking tool are not here: the tool's rounds are skipped outside CI")
-        TestCertificates.requireOpenssl()
+        val major = node?.trim()?.removePrefix("v")?.substringBefore('.')?.toIntOrNull()
+        val decision =
+            RelayCheckPrerequisites.decide(
+                standalone = RelayCheckPrerequisites.standalone,
+                toolPresent = Files.exists(checkDir.resolve("check.mjs")),
+                nodeMajor = major,
+                opensslPresent = TestCertificates.opensslPresent,
+            )
+        when (decision) {
+            RelayCheckPrerequisites.Decision.Run -> Unit
+            is RelayCheckPrerequisites.Decision.Skip -> Assumptions.abort<Unit>(decision.reason)
+            is RelayCheckPrerequisites.Decision.Fail -> error(decision.message)
+        }
     }
 
     @Test
@@ -79,16 +84,7 @@ class RelayCheckIntegrationTest {
                     ROUND_A_SECONDS,
                 )
             }
-        assertThat(failed(report)).describedAs("FAIL subchecks").isEmpty()
-        assertThat(reasons(report)).containsExactly(CONNECT_TIMER_OWED)
-        assertThat(report.get("exit_code").intValue()).isEqualTo(1)
-        val subs = subchecks(report)
-        assertThat(subs.filterKeys { it.startsWith("S") || it.startsWith("R16") || it.startsWith("R9.tls") || it.startsWith("R18") })
-            .describedAs("the stream, TLS and file subchecks")
-            .allSatisfy { id, status -> assertThat(status).describedAs(id).isIn("PASS", "MANUAL") }
-        assertThat(subs["R9.tls"]).isEqualTo("PASS")
-        assertThat(subs["R18.retained"]).isEqualTo("PASS")
-        assertThat(subs["S5.pause-resume"]).isEqualTo("PASS")
+        assertThat(RelayCheckJudge.roundA(report)).describedAs("round A refused").isEmpty()
     }
 
     @Test
@@ -120,10 +116,7 @@ class RelayCheckIntegrationTest {
                     ROUND_B_SECONDS,
                 )
             }
-        assertThat(subchecks(report)["R9.connect-timer"]).isEqualTo("PASS")
-        assertThat(failed(report)).isEmpty()
-        assertThat(reasons(report)).containsExactly(PROBE_STOPPED)
-        assertThat(report.get("exit_code").intValue()).isEqualTo(1)
+        assertThat(RelayCheckJudge.roundB(report)).describedAs("round B refused").isEmpty()
     }
 
     // ------------------------------------------------------------------------------------------------ the parts
@@ -199,15 +192,6 @@ class RelayCheckIntegrationTest {
 
     private fun check() = checkDir.resolve("check.mjs").toAbsolutePath().toString()
 
-    private fun subchecks(report: JsonNode): Map<String, String> =
-        report.get("rules").values().flatMap { rule ->
-            rule.get("subchecks").values().map { it.get("id").stringValue() to it.get("status").stringValue() }
-        }.toMap()
-
-    private fun failed(report: JsonNode) = subchecks(report).filterValues { it == "FAIL" }.keys
-
-    private fun reasons(report: JsonNode): List<String> = report.get("incomplete_reasons").values().map { it.stringValue() }
-
     /** The build the records claim: the SHA-256 of the relay's compiled classes. */
     private fun buildIdentity(): String {
         val classes = Path.of(RelayFilter::class.java.protectionDomain.codeSource.location.toURI())
@@ -219,7 +203,6 @@ class RelayCheckIntegrationTest {
     private fun freePort(): Int = ServerSocket(0, 1, StandIn.LOOPBACK).use { it.localPort }
 
     private companion object {
-        const val MIN_NODE = 18
         const val ORIGIN = "https://page.example"
         const val FAKE_KEY = "relay-check-fake-key"
         const val STARTUP_SECONDS = 60L
@@ -228,7 +211,5 @@ class RelayCheckIntegrationTest {
         const val ROUND_B_SECONDS = 180L
         val FULL = mapOf("RELAY_CHECK_PROFILE" to "full")
         val STARTED = Regex("Started \\w+ in ")
-        const val CONNECT_TIMER_OWED = "R9.connect-timer did not pass (UNVERIFIED) — a complete verdict requires it"
-        const val PROBE_STOPPED = "the run stopped after the connect-deadline probe (--expect-pending-connect)"
     }
 }
