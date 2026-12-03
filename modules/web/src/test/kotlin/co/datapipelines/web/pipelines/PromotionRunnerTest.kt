@@ -4,6 +4,7 @@ import ch.qos.logback.classic.Logger
 import ch.qos.logback.classic.spi.ILoggingEvent
 import ch.qos.logback.core.read.ListAppender
 import co.datapipelines.auth.PromotionProperties
+import co.datapipelines.auth.PromotionServerKeyFilter
 import co.datapipelines.dependencies.Deadline
 import co.datapipelines.dependencies.FamilyKey
 import co.datapipelines.pipeline.PipelineJson
@@ -11,6 +12,7 @@ import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.node.ArrayNode
 import com.fasterxml.jackson.databind.node.ObjectNode
 import com.sun.net.httpserver.HttpServer
+import io.kotest.assertions.assertSoftly
 import io.kotest.assertions.withClue
 import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.shouldBe
@@ -35,6 +37,7 @@ class PromotionRunnerTest {
     private var server: HttpServer? = null
     private val answers = ArrayDeque<(JsonNode) -> Pair<Int, String>>()
     private val sent = ArrayList<JsonNode>()
+    private val keys = ArrayList<String?>()
     private val clock = MutableClock(Instant.parse("2026-12-02T00:00:00Z"))
 
     @AfterEach
@@ -288,6 +291,28 @@ class PromotionRunnerTest {
         events.last().formattedMessage shouldBe "event=pipeline.promotion.run_ended run_id=$RUN_ID state=completed"
     }
 
+    // ---- Security point 11: the server key travels in the header alone --------------------------------------
+
+    @Test
+    fun `point 11 - the server key travels in the header alone - never a log line of the runner or the client, never the run's tree`() {
+        answers += ::rightAnswer
+        answers += { _ -> REFUSAL }
+        var run: PromotionRun? = null
+
+        val events = capturedEverywhere { run = runner(PromotionPlan(listOf(templateStep, pipelineStep, dashboardStep))) }
+
+        val lines = events.map { it.formattedMessage }
+        assertSoftly {
+            withClue("the key reached the target, in its header, on both pushes") { keys shouldBe listOf(SERVER_KEY, SERVER_KEY) }
+            withClue("the capture sees the client: its refusal line and the runner's step lines are there") {
+                lines.count { it.startsWith("event=pipeline.promotion.target_refused ") } shouldBe 1
+                lines.count { it.startsWith("event=pipeline.promotion.step ") } shouldBe 2
+            }
+            withClue("no log line of the press carries the key") { lines.filter { SERVER_KEY in it } shouldBe emptyList() }
+            withClue("the run's tree does not carry the key") { run?.asTree().toString().contains(SERVER_KEY) shouldBe false }
+        }
+    }
+
     // ---- harness ------------------------------------------------------------------------------------------
 
     private val templateStep =
@@ -393,6 +418,7 @@ class PromotionRunnerTest {
                 created.createContext("/api/v1/promotion/push") { exchange ->
                     val body = PipelineJson.objectMapper().readTree(exchange.requestBody.readAllBytes())
                     sent.add(body)
+                    keys.add(exchange.requestHeaders.getFirst(PromotionServerKeyFilter.HEADER))
                     val (status, answer) = answers.removeFirst()(body)
                     val bytes = answer.toByteArray(Charsets.UTF_8)
                     exchange.responseHeaders.add("Content-Type", "application/json")
@@ -404,7 +430,7 @@ class PromotionRunnerTest {
             }
         return PromotionTargetClient(
             PromotionProperties(
-                target = PromotionProperties.Target(baseUrl = "http://127.0.0.1:${started.address.port}", serverKey = "sender-side-secret"),
+                target = PromotionProperties.Target(baseUrl = "http://127.0.0.1:${started.address.port}", serverKey = SERVER_KEY),
             ),
             meterRegistry = SimpleMeterRegistry(),
         )
@@ -419,6 +445,20 @@ class PromotionRunnerTest {
             block()
         } finally {
             logger.detachAppender(appender)
+        }
+        return appender.list.toList()
+    }
+
+    /** Every event logged on the test thread, whatever its logger: the runner and the client log there (synchronous). */
+    private fun capturedEverywhere(block: () -> Unit): List<ILoggingEvent> {
+        val root = LoggerFactory.getLogger(org.slf4j.Logger.ROOT_LOGGER_NAME) as Logger
+        // raw-list-appender: synchronous — the runner and the client log on the test thread
+        val appender = ListAppender<ILoggingEvent>().apply { start() }
+        root.addAppender(appender)
+        try {
+            block()
+        } finally {
+            root.detachAppender(appender)
         }
         return appender.list.toList()
     }
@@ -439,6 +479,7 @@ class PromotionRunnerTest {
 
     private companion object {
         const val RUN_ID = "3f2b0000-0000-4000-8000-000000000001"
+        const val SERVER_KEY = "sender-side-secret"
         const val PIPELINE_A = "7c1f0000-0000-4000-8000-00000000000a"
         const val PIPELINE_B = "7c1f0000-0000-4000-8000-00000000000b"
         const val DASHBOARD = "d7000000-0000-4000-8000-000000000001"
