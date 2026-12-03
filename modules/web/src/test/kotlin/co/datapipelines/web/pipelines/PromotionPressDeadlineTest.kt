@@ -39,9 +39,11 @@ import io.kotest.matchers.longs.shouldBeGreaterThan
 import io.kotest.matchers.longs.shouldBeLessThan
 import io.kotest.matchers.longs.shouldBeLessThanOrEqual
 import io.kotest.matchers.shouldBe
+import io.mockk.clearMocks
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
+import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Test
 import org.slf4j.LoggerFactory
 import java.time.Clock
@@ -80,6 +82,17 @@ class PromotionPressDeadlineTest {
     private val stored = PromotionStoredReleases(pipelines, templates, sets, visualizations, dashboards)
     private var releaseReads = 0
     private var pushes = 0
+
+    /**
+     * MockK keeps every mock's stubs and recorded calls in a JVM-wide registry, and each case here stubs answers over
+     * [COUNT] snapshots and records thousands of calls. Released after each case: kept, they held about 110 MB live in
+     * the web module's ONE test JVM (measured post-GC around this class), enough to push a later class's heap-measured
+     * staging budget (`SubPipelineExecutionRunnerTest`) over its limit.
+     */
+    @AfterEach
+    fun releaseMocks() {
+        clearMocks(pipelines, templates, sets, visualizations, dashboards, walk, client, payloads, views)
+    }
 
     // ---- the two graph operations of R3 ---------------------------------------------------------------------
 
