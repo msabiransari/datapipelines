@@ -11,6 +11,7 @@ import co.datapipelines.dependencies.Resolution
 import co.datapipelines.dependencies.Selector
 import co.datapipelines.parameters.ParameterErrorCodes
 import co.datapipelines.pipeline.PipelineErrorCodes
+import co.datapipelines.pipeline.release.ReadProgress
 import co.datapipelines.pipeline.release.ReleaseFamily
 import co.datapipelines.pipeline.release.ReleaseRefusal
 import co.datapipelines.pipeline.release.StoredReleaseRow
@@ -170,11 +171,15 @@ interface PromotionSource {
         deadline: Deadline,
     ): Boolean
 
-    /** The RELEASED versions of the object whose promotion identity is [id], ascending by number. */
+    /**
+     * The RELEASED versions of the object whose promotion identity is [id], ascending by number. #523 r11: each release
+     * the read maps and converts is one unit of [progress] (the press's deadline, read inside the JVM work of the read).
+     */
     fun releases(
         family: FamilyKey,
         id: String,
         deadline: Deadline,
+        progress: ReadProgress = ReadProgress.NONE,
     ): List<SourceRelease>
 
     /**
@@ -234,7 +239,9 @@ class PromotionPlanner(
      * deadline ([withinDeadline]) — the name reads of R4.2 included — and the clock is read again at each phase boundary:
      * after R4.2, after the walk, before an offender refusal is given back and before the complete plan is returned.
      * #523 r10: and INSIDE each phase — the selection, the walk, both graphs of R3 and the offenders count their work on
-     * the press's [PromotionPlanDeadline], which ends a pass in progress once the deadline has passed.
+     * the press's [PromotionPlanDeadline], which ends a pass in progress once the deadline has passed. #523 r11: the two
+     * completed ordinary refusals (R4.2 and R4.4) leave through [PromotionPlanDeadline.completed] — the clock is read after
+     * each is built, so one completed past the deadline is the standalone refusal; it never skips the trailing check.
      */
     fun plan(input: Input): PromotionPlan {
         val clock = deadlineOf(input.deadline)
@@ -246,7 +253,8 @@ class PromotionPlanner(
             clock.check()
             val offenders = walk.offenders()
             clock.check()
-            if (offenders.isNotEmpty()) throw PromotionRefusals.offenders(offenders)
+            // #523 r11: so does R4.4 — the envelope is built, then the clock is read before it leaves planning.
+            if (offenders.isNotEmpty()) throw clock.completed(PromotionRefusals.offenders(offenders, clock))
             val steps = PromotionOrder.steps(walk.planned(), clock)
             clock.check()
             PromotionPlan(steps)
@@ -303,7 +311,8 @@ class PromotionPlanner(
         }
         if (failures.isNotEmpty()) {
             clock.check()
-            throw PromotionRefusals.names(failures, clock)
+            // #523 r11: R4.2 describes completed work — the refusal is built under the deadline, then the clock is read.
+            throw clock.completed(PromotionRefusals.names(failures, clock))
         }
         return roots
     }

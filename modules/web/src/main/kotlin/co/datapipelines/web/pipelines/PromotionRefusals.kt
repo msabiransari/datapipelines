@@ -51,6 +51,7 @@ object PromotionRefusals {
     /**
      * R4.2 — every failing ticked name in ONE refusal, by family rank then the submitted name's bytes. #523 r10: the sort
      * counts each comparison on the press's [clock] (R11), so a long list is ended in progress by an expired deadline.
+     * #523 r11: so does each listed row; the planner reads the clock again once the refusal is complete.
      */
     fun names(
         failures: List<NameOffender>,
@@ -72,6 +73,7 @@ object PromotionRefusals {
                 "listed" to minOf(ordered.size, LISTED),
                 "offenders" to
                     ordered.take(LISTED).map { failure ->
+                        clock.tick(PromotionPlanDeadline.Phase.SELECTION)
                         buildMap {
                             put("category", failure.category)
                             put("code", failure.code)
@@ -84,8 +86,15 @@ object PromotionRefusals {
         )
     }
 
-    /** R4.4 — everything planning found, in ONE refusal: the first offender's code and message, the envelope's three members. */
-    internal fun offenders(ordered: List<PromotionOffender>): ApiException {
+    /**
+     * R4.4 — everything planning found, in ONE refusal: the first offender's code and message, the envelope's three
+     * members. #523 r11: each listed row is one unit of [Phase.OFFENDERS][PromotionPlanDeadline.Phase.OFFENDERS] on the
+     * press's [clock]; the planner reads the clock again once the envelope is complete.
+     */
+    internal fun offenders(
+        ordered: List<PromotionOffender>,
+        clock: PromotionPlanDeadline = PromotionPlanDeadline.UNBOUNDED,
+    ): ApiException {
         val first = ordered.first()
         return ApiException(
             first.code,
@@ -93,7 +102,11 @@ object PromotionRefusals {
             linkedMapOf(
                 "total" to ordered.size,
                 "listed" to minOf(ordered.size, LISTED),
-                "offenders" to ordered.take(LISTED).map { it.toWire() },
+                "offenders" to
+                    ordered.take(LISTED).map {
+                        clock.tick(PromotionPlanDeadline.Phase.OFFENDERS)
+                        it.toWire()
+                    },
             ),
         )
     }

@@ -42,8 +42,57 @@ object GraphFingerprint {
     /** `fp1:` + the lower-case hex SHA-256 of [canonical]'s UTF-8 bytes. */
     fun digest(canonical: String): String {
         val bytes = MessageDigest.getInstance("SHA-256").digest(canonical.toByteArray(Charsets.UTF_8))
-        return "$FORMAT:" + bytes.joinToString("") { "%02x".format(it) }
+        return hex(bytes)
     }
+
+    /**
+     * #523 r11 — the SAME digest as `digest(canonical(roots, nodes, edges, extractorVersion))`, computed record by record
+     * with one unit of [work] per key, record, comparison of the sort and record hashed, so a metered walk's fingerprint
+     * ends in progress at its caller's deadline. The canonical text is never assembled: the header, then the sorted
+     * records' UTF-8 bytes joined by `\n`, are fed to the hash in that order — the bytes [canonical] would encode.
+     */
+    fun digest(
+        roots: List<String>,
+        nodes: List<Node>,
+        edges: List<Edge>,
+        extractorVersion: (FamilyKey) -> Int?,
+        work: WorkMeter,
+    ): String {
+        val keys = HashMap<String, String>(capacity(nodes.size))
+        nodes.forEach {
+            work.unit()
+            keys[it.nodeId] = key(it)
+        }
+        val records = ArrayList<ByteArray>(roots.size + nodes.size + edges.size)
+        roots.forEach {
+            work.unit()
+            records += array(str("root"), keys.getValue(it)).toByteArray(Charsets.UTF_8)
+        }
+        nodes.forEach {
+            work.unit()
+            records += node(it, keys.getValue(it.nodeId), extractorVersion(it.family)).toByteArray(Charsets.UTF_8)
+        }
+        edges.forEach {
+            work.unit()
+            records += edge(it, keys.getValue(it.fromNodeId), keys.getValue(it.toNodeId), work).toByteArray(Charsets.UTF_8)
+        }
+        records.sortWith { a, b ->
+            work.unit()
+            UTF8_ORDER.compare(a, b)
+        }
+        val sha = MessageDigest.getInstance("SHA-256")
+        sha.update("$DOMAIN\n$FORMAT\n".toByteArray(Charsets.UTF_8))
+        records.forEachIndexed { i, record ->
+            work.unit()
+            if (i > 0) sha.update(NEWLINE)
+            sha.update(record)
+        }
+        return hex(sha.digest())
+    }
+
+    private fun hex(bytes: ByteArray): String = "$FORMAT:" + bytes.joinToString("") { "%02x".format(it) }
+
+    private fun capacity(size: Int): Int = (size / LOAD_FACTOR).toInt() + 1
 
     private fun key(node: Node): String {
         val identity = node.identity
@@ -89,6 +138,7 @@ object GraphFingerprint {
         edge: Edge,
         from: String,
         to: String,
+        work: WorkMeter = WorkMeter.NONE,
     ): String =
         array(
             str("edge"),
@@ -99,13 +149,27 @@ object GraphFingerprint {
             str(edge.requestedSelector.kind.wire),
             num(edge.requestedSelector.number),
             num(edge.resolvedVersion),
-            list(edge.constraints.map(::constraint).sortedWith(STRING_UTF8_ORDER)),
+            list(
+                edge.constraints
+                    .map {
+                        work.unit()
+                        constraint(it, work)
+                    }.sortedWith(metered(STRING_UTF8_ORDER, work)),
+            ),
         )
 
-    private fun constraint(constraint: Constraint): String =
+    private fun constraint(
+        constraint: Constraint,
+        work: WorkMeter,
+    ): String =
         when (constraint) {
             is Constraint.ParameterNames -> {
-                val names = constraint.names.map(::str).sortedWith(STRING_UTF8_ORDER)
+                val names =
+                    constraint.names
+                        .map {
+                            work.unit()
+                            str(it)
+                        }.sortedWith(metered(STRING_UTF8_ORDER, work))
                 array(str(constraint.kind.wire), list(names))
             }
 
@@ -139,6 +203,24 @@ object GraphFingerprint {
     }
 
     private val UTF8_ORDER: Comparator<ByteArray> = Comparator { a, b -> compareUnsigned(a, b) }
+
+    private val NEWLINE = byteArrayOf('\n'.code.toByte())
+
+    private const val LOAD_FACTOR = 0.75f
+
+    /** [order] with one unit of [work] per comparison; [order] itself when nothing is metered. */
+    private fun <T> metered(
+        order: Comparator<T>,
+        work: WorkMeter,
+    ): Comparator<T> =
+        if (work === WorkMeter.NONE) {
+            order
+        } else {
+            Comparator { a, b ->
+                work.unit()
+                order.compare(a, b)
+            }
+        }
 
     private val STRING_UTF8_ORDER: Comparator<String> =
         Comparator { a, b -> compareUnsigned(a.toByteArray(Charsets.UTF_8), b.toByteArray(Charsets.UTF_8)) }

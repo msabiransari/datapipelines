@@ -2,7 +2,6 @@ package co.datapipelines.web.pipelines
 
 import co.datapipelines.dependencies.Diagnostic
 import co.datapipelines.dependencies.FamilyKey
-import co.datapipelines.dependencies.GraphSnapshot
 import co.datapipelines.dependencies.Node
 import co.datapipelines.dependencies.Selector
 import co.datapipelines.pipeline.PipelineErrorCodes
@@ -210,7 +209,7 @@ internal data class PromotionOffender(
         /** Rank 5: the builder's CYCLE between exact versions — about the root of the walk that reported it. */
         fun cycle(
             diagnostic: Diagnostic,
-            snapshot: GraphSnapshot,
+            nodeOf: (String) -> Node,
             root: Node,
             id: String,
             reach: Reach,
@@ -219,7 +218,7 @@ internal data class PromotionOffender(
             val path =
                 diagnostic.trail.map { nodeId ->
                     clock.tick(PromotionPlanDeadline.Phase.WALK)
-                    val node = snapshot.node(nodeId)
+                    val node = nodeOf(nodeId)
                     linkedMapOf(
                         "family" to node.family.wire,
                         "name" to (node.name ?: node.requestedAddress.lookupKey),

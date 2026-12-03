@@ -44,6 +44,22 @@ data class StoredReleaseVersion(
     val name: String,
 )
 
+/**
+ * #523 r11 (promotion-tree-walk R11) — one unit of a stored-release read's JVM work: a row mapped, a release converted, one
+ * comparison of the id sort. A caller whose deadline must also bound that work (the promotion press) passes a callback
+ * that counts the units and reads its clock every so often, ending the read in progress with its own exception; the
+ * exception leaves the read like any failure of it (the transaction rolls back, the statement bound is put back). Every
+ * other caller passes [NONE], and the read is exactly what it was.
+ */
+fun interface ReadProgress {
+    fun unit()
+
+    companion object {
+        /** Nothing counted: the page's, the lens's and the target inventory's reads. */
+        val NONE: ReadProgress = ReadProgress { }
+    }
+}
+
 /** Compares two strings by their UTF-8 bytes, unsigned — the one byte order promotion uses for names and ids. */
 object Utf8Bytes : Comparator<String> {
     override fun compare(
@@ -94,8 +110,12 @@ class StoredReleaseSql(
         """.trimIndent()
 
     companion object {
-        /** Maps one row of [grouped]. */
-        fun row(rs: ResultSet): StoredReleaseRow {
+        /** Maps one row of [grouped]; #523 r11: one unit of [progress] first. */
+        fun row(
+            rs: ResultSet,
+            progress: ReadProgress = ReadProgress.NONE,
+        ): StoredReleaseRow {
+            progress.unit()
             val current = rs.getObject("current_version") as Number?
             val status = rs.getString("current_status")
             val pointer =
@@ -115,12 +135,30 @@ class StoredReleaseSql(
             )
         }
 
-        /** Maps one row of [releasesOfOne]. */
-        fun release(rs: ResultSet): StoredReleaseVersion =
-            StoredReleaseVersion(rs.getInt("version"), rs.getString("body_hash"), rs.getString("release_name"))
+        /** Maps one row of [releasesOfOne]; #523 r11: one unit of [progress] first. */
+        fun release(
+            rs: ResultSet,
+            progress: ReadProgress = ReadProgress.NONE,
+        ): StoredReleaseVersion {
+            progress.unit()
+            return StoredReleaseVersion(rs.getInt("version"), rs.getString("body_hash"), rs.getString("release_name"))
+        }
 
-        /** The rows in R10's order: by id as UTF-8 bytes. */
-        fun rows(unordered: List<StoredReleaseRow>): List<StoredReleaseRow> = unordered.sortedWith(StoredReleaseRow.BY_ID_BYTES)
+        /** The rows in R10's order: by id as UTF-8 bytes; #523 r11: each comparison one unit of [progress]. */
+        fun rows(
+            unordered: List<StoredReleaseRow>,
+            progress: ReadProgress = ReadProgress.NONE,
+        ): List<StoredReleaseRow> =
+            unordered.sortedWith(
+                if (progress === ReadProgress.NONE) {
+                    StoredReleaseRow.BY_ID_BYTES
+                } else {
+                    Comparator { a, b ->
+                        progress.unit()
+                        StoredReleaseRow.BY_ID_BYTES.compare(a, b)
+                    }
+                },
+            )
     }
 }
 

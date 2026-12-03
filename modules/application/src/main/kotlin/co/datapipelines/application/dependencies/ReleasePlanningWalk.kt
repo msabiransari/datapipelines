@@ -13,6 +13,7 @@ import co.datapipelines.dependencies.MetadataSnapshot
 import co.datapipelines.dependencies.Purpose
 import co.datapipelines.dependencies.ReadIsolation
 import co.datapipelines.dependencies.ResolveContext
+import co.datapipelines.dependencies.WorkMeter
 import co.datapipelines.pipeline.release.ReleaseBounds
 import co.datapipelines.pipeline.release.ReleaseClosure
 import co.datapipelines.pipeline.release.ReleaseFamily
@@ -147,6 +148,11 @@ class ReleasePlanningWalk(
      * dependency is a node. (3) Its two endings by time: when a bound is reached, the CALLER's deadline is asked —
      * expired: [DeadlineExceeded] propagates (the planner's `plan_limit_exceeded`); not expired: it was the walk's own
      * bound, and the walk answers what [planned] answers, [metadataUnavailable].
+     *
+     * #523 r11 (R11): that smaller deadline also bounds the walk's IN-MEMORY work — the references followed from the memo,
+     * the requests queued and grouped, the snapshot's post-order and its fingerprint — read every
+     * [co.datapipelines.dependencies.WorkMeter.INTERVAL] units ([WorkMeter.reading]), so work between and after the
+     * metadata reads ends in progress with the same [DeadlineExceeded] and the same two endings. No other walk is metered.
      */
     fun snapshot(
         root: ReleaseNodeIdentity,
@@ -167,9 +173,10 @@ class ReleasePlanningWalk(
                         bounded,
                         speculativeReads,
                     )
+                val work = WorkMeter.reading(bounded, ReleaseDependencyFamilies.keyOf(root.family))
                 val graph =
                     try {
-                        walker.walk(listOf(ReleaseDependencyFamilies.request(root)), context)
+                        walker.walk(listOf(ReleaseDependencyFamilies.request(root)), context, work)
                     } catch (expired: DeadlineExceeded) {
                         throw timedOut(root, deadline, expired)
                     }

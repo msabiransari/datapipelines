@@ -74,3 +74,39 @@ class Deadline private constructor(
 class DeadlineExceeded(
     val family: FamilyKey,
 ) : RuntimeException("the metadata deadline expired before a $family batch")
+
+/**
+ * #523 r11 (promotion-tree-walk R11) — one unit of a walk's IN-MEMORY work (a reference followed from the memo, a node or
+ * edge copied into the snapshot, a fingerprint record built or compared), counted so that a caller whose deadline must
+ * also bound the work between and after the metadata reads can end it in progress. [NONE] counts nothing: every walk
+ * except the promotion planner's snapshot runs with it, exactly as before.
+ */
+fun interface WorkMeter {
+    fun unit()
+
+    companion object {
+        /** Units of work between two reads of the deadline by [reading]. */
+        const val INTERVAL = 256
+
+        /** No meter: the walk's work is bounded only by its reads' checks, as it always was. */
+        val NONE: WorkMeter = WorkMeter { }
+
+        /**
+         * A meter that reads [deadline] every [INTERVAL] units and, once it has passed, ends the work in progress with
+         * [DeadlineExceeded] for [family] — the same exception an expired read raises, so the caller's existing translation
+         * applies unchanged.
+         */
+        fun reading(
+            deadline: Deadline,
+            family: FamilyKey,
+        ): WorkMeter {
+            var since = 0
+            return WorkMeter {
+                if (++since >= INTERVAL) {
+                    since = 0
+                    if (deadline.expired()) throw DeadlineExceeded(family)
+                }
+            }
+        }
+    }
+}

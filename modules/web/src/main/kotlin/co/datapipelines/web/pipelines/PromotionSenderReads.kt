@@ -11,6 +11,7 @@ import co.datapipelines.parameters.ParameterSetRepository
 import co.datapipelines.pipeline.PipelineJson
 import co.datapipelines.pipeline.PipelineRepository
 import co.datapipelines.pipeline.PipelineVersionStatus
+import co.datapipelines.pipeline.release.ReadProgress
 import co.datapipelines.pipeline.release.ReleaseNodeIdentity
 import co.datapipelines.templates.ScriptBlocks
 import co.datapipelines.templates.Template
@@ -59,13 +60,16 @@ class PromotionSourceReads(
      * #523 r9 (R11) — the press's source projection (§A's stored-release read on this server): the five grouped reads in
      * family rank, ONE data statement each, each a bounded read of its family under the press's [deadline] (its own
      * planning transaction, the ceiling, the statement limit). The page and the lens keep [PromotionStoredReleases]'s
-     * unbounded entry; only the press reads through here.
+     * unbounded entry; only the press reads through here. #523 r11: the read's JVM work — each row the repository maps
+     * and each comparison of its id sort — counts on [progress], which ends it in progress at the press's deadline (the
+     * statement ceiling bounds the database's work, not this).
      */
     fun projection(
         workspaceId: UUID,
         deadline: Deadline,
+        progress: ReadProgress = ReadProgress.NONE,
     ): PromotionStoredReleases.Projection {
-        fun rows(family: FamilyKey) = bounded(family, deadline) { storedReleases.rowsOf(workspaceId, family) }
+        fun rows(family: FamilyKey) = bounded(family, deadline) { storedReleases.rowsOf(workspaceId, family, progress) }
         return PromotionStoredReleases.Projection(
             templates = rows(FamilyKey.TEMPLATE),
             parameterSets = rows(FamilyKey.PARAMETER_SET),
@@ -101,9 +105,13 @@ class PromotionSourceReads(
                 family: FamilyKey,
                 id: String,
                 deadline: Deadline,
+                progress: ReadProgress,
             ): List<SourceRelease> =
                 bounded(family, deadline) {
-                    storedReleases.releases(workspaceId, family, id).map { SourceRelease(it.version, it.bodyHash, it.name) }
+                    storedReleases.releases(workspaceId, family, id, progress).map {
+                        progress.unit()
+                        SourceRelease(it.version, it.bodyHash, it.name)
+                    }
                 }
 
             override fun snapshot(

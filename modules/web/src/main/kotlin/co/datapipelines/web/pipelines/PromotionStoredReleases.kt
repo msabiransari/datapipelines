@@ -3,6 +3,7 @@ package co.datapipelines.web.pipelines
 import co.datapipelines.dependencies.FamilyKey
 import co.datapipelines.parameters.ParameterSetRepository
 import co.datapipelines.pipeline.PipelineRepository
+import co.datapipelines.pipeline.release.ReadProgress
 import co.datapipelines.pipeline.release.StoredReleaseRow
 import co.datapipelines.pipeline.release.StoredReleaseVersion
 import co.datapipelines.templates.TemplateRepository
@@ -35,36 +36,42 @@ class PromotionStoredReleases(
             dashboards = rowsOf(workspaceId, FamilyKey.DASHBOARD),
         )
 
-    /** ONE family's grouped read (the lens reads the two artifact families lazily, §E). */
+    /**
+     * ONE family's grouped read (the lens reads the two artifact families lazily, §E). #523 r11: the press passes its
+     * [progress] (each row mapped and each comparison of the id sort one unit); every other caller keeps [ReadProgress.NONE].
+     */
     fun rowsOf(
         workspaceId: UUID,
         family: FamilyKey,
+        progress: ReadProgress = ReadProgress.NONE,
     ): List<StoredReleaseRow> =
         when (family) {
-            FamilyKey.TEMPLATE -> templates.findStoredReleases(workspaceId)
-            FamilyKey.PARAMETER_SET -> parameterSets.findStoredReleases(workspaceId)
-            FamilyKey.PIPELINE -> pipelines.findStoredReleases(workspaceId)
-            FamilyKey.VISUALIZATION -> visualizations.findStoredReleases(workspaceId)
-            FamilyKey.DASHBOARD -> dashboards.findStoredReleases(workspaceId)
+            FamilyKey.TEMPLATE -> templates.findStoredReleases(workspaceId, progress)
+            FamilyKey.PARAMETER_SET -> parameterSets.findStoredReleases(workspaceId, progress)
+            FamilyKey.PIPELINE -> pipelines.findStoredReleases(workspaceId, progress)
+            FamilyKey.VISUALIZATION -> visualizations.findStoredReleases(workspaceId, progress)
+            FamilyKey.DASHBOARD -> dashboards.findStoredReleases(workspaceId, progress)
             else -> throw IllegalArgumentException("not a level-1 promotion family: $family")
         }
 
     /**
      * The RELEASED numbers of the object [id] of [family], ascending, each with its stored hash and the name it bears. An
-     * id that is not a UUID in a UUID family has no releases (an id the source never minted).
+     * id that is not a UUID in a UUID family has no releases (an id the source never minted). #523 r11: each row mapped is
+     * one unit of [progress].
      */
     fun releases(
         workspaceId: UUID,
         family: FamilyKey,
         id: String,
+        progress: ReadProgress = ReadProgress.NONE,
     ): List<StoredReleaseVersion> {
-        if (family == FamilyKey.TEMPLATE) return templates.findReleasedVersions(workspaceId, id)
+        if (family == FamilyKey.TEMPLATE) return templates.findReleasedVersions(workspaceId, id, progress)
         val uuid = runCatching { UUID.fromString(id) }.getOrNull()?.takeIf { it.toString() == id } ?: return emptyList()
         return when (family) {
-            FamilyKey.PARAMETER_SET -> parameterSets.findReleasedVersions(workspaceId, uuid)
-            FamilyKey.PIPELINE -> pipelines.findReleasedVersions(workspaceId, uuid)
-            FamilyKey.VISUALIZATION -> visualizations.findReleasedVersions(workspaceId, uuid)
-            FamilyKey.DASHBOARD -> dashboards.findReleasedVersions(workspaceId, uuid)
+            FamilyKey.PARAMETER_SET -> parameterSets.findReleasedVersions(workspaceId, uuid, progress)
+            FamilyKey.PIPELINE -> pipelines.findReleasedVersions(workspaceId, uuid, progress)
+            FamilyKey.VISUALIZATION -> visualizations.findReleasedVersions(workspaceId, uuid, progress)
+            FamilyKey.DASHBOARD -> dashboards.findReleasedVersions(workspaceId, uuid, progress)
             else -> throw IllegalArgumentException("not a level-1 promotion family: $family")
         }
     }

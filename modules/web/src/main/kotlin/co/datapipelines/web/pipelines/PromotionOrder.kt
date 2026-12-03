@@ -15,6 +15,11 @@ import java.util.PriorityQueue
  * object's releases are one contiguous range of the version graph's nodes, and the groups and the releases inside a
  * group are ordered by two priority queues over what each waits for: the same order as before (record R3), in work
  * proportional to the nodes, edges and pins rather than their products.
+ *
+ * #523 r11: every element a pass visits counts, whether or not it holds anything — a release with no pin and no lower
+ * number still has its adjacency built, an object with no edge still has its edge set built, a group with nothing to
+ * wait for is still laid out — and the steps are counted as they are EMITTED ([Phase.STEPS_EMIT]), apart from the
+ * queue's initialization ([Phase.STEPS_ORDER]).
  */
 object PromotionOrder {
     /** One planned object: its family, identity, current source name and its planned releases, ascending. */
@@ -47,7 +52,8 @@ object PromotionOrder {
      * The version graph: a node per planned release, an edge to every planned release it uses and to the next lower one;
      * and the object graph over it (X -> Y when a planned release of X uses a planned release of another object Y).
      * #523 r10 (R11): every element visited is one unit of [phase] on [clock], and each object's nodes are ONE contiguous
-     * range of [releases] (objects in key order), so no pass scans the releases of another object.
+     * range of [releases] (objects in key order), so no pass scans the releases of another object. #523 r11: each node's
+     * adjacency and each object's edge set is one unit on its own, before any pin or edge it holds.
      */
     private class Graph(
         objects: List<PlannedObjectReleases>,
@@ -56,7 +62,7 @@ object PromotionOrder {
     ) {
         val objects: List<PlannedObjectReleases> =
             objects.sortedWith(clock.ticking(phase, compareBy(PromotionObjectKey.ORDER) { it.key }))
-        private val index = HashMap<Pair<FamilyKey, String>, Int>()
+        private val index = HashMap<Pair<FamilyKey, String>, Int>(capacity(this.objects.size))
         val releases = ArrayList<Rel>()
 
         /** Each node's planned release: its object's FIRST release of that number. */
@@ -64,7 +70,7 @@ object PromotionOrder {
 
         /** Object o's nodes are `first[o] until first[o + 1]`. */
         val first = IntArray(this.objects.size + 1)
-        private val position = HashMap<Rel, Int>()
+        private val position: HashMap<Rel, Int>
         private val lower = ArrayList<Int?>()
         val uses: List<List<Int>>
         val objectEdges: List<Set<Int>>
@@ -94,6 +100,7 @@ object PromotionOrder {
                 }
             }
             first[this.objects.size] = releases.size
+            position = HashMap(capacity(releases.size))
             releases.forEachIndexed { i, rel ->
                 clock.tick(phase)
                 position[rel] = i
@@ -107,6 +114,7 @@ object PromotionOrder {
             r: Int,
             phase: Phase,
         ): List<Int> {
+            clock.tick(phase)
             val out = ArrayList<Int>()
             val seen = HashSet<Int>()
             planned[r].pins.forEach { pin ->
@@ -126,6 +134,7 @@ object PromotionOrder {
             o: Int,
             phase: Phase,
         ): Set<Int> {
+            clock.tick(phase)
             val out = LinkedHashSet<Int>()
             for (r in first[o] until first[o + 1]) {
                 clock.tick(phase)
@@ -271,6 +280,9 @@ object PromotionOrder {
      * then the lower number first. Precondition: [unorderable] answered null — otherwise [IllegalStateException].
      * #523 r10: the graphs and groups are counted as [Phase.STEPS_GRAPH], the ordering of the groups and of the releases
      * inside each as [Phase.STEPS_ORDER], on [clock]; an expired press deadline ends it with the standalone refusal.
+     * #523 r11: [Phase.STEPS_ORDER] is now the ready queue's initialization alone; every step EMITTED — the group taken
+     * from the queue, the releases inside it laid out and ordered, the step built, the waiting groups released — counts
+     * as [Phase.STEPS_EMIT], and [PromotionPlanDeadline.emitted] is told each step appended.
      */
     fun steps(
         objects: List<PlannedObjectReleases>,
@@ -279,19 +291,16 @@ object PromotionOrder {
         if (objects.isEmpty()) return emptyList()
         val graph = Graph(objects, clock, Phase.STEPS_GRAPH)
         val groups = groups(graph, Phase.STEPS_GRAPH)
-        val groupOf = IntArray(graph.objects.size)
-        groups.forEachIndexed { g, members ->
-            val family = graph.objects[members.first()].family
-            members.forEach {
-                clock.tick(Phase.STEPS_GRAPH)
-                check(graph.objects[it].family == family) { "a group of more than one family cannot be a step" }
-                groupOf[it] = g
-            }
-        }
+        val groupOf = groupOf(graph, groups, clock)
         // What each group waits for, and who waits for it: the groups its objects use, each once.
         val waiting = IntArray(groups.size)
-        val waitedBy = List(groups.size) { ArrayList<Int>() }
+        val waitedBy =
+            List(groups.size) {
+                clock.tick(Phase.STEPS_GRAPH)
+                ArrayList<Int>()
+            }
         groups.forEachIndexed { g, members ->
+            clock.tick(Phase.STEPS_GRAPH)
             val needs = HashSet<Int>()
             members.forEach { o ->
                 clock.tick(Phase.STEPS_GRAPH)
@@ -305,23 +314,52 @@ object PromotionOrder {
                 }
             }
         }
-        // Among the groups that may come next, the one whose smallest object key is smallest (members ascend by key).
-        val ready = PriorityQueue(clock.ticking(Phase.STEPS_ORDER, compareBy<Int> { groups[it].first() }))
+        // Among the groups that may come next, the one whose smallest object key is smallest (members ascend by key). The
+        // queue's comparisons count where they happen: initializing it (STEPS_ORDER), then emitting steps (STEPS_EMIT).
+        var queuePhase = Phase.STEPS_ORDER
+        val byFirst = compareBy<Int> { groups[it].first() }
+        val ready =
+            PriorityQueue<Int> { a, b ->
+                clock.tick(queuePhase)
+                byFirst.compare(a, b)
+            }
         groups.indices.forEach {
             clock.tick(Phase.STEPS_ORDER)
             if (waiting[it] == 0) ready += it
         }
+        queuePhase = Phase.STEPS_EMIT
         val steps = ArrayList<PlannedStep>(groups.size)
         while (ready.isNotEmpty()) {
+            clock.tick(Phase.STEPS_EMIT)
             val next = ready.poll()
             steps += step(graph, groups[next], groupOf, next)
+            clock.emitted(steps.size)
             waitedBy[next].forEach { other ->
-                clock.tick(Phase.STEPS_ORDER)
+                clock.tick(Phase.STEPS_EMIT)
                 if (--waiting[other] == 0) ready += other
             }
         }
         check(steps.size == groups.size) { "no group may come next: the object graph has a cycle between groups" }
         return steps
+    }
+
+    /** Each object's group, every group of one family ([Phase.STEPS_GRAPH]). */
+    private fun groupOf(
+        graph: Graph,
+        groups: List<List<Int>>,
+        clock: PromotionPlanDeadline,
+    ): IntArray {
+        val groupOf = IntArray(graph.objects.size)
+        groups.forEachIndexed { g, members ->
+            clock.tick(Phase.STEPS_GRAPH)
+            val family = graph.objects[members.first()].family
+            members.forEach {
+                clock.tick(Phase.STEPS_GRAPH)
+                check(graph.objects[it].family == family) { "a group of more than one family cannot be a step" }
+                groupOf[it] = g
+            }
+        }
+        return groupOf
     }
 
     private fun step(
@@ -331,7 +369,7 @@ object PromotionOrder {
         g: Int,
     ): PlannedStep {
         val clock = graph.clock
-        val phase = Phase.STEPS_ORDER
+        val phase = Phase.STEPS_EMIT
         val rels = ArrayList<Int>()
         members.forEach { o ->
             for (r in graph.first[o] until graph.first[o + 1]) {
@@ -343,6 +381,7 @@ object PromotionOrder {
         val waiting = HashMap<Int, Int>()
         val waitedBy = HashMap<Int, MutableList<Int>>()
         rels.forEach { r ->
+            clock.tick(phase)
             var count = 0
             graph.uses[r].forEach { used ->
                 clock.tick(phase)
@@ -361,6 +400,7 @@ object PromotionOrder {
         }
         val sent = ArrayList<Int>(rels.size)
         while (ready.isNotEmpty()) {
+            clock.tick(phase)
             val r = ready.poll()
             sent += r
             waitedBy[r]?.forEach { other ->
@@ -411,7 +451,8 @@ object PromotionOrder {
         private val phase: Phase,
         private val next: (Int) -> Iterable<Int>,
     ) {
-        private val index = IntArray(size) { -1 }
+        /** A node's index PLUS ONE; 0 = not visited yet (a zeroed array: no initializing pass over the nodes). */
+        private val index = IntArray(size)
         private val low = IntArray(size)
         private val onStack = BooleanArray(size)
         private val stack = ArrayDeque<Int>()
@@ -422,7 +463,7 @@ object PromotionOrder {
         fun run(): List<List<Int>> {
             for (start in 0 until size) {
                 clock.tick(phase)
-                if (index[start] != -1) continue
+                if (index[start] != 0) continue
                 enter(start)
                 while (frames.isNotEmpty()) step()
             }
@@ -430,9 +471,9 @@ object PromotionOrder {
         }
 
         private fun enter(node: Int) {
+            counter++
             index[node] = counter
             low[node] = counter
-            counter++
             stack.addLast(node)
             onStack[node] = true
             frames.addLast(node to next(node).iterator())
@@ -446,7 +487,7 @@ object PromotionOrder {
                 return
             }
             val child = children.next()
-            if (index[child] == -1) {
+            if (index[child] == 0) {
                 enter(child)
             } else if (onStack[child]) {
                 low[node] = minOf(low[node], index[child])
@@ -467,6 +508,11 @@ object PromotionOrder {
             result += component
         }
     }
+
+    /** A hash table's initial capacity for [size] entries at the default load factor: no rehash while it fills. */
+    private fun capacity(size: Int): Int = (size / LOAD_FACTOR).toInt() + 1
+
+    private const val LOAD_FACTOR = 0.75f
 
     const val CASE_RELEASE_CYCLE = "release_cycle"
     const val CASE_MIXED_FAMILIES = "mixed_families"

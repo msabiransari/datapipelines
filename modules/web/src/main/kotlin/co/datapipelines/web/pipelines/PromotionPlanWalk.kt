@@ -79,7 +79,11 @@ internal class PromotionPlanWalk(
     ) {
         val state =
             objects.getOrPut(ref) {
-                ObjState(ref, sourceName(ref) ?: name, read { input.source.releases(ref.family, ref.id, input.deadline) })
+                ObjState(
+                    ref,
+                    sourceName(ref) ?: name,
+                    read { input.source.releases(ref.family, ref.id, input.deadline, clock.progress(Phase.SOURCE_RELEASES)) },
+                )
             }
         if (upTo <= state.bound) return
         state.bound = upTo
@@ -109,19 +113,20 @@ internal class PromotionPlanWalk(
             }
         val snapshot = read { input.source.snapshot(rel.obj.family, state.name, rel.version, input.deadline) }
         val reach = Reach(state.key, rel.version, release.name)
-        val root = snapshot.node(snapshot.roots.single())
+        val nodeOf = nodeIndex(snapshot)
+        val root = nodeOf(snapshot.roots.single())
         if (root.resolution != Resolution.RESOLVED) {
             add(PromotionOffender.unresolved(CATEGORY_MISSING, root, reach))
             walked[rel] = RelState(release, emptyList(), emptyList())
             return
         }
-        scan(snapshot, root, reach)
+        scan(snapshot, root, reach, nodeOf)
         // The root's direct nodes, each once, in the order of the snapshot's edges.
         val reached = HashSet<String>()
         val direct = ArrayList<Node>()
         snapshot.edges.forEach {
             clock.tick(Phase.WALK)
-            if (it.fromNodeId == root.nodeId && reached.add(it.toNodeId)) direct += snapshot.node(it.toNodeId)
+            if (it.fromNodeId == root.nodeId && reached.add(it.toNodeId)) direct += nodeOf(it.toNodeId)
         }
         val named = LinkedHashSet<String>()
         val pinned = ArrayList<PlannedPin>()
@@ -149,11 +154,26 @@ internal class PromotionPlanWalk(
             }
     }
 
+    /**
+     * #523 r11 — the snapshot's nodes by id, built here with one unit of [Phase.WALK] per node, and the one lookup this
+     * walk uses for the root, its direct nodes and a cycle's trail. [GraphSnapshot.node] would index every node in one
+     * uncounted pass on its first call.
+     */
+    private fun nodeIndex(snapshot: GraphSnapshot): (String) -> Node {
+        val byId = HashMap<String, Node>((snapshot.nodes.size / LOAD_FACTOR).toInt() + 1)
+        snapshot.nodes.forEach {
+            clock.tick(Phase.WALK)
+            byId[it.nodeId] = it
+        }
+        return byId::getValue
+    }
+
     /** Ranks 1 to 5 of one snapshot: every node not RELEASED, unresolved or unsupported; the builder's LIMIT and CYCLE. */
     private fun scan(
         snapshot: GraphSnapshot,
         root: Node,
         reach: Reach,
+        nodeOf: (String) -> Node,
     ) {
         snapshot.nodes
             .filter {
@@ -179,7 +199,7 @@ internal class PromotionPlanWalk(
             clock.tick(Phase.WALK)
             when (diagnostic.kind) {
                 DiagnosticKind.LIMIT -> add(PromotionOffender.incomplete(diagnostic, root, idOf(root), reach))
-                DiagnosticKind.CYCLE -> add(PromotionOffender.cycle(diagnostic, snapshot, root, idOf(root), reach, clock))
+                DiagnosticKind.CYCLE -> add(PromotionOffender.cycle(diagnostic, nodeOf, root, idOf(root), reach, clock))
                 else -> Unit
             }
         }
@@ -351,6 +371,8 @@ internal class PromotionPlanWalk(
     }
 
     companion object {
+        private const val LOAD_FACTOR = 0.75f
+
         const val CATEGORY_NOT_RELEASED = "not_released"
         const val CATEGORY_MISSING = "missing"
         const val CATEGORY_UNSUPPORTED = "unsupported"

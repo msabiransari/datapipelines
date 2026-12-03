@@ -167,7 +167,12 @@ class PromotionService(
             val planning = planner.deadlineOf(deadline)
             val (projection, rows) =
                 planner.withinDeadline(planning) {
-                    val projection = sourceReads.projection(workspaceId, deadline)
+                    val projection =
+                        sourceReads.projection(
+                            workspaceId,
+                            deadline,
+                            planning.progress(PromotionPlanDeadline.Phase.SOURCE_ROWS),
+                        )
                     val view = PromotableView.of(projection, inventory, planning)
                     projection to PromotionFamilies.RANKED.associateWith { view.rows(it, planning) }
                 }

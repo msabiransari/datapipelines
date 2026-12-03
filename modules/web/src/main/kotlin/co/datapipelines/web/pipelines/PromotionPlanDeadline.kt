@@ -1,6 +1,7 @@
 package co.datapipelines.web.pipelines
 
 import co.datapipelines.dependencies.Deadline
+import co.datapipelines.pipeline.release.ReadProgress
 import co.datapipelines.web.api.ApiException
 
 /**
@@ -19,6 +20,11 @@ import co.datapipelines.web.api.ApiException
  * release list or one release's pins.
  *
  * [unbounded] is the page's and the lens's: no deadline, no counting, no state — one instance shared by every caller.
+ *
+ * #523 r11: the count also reaches the JVM work INSIDE the bounded source reads ([progress]: each row a repository maps,
+ * each comparison of its id sort, each release of an object's list converted), and a completed ordinary refusal is held
+ * to the deadline before it leaves planning ([completed]): R4.2 and R4.4 describe completed work, so one built past the
+ * deadline is the standalone refusal instead.
  */
 class PromotionPlanDeadline(
     /** The press's deadline, opened when the fresh inventory arrived; every source read of the press receives it. */
@@ -30,13 +36,19 @@ class PromotionPlanDeadline(
 ) {
     /** The planning passes, in the order a press runs them; a unit of work is counted against exactly one. */
     enum class Phase {
+        /** #523 r11 — the five grouped reads' JVM work: each row the repository maps, each comparison of its id sort. */
+        SOURCE_ROWS,
+
         /** The rows of §E (R2a) over the projection, and their materialization for the planner. */
         ROWS,
 
         /** R4.2 — the ticked names against the rows, and the refusal that names every failing one. */
         SELECTION,
 
-        /** R2 — release admission, snapshot processing, and the planned releases handed to R3. */
+        /** #523 r11 — an object's RELEASED numbers as the source read returns them: each row mapped, each one converted. */
+        SOURCE_RELEASES,
+
+        /** R2 — release admission, snapshot processing (its node index included), and the planned releases handed to R3. */
         WALK,
 
         /** R3's check: the version and object graphs built over the planned releases. */
@@ -51,8 +63,15 @@ class PromotionPlanDeadline(
         /** R3's ordering: the graphs and groups built again for the steps. */
         STEPS_GRAPH,
 
-        /** R3's ordering: the groups in order and the releases in order inside each group. */
+        /** R3's ordering: the groups that may come first, queued (the ready queue's initialization). */
         STEPS_ORDER,
+
+        /**
+         * #523 r11 — R3's ordering: the steps EMITTED, one group after another, and all the work each emission calls: the
+         * group taken from the queue, its releases laid out, queued and released in order, the step built, and the groups
+         * that waited for it queued.
+         */
+        STEPS_EMIT,
     }
 
     /** Told each counted unit: its phase and the units of that phase counted so far, this one included. */
@@ -61,6 +80,9 @@ class PromotionPlanDeadline(
             phase: Phase,
             units: Long,
         )
+
+        /** #523 r11 — told after each step R3's ordering has appended: the steps emitted so far, this one included. */
+        fun emitted(steps: Int) {}
 
         companion object {
             val NONE: Observer = Observer { _, _ -> }
@@ -85,6 +107,26 @@ class PromotionPlanDeadline(
             sinceRead = 0
             check()
         }
+    }
+
+    /**
+     * #523 r11 — the callback a bounded source read counts its JVM work on (rows mapped, comparisons, conversions): one
+     * unit of [phase] each. [ReadProgress.NONE] for [unbounded], so the page's and the lens's reads are unchanged.
+     */
+    fun progress(phase: Phase): ReadProgress = if (bounded) ReadProgress { tick(phase) } else ReadProgress.NONE
+
+    /**
+     * #523 r11 — [value], a completed ordinary refusal (R4.2, R4.4), once the clock has been read NOW: built past the
+     * deadline, it is the standalone refusal instead. Completion is a check of its own, not the next interval's.
+     */
+    fun <T> completed(value: T): T {
+        check()
+        return value
+    }
+
+    /** #523 r11 — R3's ordering has appended its [steps]-th step (the observer is told; nothing for [unbounded]). */
+    fun emitted(steps: Int) {
+        if (bounded) observer.emitted(steps)
     }
 
     /** [order] with one unit of [phase] counted per comparison, so a long sort is ended in progress. */

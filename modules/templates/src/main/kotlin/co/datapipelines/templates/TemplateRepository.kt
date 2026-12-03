@@ -11,6 +11,7 @@ import co.datapipelines.pipeline.inverse.InverseRow
 import co.datapipelines.pipeline.inverse.InverseSql
 import co.datapipelines.pipeline.inverse.PinNodeRules
 import co.datapipelines.pipeline.release.RaceSavepoint
+import co.datapipelines.pipeline.release.ReadProgress
 import co.datapipelines.pipeline.release.StepObject
 import co.datapipelines.pipeline.release.StoredReleaseRow
 import co.datapipelines.pipeline.release.StoredReleaseSql
@@ -587,9 +588,13 @@ class TemplateRepository(
      * statement whatever the number of objects. On a target it fills the inventory's `stored_releases`; on a source it is
      * the source projection.
      */
-    fun findStoredReleases(workspaceId: UUID): List<StoredReleaseRow> =
+    fun findStoredReleases(
+        workspaceId: UUID,
+        progress: ReadProgress = ReadProgress.NONE,
+    ): List<StoredReleaseRow> =
         StoredReleaseSql.rows(
-            jdbc.query(STORED_RELEASES.grouped, mapOf("workspaceId" to workspaceId)) { rs, _ -> StoredReleaseSql.row(rs) },
+            jdbc.query(STORED_RELEASES.grouped, mapOf("workspaceId" to workspaceId)) { rs, _ -> StoredReleaseSql.row(rs, progress) },
+            progress,
         )
 
     /**
@@ -599,8 +604,12 @@ class TemplateRepository(
     fun findReleasedVersions(
         workspaceId: UUID,
         id: String,
+        progress: ReadProgress = ReadProgress.NONE,
     ): List<StoredReleaseVersion> =
-        jdbc.query(STORED_RELEASES.releasesOfOne, mapOf("workspaceId" to workspaceId, "id" to id)) { rs, _ -> StoredReleaseSql.release(rs) }
+        jdbc.query(
+            STORED_RELEASES.releasesOfOne,
+            mapOf("workspaceId" to workspaceId, "id" to id),
+        ) { rs, _ -> StoredReleaseSql.release(rs, progress) }
 
     /** Version metadata, newest first (§9 list-versions). */
     fun listVersions(
