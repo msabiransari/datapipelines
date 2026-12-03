@@ -145,12 +145,13 @@ class ReleasePlanningWalk(
      * differences. (1) Its time: it runs under the EARLIER of its configured deadline ([deadline] `.open()`) and the
      * caller's [deadline] — the two expiries as they were opened ([Deadline.earlierOf], #523 r16 D67: the time left is
      * never measured into a new deadline, so the walk can never outlive the press) — and each statement is bounded by the
-     * smaller of the configured statement limit and the time left under both. (2) Its result: the [GraphSnapshot] itself — no closure is built, so nothing is refused inside it; a draft
-     * dependency is a node. (3) Its two endings by time: when a bound is reached, the CALLER's deadline is asked —
-     * expired: [DeadlineExceeded] propagates (the planner's `plan_limit_exceeded`); not expired: it was the walk's own
-     * bound, and the walk answers what [planned] answers, [metadataUnavailable].
+     * smaller of the configured statement limit and the time left under both. (2) Its result: the [GraphSnapshot]
+     * itself — no closure is built, so nothing is refused inside it; a draft dependency is a node. (3) Its two endings by
+     * time: when a bound is reached, the CALLER's deadline is asked — expired: [DeadlineExceeded] propagates (the
+     * planner's `plan_limit_exceeded`); not expired: it was the walk's own bound, and the walk answers what [planned]
+     * answers, [metadataUnavailable].
      *
-     * #523 r11 (R11): that smaller deadline also bounds the walk's IN-MEMORY work — the references followed from the memo,
+     * #523 r11 (R11): that earlier deadline also bounds the walk's IN-MEMORY work — the references followed from the memo,
      * the requests queued and grouped, the snapshot's post-order and its fingerprint — read every
      * [co.datapipelines.dependencies.WorkMeter.INTERVAL] units ([WorkMeter.reading]), so work between and after the
      * metadata reads ends in progress with the same [DeadlineExceeded] and the same two endings. No other walk is metered.
@@ -162,7 +163,11 @@ class ReleasePlanningWalk(
     ): GraphSnapshot =
         checkNotNull(
             planningTransactions.execute {
-                val bounded = this.deadline.open().earlierOf(deadline).withStatementLimit(planning.statementTimeout)
+                val bounded =
+                    this.deadline
+                        .open()
+                        .earlierOf(deadline)
+                        .withStatementLimit(planning.statementTimeout)
                 val context =
                     ResolveContext(
                         root.workspaceId,

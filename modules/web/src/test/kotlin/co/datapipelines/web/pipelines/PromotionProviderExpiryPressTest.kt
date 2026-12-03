@@ -160,6 +160,7 @@ class PromotionProviderExpiryPressTest {
         val clock = MutableClock(START)
         var visited = 0
         val counted: () -> Unit = { if (++visited == moveAt) clock.advance(PAST_EVERY_DEADLINE) }
+        val reads = pressReads(clock, counted, passPressAtOpen)
         val workspace = seed.workspaceName()
         val client = target(workspace)
         // A step payload is the first thing after a completed plan: the control's run stops there, the witness never gets here.
@@ -183,12 +184,7 @@ class PromotionProviderExpiryPressTest {
                     ),
                 deploymentName = "dev",
                 views = mockk(),
-                sourceReads =
-                    if (passPressAtOpen) {
-                        sourceReads(clock, counted, OWN_AT_OPEN) { clock.advance(Duration.ofSeconds(DEADLINE_SECONDS.toLong())) }
-                    } else {
-                        sourceReads(clock, counted)
-                    },
+                sourceReads = reads,
                 payloads = payloads,
                 clock = clock,
                 runIds = { "run-${++minted}" },
@@ -218,6 +214,18 @@ class PromotionProviderExpiryPressTest {
         val planReady = events.count { it.formattedMessage.startsWith("event=pipeline.promotion.plan_ready") }
         return Pressed(client, payloadsBuilt, refused, run, minted, planReady, visited)
     }
+
+    /** The press's source reads: with [passPressAtOpen], the clock passes the press deadline as the snapshot opens. */
+    private fun pressReads(
+        clock: MutableClock,
+        counted: () -> Unit,
+        passPressAtOpen: Boolean,
+    ): PromotionSourceReads =
+        if (passPressAtOpen) {
+            sourceReads(clock, counted, OWN_AT_OPEN) { clock.advance(Duration.ofSeconds(DEADLINE_SECONDS.toLong())) }
+        } else {
+            sourceReads(clock, counted)
+        }
 
     /** The target: its URL, an inventory holding none of the stored releases, and its cache invalidation; nothing else. */
     private fun target(workspace: String): PromotionTargetClient {

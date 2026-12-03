@@ -167,7 +167,9 @@ internal class DatasourceDependencyProvider(
     ): (ObjectRequest) -> DatasourceGraphFacts? =
         when (authority) {
             Authority.System -> {
-                val byName = indexed(datasources.findLiveGraphFacts(namesOf(requests, work), name = work::unit, check = work::check, row = work::unit), work)
+                val rows =
+                    datasources.findLiveGraphFacts(namesOf(requests, work), name = work::unit, check = work::check, row = work::unit)
+                val byName = indexed(rows, work)
                 ({ request -> byName[request.address.lookupKey] })
             }
 
