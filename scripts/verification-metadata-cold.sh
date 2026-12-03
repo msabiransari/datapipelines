@@ -22,12 +22,24 @@
 # top of a git checkout, and a path it uses under build/ or buildSrc/build/ that is reached
 # through a symbolic link is refused before anything is touched.
 #
-# Exit: 0 done. 75 the lock refused: nothing was touched, wait and run it again. 2 usage, or a
-# refused precondition (not the top of a checkout; a path reached through a link; inventory: a
-# tree that is not clean): nothing was touched. 3 inventory: the writer changed a lockfile. Any
-# other value is the failing step's own (Gradle's, the daemon helper's, a copy's, a signal's).
-# inventory publishes inventory.xml last, after the committed file is back and the home is
-# removed: its 75 and 2 leave an earlier run's inventory as it was, any other exit but 0 none.
+# Exit, the same contract in all three modes:
+#   0    done. inventory: inventory.xml is this run's output, published last, after the committed
+#        file is back and the cold home is removed; no inventory.xml.part is left.
+#   2    refused before anything was touched: usage; not the top of a git checkout; the lock could
+#        not be set up; a path reached through a symbolic link; a file the run overwrites that is a
+#        directory or another non-regular file, or has a second name (a hard link); inventory: a tree
+#        that is not clean. An earlier run's inventory.xml is as it was.
+#   75   the verification lock refused (busy, or the box is below its memory floor): nothing was
+#        touched, an earlier inventory.xml included. Wait and run it again.
+#   3    inventory: the writer changed a lockfile. The committed file is back; no inventory.xml.
+#   129 130 131 141 143   inventory: a HUP, INT, QUIT, PIPE or TERM reached this script. The committed
+#        file is back (a second signal cannot cut that short); no inventory.xml and no pending file.
+#   any other value: a step failed after the run was admitted. stderr names the FIRST failing step
+#        and its exit. The script exits with that step's status, or with 1 when the status is one
+#        of the values above (so 2, 75, 3 and the signal values only ever mean what this list says).
+#        A later failure (the restore, a cleanup) is reported too and never replaces the first.
+#        inventory: the committed file is back; no inventory.xml (an earlier run's included) and no
+#        pending file.
 # Self-test: ./scripts/verification-metadata-cold-test.sh.
 set -u
 # Assigned here, never read from the environment: no variable can redirect a removal.
@@ -38,6 +50,8 @@ VMC_PRUNE=build/verification-prune   # the prune's staging: committed.xml, empti
 VMC_PROBE_CACHES=(buildSrc/build/tmp/test/work/.gradle-test-kit build/703-probes/gradle-user-home)
 VMC_HOME=
 VMC_RESTORE=0                        # 1 while the working file may not be the committed one (inventory)
+VMC_STATUS=0                         # the exit of an admitted run: the first failing step's, converted by vmc::_failed
+VMC_FIRST=                           # the name of that step
 
 # Seams: the self-test replaces these three after sourcing; nothing in the environment can.
 vmc::_lock() {
@@ -77,6 +91,41 @@ vmc::_one_name() { # <path relative to the checkout>…
   done
 }
 
+# A file the script writes by name must be a plain file or nothing: `cp` into an existing directory
+# writes a file INSIDE it, and `rm -f` of a directory fails after the run was admitted.
+vmc::_file_or_absent() { # <path relative to the checkout>…
+  local p
+  for p in "$@"; do
+    [ ! -e "$VMC_ROOT/$p" ] || [ -f "$VMC_ROOT/$p" ] || {
+      echo "verification-metadata-cold: $p exists and is not a regular file (a directory?): refused, nothing was touched" >&2
+      return 2; }
+  done
+}
+
+# The statuses that mean an outcome of this script (see Exit above). A step that returns one of them
+# after admission is reported with its own number, and the script exits 1 instead.
+VMC_RESERVED=" 2 3 75 129 130 131 141 143 "
+
+# Records a failed step of an admitted run. The first failure decides the exit; a later one is reported only.
+vmc::_failed() { # <step> <status>
+  if [ "$VMC_STATUS" -ne 0 ]; then
+    echo "verification-metadata-cold: $1 also failed (exit $2); the exit stays that of the first failure ($VMC_FIRST)" >&2
+  elif case "$VMC_RESERVED" in *" $2 "*) true ;; *) false ;; esac; then
+    VMC_STATUS=1; VMC_FIRST="$1"
+    echo "verification-metadata-cold: $1 failed with exit $2, a status this script reserves for its own outcomes: exit 1" >&2
+  else
+    VMC_STATUS="$2"; VMC_FIRST="$1"
+    echo "verification-metadata-cold: $1 failed with exit $2" >&2
+  fi
+}
+
+vmc::_step() { # <step> <command…>: runs the command; a failure is recorded by vmc::_failed and returned
+  local rc=0
+  "${@:2}" || rc=$?
+  [ "$rc" -eq 0 ] || vmc::_failed "$1" "$rc"
+  return "$rc"
+}
+
 # Stops what runs from each directory, then removes them. A stop that is not confirmed removes NOTHING.
 vmc::_clean() {
   local d roots=()
@@ -90,11 +139,14 @@ vmc::_clean() {
 # configuration and alone writes locks; the other three are the documented driver builds.
 vmc::_writer() {
   local w=(--write-verification-metadata sha256)
-  vmc::_gradle "${w[@]}" --write-locks resolveAndLockAll :buildSrc:resolveAndLockAll help \
-    :modules:app:bootJar resolveDependencyVerificationSurface &&
-  vmc::_gradle "${w[@]}" -Pmysql :modules:app:bootJar :modules:app:generateThirdPartyNotices --rerun &&
-  vmc::_gradle "${w[@]}" -Poracle :modules:app:bootJar :modules:app:generateThirdPartyNotices --rerun &&
-  vmc::_gradle "${w[@]}" -Pmysql -Poracle :modules:app:generateThirdPartyNotices --rerun
+  vmc::_step "writer pass 1 of 4 (all projects, --write-locks)" vmc::_gradle "${w[@]}" --write-locks \
+    resolveAndLockAll :buildSrc:resolveAndLockAll help :modules:app:bootJar resolveDependencyVerificationSurface &&
+  vmc::_step "writer pass 2 of 4 (-Pmysql)" vmc::_gradle "${w[@]}" -Pmysql \
+    :modules:app:bootJar :modules:app:generateThirdPartyNotices --rerun &&
+  vmc::_step "writer pass 3 of 4 (-Poracle)" vmc::_gradle "${w[@]}" -Poracle \
+    :modules:app:bootJar :modules:app:generateThirdPartyNotices --rerun &&
+  vmc::_step "writer pass 4 of 4 (-Pmysql -Poracle)" vmc::_gradle "${w[@]}" -Pmysql -Poracle \
+    :modules:app:generateThirdPartyNotices --rerun
 }
 
 vmc::_fresh_home() { # <name> [<more directories to clear>…]: stop and remove any leftover home, then an empty one
@@ -103,14 +155,14 @@ vmc::_fresh_home() { # <name> [<more directories to clear>…]: stop and remove 
   mkdir -p "$VMC_HOME"
 }
 
+# Each mode: its refusals return 2 before anything is written (the lock's 75 and 2 came first, in
+# main). After them the run is admitted, and every status goes through vmc::_step / vmc::_failed.
 vmc::write() {
-  local status=0 clean=0
   vmc::_inside "$VMC_META" "$VMC_COLD" || return $?
-  vmc::_fresh_home writer || return $?
-  vmc::_writer || status=$?
-  vmc::_clean "$VMC_COLD" || clean=$?
-  [ "$status" -ne 0 ] || status=$clean
-  return "$status"
+  vmc::_step "the leftover cold home's stop and removal, or the new home" vmc::_fresh_home writer || return "$VMC_STATUS"
+  vmc::_writer
+  vmc::_step "the final stop and removal of the cold home" vmc::_clean "$VMC_COLD"
+  return "$VMC_STATUS"
 }
 
 # The emptied copy is the committed head through `   <components>`, then the two closing lines.
@@ -141,47 +193,61 @@ vmc::_on_exit() {
   vmc::_restore
 }
 
+# The backup goes to exactly the file named (-T: never into a directory of that name) and is
+# compared byte for byte before the emptied copy is built from it.
+vmc::_backup() { # <backup file>
+  cp -T -- "$VMC_META" "$1" && cmp -s -- "$VMC_META" "$1" || {
+    echo "verification-metadata-cold: no backup of $VMC_META in $1; nothing was changed" >&2; return 1; }
+}
+
+vmc::_emptied() { # <backup file> <emptied file>
+  { sed -n '1,/^   <components>$/p' "$1" && tail -n 2 "$1"; } > "$2" || return 1
+  vmc::_emptied_ok "$2" || {
+    echo "verification-metadata-cold: the emptied copy is not the head plus two closing lines; nothing was changed" >&2
+    return 1; }
+}
+
 vmc::inventory() {
   local committed="$VMC_PRUNE/committed.xml" emptied="$VMC_PRUNE/emptied.xml" inventory="$VMC_PRUNE/inventory.xml"
-  local pending="$VMC_PRUNE/inventory.xml.part" status=0 rc=0 others
+  local pending="$VMC_PRUNE/inventory.xml.part" others
   others="$(git status --porcelain --untracked-files=all)" || return 2
   [ -z "$others" ] || {
     echo "verification-metadata-cold: inventory needs a clean tree (metadata and lockfiles committed):" >&2
     printf '%s\n' "$others" >&2; return 2
   }
   vmc::_inside "$VMC_META" "$VMC_COLD" "$VMC_PRUNE" "$committed" "$emptied" "$inventory" "$pending" || return $?
+  vmc::_file_or_absent "$VMC_META" "$committed" "$emptied" "$inventory" "$pending" || return $?
   vmc::_one_name "$committed" "$VMC_META" || return $?   # both are overwritten in place below
   # Up to here a refusal touched nothing, an earlier run's inventory included. From here the run is
   # this one's: the earlier inventory goes first, and only exit 0 leaves one.
   trap 'vmc::_on_exit' EXIT
   trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 131' QUIT; trap 'exit 141' PIPE; trap 'exit 143' TERM
   # Staging first; the working file is replaced only by a complete, checked emptied copy.
-  mkdir -p "$VMC_PRUNE" && rm -f -- "$inventory" "$pending" "$emptied" || return $?
-  cp -- "$VMC_META" "$committed" && cmp -s -- "$VMC_META" "$committed" || {
-    echo "verification-metadata-cold: no backup of $VMC_META in $committed; nothing was changed" >&2; return 1; }
-  { sed -n '1,/^   <components>$/p' "$committed" && tail -n 2 "$committed"; } > "$emptied" || return 1
-  vmc::_emptied_ok "$emptied" || {
-    echo "verification-metadata-cold: the emptied copy is not the head plus two closing lines; nothing was changed" >&2
-    return 1; }
-  vmc::_fresh_home writer || return $?
+  vmc::_step "the staging directory $VMC_PRUNE" mkdir -p "$VMC_PRUNE" &&
+  vmc::_step "the removal of the earlier staging files" rm -f -- "$inventory" "$pending" "$emptied" &&
+  vmc::_step "the backup of $VMC_META" vmc::_backup "$committed" &&
+  vmc::_step "the emptied copy" vmc::_emptied "$committed" "$emptied" &&
+  vmc::_step "the leftover cold home's stop and removal, or the new home" vmc::_fresh_home writer ||
+    return "$VMC_STATUS"
   VMC_RESTORE=1
-  cp -- "$emptied" "$VMC_META" || status=$?
-  [ "$status" -ne 0 ] || vmc::_writer || status=$?
-  if [ "$status" -eq 0 ]; then
-    others="$(git status --porcelain --untracked-files=all -- . ":(exclude)$VMC_META")" || status=$?
-    if [ -n "$others" ]; then
+  if vmc::_step "the emptied copy put in place of $VMC_META" cp -- "$emptied" "$VMC_META" && vmc::_writer; then
+    others="$(git status --porcelain --untracked-files=all -- . ":(exclude)$VMC_META")" ||
+      vmc::_failed "the tree's status after the writer" $?
+    if [ "$VMC_STATUS" -ne 0 ]; then
+      :
+    elif [ -n "$others" ]; then
       echo "verification-metadata-cold: the writer changed more than $VMC_META: the committed locks are not" >&2
       echo "what this tree resolves. No inventory. Read the diff, then restore these paths with git restore:" >&2
-      printf '%s\n' "$others" >&2; status=3
-    elif [ "$status" -eq 0 ]; then
-      cp -- "$VMC_META" "$pending" || status=$?
+      printf '%s\n' "$others" >&2; VMC_STATUS=3; VMC_FIRST="the lockfile check"
+    else
+      vmc::_step "the writer's output saved as $pending" cp -- "$VMC_META" "$pending"
     fi
   fi
-  vmc::_restore || { rc=$?; [ "$status" -ne 0 ] || status=$rc; }
-  vmc::_clean "$VMC_COLD" || { rc=$?; [ "$status" -ne 0 ] || status=$rc; }
+  vmc::_step "the restore of the committed $VMC_META" vmc::_restore
+  vmc::_step "the final stop and removal of the cold home" vmc::_clean "$VMC_COLD"
   # Published last: the committed file is back and the home is gone. The EXIT trap discards the rest.
-  [ "$status" -ne 0 ] || mv -- "$pending" "$inventory" || status=$?
-  return "$status"
+  [ "$VMC_STATUS" -ne 0 ] || vmc::_step "the publication of $inventory" mv -- "$pending" "$inventory"
+  return "$VMC_STATUS"
 }
 
 vmc::_row() { # <n> <witness regex or -> <gradle arguments…>
@@ -191,6 +257,7 @@ vmc::_row() { # <n> <witness regex or -> <gradle arguments…>
     echo "replay row $n: exit 0 but no line matches '$witness': the step did not run" >&2; e=1
   fi
   echo "replay row $n exit=$e log=$log"
+  [ "$e" -eq 0 ] || vmc::_failed "replay row $n" "$e"
   return "$e"
 }
 
@@ -204,14 +271,12 @@ vmc::_recount() {
   return "$e"
 }
 
-vmc::replay() {
-  local status=0 rc=0 before init="$VMC_PRUNE/resolve-all.init.gradle.kts" notices='^Third-party notices: '
-  vmc::_inside "$VMC_COLD" "${VMC_PROBE_CACHES[@]}" "$VMC_PRUNE" "$VMC_PRUNE/replay-logs" "$init" || return $?
-  vmc::_fresh_home replay "${VMC_PROBE_CACHES[@]}" || return $?
-  rm -rf -- "${VMC_ROOT:?}/$VMC_PRUNE/replay-logs" && mkdir -p "$VMC_PRUNE/replay-logs" || return $?
-  # buildSrc has no task that resolves all of its configurations without --write-locks.
-  # Removed first, so the file is always a new one: an old one is never written through.
-  rm -f -- "$init" && cat > "$init" <<'KTS' || return $?
+vmc::_new_logs() { rm -rf -- "${VMC_ROOT:?}/$VMC_PRUNE/replay-logs" && mkdir -p "$VMC_PRUNE/replay-logs"; }
+
+# buildSrc has no task that resolves all of its configurations without --write-locks.
+# Removed first, so the file is always a new one: an old one is never written through.
+vmc::_init_script() { # <file>
+  rm -f -- "$1" && cat > "$1" <<'KTS'
 allprojects {
     tasks.register("resolveEveryConfiguration") {
         notCompatibleWithConfigurationCache("resolves at execution time")
@@ -219,23 +284,34 @@ allprojects {
     }
 }
 KTS
-  before="$(sha256sum < "$VMC_META")" || return $?
+}
+
+vmc::replay() {
+  local before= init="$VMC_PRUNE/resolve-all.init.gradle.kts" notices='^Third-party notices: '
+  vmc::_inside "$VMC_COLD" "${VMC_PROBE_CACHES[@]}" "$VMC_PRUNE" "$VMC_PRUNE/replay-logs" "$init" || return $?
+  vmc::_file_or_absent "$init" || return $?
+  vmc::_step "the leftover cold home's and caches' stop and removal, or the new home" \
+    vmc::_fresh_home replay "${VMC_PROBE_CACHES[@]}" || return "$VMC_STATUS"
+  vmc::_step "the new replay-logs directory" vmc::_new_logs &&
+  vmc::_step "the init script $init" vmc::_init_script "$init" &&
+  { before="$(sha256sum < "$VMC_META")" || vmc::_failed "the checksum of $VMC_META" $?; }
   # Row 1 is CI's cold-verify surface with the notices walk forced; rows 2-4 the writer's driver
   # builds; rows 5-7 buildSrc's whole graph, its lint tools and its TestKit probes.
-  vmc::_row 1 "$notices" help :modules:app:bootJar :modules:app:generateThirdPartyNotices --rerun \
-    resolveDependencyVerificationSurface &&
-  vmc::_row 2 "$notices" -Pmysql :modules:app:bootJar :modules:app:generateThirdPartyNotices --rerun &&
-  vmc::_row 3 "$notices" -Poracle :modules:app:bootJar :modules:app:generateThirdPartyNotices --rerun &&
-  vmc::_row 4 "$notices" -Pmysql -Poracle :modules:app:generateThirdPartyNotices --rerun &&
-  vmc::_row 5 '^> Task :buildSrc:resolveEveryConfiguration$' -I "$init" :buildSrc:resolveEveryConfiguration &&
-  vmc::_row 6 - :buildSrc:ktlintCheck :buildSrc:detekt --rerun-tasks &&
-  vmc::_row 7 - :buildSrc:cleanTest :buildSrc:test &&
-  vmc::_recount || status=$?
-  [ "$(sha256sum < "$VMC_META")" = "$before" ] || {
+  [ "$VMC_STATUS" -ne 0 ] ||
+  { vmc::_row 1 "$notices" help :modules:app:bootJar :modules:app:generateThirdPartyNotices --rerun \
+      resolveDependencyVerificationSurface &&
+    vmc::_row 2 "$notices" -Pmysql :modules:app:bootJar :modules:app:generateThirdPartyNotices --rerun &&
+    vmc::_row 3 "$notices" -Poracle :modules:app:bootJar :modules:app:generateThirdPartyNotices --rerun &&
+    vmc::_row 4 "$notices" -Pmysql -Poracle :modules:app:generateThirdPartyNotices --rerun &&
+    vmc::_row 5 '^> Task :buildSrc:resolveEveryConfiguration$' -I "$init" :buildSrc:resolveEveryConfiguration &&
+    vmc::_row 6 - :buildSrc:ktlintCheck :buildSrc:detekt --rerun-tasks &&
+    vmc::_row 7 - :buildSrc:cleanTest :buildSrc:test &&
+    vmc::_step "the TestKit recount" vmc::_recount; }
+  [ -z "$before" ] || [ "$(sha256sum < "$VMC_META")" = "$before" ] || {
     echo "verification-metadata-cold: the replay changed $VMC_META; a strict replay writes nothing" >&2
-    [ "$status" -ne 0 ] || status=1; }
-  vmc::_clean "$VMC_COLD" "${VMC_PROBE_CACHES[@]}" || { rc=$?; [ "$status" -ne 0 ] || status=$rc; }
-  return "$status"
+    vmc::_failed "the replay's check that $VMC_META is unchanged" 1; }
+  vmc::_step "the final stop and removal of the cold home and caches" vmc::_clean "$VMC_COLD" "${VMC_PROBE_CACHES[@]}"
+  return "$VMC_STATUS"
 }
 
 vmc::main() {

@@ -39,7 +39,7 @@ vmc::_stop_daemons() {
   [ ! -e "$CO/build/verification-prune/inventory.xml" ] || inv=present
   echo "stop $*" >> "$CALLS"; echo "stop-$n inventory=$inv" >> "$FX/states"
   [ "${STOP_SIGNAL_AT:-0}" != "$n" ] || kill -"$SIGNAL" "$BASHPID"
-  [ "${STOP_FAIL_AT:-0}" != "$n" ] || return 1
+  [ "${STOP_FAIL_AT:-0}" != "$n" ] || return "${STOP_FAIL_RC:-1}"
 }
 vmc::_gradle() {
   local n state=empty probe=gone; n=$(( $(grep -c '^gradle ' "$CALLS") + 1 ))
@@ -59,10 +59,18 @@ vmc::_gradle() {
   [ "${SIGNAL_AT:-0}" != "$n" ] || kill -"$SIGNAL" "$BASHPID"
   [ "${GRADLE_FAIL_AT:-0}" != "$n" ] || return "${GRADLE_FAIL_RC:-7}"
 }
-# The restore's copy (committed.xml over the working file): RESTORE_SIGNAL sends a second signal there.
+# The restore's copy (committed.xml over the working file): RESTORE_SIGNAL sends a second signal there,
+# RESTORE_FAIL_RC makes it fail. The backup's copy (-T, the working file to committed.xml):
+# BACKUP_WRONG_BYTES makes it report success with other, well-formed bytes in the destination.
 cp() {
-  [ -z "${RESTORE_SIGNAL:-}" ] || [ "$#" -ne 3 ] || [ "$2" != "$VMC_PRUNE/committed.xml" ] || [ "$3" != "$VMC_META" ] ||
-    kill -"$RESTORE_SIGNAL" "$BASHPID"
+  if [ "$#" -eq 3 ] && [ "$2" = "$VMC_PRUNE/committed.xml" ] && [ "$3" = "$VMC_META" ]; then
+    [ -z "${RESTORE_SIGNAL:-}" ] || kill -"$RESTORE_SIGNAL" "$BASHPID"
+    [ -z "${RESTORE_FAIL_RC:-}" ] || return "$RESTORE_FAIL_RC"
+  fi
+  if [ -n "${BACKUP_WRONG_BYTES:-}" ] && [ "$#" -eq 4 ] && [ "$1" = -T ] && [ "$4" = "$VMC_PRUNE/committed.xml" ]; then
+    echo "backup-copy $*" >> "$CALLS"
+    sed 's/value="aa"/value="WRONG"/' "$3" > "$4"; return 0
+  fi
   command cp "$@"
 }
 SEAMS
@@ -97,6 +105,7 @@ clean_tree() { [ -z "$(gitq "$CO" status --porcelain)" ]; }
 gradle_calls() { grep -c '^gradle ' "$CALLS"; }
 args() { sed -n 's/^gradle .* args: //p' "$CALLS"; }
 gone() { [ ! -e "$CO/$1" ]; }
+stops() { grep -c '^stop ' "$CALLS"; }
 inv=build/verification-prune/inventory.xml
 probe_kit=buildSrc/build/tmp/test/work/.gradle-test-kit
 probe_703=build/703-probes/gradle-user-home
@@ -109,11 +118,29 @@ check "four Gradle calls in ONE home, empty before the first" '[ "$(gradle_calls
 check "inventory.xml holds the writer's output, none of the committed components" 'cmp -s "$CO/$inv" "$FX/after-4.xml" && [ "$(grep -c "<component " "$CO/$inv")" = 4 ] && ! grep -q "group=\"a\"" "$CO/$inv"'
 check "the working file is the committed bytes and the tree is clean" 'same && clean_tree'
 check "the cold home is gone" 'gone build/verification-cold'
+check "the backup is the working file byte for byte" 'cmp -s "$CO/build/verification-prune/committed.xml" "$ORIG"'
 
-row T2 "the backup cannot be written (its path is a directory)"
-fixture t2; mkdir -p "$CO/build/verification-prune/committed.xml"; run inventory; rc=$?
-check "non-zero, XML byte-identical, Gradle never called" '[ $rc -ne 0 ] && same && [ "$(gradle_calls)" = 0 ]'
-check "refused as a failed backup (cp into a directory exits 0: only the comparison sees it)" 'grep -q "no backup of" "$T/err"'
+# The complete contents of the staging directory: every name, and the sha256 of every file.
+stage_snap() { ( cd "$CO/build/verification-prune" && find . | LC_ALL=C sort && find . -type f -exec sha256sum {} + | LC_ALL=C sort -k2 ) > "$FX/$1"; }
+row T2 "the backup's name is a directory (empty), and an earlier inventory lies beside it"
+fixture t2; mkdir -p "$CO/build/verification-prune/committed.xml"; echo 'an earlier run' > "$CO/build/verification-prune/inventory.xml"
+stage_snap before; run inventory; rc=$?; stage_snap after
+check "exit 2" '[ $rc -eq 2 ]'
+check "the diagnostic names the backup path" 'grep -q "build/verification-prune/committed.xml exists and is not a regular file" "$T/err"'
+check "the staging directory is unchanged: no file was copied into the directory, the earlier inventory is byte-identical" 'cmp -s "$FX/before" "$FX/after" && [ -d "$CO/build/verification-prune/committed.xml" ] && [ -z "$(ls -A "$CO/build/verification-prune/committed.xml")" ]'
+check "XML byte-identical; the lock was the only call (no daemon stop, no Gradle)" 'same && [ "$(cat "$CALLS")" = "lock inventory" ]'
+fixture t2-full; mkdir -p "$CO/build/verification-prune/committed.xml"; echo 'a witness' > "$CO/build/verification-prune/committed.xml/keep"
+stage_snap before; run inventory; rc=$?; stage_snap after
+check "a directory with a file in it: exit 2, its contents unchanged, the lock the only call" '[ $rc -eq 2 ] && cmp -s "$FX/before" "$FX/after" && same && [ "$(cat "$CALLS")" = "lock inventory" ]'
+
+row T2c "the backup copy reports success but the destination holds other bytes (a deterministic stub)"
+fixture t2c; mkdir -p "$CO/build/verification-prune"; echo 'an earlier run' > "$CO/build/verification-prune/inventory.xml"
+BACKUP_WRONG_BYTES=1 run inventory; rc=$?
+check "the stub ran: the backup copy was called and wrote other bytes" 'grep -q "^backup-copy -T -- gradle/verification-metadata.xml build/verification-prune/committed.xml$" "$CALLS" && ! cmp -s "$CO/build/verification-prune/committed.xml" "$ORIG"'
+check "the comparison stops the run: exit 1" '[ $rc -eq 1 ]'
+check "… its diagnostic, and the step named" 'grep -q "no backup of gradle/verification-metadata.xml" "$T/err" && grep -q "the backup of gradle/verification-metadata.xml failed with exit 1$" "$T/err"'
+check "the working XML untouched; no daemon stop and no Gradle call" 'same && clean_tree && [ "$(stops)" = 0 ] && [ "$(gradle_calls)" = 0 ]'
+check "neither a pending nor a published inventory (the earlier one was removed at admission)" 'gone "$inv" && gone "$inv.part"'
 
 row T2b "a stale, well-formed, read-only committed.xml of other content is in the way"
 fixture t2b; mkdir -p "$CO/build/verification-prune"
@@ -237,7 +264,6 @@ prior_kept() { cmp -s "$CO/$inv" "$FX/prior"; }
 outside() { OUT="$FX/outside"; mkdir -p "$OUT" && echo 'sibling witness' > "$OUT/witness"; }   # a sibling of the checkout
 snap() { ( cd "$OUT" && find . | LC_ALL=C sort && find . -type f -exec sha256sum {} + | LC_ALL=C sort -k2 ) > "$FX/$1"; }
 untouched() { snap after && cmp -s "$FX/before" "$FX/after"; }
-stops() { grep -c '^stop ' "$CALLS"; }
 
 row T12b "a copy run as a program with git's own variables pointing at a second fixture: inventory still sees ITS lockfile change"
 fixture t12b-f2; F2="$CO"
@@ -271,7 +297,9 @@ check "a refused path (2): byte-identical" '[ $rc -eq 2 ] && prior_kept'
 fixture t14-pass; prior; GRADLE_FAIL_AT=2 GRADLE_FAIL_RC=7 run inventory; rc=$?
 check "pass 2 fails with 7: the earlier inventory is gone too" '[ $rc -eq 7 ] && gone "$inv" && gone "$inv.part"'
 fixture t14-backup; prior; mkdir -p "$CO/build/verification-prune/committed.xml"; run inventory; rc=$?
-check "the backup fails (admitted, clean, then non-zero): gone" '[ $rc -ne 0 ] && [ $rc -ne 2 ] && [ $rc -ne 75 ] && gone "$inv"'
+check "the backup's name is a directory: refused (2) before admission, byte-identical" '[ $rc -eq 2 ] && prior_kept && [ "$(cat "$CALLS")" = "lock inventory" ]'
+fixture t14-lock2; prior; LOCK_RC=2 run inventory; rc=$?
+check "the lock cannot be set up (2): byte-identical, nothing called after it" '[ $rc -eq 2 ] && prior_kept && [ "$(cat "$CALLS")" = "lock inventory" ] && same'
 fixture t14-stop; prior; STOP_FAIL_AT=1 run inventory; rc=$?
 check "the first daemon stop fails: gone" '[ $rc -eq 1 ] && gone "$inv" && same'
 fixture t14-signal; prior; SIGNAL=TERM STOP_SIGNAL_AT=2 run inventory; rc=$?
@@ -360,5 +388,49 @@ for pair in INT:130 TERM:143 HUP:129; do
   check "SIG${pair%%:*} twice: exit ${pair##*:}; committed bytes back, tree clean, no inventory.xml, no pending file" '[ $rc -eq '"${pair##*:}"' ] && same && clean_tree && gone "$inv" && gone "$inv.part"'
 done
 
-echo "verification-metadata-cold self-test: script=$SUT rows=21 checks=$CHECKS failures=$FAILS"
+row T20 "a step's own status after admission never reads as one of the script's outcomes"
+for m in inventory write replay; do
+  for code in 2 75 3 129 130 131 141 143; do
+    fixture "t20-$m-$code"; prior; GRADLE_FAIL_AT=2 GRADLE_FAIL_RC=$code run "$m"; rc=$?
+    check "$m, Gradle call 2 exits $code: the script exits 1" '[ $rc -eq 1 ]'
+    check "$m, $code: stderr names the step and its own $code" 'grep -q -E "(writer pass 2 of 4 \(-Pmysql\)|replay row 2) failed with exit $code, a status this script reserves" "$T/err"'
+    case "$m" in
+      inventory) check "$m, $code: committed bytes back, tree clean, no inventory (the earlier one included), no pending file, cleanup ran" 'same && clean_tree && gone "$inv" && gone "$inv.part" && [ "$(gradle_calls)" = 2 ] && gone build/verification-cold' ;;
+      write) check "$m, $code: passes 3 and 4 not run, cleanup ran, the earlier inventory untouched (write never reads it)" '[ "$(gradle_calls)" = 2 ] && gone build/verification-cold && prior_kept' ;;
+      replay) check "$m, $code: the row log line keeps the raw $code, rows 3 to 7 not run, cleanup ran" 'grep -q "^replay row 2 exit=$code log=" "$T/out" && [ "$(gradle_calls)" = 2 ] && gone build/verification-cold && same' ;;
+    esac
+  done
+  fixture "t20-$m-7"; prior; GRADLE_FAIL_AT=2 GRADLE_FAIL_RC=7 run "$m"; rc=$?
+  check "$m, an unreserved 7 (the control): exit 7" '[ $rc -eq 7 ]'
+  check "$m, 7: the step named, no 'reserves' line" 'grep -q -E "(writer pass 2 of 4 \(-Pmysql\)|replay row 2) failed with exit 7$" "$T/err" && ! grep -q reserves "$T/err"'
+done
+for m in inventory write replay; do
+  fixture "t20-early-$m"; prior; mkdir -p "$CO/build/verification-cold/writer"; touch "$CO/build/verification-cold/writer/marker"
+  STOP_FAIL_AT=1 STOP_FAIL_RC=75 run "$m"; rc=$?
+  check "$m, the first daemon stop exits 75 (setup): exit 1, Gradle never called, the old home kept, XML intact" '[ $rc -eq 1 ] && [ "$(gradle_calls)" = 0 ] && [ -e "$CO/build/verification-cold/writer/marker" ] && same'
+  check "$m, setup 75: stderr names the step and 75" 'grep -q "stop and removal, or the new home failed with exit 75, a status this script reserves" "$T/err"'
+  [ "$m" != inventory ] || check "$m, setup 75 (admitted): no inventory, the earlier one included, no pending file" 'gone "$inv" && gone "$inv.part"'
+  fixture "t20-final-$m"; prior; STOP_FAIL_AT=2 STOP_FAIL_RC=2 run "$m"; rc=$?
+  check "$m, the final daemon stop exits 2 after a green run: exit 1" '[ $rc -eq 1 ] && [ "$(gradle_calls)" -ge 4 ]'
+  check "$m, final 2: stderr names the final step and 2" 'grep -q "the final stop and removal of the cold home.* failed with exit 2, a status this script reserves" "$T/err"'
+  fixture "t20-both-$m"; prior; GRADLE_FAIL_AT=2 GRADLE_FAIL_RC=7 STOP_FAIL_AT=2 STOP_FAIL_RC=75 run "$m"; rc=$?
+  check "$m, Gradle 7 then the final stop 75: exit 7 (the first failure decides)" '[ $rc -eq 7 ]'
+  check "$m, 7 then 75: the later one reported as such" 'grep -q "also failed (exit 75); the exit stays that of the first failure" "$T/err" && [ "$(grep -c "failed with exit" "$T/err")" = 1 ]'
+  fixture "t20-both2-$m"; prior; GRADLE_FAIL_AT=2 GRADLE_FAIL_RC=2 STOP_FAIL_AT=2 STOP_FAIL_RC=9 run "$m"; rc=$?
+  check "$m, Gradle 2 then the final stop 9: exit 1 (the first failure, converted), not 9 and not 2" '[ $rc -eq 1 ]'
+  check "$m, 2 then 9: both reported, the first as reserved" 'grep -q "failed with exit 2, a status this script reserves" "$T/err" && grep -q "also failed (exit 9)" "$T/err"'
+done
+check "inventory, the final stop fails: no inventory and no pending file, the committed bytes back" 'CO="$T/t20-final-inventory/co"; ORIG="$T/t20-final-inventory/orig.xml"; same && gone "$inv" && gone "$inv.part"'
+fixture t20-restore; prior; GRADLE_FAIL_AT=3 GRADLE_FAIL_RC=7 RESTORE_FAIL_RC=4 run inventory; rc=$?
+check "inventory, Gradle 7 then the restore fails: exit 7, no inventory, no pending file" '[ $rc -eq 7 ] && gone "$inv" && gone "$inv.part"'
+check "… RESTORE FAILED said, the restore reported as a later failure" 'grep -q "RESTORE FAILED" "$T/err" && grep -q "the restore of the committed gradle/verification-metadata.xml also failed (exit 1)" "$T/err"'
+fixture t20-restore-first; prior; RESTORE_FAIL_RC=4 run inventory; rc=$?
+check "inventory, only the restore fails: exit 1, no inventory published, no pending file" '[ $rc -eq 1 ] && gone "$inv" && gone "$inv.part"'
+check "… the restore named as the first failure" 'grep -q "the restore of the committed gradle/verification-metadata.xml failed with exit 1$" "$T/err"'
+fixture t20-drift; prior; TOUCH_LOCKFILE=1 run inventory; rc=$?
+check "the real lockfile drift is still 3 (an outcome, not a step status), no inventory" '[ $rc -eq 3 ] && grep -q "the writer changed more than" "$T/err" && ! grep -q "failed with exit" "$T/err" && gone "$inv" && same'
+fixture t20-ok; prior; run inventory; rc=$?
+check "success after an earlier inventory: exit 0, this writer's output replaces it, no pending file, stderr silent" '[ $rc -eq 0 ] && cmp -s "$CO/$inv" "$FX/after-4.xml" && ! prior_kept && gone "$inv.part" && [ ! -s "$T/err" ]'
+
+echo "verification-metadata-cold self-test: script=$SUT rows=23 checks=$CHECKS failures=$FAILS"
 [ "$FAILS" -eq 0 ]
