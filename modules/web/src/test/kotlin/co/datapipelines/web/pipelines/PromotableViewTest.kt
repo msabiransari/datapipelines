@@ -129,6 +129,18 @@ class PromotableViewTest {
         view.rows(FamilyKey.DASHBOARD).single().id shouldBe "id-dd"
     }
 
+    /** An empty workspace is a legal input (r8 D45, base line 14): no row and no lens name on any family, nothing examined. */
+    @Test
+    fun `an empty workspace is a legal input - no row on any family and nothing examined`() {
+        val projection = PromotionStoredReleases.Projection(emptyList(), emptyList(), emptyList(), emptyList(), emptyList())
+
+        val view = PromotableView.of(projection, PromotionWire.Inventory("uat", false, "acme", promotionSteps = 1, storedReleases = EMPTY))
+
+        PromotionFamilies.RANKED.forEach { family -> view.rows(family) shouldBe emptyList() }
+        view.pipelineLens.admits("acme/p") shouldBe false
+        view.examinedPipelines shouldBe 0
+    }
+
     private fun row(
         name: String,
         id: String,
