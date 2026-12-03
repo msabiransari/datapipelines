@@ -3,32 +3,15 @@ package co.datapipelines.application.dependencies
 import co.datapipelines.application.SharedPostgres
 import co.datapipelines.application.dependencies.ReleasePlanningSnapshotWorkTest.MutableClock
 import co.datapipelines.application.dependencies.dashboard.DashboardReleaseProvider
-import co.datapipelines.application.dependencies.datasource.DatasourceDependencyFamily
-import co.datapipelines.application.dependencies.parameterset.ParameterSetReleaseProvider
-import co.datapipelines.application.dependencies.template.TemplateReleaseProvider
-import co.datapipelines.application.dependencies.visualization.VisualizationReleaseProvider
-import co.datapipelines.datasources.DatasourceRepository
-import co.datapipelines.dependencies.Authority
-import co.datapipelines.dependencies.CycleHandling
 import co.datapipelines.dependencies.Deadline
 import co.datapipelines.dependencies.DeadlineExceeded
-import co.datapipelines.dependencies.DependencyWalker
-import co.datapipelines.dependencies.FamilyRegistry
 import co.datapipelines.dependencies.GraphSnapshot
-import co.datapipelines.dependencies.MetadataSnapshot
-import co.datapipelines.dependencies.Purpose
-import co.datapipelines.dependencies.ResolveContext
 import co.datapipelines.dependencies.WorkMeter
-import co.datapipelines.parameters.ParameterSetRepository
-import co.datapipelines.pipeline.PipelineRepository
-import co.datapipelines.pipeline.release.ReleaseBounds
 import co.datapipelines.pipeline.release.ReleaseFamily
 import co.datapipelines.pipeline.release.ReleaseNodeIdentity
-import co.datapipelines.templates.TemplateRepository
 import co.datapipelines.visualization.DashboardBody
 import co.datapipelines.visualization.DashboardRepository
 import co.datapipelines.visualization.ParameterBinding
-import co.datapipelines.visualization.VisualizationRepository
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.assertions.withClue
 import io.kotest.matchers.ints.shouldBeGreaterThan
@@ -119,13 +102,7 @@ class DashboardProviderWorkPostgresTest {
 
         println("event=promotion.r13.dashboard.control loop=$loop visited=$visited total=${loop.total} edges=${metered.edges.size}")
         withClue("every element of the loop visited under the held clock") { visited shouldBe loop.before + loop.total }
-        metered.roots shouldBe unmetered.roots
-        metered.nodes shouldBe unmetered.nodes
-        metered.edges shouldBe unmetered.edges
-        metered.diagnostics shouldBe unmetered.diagnostics
-        listOf(metered.complete, metered.acyclic, metered.dependencyFirst) shouldBe
-            listOf(unmetered.complete, unmetered.acyclic, unmetered.dependencyFirst)
-        metered.internalFingerprint shouldBe unmetered.internalFingerprint
+        ProductionPlanning.requireSame(metered, unmetered)
     }
 
     @ParameterizedTest
@@ -200,53 +177,13 @@ class DashboardProviderWorkPostgresTest {
                 Loop.OCCURRENCES -> body.copy(visualizations = CountingList(body.visualizations, ::take))
             }
 
-        /** Every reachable family's production provider, as `ReleaseConfiguration` and the graph configuration build them. */
-        private val registry =
-            FamilyRegistry.production(
-                listOf(
-                    PipelineReleaseFamily.descriptor(PipelineRepository(ceiling.jdbc), ceiling),
-                    TemplateReleaseProvider(TemplateRepository(ceiling.jdbc), ceiling).descriptor(),
-                    ParameterSetReleaseProvider(ParameterSetRepository(ceiling.jdbc), TemplateRepository(ceiling.jdbc), ceiling)
-                        .descriptor(),
-                    VisualizationReleaseProvider(VisualizationRepository(ceiling.jdbc), ceiling).descriptor(),
-                    DashboardReleaseProvider(dashboards, ceiling).descriptor(),
-                    DatasourceDependencyFamily.descriptor(DatasourceRepository(ceiling.jdbc), ceiling),
-                ),
-            )
+        private val registry = ProductionPlanning.registry(ceiling, dashboards)
 
         /** The production planner's snapshot walk: its own deadline [OWN] after the clock's now. */
-        fun walk(): ReleasePlanningWalk =
-            ReleasePlanningWalk(
-                registry,
-                ReleaseBounds(),
-                ReleasePlanningWalk.planningTransaction(manager),
-                ReleasePlanningWalk.speculativeReads(manager),
-                ReleasePlanningDeadline.after(OWN, clock),
-                clock,
-            )
+        fun walk(): ReleasePlanningWalk = ProductionPlanning.walk(registry, manager, clock, OWN)
 
-        /** The same walk with no meter and no deadline, in the same kind of transaction: what the snapshot must equal. */
-        fun unmetered(root: ReleaseNodeIdentity): GraphSnapshot =
-            checkNotNull(
-                ReleasePlanningWalk.planningTransaction(manager).execute {
-                    DependencyWalker(
-                        registry,
-                        ReleaseGraphLimits.of(ReleaseBounds(), ReleasePlanningLimits.DEFAULT),
-                        clock,
-                        CycleHandling.STOP,
-                    ).walk(
-                        listOf(ReleaseDependencyFamilies.request(root)),
-                        ResolveContext(
-                            root.workspaceId,
-                            MetadataSnapshot.SINGLE_REPEATABLE_READ,
-                            Purpose.RELEASE_PLANNING,
-                            Authority.Member(seed.userId),
-                            Deadline.none(),
-                            ReleasePlanningWalk.speculativeReads(manager),
-                        ),
-                    )
-                },
-            )
+        /** The same walk with no meter and no deadline: what the snapshot must equal. */
+        fun unmetered(root: ReleaseNodeIdentity): GraphSnapshot = ProductionPlanning.unmetered(registry, manager, clock, root, seed.userId)
     }
 
     /** A source's bindings whose `values` count each binding taken; equal to the plain map they wrap. */
