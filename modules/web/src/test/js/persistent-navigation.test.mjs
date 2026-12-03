@@ -20,6 +20,8 @@ const elements = new Map();
 const main = { prepend(element) { elements.set(element.id, element); }, querySelector: () => null, querySelectorAll: () => [] };
 elements.set("app-main", main);
 globalThis.window = globalThis;
+// #1146: the real session.js — the module calls window.DpSession on the preparation's answer.
+window.DpSession = require(path.resolve(here, "../../main/resources/static/js/session.js"));
 globalThis.location = new URL("http://app.test/pipelines");
 globalThis.document = {
   body,
@@ -125,4 +127,34 @@ test("non-family, non-GET, foreign and unboosted links pass through untouched", 
     assert.equal(confirm(elt, pathname, verb).defaultPrevented, false, `${elt.id} ${pathname}`);
   }
   assert.deepEqual(log, []); assert.equal(replies.length, 0);
+});
+
+// #1146 D8 — a preparation whose answer says the session has ended leaves for the login page through
+// session.js's helper: no notice, no htmx request, and the start/end pair still completes.
+const assigned = [];
+location.assign = address => assigned.push(address);
+const redirected = (pathname, status = 200) =>
+  ({ ...html("ws-1", status), redirected: true, url: location.origin + pathname });
+
+for (const [answer, landing, label] of [
+  [redirected("/login"), "/login?error=expired", "redirected to /login"],
+  [redirected("/login?error=inactive"), "/login?error=inactive", "redirected to /login?error=inactive"],
+  [html("ws-1", 401), "/login?error=expired", "answered 401"],
+]) {
+  test(`a preparation ${label} leaves for ${landing} without a notice or an htmx request`, async () => {
+    log.length = 0; replies.length = 0; assigned.length = 0; elements.delete("dp-navigation-notice");
+    confirm(anchor("leaf"), "/overview/pipelines");
+    replies[0].resolve(answer); await flush();
+    assert.deepEqual(assigned, [landing]);
+    assert.deepEqual(log, [["start", undefined], ["end", undefined]], "no issue entry; the start/end pair is complete");
+    assert.equal(elements.get("dp-navigation-notice"), undefined, "no notice was created");
+  });
+}
+
+test("a preparation redirected to another page of the app behaves exactly as an unredirected one", async () => {
+  log.length = 0; replies.length = 0; assigned.length = 0;
+  confirm(anchor("leaf"), "/pipelines/42");
+  replies[0].resolve(redirected("/pipelines/42/")); await flush();
+  assert.deepEqual(assigned, []);
+  assert.deepEqual(log, [["start", undefined], ["issue", "leaf"], ["end", undefined]]);
 });

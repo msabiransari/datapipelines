@@ -143,6 +143,7 @@ object SitePageRenderer {
             put(SitePages.HOW_IT_WORKS.path, pagesController::howItWorks)
             put(SitePages.DEMO_DATA.path, pagesController::demoData)
             put(SitePages.PRICING.path, batch2Controller::pricing)
+            put(SitePages.SERVICES.path, batch2Controller::services)
             put(SitePages.SEMANTIC_LAYER.path, batch2Controller::semanticLayer)
             // 145: the two hub pages, through their own controller (the docs catalog is its input).
             put(SitePages.USE_CASES.path, hubController::useCases)

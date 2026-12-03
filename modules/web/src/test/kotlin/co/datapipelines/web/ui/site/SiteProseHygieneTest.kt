@@ -187,8 +187,11 @@ class SiteProseHygieneTest {
                     "a visible spec citation, required in FAQ answers by SiteJsonLdTest",
             )
 
-        /** The lease ceiling for allowlisted parentheses: 62 measured on the rewritten tree, capped with headroom. */
-        const val ALLOWED_PARENS_CEILING = 80
+        /**
+         * The lease ceiling for allowlisted parentheses: 84 measured on 2026-12-02, after #855
+         * added the services page, plus two of headroom (86).
+         */
+        const val ALLOWED_PARENS_CEILING = 86
 
         val COMMENT = Regex("<!--.*?-->", RegexOption.DOT_MATCHES_ALL)
         val CODE = Regex("""<code\b.*?</code>""", RegexOption.DOT_MATCHES_ALL)

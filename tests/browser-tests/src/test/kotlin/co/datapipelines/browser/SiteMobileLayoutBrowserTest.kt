@@ -39,7 +39,7 @@ import org.junit.jupiter.api.Test
  *
  * Offenders are deduplicated to their outermost element and labelled with their nearest
  * `id` ancestor (`p.lede in section#learned-context`), so a red run names the section.
- * Anonymous throughout; one viewport, so the sweep is 61+ navigations.
+ * Anonymous throughout, with one navigation per sitemap route.
  */
 class SiteMobileLayoutBrowserTest : BrowserSuite() {
     @Test
@@ -51,7 +51,7 @@ class SiteMobileLayoutBrowserTest : BrowserSuite() {
                 .findAll(page.content())
                 .map { it.groupValues[1].removePrefix(SITE_ORIGIN).ifEmpty { "/" } }
                 .toList()
-        withClue("route discovery is non-vacuous (the 59 baseline routes + the 2 additions)") {
+        withClue("the sitemap includes the baseline marketing and documentation routes") {
             routes.size shouldBeGreaterThanOrEqual MIN_ROUTES
         }
         routes.count { !it.startsWith("/docs") } shouldBe MARKETING_ROUTES
@@ -107,10 +107,10 @@ class SiteMobileLayoutBrowserTest : BrowserSuite() {
 
         /**
          * 35 baseline marketing routes + 24 docs routes + the two 145 additions + the 173 comparison
-         * page, then #699's three capability pages and the scheduler doc.
+         * page, then #699's three capability pages and the scheduler doc, and #855's services page.
          */
-        const val MIN_ROUTES = 66
-        const val MARKETING_ROUTES = 41
+        const val MIN_ROUTES = 67
+        const val MARKETING_ROUTES = 42
 
         /** A squeezed text block carries at least this much text in a sliver this thin and tall. */
         const val MIN_TEXT_CHARS = 12

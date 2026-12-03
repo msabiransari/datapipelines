@@ -351,8 +351,8 @@ object SiteFaqs {
      * The pricing page's five questions (119 §C.4): really free, what AGPL asks of you,
      * whether a hosted version is coming, whether support can be bought, and the demo
      * data's licences. The owner's offer sentence renders on the page from
-     * [co.datapipelines.web.ui.site.CONTACT_EMAIL]; the FAQ keeps the honest "no paid
-     * support today".
+     * [co.datapipelines.web.ui.site.CONTACT_EMAIL]; the FAQ says what paid help is (the
+     * services page) and what stays free.
      */
     val PRICING: List<FaqEntry> =
         listOf(
@@ -379,9 +379,10 @@ object SiteFaqs {
             ),
             FaqEntry(
                 "Can I pay for support?",
-                "Not today, because there is nothing to buy. Help is GitHub Discussions and Issues, the docs under /docs, " +
-                    "and the owner answers the contact address on the pricing page personally. You also own the ops: " +
-                    "the upgrade runbook is docs/deployment.md §8.",
+                "Yes, for a person's time. The software stays free and every feature is in the self-hosted product. " +
+                    "Paid help is fixed-price setup, monthly care and hands-on days from the person who builds it, " +
+                    "described on the services page. Free help is GitHub Discussions and Issues and the docs under /docs. " +
+                    "You also own the ops: the upgrade runbook is docs/deployment.md §8.",
                 "docs/deployment.md §8",
             ),
             FaqEntry(
@@ -391,6 +392,40 @@ object SiteFaqs {
                     "demo-data page quotes the operative sentence per family. (The demo and its gates: " +
                     "docs/deployment.md Appendix B.)",
                 "docs/deployment.md §Appendix B",
+            ),
+        )
+
+    /**
+     * The services page's four questions (855 §D.1). Rendered on /services through the layout's
+     * FAQ fragment; deliberately not a /faq group, so the FAQ page stays as 115 set it.
+     */
+    val SERVICES: List<FaqEntry> =
+        listOf(
+            FaqEntry(
+                "Is the software still free if I pay for help?",
+                "Yes. The licence does not change and nothing is unlocked by paying: every feature is in the free " +
+                    "self-hosted product. You pay for a person's time, not for software (docs/deployment.md §10).",
+                "docs/deployment.md §10",
+            ),
+            FaqEntry(
+                "Do you need access to my production database?",
+                "Only what the work needs, and never through an AI agent. A person registers each datasource in the UI " +
+                    "with read-only credentials where possible, and the server, not the agent, holds them " +
+                    "(docs/datasources.md §3). Workspaces keep each team to its own connections (docs/auth.md §5.6).",
+                "docs/datasources.md §3, docs/auth.md §5.6",
+            ),
+            FaqEntry(
+                "Who owns the pipelines and dashboards you build?",
+                "You do. They are documents stored in your own server's database, under a licence that lets you run, " +
+                    "change and redistribute them. A released version is immutable and stays yours after the " +
+                    "engagement ends (docs/versioning.md §3).",
+                "docs/versioning.md §3",
+            ),
+            FaqEntry(
+                "Can my own AI tools keep working after the engagement?",
+                "Yes. The agent connection is part of the product: an agent authors a draft, runs it and stops for a " +
+                    "person to review, and that loop is yours to keep using (docs/mcp-server.md §6.2.4).",
+                "docs/mcp-server.md §6.2.4",
             ),
         )
 

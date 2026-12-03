@@ -77,6 +77,13 @@ class SiteV2Batch2Controller : ShellPage {
         response: HttpServletResponse,
     ): String = PublicPage.render(model, response, SitePages.PRICING, faq = SiteFaqs.PRICING)
 
+    // 855: the services page, same shape — GET, anonymous, constant; FAQ from SiteFaqs.SERVICES.
+    @GetMapping("/services")
+    fun services(
+        model: Model,
+        response: HttpServletResponse,
+    ): String = PublicPage.render(model, response, SitePages.SERVICES, faq = SiteFaqs.SERVICES)
+
     @GetMapping("/semantic-layer")
     fun semanticLayer(
         model: Model,

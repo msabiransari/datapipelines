@@ -70,6 +70,7 @@ class SiteClaimCitationTest {
                 "roadmap.html",
                 "security.html",
                 "semantic-layer.html",
+                "services.html",
                 "sql-dashboards.html",
                 "tableau-extracts-alerts-dashboards.html",
                 "tableau-governed-dataset.html",

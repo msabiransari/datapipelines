@@ -20,6 +20,8 @@ import path from "node:path";
 const require = createRequire(import.meta.url);
 const here = path.dirname(fileURLToPath(import.meta.url));
 const ssePath = path.resolve(here, "../../main/resources/static/js/pipeline-editor/sse.js");
+// #1146: the real session.js — the script under test calls window.DpSession on every answer.
+const session = require(path.resolve(here, "../../main/resources/static/js/session.js"));
 
 /**
  * Loads sse.js fresh, with the window/document it binds to and the witnesses it
@@ -40,6 +42,7 @@ function loadSse(toasts) {
     addEventListener: function () {},
     getElementById: () => null,
   };
+  globalThis.window.DpSession = session;
   delete require.cache[require.resolve(ssePath)];
   require(ssePath);
   return globalThis.window.SseHandler;
