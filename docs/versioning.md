@@ -1318,8 +1318,9 @@ version numbers. A pipeline brings no API: an API whose pinned pipeline release 
 sends that release first, as the walk sends any pin. The step checks three things (R8): the body hash
 the receiver recomputes from the pinned name and number, the timeout and the description; the pinned
 pipeline release stored on the target; and, for a release the target lacks, a timeout within the
-target's bounds — never clamped. It never changes a route's `enabled` flag or its bindings, and a
-route that existed keeps its pointer. A number the target holds with another body is
+target's bounds — never clamped. It never changes a route's `enabled` flag or its bindings; an
+existing route with a pointer keeps it, and one without a pointer is pointed at the highest release
+the step added. A number the target holds with another body is
 `endpoint.version.conflict` (`version_taken`), and the message names the two ways on: publish the API
 at a new path, or rebuild the target empty (O11). Against a level-1 target no API is listed, and a
 ticked one is refused with `pipeline.promotion.steps_unsupported`.

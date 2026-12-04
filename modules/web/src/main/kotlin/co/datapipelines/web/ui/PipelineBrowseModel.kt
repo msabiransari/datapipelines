@@ -257,6 +257,9 @@ class PipelineBrowseModel(
         return USAGE_VIEW
     }
 
+    /** The route key of [endpoint], the identity the API arm of a lensed view admits by. */
+    private fun routeKey(endpoint: PublishedEndpoint): String = EndpointRouteKey.of(endpoint.method, endpoint.pathPattern)
+
     /**
      * What the server would refuse a discard over, and — for the tab, not the badge — the
      * schedules that run the pipeline.
@@ -264,14 +267,14 @@ class PipelineBrowseModel(
      * The parent half is [PipelineRepository.findLiveParentsPinningVersion] — the SAME query
      * `PipelineService.refuseIfPinned` runs — asked once per version this pipeline has, so the
      * tab's list and the refusal's `pinned_by` detail cannot disagree. The endpoint half is the
-     * published-endpoints registry, which pins a pipeline and not a version (§5.1). The schedule
-     * half is the scheduler's by-target read, LENSED like every schedule list (§20.1): a schedule
-     * whose target the lens hides answers as absent. Schedules carry [UsageView.total] NO — the
-     * badge counts refusal evidence, and a schedule is not that — so the detail badge's call
-     * passes no principal and reads none.
+     * routes with a LIVE version (DRAFT or RELEASED) that pins any version of this pipeline, by
+     * the exact pins (`PublishedEndpointRepository.findByPipeline`); for a lensed reader only the
+     * routes with a RELEASED version pinning it (`findReleasedPinning`) whose route key the API
+     * arm admits. The schedule half is the scheduler's by-target read, LENSED like every schedule
+     * list (§20.1): a schedule whose target the lens hides answers as absent. Schedules carry
+     * [UsageView.total] NO — the badge counts refusal evidence, and a schedule is not that — so
+     * the detail badge's call passes no principal and reads none.
      */
-    private fun routeKey(endpoint: PublishedEndpoint): String = EndpointRouteKey.of(endpoint.method, endpoint.pathPattern)
-
     private fun usage(
         workspaceId: UUID,
         view: LensedView,
