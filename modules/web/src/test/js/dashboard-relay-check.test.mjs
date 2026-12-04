@@ -1249,7 +1249,7 @@ function fastEnv(relayPort, standInPort, over = {}) {
   };
 }
 
-async function round(name, { source = PROXY_REF, relayEnv = {}, fast = true, args = [], exe = CHECK, during, timeoutMs = 30000, checkEnv = {}, omitLog = false, verify }) {
+async function round(name, { source = PROXY_REF, relayEnv = {}, fast = true, args = [], exe = CHECK, during, timeoutMs = 30000, checkEnv = {}, omitLog = false, secondSignIn = true, verify }) {
   const seq = acquireSeq();
   const relayPort = RELAY_PORT_BASE + seq;
   const standInPort = STANDIN_PORT_BASE + seq;
@@ -1281,7 +1281,11 @@ async function round(name, { source = PROXY_REF, relayEnv = {}, fast = true, arg
       // still writes its own log via spawnRelay — only the check's independent account of the
       // dial's correlation is gone). Every honest round keeps --log, so the correlation scan
       // stays non-empty and the no-log refusal never fires for them.
-      args: ["--relay", `http://127.0.0.1:${relayPort}`, "--stand-in-port", String(standInPort), "--sign-in-header", "X-Example-User: person-1", ...(omitLog ? [] : ["--log", log]), ...ownArgs],
+      // #1124: two test people by default — R7.end-user-distinct is mandatory, and only two
+      // sign-ins can show the id follows the person. secondSignIn: false is the missing-input round.
+      args: ["--relay", `http://127.0.0.1:${relayPort}`, "--stand-in-port", String(standInPort), "--sign-in-header", "X-Example-User: person-1",
+        ...(secondSignIn && !ownArgs.includes("--second-sign-in-header") ? ["--second-sign-in-header", "X-Example-User: person-2"] : []),
+        ...(omitLog ? [] : ["--log", log]), ...ownArgs],
       env: checkEnv,
       exe,
       during,
@@ -1658,6 +1662,9 @@ test("A.4 every rule turns red when its behavior is removed (the G2 ledger)", { 
     }),
     () => round("A.4 silence-600000", {
       relayEnv: { RELAY_SILENCE_MS: "600000" },
+      // the uncut streams each run to their own patience: measured 29.4 s before #1124 against the 30 s default,
+      // 30.4 s once the end user's exchange and the second sign-in joined the run — a full run's 60 s bound
+      timeoutMs: 60000,
       verify: (code, out) => {
         assert.equal(code, 1);
         assert.match(out, /^  FAIL R10\.stream-idle /m, "no silence cut arrives: the stream times out instead");
@@ -1967,11 +1974,99 @@ test("C2 a missing or doubled subcheck makes the run refuse to be complete", { t
 // verdict: a sub that goes missing while its exchange ran is reported "never ran", which is
 // the central rejection this matrix proves. R24 rides no exchange (its region runs whenever
 // --log is given), so its rounds are unscoped.
+// #1124, R7: the end user's id. The reference relay passes all three rows; a relay that
+// forwards the browser's DP-End-User-Id, one that sends one fixed id for everybody, and one that
+// sends none each fail their rows; one sign-in (the missing input) leaves the per-person row a
+// SKIP the verdict refuses; a run scoped away from R7 records the rows as scoped out. The JSON
+// twin of the fixed-id round must carry the same rule and subcheck outcomes as the human page.
+const END_USER_LINE = '  if (endUser !== null) headers["dp-end-user-id"] = endUser;';
+test("#1124 R7 the end user's id comes from the relay's own sign-in, per person, never the browser", { timeout: 240000 }, async () => {
+  const forwarded = surgery("end-user-forwarded", END_USER_LINE, '  headers["dp-end-user-id"] = req.headers["dp-end-user-id"] || endUser;');
+  const fixed = surgery("end-user-fixed", END_USER_LINE, '  if (endUser !== null) headers["dp-end-user-id"] = "everyone";');
+  const none = surgery("end-user-none", END_USER_LINE, "  void endUser;");
+  const ROWS = ["R7.end-user-forged", "R7.end-user-sign-in", "R7.end-user-distinct"];
+  const rows = (out) => ROWS.map((id) => (out.match(new RegExp(`^  (PASS|FAIL|SKIP|MANUAL|UNVERIFIED) ${id.replace(/\./g, "\\.")} `, "m")) || [])[1]);
+  let human = null;
+  const rounds = [
+    () => round("1124 reference", {
+      args: ["--only", "R7"],
+      verify: (code, out) => {
+        assert.equal(code, 1, "--only is a partial run");
+        assert.deepEqual(rows(out), ["PASS", "PASS", "PASS"]);
+        assert.match(out, /^PASS R7$/m);
+        assert.match(out, /^ {2}PASS R7\.closed-set /m);
+      },
+    }),
+    () => round("1124 forwarded browser header", {
+      source: forwarded,
+      args: ["--only", "R7"],
+      verify: (code, out) => {
+        assert.equal(code, 1);
+        assert.deepEqual(rows(out), ["FAIL", "FAIL", "FAIL"], "the browser's marker traveled, as the per-route id, the same for both people");
+        assert.match(out, /^ {2}FAIL R7\.end-user-forged the browser's DP-End-User-Id marker traveled upstream/m);
+        assert.match(out, /carried the browser's DP-End-User-Id, not the relay's own/);
+      },
+    }),
+    () => round("1124 one fixed id", {
+      source: fixed,
+      args: ["--only", "R7"],
+      verify: (code, out) => {
+        assert.equal(code, 1);
+        assert.deepEqual(rows(out), ["PASS", "PASS", "FAIL"], "only two people can show a fixed id is not the person's");
+        assert.match(out, /^FAIL R7$/m);
+        human = out;
+      },
+    }),
+    () => round("1124 one fixed id json", {
+      source: fixed,
+      args: ["--only", "R7", "--json"],
+      verify: (code, out, ctx) => {
+        assert.equal(code, 1);
+        const j = parseJson(ctx.stdout, "1124 one fixed id json");
+        assert.equal(j.exit_code, 1);
+        const r7 = j.rules.find((r) => r.rule === "R7");
+        assert.equal(r7.status, "FAIL");
+        assert.deepEqual(ROWS.map((id) => r7.subchecks.find((x) => x.id === id).status), ["PASS", "PASS", "FAIL"]);
+      },
+    }),
+    () => round("1124 no id at all", {
+      source: none,
+      args: ["--only", "R7"],
+      verify: (code, out) => {
+        assert.equal(code, 1);
+        assert.deepEqual(rows(out), ["PASS", "FAIL", "FAIL"]);
+        assert.match(out, /arrived with no DP-End-User-Id/);
+      },
+    }),
+    () => round("1124 missing input: one sign-in", {
+      secondSignIn: false,
+      args: ["--only", "R7"],
+      verify: (code, out) => {
+        assert.equal(code, 1);
+        assert.deepEqual(rows(out), ["PASS", "PASS", "SKIP"]);
+        assert.match(out, /^ {2}SKIP R7\.end-user-distinct one sign-in given: .*--second-sign-in-header/m);
+        assert.match(out, /R7\.end-user-distinct did not pass \(SKIP\) — a complete verdict requires it/);
+      },
+    }),
+    () => round("1124 scoped away from R7", {
+      args: ["--only", "R1"],
+      verify: (code, out) => {
+        assert.equal(code, 1);
+        assert.deepEqual(rows(out), ["SKIP", "SKIP", "SKIP"], "a run that never drove the exchange judges none of the rows");
+        assert.doesNotMatch(out, /R7\.end-user-\S+ (did not pass|never ran)/, "a scoped-out row is the partial run's, not a refusal of its own");
+      },
+    }),
+  ];
+  await pool(rounds, 4);
+  assert.ok(human, "the human fixed-id round ran");
+});
+
 test("C2 the matrix: every mandatory subcheck is owed its verdict and its pass", { timeout: 9 * 60 * 1000 }, async () => {
   const ids = [
     ["R1", "R1.config"], ["R1", "R1.parameters"], ["R1", "R1.abort"], ["R1", "R1.visualizations"],
     ["R6", "R6.headers"], ["R6", "R6.bodies"],
     ["R7", "R7.closed-set"],
+    ["R7", "R7.end-user-forged"], ["R7", "R7.end-user-sign-in"], ["R7", "R7.end-user-distinct"],
     ["R8", "R8.at-limit-declared"], ["R8", "R8.at-limit-chunked"],
     ["R9", "R9.redirect"], ["R9", "R9.no-headers"], ["R9", "R9.port-closed"],
     ["R10", "R10.non-stream-total"], ["R10", "R10.stream-idle"], ["R10", "R10.idle-reset"],
@@ -4298,6 +4393,12 @@ if (FULL) {
         assert.equal(j.rules.find((r) => r.rule === "R9").status, "SKIP", "R9.tls passes (both halves: bound handshakes and the driven refusal); the timer subproperty is unverified without the probe");
         assert.equal(j.rules.find((r) => r.rule === "R18").status, "PASS");
         assert.equal(j.rules.find((r) => r.rule === "S5").status, "PASS");
+        // #1124: the full identity profile — two test people, the end user's id judged on all four routes.
+        const r7 = j.rules.find((r) => r.rule === "R7");
+        assert.equal(r7.status, "PASS");
+        for (const id of ["R7.end-user-forged", "R7.end-user-sign-in", "R7.end-user-distinct"]) {
+          assert.equal(r7.subchecks.find((x) => x.id === id).status, "PASS", id);
+        }
       },
     });
   });

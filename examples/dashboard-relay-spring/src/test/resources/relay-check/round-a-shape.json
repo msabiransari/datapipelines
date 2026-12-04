@@ -84,6 +84,18 @@
     {
      "id": "R7.closed-set",
      "status": "PASS"
+    },
+    {
+     "id": "R7.end-user-forged",
+     "status": "PASS"
+    },
+    {
+     "id": "R7.end-user-sign-in",
+     "status": "PASS"
+    },
+    {
+     "id": "R7.end-user-distinct",
+     "status": "PASS"
     }
    ]
   },
