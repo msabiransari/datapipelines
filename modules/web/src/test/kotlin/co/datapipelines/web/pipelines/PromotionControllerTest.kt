@@ -210,6 +210,24 @@ class PromotionControllerTest {
         lookups shouldBe listOf("acme", "acme", "acme")
     }
 
+    /**
+     * #792 measurement B2 (receiver side) — the bytes of the route's answer to 500 rows whose written schema and table are
+     * each 64 characters long, on `lake_main` (so every row resolves and is answered `absent` WITH its `resolved`: the
+     * largest row the route writes), serialized by the module's JSON mapper inside the success envelope. Printed; no
+     * number is a gate.
+     */
+    @Test
+    fun `B2 - the route's answer to 500 rows of 64-character names`() {
+        val long = "n".repeat(NAME_LENGTH - 4)
+        val rows = List(500) { """{"datasource":"lake_main","written":{"schema":"s%03d$long","table":"t%03d$long"}}""".format(it, it) }
+
+        val answer = controller.lakeTableStates(lakeBody("acme", rows))
+
+        answer.data.rows.map { it.state }.distinct() shouldBe listOf("absent")
+        val bytes = StrictRequestBodies.MAPPER.writeValueAsBytes(answer).size
+        println("event=792.b2 side=receiver rows=500 name_chars=$NAME_LENGTH answer_bytes=$bytes")
+    }
+
     private fun lakeBody(
         workspace: String,
         rows: List<String>,
@@ -406,6 +424,9 @@ class PromotionControllerTest {
         /** One valid row of a LAKE datasource the fixture's workspace sees. */
         const val ROW = """{"datasource":"lake_main","written":{"catalog":null,"schema":"north","table":"events"}}"""
         const val RUN_ID = "5e0c9d1a-7b42-4c3e-8a6f-0d1e2f3a4b5c"
+
+        /** #792 B2 — the length of each long name. */
+        const val NAME_LENGTH = 64
         const val A_ID = "6a7b8c9d-0e1f-4a2b-9c3d-4e5f6a7b8c9d"
         const val B_ID = "1b2c3d4e-5f6a-4b7c-8d9e-0f1a2b3c4d5e"
     }

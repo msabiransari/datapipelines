@@ -8,7 +8,9 @@ import co.datapipelines.application.dependencies.StatementCeiling
 import co.datapipelines.application.endpoints.PublishedEndpointVersionRepository
 import co.datapipelines.auth.PromotionProperties
 import co.datapipelines.pipeline.PipelineErrorCodes
+import co.datapipelines.web.api.ApiException
 import com.sun.net.httpserver.HttpServer
+import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.assertions.withClue
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.types.shouldBeInstanceOf
@@ -354,6 +356,33 @@ class PromotionTargetClientCacheTest {
         press.reloadSawTwoMoreGets()
     }
 
+    /** #792 — the press the lake question REFUSES: the question's refusal, no run id, no push, and the cache cleared. */
+    @Test
+    fun `exit 7 - the lake question refuses the press - the cache is cleared`() {
+        val press = Press(lake = LAKE_ABSENT)
+        press.seed()
+
+        val refusal = shouldThrow<ApiException> { press.promote("acme/p") }
+
+        refusal.code shouldBe PipelineErrorCodes.Versioning.PROMOTION_LAKE_TABLE_UNAVAILABLE
+        press.assertNoRunNoPush()
+        press.reloadSawTwoMoreGets()
+    }
+
+    /** #792 — the press the lake question FAILS (an answer that is not this answer): that refusal, and the cache cleared. */
+    @Test
+    fun `exit 8 - the lake question fails - the cache is cleared`() {
+        val press = Press(lake = LAKE_FAILS)
+        press.seed()
+
+        val refusal = shouldThrow<ApiException> { press.promote("acme/p") }
+
+        refusal.code shouldBe PipelineErrorCodes.Versioning.PROMOTION_TARGET_UNREACHABLE
+        refusal.details["reason"] shouldBe "malformed_response"
+        press.assertNoRunNoPush()
+        press.reloadSawTwoMoreGets()
+    }
+
     /** One press of the real service through a real client, against [stepServer]; the source reads are mocks. */
     private inner class Press(
         private val inventoryFailsOnce: Boolean = false,
@@ -362,10 +391,12 @@ class PromotionTargetClientCacheTest {
         private val payloadThrows: Boolean = false,
         /** r9 §A — the `data` the stub's inventory answers with; null = the complete level-1 answer. */
         inventoryData: String? = null,
+        /** #792 — null: a target without the member; else how the stub answers the lake question. */
+        private val lake: String? = null,
     ) {
         private val workspace = java.util.UUID.randomUUID()
         private val pipelineId = java.util.UUID.randomUUID()
-        private val url = stepServer(pushStatus, inventoryData)
+        private val url = stepServer(pushStatus, inventoryData, lake)
         private var minted = 0
         private val client = client(url, ttlSeconds = 60)
         private var spent = false
@@ -423,6 +454,11 @@ class PromotionTargetClientCacheTest {
                         StatementCeiling.NONE,
                     ),
                 payloads = payloads,
+                // #792 — the real question over one index row of the pipeline, asked through the real client.
+                lakeTablesQuestion =
+                    lake?.let {
+                        PromotionLakeTablesQuestion({ listOf(LAKE_ROW) }, client::lakeTableStates)
+                    },
                 clock = clock,
                 runIds = {
                     spent = budgetSpent
@@ -498,6 +534,12 @@ class PromotionTargetClientCacheTest {
             pushes.get() shouldBe 0
         }
 
+        /** #792 — the press ended at the question: no run id minted, no push. */
+        fun assertNoRunNoPush() {
+            minted shouldBe 0
+            pushes.get() shouldBe 0
+        }
+
         /** The press's own GET (or its failed attempt) and the reload's: exactly two more. */
         fun reloadSawTwoMoreGets() {
             client.cachedInventory("acme")
@@ -513,8 +555,19 @@ class PromotionTargetClientCacheTest {
     private fun stepServer(
         pushStatus: Int,
         inventoryData: String? = null,
+        lake: String? = null,
     ): String {
         val started = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        // #792 — the lake question: every asked row echoed `absent`, or an answer that is not JSON.
+        started.createContext("/api/v1/promotion/lake-table-states") { exchange ->
+            val asked = MAPPER.readTree(exchange.requestBody.readAllBytes()).path("rows")
+            if (lake == LAKE_FAILS) {
+                reply(exchange, 200, "<html>proxy</html>")
+            } else {
+                val rows = asked.map { (it as com.fasterxml.jackson.databind.node.ObjectNode).deepCopy().put("state", "absent") }
+                reply(exchange, 200, """{"schema_version":1,"correlation_id":"c","data":{"rows":$rows}}""")
+            }
+        }
         started.createContext("/api/v1/promotion/inventory") { exchange ->
             inventoryGets.incrementAndGet()
             if (failNextInventory.getAndSet(false)) {
@@ -526,6 +579,7 @@ class PromotionTargetClientCacheTest {
                     exchange,
                     200,
                     """{"schema_version":1,"correlation_id":"c","data":{"deployment":"uat","authoring_enabled":false,""" +
+                        (if (lake != null) """"lake_table_states":true,""" else "") +
                         """"workspace":"acme","pipelines":[],"templates":[],"datasources":[],"promotion_steps":1,""" +
                         """"stored_releases":{"templates":[],"parameter_sets":[],"pipelines":[],"visualizations":[],"dashboards":[]}}}""",
                 )
@@ -654,6 +708,27 @@ class PromotionTargetClientCacheTest {
     }
 
     private companion object {
+        /** #792 — how the stub answers the lake question. */
+        const val LAKE_ABSENT = "absent"
+        const val LAKE_FAILS = "fails"
+
+        /** #792 — the pipeline's one index row: node `read` on `lake_main` reads `lk.events`. */
+        val LAKE_ROW =
+            co.datapipelines.application.lake.LakeTableReference(
+                ordinal = 0,
+                nodeId = "read",
+                selector = null,
+                templateId = "t/read.sql",
+                templateVersion = 1,
+                datasourceName = "lake_main",
+                writtenCatalog = null,
+                writtenSchema = "lk",
+                writtenTable = "events",
+                resolved = null,
+                timeTravel = false,
+                statementIndex = 0,
+            )
+
         val MAPPER =
             co.datapipelines.pipeline.PipelineJson
                 .objectMapper()

@@ -20,12 +20,14 @@ import io.kotest.matchers.string.shouldNotContain
 import org.junit.jupiter.api.Test
 import org.springframework.mock.web.MockHttpServletRequest
 import org.springframework.mock.web.MockHttpServletResponse
+import org.springframework.mock.web.MockHttpSession
 import org.springframework.mock.web.MockServletContext
 import org.thymeleaf.context.WebContext
 import org.thymeleaf.spring6.SpringTemplateEngine
 import org.thymeleaf.templateresolver.ClassLoaderTemplateResolver
 import org.thymeleaf.web.servlet.JakartaServletWebApplication
 import java.time.Duration
+import java.util.UUID
 
 /**
  * The promotion page's parameter-set rows (#313, ui-screens §4.17) — Thymeleaf, no Spring
@@ -36,6 +38,7 @@ import java.time.Duration
  * its dialog's render test); the role question it answers is the same one — the sets table
  * rides the SAME guard as the pipelines table, and the reader gets the rows with no control.
  */
+@Suppress("LargeClass") // one page's render cases; #792's refused-block lines sit beside #523's they extend
 class PromotionSetsRenderTest {
     /**
      * #313 — the page's parameter-set rows (the record's §8.3). A promoter gets
@@ -225,6 +228,150 @@ class PromotionSetsRenderTest {
         rendered shouldContain "This deployment’s log lists 50 of them (pipeline.promotion.lake_warnings)."
         rendered shouldNotContain "ds-toast-success"
     }
+
+    // ------------------------------------------------------------------ #792: the lake lines of a refused press
+
+    @Test
+    fun `792 - two lake offenders - two marked lines with their exact texts, in order`() {
+        val offenders = listOf(lake("lake_main", "north.trips", "absent"), lake("lake_file", "orders", "unresolved"))
+        val rendered = render { promotionModel(result = lakeRefusal(offenders)) }
+
+        LAKE_LINE.findAll(rendered).map { it.groupValues[1] }.toList() shouldBe
+            listOf("lake_main: north.trips (absent)", "lake_file: orders (unresolved)")
+        rendered shouldContain "pipeline acme/p: pipeline.promotion.lake_table_unavailable"
+    }
+
+    @Test
+    fun `792 - 51 and 501 lake offenders - every line written, the last with its own text, and the total`() {
+        listOf(51, 501).forEach { n ->
+            withClue("$n offenders") {
+                val rendered = render { promotionModel(result = lakeRefusal((1..n).map { lake("lake_main", "lk.t$it", "absent") })) }
+
+                val lines = LAKE_LINE.findAll(rendered).map { it.groupValues[1] }.toList()
+                lines.size shouldBe n
+                lines.last() shouldBe "lake_main: lk.t$n (absent)"
+                rendered shouldContain "$n</span> in all."
+            }
+        }
+    }
+
+    @Test
+    fun `792 - a table name holding markup is shown as text, and two equal lines are two`() {
+        val name = "<b>north</b>.a&b"
+        val twice = listOf(lake("lake_main", name, "absent"), lake("lake_main", name, "absent"))
+        val rendered = render { promotionModel(result = lakeRefusal(twice)) }
+
+        rendered shouldContain "lake_main: &lt;b&gt;north&lt;/b&gt;.a&amp;b (absent)"
+        rendered shouldNotContain "<b>north</b>"
+        LAKE_LINE.findAll(rendered).count() shouldBe 2
+    }
+
+    @Test
+    fun `792 - a refusal of another category has no lake line, and a lake offender without a state has its base line only`() {
+        val other =
+            render {
+                promotionModel(
+                    result =
+                        PromotionResultView.of(
+                            PromotionRunFlash.Content.Refusal(
+                                "pipeline.promotion.missing_datasources",
+                                "missing",
+                                mapOf(
+                                    "total" to 1,
+                                    "offenders" to
+                                        listOf(
+                                            mapOf(
+                                                "category" to "missing_datasources",
+                                                "family" to "pipeline",
+                                                "name" to "acme/a",
+                                                "code" to "pipeline.promotion.missing_datasources",
+                                                "details" to mapOf("datasource" to "pg", "table" to "t", "state" to "absent"),
+                                            ),
+                                        ),
+                                ),
+                            ),
+                        ),
+                )
+            }
+        val stateless =
+            lake("lake_main", "north.trips", "absent") + ("details" to mapOf("datasource" to "lake_main", "table" to "north.trips"))
+        val partial = render { promotionModel(result = lakeRefusal(listOf(stateless))) }
+
+        other shouldNotContain "data-promotion-lake-table"
+        other shouldContain "<li>pipeline acme/a: pipeline.promotion.missing_datasources</li>"
+        partial shouldNotContain "data-promotion-lake-table"
+        partial shouldContain "<li>pipeline acme/p: pipeline.promotion.lake_table_unavailable</li>"
+    }
+
+    @Test
+    fun `792 - a relayed refusal's markup is text, the lake toast is #791's sentence, a code without a sentence shows its message`() {
+        val relayed =
+            render {
+                promotionModel(
+                    result =
+                        PromotionResultView.of(
+                            PromotionRunFlash.Content.Refusal(
+                                "workspace.not_found",
+                                "The promotion target refused: Workspace '<i>w</i>' not found.",
+                                mapOf("target" to "https://prod.example", "target_status" to 404),
+                            ),
+                        ),
+                )
+            }
+        val lakeView = lakeRefusal(listOf(lake("lake_main", "north.trips", "absent")))
+        val tooLarge = PromotionResultView.of(PromotionRunFlash.Content.Refusal("request.body_too_large", "too large for prod", emptyMap()))
+
+        relayed shouldContain "The promotion target refused: Workspace &#39;&lt;i&gt;w&lt;/i&gt;&#39; not found."
+        relayed shouldNotContain "<i>w</i>"
+        lakeView.toast.message shouldBe LAKE_SENTENCE
+        render { promotionModel(result = lakeView) } shouldContain LAKE_SENTENCE
+        tooLarge.toast.message shouldBe "too large for prod"
+    }
+
+    /** The REAL holder: a refusal of 501 lake offenders is held and taken back whole, the last equal to the one sent. */
+    @Test
+    fun `792 - the holder keeps a refusal of 501 lake offenders whole`() {
+        val flash = PromotionRunFlash()
+        val session = MockHttpSession()
+        val actor = UUID.randomUUID()
+        val workspace = UUID.randomUUID()
+        val offenders = (1..501).map { lake("lake_main", "lk.t$it", "absent") }
+        val content = PromotionRunFlash.Content.Refusal(LAKE_CODE, "lake", mapOf("total" to 501, "listed" to 501, "offenders" to offenders))
+
+        val token = flash.hold(session, actor, workspace, content)
+        val taken = flash.take(session, token, actor, workspace)?.content as PromotionRunFlash.Content.Refusal
+
+        @Suppress("UNCHECKED_CAST")
+        val back = taken.details["offenders"] as List<Map<String, Any?>>
+        back.size shouldBe 501
+        back.last() shouldBe offenders.last()
+    }
+
+    /** A held lake refusal of [offenders], `total` and `listed` their count. */
+    private fun lakeRefusal(offenders: List<Map<String, Any?>>): PromotionResultView =
+        PromotionResultView.of(
+            PromotionRunFlash.Content.Refusal(
+                LAKE_CODE,
+                "The plan reads ${offenders.size} lake table name(s) the target cannot serve.",
+                mapOf("total" to offenders.size, "listed" to offenders.size, "offenders" to offenders),
+            ),
+        )
+
+    /** One lake offender of `acme/p` v3, in #523's member order. */
+    private fun lake(
+        datasource: String,
+        table: String,
+        state: String,
+    ): Map<String, Any?> =
+        linkedMapOf(
+            "category" to "lake_table_unavailable",
+            "code" to LAKE_CODE,
+            "family" to "pipeline",
+            "id" to "0b9f6c1e-5a52-4d0e-9a57-3c1f2e8d7a10",
+            "name" to "acme/p",
+            "version" to 3,
+            "details" to linkedMapOf("datasource" to datasource, "table" to table, "state" to state, "node_id" to "read"),
+        )
 
     // ------------------------------------------------------------------ level 2: the APIs
 
@@ -581,6 +728,14 @@ class PromotionSetsRenderTest {
         }
 
     private companion object {
+        /** #792 — the marked line's text. */
+        val LAKE_LINE = Regex("""<span data-promotion-lake-table>([^<]*)</span>""")
+        const val LAKE_CODE = "pipeline.promotion.lake_table_unavailable"
+        const val LAKE_SENTENCE =
+            "The target cannot serve a lake table these objects read: the table is not registered there, or its name is written " +
+                "without a namespace and cannot be resolved there. Register the table on the target, or release a version that " +
+                "writes the namespace."
+
         val COMMENT = Regex("<!--.*?-->", RegexOption.DOT_MATCHES_ALL)
 
         /** One key sentence element: its case and its WHOLE text. */

@@ -19,6 +19,7 @@ import com.fasterxml.jackson.annotation.JsonSetter
 import com.fasterxml.jackson.annotation.Nulls
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.node.ObjectNode
+import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.assertions.withClue
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
@@ -625,6 +626,63 @@ class PromotionWireVersionsTest {
 
         decoded shouldBe InventoryBefore792.EXPECTED
         InventoryBefore792.nestedLists(decoded).forEach { (path, list) -> withClue(path) { list.isNullOrEmpty() shouldBe false } }
+    }
+
+    /** #792 pair (a) — a sender of this version reads the base's target: it reads, the member is absent, it cannot answer. */
+    @Test
+    fun `792 pair a - this Inventory reads the base's output, the member is absent and it cannot answer`() {
+        val read = mapper.readValue(InventoryBefore792.frozenFile(), PromotionWire.Inventory::class.java)
+
+        read.lakeTableStates shouldBe null
+        read.canAnswerLakeTableStates() shouldBe false
+        mapper.readTree(InventoryBefore792.frozenFile()).has("lake_table_states") shouldBe false
+    }
+
+    /**
+     * #792 pair (b) — a sender of the base reads this version's target: the frozen reader over THIS lane's real output for
+     * the same fixture decodes to the expected value, member for member, every nested list non-empty; and over the frozen
+     * file to the same value. Decoded values are compared, never two JSON trees.
+     */
+    @Test
+    fun `792 pair b - the base's reader decodes this version's output to the expected value, nested lists included`() {
+        val current = InventoryBefore792.bytes()
+        mapper.readTree(current).path("lake_table_states").booleanValue() shouldBe true
+
+        val decoded = mapper.readValue(current, Before792Inventory::class.java)
+
+        decoded shouldBe InventoryBefore792.EXPECTED
+        InventoryBefore792.nestedLists(decoded).forEach { (path, list) -> withClue(path) { list.isNullOrEmpty() shouldBe false } }
+        mapper.readValue(InventoryBefore792.frozenFile(), Before792Inventory::class.java) shouldBe decoded
+    }
+
+    /** #792 pair (c) — both of this version: this Inventory over this lane's real output can answer. */
+    @Test
+    fun `792 pair c - this Inventory over this version's output can answer`() {
+        mapper.readValue(InventoryBefore792.bytes(), PromotionWire.Inventory::class.java).canAnswerLakeTableStates() shouldBe true
+    }
+
+    /**
+     * #792 RED twins — the member as a STRING is refused by the strict reader the client reads an inventory with
+     * ([co.datapipelines.pipeline.PipelineJson], coercion of scalars off: `treeToValue` on the envelope's `data`), as a
+     * string `promotion_steps` is; `false` and `null` read and cannot answer.
+     */
+    @Test
+    fun `792 red twins - a string member is refused by the client's reader, false and null cannot answer`() {
+        val current = mapper.readTree(InventoryBefore792.bytes()) as com.fasterxml.jackson.databind.node.ObjectNode
+
+        val asString = current.deepCopy().put("lake_table_states", "true")
+        val stepsAsString = current.deepCopy().put("promotion_steps", "2")
+        listOf(asString, stepsAsString).forEach { document ->
+            withClue(document.toString().take(80)) {
+                shouldThrow<com.fasterxml.jackson.databind.exc.MismatchedInputException> {
+                    mapper.treeToValue(document, PromotionWire.Inventory::class.java)
+                }
+            }
+        }
+        mapper.treeToValue(current.deepCopy().put("lake_table_states", false), PromotionWire.Inventory::class.java)
+            .canAnswerLakeTableStates() shouldBe false
+        mapper.treeToValue(current.deepCopy().putNull("lake_table_states"), PromotionWire.Inventory::class.java)
+            .canAnswerLakeTableStates() shouldBe false
     }
 
     // ---- frozen copies of level 2's base (c46bd9563): the level-1 wire, annotations and all -------------------------

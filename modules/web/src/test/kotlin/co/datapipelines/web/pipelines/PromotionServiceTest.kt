@@ -774,6 +774,443 @@ class PromotionServiceTest {
         }
     }
 
+    // ---- #792 §C: the lake question inside the press ----------------------------------------------------------------
+
+    /** The press's ordered trace, written by the fakes and by an appender on the service's logger. */
+    private val trace = mutableListOf<String>()
+    private val otherId: UUID = UUID.randomUUID()
+
+    /** A target that says it can answer, recorded in the trace. */
+    private fun lakeInventory(clockAdvance: () -> Unit = {}) {
+        every { client.targetBaseUrl } returns "https://uat.example"
+        every { client.invalidate("acme") } returns Unit
+        every { client.inventory("acme") } answers {
+            trace += "inventory"
+            clockAdvance()
+            inventoryAnswer().copy(lakeTableStates = true)
+        }
+    }
+
+    /** Two released pipelines `acme/p` and `acme/q`, a plan of two steps; each push recorded and answered applied. */
+    private fun twoPipelines(pushAdvance: (Int) -> Duration = { Duration.ZERO }, clock: MutableClock? = null) {
+        projection(
+            StoredReleaseRow(pipelineId.toString(), "acme/p", "P", 1, "h1", StoredReleaseRow.POINTER_RELEASE, 1),
+            StoredReleaseRow(otherId.toString(), "acme/q", "Q", 1, "h2", StoredReleaseRow.POINTER_RELEASE, 1),
+        )
+        every { pipelines.findReleasedVersions(workspace, pipelineId, any()) } returns listOf(StoredReleaseVersion(1, "h1", "acme/p"))
+        every { pipelines.findReleasedVersions(workspace, otherId, any()) } returns listOf(StoredReleaseVersion(1, "h2", "acme/q"))
+        every { walk.snapshot(any(), actor, any()) } returns snapshotOfOneReleasedPipeline()
+        every { payloads.entryOf(workspace, FamilyKey.PIPELINE, any()) } answers {
+            val release = thirdArg<PlannedRelease>()
+            JsonNodeFactory.instance
+                .objectNode()
+                .put("id", release.id)
+                .put("version", release.version)
+        }
+        var pushes = 0
+        every { client.push(any()) } answers {
+            val batch = firstArg<PromotionWire.Batch>()
+            pushStarts += clock?.instant()
+            trace += "push:${batch.runId}"
+            clock?.advance(pushAdvance(pushes++))
+            pushEnds += clock?.instant()
+            // One object per step; a step may carry several of its releases (the slow gather's plan carries two).
+            val id = batch.pipelines.first().path("id").asText()
+            val outcomes = batch.pipelines.map { PromotionWire.AppliedOutcome(it.path("version").asInt(), "added") }
+            PromotionTargetClient.Pushed.Applied(
+                PromotionWire.Applied(
+                    workspace = "acme",
+                    sourceEnv = "dev",
+                    templates = 0,
+                    pipelines = batch.pipelines.size,
+                    objects = listOf(PromotionWire.AppliedObject("pipeline", id, true, 1, outcomes)),
+                ),
+            )
+        }
+    }
+
+    private val pushStarts = mutableListOf<Instant?>()
+    private val pushEnds = mutableListOf<Instant?>()
+
+    /** The service with [question], a counting run-id function, a spied real runner and a trace of the planner's progress. */
+    private fun lakeService(
+        question: PromotionLakeTablesQuestion?,
+        clock: java.time.Clock = java.time.Clock.systemUTC(),
+        budgetSeconds: Int = PromotionProperties.DEFAULT_RUN_BUDGET_SECONDS,
+        runIdAt: MutableList<Instant> = mutableListOf(),
+    ): Pair<PromotionService, PromotionRunner> {
+        val runner = io.mockk.spyk(PromotionRunner())
+        every { runner.run(any(), any(), any(), any()) } answers {
+            trace += "runner"
+            callOriginal()
+        }
+        val service =
+            PromotionService(
+                client = client,
+                promotionProperties =
+                    PromotionProperties(
+                        target = PromotionProperties.Target("https://uat.example", "dpk_x.y"),
+                        runBudgetSeconds = budgetSeconds,
+                    ),
+                deploymentName = "dev",
+                views = views,
+                sourceReads =
+                    PromotionSourceReads(stored, walk, pipelines, templates, sets, visualizations, dashboards, StatementCeiling.NONE),
+                payloads = payloads,
+                lakeTablesQuestion = question,
+                clock = clock,
+                runner = runner,
+                planningObserver = { _, _ -> if (trace.lastOrNull() != "planner") trace += "planner" },
+                runIds = {
+                    trace += "runId"
+                    runIdAt += clock.instant()
+                    "run-1"
+                },
+            )
+        return service to runner
+    }
+
+    /** A fake question: recorded in the trace, then [outcome] (null passes). */
+    private fun fakeQuestion(outcome: ApiException? = null): PromotionLakeTablesQuestion =
+        mockk {
+            every { refuseUnavailable(any(), any(), any(), any()) } answers {
+                trace += "question"
+                outcome?.let { throw it }
+            }
+        }
+
+    /** Presses `acme/p` and `acme/q` through [service], the plan-ready lines written into the trace as they are logged. */
+    private fun lakePress(
+        service: PromotionService,
+        lensed: Boolean = false,
+        names: List<String> = listOf("acme/p", "acme/q"),
+    ): Result<PromotionRun> {
+        val logger = org.slf4j.LoggerFactory.getLogger(PromotionService::class.java) as ch.qos.logback.classic.Logger
+        val appender =
+            object : ch.qos.logback.core.AppenderBase<ch.qos.logback.classic.spi.ILoggingEvent>() {
+                override fun append(event: ch.qos.logback.classic.spi.ILoggingEvent) {
+                    if (event.formattedMessage.startsWith("event=pipeline.promotion.plan_ready")) {
+                        trace += "plan_ready:" + event.formattedMessage.substringAfter("run_id=").substringBefore(' ')
+                    }
+                }
+            }
+        appender.start()
+        logger.addAppender(appender)
+        return try {
+            runCatching {
+                service.promote(workspace, "acme", actor, lensed, emptyList(), emptyList(), names, emptyList(), emptyList(), emptyList())
+            }
+        } finally {
+            logger.detachAppender(appender)
+        }
+    }
+
+    @Test
+    fun `792 - a press the question lets through - inventory, planner, question, run id, plan ready, runner, in that order`() {
+        lakeInventory()
+        twoPipelines()
+        val (service, _) = lakeService(fakeQuestion())
+
+        val run = lakePress(service).getOrThrow()
+
+        run.state shouldBe PromotionRun.STATE_COMPLETED
+        trace shouldContainExactly
+            listOf("inventory", "planner", "question", "runId", "plan_ready:run-1", "runner", "push:run-1", "push:run-1")
+        verify(exactly = 1) { client.invalidate("acme") }
+    }
+
+    @Test
+    fun `792 - a press the question refuses or fails ends there - no run id, no plan ready, no run, no push, the cache cleared`() {
+        val refused = ApiException(PipelineErrorCodes.Versioning.PROMOTION_LAKE_TABLE_UNAVAILABLE, "lake", mapOf("total" to 1))
+        val failed = ApiException(PipelineErrorCodes.Versioning.PROMOTION_TARGET_UNREACHABLE, "down", mapOf("reason" to "IOException"))
+        listOf(refused, failed).forEach { outcome ->
+            withClue(outcome.code) {
+                trace.clear()
+                clearMocks(client)
+                lakeInventory()
+                twoPipelines()
+                val (service, runner) = lakeService(fakeQuestion(outcome))
+
+                lakePress(service).exceptionOrNull() shouldBe outcome
+
+                trace shouldContainExactly listOf("inventory", "planner", "question")
+                verify(exactly = 0) { runner.run(any(), any(), any(), any()) }
+                verify(exactly = 0) { client.push(any()) }
+                verify(exactly = 1) { client.invalidate("acme") }
+            }
+        }
+    }
+
+    /**
+     * Record A27 — the REAL question over a plan of 501 names: the first request answers one row `absent`, the SECOND
+     * fails. Once per distinct `details` map the client makes of A27's five failures; the refusal `promote` throws carries
+     * exactly that map — nothing dropped, nothing added (no `offenders`, no `total`).
+     */
+    @Test
+    fun `792 - the real question's second request fails after a finding - that refusal whole, no run id, no push`() {
+        val maps =
+            listOf(
+                mapOf("target" to "https://uat.example", "reason" to "HttpTimeoutException"),
+                mapOf("target" to "https://uat.example", "reason" to "IOException"),
+                mapOf("target" to "https://uat.example", "target_status" to 200, "reason" to "malformed_response"),
+            )
+        maps.forEach { details ->
+            withClue(details) {
+                trace.clear()
+                clearMocks(client)
+                lakeInventory()
+                twoPipelines()
+                var calls = 0
+                val question =
+                    PromotionLakeTablesQuestion(
+                        { version ->
+                            if (version.entityId == pipelineId) (0 until 501).map { lakeReferenceAt(it, "t$it") } else emptyList()
+                        },
+                        { _, rows ->
+                            calls++
+                            if (calls == 2) throw ApiException(PipelineErrorCodes.Versioning.PROMOTION_TARGET_UNREACHABLE, "down", details)
+                            PromotionWire.LakeTableStatesAnswer(
+                                rows.mapIndexed { i, row ->
+                                    val state = if (i == 0) "absent" else "available"
+                                    PromotionWire.LakeTableStatesAnswerRow(row.datasource, row.written, state)
+                                },
+                            )
+                        },
+                    )
+                val (service, runner) = lakeService(question)
+
+                val thrown = lakePress(service).exceptionOrNull() as ApiException
+
+                thrown.code shouldBe PipelineErrorCodes.Versioning.PROMOTION_TARGET_UNREACHABLE
+                withClue("the refusal's details are the client's map, whole") { thrown.details shouldBe details }
+                calls shouldBe 2
+                trace.count { it == "runId" } shouldBe 0
+                trace.count { it.startsWith("plan_ready") } shouldBe 0
+                verify(exactly = 0) { runner.run(any(), any(), any(), any()) }
+                verify(exactly = 0) { client.push(any()) }
+            }
+        }
+    }
+
+    /** Record A27 — a selection R4.1 to R4.4 refuse is that refusal, unchanged, and the question is never asked. */
+    @Test
+    fun `792 - R4-1 to R4-4 refuse before the question - zero questions and zero run ids`() {
+        val question = fakeQuestion()
+        val posture = { inventory: PromotionWire.Inventory ->
+            every { client.inventory("acme") } answers {
+                trace += "inventory"
+                inventory
+            }
+        }
+        val cases =
+            listOf<Pair<String, () -> ApiException?>>(
+                "R4.1 authoring on" to {
+                    lakeInventory()
+                    posture(inventoryAnswer().copy(authoringEnabled = true, lakeTableStates = true))
+                    lakePress(lakeService(question).first).exceptionOrNull() as? ApiException
+                },
+                "R4.2 lensed hidden name" to {
+                    lakeInventory()
+                    projection(StoredReleaseRow(pipelineId.toString(), "acme/p", "P", 1, "h1", StoredReleaseRow.POINTER_RELEASE, 1))
+                    lakePress(lakeService(question).first, lensed = true, names = listOf("acme/hidden")).exceptionOrNull() as? ApiException
+                },
+                "R4.3 deadline passed" to {
+                    val clock = MutableClock(Instant.parse("2026-12-02T00:00:00Z"))
+                    lakeInventory()
+                    twoPipelines()
+                    every { walk.snapshot(any(), actor, any()) } answers {
+                        clock.advance(PAST_THE_DEADLINE)
+                        snapshotOfOneReleasedPipeline()
+                    }
+                    lakePress(lakeService(question, clock).first).exceptionOrNull() as? ApiException
+                },
+                "R4.4 a draft root" to {
+                    lakeInventory()
+                    twoPipelines()
+                    every { walk.snapshot(any(), actor, any()) } returns snapshotOfOneReleasedPipeline(Lifecycle.DRAFT)
+                    lakePress(lakeService(question).first).exceptionOrNull() as? ApiException
+                },
+            )
+        val codes =
+            cases.map { (name, press) ->
+                trace.clear()
+                clearMocks(client, pipelines, templates, sets, visualizations, dashboards, walk, payloads)
+                every { endpointVersions.findStoredReleases(any(), any()) } returns emptyList()
+                val refusal = checkNotNull(press()) { "$name was not refused" }
+                println("event=792.r4_before_question case=\"$name\" code=${refusal.code} offenders=${refusal.details["offenders"]}")
+                withClue(name) {
+                    trace.count { it == "question" } shouldBe 0
+                    trace.count { it == "runId" } shouldBe 0
+                }
+                name to refusal
+            }
+
+        codes.toMap().getValue("R4.1 authoring on").code shouldBe PipelineErrorCodes.Versioning.PROMOTION_TARGET_IS_AUTHORING
+        @Suppress("UNCHECKED_CAST")
+        val hidden = codes.toMap().getValue("R4.2 lensed hidden name").details["offenders"] as List<Map<String, Any?>>
+        hidden.single().filterKeys { it in setOf("category", "code", "family", "name") } shouldBe
+            mapOf("category" to "absent", "code" to "pipeline.execution.not_found", "family" to "pipeline", "name" to "acme/hidden")
+        codes.toMap().getValue("R4.3 deadline passed").code shouldBe PipelineErrorCodes.Versioning.PROMOTION_PLAN_LIMIT_EXCEEDED
+        @Suppress("UNCHECKED_CAST")
+        (codes.toMap().getValue("R4.4 a draft root").details["offenders"] as List<Map<String, Any?>>).first()["category"] shouldBe
+            "not_released"
+    }
+
+    /** Record A27 / R11 — THE QUESTION'S TIME IS NOT THE RUN'S: a question longer than the budget, then the first push. */
+    @Test
+    fun `792 time - the question's time is not the run's - the first push runs after a question longer than the budget`() {
+        val clock = MutableClock(START)
+        lakeInventory()
+        twoPipelines(clock = clock)
+        val slowQuestion: PromotionLakeTablesQuestion =
+            mockk {
+                every { refuseUnavailable(any(), any(), any(), any()) } answers { clock.advance(Duration.ofSeconds(BUDGET + 1L)) }
+            }
+        val runIdAt = mutableListOf<Instant>()
+
+        val run = lakePress(lakeService(slowQuestion, clock, BUDGET, runIdAt).first).getOrThrow()
+
+        withClue("a push was recorded") { (pushStarts.size >= 1) shouldBe true }
+        runIdAt.single() shouldBe START.plusSeconds(BUDGET + 1L)
+        pushStarts.first() shouldBe runIdAt.single()
+        run.state shouldBe PromotionRun.STATE_COMPLETED
+    }
+
+    /** ITS CONTROL: the first push outlasts the budget → exactly one push, paused with one step remaining (#523's budget). */
+    @Test
+    fun `792 time - its control - a first push longer than the budget pauses the run with one step remaining`() {
+        val clock = MutableClock(START)
+        lakeInventory()
+        twoPipelines(pushAdvance = { Duration.ofSeconds(BUDGET + 1L) }, clock = clock)
+
+        val run = lakePress(lakeService(fakeQuestion(), clock, BUDGET).first).getOrThrow()
+
+        withClue("a push was recorded") { (pushStarts.size >= 1) shouldBe true }
+        pushStarts.size shouldBe 1
+        run.state shouldBe PromotionRun.STATE_PAUSED
+        run.notAttempted.size shouldBe 1
+    }
+
+    /**
+     * JUST INSIDE, TWICE: the REAL question's request takes W − 1 s and answers `available`; the budget opens at the
+     * answer; the first push takes B − 1 s, the second starts just inside the budget and takes W − 1 s — never cut. The
+     * press is COMPLETED, its elapsed time (W − 1) + (B − 1) + (W − 1), inside R11's sum for this fixture.
+     */
+    @Test
+    fun `792 time - just inside, twice - the question then a push begun just inside the budget, completed`() {
+        val clock = MutableClock(START)
+        val wait = REQUEST_WAIT_SECONDS
+        lakeInventory()
+        twoPipelines(pushAdvance = { if (it == 0) Duration.ofSeconds(BUDGET - 1L) else Duration.ofSeconds(wait - 1L) }, clock = clock)
+        val asked = mutableListOf<Instant>()
+        val answered = mutableListOf<Instant>()
+        val question =
+            PromotionLakeTablesQuestion(
+                { version -> if (version.entityId == pipelineId) listOf(lakeReferenceAt(0, "events")) else emptyList() },
+                { _, rows ->
+                    asked += clock.instant()
+                    clock.advance(Duration.ofSeconds(wait - 1L))
+                    answered += clock.instant()
+                    PromotionWire.LakeTableStatesAnswer(
+                        rows.map {
+                            val events = PromotionWire.LakeIdentity(listOf("lk"), "events")
+                            PromotionWire.LakeTableStatesAnswerRow(it.datasource, it.written, "available", events)
+                        },
+                    )
+                },
+            )
+        val runIdAt = mutableListOf<Instant>()
+
+        val run = lakePress(lakeService(question, clock, BUDGET, runIdAt).first).getOrThrow()
+
+        withClue("a push was recorded") { (pushStarts.size >= 1) shouldBe true }
+        Duration.between(asked.single(), answered.single()) shouldBe Duration.ofSeconds(wait - 1L)
+        runIdAt.single() shouldBe answered.single()
+        pushStarts[0] shouldBe answered.single()
+        Duration.between(pushStarts[0], pushStarts[1]) shouldBe Duration.ofSeconds(BUDGET - 1L)
+        Duration.between(pushStarts[1], pushEnds[1]) shouldBe Duration.ofSeconds(wait - 1L)
+        run.state shouldBe PromotionRun.STATE_COMPLETED
+        run.applied.size shouldBe 2
+        run.notAttempted.size shouldBe 0
+        val elapsed = Duration.between(START, clock.instant())
+        elapsed shouldBe Duration.ofSeconds((wait - 1L) + (BUDGET - 1L) + (wait - 1L))
+        // R11's sum for this fixture: the inventory read's waits, the planning deadline, ONE request's waits, B, one push's waits.
+        val oneRequest = Duration.ofSeconds(CONNECT_WAIT_SECONDS + wait)
+        val r11 =
+            oneRequest + Duration.ofSeconds(PromotionProperties.DEFAULT_PLAN_DEADLINE_SECONDS.toLong()) + oneRequest +
+                Duration.ofSeconds(BUDGET.toLong()) + oneRequest
+        println("event=792.just_inside elapsed_s=${elapsed.seconds} r11_sum_s=${r11.seconds}")
+        (elapsed <= r11) shouldBe true
+    }
+
+    /**
+     * A SLOW, EMPTY GATHER: the REAL question, a target that can answer, two pipeline steps of four planned releases in
+     * all; each index read takes d and returns no row (4 × d > B). The index is read four times in plan order, no question
+     * is asked, the budget opens after the gather, and the second step still starts just inside it.
+     */
+    @Test
+    fun `792 time - a slow, empty gather - four reads in plan order, no request, the budget opens after it`() {
+        val clock = MutableClock(START)
+        lakeInventory()
+        twoPipelines(pushAdvance = { if (it == 0) Duration.ofSeconds(BUDGET - 1L) else Duration.ZERO }, clock = clock)
+        every { pipelines.findReleasedVersions(workspace, pipelineId, any()) } returns
+            listOf(StoredReleaseVersion(1, "h1", "acme/p"), StoredReleaseVersion(2, "h1b", "acme/p"))
+        every { pipelines.findReleasedVersions(workspace, otherId, any()) } returns
+            listOf(StoredReleaseVersion(1, "h2", "acme/q"), StoredReleaseVersion(2, "h2b", "acme/q"))
+        projection(
+            StoredReleaseRow(pipelineId.toString(), "acme/p", "P", 2, "h1b", StoredReleaseRow.POINTER_RELEASE, 2),
+            StoredReleaseRow(otherId.toString(), "acme/q", "Q", 2, "h2b", StoredReleaseRow.POINTER_RELEASE, 2),
+        )
+        val reads = mutableListOf<co.datapipelines.application.lake.ScannedVersion>()
+        var questions = 0
+        val question =
+            PromotionLakeTablesQuestion(
+                { version ->
+                    reads += version
+                    clock.advance(Duration.ofSeconds(GATHER_READ_SECONDS))
+                    emptyList()
+                },
+                { _, _ ->
+                    questions++
+                    PromotionWire.LakeTableStatesAnswer(emptyList())
+                },
+            )
+        val runIdAt = mutableListOf<Instant>()
+
+        val run = lakePress(lakeService(question, clock, BUDGET, runIdAt).first).getOrThrow()
+
+        withClue("a push was recorded") { (pushStarts.size >= 1) shouldBe true }
+        println("event=792.slow_gather reads=${reads.map { it.entityId to it.version }} state=${run.state}")
+        reads.size shouldBe 4
+        reads.map { it.entityId to it.version } shouldBe
+            run.plan.steps.flatMap { step -> step.releases.map { UUID.fromString(it.id) to it.version } }
+        questions shouldBe 0
+        verify(exactly = 1) { client.inventory("acme") }
+        runIdAt.single() shouldBe START.plusSeconds(4 * GATHER_READ_SECONDS)
+        pushStarts[0] shouldBe runIdAt.single()
+        pushStarts.size shouldBe 2
+        Duration.between(START, clock.instant()) shouldBe Duration.ofSeconds(4 * GATHER_READ_SECONDS + (BUDGET - 1L))
+    }
+
+    /** One index row of `acme/p`'s node `n<ordinal>` reading `lk.<table>` on `lake_main`. */
+    private fun lakeReferenceAt(
+        ordinal: Int,
+        table: String,
+    ) = co.datapipelines.application.lake.LakeTableReference(
+        ordinal = ordinal,
+        nodeId = "n$ordinal",
+        selector = null,
+        templateId = "t/read.sql",
+        templateVersion = 1,
+        datasourceName = "lake_main",
+        writtenCatalog = null,
+        writtenSchema = "lk",
+        writtenTable = table,
+        resolved = null,
+        timeTravel = false,
+        statementIndex = 0,
+    )
+
     private fun deadlinePress(
         clock: java.time.Clock,
         name: String,
@@ -904,13 +1341,13 @@ class PromotionServiceTest {
         override fun instant(): Instant = now
     }
 
-    private fun snapshotOfOneReleasedPipeline(): GraphSnapshot {
+    private fun snapshotOfOneReleasedPipeline(rootLifecycle: Lifecycle = Lifecycle.RELEASED): GraphSnapshot {
         val root =
             mockk<Node>(relaxed = true) {
                 every { nodeId } returns "n1"
                 every { family } returns FamilyKey.PIPELINE
                 every { resolution } returns Resolution.RESOLVED
-                every { lifecycle } returns Lifecycle.RELEASED
+                every { lifecycle } returns rootLifecycle
             }
         return mockk(relaxed = true) {
             every { roots } returns listOf("n1")
@@ -926,6 +1363,13 @@ class PromotionServiceTest {
         val NOT_NEWER_ID = UUID.randomUUID().toString()
         const val SLOW_INVENTORY_SECONDS = 100L
         const val SLOW_WALK_SECONDS = 15L
+
+        /** #792's time cases: the press's start, the run budget B, the client's waits (W = the request wait) and d. */
+        val START: Instant = Instant.parse("2026-12-04T00:00:00Z")
+        const val BUDGET = 30
+        const val REQUEST_WAIT_SECONDS = 120L
+        const val CONNECT_WAIT_SECONDS = 10L
+        const val GATHER_READ_SECONDS = 10L
 
         /** Past any configured planning deadline. */
         val PAST_THE_DEADLINE: Duration = Duration.ofHours(1)

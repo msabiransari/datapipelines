@@ -99,7 +99,7 @@ class StrictBodyReadersTest {
     fun clearContext() = SecurityContextHolder.clearContext()
 
     @Test
-    fun `a number or a boolean where a string is declared is refused with its path on all five routes, never bound as text`() {
+    fun `a number or a boolean where a string is declared is refused with its path on all six routes, never bound as text`() {
         STRING_CASES.forEach { case ->
             SCALARS.forEach { scalar ->
                 withClue("${case.route} ${case.path} = $scalar") {
