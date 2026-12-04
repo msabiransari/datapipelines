@@ -38,7 +38,8 @@ import java.util.UUID
  * The id-keyed version reads run after the walk because these families' version detail reads are keyed by the entity
  * id the walk resolves. Their admitted lifecycle and hash must match the captured node; schedules must match its
  * revision. A hidden or changed root's tree is discarded before projection, so a later edit cannot authorize an earlier
- * snapshot. Native reads remain the authority, including API drafts that their pinned-pipeline lens admits.
+ * snapshot. Native reads remain the authority; for an API that is the lens's API arm, which admits the RELEASED versions
+ * of a listed API whatever they pin (promotion-tree-walk R2a at level 2).
  * `EndpointPublishService.get`'s super-admin cross-workspace arm is unreachable here: a lensed principal is never a
  * super admin (`AuthenticatedPrincipal.isLensed`), and the walk itself stays in the caller's workspace.
  */
@@ -92,8 +93,9 @@ object ProductionRootLenses {
                         ?.detail
                         ?.let { VersionState(it.status, it.bodyHash) }
                 },
-            // A visible API's older version may pin a pipeline the lens hides: its own version read refuses that version,
-            // so the resolved half asks it — the entity read alone would admit every version of a visible API.
+            // A listed API's draft or discarded version is not read by a lensed caller: its own version read answers the
+            // RELEASED versions only (whatever they pin), so the resolved half asks it — the entity read alone would admit
+            // every version of a listed API.
             apiEndpoint =
                 object : RootLens.Lensed {
                     override fun admitsRequest(

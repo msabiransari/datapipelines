@@ -194,9 +194,9 @@ object EndpointsTools {
                 description =
                     "List the published endpoints of the key's workspace: path, pipeline name, timeout, whether it is " +
                         "enabled, and the path variables it binds. A disabled endpoint answers 404 exactly like an " +
-                        "unpublished one, so this listing is the only way to see that it exists. A promoter's key " +
-                        "lists only the endpoints of pipelines it can see (the promoter lens: released, newer than the " +
-                        "promotion target's). Legacy rows (#274) are listed last with \"legacy\": true and their " +
+                        "unpublished one, so this listing is the only way to see that it exists. A promoter's key sees " +
+                        "only the APIs whose current version is released and that have a released version newer than " +
+                        "the newest one the promotion target stores. Legacy rows (#274) are listed last with \"legacy\": true and their " +
                         "\"reason\": a stored path saved before the current grammar that is retired — never served, " +
                         "never a conflict partner; endpoints_delete removes one.",
                 schema = EMPTY_SCHEMA,
@@ -225,8 +225,8 @@ object EndpointsTools {
                 description =
                     "One published endpoint by its path (the pattern, not a request URL — '/finance/v1/revenue/{region}') " +
                         "and method (absent meaning GET, the pre-#1037 shape). A GET and a POST at one pattern are two " +
-                        "routes, each with its own versions. For a promoter's key an endpoint over a pipeline it cannot " +
-                        "see resolves as not-found.",
+                        "routes, each with its own versions. For a promoter's key an API the promoter lens hides " +
+                        "resolves as not-found.",
                 schema = PATH_SCHEMA,
             )
 

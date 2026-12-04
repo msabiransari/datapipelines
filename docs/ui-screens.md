@@ -1,9 +1,9 @@
 # UI Screens Inventory
 
-**Status:** v1.247
+**Status:** v1.248
 **Owner:** datapipelines.co core
 **Depends on:** [Pipeline Editor](pipeline-editor.md), [Design System](pipeline-editor.md#34-design-system-acmedesign-tokens), [REST API](rest-api.md), [Auth & Security](auth.md), [Templates](templates.md), [Configuration Reference](configuration.md)
-**Last updated:** 2026-12-02
+**Last updated:** 2026-12-04
 ---
 
 ## 1. Purpose
@@ -983,7 +983,8 @@ workspace's runs, a viewer or author her OWN runs plus every SCHEDULED run (R3, 
 `findVisible` read), and a promoter — who reaches this `pipeline.read` pane without
 `execution.read` — her own only. The template workspace's Runs tab (§4.7) and the search palette's
 executions group read the same way. A second surface over the same rows is not a wider
-one. **Usage** is the published endpoints serving the pipeline and the live pipeline versions
+one. **Usage** is the published endpoints serving the pipeline (a lensed reader sees there the listed APIs that pin
+the pipeline with a release) and the live pipeline versions
 pinning it, and it runs the **same query 101's discard refusal runs**
 (`PipelineRepository.findLiveParentsPinningVersion`, the evidence behind
 `pipeline.version.pinned`), so what the user reads before pressing Discard is what the server
@@ -2045,7 +2046,15 @@ Dashboards and — new, after Dashboards, a copy of the Parameter sets table wit
 test all five lists; the empty state reads "Nothing in this workspace is newer than what the target
 stores." One line, outside those wrappers, shows whenever the plan was computed against a level-1
 target: "APIs are not listed: this target does not accept API promotion yet"
-(`data-promotion-apis-note`; #879 replaces it with rows). Beside the Promote button
+(`data-promotion-apis-note`), and never beside the APIs table. At level 2 a sixth table, **APIs**
+(`data-promotion-endpoints`, read-only `data-promotion-plan-endpoints`), lists the API rows, each
+with its method and path in their own elements; the empty state tests all six lists. In the result
+block an API object shows its method and path, and a route the step CREATED shows exactly one
+sentence from its two numbers (`data-promotion-api-keys`, `data-case`): "N key(s) there can call
+this API now" (or "call at least one of its paths now" for a path with a variable), "No key can call
+it yet: nothing is bound at or above it. An administrator there binds a key.", or "No key can call
+it yet: the folder that decides is bound, but none of its keys is live. An administrator there binds
+a live key.". Beside the Promote button
 (`data-promotion-steps-note`): "Objects are sent one step at a time, each after the objects it
 uses. A step is one object; objects whose releases need each other travel together in one step. If
 a step cannot be saved, nothing of that step is stored, the steps already saved stay on the target,
@@ -2226,7 +2235,7 @@ no access. If the clipboard is refused or absent, the config is selected, the bu
 
 **Two reads, each failing on its own.** The endpoint numbers are the console's own reads —
 `EndpointPublishService.list` and `listLegacy`, behind the promoter lens, so a promoter's three
-endpoint metrics are the admitted pipelines' endpoints and each says so under its value (the
+endpoint metrics are the listed API rows (the APIs that are promotion rows) and each says so under its value (the
 frame's per-metric lens note, #621). The key numbers are the Keys page's narrowing
 (`keysVisibleTo`: the whole workspace with `api_key.read`, otherwise the reader's own `mcp`
 keys). The keys read is NOT lensed: the keys metric carries no lens note, so a promoter's strip
@@ -3322,6 +3331,7 @@ reachability gap this round left open and the one-line fix it needs.
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-04 | v1.248 | promotion-tree-walk, APIs as rows | **§4.17:** the APIs table at level 2 (six tables), the level-1 line only at level 1, the method and path of an API object and the created route's one key sentence (three cases). **The API home:** a promoter's endpoint metrics are the listed API rows. **§4.3b Usage:** a lensed reader sees the listed APIs that pin the pipeline with a release. |
 | 2026-12-02 | v1.247 | #523 promotion walks the tree | **§4.17:** five tables (Templates added), R2a's listing (N here, T the newest release the target stores), the APIs line, the steps note, the HELD result (`result=<token>` redirects, `PromotionRunFlash`), the result block per state and the toast table by state; the `body_invalid` paragraph without the batch ceiling. **§4.25** and the Dashboards / Visualizations "Auth required" rows: the lens is R2a for every family, no derived arm. |
 | 2026-12-01 | v1.246 | #791 promotion lake warnings | **§4.17:** the promotion page's toast bin renders one of three states — the error's danger toast alone, the success toast, or a `warning` toast "Promoted with warnings" naming the exact count of lake table names that resolve to a different table on the target, up to three samples and how many the log lists; a new danger toast for `lake_table_unavailable`. The success redirect gains `lake_warnings`, `lake_warnings_listed` and up to three `lake_warning` samples only when the target reported a difference. Tests: `PromotionUiControllerTest`, `PromotionTransferBrowserTest`. |
 | 2026-11-22 | v1.245 | 1043 (#1043, runtime capture) | New **§4.18c** the API versions page's Runtime capture card (administrators, mutation routes only: disabled/active, remaining time, optional exact correlation UUID, start, stop by window id, the personal-data warning, recent windows with their captured executions) and **§4.18d** the captured execution diagnostic view (escaped text values, omission chips, capture status, no-store, audited). |

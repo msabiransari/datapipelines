@@ -5,14 +5,22 @@ import ch.qos.logback.classic.spi.ILoggingEvent
 import ch.qos.logback.core.AppenderBase
 import co.datapipelines.DatapipelinesApplication
 import co.datapipelines.integration.E2eSession.asSession
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties
+import com.fasterxml.jackson.annotation.JsonInclude
+import com.fasterxml.jackson.annotation.JsonProperty
+import com.fasterxml.jackson.annotation.JsonSetter
+import com.fasterxml.jackson.annotation.Nulls
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
+import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
 import io.kotest.assertions.assertSoftly
 import io.kotest.assertions.withClue
 import io.kotest.matchers.collections.shouldBeEmpty
+import io.kotest.matchers.collections.shouldContain
 import io.kotest.matchers.collections.shouldContainExactly
+import io.kotest.matchers.collections.shouldNotContain
 import io.kotest.matchers.longs.shouldBeLessThanOrEqual
 import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.nulls.shouldNotBeNull
@@ -471,6 +479,914 @@ class PromotionSenderIntegrationTest {
         withClue("five empty lists: the press completes: ${promoted.block}") { promoted.block shouldContain "data-state=\"completed\"" }
     }
 
+    // ------------------------------------------------------------------ level 2: an API is a row
+
+    /**
+     * The bytes of an API step: a released GET API over a released pipeline the level-2 stub already STORES, ticked
+     * alone → exactly ONE push, the API step: one entry, §A's members in order, its `body_hash` the source's STORED hash
+     * (never recomputed), its one `pins` row naming the pipeline release, every other arm empty; nothing about keys.
+     */
+    @Test
+    @Order(30)
+    fun `level 2 - the bytes of an API step - one push, one entry of the nine members in order, the stored hash, no key member`() {
+        val pipeline = releasedCalculator("test/s879/bytes/pipe")
+        val path = "/s879/v1/bytes"
+        publishApi(path, "GET", pipeline, 1)
+        val keyName = "s879-bytes-key"
+        val keyId = mintEndpointKey(keyName)
+        bindOnSource(keyId, path, method = null)
+        stub.answer(inventory(rows = listOf(row("pipeline", pipeline)), level = API_LEVEL))
+        val pushesBefore = stub.pushes.size
+        val press = press(ADMIN, listOf("endpoint" to path))
+        val bodies = stub.pushes.drop(pushesBefore)
+        val step = mapper.readTree(bodies.single())
+        val entry = step.path("endpoints").single()
+        println("event=api.bytes members=${entry.fieldNames().asSequence().toList()}")
+        assertSoftly {
+            withClue("the press completed: ${press.block}") { press.block shouldContain "data-state=\"completed\"" }
+            withClue("one inventory GET, one push") {
+                press.gets shouldBe 1
+                press.pushes shouldBe 1
+            }
+            withClue("every other arm is written and empty") { ARMS.map { step.path(it).size() } shouldBe ARMS.map { 0 } }
+            entry.fieldNames().asSequence().toList() shouldBe API_ENTRY_MEMBERS
+            entry.path("path").asText() shouldBe path
+            entry.path("method").asText() shouldBe "GET"
+            entry.path("version").asInt() shouldBe 1
+            withClue("the stored hash travels") { entry.path("body_hash").asText() shouldBe storedApiHash(path, "GET", 1) }
+            withClue("the one pins row names the pipeline release") {
+                val pin = entry.path("pins").single()
+                listOf(pin.path("family").asText(), pin.path("key").asText(), pin.path("version").asInt()) shouldBe
+                    listOf("pipeline", pipeline, 1)
+            }
+            withClue("the pins row carries the pinned pipeline's real id and the stored hash of that release") {
+                val pin = entry.path("pins").single()
+                pin.path("id").asText() shouldBe pipelineIdOf(pipeline)
+                pin.path("body_hash").asText() shouldBe storedPipelineHash(pipeline, 1)
+            }
+            withClue("the floor: the bytes hold the run id and the path") {
+                bodies.single() shouldContain "\"run_id\""
+                bodies.single() shouldContain path
+            }
+            bodies.single() shouldNotContain "\"bindings\""
+            bodies.single() shouldNotContain "\"grants\""
+            withClue("the key bound at the route on the source travels nowhere: no key id in the bytes") {
+                bodies.single() shouldNotContain keyId
+            }
+            withClue("nor its name") { bodies.single() shouldNotContain keyName }
+        }
+    }
+
+    /**
+     * The bytes of an API step for a POST route: the same nine members as a GET's, `method` POST, the stored number and
+     * hash, the one `pins` row with the pinned pipeline's id and stored hash; the key granted the POST on the source
+     * travels nowhere (a floor first: the bytes hold the path).
+     */
+    @Test
+    @Order(47)
+    fun `level 2 - the bytes of a POST API step - the nine members, the stored hash, the pin's id and hash, no key id`() {
+        val pipeline = releasedCalculator("test/s879/bytes_post/pipe")
+        val path = "/s879/v1/bytes_post"
+        publishApi(path, "POST", pipeline, 1)
+        val keyName = "s879-bytes-post-key"
+        val keyId = mintEndpointKey(keyName)
+        bindOnSource(keyId, path, method = "POST")
+        stub.answer(inventory(rows = listOf(row("pipeline", pipeline)), level = API_LEVEL))
+        val pushesBefore = stub.pushes.size
+        val press = press(ADMIN, listOf("endpoint" to "POST $path"))
+        val bodies = stub.pushes.drop(pushesBefore)
+        val step = mapper.readTree(bodies.single())
+        val entry = step.path("endpoints").single()
+        assertSoftly {
+            withClue("the press completed: ${press.block}") { press.block shouldContain "data-state=\"completed\"" }
+            withClue("one push") { press.pushes shouldBe 1 }
+            entry.fieldNames().asSequence().toList() shouldBe API_ENTRY_MEMBERS
+            entry.path("path").asText() shouldBe path
+            entry.path("method").asText() shouldBe "POST"
+            entry.path("version").asInt() shouldBe 1
+            withClue("the stored hash travels") { entry.path("body_hash").asText() shouldBe storedApiHash(path, "POST", 1) }
+            withClue("the pins row carries the pinned pipeline's real id and the stored hash of that release") {
+                val pin = entry.path("pins").single()
+                listOf(pin.path("family").asText(), pin.path("key").asText(), pin.path("version").asInt()) shouldBe
+                    listOf("pipeline", pipeline, 1)
+                pin.path("id").asText() shouldBe pipelineIdOf(pipeline)
+                pin.path("body_hash").asText() shouldBe storedPipelineHash(pipeline, 1)
+            }
+            withClue("the floor: the bytes hold the path") { bodies.single() shouldContain path }
+            withClue("the key granted the POST on the source travels nowhere") { bodies.single() shouldNotContain keyId }
+            withClue("nor its name") { bodies.single() shouldNotContain keyName }
+        }
+    }
+
+    /**
+     * Only newer travel, the brief's fixture: the stub stores the route at 2; the source holds releases 1 to 4 with 3
+     * discarded, and a draft 5 → ONE entry, 4 (a discarded release and a draft never travel).
+     */
+    @Test
+    @Order(48)
+    fun `level 2 - only newer - the target stores 2, the source 1 to 4 with 3 discarded and a draft 5 - one entry, 4`() {
+        val pipeline = releasedCalculator("test/s879/newer4/pipe")
+        val path = "/s879/v1/newer4"
+        val id = publishApi(path, "GET", pipeline, 1)
+        (2..4).forEach { releaseApiDraft(id, pipeline, 1, "release $it") }
+        discardApiVersion(id, 3)
+        saveApiDraft(id, pipeline, 1, "the draft 5")
+        withClue("the source's versions: 1, 2, 4 released, 3 discarded, 5 a draft") {
+            jdbc
+                .rows(
+                    "SELECT v.version::text AS v, v.status AS s FROM published_endpoint_versions v JOIN published_endpoints e " +
+                        "ON e.id = v.endpoint_id WHERE e.path_pattern = '$path' ORDER BY v.version",
+                ).map { it.getValue("v") + " " + it.getValue("s") } shouldBe
+                listOf("1 RELEASED", "2 RELEASED", "3 DISCARDED", "4 RELEASED", "5 DRAFT")
+        }
+        val stored = PromotionStubInventory.EndpointRow(path, "GET", 2, storedApiHash(path, "GET", 2))
+        stub.answer(inventory(rows = listOf(row("pipeline", pipeline)), level = API_LEVEL, endpoints = listOf(stored)))
+        val pushesBefore = stub.pushes.size
+        val press = press(ADMIN, listOf("endpoint" to path))
+        val entries = stub.pushes.drop(pushesBefore).flatMap { mapper.readTree(it).path("endpoints").toList() }
+        assertSoftly {
+            withClue("the press completed: ${press.block}") { press.block shouldContain "data-state=\"completed\"" }
+            withClue("ONE entry, release 4") { entries.map { it.path("version").asInt() } shouldBe listOf(4) }
+            entries.singleOrNull()?.path("body_hash")?.asText() shouldBe storedApiHash(path, "GET", 4)
+        }
+    }
+
+    /** Only newer travel: the stub stores release 1 of the route, the source holds 1 and 2 → one entry, release 2. */
+    @Test
+    @Order(31)
+    fun `level 2 - only newer - the target stores release 1, the source 1 and 2 - the step carries release 2 alone`() {
+        val pipeline = releasedCalculator("test/s879/newer/pipe")
+        val path = "/s879/v1/newer"
+        val id = publishApi(path, "GET", pipeline, 1)
+        releaseApiDraft(id, pipeline, 1, "the second release")
+        val stored = PromotionStubInventory.EndpointRow(path, "GET", 1, storedApiHash(path, "GET", 1))
+        stub.answer(inventory(rows = listOf(row("pipeline", pipeline)), level = API_LEVEL, endpoints = listOf(stored)))
+        val pushesBefore = stub.pushes.size
+        val press = press(ADMIN, listOf("endpoint" to path))
+        val entries = stub.pushes.drop(pushesBefore).flatMap { mapper.readTree(it).path("endpoints").toList() }
+        assertSoftly {
+            withClue("the press completed: ${press.block}") { press.block shouldContain "data-state=\"completed\"" }
+            entries.map { it.path("version").asInt() } shouldBe listOf(2)
+            entries.single().path("body_hash").asText() shouldBe storedApiHash(path, "GET", 2)
+        }
+    }
+
+    /** O10: a pipeline pressed alone sends no API step, even where a released API pins it. */
+    @Test
+    @Order(32)
+    fun `level 2 - O10 - a pipeline pressed alone sends no API step although an API pins it`() {
+        val pipeline = releasedCalculator("test/s879/o10/pipe")
+        publishApi("/s879/v1/o10", "GET", pipeline, 1)
+        stub.answer(inventory(level = API_LEVEL))
+        val pushesBefore = stub.pushes.size
+        val press = press(ADMIN, listOf("name" to pipeline))
+        val steps = stub.pushes.drop(pushesBefore).map { mapper.readTree(it) }
+        assertSoftly {
+            withClue("the press completed: ${press.block}") { press.block shouldContain "data-state=\"completed\"" }
+            withClue("the pipeline's step only") { steps.map { step -> step.path("pipelines").size() } shouldBe listOf(1) }
+            withClue("no API entry in any step") { steps.sumOf { it.path("endpoints").size() } shouldBe 0 }
+            withClue("the API is still a row afterwards: the page lists its route key") {
+                endpointCandidates(ADMIN) shouldContain "/s879/v1/o10"
+            }
+        }
+    }
+
+    /** R4.1: an API ticked toward a level-1 target is refused before anything is sent, `required` 2 and `reported` 1. */
+    @Test
+    @Order(33)
+    fun `level 2 - R4_1 - an API ticked toward a level-1 target - steps_unsupported, required 2, reported 1, nothing sent`() {
+        val pipeline = releasedCalculator("test/s879/r41/pipe")
+        val path = "/s879/v1/r41"
+        publishApi(path, "GET", pipeline, 1)
+        stub.answer(inventory(rows = listOf(row("pipeline", pipeline))))
+        val press = refusedBefore(ADMIN, "endpoint" to path, state = "level-1 target")
+        assertSoftly {
+            codeOf(press.block) shouldBe STEPS_UNSUPPORTED
+            press.heldDetails?.get("required") shouldBe API_LEVEL
+            press.heldDetails?.get("reported") shouldBe 1
+        }
+    }
+
+    /**
+     * A legacy route — its stored path one the grammar refuses — is never a row and builds no step: ticked by its stored
+     * path it is the API's not-found, before any push. REPOSITORY FIXTURE: a published route's stored path rewritten to
+     * an older spelling the grammar refuses, as rows from before the grammar hold it.
+     */
+    @Test
+    @Order(34)
+    fun `level 2 - a legacy route is not a row - ticked by its stored path it is not found, nothing sent`() {
+        val pipeline = releasedCalculator("test/s879/legacy/pipe")
+        publishApi("/s879/v1/legacy", "GET", pipeline, 1)
+        val legacy = "/S879/v1/Legacy"
+        jdbc.execute("UPDATE published_endpoints SET path_pattern = '$legacy' WHERE path_pattern = '/s879/v1/legacy'")
+        val sibling = "/s879/v1/legacy_sibling"
+        publishApi(sibling, "GET", pipeline, 1)
+        stub.answer(inventory(rows = listOf(row("pipeline", pipeline)), level = API_LEVEL))
+        // The page lists from the CACHED inventory; an earlier case left a level-1 answer there, so it is dropped first.
+        dropCachedInventory()
+        val candidates = endpointCandidates(ADMIN)
+        assertSoftly {
+            withClue("the floor: a valid route of the same pipeline IS a candidate: $candidates") { candidates shouldContain sibling }
+            withClue("the legacy route is no candidate: $candidates") { candidates shouldNotContain legacy }
+        }
+        val press = refusedBefore(ADMIN, "endpoint" to legacy, state = "legacy route")
+        codeOf(press.block) shouldBe ENDPOINT_NOT_FOUND
+    }
+
+    // ------------------------------------------------------------------ level 2: A9's API clause
+
+    /**
+     * A9's API clause, built as A9 is above: ONE route key in four states of the source and the stub, reached in turn and
+     * ticked alone — (1) the route does not exist; (2) it exists with no RELEASED version; (3) it is released and the stub
+     * stores that number; (4) its pointer is parked on a draft — by ONE promoter and by a workspace administrator. The
+     * promoter's four result blocks are byte-equal; a fifth string the route-key reader does not read gives a block equal
+     * to them once the submitted string alone is substituted. The administrator's five: `absent`, `not_released`,
+     * `not_newer` (with `target_version`), `not_released`, `absent`. Every press is refused before any push. The floor:
+     * in state (3) with a newer release, the promoter's press is planned and sent.
+     */
+    @Test
+    @Order(35)
+    fun `level 2 - A9 for an API - one route key in four states is one answer for the promoter and three codes for the administrator`() {
+        val pipeline = releasedCalculator("test/s879/a9/pipe")
+        val path = "/s879/v1/a9"
+        val unreadable = "GET $path"
+        stub.answer(inventory(rows = listOf(row("pipeline", pipeline)), level = API_LEVEL))
+        val promoter = ArrayList<String>()
+        val admin = ArrayList<Press>()
+
+        fun both(state: String) {
+            promoter += refusedBefore(PROMOTER, "endpoint" to path, state = "$state, promoter").block
+            admin += refusedBefore(ADMIN, "endpoint" to path, state = "$state, administrator")
+        }
+        both("1 absent")
+        val id = createApi(path, "GET", pipeline, 1)
+        both("2 no released version")
+        releaseApi(id, versionHash(id, 1))
+        val stored = PromotionStubInventory.EndpointRow(path, "GET", 1, storedApiHash(path, "GET", 1))
+        stub.answer(inventory(rows = listOf(row("pipeline", pipeline)), level = API_LEVEL, endpoints = listOf(stored)))
+        both("3 released, the target stores it")
+        // REPOSITORY FIXTURE — no route parks a pointer on a draft: the route writes draft 2, SQL moves the pointer to it.
+        val draft = saveApiDraft(id, pipeline, 1, "the parked draft")
+        jdbc.execute("UPDATE published_endpoints SET current_version = 2 WHERE id = '$id'")
+        both("4 pointer parked on a draft")
+        val fifthPromoter = refusedBefore(PROMOTER, "endpoint" to unreadable, state = "5 unreadable, promoter").block
+        val fifthAdmin = refusedBefore(ADMIN, "endpoint" to unreadable, state = "5 unreadable, administrator")
+        releaseApi(id, draft)
+        val floor = press(PROMOTER, listOf("endpoint" to path))
+
+        println("event=a9.api promoter_block=${promoter.first()}")
+        assertSoftly {
+            withClue("the promoter's four blocks are byte-equal") { promoter.distinct().size shouldBe 1 }
+            withClue("the promoter's answer is the API's absent one") { codeOf(promoter.first()) shouldBe ENDPOINT_NOT_FOUND }
+            withClue("the fifth block differs in the submitted string alone") {
+                fifthPromoter.replace(unreadable, path) shouldBe promoter.first()
+            }
+            withClue("the administrator's five codes") {
+                (admin + fifthAdmin).map { codeOf(it.block) } shouldContainExactly
+                    listOf(ENDPOINT_NOT_FOUND, NOT_RELEASED, NOT_NEWER, NOT_RELEASED, ENDPOINT_NOT_FOUND)
+            }
+            withClue("not_newer names the stored number: ${admin[2].heldDetails}") {
+                offenders(admin[2]).single()["target_version"] shouldBe 1
+            }
+            withClue("the floor: a newer release is planned for the promoter: ${floor.block}") {
+                floor.block shouldContain "data-state=\"completed\""
+                floor.pushes shouldBe 1
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ level 2: pair (c), a level-1 receiver
+
+    /**
+     * Pair (c) of §A — this lane's sender against a LEVEL-1 receiver, as a real exchange. The stub answers a level-1
+     * inventory storing nothing, and its push handler is the predecessor's reader and writer: it binds each body with the
+     * FROZEN copy of the base's `Batch` ([FrozenBaseBatch]) through the real binder, and answers what the FROZEN copy of
+     * the base's `Applied` ([FrozenBaseApplied]) writes, built from the received body alone. (1) ONE pipeline of two
+     * RELEASED versions → one push; the base's `Batch` binds it: two entries of ONE id, versions 1 and 2, every other arm
+     * empty, `lake_references` `[]`; the run completes with that one step, and neither its row nor its object row holds a
+     * key number — the new sender accepted the predecessor's answer.
+     */
+    @Test
+    @Order(36)
+    fun `level 2 - pair c - two releases to a level-1 receiver - the base's Batch binds it, its Applied answer is accepted`() {
+        val name = "test/s879/pairc/one"
+        val run = pairC(name) { it }
+        val id = pipelineIdOf(name)
+        val batch = run.bound.singleOrNull()
+        val step = (run.press.heldTree?.get("applied") as List<*>?)?.singleOrNull() as Map<*, *>?
+        val row = (step?.get("objects") as List<*>?)?.singleOrNull() as Map<*, *>?
+        assertSoftly {
+            withClue("one push, nothing failed at the frozen reader: ${run.failures}") {
+                run.press.pushes shouldBe 1
+                run.failures.shouldBeEmpty()
+            }
+            withClue("the base's Batch binds the step") { batch.shouldNotBeNull() }
+            withClue("two entries of one id, 1 and 2") {
+                batch?.pipelines?.map { it.path("id").asText() }?.distinct() shouldBe listOf(id)
+                batch?.pipelines?.map { it.path("version").asInt() } shouldBe listOf(1, 2)
+            }
+            withClue("every other arm empty") {
+                listOf(batch?.templates, batch?.parameterSets, batch?.visualizations, batch?.dashboards, batch?.endpoints).map {
+                    it?.size
+                } shouldBe listOf(0, 0, 0, 0, 0)
+            }
+            withClue("lake_references is []") { batch?.lakeReferences shouldBe emptyList() }
+            withClue("the run completed: ${run.press.block}") { run.press.heldTree?.get("state") shouldBe "completed" }
+            withClue("its one step is the pipeline with 1 and 2") {
+                step?.get("family") shouldBe "pipeline"
+                row?.get("id") shouldBe id
+                row?.get("versions") shouldBe listOf(1, 2)
+            }
+            withClue("no key number in the step's row: ${step?.keys}") {
+                step
+                    ?.keys
+                    .orEmpty()
+                    .filter { it in KEY_NUMBERS }
+                    .shouldBeEmpty()
+            }
+            withClue("no key number in the object row: ${row?.keys}") {
+                row
+                    ?.keys
+                    .orEmpty()
+                    .filter { it in KEY_NUMBERS }
+                    .shouldBeEmpty()
+            }
+        }
+    }
+
+    /** Pair (c) (2): the base's answer names ANOTHER id in its `objects` row → the run stops `unknown`; the Batch still bound. */
+    @Test
+    @Order(37)
+    fun `level 2 - pair c - the base's answer naming another id - the run stops unknown, the base's Batch still binds`() {
+        val run =
+            pairC("test/s879/pairc/other_id") { applied ->
+                applied.copy(objects = applied.objects?.map { it.copy(id = UUID.randomUUID().toString()) })
+            }
+        assertPairCUnknown(run)
+    }
+
+    /** Pair (c) (3): the base's answer's second outcome names version 3 → the run stops `unknown`; the Batch still bound. */
+    @Test
+    @Order(38)
+    fun `level 2 - pair c - the base's answer naming version 3 second - the run stops unknown, the base's Batch still binds`() {
+        val run =
+            pairC("test/s879/pairc/version_3") { applied ->
+                applied.copy(
+                    objects =
+                        applied.objects?.map { row ->
+                            row.copy(
+                                outcomes =
+                                    row.outcomes.mapIndexed { index, outcome ->
+                                        if (index == 1) outcome.copy(version = 3) else outcome
+                                    },
+                            )
+                        },
+                )
+            }
+        assertPairCUnknown(run)
+    }
+
+    private fun assertPairCUnknown(run: PairC) {
+        val stopped = run.press.heldTree?.get("stopped") as Map<*, *>?
+        assertSoftly {
+            withClue("the frozen Batch binds the step: ${run.failures}") {
+                run.failures.shouldBeEmpty()
+                run.bound
+                    .single()
+                    .pipelines
+                    .map { it.path("version").asInt() } shouldBe listOf(1, 2)
+            }
+            withClue("the run stopped at that step: ${run.press.block}") { run.press.heldTree?.get("state") shouldBe "stopped" }
+            withClue("the answer rule's refusal: unknown") { stopped?.get("kind") shouldBe "unknown" }
+        }
+    }
+
+    /** What one pair (c) press came to: the press, every body the frozen reader bound, and any failure of the reader. */
+    private class PairC(
+        val press: Press,
+        val bound: List<FrozenBaseBatch>,
+        val failures: List<String>,
+    )
+
+    /**
+     * Pair (c)'s exchange: [name] released twice on the source, a level-1 stub storing nothing, and the predecessor's reader
+     * and writer at the push, the answer passed through [answer] (identity for the well-formed case) before it is written.
+     */
+    private fun pairC(
+        name: String,
+        answer: (FrozenBaseApplied) -> FrozenBaseApplied,
+    ): PairC {
+        val id = createPipeline(name, calculatorNodes())
+        releasePipeline(id)
+        updatePipelineDraft(id, name)
+        releasePipeline(id)
+        stub.answer(inventory())
+        val bound = CopyOnWriteArrayList<FrozenBaseBatch>()
+        val failures = CopyOnWriteArrayList<String>()
+        stub.handler.set { body ->
+            val written =
+                runCatching {
+                    val batch = FrozenBase.bind(mapper.readTree(body))
+                    bound += batch
+                    FrozenBase.write(answer(FrozenBase.applied(batch)))
+                }
+            written.exceptionOrNull()?.let { failures += it.toString() }
+            written.getOrThrow()
+        }
+        try {
+            return PairC(press(ADMIN, listOf("name" to name)), bound.toList(), failures.toList())
+        } finally {
+            stub.handler.set(null)
+        }
+    }
+
+    // ------------------------------------------------------------------ level 2: A26's API forms
+
+    /**
+     * A26 THE PIN for an API: the pipeline released as `old` at 1 and renamed `new` at 2 (one id); the stub knows that id
+     * as `old`, serving 1 and then serving 2. A new GET API pinning `new` at 2, ticked alone → refused before any push
+     * both times with R4a's established-name refusal, the same message word for word; `pinned_by` names the API release.
+     */
+    @Test
+    @Order(40)
+    fun `level 2 - A26 for an API - the pin - an API pinning new at 2, the target knowing old at 1 and 2 - refused, one message`() {
+        val root = "test/s879/a26p"
+        val path = "/s879/v1/a26p"
+        val id = renamedHistory(root)
+        publishApi(path, "GET", "$root/new", 2)
+        stub.answer(inventory(rows = listOf(knownAs(id, "$root/old", 1)), level = API_LEVEL))
+        val serving1 = refusedBefore(ADMIN, "endpoint" to path, state = "the target serves 1 as old")
+        stub.answer(inventory(rows = listOf(knownAs(id, "$root/old", 2)), level = API_LEVEL))
+        val serving2 = refusedBefore(ADMIN, "endpoint" to path, state = "the target serves 2 as old")
+        val details = offenders(serving1).single()["details"] as Map<*, *>
+        val message = serving1.heldMessage.orEmpty()
+        println("event=a26.api.pin message=$message")
+        assertSoftly {
+            listOf(serving1.heldCode, serving2.heldCode) shouldBe listOf(PIN_NAME_UNKNOWN, PIN_NAME_UNKNOWN)
+            listOf(details["case"], details["pinned_name"], details["known_name"]) shouldBe listOf("established", "$root/new", "$root/old")
+            withClue("pinned_by names the API release") {
+                (details["pinned_by"] as Map<*, *>).let { listOf(it["family"], it["name"], it["version"]) } shouldBe
+                    listOf("api_endpoint", path, 1)
+            }
+            withClue("the same message serving 1 and serving 2") { serving2.heldMessage shouldBe message }
+            message shouldContain "the promotion target knows that pipeline as '$root/old'"
+            message shouldContain "Nothing done on the target changes the name it knows a pipeline by."
+            message shouldContain "This selection pins the pipeline as '$root/new', and this target keeps '$root/old'"
+            message shouldContain "so the selection cannot be promoted to this target as it is."
+            message shouldContain "on the source, another pipeline under a name the target can take"
+            message shouldContain "or, where the target is a test server, the target rebuilt empty."
+            message shouldNotContain Regex("(?i)\\bswitch")
+            message shouldNotContain Regex("(?i)\\btick")
+            message shouldNotContain Regex("(?i)under another name")
+            message shouldNotContain Regex("(?i)renam")
+            message shouldNotContain Regex("(?i)\\b(can|cannot|can't|may not) (write|release|rename)")
+        }
+    }
+
+    /**
+     * A26 A HISTORY RENAMED BACK for an API: the pipeline at 3 as `old` again, the API's release that pins `new` discarded
+     * and a new one pinning `old` at 3; the stub knows the id as `old`, serving 1 → the plan is the pipeline (2 and 3),
+     * then the API (its release 2); it lands.
+     */
+    @Test
+    @Order(41)
+    fun `level 2 - A26 for an API - a history renamed back - the pipeline at 3 as old, the API re-pinned - pipeline then API, it lands`() {
+        val root = "test/s879/a26b"
+        val path = "/s879/v1/a26b"
+        val id = renamedHistory(root)
+        val api = publishApi(path, "GET", "$root/new", 2)
+        updatePipelineDraft(id, "$root/old", "Sender fixture, draft 3")
+        releasePipeline(id)
+        releaseApiDraft(api, "$root/old", 3, "re-pinned to old at 3")
+        discardApiVersion(api, 1)
+        stub.answer(inventory(rows = listOf(knownAs(id, "$root/old", 1)), level = API_LEVEL))
+        val before = stub.pushes.size
+        val press = press(ADMIN, listOf("endpoint" to path))
+        assertSoftly {
+            withClue("it lands: ${press.block}") { press.block shouldContain "data-state=\"completed\"" }
+            stepsOf(stub.pushes.drop(before)) shouldBe listOf("pipelines" to listOf(id to 2, id to 3), "endpoints" to listOf(path to 2))
+        }
+    }
+
+    /**
+     * A26 THE OPTION THE MESSAGE NAMES for an API: ANOTHER pipeline (a new id under a name the stub does not hold) released
+     * with the same content; the API's release that pins `new` discarded and a new one pinning the other pipeline at 1 →
+     * the plan is that pipeline, then the API; nothing of the renamed pipeline is sent; it lands.
+     */
+    @Test
+    @Order(42)
+    fun `level 2 - A26 for an API - the option the message names - another pipeline, the API re-pinned - that pipeline then the API`() {
+        val root = "test/s879/a26o"
+        val path = "/s879/v1/a26o"
+        val id = renamedHistory(root)
+        val api = publishApi(path, "GET", "$root/new", 2)
+        val other = pipelineIdOf(releasedCalculator("$root/another"))
+        releaseApiDraft(api, "$root/another", 1, "pins another pipeline")
+        discardApiVersion(api, 1)
+        stub.answer(inventory(rows = listOf(knownAs(id, "$root/old", 1)), level = API_LEVEL))
+        val before = stub.pushes.size
+        val press = press(ADMIN, listOf("endpoint" to path))
+        assertSoftly {
+            withClue("it lands: ${press.block}") { press.block shouldContain "data-state=\"completed\"" }
+            stepsOf(stub.pushes.drop(before)) shouldBe listOf("pipelines" to listOf(other to 1), "endpoints" to listOf(path to 2))
+            withClue("the other pipeline is not the renamed one") { other shouldNotBe id }
+        }
+    }
+
+    /**
+     * A26 NOT YET NAMED for an API, alone: the pipeline released as `old` at 1 and 2, renamed `new` at 3, a GET API
+     * released after the rename pinning `new` at 2. Ticked alone against an EMPTY stub → refused before any push: with
+     * this selection the pipeline travels up to 2 and the first release made current would name it `old`; tick the
+     * pipeline as well; no release to discard, no name the target knows. Then against a stub that stores the pipeline's
+     * release 1 WITHOUT a pointer: the same code, the same details and the same message, word for word.
+     */
+    @Test
+    @Order(43)
+    fun `level 2 - A26 for an API - not yet named - refused alone, tick the pipeline as well - the same message without a pointer`() {
+        val root = "test/s879/a26np"
+        val path = "/s879/v1/a26np"
+        val id = createPipeline("$root/old", calculatorNodes())
+        releasePipeline(id)
+        updatePipelineDraft(id, "$root/old")
+        releasePipeline(id)
+        updatePipelineDraft(id, "$root/new", "Sender fixture, draft 3")
+        releasePipeline(id)
+        publishApi(path, "GET", "$root/new", 2)
+        stub.answer(inventory(level = API_LEVEL))
+        val empty = refusedBefore(ADMIN, "endpoint" to path, state = "an empty target")
+        stub.answer(pointerless(inventory(rows = listOf(knownAs(id, "$root/old", 1)), level = API_LEVEL), id))
+        val pointerless = refusedBefore(ADMIN, "endpoint" to path, state = "the pipeline stored without a pointer")
+        val details = offenders(empty).single()["details"] as Map<*, *>
+        val message = empty.heldMessage.orEmpty()
+        println("event=a26.api.not_yet_named message=$message")
+        assertSoftly {
+            listOf(empty.heldCode, pointerless.heldCode) shouldBe listOf(PIN_NAME_UNKNOWN, PIN_NAME_UNKNOWN)
+            listOf(details["case"], details["travels_to"], details["predicted_name"], details["can_tick"]) shouldBe
+                listOf("not_yet_named", 2, "$root/old", true)
+            withClue("the same details") { offenders(pointerless).single()["details"] shouldBe details }
+            withClue("the same message, word for word") { pointerless.heldMessage shouldBe message }
+            message shouldContain "travels up to release 2"
+            message shouldContain "the first release made current on the promotion target would give it the name '$root/old'"
+            message shouldContain "the pin needs '$root/new'"
+            message shouldContain "Tick the pipeline '$root/new' as well."
+            message shouldNotContain Regex("(?i)discard")
+            message shouldNotContain Regex("(?i)\\bknows?\\b")
+        }
+    }
+
+    /**
+     * A26 NOT YET NAMED for an API, the pair ticked together against an EMPTY stub: the pipeline (`old` at 1, `new` at 2)
+     * and a GET API pinning `new` at 1 → the pipeline's ONE step with releases 1 and 2, then the API's step; it lands.
+     */
+    @Test
+    @Order(44)
+    fun `level 2 - A26 for an API - not yet named - the pipeline and the API ticked together - one pipeline step, then the API`() {
+        val root = "test/s879/a26n"
+        val path = "/s879/v1/a26n"
+        val id = renamedHistory(root)
+        publishApi(path, "GET", "$root/new", 1)
+        stub.answer(inventory(level = API_LEVEL))
+        val before = stub.pushes.size
+        val press = press(ADMIN, listOf("name" to "$root/new", "endpoint" to path))
+        assertSoftly {
+            withClue("it lands: ${press.block}") { press.block shouldContain "data-state=\"completed\"" }
+            stepsOf(stub.pushes.drop(before)) shouldBe listOf("pipelines" to listOf(id to 1, id to 2), "endpoints" to listOf(path to 1))
+        }
+    }
+
+    /**
+     * A26 A FORMER NAME for an API: its release 1, made BEFORE the rename, pins `old` at 1; its release 2 pins `new` at 2.
+     * Ticked: on the source `old` resolves to nothing, so planning refuses the tree naming `old`, before any push, with
+     * nothing about the target. A separate fixture where ANOTHER pipeline has taken `old` on the source: release 1's tree
+     * is that pipeline's and is planned as such — its step and the renamed pipeline's, then the API's; release 1's pins
+     * row names the other pipeline by its id.
+     */
+    @Test
+    @Order(45)
+    fun `level 2 - A26 for an API - a former name - old resolves to nothing and is refused - another pipeline taking old is planned`() {
+        val root = "test/s879/a26f"
+        formerNameHistory(root, "/s879/v1/a26f")
+        stub.answer(inventory(level = API_LEVEL))
+        val refused = refusedBefore(ADMIN, "endpoint" to "/s879/v1/a26f", state = "a former name")
+        val taken = "test/s879/a26ft"
+        val takenPath = "/s879/v1/a26ft"
+        val child = formerNameHistory(taken, takenPath)
+        val other = pipelineIdOf(releasedCalculator("$taken/old"))
+        val before = stub.pushes.size
+        val planned = press(ADMIN, listOf("endpoint" to takenPath))
+        val bodies = stub.pushes.drop(before)
+        val steps = stepsOf(bodies)
+        val firstPin =
+            bodies
+                .map { mapper.readTree(it) }
+                .flatMap { it.path("endpoints").toList() }
+                .single { it.path("version").asInt() == 1 }
+                .path("pins")
+                .single()
+        val message = refused.heldMessage.orEmpty()
+        println("event=a26.api.former_name message=$message")
+        assertSoftly {
+            withClue("the tree refused: $message") { refused.heldCode shouldBe ENDPOINT_DEPENDENCY_NOT_RELEASED }
+            offenders(refused).map { it["category"] } shouldBe listOf("missing")
+            message shouldContain "pipeline '$root/old' version 1"
+            message shouldContain "does not resolve on this server"
+            message shouldNotContain Regex("(?i)target")
+            withClue("the other pipeline's tree planned and sent: ${planned.block}") {
+                planned.block shouldContain "data-state=\"completed\""
+            }
+            withClue("two pipeline steps, then the API's") {
+                steps.dropLast(1).toSet() shouldBe setOf("pipelines" to listOf(child to 1, child to 2), "pipelines" to listOf(other to 1))
+                steps.last() shouldBe ("endpoints" to listOf(takenPath to 1, takenPath to 2))
+            }
+            withClue("release 1 pins the other pipeline by its id") { firstPin.path("id").asText() shouldBe other }
+        }
+    }
+
+    /**
+     * A26 THE HIDDEN PIPELINE for APIs: two GET APIs, A pinning `new` at 1 and B pinning `new` at 2; the pipeline's source
+     * pointer is then parked on a draft, so its row is not listed. A alone → refused before any push: the pipeline would
+     * travel up to 1 and first be saved as `old`, and has to travel up to a release that bears `new`; no other object, no
+     * discard, no "no selection". A and B together → ONE step for the pipeline with 1 and 2, before both APIs.
+     */
+    @Test
+    @Order(46)
+    fun `level 2 - A26 for APIs - the hidden pipeline - A alone refused, travel up to a release that bears new - A and B land`() {
+        val root = "test/s879/a26x"
+        val pathA = "/s879/v1/a26x/a"
+        val pathB = "/s879/v1/a26x/b"
+        val id = renamedHistory(root)
+        publishApi(pathA, "GET", "$root/new", 1)
+        publishApi(pathB, "GET", "$root/new", 2)
+        // REPOSITORY FIXTURE — no route parks a pointer on a draft: the route writes draft 3, SQL moves the pointer to it.
+        updatePipelineDraft(id, "$root/new", "Sender fixture, draft 3")
+        jdbc.execute("UPDATE pipelines SET current_version = 3 WHERE id = '$id'")
+        stub.answer(inventory(level = API_LEVEL))
+        val alone = refusedBefore(ADMIN, "endpoint" to pathA, state = "A alone")
+        val before = stub.pushes.size
+        val both = press(ADMIN, listOf("endpoint" to pathA, "endpoint" to pathB))
+        val message = alone.heldMessage.orEmpty()
+        println("event=a26.api.hidden message=$message")
+        assertSoftly {
+            alone.heldCode shouldBe PIN_NAME_UNKNOWN
+            (offenders(alone).single()["details"] as Map<*, *>)["can_tick"] shouldBe false
+            message shouldContain "travels up to release 1"
+            message shouldContain "would give it the name '$root/old'"
+            message shouldContain "has to carry the pipeline up to a release that bears '$root/new'"
+            message shouldNotContain Regex("(?i)no selection")
+            message shouldNotContain pathB
+            message shouldNotContain Regex("(?i)discard")
+            message shouldNotContain Regex("(?i)\\btick")
+            withClue("A and B land: ${both.block}") { both.block shouldContain "data-state=\"completed\"" }
+            stepsOf(stub.pushes.drop(before)) shouldBe
+                listOf("pipelines" to listOf(id to 1, id to 2), "endpoints" to listOf(pathA to 1), "endpoints" to listOf(pathB to 1))
+        }
+    }
+
+    /** The pipeline `<root>/old` released at 1 and renamed `<root>/new` at 2 through the routes, ONE id; that id. */
+    private fun renamedHistory(root: String): String {
+        val id = createPipeline("$root/old", calculatorNodes())
+        releasePipeline(id)
+        updatePipelineDraft(id, "$root/new")
+        releasePipeline(id)
+        return id
+    }
+
+    /**
+     * A FORMER NAME's history: the pipeline released as `<root>/old` at 1, the API at [path] released pinning `old` at 1,
+     * the pipeline renamed `<root>/new` at 2, the API released again pinning `new` at 2. The pipeline's id.
+     */
+    private fun formerNameHistory(
+        root: String,
+        path: String,
+    ): String {
+        val id = createPipeline("$root/old", calculatorNodes())
+        releasePipeline(id)
+        val api = publishApi(path, "GET", "$root/old", 1)
+        updatePipelineDraft(id, "$root/new")
+        releasePipeline(id)
+        releaseApiDraft(api, "$root/new", 2, "after the rename")
+        return id
+    }
+
+    /** The stub's row for the pipeline [id] known there as [name], storing [version] with the source's hash of it. */
+    private fun knownAs(
+        id: String,
+        name: String,
+        version: Int,
+    ): PromotionStubInventory.Row =
+        PromotionStubInventory.Row(
+            "pipeline",
+            id,
+            name,
+            version,
+            jdbc.scalar("SELECT body_hash FROM pipeline_versions WHERE pipeline_id = '$id' AND version = $version"),
+        )
+
+    /** [document] with the stored pipeline row of [id] written without a pointer (pointer `none`, no current number). */
+    private fun pointerless(
+        document: String,
+        id: String,
+    ): String {
+        val tree = mapper.readTree(document)
+        val row =
+            tree
+                .path("data")
+                .path("stored_releases")
+                .path("pipelines")
+                .single { it.path("id").asText() == id }
+        (row as com.fasterxml.jackson.databind.node.ObjectNode).put("pointer", "none").putNull("current_version")
+        return mapper.writeValueAsString(tree)
+    }
+
+    private fun pipelineIdOf(name: String): String = jdbc.scalar("SELECT id::text FROM pipelines WHERE name = '$name'")
+
+    /** Each recorded step as its arm with entries and their (id, or path for an API, number), in the order sent. */
+    private fun stepsOf(bodies: List<String>): List<Pair<String, List<Pair<String, Int>>>> =
+        bodies.map { body ->
+            val step = mapper.readTree(body)
+            val arm = (ARMS + "endpoints").single { step.path(it).size() > 0 }
+            arm to
+                step.path(arm).map {
+                    (if (arm == "endpoints") it.path("path") else it.path("id")).asText() to it.path("version").asInt()
+                }
+        }
+
+    /** The listed offenders of a held planning refusal. */
+    private fun offenders(press: Press): List<Map<*, *>> =
+        (press.heldDetails?.get("offenders") as List<*>?).orEmpty().map { it as Map<*, *> }
+
+    /** Publishes [path] / [method] over [pipeline] at [version] on the source and releases it; the API's entity id. */
+    private fun publishApi(
+        path: String,
+        method: String,
+        pipeline: String,
+        version: Int,
+    ): String = createApi(path, method, pipeline, version).also { releaseApi(it, versionHash(it, 1)) }
+
+    /** Creates [path] / [method] over [pipeline] at [version] on the source: its draft 1, no release; the entity id. */
+    private fun createApi(
+        path: String,
+        method: String,
+        pipeline: String,
+        version: Int,
+    ): String =
+        given()
+            .port(portSource)
+            .contentType(ContentType.JSON)
+            .asSession(ownerSession())
+            .body("""{"path": "$path", "method": "$method", "pipeline": "$pipeline", "pipeline_version": $version}""")
+            .`when`()
+            .post("/api/v1/endpoints")
+            .then()
+            .extract()
+            .also { withClue("publish $path: ${it.body().asString()}") { it.statusCode() shouldBe HTTP_CREATED } }
+            .jsonPath()
+            .getString("data.id")
+
+    /** A draft of the API [id] with another [description], saved and released: the API's next version. */
+    private fun releaseApiDraft(
+        id: String,
+        pipeline: String,
+        version: Int,
+        description: String,
+    ) = releaseApi(id, saveApiDraft(id, pipeline, version, description))
+
+    /** A draft of the API [id] pinning [pipeline] at [version] with [description], saved through the route; its hash. */
+    private fun saveApiDraft(
+        id: String,
+        pipeline: String,
+        version: Int,
+        description: String,
+    ): String {
+        val current =
+            given()
+                .port(portSource)
+                .asSession(ownerSession())
+                .get("/api/v1/endpoints/$id/versions")
+                .jsonPath()
+                .getString("data.find { it.is_current }.body_hash")
+        return given()
+            .port(portSource)
+            .contentType(ContentType.JSON)
+            .asSession(ownerSession())
+            .header("If-Match", current)
+            .body("""{"pipeline": "$pipeline", "pipeline_version": $version, "description": "$description"}""")
+            .put("/api/v1/endpoints/$id/draft")
+            .then()
+            .extract()
+            .also { withClue("draft of $id: ${it.body().asString()}") { it.statusCode() shouldBe HTTP_OK } }
+            .jsonPath()
+            .getString("data.body_hash")
+    }
+
+    /** The API [id]'s release [version] discarded through the route. */
+    private fun discardApiVersion(
+        id: String,
+        version: Int,
+    ) {
+        given()
+            .port(portSource)
+            .asSession(ownerSession())
+            .post("/api/v1/endpoints/$id/versions/$version/discard")
+            .then()
+            .extract()
+            .also { withClue("discard $id v$version: ${it.body().asString()}") { it.statusCode() shouldBe HTTP_OK } }
+    }
+
+    private fun versionHash(
+        id: String,
+        version: Int,
+    ): String =
+        given()
+            .port(portSource)
+            .asSession(ownerSession())
+            .get("/api/v1/endpoints/$id/versions/$version")
+            .jsonPath()
+            .getString("data.body_hash")
+
+    private fun releaseApi(
+        id: String,
+        hash: String,
+    ) {
+        given()
+            .port(portSource)
+            .asSession(ownerSession())
+            .header("If-Match", hash)
+            .post("/api/v1/endpoints/$id/release")
+            .then()
+            .extract()
+            .also { withClue("release API $id: ${it.body().asString()}") { it.statusCode() shouldBe HTTP_OK } }
+    }
+
+    /** The source's stored hash of [pipeline] at [version], read from its version row. */
+    private fun storedPipelineHash(
+        pipeline: String,
+        version: Int,
+    ): String {
+        val id = pipelineIdOf(pipeline)
+        return jdbc.scalar("SELECT body_hash FROM pipeline_versions WHERE pipeline_id = '$id' AND version = $version")
+    }
+
+    /** An `endpoint` key minted on the source by the workspace administrator; its id. */
+    private fun mintEndpointKey(name: String): String =
+        given()
+            .port(portSource)
+            .contentType(ContentType.JSON)
+            .asSession(E2eSession.jwt(JWT_SECRET, ADMIN.id, ADMIN.email, workspace = WORKSPACE))
+            .body("""{"name": "$name", "kind": "endpoint", "bindings": []}""")
+            .`when`()
+            .post("/api/v1/auth/api-keys")
+            .then()
+            .extract()
+            .also { withClue("mint $name: ${it.body().asString()}") { it.statusCode() shouldBe HTTP_CREATED } }
+            .jsonPath()
+            .getString("data.id")
+
+    /** The source's binding of [keyId] at [path]: a GET node binding, or the exact grant of [method]. */
+    private fun bindOnSource(
+        keyId: String,
+        path: String,
+        method: String?,
+    ) {
+        val body =
+            method?.let { """{"api_key_id": "$keyId", "path_prefix": "$path", "method": "$it"}""" }
+                ?: """{"api_key_id": "$keyId", "path_prefix": "$path"}"""
+        given()
+            .port(portSource)
+            .contentType(ContentType.JSON)
+            .asSession(E2eSession.jwt(JWT_SECRET, ADMIN.id, ADMIN.email, workspace = WORKSPACE))
+            .body(body)
+            .`when`()
+            .post("/api/v1/endpoints/bindings")
+            .then()
+            .extract()
+            .also { withClue("bind $keyId at $path: ${it.body().asString()}") { it.statusCode() shouldBe HTTP_CREATED } }
+    }
+
+    /** Drops the source's cached target inventory, by the client's own `invalidate` (this module reaches web types by name). */
+    private fun dropCachedInventory() {
+        val client = Class.forName("co.datapipelines.web.pipelines.PromotionTargetClient")
+        val bean = requireNotNull(source) { "the source server is booted" }.getBean(client)
+        client.getMethod("invalidate", String::class.java).invoke(bean, WORKSPACE)
+    }
+
+    /** The route keys the promotion page offers [user] as API candidates (`plan.promotableEndpoints`, one checkbox each). */
+    private fun endpointCandidates(user: User): List<String> {
+        val html = page(portSource, E2eSession.jwt(JWT_SECRET, user.id, user.email, workspace = WORKSPACE), "/promotion", emptyList())
+        return ENDPOINT_CHECKBOX.findAll(html).map { it.groupValues[1] }.toList()
+    }
+
+    /** The source's stored hash of the API's [version], read from its version row. */
+    private fun storedApiHash(
+        path: String,
+        method: String,
+        version: Int,
+    ): String =
+        jdbc.scalar(
+            "SELECT v.body_hash FROM published_endpoint_versions v JOIN published_endpoints e ON e.id = v.endpoint_id " +
+                "WHERE e.path_pattern = '$path' AND e.method = '$method' AND v.version = $version",
+        )
+
     // ------------------------------------------------------------------ r9 §B: an EARLY planning read blocked
 
     /**
@@ -800,6 +1716,10 @@ class PromotionSenderIntegrationTest {
         /** r9 — the refusal the session HELD for the redirect (code, details), read before the redirect took it; null for a run. */
         val heldCode: String? = null,
         val heldDetails: Map<*, *>? = null,
+        /** level 2 — the held refusal's message, as the refusal carried it; null for a run. */
+        val heldMessage: String? = null,
+        /** level 2 — the run's tree the session HELD (§C), read before the redirect took it; null for a refusal. */
+        val heldTree: Map<*, *>? = null,
     )
 
     /**
@@ -849,13 +1769,27 @@ class PromotionSenderIntegrationTest {
         withClue("the press answers a redirect: ${response.body()}") { response.statusCode() shouldBe HTTP_FOUND }
         val location = response.headers().firstValue("Location").orElse("")
         val servlet = response.headers().allValues("Set-Cookie").map { it.substringBefore(';') }
-        val held = heldRefusal(checkNotNull(if (port == portLate) late else source), servlet)
+        val context = checkNotNull(if (port == portLate) late else source)
+        val held = heldRefusal(context, servlet)
+        val heldContent = heldContent(context, servlet)
         val html = page(port, jwt, location, servlet)
         val marker = html.indexOf("data-promotion-result")
         withClue("the press's own session reads the result block ($location)") { marker shouldNotBe -1 }
         val start = html.lastIndexOf("<section", marker)
         val block = html.substring(start, html.indexOf("</section>", start) + "</section>".length)
-        return Press(location, block, pressGets, pressPushes, sentAt, returnedAt, inventoryAt, held?.first, held?.second)
+        return Press(
+            location,
+            block,
+            pressGets,
+            pressPushes,
+            sentAt,
+            returnedAt,
+            inventoryAt,
+            held?.first,
+            held?.second,
+            heldMessage = heldContent?.let { member(it, "getMessage") as String? },
+            heldTree = heldContent?.let { member(it, "getTree") as Map<*, *>? },
+        )
     }
 
     /**
@@ -867,6 +1801,16 @@ class PromotionSenderIntegrationTest {
         context: ConfigurableApplicationContext,
         cookies: List<String>,
     ): Pair<String, Map<*, *>>? {
+        val content = heldContent(context, cookies) ?: return null
+        val details = runCatching { content.javaClass.getMethod("getDetails").invoke(content) as Map<*, *> }.getOrNull() ?: return null
+        return content.javaClass.getMethod("getCode").invoke(content) as String to details
+    }
+
+    /** What `PromotionRunFlash` held in the servlet session named by [cookies]: a run or a refusal; null when nothing. */
+    private fun heldContent(
+        context: ConfigurableApplicationContext,
+        cookies: List<String>,
+    ): Any? {
         val server = context.javaClass.getMethod("getWebServer").invoke(context)
         val tomcat = server.javaClass.getMethod("getTomcat").invoke(server)
         val host = tomcat.javaClass.getMethod("getHost").invoke(tomcat)
@@ -878,10 +1822,14 @@ class PromotionSenderIntegrationTest {
             } ?: return null
         val http = session.javaClass.getMethod("getSession").invoke(session)
         val entry = http.javaClass.getMethod("getAttribute", String::class.java).invoke(http, FLASH_KEY) ?: return null
-        val content = entry.javaClass.getMethod("getContent").invoke(entry)
-        val details = runCatching { content.javaClass.getMethod("getDetails").invoke(content) as Map<*, *> }.getOrNull() ?: return null
-        return content.javaClass.getMethod("getCode").invoke(content) as String to details
+        return entry.javaClass.getMethod("getContent").invoke(entry)
     }
+
+    /** The getter [name] of the held [content], or null when that kind of content has none. */
+    private fun member(
+        content: Any,
+        name: String,
+    ): Any? = runCatching { content.javaClass.getMethod(name).invoke(content) }.getOrNull()
 
     /**
      * A GET of [path] as the session [jwt] plus the servlet [cookies]; the page's HTML. Before a press it is the page the
@@ -1098,13 +2046,14 @@ class PromotionSenderIntegrationTest {
             .also { withClue("release $id: ${it.body().asString()}") { it.statusCode() shouldBe HTTP_OK } }
     }
 
-    /** Draft 2 of the released pipeline [id] named [name], through the route: the created body with another description. */
+    /** A draft of the released pipeline [id] named [name] (another name renames it), through the route, with [description]. */
     private fun updatePipelineDraft(
         id: String,
         name: String,
+        description: String = "Sender fixture, draft 2",
     ) {
         val hash = pipelineDocument(id).path("body_hash").asText()
-        val tree = pipelineBody(name, calculatorNodes()) + ("description" to "Sender fixture, draft 2")
+        val tree = pipelineBody(name, calculatorNodes()) + ("description" to description)
         given()
             .port(portSource)
             .contentType(ContentType.JSON)
@@ -1190,12 +2139,16 @@ class PromotionSenderIntegrationTest {
         rows: List<PromotionStubInventory.Row> = emptyList(),
         datasources: List<String> = listOf(DATASOURCE),
         authoring: Boolean = false,
+        level: Int = 1,
+        endpoints: List<PromotionStubInventory.EndpointRow> = emptyList(),
     ): String =
         PromotionStubInventory.document(
             workspace = WORKSPACE,
             olderLists = "\"pipelines\":[],\"templates\":[],\"datasources\":${mapper.writeValueAsString(datasources)}",
             rows = rows,
             authoringEnabled = authoring,
+            promotionSteps = level,
+            endpoints = endpoints,
         )
 
     /** r9 §A — step-capable inventories the client must refuse: the older lists, a level, and incomplete stored releases. */
@@ -1394,6 +2347,9 @@ class PromotionSenderIntegrationTest {
         val pushes = CopyOnWriteArrayList<String>()
         val answeredAt = AtomicLong()
 
+        /** level 2, pair (c) — when set, the push answer: the predecessor's reader and writer stand in for [reply]. */
+        val handler = AtomicReference<((String) -> String)?>(null)
+
         val server: HttpServer =
             HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
                 createContext("/api/v1/promotion/inventory") { exchange ->
@@ -1405,7 +2361,7 @@ class PromotionSenderIntegrationTest {
                 createContext("/api/v1/promotion/push") { exchange ->
                     val body = exchange.requestBody.use { String(it.readAllBytes(), StandardCharsets.UTF_8) }
                     pushes += body
-                    respond(exchange, reply(mapper.readTree(body)))
+                    respond(exchange, handler.get()?.invoke(body) ?: reply(mapper.readTree(body)))
                 }
                 start()
             }
@@ -1428,7 +2384,8 @@ class PromotionSenderIntegrationTest {
             data.put("workspace", WORKSPACE)
             data.put("source_env", SOURCE_ENV)
             ARMS.forEach { arm -> data.put(arm, sent.path(arm).size()) }
-            data.put("endpoints", 0)
+            val apis = sent.path("endpoints")
+            data.put("endpoints", apis.size())
             val objects = data.putArray("objects")
             ARMS.zip(FAMILY_WORDS).forEach { (arm, family) ->
                 sent.path(arm).groupBy { it.path("id").asText() }.forEach { (id, entries) ->
@@ -1440,6 +2397,22 @@ class PromotionSenderIntegrationTest {
                     val outcomes = row.putArray("outcomes")
                     entries.forEach { outcomes.addObject().put("version", it.path("version").asInt()).put("outcome", "added") }
                 }
+            }
+            // level 2: an API step's one object is named by its route key (the bare path of a GET, `METHOD path`
+            // otherwise); a created route's answer carries the two numbers, here the stub's own zeros.
+            if (apis.size() > 0) {
+                val first = apis[0]
+                val method = first.path("method").asText()
+                val key = if (method == "GET") first.path("path").asText() else "$method ${first.path("path").asText()}"
+                val row = objects.addObject()
+                row.put("family", "api_endpoint")
+                row.put("id", key)
+                row.put("object_created", true)
+                row.putNull("serving_version")
+                val outcomes = row.putArray("outcomes")
+                apis.forEach { outcomes.addObject().put("version", it.path("version").asInt()).put("outcome", "added") }
+                data.put("callable_keys", 0)
+                data.put("bound_nodes", 0)
             }
             return """{"schema_version":1,"correlation_id":"stub","data":${mapper.writeValueAsString(data)}}"""
         }
@@ -1486,7 +2459,7 @@ class PromotionSenderIntegrationTest {
 
         /** One more than the builder's default depth bound (`max-depth` 32) plus the root: a chain the walk cannot finish. */
         private const val DEPTH_CHAIN = 34
-        private const val PROJECTION_STATEMENTS = 5
+        private const val PROJECTION_STATEMENTS = 6
         private const val CANCEL_RUNS = 10
         private const val LATE_DEADLINE_SECONDS = 2L
         private const val ALLOWANCE_SECONDS = 5L
@@ -1506,7 +2479,28 @@ class PromotionSenderIntegrationTest {
         private val ARMS = listOf("templates", "parameter_sets", "pipelines", "visualizations", "dashboards")
         private val FAMILY_WORDS = listOf("template", "parameter_set", "pipeline", "visualization", "dashboard")
         private val FAMILY_VERSION_TABLES =
-            listOf("template_versions", "parameter_set_versions", "pipeline_versions", "visualization_versions", "dashboard_versions")
+            listOf(
+                "template_versions",
+                "parameter_set_versions",
+                "pipeline_versions",
+                "visualization_versions",
+                "dashboard_versions",
+                "published_endpoint_versions",
+            )
+
+        /** §A: an API entry's members, in the order the sender writes them, `pins` appended. */
+        private val API_ENTRY_MEMBERS =
+            listOf("path", "method", "version", "body_hash", "pipeline", "pipeline_version", "timeout_seconds", "description", "pins")
+        private const val API_LEVEL = 2
+        private const val ENDPOINT_NOT_FOUND = "endpoint.not_found"
+
+        /** One API candidate's checkbox on the promotion page, its value the route key. */
+        private val ENDPOINT_CHECKBOX = Regex("""<input type="checkbox" name="endpoint" value="([^"]*)"""")
+        private const val PIN_NAME_UNKNOWN = "pipeline.promotion.pin_name_unknown"
+        private const val ENDPOINT_DEPENDENCY_NOT_RELEASED = "endpoint.release.dependency_not_released"
+
+        /** The two numbers of a created API (level 2): never in a level-1 exchange. */
+        private val KEY_NUMBERS = setOf("callable_keys", "bound_nodes")
 
         /** §A: the members a pipeline entry carries beyond its stored body. */
         private val PIPELINE_SERVER_MEMBERS = setOf("id", "version", "body_hash", "released_at", "caller_output", "pins")
@@ -1721,5 +2715,273 @@ class PromotionSenderIntegrationTest {
                 .then()
                 .statusCode(HTTP_CREATED)
         }
+    }
+
+    /*
+     * FROZEN — level 2, pair (c) of §A: copies of the BASE's (`c46bd9563`) `PromotionWire.Batch` and `PromotionWire.Applied`
+     * with every type they hold, their annotations included, renamed with the `FrozenBase` prefix. They are what a level-1
+     * receiver reads and writes; they are never edited to follow the live types (a copy that stops binding is the finding).
+     * The web module's test sources are not visible here, so the copies live in this module; the receiver's group case
+     * (`PromotionApiStepReceiveIntegrationTest`) reads its answer with [FrozenBaseApplied] too.
+     */
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    data class FrozenBaseBatch(
+        @field:JsonProperty("source_env") @get:JsonProperty("source_env") @param:JsonProperty("source_env")
+        val sourceEnv: String,
+        @field:JsonProperty("key_fingerprint") @get:JsonProperty("key_fingerprint") @param:JsonProperty("key_fingerprint")
+        val keyFingerprint: String,
+        @field:JsonProperty("workspace") @get:JsonProperty("workspace") @param:JsonProperty("workspace")
+        val workspace: String,
+        @field:JsonProperty("templates") @get:JsonProperty("templates") @param:JsonProperty("templates")
+        val templates: List<JsonNode> = emptyList(),
+        @field:JsonProperty("pipelines") @get:JsonProperty("pipelines") @param:JsonProperty("pipelines")
+        val pipelines: List<JsonNode> = emptyList(),
+        @field:JsonProperty("endpoints") @get:JsonProperty("endpoints") @param:JsonProperty("endpoints")
+        val endpoints: List<FrozenBaseEndpointEntry> = emptyList(),
+        @field:JsonProperty("parameter_sets") @get:JsonProperty("parameter_sets") @param:JsonProperty("parameter_sets")
+        val parameterSets: List<JsonNode> = emptyList(),
+        @field:JsonProperty("visualizations") @get:JsonProperty("visualizations") @param:JsonProperty("visualizations")
+        val visualizations: List<JsonNode> = emptyList(),
+        @field:JsonProperty("dashboards") @get:JsonProperty("dashboards") @param:JsonProperty("dashboards")
+        val dashboards: List<JsonNode> = emptyList(),
+        @field:JsonProperty("lake_references") @get:JsonProperty("lake_references") @param:JsonProperty("lake_references")
+        @field:JsonSetter(contentNulls = Nulls.FAIL)
+        @param:JsonSetter(contentNulls = Nulls.FAIL)
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        val lakeReferences: List<FrozenBaseLakeReference>? = null,
+        @field:JsonProperty("run_id") @get:JsonProperty("run_id") @param:JsonProperty("run_id")
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        val runId: String? = null,
+    )
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    data class FrozenBaseLakeReference(
+        @field:JsonProperty("family") @get:JsonProperty("family") @param:JsonProperty("family")
+        val family: String,
+        @field:JsonProperty("name") @get:JsonProperty("name") @param:JsonProperty("name")
+        val name: String,
+        @field:JsonProperty("version")
+        @get:JsonProperty("version")
+        @param:JsonProperty("version", required = true)
+        @field:JsonSetter(nulls = Nulls.FAIL)
+        @param:JsonSetter(nulls = Nulls.FAIL)
+        val version: Int,
+        @field:JsonProperty("node_id") @get:JsonProperty("node_id") @param:JsonProperty("node_id")
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        val nodeId: String? = null,
+        @field:JsonProperty("selector") @get:JsonProperty("selector") @param:JsonProperty("selector")
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        val selector: String? = null,
+        @field:JsonProperty("datasource") @get:JsonProperty("datasource") @param:JsonProperty("datasource")
+        val datasource: String,
+        @field:JsonProperty("written") @get:JsonProperty("written") @param:JsonProperty("written")
+        val written: FrozenBaseLakeWrittenName,
+        @field:JsonProperty("resolved") @get:JsonProperty("resolved") @param:JsonProperty("resolved")
+        val resolved: FrozenBaseLakeIdentity,
+    )
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    data class FrozenBaseLakeWrittenName(
+        @field:JsonProperty("catalog") @get:JsonProperty("catalog") @param:JsonProperty("catalog")
+        val catalog: String? = null,
+        @field:JsonProperty("schema") @get:JsonProperty("schema") @param:JsonProperty("schema")
+        val schema: String? = null,
+        @field:JsonProperty("table") @get:JsonProperty("table") @param:JsonProperty("table")
+        val table: String,
+    )
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    data class FrozenBaseLakeIdentity(
+        @field:JsonProperty("namespace")
+        @get:JsonProperty("namespace")
+        @param:JsonProperty("namespace")
+        @field:JsonSetter(contentNulls = Nulls.FAIL)
+        @param:JsonSetter(contentNulls = Nulls.FAIL)
+        val namespace: List<String>,
+        @field:JsonProperty("table") @get:JsonProperty("table") @param:JsonProperty("table")
+        val table: String,
+    )
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    data class FrozenBaseLakeWarnings(
+        @field:JsonProperty("compared") @get:JsonProperty("compared") @param:JsonProperty("compared")
+        val compared: Boolean,
+        @field:JsonProperty("total") @get:JsonProperty("total") @param:JsonProperty("total")
+        val total: Int = 0,
+        @field:JsonProperty("rows") @get:JsonProperty("rows") @param:JsonProperty("rows")
+        @field:JsonSetter(contentNulls = Nulls.FAIL)
+        @param:JsonSetter(contentNulls = Nulls.FAIL)
+        val rows: List<FrozenBaseLakeWarning> = emptyList(),
+    )
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    data class FrozenBaseLakeWarning(
+        @field:JsonProperty("family") @get:JsonProperty("family") @param:JsonProperty("family")
+        val family: String,
+        @field:JsonProperty("name") @get:JsonProperty("name") @param:JsonProperty("name")
+        val name: String,
+        @field:JsonProperty("version") @get:JsonProperty("version") @param:JsonProperty("version")
+        val version: Int,
+        @field:JsonProperty("node_id") @get:JsonProperty("node_id") @param:JsonProperty("node_id")
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        val nodeId: String? = null,
+        @field:JsonProperty("selector") @get:JsonProperty("selector") @param:JsonProperty("selector")
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        val selector: String? = null,
+        @field:JsonProperty("datasource") @get:JsonProperty("datasource") @param:JsonProperty("datasource")
+        val datasource: String,
+        @field:JsonProperty("written") @get:JsonProperty("written") @param:JsonProperty("written")
+        val written: FrozenBaseLakeWrittenName,
+        @field:JsonProperty("sender") @get:JsonProperty("sender") @param:JsonProperty("sender")
+        val sender: FrozenBaseLakeIdentity,
+        @field:JsonProperty("target") @get:JsonProperty("target") @param:JsonProperty("target")
+        val target: FrozenBaseLakeIdentity,
+    )
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    data class FrozenBaseEndpointEntry(
+        @field:JsonProperty("path") @get:JsonProperty("path") @param:JsonProperty("path")
+        val path: String,
+        @field:JsonProperty("pipeline") @get:JsonProperty("pipeline") @param:JsonProperty("pipeline")
+        val pipeline: String,
+        @field:JsonProperty("timeout_seconds") @get:JsonProperty("timeout_seconds") @param:JsonProperty("timeout_seconds")
+        val timeoutSeconds: Int? = null,
+        @field:JsonProperty("description") @get:JsonProperty("description") @param:JsonProperty("description")
+        val description: String = "",
+        @field:JsonProperty("method") @get:JsonProperty("method") @param:JsonProperty("method")
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        val method: String? = null,
+        @field:JsonProperty("pipeline_version") @get:JsonProperty("pipeline_version") @param:JsonProperty("pipeline_version")
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        val pipelineVersion: Int? = null,
+        @field:JsonProperty("pipeline_body_hash")
+        @get:JsonProperty("pipeline_body_hash")
+        @param:JsonProperty("pipeline_body_hash")
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        val pipelineBodyHash: String? = null,
+        @field:JsonProperty("request_body") @get:JsonProperty("request_body") @param:JsonProperty("request_body")
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        val requestBody: String? = null,
+    )
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    data class FrozenBaseApplied(
+        @field:JsonProperty("workspace") @get:JsonProperty("workspace") @param:JsonProperty("workspace")
+        val workspace: String,
+        @field:JsonProperty("source_env") @get:JsonProperty("source_env") @param:JsonProperty("source_env")
+        val sourceEnv: String,
+        @field:JsonProperty("templates") @get:JsonProperty("templates") @param:JsonProperty("templates")
+        val templates: Int,
+        @field:JsonProperty("pipelines") @get:JsonProperty("pipelines") @param:JsonProperty("pipelines")
+        val pipelines: Int,
+        @field:JsonProperty("endpoints") @get:JsonProperty("endpoints") @param:JsonProperty("endpoints")
+        val endpoints: Int = 0,
+        @field:JsonProperty("parameter_sets") @get:JsonProperty("parameter_sets") @param:JsonProperty("parameter_sets")
+        val parameterSets: Int = 0,
+        @field:JsonProperty("visualizations") @get:JsonProperty("visualizations") @param:JsonProperty("visualizations")
+        val visualizations: Int = 0,
+        @field:JsonProperty("dashboards") @get:JsonProperty("dashboards") @param:JsonProperty("dashboards")
+        val dashboards: Int = 0,
+        @field:JsonProperty("lake_warnings") @get:JsonProperty("lake_warnings") @param:JsonProperty("lake_warnings")
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        val lakeWarnings: FrozenBaseLakeWarnings? = null,
+        @field:JsonProperty("objects") @get:JsonProperty("objects") @param:JsonProperty("objects")
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        val objects: List<FrozenBaseAppliedObject>? = null,
+    )
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    data class FrozenBaseAppliedObject(
+        @field:JsonProperty("family") @get:JsonProperty("family") @param:JsonProperty("family")
+        val family: String,
+        @field:JsonProperty("id") @get:JsonProperty("id") @param:JsonProperty("id")
+        val id: String,
+        @field:JsonProperty("object_created") @get:JsonProperty("object_created") @param:JsonProperty("object_created")
+        val objectCreated: Boolean,
+        @field:JsonProperty("serving_version") @get:JsonProperty("serving_version") @param:JsonProperty("serving_version")
+        @JsonInclude(JsonInclude.Include.ALWAYS)
+        val servingVersion: Int?,
+        @field:JsonProperty("outcomes") @get:JsonProperty("outcomes") @param:JsonProperty("outcomes")
+        val outcomes: List<FrozenBaseAppliedOutcome>,
+    )
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    data class FrozenBaseAppliedOutcome(
+        @field:JsonProperty("version") @get:JsonProperty("version") @param:JsonProperty("version")
+        val version: Int,
+        @field:JsonProperty("outcome") @get:JsonProperty("outcome") @param:JsonProperty("outcome")
+        val outcome: String,
+    )
+
+    /**
+     * The predecessor at the push, for pair (c): [bind] reads a body with the base's `Batch` through the product's own strict
+     * binder (`StrictRequestBodies.bind`, reached by reflection: this module may name only `app`); [applied] builds the
+     * base's answer from what was received and nothing typed; [write] writes it as a level-1 receiver does; [readApplied]
+     * reads an answer's bytes as a level-1 sender does.
+     */
+    object FrozenBase {
+        private const val BINDER = "co.datapipelines.web.requestlimits.StrictRequestBodies"
+        private val mapper = jacksonObjectMapper()
+
+        /** The base's arm of each family, in the wire's order, with the family word an `objects` row carries. */
+        private val ARMS =
+            listOf<Pair<String, (FrozenBaseBatch) -> List<JsonNode>>>(
+                "template" to { it.templates },
+                "parameter_set" to { it.parameterSets },
+                "pipeline" to { it.pipelines },
+                "visualization" to { it.visualizations },
+                "dashboard" to { it.dashboards },
+            )
+
+        fun bind(body: JsonNode): FrozenBaseBatch {
+            val binder = Class.forName(BINDER)
+            val instance = binder.getField("INSTANCE").get(null)
+            return try {
+                binder.getMethod("bind", JsonNode::class.java, Class::class.java).invoke(instance, body, FrozenBaseBatch::class.java)
+                    as FrozenBaseBatch
+            } catch (e: InvocationTargetException) {
+                throw e.targetException
+            }
+        }
+
+        /**
+         * The base's answer to [batch]: the received `workspace` and `source_env`; the count of each arm; `lake_warnings` in
+         * its compared, nothing-differs form; ONE `objects` row of the arm that holds entries — its entries' one `id`,
+         * `object_created` true, `serving_version` the last entry's `version`, one `added` outcome per entry in the order
+         * received.
+         */
+        fun applied(batch: FrozenBaseBatch): FrozenBaseApplied {
+            val (family, entries) = ARMS.map { (family, arm) -> family to arm(batch) }.single { it.second.isNotEmpty() }
+            return FrozenBaseApplied(
+                workspace = batch.workspace,
+                sourceEnv = batch.sourceEnv,
+                templates = batch.templates.size,
+                pipelines = batch.pipelines.size,
+                endpoints = batch.endpoints.size,
+                parameterSets = batch.parameterSets.size,
+                visualizations = batch.visualizations.size,
+                dashboards = batch.dashboards.size,
+                lakeWarnings = FrozenBaseLakeWarnings(compared = true, total = 0, rows = emptyList()),
+                objects =
+                    listOf(
+                        FrozenBaseAppliedObject(
+                            family = family,
+                            id = entries.map { it.path("id").asText() }.distinct().single(),
+                            objectCreated = true,
+                            servingVersion = entries.last().path("version").asInt(),
+                            outcomes = entries.map { FrozenBaseAppliedOutcome(it.path("version").asInt(), "added") },
+                        ),
+                    ),
+            )
+        }
+
+        /** [applied] as a level-1 receiver's answer document. */
+        fun write(applied: FrozenBaseApplied): String =
+            """{"schema_version":1,"correlation_id":"frozen-base","data":${mapper.writeValueAsString(applied)}}"""
+
+        /** An answer document's `data`, read with the base's `Applied`. */
+        fun readApplied(document: String): FrozenBaseApplied =
+            mapper.treeToValue(mapper.readTree(document).path("data"), FrozenBaseApplied::class.java)
     }
 }

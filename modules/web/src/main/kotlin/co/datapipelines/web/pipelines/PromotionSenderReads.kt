@@ -57,12 +57,12 @@ class PromotionSourceReads(
     private val statementLimit: Duration? = null,
 ) {
     /**
-     * #523 r9 (R11) — the press's source projection (§A's stored-release read on this server): the five grouped reads in
-     * family rank, ONE data statement each, each a bounded read of its family under the press's [deadline] (its own
-     * planning transaction, the ceiling, the statement limit). The page and the lens keep [PromotionStoredReleases]'s
-     * unbounded entry; only the press reads through here. #523 r11: the read's JVM work — each row the repository maps
-     * and each comparison of its id sort — counts on [progress], which ends it in progress at the press's deadline (the
-     * statement ceiling bounds the database's work, not this).
+     * #523 r9 (R11) — the press's source projection (§A's stored-release read on this server): the six grouped reads in
+     * family rank (the API's at level 2 too), ONE data statement each, each a bounded read of its family under the
+     * press's [deadline] (its own planning transaction, the ceiling, the statement limit). The page and the lens keep
+     * [PromotionStoredReleases]'s unbounded entry; only the press reads through here. #523 r11: the read's JVM work —
+     * each row the repository maps and each comparison of its id sort — counts on [progress], which ends it in progress
+     * at the press's deadline (the statement ceiling bounds the database's work, not this).
      */
     fun projection(
         workspaceId: UUID,
@@ -76,6 +76,7 @@ class PromotionSourceReads(
             pipelines = rows(FamilyKey.PIPELINE),
             visualizations = rows(FamilyKey.VISUALIZATION),
             dashboards = rows(FamilyKey.DASHBOARD),
+            endpoints = bounded(FamilyKey.API_ENDPOINT, deadline) { storedReleases.endpointRows(workspaceId, progress) },
         )
     }
 
@@ -97,7 +98,8 @@ class PromotionSourceReads(
                         FamilyKey.PIPELINE -> pipelines.findByNameAnyStatus(workspaceId, name) != null
                         FamilyKey.VISUALIZATION -> visualizations.findRecordByName(workspaceId, name) != null
                         FamilyKey.DASHBOARD -> dashboards.findRecordByName(workspaceId, name) != null
-                        else -> throw IllegalArgumentException("not a level-1 promotion family: $family")
+                        FamilyKey.API_ENDPOINT -> storedReleases.endpointExists(workspaceId, name)
+                        else -> throw IllegalArgumentException("not a promotion family: $family")
                     }
                 }
 
@@ -167,6 +169,8 @@ class PromotionStepPayloads(
     private val parameterSets: ParameterSetPromotion,
     private val visualizations: VisualizationPromotion,
     private val dashboards: DashboardPromotion,
+    /** level 2 — an API release's entry: the stored release at the source's number, its stored hash (never recomputed). */
+    private val endpoints: EndpointPromotion,
 ) {
     /** The entry of [release] of [family], `pins` included. */
     fun entryOf(
@@ -181,7 +185,8 @@ class PromotionStepPayloads(
                 FamilyKey.PIPELINE -> uuid(release)?.let { pipelinePayloadOf(workspaceId, it, release.version) }
                 FamilyKey.VISUALIZATION -> uuid(release)?.let { visualizations.entryAt(workspaceId, it, release.version) }
                 FamilyKey.DASHBOARD -> uuid(release)?.let { dashboards.entryAt(workspaceId, it, release.version) }
-                else -> throw IllegalArgumentException("not a level-1 promotion family: $family")
+                FamilyKey.API_ENDPOINT -> endpoints.entryOf(workspaceId, release.id, release.version)
+                else -> throw IllegalArgumentException("not a promotion family: $family")
             } as? ObjectNode ?: throw PromotionFamilies.notFound(family, "${release.name}@${release.version}")
         val pins = entry.putArray("pins")
         release.pins.forEach { pin ->

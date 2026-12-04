@@ -36,7 +36,7 @@ import org.springframework.transaction.support.TransactionTemplate
 @Suppress("LongParameterList")
 class PromotionReceiveService(
     private val inventory: PromotionInventoryService,
-    /** #523 — the five families' step ports: every read, check and write of a step is its family's own code. */
+    /** #523 — the families' step ports (level 2: six): every read, check and write of a step is its family's own code. */
     private val families: PromotionStepFamilies,
     private val auditLogger: AuditLogger,
     private val transactionTemplate: TransactionTemplate,
@@ -113,6 +113,8 @@ class PromotionReceiveService(
             dashboards = batch.dashboards.size,
             lakeWarnings = saved.lakeWarnings,
             objects = saved.objects,
+            callableKeys = saved.keyCount?.callableKeys,
+            boundNodes = saved.keyCount?.boundNodes,
         )
     }
 
@@ -167,6 +169,8 @@ class PromotionReceiveService(
         private val objects = objectsOf(items)
 
         fun save(batch: PromotionWire.Batch): Saved {
+            // level 2 — the rows the family locks before the second classification (an existing API's route row).
+            port.lockForSave(workspaceId, objects.keys)
             // (i) the name.
             objects.forEach { (id, releases) -> port.checkNames(workspaceId, id, releases) }
             // (ii) every release classified again, before a pin is resolved and before any row is written.
@@ -209,9 +213,15 @@ class PromotionReceiveService(
                 }
             // (6) #791's lake check over the releases this step ADDED.
             val lakeWarnings = lakeCheckOf(batch, absent)
+            // level 2 (R9) — the two numbers of an object this step CREATED, read inside the transaction from this server's
+            // own rows; a step that created nothing answers none. They never enter the audit row.
+            val keyCount =
+                objects.entries
+                    .singleOrNull { (id, _) -> created.getValue(id) }
+                    ?.let { (_, releases) -> port.keyCount(workspaceId, releases.first()) }
             // (7) the accepted audit row, LAST inside the transaction.
             audit(batch, applied, lakeWarnings)
-            return Saved(applied, lakeWarnings)
+            return Saved(applied, lakeWarnings, keyCount)
         }
 
         /**
@@ -248,13 +258,19 @@ class PromotionReceiveService(
         private fun refuseUnresolvedPins(item: StepItem) {
             item.entry.pins.forEach { pin ->
                 val pinned = families.of(pin.family)
-                val found = pinned.identityOf(workspaceId, pin.key) ?: throw missingDependency(item, pin)
+                val found = pinned.identityOf(workspaceId, pin.key) ?: throw missing(item, pin)
                 if (found != pin.id) throw pinIdentityMismatch(pin, found)
                 val stored = pinned.storedVersion(workspaceId, found, pin.version)
-                if (stored == null || !stored.released) throw missingDependency(item, pin)
+                if (stored == null || !stored.released) throw missing(item, pin)
                 if (stored.bodyHash != pin.bodyHash) throw pinnedConflict(item, pin)
             }
         }
+
+        /** The pinning family's own missing-dependency refusal (level 2: the API's), else the shared one. */
+        private fun missing(
+            item: StepItem,
+            pin: PlannedPin,
+        ): RuntimeException = port.missingDependency(item, pin) ?: missingDependency(item, pin)
 
         /**
          * R7.4 (iv) — for a step of two or more ids, row 11's rule counted again over VERIFIED rows: every row of an ABSENT
@@ -386,6 +402,8 @@ class PromotionReceiveService(
     private data class Saved(
         val objects: List<PromotionWire.AppliedObject>,
         val lakeWarnings: PromotionWire.LakeWarnings,
+        /** level 2 — the two numbers of a created API; null for every other step. */
+        val keyCount: KeyCount?,
     )
 
     /**

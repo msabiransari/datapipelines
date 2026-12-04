@@ -1,5 +1,6 @@
 package co.datapipelines.web.pipelines
 
+import co.datapipelines.application.endpoints.ApiRoute
 import co.datapipelines.dependencies.DeadlineExceeded
 import co.datapipelines.dependencies.DiagnosticKind
 import co.datapipelines.dependencies.FamilyKey
@@ -41,10 +42,12 @@ internal class PromotionPlanWalk(
         val ref: ObjRef,
         val name: String,
         val releases: List<SourceRelease>,
+        /** An API root's typed route (its row's); null for the five families. */
+        val route: ApiRoute? = null,
     ) {
         var bound: Int = 0
         val planned = sortedSetOf<Int>()
-        val key: PromotionObjectKey get() = PromotionObjectKey(ref.family, name, ref.id)
+        val key: PromotionObjectKey get() = PromotionObjectKey(ref.family, name, ref.id, route)
     }
 
     /** What a planned release's walk found: its pins and the datasource names it uses directly. */
@@ -65,11 +68,14 @@ internal class PromotionPlanWalk(
         clock
             .whole {
                 roots.sortedWith(
-                    clock.ticking(Phase.WALK, compareBy(PromotionObjectKey.ORDER) { PromotionObjectKey(it.family, it.name, it.id) }),
+                    clock.ticking(
+                        Phase.WALK,
+                        compareBy(PromotionObjectKey.ORDER) { PromotionObjectKey(it.family, it.name, it.id, it.route) },
+                    ),
                 )
             }.forEach {
                 clock.tick(Phase.WALK)
-                require(ObjRef(it.family, it.id), it.name, Int.MAX_VALUE)
+                require(ObjRef(it.family, it.id), it.name, Int.MAX_VALUE, it.route)
             }
         while (queue.isNotEmpty()) walk(queue.removeFirst())
     }
@@ -79,6 +85,7 @@ internal class PromotionPlanWalk(
         ref: ObjRef,
         name: String,
         upTo: Int,
+        route: ApiRoute? = null,
     ) {
         val state =
             objects.getOrPut(ref) {
@@ -86,11 +93,12 @@ internal class PromotionPlanWalk(
                     ref,
                     sourceName(ref) ?: name,
                     read { input.source.releases(ref.family, ref.id, input.deadline, clock.progress(Phase.SOURCE_RELEASES)) },
+                    route,
                 )
             }
         if (upTo <= state.bound) return
         state.bound = upTo
-        val target = PromotionPlanner.targetVersion(input.inventory, ref.family, ref.id, clock, Phase.WALK)
+        val target = PromotionPlanner.targetVersion(input.inventory, ref.family, ref.id, clock, Phase.WALK, state.route)
         state.releases
             .filter {
                 clock.tick(Phase.WALK)
@@ -240,6 +248,7 @@ internal class PromotionPlanWalk(
                     family = state.ref.family,
                     id = state.ref.id,
                     name = state.name,
+                    route = state.route,
                     releases =
                         state.planned.map { version ->
                             clock.tick(Phase.WALK)
@@ -270,7 +279,7 @@ internal class PromotionPlanWalk(
         objects.values.forEach { state ->
             clock.tick(Phase.OFFENDERS)
             if (state.planned.isEmpty()) return@forEach
-            val row = targetRow(state.ref) ?: return@forEach
+            val row = targetRow(state) ?: return@forEach
             val source =
                 state.releases.firstOrNull {
                     clock.tick(Phase.OFFENDERS)
@@ -280,10 +289,14 @@ internal class PromotionPlanWalk(
         }
     }
 
-    /** Rank 9: a step would put a name ON SHOW that the target holds for another identity (R4.4). */
+    /**
+     * Rank 9: a step would put a name ON SHOW that the target holds for another identity (R4.4). Never an API: its path
+     * is its identity.
+     */
     private fun namesHeld(planned: List<PromotionOrder.PlannedObjectReleases>) {
         planned.forEach { obj ->
             clock.tick(Phase.OFFENDERS)
+            if (obj.family == FamilyKey.API_ENDPOINT) return@forEach
             val row = targetRow(ObjRef(obj.family, obj.id))
             if (row != null && row.pointer != StoredReleaseRow.POINTER_NONE) return@forEach
             val highest = obj.releases.last()
@@ -350,6 +363,23 @@ internal class PromotionPlanWalk(
             it.id == ref.id
         }
 
+    /** Rank 8's target row of [state]: T and its hash; an API's matched by its path and method (R10). */
+    private fun targetRow(state: ObjState): TargetT? {
+        if (state.ref.family == FamilyKey.API_ENDPOINT) {
+            val route = requireNotNull(state.route) { "an API root holds its route" }
+            return PromotionPlanner
+                .targetEndpoint(input.inventory, route, clock, Phase.OFFENDERS)
+                ?.let { TargetT(it.newestVersion, it.newestHash) }
+        }
+        return targetRow(state.ref)?.let { TargetT(it.newestVersion, it.newestHash) }
+    }
+
+    /** T and its stored hash, of any family. */
+    private data class TargetT(
+        val newestVersion: Int,
+        val newestHash: String,
+    )
+
     private fun sourceName(ref: ObjRef): String? =
         input.projection[ref.family]
             .orEmpty()
@@ -395,12 +425,15 @@ internal class PromotionPlanWalk(
                 bodyHash = requireNotNull(node.bodyHash) { "a resolved release node carries its hash" },
             )
 
-        /** The PROMOTION identity of a resolved node: a template's name (its id); every other family's entity id. */
+        /**
+         * The PROMOTION identity of a resolved node: a template's name (its id); an API's route key (its pin key: no
+         * server's internal id of an API leaves that server); every other family's entity id.
+         */
         fun idOf(node: Node): String =
-            if (node.family == FamilyKey.TEMPLATE) {
-                requireNotNull(node.name) { "a resolved template node carries its name" }
-            } else {
-                requireNotNull(node.identity) { "a resolved node carries its identity" }.stableEntityId
+            when (node.family) {
+                FamilyKey.TEMPLATE -> requireNotNull(node.name) { "a resolved template node carries its name" }
+                FamilyKey.API_ENDPOINT -> node.requestedAddress.lookupKey
+                else -> requireNotNull(node.identity) { "a resolved node carries its identity" }.stableEntityId
             }
     }
 }

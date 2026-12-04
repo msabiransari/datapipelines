@@ -13,7 +13,9 @@ import co.datapipelines.pipeline.release.StoredReleaseRow
 import co.datapipelines.templates.Template
 import co.datapipelines.templates.TemplateRepository
 import co.datapipelines.typesystem.Dialect
+import io.kotest.assertions.assertSoftly
 import io.kotest.assertions.throwables.shouldThrow
+import io.kotest.assertions.withClue
 import io.kotest.matchers.shouldBe
 import io.mockk.every
 import io.mockk.mockk
@@ -138,7 +140,7 @@ class PromotionInventoryServiceTest {
     }
 
     @Test
-    fun `the answer carries promotion_steps 1 and the five stored-release lists, each written when empty`() {
+    fun `the answer carries promotion_steps 2 and the six stored-release lists, each written when empty`() {
         every { workspaces.findByName("acme") } returns workspace()
         every { pipelines.findAll(workspaceId) } returns emptyList()
         every { templates.list(workspaceId = workspaceId, offset = 0, limit = 200, releasedOnly = true) } returns emptyList()
@@ -153,17 +155,83 @@ class PromotionInventoryServiceTest {
                 .objectMapper()
                 .valueToTree<com.fasterxml.jackson.databind.JsonNode>(service.inventoryOf("acme"))
 
-        json["promotion_steps"].intValue() shouldBe 1
+        json["promotion_steps"].intValue() shouldBe 2
         val stored = json["stored_releases"]
         stored.fieldNames().asSequence().toList() shouldBe
-            listOf("templates", "parameter_sets", "pipelines", "visualizations", "dashboards")
+            listOf("templates", "parameter_sets", "pipelines", "visualizations", "dashboards", "endpoints")
         stored["templates"].isArray shouldBe true
         stored["templates"].size() shouldBe 0
+        stored["endpoints"].isArray shouldBe true
+        stored["endpoints"].size() shouldBe 0
         stored["pipelines"][0].toString() shouldBe
             """{"id":"7c1f","name":"acme/a","newest_version":5,"newest_hash":"h-a5","pointer":"release","current_version":2}"""
         // A pointer that names no release writes current_version null — written, not omitted — and no display name travels.
         stored["pipelines"][1].toString() shouldBe
             """{"id":"9e42","name":"acme/b","newest_version":3,"newest_hash":"h-b3","pointer":"other","current_version":null}"""
+    }
+
+    /**
+     * The API arm at level 2, from the real grouped read, on DECODED documents: X with releases 1 and 2 and a draft 3,
+     * serving 1; Y with a draft only; a legacy route L (its stored path holds a space) with a RELEASED version; the pipeline
+     * X pins. The arm's order on FOUR rows is the stored path's UTF-8 bytes, then the method's.
+     */
+    @Test
+    fun `the endpoints arm - one six-member row per route with a release, a legacy row included, in path then method order`() {
+        val db = InventoryDatabase()
+        try {
+            db.seed()
+            every { workspaces.findByName("acme") } returns workspace().copy(id = db.workspace)
+            every { pipelines.findAll(db.workspace) } returns emptyList()
+            every { templates.list(workspaceId = db.workspace, offset = 0, limit = 200, releasedOnly = true) } returns emptyList()
+            every { datasources.listVisible(dialect = null, workspaceId = db.workspace) } returns emptyList()
+            val real =
+                PromotionInventoryService(
+                    workspaces = workspaces,
+                    pipelines = pipelines,
+                    templates = templates,
+                    datasources = datasources,
+                    deploymentName = "prod",
+                    authoringEnabled = false,
+                    parameterSets = parameterSets,
+                    visualizations = visualizations,
+                    dashboards = dashboards,
+                    storedReleases = db.storedReleases(),
+                )
+
+            val json =
+                co.datapipelines.pipeline.PipelineJson
+                    .objectMapper()
+                    .readTree(
+                        co.datapipelines.pipeline.PipelineJson
+                            .objectMapper()
+                            .writeValueAsString(real.inventoryOf("acme")),
+                    )
+
+            val rows = json.at("/stored_releases/endpoints").toList()
+            // Each assertion reports by itself: a plant that moves the route list leaves the row's own assertions readable.
+            assertSoftly {
+                rows.map { it.path("path").asText() to it.path("method").asText() } shouldBe
+                    listOf("a b" to "GET", "x" to "DELETE", "x" to "GET", "y" to "GET").map { (last, method) ->
+                        "${db.root}/v1/$last" to method
+                    }
+                val x = rows[2]
+                x.fieldNames().asSequence().toList() shouldBe
+                    listOf("path", "method", "newest_version", "newest_hash", "pointer", "current_version")
+                x.path("newest_version").asInt() shouldBe 2
+                x.path("newest_hash").asText() shouldBe db.hashOf(db.xRelease2)
+                x.path("current_version").asInt() shouldBe 1
+                x.path("pointer").asText() shouldBe "release"
+                withClue("Z holds a draft only: no row") { rows.none { it.path("path").asText() == "${db.root}/v1/z" } shouldBe true }
+                withClue("the legacy row's path is the stored string byte for byte, the space included") {
+                    rows[0].path("path").asText() shouldBe "${db.root}/v1/a b"
+                }
+                withClue("the pipelines arm still names X's pipeline: that arm's own row") {
+                    json.at("/stored_releases/pipelines").map { it.path("name").asText() } shouldBe listOf(InventoryDatabase.PIPELINE)
+                }
+            }
+        } finally {
+            db.clean()
+        }
     }
 
     @Test
@@ -238,4 +306,121 @@ class PromotionInventoryServiceTest {
             username = "u",
             ownerWorkspaceId = workspaceId,
         )
+}
+
+/** The real metadata database behind the API arm's case: one workspace, one pipeline, four routes and Y's draft. */
+private class InventoryDatabase {
+    private val jdbc =
+        org.springframework.jdbc.core.namedparam
+            .NamedParameterJdbcTemplate(
+                co.datapipelines.web.SharedPostgres
+                    .dataSource(),
+            )
+    private val versions =
+        co.datapipelines.application.endpoints
+            .PublishedEndpointVersionRepository(jdbc)
+    val workspace: UUID = UUID.randomUUID()
+
+    /** The routes' first segment, unique to this workspace: a route's path and method are unique across workspaces. */
+    val root = "/ord-${workspace.toString().take(8)}"
+    private val actor = UUID.randomUUID()
+    private val pipelineId = UUID.randomUUID()
+    val xRelease2 =
+        co.datapipelines.application.endpoints
+            .EndpointVersionBody(PIPELINE, 1, 30, "x two")
+
+    fun seed() {
+        jdbc.update(
+            "INSERT INTO users (id, email, display_name, provider, provider_subject) VALUES (:id, :email, 'Inv', 'google', :email)",
+            mapOf("id" to actor, "email" to "$actor@inventory.test"),
+        )
+        jdbc.update(
+            "INSERT INTO workspaces (id, name, display_name) VALUES (:id, :name, 'Inv')",
+            mapOf("id" to workspace, "name" to "inv_${workspace.toString().replace("-", "")}"),
+        )
+        jdbc.update(
+            "INSERT INTO pipelines (id, name, display_name, owner_id, current_version, workspace_id)" +
+                " VALUES (:id, :name, 'P', :owner, 1, :ws)",
+            mapOf("id" to pipelineId, "name" to PIPELINE, "owner" to actor, "ws" to workspace),
+        )
+        jdbc.update(
+            "INSERT INTO pipeline_versions (pipeline_id, version, body_json, body_hash, status, created_by, released_by, released_at)" +
+                " VALUES (:id, 1, CAST('{}' AS jsonb), 'h-pipe', 'RELEASED', :owner, :owner, NOW())",
+            mapOf("id" to pipelineId, "owner" to actor),
+        )
+        val body = { text: String ->
+            co.datapipelines.application.endpoints
+                .EndpointVersionBody(PIPELINE, 1, 30, text)
+        }
+        val released = co.datapipelines.pipeline.PipelineVersionStatus.RELEASED
+        val draft = co.datapipelines.pipeline.PipelineVersionStatus.DRAFT
+        route("$root/v1/x", "GET", enabled = true).let {
+            versions.insert(it, 1, released, body("x one"), actor)
+            versions.insert(it, 2, released, xRelease2, actor)
+            versions.insert(it, 3, draft, body("x three"), actor)
+            versions.setCurrent(it, 1)
+        }
+        route("$root/v1/x", "DELETE", enabled = true).let { versions.insert(it, 1, released, body("x delete"), actor) }
+        route("$root/v1/y", "GET", enabled = true).let {
+            versions.insert(it, 1, released, body("y"), actor)
+            versions.setCurrent(it, 1)
+        }
+        route("$root/v1/z", "GET", enabled = true).let { versions.insert(it, 1, draft, body("z draft"), actor) }
+        route("$root/v1/a b", "GET", enabled = false).let { versions.insert(it, 1, released, body("legacy"), actor) }
+    }
+
+    fun storedReleases(): PromotionStoredReleases =
+        PromotionStoredReleases(
+            PipelineRepository(jdbc),
+            TemplateRepository(jdbc),
+            co.datapipelines.parameters.ParameterSetRepository(jdbc),
+            co.datapipelines.visualization.VisualizationRepository(jdbc),
+            co.datapipelines.visualization.DashboardRepository(jdbc),
+            versions,
+        )
+
+    fun hashOf(body: co.datapipelines.application.endpoints.EndpointVersionBody): String = versions.hashOf(body)
+
+    fun clean() {
+        val params = mapOf("ws" to workspace)
+        jdbc.update("UPDATE published_endpoints SET current_version = NULL WHERE workspace_id = :ws", params)
+        jdbc.update(
+            "DELETE FROM published_endpoint_versions WHERE endpoint_id IN (SELECT id FROM published_endpoints WHERE workspace_id = :ws)",
+            params,
+        )
+        jdbc.update("DELETE FROM published_endpoints WHERE workspace_id = :ws", params)
+        jdbc.update("DELETE FROM pipeline_versions WHERE pipeline_id IN (SELECT id FROM pipelines WHERE workspace_id = :ws)", params)
+        jdbc.update("DELETE FROM pipelines WHERE workspace_id = :ws", params)
+        jdbc.update("DELETE FROM workspaces WHERE id = :ws", params)
+        jdbc.update("DELETE FROM users WHERE id = :id", mapOf("id" to actor))
+    }
+
+    /** A route row written by SQL, as a legacy row is seeded (`LegacyEndpointRowE2eTest`): no grammar check on the way. */
+    private fun route(
+        path: String,
+        method: String,
+        enabled: Boolean,
+    ): UUID {
+        val id = UUID.randomUUID()
+        jdbc.update(
+            "INSERT INTO published_endpoints (id, workspace_id, path_pattern, method, pipeline_id, timeout_seconds, description," +
+                " is_enabled, retired_reason, created_by)" +
+                " VALUES (:id, :ws, :path, :method, :pipeline, 30, '', :enabled," +
+                " CASE WHEN :enabled THEN NULL ELSE 'pre-R-EP5 path' END, :actor)",
+            mapOf(
+                "id" to id,
+                "ws" to workspace,
+                "path" to path,
+                "method" to method,
+                "pipeline" to pipelineId,
+                "enabled" to enabled,
+                "actor" to actor,
+            ),
+        )
+        return id
+    }
+
+    companion object {
+        const val PIPELINE = "ord/pipes/orders"
+    }
 }

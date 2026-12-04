@@ -1028,6 +1028,7 @@ class RoleVisibilityRenderTest {
                 targetBaseUrl = "https://prod.example",
                 targetDeployment = "prod",
                 targetAuthoringEnabled = false,
+                targetPromotionSteps = 2,
                 workspace = "acme",
                 promotable =
                     listOf(

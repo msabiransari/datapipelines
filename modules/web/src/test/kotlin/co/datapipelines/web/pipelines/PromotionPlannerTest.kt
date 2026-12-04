@@ -1,5 +1,7 @@
 package co.datapipelines.web.pipelines
 
+import co.datapipelines.application.endpoints.EndpointRouteKey
+import co.datapipelines.application.endpoints.StoredEndpointReleaseRow
 import co.datapipelines.dependencies.Capabilities
 import co.datapipelines.dependencies.Deadline
 import co.datapipelines.dependencies.DeadlineExceeded
@@ -624,6 +626,111 @@ class PromotionPlannerTest {
         refusal.code shouldBe notReleased()
     }
 
+    // ---- level 2: an API is a promotion row (§C) -----------------------------------------------------------
+
+    /** An API whose release 1 pins `ord/q` at 1 and release 2 pins `ord/p` at 5; the two pipelines on the source only. */
+    private fun apiWorld(apiNewest: Int = 2) =
+        World().apply {
+            pipeline("ord/p", 5)
+            pipeline("ord/q", 1)
+            api(API_X, apiNewest, pins = (1..apiNewest).associateWith { if (it == 1) listOf(pin("ord/q", 1)) else listOf(pin("ord/p", 5)) })
+        }
+
+    @Test
+    fun `an API ticked alone against T = 0 - its two pipelines by object key, then the API with releases 1 and 2, each its one pin`() {
+        val plan = planOf(apiWorld(), endpoints = listOf(API_X))
+
+        plan.steps.map { step -> step.family to step.objects.map { it.name } } shouldBe
+            listOf(
+                FamilyKey.PIPELINE to listOf("ord/p"),
+                FamilyKey.PIPELINE to listOf("ord/q"),
+                FamilyKey.API_ENDPOINT to listOf(API_X),
+            )
+        val api = plan.steps.last()
+        api.releases.map { it.version } shouldBe listOf(1, 2)
+        withClue("the dependency itself: the plan HOLDS a step for p and one for q, neither ticked") {
+            plan.steps
+                .filter { it.family == FamilyKey.PIPELINE }
+                .flatMap { step -> step.objects.map { it.name } }
+                .toSet() shouldBe
+                setOf("ord/p", "ord/q")
+        }
+        withClue("and the API step waits for exactly those two: release 1 pins q at 1, release 2 pins p at 5, one pin each") {
+            api.releases.map { release -> release.pins.map { it.key to it.version } } shouldBe
+                listOf(listOf("ord/q" to 1), listOf("ord/p" to 5))
+        }
+    }
+
+    @Test
+    fun `an API against T = 2 with N = 4 - releases 3 and 4 only, and N = T is not planned - not_newer for a caller who is not lensed`() {
+        val newer = apiWorld(apiNewest = 4).apply { stored(FamilyKey.API_ENDPOINT, API_X, 2) }
+        planOf(newer, endpoints = listOf(API_X)).steps.last().let {
+            it.family shouldBe FamilyKey.API_ENDPOINT
+            it.releases.map { release -> release.version } shouldBe listOf(3, 4)
+        }
+
+        val same = apiWorld().apply { stored(FamilyKey.API_ENDPOINT, API_X, 2) }
+        val refusal = refused(same, endpoints = listOf(API_X))
+        offenders(refusal).single().let {
+            it["category"] shouldBe "not_newer"
+            it["name"] shouldBe API_X
+            it["target_version"] shouldBe 2
+        }
+    }
+
+    @Test
+    fun `a pipeline ticked alone whose API has a newer release - no API step, and the API and its pipeline ticked - the pipeline first`() {
+        val world =
+            World().apply {
+                pipeline("ord/p", 1)
+                api(API_X, 1, pins = mapOf(1 to listOf(pin("ord/p", 1))))
+            }
+        planOf(world, pipelines = listOf("ord/p")).steps.map { it.family } shouldBe listOf(FamilyKey.PIPELINE)
+
+        planOf(world, pipelines = listOf("ord/p"), endpoints = listOf(API_X)).steps.map { step ->
+            step.family to step.objects.map { it.name }
+        } shouldBe listOf(FamilyKey.PIPELINE to listOf("ord/p"), FamilyKey.API_ENDPOINT to listOf(API_X))
+    }
+
+    @Test
+    fun `the order of APIs - by path bytes then method, never by the route key's bytes`() {
+        val world =
+            World().apply {
+                pipeline("ord/p", 1)
+                stored(FamilyKey.PIPELINE, "ord/p", 1)
+                listOf("/ord/v1/y", API_X, "DELETE $API_X").forEach { api(it, 1, pins = mapOf(1 to listOf(pin("ord/p", 1)))) }
+            }
+
+        val plan = planOf(world, endpoints = listOf("/ord/v1/y", API_X, "DELETE $API_X"))
+
+        plan.steps.map { it.objects.single().name } shouldBe listOf("DELETE $API_X", API_X, "/ord/v1/y")
+    }
+
+    @Test
+    fun `rank 8 for an API - content_differs, the API's version conflict code, reason version_taken, the route's sentence`() {
+        val world =
+            World().apply {
+                pipeline("ord/p", 1)
+                stored(FamilyKey.PIPELINE, "ord/p", 1)
+                api(API_X, 2, pins = (1..2).associateWith { listOf(pin("ord/p", 1)) }, hashAt = mapOf(1 to "h-mine"))
+                stored(FamilyKey.API_ENDPOINT, API_X, 1, hash = "h-theirs")
+            }
+
+        val refusal = refused(world, endpoints = listOf(API_X))
+
+        refusal.code shouldBe PipelineErrorCodes.Endpoint.VERSION_CONFLICT
+        withClue("the refusal's message is its one offender's: the route's sentence, which names no delete") {
+            refusal.message shouldBe EndpointPromotion.versionTakenMessage(API_X, 1)
+            refusal.message.orEmpty() shouldNotContain "delete"
+        }
+        offenders(refusal).single().let {
+            it["category"] shouldBe "content_differs"
+            it["code"] shouldBe PipelineErrorCodes.Endpoint.VERSION_CONFLICT
+            it["name"] shouldBe API_X
+            it["details"] shouldBe mapOf("reason" to EndpointPromotion.REASON_VERSION_TAKEN, "version" to 1)
+        }
+    }
+
     // ---- harness ----------------------------------------------------------------------------------------
 
     private val clock = MutableClock(Instant.parse("2026-12-02T00:00:00Z"))
@@ -648,7 +755,8 @@ class PromotionPlannerTest {
         templates: List<String> = emptyList(),
         pipelines: List<String> = emptyList(),
         maxVersions: Int = MAX_VERSIONS,
-    ): PromotionPlan = PromotionPlanner(maxVersions, DEADLINE_SECONDS).plan(input(world, false, templates, pipelines))
+        endpoints: List<String> = emptyList(),
+    ): PromotionPlan = PromotionPlanner(maxVersions, DEADLINE_SECONDS).plan(input(world, false, templates, pipelines, endpoints))
 
     private fun refused(
         world: World,
@@ -656,9 +764,10 @@ class PromotionPlannerTest {
         templates: List<String> = emptyList(),
         pipelines: List<String> = emptyList(),
         maxVersions: Int = MAX_VERSIONS,
+        endpoints: List<String> = emptyList(),
     ): ApiException =
         shouldThrow<ApiException> {
-            PromotionPlanner(maxVersions, DEADLINE_SECONDS).plan(input(world, lensed, templates, pipelines))
+            PromotionPlanner(maxVersions, DEADLINE_SECONDS).plan(input(world, lensed, templates, pipelines, endpoints))
         }
 
     private fun input(
@@ -666,17 +775,24 @@ class PromotionPlannerTest {
         lensed: Boolean,
         templates: List<String>,
         pipelines: List<String>,
+        endpoints: List<String> = emptyList(),
     ): PromotionPlanner.Input {
-        val inventory = inventory(stored = world.targetRows(), datasources = world.datasources)
+        // Level 2 whenever the case holds an API (its rows exist only against a level-2 target); level 1 otherwise.
+        val steps = if (world.objects.any { it.family == FamilyKey.API_ENDPOINT } || endpoints.isNotEmpty()) 2 else 1
+        val inventory = inventory(steps = steps, stored = world.targetRows(), datasources = world.datasources)
         val projection = world.projection()
         val view = PromotableView.of(projection, inventory)
         world.reads = 0
         return PromotionPlanner.Input(
             workspaceId = WS,
             lensed = lensed,
-            selection = mapOf(FamilyKey.TEMPLATE to templates, FamilyKey.PIPELINE to pipelines),
-            rows = PromotionFamilies.RANKED.associateWith { view.rows(it) },
-            projection = PromotionFamilies.RANKED.associateWith { projection.of(it) },
+            selection =
+                mapOf(FamilyKey.TEMPLATE to templates, FamilyKey.PIPELINE to pipelines, FamilyKey.API_ENDPOINT to endpoints)
+                    .filterValues { it.isNotEmpty() },
+            rows = PromotionFamilies.ALL.associateWith { view.rows(it) },
+            projection =
+                PromotionFamilies.RANKED.associateWith { projection.of(it) } +
+                    (FamilyKey.API_ENDPOINT to projection.endpoints.filterNot { it.legacy }.map { it.asReleaseRow() }),
             inventory = inventory,
             source = world.source(),
             deadline = Deadline.after(Duration.ofSeconds(DEADLINE_SECONDS.toLong()), clock),
@@ -734,6 +850,7 @@ class PromotionPlannerTest {
 
         val objects = ArrayList<Obj>()
         private val target = HashMap<FamilyKey, MutableList<PromotionWire.StoredRelease>>()
+        private val endpointTarget = ArrayList<PromotionWire.StoredEndpointRelease>()
         private val hooks = HashMap<String, () -> Unit>()
         private val diagnostics = HashMap<String, (Node) -> Diagnostic>()
         val datasources = ArrayList<String>()
@@ -774,6 +891,27 @@ class PromotionPlannerTest {
                 )
         }
 
+        /** A level-2 API: its route key is its id and its name (a GET's the bare path, a mutation's `METHOD path`). */
+        fun api(
+            key: String,
+            newest: Int,
+            pins: Map<Int, List<Pin>> = emptyMap(),
+            hashAt: Map<Int, String> = emptyMap(),
+        ) {
+            objects +=
+                Obj(
+                    FamilyKey.API_ENDPOINT,
+                    key,
+                    key,
+                    newest,
+                    StoredReleaseRow.POINTER_RELEASE,
+                    Lifecycle.RELEASED,
+                    pins,
+                    emptyList(),
+                    hashAt,
+                )
+        }
+
         fun idOf(name: String): String = objects.single { it.name == name }.id
 
         fun templateUuid(name: String): String = UUID.nameUUIDFromBytes(name.toByteArray()).toString()
@@ -785,6 +923,19 @@ class PromotionPlannerTest {
             hash: String? = null,
         ) {
             val obj = objects.single { it.family == family && it.name == name }
+            if (family == FamilyKey.API_ENDPOINT) {
+                val route = checkNotNull(EndpointRouteKey.parse(name)) { "an API's name is its route key" }
+                endpointTarget +=
+                    PromotionWire.StoredEndpointRelease(
+                        route.path,
+                        route.method.name,
+                        newest,
+                        hash ?: obj.hash(newest),
+                        PromotionWire.Pointer.RELEASE,
+                        newest,
+                    )
+                return
+            }
             target.getOrPut(family) { ArrayList() } +=
                 PromotionWire.StoredRelease(obj.id, name, newest, hash ?: obj.hash(newest), PromotionWire.Pointer.RELEASE, newest)
         }
@@ -820,6 +971,7 @@ class PromotionPlannerTest {
                 target[FamilyKey.PIPELINE].orEmpty(),
                 target[FamilyKey.VISUALIZATION].orEmpty(),
                 target[FamilyKey.DASHBOARD].orEmpty(),
+                endpoints = endpointTarget.toList(),
             )
 
         fun projection(): PromotionStoredReleases.Projection {
@@ -844,6 +996,10 @@ class PromotionPlannerTest {
                 rows(FamilyKey.PIPELINE),
                 rows(FamilyKey.VISUALIZATION),
                 rows(FamilyKey.DASHBOARD),
+                objects.filter { it.family == FamilyKey.API_ENDPOINT }.map {
+                    val route = checkNotNull(EndpointRouteKey.parse(it.name)) { "an API's name is its route key" }
+                    StoredEndpointReleaseRow(route.path, route.method.name, false, it.newest, it.hash(it.newest), it.pointer, it.newest)
+                },
             )
         }
 
@@ -1005,6 +1161,7 @@ class PromotionPlannerTest {
         val WS: UUID = UUID.fromString("00000000-0000-4000-8000-0000000000a1")
         const val MAX_VERSIONS = 1000
         const val DEADLINE_SECONDS = 20
+        const val API_X = "/ord/v1/x"
 
         /** A8's way on, the four sentences of the release-cycle message (record R4.4), word for word. */
         val CYCLE_WAY_ON =

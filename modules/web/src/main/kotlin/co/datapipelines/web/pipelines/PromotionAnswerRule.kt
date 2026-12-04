@@ -1,5 +1,8 @@
 package co.datapipelines.web.pipelines
 
+import co.datapipelines.application.endpoints.EndpointMethod
+import co.datapipelines.application.endpoints.EndpointRouteKey
+import co.datapipelines.dependencies.FamilyKey
 import com.fasterxml.jackson.databind.JsonNode
 
 /**
@@ -11,9 +14,14 @@ import com.fasterxml.jackson.databind.JsonNode
  * `serving_version` PRESENT and an integer of 1 or more or JSON `null`, and `outcomes` an array with exactly one row per
  * entry sent for that object, in the same order, each `version` the entry's and each `outcome` `added` or `unchanged`;
  * the six counts integers, the step's arm equal to the number of entries sent and the other five 0.
+ *
+ * level 2 — an API step is the sixth arm: its `endpoints` count is the entries sent, its ONE `objects` row is matched by the
+ * route key compared as a string, and `callable_keys` and `bound_nodes` stand beside `objects`, both present and integers
+ * of 0 or more when that row's `object_created` is true, both absent when it is false. Every other step answers neither.
  */
 object PromotionAnswerRule {
     private val OUTCOMES = setOf(PromotionWire.AppliedOutcome.ADDED, PromotionWire.AppliedOutcome.UNCHANGED)
+    private val NUMBERS = listOf("callable_keys", "bound_nodes")
 
     fun accepts(
         sent: PromotionWire.Batch,
@@ -23,8 +31,31 @@ object PromotionAnswerRule {
         val filled = arms.filter { it.second.isNotEmpty() }
         if (filled.size != 1) return false
         val (arm, entries) = filled.single()
-        val family = PromotionFamilies.RANKED.single { PromotionFamilies.arm(it) == arm }
-        return countsMatch(data, arms) && objectsMatch(data.get("objects"), family.wire, entries)
+        val family = PromotionFamilies.ALL.single { PromotionFamilies.arm(it) == arm }
+        return countsMatch(data, arms) &&
+            objectsMatch(data.get("objects"), family.wire, entries) &&
+            numbersMatch(data, family == FamilyKey.API_ENDPOINT)
+    }
+
+    /**
+     * level 2 (R9) — the two numbers: for an API step both present, integers of 0 or more, exactly when its one row says
+     * `object_created` true; for every other step both absent.
+     */
+    private fun numbersMatch(
+        data: JsonNode,
+        api: Boolean,
+    ): Boolean {
+        val created =
+            api &&
+                data
+                    .path("objects")
+                    .path(0)
+                    .path("object_created")
+                    .booleanValue()
+        return NUMBERS.all { member ->
+            val value = data.get(member)
+            if (created) value != null && intAtLeast(value, 0) else value == null
+        }
     }
 
     private fun armsOf(sent: PromotionWire.Batch): List<Pair<String, List<JsonNode>>> =
@@ -34,19 +65,17 @@ object PromotionAnswerRule {
             "pipelines" to sent.pipelines,
             "visualizations" to sent.visualizations,
             "dashboards" to sent.dashboards,
+            "endpoints" to sent.endpoints,
         )
 
     private fun countsMatch(
         data: JsonNode,
         arms: List<Pair<String, List<JsonNode>>>,
-    ): Boolean {
-        val endpoints = data.get("endpoints")
-        if (endpoints == null || !endpoints.isIntegralNumber || endpoints.asLong() != 0L) return false
-        return arms.all { (arm, entries) ->
+    ): Boolean =
+        arms.all { (arm, entries) ->
             val count = data.get(arm)
-            count != null && count.isIntegralNumber && count.asLong() == entries.size.toLong()
+            count != null && count.isIntegralNumber && count.canConvertToInt() && count.intValue() == entries.size
         }
-    }
 
     private fun objectsMatch(
         objects: JsonNode?,
@@ -54,11 +83,18 @@ object PromotionAnswerRule {
         entries: List<JsonNode>,
     ): Boolean {
         if (objects == null || !objects.isArray) return false
-        val byObject = entries.groupBy { it.path("id").asText() }
+        val byObject = entries.groupBy(::idOf)
         if (objects.size() != byObject.size) return false
         return byObject.entries.withIndex().all { (index, sent) ->
             rowMatches(objects.get(index), family, sent.key, sent.value.map { it.path("version").asInt() })
         }
+    }
+
+    /** An entry's object id: its `id`, or for an API entry (no `id` member) its route key. */
+    private fun idOf(entry: JsonNode): String {
+        if (entry.has("id")) return entry.path("id").asText()
+        val method = EndpointMethod.of(entry.path("method").asText()) ?: return ""
+        return EndpointRouteKey.of(method, entry.path("path").asText())
     }
 
     private fun rowMatches(

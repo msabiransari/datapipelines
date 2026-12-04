@@ -1,9 +1,9 @@
 # Observability Specification
 
-**Status:** v1.93 draft (to be elaborated before production hardening — the rules marked **normative** below are already binding)
+**Status:** v1.94 draft (to be elaborated before production hardening — the rules marked **normative** below are already binding)
 **Owner:** datapipelines.co core
 **Depends on:** all other specs
-**Last updated:** 2026-12-02
+**Last updated:** 2026-12-04
 
 ---
 
@@ -254,7 +254,6 @@ A `published_endpoints` row whose stored path fails today's grammar is RETIRED, 
 | Level | `event=` | When | Fields |
 |---|---|---|---|
 | WARN | `endpoint.legacy_rows` | Once per JVM, on the first repository query that meets a legacy row. `at_least` is THAT query's count — a floor, not the deployment's total (after V41 the registry warm-up reads enabled rows only, so the first sighting is usually one workspace's listing) | `at_least` |
-| WARN | `endpoint.promotion_legacy_omitted` | A promotion batch was built and legacy rows over its promoted pipelines were left out — the target's grammar would refuse them | `count` |
 | WARN | `endpoint.key_budget_exhausted` | A metered API-caller key exceeded its instance-local fixed-window budget; one line per refused request, answered 429 with Retry-After, before serving | `key_id`, `path` (request application path), `limit` (`requests/windowSeconds` followed by `s`) |
 | WARN | `endpoint.key_budget_table_saturated` | A new key cannot enter the bounded tracking table even after expired windows were removed; one line per unmetered admission, with the saturation counter incremented | `size`, `message` (static explanation) |
 | WARN | `endpoint.pipeline_not_released` | A matched live endpoint has no servable pipeline version; one line per refusal, answered 503. Check its pipeline release | `path` (stored pattern), `pipeline_id` — or `endpoint_id` on the mutation path (#1039) — and `message` (static explanation) |
@@ -273,7 +272,7 @@ A `published_endpoints` row whose stored path fails today's grammar is RETIRED, 
 | ERROR | `endpoint.conversion.refused` | (#786 §E.0) A pre-V58 API's pipeline cannot be pinned exactly; the server refuses to start and nothing is written. One line per API | `kind=api`, `id`, `path`, `pipeline` (name, or the legacy id when the row is gone), `reason` (`missing_pipeline`, `no_versions`, `no_current`) |
 | ERROR | `endpoint.conversion.refused_summary` | (#786 §E.0) Follows the per-API lines once; the startup then fails with a non-zero exit | `refused`, `fix` (static: release the pipeline or delete the API on the previous version, then upgrade) |
 
-Neither legacy-row line is an alert: the API console lists every legacy row with its reason. A steady `promotion_legacy_omitted` means an endpoint that will not reach the target until someone republishes it at a legal path.
+The legacy-row line is not an alert: the API console lists every legacy row with its reason. A legacy row is never a promotion row, so it reaches no target until someone republishes it at a legal path.
 
 The invalidation WARNs retain exception-message text; only the malformed-message diagnostic is capped. They are not §3.4G's class/SQLSTATE-only shape (#329). A sustained key-budget saturation rate means new keys are being admitted unmetered.
 
@@ -912,6 +911,7 @@ This is a construction rule, not a filter — the redacting encoder covers logs,
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-04 | v1.94 | promotion-tree-walk, APIs as rows | **§3.4F:** `endpoint.promotion_legacy_omitted` and its sentence retired — a legacy row is never a promotion row, so no batch omits one. |
 | 2026-12-02 | v1.93 | #523 promotion walks the tree | **§3.4D:** `pipeline.promotion.pushing` (one per batch) is replaced by the run's events — `pipeline.promotion.plan_ready` (once per planned press), `pipeline.promotion.step` (one per started step, the ids of EVERY object of the step), `pipeline.promotion.run_ended` and `pipeline.promotion.push_failed`; `lake_warnings` is per step; the receiver's `auth.promotion.accepted` line gains `run_id` and `objects`; the promoter lens sentence states R2a. |
 | 2026-12-02 | v1.92 | #791 promotion lake warnings | **§3.4** gains WARN `pipeline.promotion.lake_warnings`: the sender's one line when the target accepted a batch and reported different lake table resolutions (`target`, `workspace`, `total`, `listed`, `rows` as one JSON string). |
 | 2026-11-22 | v1.91 | 1043 (#1043) | **§3.4AA** (new): the runtime capture events WARN `execution.capture.write_failed`, WARN `execution.capture.seal_failed`, INFO `execution.capture_purged` and WARN `execution.capture_retention_failed` — identifiers, counts and class names only, never a captured value. **§3.4I** `retention.step_failed` gains the step `capture_detail` (→ `job=capture_retention`). **§4.1** gains the counter `datapipelines.executions.capture.values{outcome}`; `tick_failed`'s closed `job` set gains `capture_retention` (nine jobs). Status line follows the changelog (v1.90 → v1.91). |

@@ -2,6 +2,7 @@ package co.datapipelines.web.pipelines
 
 import co.datapipelines.application.dependencies.PostgresStatementCeiling
 import co.datapipelines.application.dependencies.ReleasePlanningWalk
+import co.datapipelines.application.endpoints.PublishedEndpointVersionRepository
 import co.datapipelines.dependencies.Deadline
 import co.datapipelines.dependencies.FamilyKey
 import co.datapipelines.parameters.ParameterSetRepository
@@ -24,6 +25,7 @@ import io.kotest.matchers.ints.shouldBeLessThanOrEqual
 import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
+import io.mockk.every
 import io.mockk.mockk
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.BeforeEach
@@ -258,6 +260,9 @@ class PromotionSourceMaterializationDeadlineTest {
         }
     }
 
+    /** The API family's read, empty: this class measures the five families' materialization. */
+    private fun noEndpoints() = mockk<PublishedEndpointVersionRepository> { every { findStoredReleases(any(), any()) } returns emptyList() }
+
     /** The production source reads over the observed data source: its ceiling, its planning transaction, its statement limit. */
     private fun reads(): PromotionSourceReads {
         val template = NamedParameterJdbcTemplate(observed)
@@ -267,7 +272,7 @@ class PromotionSourceMaterializationDeadlineTest {
         val visualizations = VisualizationRepository(template)
         val dashboards = DashboardRepository(template)
         return PromotionSourceReads(
-            PromotionStoredReleases(pipelines, templates, parameterSets, visualizations, dashboards),
+            PromotionStoredReleases(pipelines, templates, parameterSets, visualizations, dashboards, noEndpoints()),
             mockk<ReleasePlanningWalk>(),
             pipelines,
             templates,
@@ -287,6 +292,8 @@ class PromotionSourceMaterializationDeadlineTest {
             ParameterSetRepository(template),
             VisualizationRepository(template),
             DashboardRepository(template),
+            co.datapipelines.application.endpoints
+                .PublishedEndpointVersionRepository(template),
         )
 
     private fun inRowMapping(frames: List<String>): Boolean = frames.any { it == "$STORED_RELEASE_SQL.row" } && frames.none(::isSortFrame)

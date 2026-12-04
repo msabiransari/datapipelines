@@ -446,8 +446,12 @@ class ApiErrorCatalogSpecDriftTest {
          *
          * 539 → 542 with #523 (promotion-tree-walk): §13.13 gains nine `pipeline.promotion.*` codes and §13.9, §13.13,
          * §13.14, §13.20, §13.22 and §13.23 each lose the promotion peer's full-closure refusal (six rows): 9 − 6 = 3.
+         *
+         * 542 → 543 with promotion-tree-walk's APIs as rows: §13.14 gains `endpoint.promotion.hash_mismatch` (400) and
+         * `endpoint.promotion.timeout_out_of_bounds` (409) and retires `endpoint.promotion.method_unsupported` (409):
+         * 2 − 1 = 1, each in the SAME commit as its constant and catalog row.
          */
-        const val SECTION_13_ROW_COUNT = 542
+        const val SECTION_13_ROW_COUNT = 543
 
         /**
          * §12's distinct validation codes.

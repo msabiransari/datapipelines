@@ -1,10 +1,12 @@
 package co.datapipelines.web.pipelines
 
+import co.datapipelines.application.endpoints.ApiRoute
 import co.datapipelines.auth.PromotionProperties
 import co.datapipelines.auth.PromotionServerKeys
 import co.datapipelines.dependencies.Deadline
 import co.datapipelines.dependencies.FamilyKey
 import co.datapipelines.pipeline.PipelineErrorCodes
+import co.datapipelines.pipeline.release.StoredReleaseRow
 import co.datapipelines.typesystem.DatapipelinesException
 import co.datapipelines.web.api.ApiException
 import com.fasterxml.jackson.databind.JsonNode
@@ -71,6 +73,8 @@ class PromotionService(
         val localVersion: Int,
         /** T: the highest RELEASED number the target stores, 0 when it stores none (R2a). */
         val targetVersion: Int,
+        /** level 2 — an API row's route as the source stores it (its [name] is the route key); null for the five families. */
+        val route: ApiRoute? = null,
     )
 
     /** What the promotion screen renders (§10.1, D8). */
@@ -78,6 +82,11 @@ class PromotionService(
         val targetBaseUrl: String,
         val targetDeployment: String,
         val targetAuthoringEnabled: Boolean,
+        /**
+         * The `promotion_steps` of the SAME inventory snapshot the plan was computed from: the page tells a level-1 target
+         * from a level-2 target that already has every API by it (both list no API).
+         */
+        val targetPromotionSteps: Int,
         val workspace: String,
         /** The pipeline rows. Empty means "nothing to promote", which is the common state. */
         val promotable: List<Candidate>,
@@ -91,6 +100,8 @@ class PromotionService(
         val examined: Int,
         /** #523 (§C) — the template rows. */
         val promotableTemplates: List<Candidate> = emptyList(),
+        /** The API rows (level 2): a candidate's name is the route key; in the object key's order, the path then the method. */
+        val promotableEndpoints: List<Candidate> = emptyList(),
     )
 
     /**
@@ -120,11 +131,13 @@ class PromotionService(
                 }
             }
 
-        fun List<PromotableView.Candidate>.listed() = map { Candidate(it.name, it.displayName, it.localVersion, it.targetVersion) }
+        fun List<PromotableView.Candidate>.listed() =
+            map { Candidate(it.name, it.displayName, it.localVersion, it.targetVersion, it.route) }
         return Plan(
             targetBaseUrl = client.targetBaseUrl,
             targetDeployment = inventory.deployment,
             targetAuthoringEnabled = inventory.authoringEnabled,
+            targetPromotionSteps = inventory.promotionSteps ?: 0,
             workspace = workspaceName,
             promotable = view.pipelines.listed(),
             promotableParameterSets = view.parameterSets.listed(),
@@ -132,6 +145,7 @@ class PromotionService(
             promotableDashboards = view.dashboards.listed(),
             examined = view.examinedPipelines,
             promotableTemplates = view.templates.listed(),
+            promotableEndpoints = view.endpoints.listed(),
         )
     }
 
@@ -150,6 +164,7 @@ class PromotionService(
         pipelines: List<String>,
         visualizations: List<String>,
         dashboards: List<String>,
+        endpoints: List<String>,
     ): PromotionRun {
         val selection =
             mapOf(
@@ -158,14 +173,15 @@ class PromotionService(
                 FamilyKey.PIPELINE to pipelines,
                 FamilyKey.VISUALIZATION to visualizations,
                 FamilyKey.DASHBOARD to dashboards,
+                FamilyKey.API_ENDPOINT to endpoints,
             ).filterValues { it.isNotEmpty() }
         require(selection.isNotEmpty()) { "promote() needs at least one ticked name" }
         try {
             val inventory = client.inventory(workspaceName)
             val deadline = Deadline.after(Duration.ofSeconds(promotionProperties.planDeadlineSeconds.toLong()), clock)
-            planner.checkPosture(inventory)
+            planner.checkPosture(inventory, selection)
             val planning = planner.deadlineOf(deadline)
-            val (projection, rows) =
+            val (sourceRows, rows) =
                 planner.withinDeadline(planning) {
                     val projection =
                         sourceReads.projection(
@@ -174,7 +190,7 @@ class PromotionService(
                             planning.progress(PromotionPlanDeadline.Phase.SOURCE_ROWS),
                         )
                     val view = PromotableView.of(projection, inventory, planning)
-                    projection to PromotionFamilies.RANKED.associateWith { view.rows(it, planning) }
+                    plannerProjection(projection, planning) to PromotionFamilies.ALL.associateWith { view.rows(it, planning) }
                 }
             val plan =
                 planner.plan(
@@ -183,7 +199,7 @@ class PromotionService(
                         lensed = lensed,
                         selection = selection,
                         rows = rows,
-                        projection = PromotionFamilies.RANKED.associateWith(projection::of),
+                        projection = sourceRows,
                         inventory = inventory,
                         source = sourceReads.forPress(workspaceId, actor),
                         deadline = deadline,
@@ -249,6 +265,7 @@ class PromotionService(
             pipelines = arm(FamilyKey.PIPELINE),
             visualizations = arm(FamilyKey.VISUALIZATION),
             dashboards = arm(FamilyKey.DASHBOARD),
+            endpoints = arm(FamilyKey.API_ENDPOINT),
             // #791 — the rows of the step's own entries, by #791's builder (a step of another family reads none).
             lakeReferences =
                 lakeReferences?.rowsFor(
@@ -278,6 +295,24 @@ class PromotionService(
             MAPPER.writeValueAsString(warnings.rows),
         )
     }
+
+    /**
+     * The planner's source projection: the five families' lists by key, and the API's rows (level 2) as the same row
+     * type, the legacy routes left out. Each API row is one unit of the press's [planning] clock (R11): this loop is on
+     * the press's path between the deadline's opening and the plan.
+     */
+    private fun plannerProjection(
+        projection: PromotionStoredReleases.Projection,
+        planning: PromotionPlanDeadline,
+    ): Map<FamilyKey, List<StoredReleaseRow>> =
+        PromotionFamilies.RANKED.associateWith(projection::of) +
+            (
+                FamilyKey.API_ENDPOINT to
+                    projection.endpoints.mapNotNull {
+                        planning.tick(PromotionPlanDeadline.Phase.ROWS)
+                        it.takeUnless { row -> row.legacy }?.asReleaseRow()
+                    }
+            )
 
     private companion object {
         val MAPPER =

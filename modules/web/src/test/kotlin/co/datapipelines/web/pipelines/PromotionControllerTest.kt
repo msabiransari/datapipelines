@@ -91,17 +91,18 @@ class PromotionControllerTest {
     }
 
     @Test
-    fun `push keeps a method-carrying endpoint entry's method for the receiver to judge`() {
-        // #1037: the batch and its entries are `ignoreUnknown` (a cross-version wire), so an
-        // undeclared `method` would be DROPPED here and the entry read as a plain GET entry. The
-        // field is declared, so what reaches the receive service still says POST — and the receive
-        // service refuses it (PromotionEndpointKeysTest, EndpointPromotionMethodRefusalTest). The `"bindings": []` in the
-        // text is an older sender's member: undeclared since #1153, so it is ignored.
+    fun `push hands the receiver a level-2 API step as decoded, its method and pins included`() {
+        // level 2: an API entry is a JSON node read the way the five arms are; the route hands the receive service the
+        // decoded step, `method` and the one `pins` row as sent, and the step check (PromotionReceiveStepShapeTest)
+        // judges it there. The `"bindings": []` in the text is an older sender's member: the step check reads none of it.
         val tree =
             StrictRequestBodies.MAPPER.readTree(
                 """
                 {"workspace": "acme", "source_env": "staging", "key_fingerprint": "sha256:abc", "run_id": "$RUN_ID",
-                 "endpoints": [{"path": "/finance/v1/payments", "method": "POST", "pipeline": "payments", "bindings": []}]}
+                 "endpoints": [{"path": "/finance/v1/payments", "method": "POST", "version": 1, "body_hash": "h1",
+                   "pipeline": "payments", "pipeline_version": 3, "timeout_seconds": 30, "description": "",
+                   "pins": [{"family": "pipeline", "key": "payments", "version": 3, "id": "p-id", "body_hash": "ph"}],
+                   "bindings": []}]}
                 """.trimIndent(),
             )
         every { receiveService.apply(any(), peer) } returns
@@ -110,7 +111,21 @@ class PromotionControllerTest {
 
         controller.push(tree)
 
-        verify(exactly = 1) { receiveService.apply(match { it.endpoints.single().method == "POST" }, peer) }
+        verify(exactly = 1) {
+            receiveService.apply(
+                match {
+                    val entry = it.endpoints.single()
+                    entry.path("method").asText() == "POST" &&
+                        entry.path("path").asText() == "/finance/v1/payments" &&
+                        entry
+                            .path("pins")
+                            .single()
+                            .path("key")
+                            .asText() == "payments"
+                },
+                peer,
+            )
+        }
     }
 
     /**
@@ -160,11 +175,29 @@ class PromotionControllerTest {
         verify(exactly = 1) { receiveService.apply(match { it.runId == RUN_ID }, peer) }
     }
 
+    /**
+     * level 2 — REVERSED on purpose from #1153's "a GET entry is written without a method member": an API entry only ever
+     * goes to a level-2 receiver (R4.1), and there `method` is written for a GET too (§A).
+     */
     @Test
-    fun `a GET entry is written without a method member`() {
-        val entry = PromotionWire.EndpointEntry(path = "/finance/v1/revenue", pipeline = "revenue")
+    fun `a GET entry is written WITH its method member at level 2`() {
+        val entry =
+            PromotionWire.EndpointEntry(
+                path = "/finance/v1/revenue",
+                method = "GET",
+                version = 1,
+                bodyHash = "h1",
+                pipeline = "revenue",
+                pipelineVersion = 2,
+                timeoutSeconds = 30,
+                description = "",
+            )
 
-        StrictRequestBodies.MAPPER.valueToTree<JsonNode>(entry).has("method") shouldBe false
+        val written = StrictRequestBodies.MAPPER.valueToTree<JsonNode>(entry)
+
+        written.path("method").asText() shouldBe "GET"
+        written.fieldNames().asSequence().toList() shouldBe
+            listOf("path", "method", "version", "body_hash", "pipeline", "pipeline_version", "timeout_seconds", "description")
     }
 
     /** A step of two pipelines: B created and serving 2 with two releases added, then A stored without a pointer. */

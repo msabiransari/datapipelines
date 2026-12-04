@@ -206,6 +206,7 @@ class PromotionProviderExpiryPressTest {
                             emptyList(),
                             emptyList(),
                             listOf(BOARD),
+                            emptyList(),
                         )
                 } catch (e: ApiException) {
                     refused = e
@@ -288,6 +289,8 @@ class PromotionProviderExpiryPressTest {
                 ParameterSetRepository(jdbc),
                 VisualizationRepository(jdbc),
                 DashboardRepository(jdbc),
+                co.datapipelines.application.endpoints
+                    .PublishedEndpointVersionRepository(jdbc),
             ),
             walk,
             PipelineRepository(jdbc),

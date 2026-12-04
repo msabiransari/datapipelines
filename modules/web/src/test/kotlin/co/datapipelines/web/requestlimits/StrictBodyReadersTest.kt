@@ -203,8 +203,9 @@ class StrictBodyReadersTest {
     }
 
     /**
-     * #1153 — an older sender's `bindings` and `grants` on an endpoint entry are unknown members since the entry no longer
-     * declares them: whatever their content, they are dropped, never refused as a wrong type, and never reach the receiver.
+     * #1153 — an older sender's `bindings` and `grants` on an endpoint entry are never refused as a wrong type, whatever
+     * their content. level 2: the `endpoints` arm is read the way the five arms are (one JSON node per entry), so the
+     * members reach the receiver's step check, which reads only the level-2 members and stores nothing of the others.
      */
     @Test
     fun `an older sender's key members on an endpoint entry are dropped whatever they hold`() {
@@ -220,17 +221,32 @@ class StrictBodyReadersTest {
 
         result.response.status shouldBe 200
         verify(exactly = 1) {
-            receiveService.apply(match { it.endpoints.single().path == "/a" && it.endpoints.single().pipeline == "p" }, any())
+            receiveService.apply(
+                match {
+                    it.endpoints
+                        .single()
+                        .path("path")
+                        .asText() == "/a" && it.endpoints
+                        .single()
+                        .path("pipeline")
+                        .asText() == "p"
+                },
+                any(),
+            )
         }
     }
 
-    /** The coercion half still applies to it, an unknown key beside the bad value changing nothing. */
+    /**
+     * The coercion half still applies to the batch, an unknown key beside the bad value changing nothing. level 2: on a
+     * declared string of the batch itself, since an entry of any arm is a JSON node the step check reads.
+     */
     @Test
     fun `the promotion batch refuses a number where a string is declared even beside an unknown key`() {
-        val reply = refused(PUSH, """{$PUSH_HEAD,"from_the_future":1,"endpoints":[{"path":"/a","pipeline":$SENTINEL}]}""")
+        val head = PUSH_HEAD.replace(""""workspace":"w"""", """"workspace":$SENTINEL""")
+        val reply = refused(PUSH, """{$head,"from_the_future":1,"endpoints":[{"path":"/a","pipeline":"p"}]}""")
 
         reply.at("/error/details/reason").asText() shouldBe "wrong_type"
-        reply.at("/error/details/path").asText() shouldBe "endpoints[0].pipeline"
+        reply.at("/error/details/path").asText() shouldBe "workspace"
     }
 
     /**
@@ -403,12 +419,9 @@ class StrictBodyReadersTest {
                 StringCase(PUSH, "source_env", """{"source_env":%s,"key_fingerprint":"f","workspace":"w","run_id":"$RUN_ID"}"""),
                 StringCase(PUSH, "key_fingerprint", """{"source_env":"s","key_fingerprint":%s,"workspace":"w","run_id":"$RUN_ID"}"""),
                 StringCase(PUSH, "workspace", """{"source_env":"s","key_fingerprint":"f","workspace":%s,"run_id":"$RUN_ID"}"""),
+                // Level 2: an `endpoints` entry is one JSON node, as an entry of the five arms is; a number at its `path`
+                // is the step check's row 8 (`PromotionReceiveStepShapeTest`), not the binder's.
                 StringCase(PUSH, "run_id", """{"source_env":"s","key_fingerprint":"f","workspace":"w","run_id":%s}"""),
-                StringCase(
-                    PUSH,
-                    "endpoints[0].path",
-                    """{$PUSH_HEAD,"endpoints":[{"path":%s,"pipeline":"p"}]}""",
-                ),
             )
     }
 }

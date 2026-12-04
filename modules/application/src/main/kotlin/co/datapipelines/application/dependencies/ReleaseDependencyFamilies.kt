@@ -202,22 +202,47 @@ internal class ReleaseSourceProvider(
     override fun resolveMany(
         requests: List<ObjectRequest>,
         context: ResolveContext,
-    ): Map<ObjectRequest, Outcome<ResolvedNode>> = requests.associateWith { resolve(it, context) }
+    ): Map<ObjectRequest, Outcome<ResolvedNode>> = resolveMany(requests, context, WorkMeter.NONE)
+
+    /**
+     * #523 r12's rule for the walk's meter, here since an API is a promotion root: each request is one unit of [work] and
+     * each answer one more, and the meter is read immediately before and immediately after the one stored version's read
+     * — so a spent meter starts no read, and a read that outlives it starts nothing further. Unmetered
+     * ([WorkMeter.NONE]) this reads and answers exactly as the unmetered call.
+     */
+    override fun resolveMany(
+        requests: List<ObjectRequest>,
+        context: ResolveContext,
+        work: WorkMeter,
+    ): Map<ObjectRequest, Outcome<ResolvedNode>> =
+        requests.associateWith {
+            work.unit()
+            resolve(it, context, work).also { work.unit() }
+        }
 
     private fun resolve(
         request: ObjectRequest,
         context: ResolveContext,
+        work: WorkMeter,
     ): Outcome<ResolvedNode> {
         val identity = ReleaseDependencyFamilies.identityOf(request)
         if (identity == null || identity.family != family) return Outcome.Unsupported
+        work.check()
         // #902: an operational source answers its fact from the same read, inside the same bound — one read either way.
         val read =
             ReleaseDependencyFamilies.bounded(family, ceiling, context) {
                 if (source is OperationalDependencySource) source.read(identity) else source.resolve(identity)?.let { SourceRead(it, null) }
-            } ?: return Outcome.Missing
-        return ReleaseDependencyFamilies.resolved(identity, read.node, body = read.node, operational = read.operational)
+            }
+        work.check()
+        return read?.let { ReleaseDependencyFamilies.resolved(identity, it.node, body = it.node, operational = it.operational) }
+            ?: Outcome.Missing
     }
 
-    override fun outgoing(resolved: Outcome.Resolved<ResolvedNode>): List<Reference> =
-        ReleaseDependencyFamilies.pinReferences(family, resolved.body.pins)
+    override fun outgoing(resolved: Outcome.Resolved<ResolvedNode>): List<Reference> = outgoing(resolved, WorkMeter.NONE)
+
+    /** Each pin is one unit of [work] as its reference is built; the references are the same whatever the meter. */
+    override fun outgoing(
+        resolved: Outcome.Resolved<ResolvedNode>,
+        work: WorkMeter,
+    ): List<Reference> = ReleaseDependencyFamilies.pinReferences(family, resolved.body.pins, work)
 }

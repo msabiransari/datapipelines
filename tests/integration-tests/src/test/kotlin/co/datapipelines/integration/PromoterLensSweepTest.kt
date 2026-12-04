@@ -7,12 +7,14 @@ import co.datapipelines.logcapture.SnapshotListAppender
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.sun.net.httpserver.HttpServer
+import io.kotest.assertions.assertSoftly
 import io.kotest.assertions.withClue
 import io.kotest.matchers.collections.shouldContain
 import io.kotest.matchers.collections.shouldContainExactly
 import io.kotest.matchers.collections.shouldContainExactlyInAnyOrder
 import io.kotest.matchers.ints.shouldBeGreaterThanOrEqual
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldContain
 import io.restassured.RestAssured.given
 import io.restassured.http.ContentType
 import io.restassured.response.ExtractableResponse
@@ -320,7 +322,7 @@ class PromoterLensSweepTest {
             getJson("/api/v1/templates?name=$T/newer.sql", auth).path("data").path("version").asInt() shouldBe 3
             call("/api/v1/templates/versions?name=$T/newer.sql&version=4", auth).status shouldBe HTTP_NOT_FOUND
         }
-        withClue("REST endpoints: visible iff the pipeline is") {
+        withClue("REST endpoints: visible iff the API is a row") {
             names(getJson("/api/v1/endpoints", auth).path("data"), "path") shouldContainExactly listOf(VISIBLE_ENDPOINT)
         }
     }
@@ -701,18 +703,7 @@ class PromoterLensSweepTest {
             } shouldBe true
         }
 
-        // A visible API's OLDER version pinning a hidden pipeline: the API is admitted, that version is not — its own
-        // version read refuses it, and so does its tree (the entity read alone would have admitted it).
-        addEndpointVersion(VISIBLE_ENDPOINT, version = 2, pipeline = "$P/behind", pipelineVersion = 1)
-        val olderApi = call(DependencyTreeQueries.path("api_endpoint", "/api$VISIBLE_ENDPOINT", 2), promoter)
-        val absentApi = call(DependencyTreeQueries.path("api_endpoint", "/api/lens/v1/nobody_owns_this", 2), promoter)
-        withClue("a visible API's version pinning a hidden pipeline is the absent API's 404") {
-            olderApi.status shouldBe HTTP_NOT_FOUND
-            olderApi.fingerprint shouldBe absentApi.fingerprint
-        }
-        withClue("the author reads that version's tree — the pair above was not vacuous") {
-            call(DependencyTreeQueries.path("api_endpoint", "/api$VISIBLE_ENDPOINT", 2), sessionFor(AUTHOR)).status shouldBe HTTP_OK
-        }
+        apiTreesAsThePromoter(promoter)
 
         val hiddenSchedule = authorSchedule("lsch/hidden_behind", "$P/behind", 1)
         val visibleSchedule = authorSchedule("lsch/visible_newer", "$P/newer", 3)
@@ -740,6 +731,34 @@ class PromoterLensSweepTest {
             } else {
                 mine.fingerprint shouldBe authors.fingerprint
             }
+        }
+    }
+
+    /**
+     * A listed API's released version 2 pinning a pipeline the lens hides: a released version of a listed API is read
+     * whatever it pins (level 2, R2a), so its tree answers, whole, with the pin resolved; an absent API root and a
+     * hidden one answer the same 404.
+     */
+    private fun apiTreesAsThePromoter(promoter: (RequestSpecification) -> RequestSpecification) {
+        addEndpointVersion(VISIBLE_ENDPOINT, version = 2, pipeline = "$P/behind", pipelineVersion = 1)
+        val olderApi = call(DependencyTreeQueries.path("api_endpoint", "/api$VISIBLE_ENDPOINT", 2), promoter)
+        withClue("a listed API's released version pinning a hidden pipeline answers its tree, whole") {
+            olderApi.status shouldBe HTTP_OK
+            val tree = MAPPER.readTree(olderApi.body).path("data")
+            tree.path("complete").asBoolean() shouldBe true
+            tree.path("nodes").any {
+                it.path("family").asText() == "pipeline" && it.path("name").asText() == "$P/behind" &&
+                    it.path("version").path("number").asInt() == 1 && it.path("resolution").asText() == "resolved"
+            } shouldBe true
+        }
+        val absentApi = call(DependencyTreeQueries.path("api_endpoint", "/api/lens/v1/nobody_owns_this", 1), promoter)
+        val hiddenApi = call(DependencyTreeQueries.path("api_endpoint", "/api$HIDDEN_ENDPOINT", 1), promoter)
+        withClue("the absent API root is 404, byte for byte the hidden API's tree") {
+            absentApi.status shouldBe HTTP_NOT_FOUND
+            hiddenApi.body.replace(CORRELATION_ID, "") shouldBe absentApi.body.replace(CORRELATION_ID, "")
+        }
+        withClue("the author reads that version's tree — the pair above was not vacuous") {
+            call(DependencyTreeQueries.path("api_endpoint", "/api$VISIBLE_ENDPOINT", 2), sessionFor(AUTHOR)).status shouldBe HTTP_OK
         }
     }
 
@@ -897,8 +916,156 @@ class PromoterLensSweepTest {
         fun name(leaf: String): String = "$root/$leaf$suffix"
     }
 
+    // ------------------------------------------------------------------ level 2: the API arm, by method
+
+    /**
+     * The first isolated pair (R2a at level 2): an API of its own whose only release pins a pipeline the lens HIDES and
+     * that the target does not store. A row of the API arm, so the promoter lists it, reads it by key and reads its
+     * version, as the author does. Asked of the pipeline arm instead, it would vanish.
+     */
     @Test
     @Order(9)
+    fun `an admitted API whose only release pins a hidden pipeline - listed, read by key, its version read`() {
+        ensureSeeded()
+        val id = seedApi(ISO_ADMITTED, "$P/behind", 1)
+        client.javaClass.getMethod("invalidate", String::class.java).invoke(client, WS_NAME)
+        val promoter = sessionFor(PROMOTER)
+        val key = keyFor(PROMOTER)
+        assertSoftly {
+            withClue("the pipeline it pins is one the lens hides") {
+                names(getJson("/api/v1/pipelines", promoter).path("data").path("items"), "name").contains("$P/behind") shouldBe false
+            }
+            withClue("the promoter's list holds it") {
+                names(getJson("/api/v1/endpoints", promoter).path("data"), "path") shouldContain ISO_ADMITTED
+            }
+            withClue("read by key") {
+                toolResult(tool("endpoints_get", """{"path":"$ISO_ADMITTED"}""", key)).path("path").asText() shouldBe ISO_ADMITTED
+            }
+            withClue("its released version read") {
+                names(getJson("/api/v1/endpoints/$id/versions", promoter).path("data"), "version") shouldContainExactly listOf("1")
+                call("/api/v1/endpoints/$id/versions/1", promoter).status shouldBe HTTP_OK
+            }
+            withClue("the exempted read's positive assertion: the released version's body DOES name the pipeline it pins") {
+                call("/api/v1/endpoints/$id/versions/1", promoter).body shouldContain "$P/behind"
+            }
+            withClue("the author lists it too - the pair is not vacuous") {
+                names(getJson("/api/v1/endpoints", sessionFor(AUTHOR)).path("data"), "path") shouldContain ISO_ADMITTED
+            }
+        }
+    }
+
+    /**
+     * The second isolated pair: an API of its own that the target stores at its newest number (N = T), over a pipeline
+     * the promoter SEES. Not a row of the API arm, so the promoter's list omits it and its key and every version answer
+     * as absent; the author reads it. Asked of the pipeline arm instead, it would appear.
+     */
+    @Test
+    @Order(10)
+    fun `an API the target stores at its newest, over a pipeline the promoter sees - absent from the list, by key and for every version`() {
+        ensureSeeded()
+        val id = seedApi(ISO_STORED, "$P/newer", 3)
+        client.javaClass.getMethod("invalidate", String::class.java).invoke(client, WS_NAME)
+        val promoter = sessionFor(PROMOTER)
+        val key = keyFor(PROMOTER)
+        assertSoftly {
+            withClue("the pipeline it pins is one the promoter sees") {
+                names(getJson("/api/v1/pipelines", promoter).path("data").path("items"), "name") shouldContain "$P/newer"
+            }
+            withClue("the promoter's list omits it") {
+                names(getJson("/api/v1/endpoints", promoter).path("data"), "path").contains(ISO_STORED) shouldBe false
+            }
+            withClue("by key it is the absent path's answer") {
+                refused(tool("endpoints_get", """{"path":"$ISO_STORED"}""", key)) shouldBe true
+            }
+            withClue("every version answers 404") {
+                call("/api/v1/endpoints/$id/versions", promoter).status shouldBe HTTP_NOT_FOUND
+                call("/api/v1/endpoints/$id/versions/1", promoter).status shouldBe HTTP_NOT_FOUND
+            }
+            withClue("its tree answers as the absent API root does, byte for byte") {
+                val hiddenTree = call(DependencyTreeQueries.path("api_endpoint", "/api$ISO_STORED", 1), promoter)
+                val absentTree = call(DependencyTreeQueries.path("api_endpoint", "/api/lens/v1/nobody_owns_this", 1), promoter)
+                hiddenTree.status shouldBe HTTP_NOT_FOUND
+                hiddenTree.body.replace(CORRELATION_ID, "") shouldBe absentTree.body.replace(CORRELATION_ID, "")
+            }
+            withClue("the author lists it - the pair is not vacuous") {
+                names(getJson("/api/v1/endpoints", sessionFor(AUTHOR)).path("data"), "path") shouldContain ISO_STORED
+            }
+        }
+    }
+
+    /**
+     * The Usage panel, on what the partial RENDERS (one route row per API, the cell `/api` + its path): an admitted
+     * pipeline that a listed API and a hidden API both pin shows the promoter the listed one alone and the author both;
+     * an admitted pipeline that ONLY a hidden API pins, with no schedule, is the promoter's empty state and the author's row.
+     */
+    @Test
+    @Order(11)
+    fun `the Usage panel - the promoter's rows are the listed APIs alone, and a pipeline only a hidden API pins is empty`() {
+        ensureSeeded()
+        seedApi(USAGE_LISTED, "$P/absent_there", 1)
+        seedApi(USAGE_HIDDEN, "$P/absent_there", 1)
+        seedApi(USAGE_ONLY_HIDDEN, "$P/pins_hidden", 1)
+        client.javaClass.getMethod("invalidate", String::class.java).invoke(client, WS_NAME)
+        val promoter = sessionFor(PROMOTER)
+        val author = sessionFor(AUTHOR)
+        val shared = call("/partials/pipelines/$PIPE_ABSENT/usage", promoter).body
+        val sharedAuthor = call("/partials/pipelines/$PIPE_ABSENT/usage", author).body
+        val only = call("/partials/pipelines/$PIPE_PINS_HIDDEN/usage", promoter).body
+        val onlyAuthor = call("/partials/pipelines/$PIPE_PINS_HIDDEN/usage", author).body
+        assertSoftly {
+            withClue("the promoter's rows of the shared pipeline: the listed API alone") {
+                usageRows(shared) shouldContainExactly listOf("/api$USAGE_LISTED")
+                shared.contains(USAGE_HIDDEN) shouldBe false
+            }
+            withClue("the author's rows of the shared pipeline: both") {
+                usageRows(sharedAuthor) shouldContainExactlyInAnyOrder listOf("/api$USAGE_LISTED", "/api$USAGE_HIDDEN")
+            }
+            withClue("the promoter's partial of the pipeline only a hidden API pins: the empty state") {
+                only.contains(NOTHING_DEPENDS) shouldBe true
+                usageRows(only) shouldBe emptyList()
+                only.contains(USAGE_ONLY_HIDDEN) shouldBe false
+            }
+            withClue("the author's partial of the same pipeline: the row") {
+                usageRows(onlyAuthor) shouldContainExactly listOf("/api$USAGE_ONLY_HIDDEN")
+                onlyAuthor.contains(NOTHING_DEPENDS) shouldBe false
+            }
+        }
+    }
+
+    /** The `/api` paths of a Usage partial's route rows, in the rendered order. */
+    private fun usageRows(html: String): List<String> = USAGE_ROW.findAll(html).map { it.groupValues[1] }.toList()
+
+    /**
+     * An API of its own, seeded after boot: the GET route [path] in the walk's workspace, its version 1 RELEASED pinning
+     * [pipeline] at [version], and served. Its id.
+     */
+    private fun seedApi(
+        path: String,
+        pipeline: String,
+        version: Int,
+    ): UUID {
+        val id = UUID.randomUUID()
+        val owner = USERS.getValue(VIEWER)
+        DriverManager.getConnection(postgres.jdbcUrl, postgres.username, postgres.password).use { connection ->
+            connection.createStatement().use { statement ->
+                statement.execute(
+                    "INSERT INTO published_endpoints (id, workspace_id, path_pattern, pipeline_id, timeout_seconds, description, " +
+                        "created_by) SELECT '$id', '$WS_ID', '$path', p.id, 30, 'isolated', '$owner' FROM pipelines p " +
+                        "WHERE p.workspace_id = '$WS_ID' AND p.name = '$pipeline'",
+                )
+                statement.execute(
+                    "INSERT INTO published_endpoint_versions (endpoint_id, version, status, pipeline_name, pipeline_version, " +
+                        "timeout_seconds, description, body_hash, released_at, released_by, created_by) VALUES " +
+                        "('$id', 1, 'RELEASED', '$pipeline', $version, 30, 'isolated', 'iso-$path', NOW(), '$owner', '$owner')",
+                )
+                statement.execute("UPDATE published_endpoints SET current_version = 1 WHERE id = '$id'")
+            }
+        }
+        return id
+    }
+
+    @Test
+    @Order(12)
     fun `with the target unreachable the promoter sees nothing, is told once per window, and the counter moved`() {
         ensureSeeded()
         // A snapshot (#484): the booted application's threads log while the capture is attached.
@@ -1342,6 +1509,17 @@ class PromoterLensSweepTest {
         private const val HIDDEN_ENDPOINT = "/lens/v1/hidden_behind"
         private const val VISIBLE_ENDPOINT = "/lens/v1/visible_newer"
 
+        /** The API arm's isolated pairs and the Usage panel's APIs (Orders 9 to 11): objects no other method reads. */
+        private const val ISO_ADMITTED = "/lens/v1/iso_admitted"
+        private const val ISO_STORED = "/lens/v1/iso_stored"
+        private const val USAGE_LISTED = "/lens/v1/usage_listed"
+        private const val USAGE_HIDDEN = "/lens/v1/usage_hidden"
+        private const val USAGE_ONLY_HIDDEN = "/lens/v1/usage_only_hidden"
+        private const val NOTHING_DEPENDS = "Nothing depends on this pipeline"
+
+        /** One route row of the Usage partial: its `/api` path cell. */
+        private val USAGE_ROW = Regex("<td class=\"u-mono\">(/api/[^<]*)</td>")
+
         /**
          * #875: every seeded root the lens hides, by tree family, at the version its row holds — test 1 pairs each with an
          * absent root. Schedules are authored by test 7 (no SQL seed carries one); a datasource has no lens.
@@ -1539,8 +1717,24 @@ class PromoterLensSweepTest {
             return fixed + atNewest
         }
 
-        /** The stub's answer: the lists it answered before #523, then `promotion_steps` and [stubRows]. */
-        private fun inventory(): String = PromotionStubInventory.document(WS_NAME, OLDER_LISTS, stubRows())
+        /**
+         * The stub's answer: the lists it answered before #523, then `promotion_steps` 2, [stubRows] and [stubEndpoints] —
+         * a level-2 target, so an API is a row by the same rule as the five families.
+         */
+        private fun inventory(): String =
+            PromotionStubInventory.document(WS_NAME, OLDER_LISTS, stubRows(), promotionSteps = 2, endpoints = stubEndpoints())
+
+        /**
+         * The APIs the stub stores: the hidden API at its newest released number and hash (N = T, so it is not a row). The
+         * visible API has no stub row (T = 0), so its released version is newer than what the target stores.
+         */
+        private fun stubEndpoints(): List<PromotionStubInventory.EndpointRow> {
+            val connect = { DriverManager.getConnection(postgres.jdbcUrl, postgres.username, postgres.password) }
+            // The APIs of the later methods are stored once those methods seed them; before that they have no row.
+            return listOf(HIDDEN_ENDPOINT, ISO_STORED, USAGE_HIDDEN, USAGE_ONLY_HIDDEN).mapNotNull { path ->
+                runCatching { PromotionStubInventory.endpointRowOf(connect, WS_NAME, path) }.getOrNull()
+            }
+        }
 
         /** The lists the stub answered before #523 (§18.1's level-0 inventory), kept as they were. */
         private val OLDER_LISTS =
@@ -1829,9 +2023,10 @@ class PromoterLensSweepTest {
                     "('${UUID.randomUUID()}', '$WS_ID', '$HIDDEN_ENDPOINT', '$PIPE_BEHIND', 30, 'hidden', '$owner'), " +
                     "('${UUID.randomUUID()}', '$WS_ID', '$VISIBLE_ENDPOINT', '$PIPE_NEWER', 30, 'visible', '$owner')",
             )
-            // #786: an API is visible to the promoter iff the pipeline its CURRENT VERSION pins is. These rows are
-            // seeded after boot, so the startup conversion never saw them: write the v1 the conversion would have
-            // written (RELEASED, pinning the pipeline's current version, the V58 hash expression) and point at it.
+            // #879: an API is visible to the promoter iff it is a promotion row (the API arm): the stub stores no
+            // row for VISIBLE and stores HIDDEN at its newest (stubEndpoints). These rows are seeded after boot, so
+            // the startup conversion never saw them: write the v1 the conversion would have written (RELEASED,
+            // pinning the pipeline's current version, the V58 hash expression) and point at it.
             statement.execute(
                 "INSERT INTO published_endpoint_versions (endpoint_id, version, status, pipeline_name, pipeline_version, " +
                     "timeout_seconds, description, body_hash, released_at, released_by, created_by) " +

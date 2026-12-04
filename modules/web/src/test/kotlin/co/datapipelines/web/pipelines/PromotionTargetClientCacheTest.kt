@@ -5,6 +5,7 @@ import ch.qos.logback.classic.Logger
 import ch.qos.logback.classic.spi.ILoggingEvent
 import ch.qos.logback.core.read.ListAppender
 import co.datapipelines.application.dependencies.StatementCeiling
+import co.datapipelines.application.endpoints.PublishedEndpointVersionRepository
 import co.datapipelines.auth.PromotionProperties
 import co.datapipelines.pipeline.PipelineErrorCodes
 import com.sun.net.httpserver.HttpServer
@@ -388,7 +389,22 @@ class PromotionTargetClientCacheTest {
         private val dashboards = io.mockk.mockk<co.datapipelines.visualization.DashboardRepository>()
         private val walk = io.mockk.mockk<co.datapipelines.application.dependencies.ReleasePlanningWalk>()
         private val payloads = io.mockk.mockk<PromotionStepPayloads>()
-        private val stored = PromotionStoredReleases(pipelines, templates, sets, visualizations, dashboards)
+        private val stored =
+            PromotionStoredReleases(
+                pipelines,
+                templates,
+                sets,
+                visualizations,
+                dashboards,
+                io.mockk.mockk<PublishedEndpointVersionRepository> {
+                    io.mockk.every {
+                        findStoredReleases(
+                            any(),
+                            any(),
+                        )
+                    } returns emptyList()
+                },
+            )
         private val service =
             PromotionService(
                 client = client,
@@ -469,6 +485,7 @@ class PromotionTargetClientCacheTest {
                 emptyList(),
                 emptyList(),
                 listOf(name),
+                emptyList(),
                 emptyList(),
                 emptyList(),
             )

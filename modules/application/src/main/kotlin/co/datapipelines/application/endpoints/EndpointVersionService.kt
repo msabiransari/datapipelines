@@ -6,6 +6,7 @@ import co.datapipelines.auth.AuthenticatedPrincipal
 import co.datapipelines.pipeline.AuthoringGuard
 import co.datapipelines.pipeline.PipelineErrorCodes
 import co.datapipelines.pipeline.PipelineVersionStatus
+import co.datapipelines.pipeline.ReadLens
 import co.datapipelines.typesystem.DatapipelinesException
 import co.datapipelines.typesystem.guard.MetadataWriterGuard
 import org.springframework.transaction.support.TransactionOperations
@@ -68,16 +69,19 @@ class EndpointVersionService(
         val entityDeleted: Boolean,
     )
 
-    /** Every version of a visible API, newest first; null when the API is not visible to [principal]. */
+    /**
+     * Every version of a visible API, newest first; null when the API is not visible to [principal]. A lensed reader is
+     * answered the RELEASED versions only, whatever they pin: a draft never travels and a discarded number never travels.
+     */
     fun versions(
         principal: AuthenticatedPrincipal,
         endpointId: UUID,
     ): List<VersionView>? {
-        val endpoint = visible(principal, endpointId) ?: return null
-        val view = lens?.viewFor(principal)?.takeIf { it.isLensed }?.pipelines
+        val apiArm = apiArm(principal)
+        val endpoint = visible(principal, endpointId, apiArm) ?: return null
         return versions
             .list(endpoint.id)
-            .filter { view == null || view.admits(it.body.pipelineName) }
+            .filter { apiArm == null || it.status == PipelineVersionStatus.RELEASED }
             .map { VersionView(it, it.version == endpoint.current?.version, pins.eligible(it.status)) }
     }
 
@@ -275,14 +279,18 @@ class EndpointVersionService(
         }
     }
 
-    /** An API of the caller's workspace the lens admits, or null (absent and hidden answer alike). */
+    /** The lens's API arm when the caller's view narrows, else null — the lens port is asked once per read. */
+    private fun apiArm(principal: AuthenticatedPrincipal): ReadLens? = lens?.viewFor(principal)?.takeIf { it.isLensed }?.endpoints
+
+    /** An API of the caller's workspace whose route key [apiArm] admits, or null (absent and hidden alike). */
     private fun visible(
         principal: AuthenticatedPrincipal,
         endpointId: UUID,
+        apiArm: ReadLens?,
     ): PublishedEndpoint? {
         val endpoint = endpoints.findById(principal.requireWorkspace().id, endpointId) ?: return null
-        val view = lens?.viewFor(principal)?.takeIf { it.isLensed }?.pipelines ?: return endpoint
-        return endpoint.takeIf { e -> e.pipelineName?.let(view::admits) ?: false }
+        apiArm ?: return endpoint
+        return endpoint.takeIf { apiArm.admits(EndpointRouteKey.of(it.method, it.pathPattern)) }
     }
 
     /** The hook for an inbound pinner of an API version (none today, record §14); refuses `endpoint.version.pinned`. */

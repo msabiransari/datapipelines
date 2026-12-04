@@ -1,8 +1,12 @@
 package co.datapipelines.web.pipelines
 
+import co.datapipelines.application.endpoints.ApiRoute
+import co.datapipelines.application.endpoints.EndpointMethod
+import co.datapipelines.application.endpoints.EndpointRouteKey
 import co.datapipelines.dependencies.FamilyKey
 import io.kotest.assertions.withClue
 import io.kotest.matchers.ints.shouldBeGreaterThanOrEqual
+import io.kotest.matchers.ints.shouldBeLessThan
 import io.kotest.matchers.shouldBe
 import org.junit.jupiter.api.Test
 import kotlin.random.Random
@@ -14,6 +18,12 @@ import kotlin.random.Random
  * ascend. The oracle is NAIVE — reachability by repeated relaxation, order checked as a property — never the planner's
  * own graph code. Floors on the cases that exercised a same-family dependency, a group of two or more objects, and a
  * target that stores part of a group, so the sweep cannot pass vacuously. One fixed seed, and one printed seed.
+ *
+ * Level 2: the generated selections also hold API roots (drawn from their OWN seeded stream, so the five families'
+ * draws are the ones they always were), each release pinning one pipeline release; three facts more over them, each its
+ * own assertion — an API step comes after the step of every pipeline its planned releases pin that the plan holds; no
+ * API is in a group of two or more objects; no selection without an API plans an API step — with a floor of
+ * [FLOOR_WITH_API] cases that hold one.
  */
 class PromotionPlannerGeneratedTest {
     @Test
@@ -30,25 +40,39 @@ class PromotionPlannerGeneratedTest {
 
     private fun sweep(seed: Long) {
         val random = Random(seed)
+        val apiRandom = Random(seed + API_STREAM)
         var sameFamily = 0
         var groups = 0
         var partlyStored = 0
+        var withApi = 0
         repeat(CASES) { case ->
-            val world = generate(random)
-            val target = world.objects.associate { it.id to if (random.nextBoolean()) 0 else random.nextInt(0, it.versions + 1) }
+            val world = generate(random, apiRandom)
+            val target =
+                world.objects.filter { it.family != FamilyKey.API_ENDPOINT }.associate {
+                    it.id to if (random.nextBoolean()) 0 else random.nextInt(0, it.versions + 1)
+                } +
+                    world.objects.filter { it.family == FamilyKey.API_ENDPOINT }.associate {
+                        it.id to if (apiRandom.nextBoolean()) 0 else apiRandom.nextInt(0, it.versions + 1)
+                    }
             val planned = plannedOf(world, target)
             if (planned.isEmpty()) return@repeat
             withClue("seed=$seed case=$case") {
                 PromotionOrder.unorderable(planned) shouldBe null
                 val steps = PromotionOrder.steps(planned)
                 check(planned, steps)
+                checkApis(planned, steps)
             }
+            if (planned.any { it.family == FamilyKey.API_ENDPOINT }) withApi++
             if (sameFamilyDependency(planned)) sameFamily++
             if (groupsOf(planned).any { it.size > 1 }) groups++
             val untouched = groupsOf(plannedOf(world, emptyMap()))
             if (untouched.any { group -> group.size > 1 && group.any { (target[it.second] ?: 0) > 0 } }) partlyStored++
         }
-        println("event=promotion.planner.generated seed=$seed same_family=$sameFamily groups=$groups partly_stored=$partlyStored")
+        println(
+            "event=promotion.planner.generated seed=$seed same_family=$sameFamily groups=$groups partly_stored=$partlyStored " +
+                "with_api=$withApi",
+        )
+        withApi shouldBeGreaterThanOrEqual FLOOR_WITH_API
         sameFamily shouldBeGreaterThanOrEqual FLOOR_SAME_FAMILY
         groups shouldBeGreaterThanOrEqual FLOOR_GROUPS
         partlyStored shouldBeGreaterThanOrEqual FLOOR_PARTLY_STORED
@@ -104,6 +128,26 @@ class PromotionPlannerGeneratedTest {
                 val versions = step.releases.filter { it.id == obj.id }.map { it.version }
                 versions shouldBe versions.sorted()
             }
+        }
+    }
+
+    /** Level 2's three facts over one plan, each its own assertion. */
+    private fun checkApis(
+        planned: List<PromotionOrder.PlannedObjectReleases>,
+        steps: List<PlannedStep>,
+    ) {
+        val plannedReleases = planned.flatMap { o -> o.releases.map { Triple(o.family, o.id, it.version) } }.toSet()
+        steps.withIndex().filter { it.value.family == FamilyKey.API_ENDPOINT }.forEach { (index, step) ->
+            withClue("an API step ${step.objects.map { it.id }} after the steps of the pipelines it pins") {
+                step.releases
+                    .flatMap { it.pins }
+                    .filter { it.family == FamilyKey.PIPELINE && Triple(it.family, it.id, it.version) in plannedReleases }
+                    .forEach { pin -> stepOf(steps, pin.family to pin.id) shouldBeLessThan index }
+            }
+            withClue("an API is never in a group of two or more objects") { step.objects.size shouldBe 1 }
+        }
+        if (planned.none { it.family == FamilyKey.API_ENDPOINT }) {
+            withClue("no selection without an API plans an API step") { steps.none { it.family == FamilyKey.API_ENDPOINT } shouldBe true }
         }
     }
 
@@ -166,6 +210,7 @@ class PromotionPlannerGeneratedTest {
         val family: FamilyKey,
         val id: String,
         val name: String,
+        val route: ApiRoute? = null,
     ) {
         var versions = 0
         val pins = HashMap<Int, List<PlannedPin>>()
@@ -180,7 +225,10 @@ class PromotionPlannerGeneratedTest {
      * it, of its own family or of a lower-ranked one — the version graph is acyclic and every group is of one family,
      * as the product makes them; ties (A1 uses B1, B2 uses A1) arise from the interleaving.
      */
-    private fun generate(random: Random): World {
+    private fun generate(
+        random: Random,
+        apiRandom: Random,
+    ): World {
         val objects =
             listOf(FamilyKey.TEMPLATE, FamilyKey.PIPELINE).flatMap { family ->
                 (1..random.nextInt(2, MAX_OBJECTS + 1)).map { i ->
@@ -201,7 +249,34 @@ class PromotionPlannerGeneratedTest {
             obj.pins[obj.versions] = pins
             made += obj to obj.versions
         }
-        return World(objects)
+        return World(objects + apis(made.filter { it.first.family == FamilyKey.PIPELINE }, apiRandom))
+    }
+
+    /**
+     * Level 2: in about half the cases, up to [MAX_APIS] API roots (route keys over three methods and three paths, so a
+     * path is shared by methods), each release pinning ONE pipeline release made before; nothing pins an API.
+     */
+    private fun apis(
+        pipelineReleases: List<Pair<GeneratedObject, Int>>,
+        apiRandom: Random,
+    ): List<GeneratedObject> {
+        if (pipelineReleases.isEmpty() || !apiRandom.nextBoolean()) return emptyList()
+        val routes =
+            (1..apiRandom.nextInt(1, MAX_APIS + 1))
+                .map {
+                    ApiRoute("/g/v1/api_${'a' + apiRandom.nextInt(0, API_PATHS)}", API_METHODS[apiRandom.nextInt(0, API_METHODS.size)])
+                }.distinct()
+        return routes.map { route ->
+            val key = EndpointRouteKey.of(EndpointMethod.valueOf(route.method), route.path)
+            GeneratedObject(FamilyKey.API_ENDPOINT, key, key, route).apply {
+                repeat(apiRandom.nextInt(1, MAX_API_RELEASES + 1)) {
+                    versions++
+                    val (pipeline, version) = pipelineReleases[apiRandom.nextInt(pipelineReleases.size)]
+                    pins[versions] =
+                        listOf(PlannedPin(FamilyKey.PIPELINE, pipeline.name, version, pipeline.id, "h-${pipeline.id}-$version"))
+                }
+            }
+        }
     }
 
     /** Every release above T of every object, with its pins. */
@@ -215,7 +290,7 @@ class PromotionPlannerGeneratedTest {
                 ((t + 1)..obj.versions).map { version ->
                     PlannedRelease(obj.id, version, "h-${obj.id}-$version", obj.name, obj.pins[version].orEmpty())
                 }
-            if (releases.isEmpty()) null else PromotionOrder.PlannedObjectReleases(obj.family, obj.id, obj.name, releases)
+            if (releases.isEmpty()) null else PromotionOrder.PlannedObjectReleases(obj.family, obj.id, obj.name, releases, obj.route)
         }
 
     private companion object {
@@ -229,5 +304,11 @@ class PromotionPlannerGeneratedTest {
         const val FLOOR_SAME_FAMILY = 50
         const val FLOOR_GROUPS = 50
         const val FLOOR_PARTLY_STORED = 20
+        const val FLOOR_WITH_API = 50
+        const val API_STREAM = 879L
+        const val MAX_APIS = 3
+        const val MAX_API_RELEASES = 3
+        const val API_PATHS = 3
+        val API_METHODS = listOf("GET", "POST", "DELETE")
     }
 }

@@ -1,6 +1,7 @@
 package co.datapipelines.web.pipelines
 
 import co.datapipelines.dependencies.Deadline
+import co.datapipelines.dependencies.FamilyKey
 import org.slf4j.LoggerFactory
 
 /**
@@ -59,21 +60,29 @@ class PromotionRun(
 
     /**
      * An applied step in the ANSWER's order (each object's first entry): `name` and `versions` from the plan,
-     * `object_created`, `serving_version` and `outcomes` from the answer, paired BY (`family`, `id`), never by index.
+     * `object_created`, `serving_version` and `outcomes` from the answer, paired BY (`family`, `id`), never by index. A
+     * CREATED API's row also holds `callable_keys` and `bound_nodes`, the answer's two numbers (an existing route's row
+     * has the six members and nothing more).
      */
     private fun appliedTree(applied: AppliedStep): Map<String, Any?> {
         val planned = planObjectsById(applied.step)
         val objects =
             applied.answer.objects.orEmpty().map { row ->
                 val plan = planned.getValue(row.id)
-                linkedMapOf(
+                linkedMapOf<String, Any?>(
                     "id" to row.id,
                     "name" to plan.first,
                     "versions" to plan.second,
                     "object_created" to row.objectCreated,
                     "serving_version" to row.servingVersion,
                     "outcomes" to row.outcomes.map { linkedMapOf("version" to it.version, "outcome" to it.outcome) },
-                )
+                ).apply {
+                    // Level 2: a created API's two numbers stand in its ONE object row, read from the answer's top level.
+                    if (row.objectCreated && applied.step.family == FamilyKey.API_ENDPOINT) {
+                        put("callable_keys", applied.answer.callableKeys)
+                        put("bound_nodes", applied.answer.boundNodes)
+                    }
+                }
             }
         return linkedMapOf<String, Any?>("family" to applied.step.family.wire, "objects" to objects).apply {
             applied.answer.lakeWarnings?.let { put("lake_warnings", lakeTree(it)) }

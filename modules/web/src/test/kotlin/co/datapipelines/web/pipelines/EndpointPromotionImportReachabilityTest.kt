@@ -8,16 +8,21 @@ import org.junit.jupiter.api.fail
 import java.io.File
 
 /**
- * #786 §F.2 — the receiver-only import is reachable ONLY from the promotion receiver. `EndpointPromotionImport` writes
- * an API without the authoring capability, so the one thing that keeps it a receiver operation is who can reach it: no
- * route, no MCP tool, no bean another component could inject. The scan reads every tracked production Kotlin file
- * (`git ls-files` under `modules/` and `src/main/kotlin`) and pins the exact set:
+ * #786 §F.2, promotion-tree-walk D4 — the receiver-only import is reachable ONLY from the promotion receiver, and the
+ * promotion-only writer only from that import. `EndpointPromotionImport` writes an API without the authoring capability,
+ * and `EndpointWrites.insertPromotedRelease` stores a RELEASED row at a number the caller SENT; what keeps both receiver
+ * operations is who can reach them: no route, no MCP tool, no bean another component could inject. The scan reads every
+ * tracked production Kotlin file (`git ls-files` under `modules/`, `src/main/kotlin`) and pins the exact sets:
  *
- * - the type is named only by its own file, `EndpointPromotion` (its one collaborator) and `PromotionConfiguration`
- *   (which constructs it INSIDE the `EndpointPromotion` bean method);
- * - `importPromoted(` is called only by `EndpointPromotion`;
- * - no function anywhere returns the type — so no `@Bean` method exposes it to the context.
+ * - the promotion-only writer is referenced — a call, a function reference or a reflective name — only by
+ *   `EndpointPromotionImport` (its definition in `EndpointWrites` aside);
+ * - the import type is named only by its own file, `EndpointPromotion` (the API family's step port, which the
+ *   receiver's save calls) and `PromotionConfiguration` (which constructs it INSIDE the `EndpointPromotion` bean
+ *   method); the step port type is named only by `EndpointPromotion`, and `stepPort()` is called only by
+ *   `PromotionConfiguration`, which hands the port to the receiver's step families;
+ * - no function anywhere returns the import type, so no `@Bean` method exposes it to the context.
  *
+ * The general repository insert is not this guard's: the local create and the conversion keep calling it.
  * Non-vacuity: a scanned-file floor, and each expected file must really carry its reference.
  */
 class EndpointPromotionImportReachabilityTest {
@@ -28,21 +33,14 @@ class EndpointPromotionImportReachabilityTest {
         if (files.size < SCAN_FLOOR) fail("the scan saw only ${files.size} production Kotlin files (floor $SCAN_FLOOR)")
         val texts = files.associate { it.relativeTo(root).invariantSeparatorsPath to it.readText() }
 
-        val naming =
-            texts
-                .filterValues { TYPE_TOKEN.containsMatchIn(it) }
-                .keys
-                .map { it.substringAfterLast('/') }
-                .toSet()
-        withClue("files that name EndpointPromotionImport") { naming shouldBe setOf(OWN_FILE, COLLABORATOR, ASSEMBLY) }
-
-        val callers =
-            texts
-                .filterValues { CALL_TOKEN.containsMatchIn(it) }
-                .keys
-                .map { it.substringAfterLast('/') }
-                .toSet()
-        withClue("files that call importPromoted(") { callers shouldBe setOf(COLLABORATOR) }
+        withClue("files that reference the promotion-only writer insertPromotedRelease") {
+            filesMatching(texts, WRITER_REFERENCE) shouldBe setOf(OWN_FILE)
+        }
+        withClue("files that name EndpointPromotionImport") {
+            filesMatching(texts, TYPE_TOKEN) shouldBe setOf(OWN_FILE, COLLABORATOR, ASSEMBLY)
+        }
+        withClue("files that name EndpointStepPort") { filesMatching(texts, PORT_TOKEN) shouldBe setOf(COLLABORATOR) }
+        withClue("files that call stepPort()") { filesMatching(texts, PORT_CALL) shouldBe setOf(ASSEMBLY) }
 
         val exposing = texts.filterValues { RETURNS_TYPE.containsMatchIn(it) }.keys
         withClue("a function returning EndpointPromotionImport would let a @Bean expose it to every component") {
@@ -53,12 +51,26 @@ class EndpointPromotionImportReachabilityTest {
     @Test
     fun `the matchers see the spellings they exist for`() {
         TYPE_TOKEN.containsMatchIn("co.datapipelines.application.endpoints.EndpointPromotionImport(") shouldBe true
-        CALL_TOKEN.containsMatchIn("importer.importPromoted(") shouldBe true
-        CALL_TOKEN.containsMatchIn("    fun importPromoted(") shouldBe false
+        WRITER_REFERENCE.containsMatchIn("writes.insertPromotedRelease(route, 3, body, actor)") shouldBe true
+        WRITER_REFERENCE.containsMatchIn("val write = writes::insertPromotedRelease") shouldBe true
+        WRITER_REFERENCE.containsMatchIn("""getMethod("insertPromotedRelease", UUID::class.java)""") shouldBe true
+        WRITER_REFERENCE.containsMatchIn("    fun insertPromotedRelease(") shouldBe false
+        PORT_CALL.containsMatchIn("endpointPromotion.stepPort()") shouldBe true
+        PORT_CALL.containsMatchIn("    fun stepPort(): PromotionStepPort") shouldBe false
         RETURNS_TYPE.containsMatchIn("fun importer(x: Int): co.datapipelines.application.endpoints.EndpointPromotionImport =") shouldBe true
         RETURNS_TYPE.containsMatchIn("fun importer(): EndpointPromotionImport {") shouldBe true
         RETURNS_TYPE.containsMatchIn("private val importer: EndpointPromotionImport,") shouldBe false
     }
+
+    private fun filesMatching(
+        texts: Map<String, String>,
+        token: Regex,
+    ): Set<String> =
+        texts
+            .filterValues { token.containsMatchIn(it) }
+            .keys
+            .map { it.substringAfterLast('/') }
+            .toSet()
 
     private fun productionKotlin(root: File): List<File> {
         val process = ProcessBuilder("git", "ls-files", "-z", "modules").directory(root).redirectErrorStream(true).start()
@@ -85,7 +97,11 @@ class EndpointPromotionImportReachabilityTest {
         const val SCAN_FLOOR = 500
         const val ERROR_EXCERPT = 400
         val TYPE_TOKEN = Regex("""\bEndpointPromotionImport\b""")
-        val CALL_TOKEN = Regex("""(?<!fun\s)\bimportPromoted\s*\(""")
+        val PORT_TOKEN = Regex("""\bEndpointStepPort\b""")
+        val PORT_CALL = Regex("""(?<!fun\s)\bstepPort\s*\(""")
+
+        /** A call or a function reference of the writer, or its name in a string (a reflective lookup); never its definition. */
+        val WRITER_REFERENCE = Regex("""(?<!fun\s)\binsertPromotedRelease\s*\(|::insertPromotedRelease\b|"insertPromotedRelease"""")
 
         /** `): EndpointPromotionImport` with an optional package prefix — a function's declared return type. */
         val RETURNS_TYPE = Regex("""\)\s*:\s*(?:[\w.]+\.)?EndpointPromotionImport\b""")

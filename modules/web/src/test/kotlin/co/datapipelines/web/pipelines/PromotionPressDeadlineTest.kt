@@ -2,6 +2,9 @@ package co.datapipelines.web.pipelines
 
 import co.datapipelines.application.dependencies.ReleasePlanningWalk
 import co.datapipelines.application.dependencies.StatementCeiling
+import co.datapipelines.application.endpoints.EndpointMethod
+import co.datapipelines.application.endpoints.PublishedEndpointVersionRepository
+import co.datapipelines.application.endpoints.StoredEndpointReleaseRow
 import co.datapipelines.auth.PromotionProperties
 import co.datapipelines.dependencies.Capabilities
 import co.datapipelines.dependencies.Diagnostic
@@ -24,6 +27,7 @@ import co.datapipelines.logcapture.capturingLogEvents
 import co.datapipelines.parameters.ParameterSetRepository
 import co.datapipelines.pipeline.PipelineErrorCodes
 import co.datapipelines.pipeline.PipelineRepository
+import co.datapipelines.pipeline.release.ReadProgress
 import co.datapipelines.pipeline.release.ReleaseFamily
 import co.datapipelines.pipeline.release.ReleaseNodeIdentity
 import co.datapipelines.pipeline.release.ReleaseRefusal
@@ -80,7 +84,8 @@ class PromotionPressDeadlineTest {
     private val client = mockk<PromotionTargetClient>()
     private val payloads = mockk<PromotionStepPayloads>()
     private val views = mockk<PromotableViews>()
-    private val stored = PromotionStoredReleases(pipelines, templates, sets, visualizations, dashboards)
+    private val endpointVersions = mockk<PublishedEndpointVersionRepository>()
+    private val stored = PromotionStoredReleases(pipelines, templates, sets, visualizations, dashboards, endpointVersions)
     private var releaseReads = 0
     private var pushes = 0
 
@@ -92,7 +97,7 @@ class PromotionPressDeadlineTest {
      */
     @AfterEach
     fun releaseMocks() {
-        clearMocks(pipelines, templates, sets, visualizations, dashboards, walk, client, payloads, views)
+        clearMocks(pipelines, templates, sets, visualizations, dashboards, endpointVersions, walk, client, payloads, views)
     }
 
     // ---- the two graph operations of R3 ---------------------------------------------------------------------
@@ -308,6 +313,81 @@ class PromotionPressDeadlineTest {
         }
     }
 
+    /**
+     * r2.6 — the sixth grouped read is the press's too: [COUNT] API roots, each a GET route with one RELEASED version that
+     * pins nothing, against a level-2 target that stores none. The API read counts one unit per row it maps on the
+     * progress it is handed (the repository's contract, `findStoredReleases(workspaceId, progress)`), so the clock moves
+     * inside `SOURCE_ROWS` only if the press hands the API read its own progress. The control completes planning; the
+     * witness answers the standalone refusal with API rows left unmapped, and no release is read and nothing is walked.
+     */
+    @Test
+    fun `r2_6 - expiry inside the API family's grouped read is the standalone refusal, with API rows left unvisited`() {
+        val keys = apiWorld()
+        val control = press(emptyList(), expireAt = null, endpoints = keys)
+        withClue("the control plans every API root and stops at the first step's body, without a push") {
+            control.refused shouldBe null
+            control.run
+                ?.plan
+                ?.steps
+                ?.size shouldBe COUNT
+            releaseReads shouldBe COUNT
+        }
+        releaseReads = 0
+
+        val witness = press(emptyList(), expireAt = Phase.SOURCE_ROWS to EXPIRE_AT, endpoints = keys)
+
+        witness.assertStandaloneRefusal()
+        witness.assertStoppedInside(Phase.SOURCE_ROWS, control)
+        withClue("no row derivation, no selection, no walk, no release read") {
+            listOf(Phase.ROWS, Phase.SELECTION, Phase.WALK).map(witness.progress::at) shouldBe listOf(0L, 0L, 0L)
+            releaseReads shouldBe 0
+        }
+    }
+
+    /** [COUNT] GET API routes, one RELEASED version each, none on the level-2 target; the route keys, path-ordered. */
+    private fun apiWorld(): List<String> {
+        world(count = 0)
+        every { client.inventory("acme") } returns
+            PromotionWire.Inventory(
+                "uat",
+                false,
+                "acme",
+                promotionSteps = 2,
+                storedReleases =
+                    PromotionWire.StoredReleases(emptyList(), emptyList(), emptyList(), emptyList(), emptyList(), endpoints = emptyList()),
+            )
+        val paths = (0 until COUNT).map { "/acme/v1/r_%05d".format(it) }
+        val rows = paths.map { StoredEndpointReleaseRow(it, "GET", false, 1, "h-$it", StoredReleaseRow.POINTER_RELEASE, 1) }
+        every { endpointVersions.findStoredReleases(workspace, any()) } answers {
+            val progress = secondArg<ReadProgress>()
+            rows.map {
+                progress.unit()
+                it
+            }
+        }
+        every { endpointVersions.findReleasedNumbers(workspace, EndpointMethod.GET, any(), any()) } answers {
+            releaseReads++
+            listOf(StoredReleaseVersion(1, "h-${thirdArg<String>()}", thirdArg()))
+        }
+        every { walk.snapshot(any(), actor, any()) } answers {
+            val key = firstArg<ReleaseNodeIdentity>().entityId
+            val root =
+                node(
+                    "n0",
+                    FamilyKey.API_ENDPOINT,
+                    key,
+                    1,
+                    UUID.nameUUIDFromBytes(key.toByteArray()).toString(),
+                    "h-$key",
+                    Lifecycle.RELEASED,
+                )
+            GraphSnapshot(1, listOf("n0"), listOf(root), emptyList(), emptyList(), true, true, emptyList(), Instant.EPOCH, "x")
+        }
+        every { payloads.entryOf(workspace, FamilyKey.API_ENDPOINT, any()) } throws
+            PromotionFamilies.notFound(FamilyKey.API_ENDPOINT, "gone")
+        return paths
+    }
+
     // ---- harness ----------------------------------------------------------------------------------------
 
     /** The work each phase counted, by the press's own counts; the clock moves when [expireAt] is reached. */
@@ -405,6 +485,7 @@ class PromotionPressDeadlineTest {
         expireAt: Pair<Phase, Long>?,
         expireAtEmitted: Int? = null,
         lensed: Boolean = false,
+        endpoints: List<String> = emptyList(),
     ): Pressed {
         val clock = MutableClock(START)
         val progress = Progress(clock, expireAt, expireAtEmitted)
@@ -434,7 +515,19 @@ class PromotionPressDeadlineTest {
         val events =
             capturingLogEvents(logger) {
                 try {
-                    run = service.promote(workspace, "acme", actor, lensed, emptyList(), emptyList(), names, emptyList(), emptyList())
+                    run =
+                        service.promote(
+                            workspace,
+                            "acme",
+                            actor,
+                            lensed,
+                            emptyList(),
+                            emptyList(),
+                            names,
+                            emptyList(),
+                            emptyList(),
+                            endpoints,
+                        )
                 } catch (e: ApiException) {
                     refused = e
                 }
@@ -470,6 +563,7 @@ class PromotionPressDeadlineTest {
         every { sets.findStoredReleases(workspace, any()) } returns emptyList()
         every { visualizations.findStoredReleases(workspace, any()) } returns emptyList()
         every { dashboards.findStoredReleases(workspace, any()) } returns emptyList()
+        every { endpointVersions.findStoredReleases(workspace, any()) } returns emptyList()
         every { pipelines.findStoredReleases(workspace, any()) } returns
             names.map { StoredReleaseRow(ids.getValue(it).toString(), it, it, 1, "h-$it", StoredReleaseRow.POINTER_RELEASE, 1) }
         every { pipelines.findReleasedVersions(workspace, any(), any()) } answers {

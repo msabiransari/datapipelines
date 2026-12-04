@@ -241,6 +241,8 @@ class FamilyInventoryE2eTest {
                 ParameterSetRepository(jdbc),
                 VisualizationRepository(jdbc),
                 DashboardRepository(jdbc),
+                co.datapipelines.application.endpoints
+                    .PublishedEndpointVersionRepository(jdbc),
             ).projection(workspace)
         val view =
             PromotableView.of(

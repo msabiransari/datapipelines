@@ -186,11 +186,175 @@ class PromotionReceiveStepShapeTest {
         reachesTheWorkspace(step(workspace = "nowhere"))
     }
 
+    /** level 2 — row 7 at level 2: the `endpoints` arm alone is a step; `steps_unsupported` is never raised by this server. */
     @Test
-    fun `row 7 - the endpoints arm alone answers steps_unsupported, required 2 and reported 1, no reason`() {
-        refused(step(arms = mapOf("endpoints" to listOf<JsonNode>(endpoint()))))
-            .shouldAnswer(PipelineErrorCodes.Versioning.PROMOTION_STEPS_UNSUPPORTED, 409, mapOf("required" to 2, "reported" to 1))
+    fun `row 7 - the endpoints arm alone goes on to the workspace at level 2`() {
+        reachesTheWorkspace(api(apiEntry(version = 1), apiEntry(version = 2)))
+        reachesTheWorkspace(api(apiEntry(method = "POST", version = 1)))
+    }
+
+    @Test
+    fun `row 8 at level 2 - an API entry without a string path or one of the four methods answers identity_missing, path first`() {
+        val cases =
+            listOf(
+                apiEntry().omitting("path") to "endpoints[0].path",
+                apiEntry().having("path", 7L) to "endpoints[0].path",
+                apiEntry().having("path", "") to "endpoints[0].path",
+                apiEntry().omitting("path").omitting("method") to "endpoints[0].path",
+                apiEntry().omitting("method") to "endpoints[0].method",
+                apiEntry().having("method", "PATCH") to "endpoints[0].method",
+                apiEntry().having("method", "get") to "endpoints[0].method",
+                apiEntry().having("method", 1L) to "endpoints[0].method",
+            )
+        cases.forEach { (entry, path) ->
+            withClue("$entry") {
+                refused(api(entry)).shouldAnswer(STEP_MALFORMED, 400, malformed("identity_missing", "arm" to "endpoints", "path" to path))
+            }
+        }
+        val notAnObject = step(arms = mapOf("endpoints" to listOf<JsonNode>(mapper.readTree("7"))))
+        refused(notAnObject)
+            .shouldAnswer(STEP_MALFORMED, 400, malformed("identity_missing", "arm" to "endpoints", "path" to "endpoints[0].path"))
         neverResolved()
+    }
+
+    @Test
+    fun `row 9 at level 2 - an API version that is not an integer of 1 to 2147483647 answers version_missing`() {
+        listOf<Any?>(0L, -1L, 2_147_483_648L, 4_294_967_297L, 1.5, "1", null, ABSENT).forEach { value ->
+            withClue("version $value") {
+                refused(api(apiEntry().having("version", value)))
+                    .shouldAnswer(STEP_MALFORMED, 400, malformed("version_missing", "arm" to "endpoints", "path" to "endpoints[0].version"))
+            }
+        }
+        neverResolved()
+    }
+
+    @Test
+    fun `row 10 at level 2 - pins absent answers pins_missing, and pins that are not one pipeline row answer pins_invalid`() {
+        refused(api(apiEntry().omitting("pins")))
+            .shouldAnswer(STEP_MALFORMED, 400, malformed("pins_missing", "arm" to "endpoints", "path" to "endpoints[0].pins"))
+        val invalid =
+            listOf(
+                apiEntry().having("pins", "x") to "endpoints[0].pins",
+                apiEntry().apply { putArray("pins") } to "endpoints[0].pins",
+                apiEntry().apply { (get("pins") as com.fasterxml.jackson.databind.node.ArrayNode).add(pin(A, 1)) } to "endpoints[0].pins",
+                apiEntry().apply { putArray("pins").add(pin(A, 1, family = "template")) } to "endpoints[0].pins[0].family",
+                apiEntry().apply { putArray("pins").add(pin(A, 1).put("version", 0)) } to "endpoints[0].pins[0].version",
+                apiEntry().apply { putArray("pins").add(pin(A, 1).put("version", 2_147_483_648L)) } to "endpoints[0].pins[0].version",
+                apiEntry().apply { putArray("pins").add(pin(A, 1).apply { remove("id") }) } to "endpoints[0].pins[0].id",
+            )
+        invalid.forEach { (entry, path) ->
+            withClue(path) {
+                refused(api(entry)).shouldAnswer(STEP_MALFORMED, 400, malformed("pins_invalid", "arm" to "endpoints", "path" to path))
+            }
+        }
+        neverResolved()
+    }
+
+    @Test
+    fun `row 10a - a member of an API entry absent, null or of another type or range answers entry_invalid naming it`() {
+        val cases =
+            listOf<Pair<ObjectNode, String>>(
+                apiEntry().omitting("body_hash") to "body_hash",
+                apiEntry().having("body_hash", null) to "body_hash",
+                apiEntry().having("body_hash", 7L) to "body_hash",
+                apiEntry().omitting("pipeline") to "pipeline",
+                apiEntry().having("pipeline", "  ") to "pipeline",
+                apiEntry().having("pipeline_version", 0L) to "pipeline_version",
+                apiEntry().having("pipeline_version", 2_147_483_648L) to "pipeline_version",
+                apiEntry().having("pipeline_version", "1") to "pipeline_version",
+                apiEntry().having("timeout_seconds", 2_147_483_648L) to "timeout_seconds",
+                apiEntry().having("timeout_seconds", -2_147_483_649L) to "timeout_seconds",
+                apiEntry().having("timeout_seconds", 30.5) to "timeout_seconds",
+                apiEntry().having("timeout_seconds", "30") to "timeout_seconds",
+                apiEntry().having("timeout_seconds", null) to "timeout_seconds",
+                apiEntry().having("description", null) to "description",
+                apiEntry().omitting("description") to "description",
+                apiEntry().having("description", 1L) to "description",
+                // Members in the table's order, the first one found.
+                apiEntry().omitting("description").having("pipeline", "") to "pipeline",
+            )
+        cases.forEach { (entry, member) ->
+            withClue("$member in $entry") {
+                refused(api(entry))
+                    .shouldAnswer(STEP_MALFORMED, 400, malformed("entry_invalid", "arm" to "endpoints", "path" to "endpoints[0].$member"))
+            }
+        }
+        neverResolved()
+    }
+
+    @Test
+    fun `the integers at level 2 - representable values go on, and a value that narrows to an allowed one is refused`() {
+        withClue("the upper bound and a negative timeout are representable: the step goes on (the bounds are point 4's)") {
+            reachesTheWorkspace(api(apiEntry(version = MAX_INT, pipelineVersion = MAX_INT).having("timeout_seconds", MAX_INT.toLong())))
+            reachesTheWorkspace(api(apiEntry().having("timeout_seconds", -1L)))
+            reachesTheWorkspace(api(apiEntry().having("description", "")))
+        }
+        val witnesses =
+            listOf(
+                Triple(
+                    apiEntry(pipelineVersion = 1).having("pipeline_version", WRAPS_TO_ONE),
+                    "entry_invalid",
+                    "endpoints[0].pipeline_version",
+                ),
+                Triple(
+                    apiEntry(pipelineVersion = 1).apply { putArray("pins").add(apiPin(1).put("version", WRAPS_TO_ONE)) },
+                    "pins_invalid",
+                    "endpoints[0].pins[0].version",
+                ),
+                Triple(apiEntry().having("version", WRAPS_TO_ONE), "version_missing", "endpoints[0].version"),
+                Triple(apiEntry().having("timeout_seconds", WRAPS_TO_NEGATIVE), "entry_invalid", "endpoints[0].timeout_seconds"),
+            )
+        assertSoftly {
+            witnesses.forEach { (entry, reason, path) ->
+                withClue("a value that narrows to an allowed one: $path") {
+                    refused(api(entry)).shouldAnswer(STEP_MALFORMED, 400, malformed(reason, "arm" to "endpoints", "path" to path))
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `the precedence at level 2 - rows 8, 9, 10 and 10a entry by entry, then row 11, then row 12`() {
+        val cases =
+            listOf(
+                listOf(apiEntry().omitting("method").omitting("pins")) to
+                    malformed("identity_missing", "arm" to "endpoints", "path" to "endpoints[0].method"),
+                listOf(apiEntry().omitting("pins").omitting("pipeline")) to
+                    malformed("pins_missing", "arm" to "endpoints", "path" to "endpoints[0].pins"),
+                listOf(apiEntry().having("pipeline", "").having("version", 0L)) to
+                    malformed("version_missing", "arm" to "endpoints", "path" to "endpoints[0].version"),
+                listOf(apiEntry(version = 1).having("pipeline", ""), apiEntry(version = 2).omitting("path")) to
+                    malformed("entry_invalid", "arm" to "endpoints", "path" to "endpoints[0].pipeline"),
+                listOf(apiEntry(version = 1), apiEntry(path = "/acme/v1/other", version = 2).omitting("timeout_seconds")) to
+                    malformed("entry_invalid", "arm" to "endpoints", "path" to "endpoints[1].timeout_seconds"),
+                listOf(apiEntry(version = 2), apiEntry(version = 1)) to malformed("versions_not_ascending", "arm" to "endpoints"),
+            )
+        cases.forEach { (entries, details) ->
+            withClue("$entries") { refused(api(*entries.toTypedArray())).shouldAnswer(STEP_MALFORMED, 400, details) }
+        }
+        neverResolved()
+    }
+
+    /**
+     * Row 11 at level 2: two routes in one step are refused WHERE ROW 11 STANDS — the outcome is captured first, then the
+     * workspace is shown never resolved, then the refusal is asserted. The control, the valid one-route step through the
+     * same mocks, DID resolve it.
+     */
+    @Test
+    fun `row 11 at level 2 - two routes in one step answer objects_not_tied before the workspace is resolved`() {
+        reachesTheWorkspace(api(apiEntry(version = 1), apiEntry(version = 2)))
+
+        val pairs =
+            listOf(
+                listOf(apiEntry(version = 1), apiEntry(path = "/acme/v1/other", version = 2)),
+                listOf(apiEntry(method = "GET", version = 1), apiEntry(method = "POST", version = 2)),
+            )
+        pairs.forEach { entries ->
+            val outcome = runCatching { service().apply(api(*entries.toTypedArray()), peer) }
+            neverResolved()
+            val refusal = outcome.exceptionOrNull() as? ApiException ?: error("expected row 11's refusal, got $outcome")
+            refusal.shouldAnswer(STEP_MALFORMED, 400, malformed("objects_not_tied", "arm" to "endpoints"))
+        }
     }
 
     @Test
@@ -340,10 +504,60 @@ class PromotionReceiveStepShapeTest {
 
     private fun endpoint(): JsonNode = mapper.readTree("""{"path": "/a", "pipeline": "acme/a", "timeout_seconds": 30}""")
 
+    /** level 2 — one valid level-2 API entry: §A's nine members, in the table's order, its one `pins` row naming the pipeline. */
+    private fun apiEntry(
+        path: String = "/acme/v1/orders",
+        method: String = "GET",
+        version: Int = 1,
+        pipelineVersion: Int = 1,
+    ): ObjectNode =
+        mapper.createObjectNode().apply {
+            put("path", path)
+            put("method", method)
+            put("version", version)
+            put("body_hash", "h-api-$version")
+            put("pipeline", "acme/orders")
+            put("pipeline_version", pipelineVersion)
+            put("timeout_seconds", 30)
+            put("description", "Orders")
+            putArray("pins").add(apiPin(pipelineVersion))
+        }
+
+    private fun apiPin(version: Int): ObjectNode = pin(A, version, key = "acme/orders")
+
+    private fun api(vararg entries: ObjectNode): PromotionWire.Batch = step(arms = mapOf("endpoints" to entries.toList()))
+
+    private fun ObjectNode.omitting(member: String): ObjectNode = apply { remove(member) }
+
+    /** [member] set to [value] as that JSON type: a `Long` an integral number, a `Double` a fraction, [ABSENT] removed. */
+    private fun ObjectNode.having(
+        member: String,
+        value: Any?,
+    ): ObjectNode =
+        apply {
+            when (value) {
+                ABSENT -> remove(member)
+                null -> putNull(member)
+                is Long -> put(member, value)
+                is Int -> put(member, value)
+                is Double -> put(member, value)
+                is String -> put(member, value)
+                else -> error("no JSON form for $value")
+            }
+        }
+
     private companion object {
         const val RUN_ID = "0b6c2f4e-1d3a-4c5b-8e7f-9a0b1c2d3e4f"
         const val A = "a0000000-0000-4000-8000-00000000000a"
         const val B = "b0000000-0000-4000-8000-00000000000b"
         const val STEP_MALFORMED = PipelineErrorCodes.Versioning.PROMOTION_STEP_MALFORMED
+        const val MAX_INT = Int.MAX_VALUE
+        const val WRAPS_TO_ONE = 4_294_967_297L
+
+        /** One past `Int.MAX_VALUE`: narrowed to an `Int` it is `Int.MIN_VALUE`, a value row 10a would admit for a timeout. */
+        const val WRAPS_TO_NEGATIVE = 2_147_483_648L
+
+        /** A member removed by [with]. */
+        val ABSENT = Any()
     }
 }

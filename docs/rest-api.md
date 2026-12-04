@@ -1,9 +1,9 @@
 # REST API + SSE Specification
 
-**Status:** v2.139 (frozen contract — additive-only changes after this point; see the 2026-09-20, 2026-09-24, 2026-09-26 (v2.36, v2.37), 2026-11-11 (v2.112, v2.116), 2026-11-12 (v2.120), 2026-11-15 (v2.122, v2.123) and 2026-12-02 (v2.137, v2.138, v2.139) rows for the deliberate breaks)
+**Status:** v2.140 (frozen contract — additive-only changes after this point; see the 2026-09-20, 2026-09-24, 2026-09-26 (v2.36, v2.37), 2026-11-11 (v2.112, v2.116), 2026-11-12 (v2.120), 2026-11-15 (v2.122, v2.123) and 2026-12-02 (v2.137, v2.138, v2.139) rows for the deliberate breaks)
 **Owner:** datapipelines.co core
 **Depends on:** [Type System spec](type-system.md), [Pipeline Contract spec](pipeline-contract.md), [Auth spec](auth.md)
-**Last updated:** 2026-12-02
+**Last updated:** 2026-12-04
 
 ---
 
@@ -2156,22 +2156,20 @@ What this deployment already holds in `{name}` — the sender's whole delta inpu
 method-bearing API route: the methods it stores as their own identity, whether it imports a route on the
 sender's EXACT pipeline version (`exact_pin`), and the request-body modes it understands. It describes the
 binary — what this deployment can store faithfully — never the `mutations-enabled` serving switch, so a receiver
-may import a mutation route it does not yet serve. A receiver that predates #1040 answers no such object, and the
-sender then refuses before building a batch (`409 endpoint.promotion.method_unsupported`, §18.2) rather than send a
-route the target would import as a `GET` or refuse.
+may import a mutation route it does not yet serve. A receiver of this build keeps writing it for older senders; a
+sender of this build reads `promotion_steps` instead (an API travels only to a level-2 target) and never refuses a
+route for its method.
 
 **No member promises a key bind (#1153).** A promotion binds no API key on the receiver, so the object has no
 `method_grants` member any more; one sent by an older receiver is ignored. One consequence while two builds
 differ: a sender built before #1153 requires `method_grants` and therefore refuses to send a batch that holds a
 `POST`, `PUT` or `DELETE` route to a receiver of this build — the whole batch, its `GET` routes included, with
-`409 endpoint.promotion.method_unsupported`, before anything is sent — until that sender is upgraded. A batch of
-`GET` routes only still travels between the two builds in either direction. **At promotion level 1 (#523)** a sender
-of this build sends no API in any step, so it reads `endpoint_capabilities` for no press; the receiver keeps
-writing it, and #879 reads it again when APIs become steps.
+a refusal of its own, before anything is sent — until that sender is upgraded. A sender of this build reads
+`endpoint_capabilities` for no press.
 
 `parameter_sets` (#194 lane D, the record's §8.3), `visualizations` and `dashboards` (#10 L1c) are the same `(name, current_version, body_hash)` triple for the workspace's sets and released artifacts; a sender that predates an engine reads an inventory whose extra lists it ignores.
 
-**`promotion_steps` and `stored_releases` (#523, promotion-tree-walk R10).** Two more members, always written. `promotion_steps` is the promotion level this receiver speaks: `1` — it saves one step per push (§18.2). A sender that finds it absent or `null` is talking to an older target and refuses the press before anything is sent (`409 pipeline.promotion.steps_unsupported`, whose message says to upgrade the target); the promoter lens of such a sender shows nothing. `stored_releases` is what the sender's listing and planning read (T, [Versioning §10.2](versioning.md#102-the-listing-rule-what-the-ui-shows)): exactly five arrays at level 1 — `templates`, `parameter_sets`, `pipelines`, `visualizations`, `dashboards` — each written when empty, and NO `endpoints` member. One row per object that stores at least one RELEASED version, ordered by `id` as UTF-8 bytes; one grouped read per family answers each array, whatever the number of objects.
+**`promotion_steps` and `stored_releases` (#523, promotion-tree-walk R10).** Two more members, always written. `promotion_steps` is the promotion level this receiver speaks: `2` — it saves one step per push (§18.2), and an API is a step of its own (level 2; a level-1 receiver answered `1` and refused every API step). A sender that finds it absent or `null` is talking to an older target and refuses the press before anything is sent (`409 pipeline.promotion.steps_unsupported`, whose message says to upgrade the target); the promoter lens of such a sender shows nothing. `stored_releases` is what the sender's listing and planning read (T, [Versioning §10.2](versioning.md#102-the-listing-rule-what-the-ui-shows)): five arrays at level 1 — `templates`, `parameter_sets`, `pipelines`, `visualizations`, `dashboards` — and a sixth, `endpoints`, at level 2, each written when empty. An `endpoints` row names the route as stored — `path` and `method` in place of `id` and `name` — with the same four members after them (`newest_version`, `newest_hash`, `pointer`, `current_version`); every route with a RELEASED version is a row, a legacy row included (a server says what it stores), ordered by `path` and then `method` as UTF-8 bytes. A sender never parses `path`: it compares the two strings. One row per object that stores at least one RELEASED version, ordered by `id` as UTF-8 bytes; one grouped read per family answers each array, whatever the number of objects.
 
 | Member of a row | JSON type | Rule |
 |---|---|---|
@@ -2196,7 +2194,7 @@ The level-1 members, beside the ones above (shortened ids and placeholder hashes
     "visualizations": [], "dashboards": [] } }
 ```
 
-`acme/a` serves release 2 and stores up to 5, so T is 5; `acme/b`'s pointer names a draft, so it serves nothing, and T is still 3. An object with no RELEASED version is in no list. A sender reading `promotion_steps` 1 or more treats a missing `stored_releases`, or a missing one of its five arrays, as an answer it cannot decode — a missing list is never read as an empty one.
+`acme/a` serves release 2 and stores up to 5, so T is 5; `acme/b`'s pointer names a draft, so it serves nothing, and T is still 3. An object with no RELEASED version is in no list. At level 2 the same answer adds `"endpoints": [ { "path": "/acme/v1/orders", "method": "GET", "newest_version": 2, "newest_hash": "h-o2", "pointer": "release", "current_version": 1 } ]` to `stored_releases`: the route stores 2 and serves 1, so T is 2. A sender reading `promotion_steps` 1 or more treats a missing `stored_releases`, or a missing one of the arrays its level names, as an answer it cannot decode — a missing list is never read as an empty one.
 
 **The sender caches this answer (178).** The promoter lens evaluates §10.2 on every read a promoter makes, so the sender reads this endpoint through a per-workspace cache (`datapipelines.deployment.promotion.inventory-cache-ttl-seconds`, default 60 s — [Configuration §3.19](configuration.md#319-deployment)); an unreachable answer is remembered for the same window, a successful push invalidates the entry, and the push path itself always reads fresh (§10.3).
 
@@ -2253,11 +2251,12 @@ The SHAPE of one step (a pipeline, two releases; schematic — ids shortened, ha
 | 4 | `run_id` is not the canonical text of a UUID | `pipeline.promotion.step_malformed` (400) | `reason` `run_id_invalid` |
 | 5 | no arm has an entry | `step_malformed` (400) | `reason` `no_entry` |
 | 6 | two or more arms have entries (the `endpoints` arm counts) | `step_malformed` (400) | `reason` `two_arms`, `arms` (the names, in the member table's order) |
-| 7 | the one arm with entries is `endpoints` | `pipeline.promotion.steps_unsupported` (409) | `required` 2, `reported` 1 |
-| 8 | an entry that is not an object, or has no non-empty string `id` | `step_malformed` (400) | `reason` `identity_missing`, `arm`, `path` (e.g. `pipelines[1].id`) |
+| 7 | the one arm with entries is `endpoints` — a level-1 receiver only; a level-2 receiver reads the arm by rows 8 to 12 | `pipeline.promotion.steps_unsupported` (409) | `required` 2, `reported` 1 |
+| 8 | an entry that is not an object, or has no non-empty string `id` (an API entry: no non-empty string `path`, or a `method` that is not `GET`, `POST`, `PUT` or `DELETE`) | `step_malformed` (400) | `reason` `identity_missing`, `arm`, `path` (e.g. `pipelines[1].id`, `endpoints[0].method`) |
 | 9 | an entry whose `version` is not a JSON integer of 1 or more | `step_malformed` (400) | `reason` `version_missing`, `arm`, `path` |
 | 10 | an entry without an array `pins` → `pins_missing`; a `pins` row that is not an object, lacks a member, has one of the wrong type or an empty string, a `version` below 1, another family word, or repeats an earlier row's (`family`, `key`, `version`) → `pins_invalid` | `step_malformed` (400) | `reason`, `arm`, `path` (e.g. `pipelines[1].pins[0].version`) |
-| 11 | entries of two or more `id`s that the step's own `pins` do not tie into one group | `step_malformed` (400) | `reason` `objects_not_tied`, `arm` |
+| 10a | an API entry whose `pins` is not exactly ONE row of family `pipeline` → `pins_invalid`; a member of the release (`body_hash`, `pipeline`, `pipeline_version`, `timeout_seconds`, `description`) absent, `null`, or of another type or range → `entry_invalid` | `step_malformed` (400) | `reason`, `arm` `endpoints`, `path` (e.g. `endpoints[0].timeout_seconds`) |
+| 11 | entries of two or more `id`s that the step's own `pins` do not tie into one group; in the `endpoints` arm, entries of more than one route | `step_malformed` (400) | `reason` `objects_not_tied`, `arm` |
 | 12 | the versions of one `id` are not strictly ascending along the arm | `step_malformed` (400) | `reason` `versions_not_ascending`, `arm` |
 | 13 | #791's structural check: a `lake_references` row whose `resolved.namespace` is `[]` | #791's 400, below | #791's |
 
@@ -2318,11 +2317,11 @@ that older receivers admitted when a bare name cannot be resolved (`state` `unre
 
 Each entry is the ordinary portable body plus the [§9.2](versioning.md#92-import-with-preserved-versions) lifecycle fields (`version`, `body_hash`, `released_at`), so the receiver's preserved-version import path applies unchanged: version numbers are honored, never renumbered; `body_hash` is recomputed and must match; a local DRAFT is never clobbered; a same-hash re-import is a no-op.
 
-**The `endpoints` arm at level 1 (#523).** A sender of this build writes `endpoints: []` in every step, and this receiver answers a step whose one arm with entries is `endpoints` with `409 pipeline.promotion.steps_unsupported` (row 7): between #523 and #879 no API is promoted, and #879 makes an API a row and a step of its own. No entry ever names an API key (#1153): keys and their bindings are environment-local, and who may call an API is decided on each server by its own administrator ([Auth §7.7](auth.md#77-key-kinds-and-published-endpoint-bindings)).
+**The `endpoints` arm at level 2.** An API is a row and a step of its own: a step whose one arm with entries is `endpoints` carries the releases of ONE route (its `path` and `method` equal in every entry), ascending, each entry with the members `path`, `method`, `version`, `body_hash`, `pipeline`, `pipeline_version`, `timeout_seconds`, `description` and `pins` (one row: `family` `pipeline`, `key` the pinned name, `version`, `id`, `body_hash`). The receiver stores each release under the SENDER's number — the same version numbers on every server — after three checks (R8): `body_hash` is recomputed from the four hashed fields (`400 endpoint.promotion.hash_mismatch`), the pinned pipeline release is stored here (`400 endpoint.pipeline_version.not_found`), and a new release's timeout lies within this target's bounds (`409 endpoint.promotion.timeout_out_of_bounds`; never clamped). A number this target stores with another body, or holds on a version that is not RELEASED, is `409 endpoint.version.conflict` with the reason `version_taken`, whose message names the two ways on: publish the API at a new path, or rebuild the target empty. A step never changes a route's `enabled` flag or its bindings; an existing route with a pointer keeps it, and an existing route without one is pointed at the highest release the step added (the pointer rule above). A pipeline's step brings no API. For a step that CREATED its route, the receiver's answer carries `callable_keys` and `bound_nodes` beside `objects` (below), the two numbers the promotion page reads its sentence from. No entry ever names an API key (#1153): keys and their bindings are environment-local, and who may call an API is decided on each server by its own administrator ([Auth §7.7](auth.md#77-key-kinds-and-published-endpoint-bindings)).
 
 `source_env` is the sender's `deployment.name` and `key_fingerprint` a truncated SHA-256 of the key it presented — **never the key**. Both are recorded by the receiver against the step (`auth.promotion.accepted`, one row per saved step, with the step's `run_id` and its `objects`), so a promoted row's provenance survives in the audit trail. Every promoted row is stamped with the receiver's own system service account ([Auth §4.5](auth.md#45-the-system-service-account-r7)) — the payload carries no user id that would mean anything locally.
 
-**The answer.** Each count is the number of entries the step carried in that arm; `lake_warnings` is always written by this receiver; and `objects` has one row per object of the step, in the order of each object's first entry — a step of one object answers one row.
+**The answer.** Each count is the number of entries the step carried in that arm; `lake_warnings` is always written by this receiver; and `objects` has one row per object of the step, in the order of each object's first entry — a step of one object answers one row. For an API step that created its route the answer also carries `callable_keys` and `bound_nodes`, integers of 0 or more, beside `objects`; every other answer carries neither.
 
 | Member of an `objects` row | JSON type | Rule |
 |---|---|---|
@@ -2651,9 +2650,11 @@ is fine, and the answer is coming.
 defaults to `GET`; #1037) — never by a path
 segment, because a `path_pattern` contains `/` and an encoded `%2F` is refused below routing on
 the pinned Tomcat (the measured reason §8 moved templates to query addressing). The `GET` listing
-answers a **promoter** through the lens (178, [Auth §11A.1](auth.md#11a1-the-404-rule)): an endpoint is
-listed iff its pipeline is visible to that principal, so a hidden pipeline never leaks through
-the endpoint that publishes it. Each row carries its `method`.
+answers a **promoter** through the lens (178, [Auth §11A.1](auth.md#11a1-the-404-rule)): an API is
+listed iff it is a promotion row — its current version is released and it has a released version newer than the
+newest one the promotion target stores ([Versioning §10.2](versioning.md#102-the-listing-rule-what-the-ui-shows)),
+whatever pipeline it pins; a legacy row is listed to no promoter, and of a listed API a promoter reads the RELEASED
+versions only. Each row carries its `method`.
 
 **Create (#786, #1037).** `POST /api/v1/endpoints` takes `path`, `pipeline`, **`pipeline_version`** (REQUIRED, an integer of
 at least 1 — the exact pin, an authored input like a pipeline node's `template_version`), `timeout_seconds` and
@@ -2717,7 +2718,7 @@ timestamps), because there is no parse. Once V41 has run its `enabled` is `false
 (`?path=`) resolves valid rows only and answers the legacy path `404`, like the serve path. The
 one verb the legacy row supports is **`DELETE`** — the same unpublish route, exempt from its version rule — which
 removes it; republishing at a current-grammar path is the replacement. The API console page lists
-the row flagged with the same reason and offers only that verb. The flag is the parse verdict taken on every read, not the `retired_reason` column (an audit marker); a legacy `path` (and its `url`) is echoed as stored up to the grammar's 200 characters and cut there (#286 — `path_pattern` is `TEXT` with no CHECK, so only a database write can store a longer one; every API write has been held to 200 since the registry was born, so every row the product wrote is echoed exactly and stays addressable by `DELETE ?path=`, and a longer one is unpublished by its full stored path; the cut falls on a code-point boundary, and such a row's `reason` is the length sentence — it never quotes more of the stored path than the echo shows (#298) — and the console offers no Unpublish on it (#293)), and a row malformed in a way V41's two-segment predicate does not name is listed `legacy: true` with `enabled: true` and is never served either. A **promotion** batch (§10.5) never carries a legacy row — the target's grammar would refuse it — and the sender logs the omission (`event=endpoint.promotion_legacy_omitted`, the count over the promoted pipelines, never a path); the promotion result does not list it.
+the row flagged with the same reason and offers only that verb. The flag is the parse verdict taken on every read, not the `retired_reason` column (an audit marker); a legacy `path` (and its `url`) is echoed as stored up to the grammar's 200 characters and cut there (#286 — `path_pattern` is `TEXT` with no CHECK, so only a database write can store a longer one; every API write has been held to 200 since the registry was born, so every row the product wrote is echoed exactly and stays addressable by `DELETE ?path=`, and a longer one is unpublished by its full stored path; the cut falls on a code-point boundary, and such a row's `reason` is the length sentence — it never quotes more of the stored path than the echo shows (#298) — and the console offers no Unpublish on it (#293)), and a row malformed in a way V41's two-segment predicate does not name is listed `legacy: true` with `enabled: true` and is never served either. A legacy row is never a promotion row: the sender's listing leaves it out by the repository's own parse verdict, so nothing is omitted from a step and nothing is logged for it; the target's inventory still reports it among the routes it stores (§18.1).
 
 Bindings are `POST` / `DELETE /api/v1/endpoints/bindings`, and since 179 (D17) they are a
 **workspace admin's verb** (`api_key.bind` — associating a credential with an endpoint tree is
@@ -2737,13 +2738,9 @@ administrator, and a promotion neither adds, removes nor alters a binding on the
 **Method routes travel exactly pinned (#1040; #1037 refused them).** A published `POST`, `PUT` or
 `DELETE` route over a promoted pipeline travels with its exact pipeline version, that version's content hash
 and its body mode (§18.2); the receiver imports it on that exact version, as its own route, and grants it to
-nobody. **Between #523 and #879 no API travels** (§18.2: the `endpoints` arm of a step is empty); what follows is the
-pre-#523 sender's rule, which #879 restores for APIs as steps. The sender reads the target's
-`endpoint_capabilities` (§18.1) FRESH before building the batch: a target that does not advertise the route's
-method, exact pins or its body mode refuses the whole batch on the sender with `409
-endpoint.promotion.method_unsupported` (`details.unsupported_routes` naming each route's `method` and `path`,
-`details.target_advertises` whether the target answered capabilities at all) before anything is pushed; a
-receiver refuses an entry it cannot import exactly with the same code
+nobody. An API of any method travels as its own row and its own step to a target that reports `promotion_steps` 2
+(§18.1, §18.2); against a level-1 target the sender lists no API and a ticked one is refused with
+`409 pipeline.promotion.steps_unsupported` (`required` 2, `reported` 1) before anything is sent
 ([Pipeline Contract §13.14](pipeline-contract.md#1314-published-endpoints)).
 The same operations exist as MCP tools ([MCP Server §6.2](mcp-server.md#62-tool-definitions)).
 
@@ -3589,6 +3586,7 @@ A workspace administrator's temporary, private capture of what a published `POST
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-04 | v2.140 | promotion-tree-walk, APIs as rows | **Additive at level 2.** **§18.1:** `promotion_steps` is 2; `stored_releases` gains the sixth array `endpoints` (`path`, `method`, `newest_version`, `newest_hash`, `pointer`, `current_version`); `endpoint_capabilities` is still written for older senders and read by no sender of this build. **§18.2:** an API is a step of its own, stored under the sender's numbers; the API entry's members and rows 7 to 11 at level 2 (`entry_invalid` added); `endpoint.promotion.hash_mismatch` (400) and `endpoint.promotion.timeout_out_of_bounds` (409) added, `endpoint.version.conflict` reason `version_taken`, `endpoint.promotion.method_unsupported` retired; the answer to a step that created its route carries `callable_keys` and `bound_nodes` beside `objects`. **§19:** method routes travel as rows to a level-2 target; a promoter's listing is the APIs that are rows, and their RELEASED versions. |
 | 2026-12-02 | v2.139 | #523 promotion walks the tree | **Breaking, deliberate (promotion-tree-walk R7, R10).** **§18.1:** the inventory gains `promotion_steps` (1) and `stored_releases` (five arrays of `id`, `name`, `newest_version`, `newest_hash`, `pointer`, `current_version`; one grouped read per family) — the sender's T. **§18.2:** the push saves ONE step — one object, or one group of objects whose releases need each other, in one arm — with its audit row in one transaction; the member table (`run_id`, `pins`), the table of answers in its order (rows 1–13), the answer's `objects` rows, and the new codes `sender_outdated`, `step_malformed`, `steps_unsupported`, `target_changed`, `pin_identity_mismatch`. A body without `run_id` (an older sender's batch) is refused whole; the aggregate arm ceiling is retired (O19); the `endpoints` arm is empty at level 1 (APIs are #879's). |
 | 2026-12-02 | v2.138 | #791 promotion lake check | **Breaking, deliberate (#791 option C).** **§18.2:** the batch gains the optional `lake_references` (the sender's resolved lake positions; an empty `resolved.namespace` is `400 pipeline.execution.invalid_parameter_type`) and the reply the optional `lake_warnings` (`compared`, the exact `total`, the first 50 rows); the error table names `pipeline.promotion.lake_table_unavailable`, which now also refuses an unresolvable bare name (`state` `unresolved`). An older receiver admits what this one refuses. |
 | 2026-12-02 | v2.137 | 1153 (#1153, promotion keys leave the wire) | **Breaking, deliberate (promotion-tree-walk D5, R9).** Nothing about API keys travels in a promotion. §18.1: `endpoint_capabilities` loses `method_grants` (an older receiver's is ignored); a sender built before #1153 therefore refuses to send a batch holding a `POST`, `PUT` or `DELETE` route to this build, whole, until it is upgraded. §18.2: an endpoint entry carries no `bindings` and no `grants` (an older sender's are unknown members, ignored whatever they hold — the strict reader no longer lists a `bindings` entry); the receiver binds and grants nothing and refuses nothing for a key; `endpoint.promotion.key_missing` is retired; `endpoint.promotion.method_unsupported` no longer names node bindings. §19.5: promotion carries endpoint rows and no binding; a receiver's own rows, marked or not, are left as they are. |

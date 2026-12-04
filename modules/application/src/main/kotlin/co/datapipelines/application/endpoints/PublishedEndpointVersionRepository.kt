@@ -6,6 +6,10 @@ import co.datapipelines.pipeline.inverse.InverseRequest
 import co.datapipelines.pipeline.inverse.InverseRow
 import co.datapipelines.pipeline.inverse.InverseScope
 import co.datapipelines.pipeline.inverse.InverseSql
+import co.datapipelines.pipeline.release.ReadProgress
+import co.datapipelines.pipeline.release.StoredReleaseRow
+import co.datapipelines.pipeline.release.StoredReleaseVersion
+import co.datapipelines.pipeline.release.Utf8Bytes
 import co.datapipelines.typesystem.DatapipelinesException
 import org.springframework.dao.DuplicateKeyException
 import org.springframework.jdbc.core.RowMapper
@@ -24,6 +28,7 @@ import java.util.UUID
  * The body hash is computed by the DATABASE with [API_BODY_HASH_EXPR] on every write — a native save, the in-place
  * conversion and the receiver's import alike — so two writers can never hash one body two ways (record §5.3, A44).
  */
+@Suppress("TooManyFunctions") // one statement per read or write of the version table; the promotion reads are its own six
 class PublishedEndpointVersionRepository(
     private val jdbc: NamedParameterJdbcTemplate,
 ) {
@@ -360,6 +365,113 @@ class PublishedEndpointVersionRepository(
     }
 
     /**
+     * level 2 (promotion-tree-walk R10, §A) — the API family's stored-release read: ONE statement whatever the number of
+     * routes, one row per route of [workspaceId] with at least one RELEASED version — a LEGACY route included (a server
+     * says what it stores) — with the route as STORED, T (the highest RELEASED number) and its hash, and the pointer word.
+     * A route with drafts only, or with no version row, has none. The rows are ordered by [ApiRoute.ORDER] over the two
+     * stored fields (never a route key): each row mapped and each comparison of the sort one unit of [progress] (the
+     * press's deadline); every other caller keeps [ReadProgress.NONE].
+     */
+    fun findStoredReleases(
+        workspaceId: UUID,
+        progress: ReadProgress = ReadProgress.NONE,
+    ): List<StoredEndpointReleaseRow> {
+        val unordered =
+            jdbc.query(STORED_RELEASES, mapOf("workspaceId" to workspaceId)) { rs, _ ->
+                progress.unit()
+                val current = rs.getObject("current_version") as Number?
+                val status = rs.getString("current_status")
+                val pointer =
+                    when {
+                        current == null -> StoredReleaseRow.POINTER_NONE
+                        status == PipelineVersionStatus.RELEASED.name -> StoredReleaseRow.POINTER_RELEASE
+                        else -> StoredReleaseRow.POINTER_OTHER
+                    }
+                val path = rs.getString("path_pattern")
+                StoredEndpointReleaseRow(
+                    path = path,
+                    method = rs.getString("method"),
+                    // The repository's own parse verdict, the one PublishedEndpointRepository's mapper reads (#274).
+                    legacy = EndpointPath.parse(path).isFailure,
+                    newestVersion = rs.getInt("newest_version"),
+                    newestHash = rs.getString("newest_hash"),
+                    pointer = pointer,
+                    currentVersion = if (pointer == StoredReleaseRow.POINTER_RELEASE) current?.toInt() else null,
+                )
+            }
+        progress.check()
+        val sorted =
+            unordered.sortedWith { a, b ->
+                progress.unit()
+                ApiRoute.ORDER.compare(a.route, b.route)
+            }
+        progress.check()
+        return sorted
+    }
+
+    /**
+     * level 2 — the RELEASED versions of the route ([method], [pathPattern]) of [workspaceId], ascending, each with its stored
+     * body and hash: the planner's list of an API's numbers and the sender's source of a step's entries. Each row mapped is
+     * one unit of [progress].
+     */
+    fun findReleasedVersions(
+        workspaceId: UUID,
+        method: EndpointMethod,
+        pathPattern: String,
+        progress: ReadProgress = ReadProgress.NONE,
+    ): List<PublishedEndpointVersion> =
+        jdbc.query(
+            """
+            SELECT v.endpoint_id, v.version, v.status, v.pipeline_name, v.pipeline_version, v.timeout_seconds, v.description,
+                   v.body_hash, v.created_at, v.created_by, v.released_at, v.released_by
+              FROM published_endpoint_versions v
+              JOIN published_endpoints e ON e.id = v.endpoint_id
+             WHERE e.workspace_id = :ws AND e.path_pattern = :path AND e.method = :method AND v.status = 'RELEASED'
+             ORDER BY v.version
+            """.trimIndent(),
+            mapOf("ws" to workspaceId, "path" to pathPattern, "method" to method.name),
+        ) { rs, n ->
+            progress.unit()
+            requireNotNull(MAPPER.mapRow(rs, n)) { "the version mapper answers a row" }
+        }
+
+    /** level 2 — [findReleasedVersions] as the planner's rows: the number, the stored hash and the route key as the name. */
+    fun findReleasedNumbers(
+        workspaceId: UUID,
+        method: EndpointMethod,
+        pathPattern: String,
+        progress: ReadProgress = ReadProgress.NONE,
+    ): List<StoredReleaseVersion> =
+        findReleasedVersions(workspaceId, method, pathPattern, progress).map {
+            StoredReleaseVersion(it.version, it.bodyHash, EndpointRouteKey.of(method, pathPattern))
+        }
+
+    /**
+     * level 2 (R8 (a)) — the hash of a body that is NOT stored, by the ONE expression every write uses
+     * ([API_BODY_HASH_EXPR], the same constant, never a second spelling): what a received release's `body_hash` must be.
+     */
+    fun hashOf(body: EndpointVersionBody): String =
+        requireNotNull(jdbc.queryForObject("SELECT $API_BODY_HASH_EXPR", bodyParams(body), String::class.java)) {
+            "the hash expression answers a value"
+        }
+
+    /** level 2 — the entity of the route ([method], [pathPattern]) of [workspaceId] and its pointer; null when absent. */
+    fun findEntity(
+        workspaceId: UUID,
+        method: EndpointMethod,
+        pathPattern: String,
+    ): EntityPointer? =
+        jdbc
+            .query(
+                """
+                SELECT id, current_version FROM published_endpoints
+                 WHERE workspace_id = :ws AND path_pattern = :path AND method = :method
+                """.trimIndent(),
+                mapOf("ws" to workspaceId, "path" to pathPattern, "method" to method.name),
+            ) { rs, _ -> EntityPointer(rs.getObject("id", UUID::class.java), rs.getInt("current_version").takeUnless { rs.wasNull() }) }
+            .singleOrNull()
+
+    /**
      * The entities with NO version row — the in-place conversion's selector, which is legacy-only by construction:
      * every creation path writes v1 in the creating transaction (record §24, brief E.2).
      */
@@ -408,6 +520,21 @@ class PublishedEndpointVersionRepository(
                 "description" to body.description,
             )
 
+        /** level 2 — [findStoredReleases]' one statement: a lateral pick of the highest RELEASED version, the pointer joined. */
+        private val STORED_RELEASES =
+            """
+            SELECT e.path_pattern, e.method, r.version AS newest_version, r.body_hash AS newest_hash,
+                   e.current_version, c.status AS current_status
+              FROM published_endpoints e
+              JOIN LATERAL (SELECT v.version, v.body_hash
+                              FROM published_endpoint_versions v
+                             WHERE v.endpoint_id = e.id AND v.status = 'RELEASED'
+                             ORDER BY v.version DESC
+                             LIMIT 1) r ON TRUE
+              LEFT JOIN published_endpoint_versions c ON c.endpoint_id = e.id AND c.version = e.current_version
+             WHERE e.workspace_id = :workspaceId
+            """.trimIndent()
+
         private val SELECT_VERSION =
             """
             SELECT endpoint_id, version, status, pipeline_name, pipeline_version, timeout_seconds, description, body_hash,
@@ -436,4 +563,49 @@ class PublishedEndpointVersionRepository(
                 )
             }
     }
+}
+
+/**
+ * level 2 (promotion-tree-walk R3, §A) — an API's route as TWO typed fields, the path and the method word, and THE one order
+ * of APIs: the path as UTF-8 bytes, then the method as UTF-8 bytes. A route key is never compared or sorted (it puts a
+ * mutation's method first); every caller hands the two fields as it holds them (a stored row's columns, a resolved
+ * route), and nothing here parses.
+ */
+data class ApiRoute(
+    val path: String,
+    val method: String,
+) {
+    companion object {
+        val ORDER: Comparator<ApiRoute> =
+            Comparator { a, b ->
+                val byPath = Utf8Bytes.compare(a.path, b.path)
+                if (byPath != 0) byPath else Utf8Bytes.compare(a.method, b.method)
+            }
+    }
+}
+
+/**
+ * level 2 — one API row of the stored-release read: the route as STORED ([path], [method]), whether the stored path is a
+ * [legacy] one today's grammar refuses (it is reported by the inventory, never a promotion row), T and its hash, the
+ * pointer word and the served release ([currentVersion], set only when the pointer names a RELEASED version).
+ */
+data class StoredEndpointReleaseRow(
+    val path: String,
+    val method: String,
+    val legacy: Boolean,
+    val newestVersion: Int,
+    val newestHash: String,
+    val pointer: String,
+    val currentVersion: Int?,
+) {
+    val route: ApiRoute get() = ApiRoute(path, method)
+
+    /** The route key ([EndpointRouteKey.of]) — a reference, never a sort key. */
+    val routeKey: String get() = EndpointRouteKey.of(EndpointMethod.valueOf(method), path)
+
+    /**
+     * The row as the five families' projection row: the route key as its id and its name (an API's id and name are the
+     * same string), no display name. For a canonical route only: a legacy row is never a promotion row.
+     */
+    fun asReleaseRow(): StoredReleaseRow = StoredReleaseRow(routeKey, routeKey, null, newestVersion, newestHash, pointer, currentVersion)
 }

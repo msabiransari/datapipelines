@@ -1,11 +1,22 @@
 package co.datapipelines.web.pipelines
 
+import co.datapipelines.application.dashboards.DashboardKeyBindingRepository
+import co.datapipelines.application.endpoints.StoredEndpointReleaseRow
+import co.datapipelines.auth.ApiKeyKind
+import co.datapipelines.auth.AuthMethod
+import co.datapipelines.auth.AuthenticatedPrincipal
+import co.datapipelines.auth.KeyRole
+import co.datapipelines.auth.WorkspaceContext
+import co.datapipelines.auth.WorkspaceRole
 import co.datapipelines.dependencies.FamilyKey
 import co.datapipelines.pipeline.release.StoredReleaseRow
 import io.kotest.assertions.withClue
 import io.kotest.matchers.collections.shouldContainExactly
 import io.kotest.matchers.shouldBe
+import io.mockk.every
+import io.mockk.mockk
 import org.junit.jupiter.api.Test
+import java.util.UUID
 
 /**
  * [PromotableView] — the listing rule R2a (promotion-tree-walk, #523 §E), the same for the five families: X is a row
@@ -140,6 +151,184 @@ class PromotableViewTest {
         view.pipelineLens.admits("acme/p") shouldBe false
         view.examinedPipelines shouldBe 0
     }
+
+    // ---- level 2: the API arm, by the same rule --------------------------------------------------------
+
+    @Test
+    fun `an API - N above T is listed, N equal to T is not, T is the newest STORED number and never the served one`() {
+        val source = listOf(api("/acme/v1/newer", "GET", 3), api("/acme/v1/equal", "GET", 2))
+        val target =
+            listOf(
+                storedApi("/acme/v1/newer", "GET", 2),
+                // stores 2 and serves 1: T is 2, so N 2 is not newer
+                storedApi("/acme/v1/equal", "GET", 2, current = 1),
+            )
+
+        val rows = PromotableView.endpointRowsOf(source, apiInventory(target))
+
+        rows.map { it.name } shouldContainExactly listOf("/acme/v1/newer")
+        rows.single().targetVersion shouldBe 2
+        rows.single().localVersion shouldBe 3
+    }
+
+    @Test
+    fun `an API - the same path under another method is another row, the T of one hides nothing of the other`() {
+        val source = listOf(api("/acme/v1/orders", "GET", 2), api("/acme/v1/orders", "POST", 2))
+        val target = listOf(storedApi("/acme/v1/orders", "GET", 2))
+
+        val rows = PromotableView.endpointRowsOf(source, apiInventory(target))
+
+        rows.map { it.name } shouldContainExactly listOf("POST /acme/v1/orders")
+        rows.single().targetVersion shouldBe 0
+        rows.single().route?.method shouldBe "POST"
+    }
+
+    @Test
+    fun `an API against a level-1 inventory is no row although N is above 0`() {
+        val source = listOf(api("/acme/v1/orders", "GET", 4))
+
+        PromotableView.endpointRowsOf(source, apiInventory(emptyList(), level = 1)) shouldBe emptyList()
+        PromotableView.endpointRowsOf(source, apiInventory(emptyList(), level = null)) shouldBe emptyList()
+        PromotableView.endpointRowsOf(source, apiInventory(emptyList(), level = 2)).map { it.name } shouldContainExactly
+            listOf("/acme/v1/orders")
+    }
+
+    /**
+     * The ONE case that the arm calls the shared rule: every pointer state of the source row a pipeline uses, against #523's
+     * T variation — nothing stored, T 2 and T 5, each with no pointer there and with the pointer on a release — gives the
+     * same (target, local) answers for an API as for a pipeline, listed and not listed alike; a legacy route is never a row.
+     */
+    @Test
+    fun `an API follows the shared rule - the pointer states a pipeline uses give the same answers, and a legacy route is never a row`() {
+        val states =
+            listOf(
+                StoredReleaseRow.POINTER_RELEASE to 5,
+                StoredReleaseRow.POINTER_OTHER to 5,
+                StoredReleaseRow.POINTER_NONE to null,
+            )
+        val targets: List<Triple<Int, String, Int?>?> =
+            listOf(
+                null,
+                Triple(2, PromotionWire.Pointer.NONE, null),
+                Triple(2, PromotionWire.Pointer.RELEASE, 1),
+                Triple(5, PromotionWire.Pointer.NONE, null),
+                Triple(5, PromotionWire.Pointer.RELEASE, 2),
+            )
+        val answers = ArrayList<Int>()
+        states.forEach { (pointer, current) ->
+            targets.forEach { target ->
+                withClue("$pointer against $target") {
+                    val asPipeline =
+                        PromotableView.rowsOf(
+                            FamilyKey.PIPELINE,
+                            listOf(row("acme/p", "id-p", 5, "h", pointer = pointer, current = current)),
+                            inventory(
+                                FamilyKey.PIPELINE,
+                                listOfNotNull(target?.let { (t, there, served) -> stored("id-p", "acme/p", t, "h$t", there, served) }),
+                            ),
+                        )
+                    val apiTarget = listOfNotNull(target?.let { (t, there, served) -> storedApi("/acme/v1/p", "GET", t, there, served) })
+                    val asApi =
+                        PromotableView.endpointRowsOf(
+                            listOf(api("/acme/v1/p", "GET", 5, pointer = pointer, current = current)),
+                            apiInventory(apiTarget),
+                        )
+                    asApi.map { it.targetVersion to it.localVersion } shouldBe asPipeline.map { it.targetVersion to it.localVersion }
+                    answers += asApi.size
+                }
+            }
+        }
+        withClue("the grid holds both answers, listed and not listed: $answers") {
+            answers.toSet() shouldBe setOf(0, 1)
+        }
+        PromotableView.endpointRowsOf(listOf(api("/acme/v1/old", "GET", 3, legacy = true)), apiInventory(emptyList())) shouldBe
+            emptyList()
+    }
+
+    @Test
+    fun `the API lens holds the route keys of the rows - a GET is its bare path, another method is METHOD path`() {
+        val projection =
+            PromotionStoredReleases.Projection(
+                emptyList(),
+                emptyList(),
+                emptyList(),
+                emptyList(),
+                emptyList(),
+                endpoints = listOf(api("/acme/v1/orders", "GET", 1), api("/acme/v1/orders", "PUT", 1)),
+            )
+
+        val view = PromotableView.of(projection, apiInventory(emptyList()))
+
+        view.endpointLens.admits("/acme/v1/orders") shouldBe true
+        view.endpointLens.admits("PUT /acme/v1/orders") shouldBe true
+        view.endpointLens.admits("POST /acme/v1/orders") shouldBe false
+        view.endpointLens.admits("GET /acme/v1/orders") shouldBe false
+    }
+
+    @Test
+    fun `the unavailable view and the view of a dashboard key admit no route key`() {
+        val client = mockk<PromotionTargetClient>()
+        every { client.cachedInventory("acme") } returns PromotionTargetClient.CachedInventory.Unreachable("connect_refused", "x")
+        every { client.targetBaseUrl } returns "https://uat.example.test"
+        val views = PromotableViews(mockk(), client, mockk(relaxed = true), mockk<DashboardKeyBindingRepository>(relaxed = true))
+        val workspace = UUID.randomUUID()
+
+        val unavailable =
+            views.viewFor(
+                AuthenticatedPrincipal(
+                    UUID.randomUUID(),
+                    "p@e.test",
+                    "P",
+                    AuthMethod.OIDC,
+                    workspace = WorkspaceContext(workspace, "acme", WorkspaceRole.PROMOTER),
+                ),
+            )
+        val dashboardKey =
+            views.viewFor(
+                AuthenticatedPrincipal(
+                    userId = UUID.randomUUID(),
+                    email = "app@e.test",
+                    displayName = "host app",
+                    authMethod = AuthMethod.API_KEY,
+                    keyId = "dpk_ABCDEFGHIJKL",
+                    workspaceName = "acme",
+                    workspace = WorkspaceContext(workspace, "acme", WorkspaceRole.VIEWER),
+                    keyKind = ApiKeyKind.DASHBOARD,
+                    keyRole = KeyRole.DASHBOARD_VIEWER,
+                ),
+            )
+
+        listOf("/acme/v1/orders", "POST /acme/v1/orders").forEach { key ->
+            withClue(key) {
+                unavailable.endpoints.admits(key) shouldBe false
+                dashboardKey.endpoints.admits(key) shouldBe false
+            }
+        }
+        unavailable.isLensed shouldBe true
+        dashboardKey.isLensed shouldBe true
+    }
+
+    private fun api(
+        path: String,
+        method: String,
+        newest: Int,
+        pointer: String = StoredReleaseRow.POINTER_RELEASE,
+        current: Int? = newest,
+        legacy: Boolean = false,
+    ) = StoredEndpointReleaseRow(path, method, legacy, newest, "h-$method-$path-$newest", pointer, current)
+
+    private fun storedApi(
+        path: String,
+        method: String,
+        newest: Int,
+        pointer: String = PromotionWire.Pointer.RELEASE,
+        current: Int? = newest,
+    ) = PromotionWire.StoredEndpointRelease(path, method, newest, "h-$method-$path-$newest", pointer, current)
+
+    private fun apiInventory(
+        rows: List<PromotionWire.StoredEndpointRelease>,
+        level: Int? = PromotionWire.API_PROMOTION_STEPS,
+    ) = PromotionWire.Inventory("uat", false, "acme", promotionSteps = level, storedReleases = EMPTY.copy(endpoints = rows))
 
     private fun row(
         name: String,

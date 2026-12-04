@@ -53,12 +53,22 @@ class EndpointKeyBindingRepository(
     ): List<EndpointKeyBinding> {
         if (prefixes.isEmpty()) return emptyList()
         return jdbc.query(
-            "$SELECT_COLUMNS WHERE b.path_prefix IN (:prefixes) AND b.workspace_id = :workspaceId AND b.method = 'GET' " +
-                "AND $VALID_KEY_WORKSPACE",
+            "$SELECT_COLUMNS WHERE b.path_prefix IN (:prefixes) AND $GET_ROWS_OF_WORKSPACE",
             mapOf("prefixes" to prefixes, "workspaceId" to workspaceId),
             MAPPER,
         )
     }
+
+    /**
+     * Every GET binding of [workspaceId], at any node — [findByPrefixes]' statement without its prefix filter, built from
+     * the same fragments, so a reader of these rows can never see a row the serve path would not be handed.
+     *
+     * The key count of a route a promotion step created reads it (`EndpointKeyCount`): a pattern with a variable matches
+     * concrete paths below prefixes no single ancestor chain names, so the count needs every node of the workspace, and
+     * it needs the rows of dead keys too — the walk picks the node before anyone looks at a key.
+     */
+    fun findGetBindings(workspaceId: UUID): List<EndpointKeyBinding> =
+        jdbc.query("$SELECT_COLUMNS WHERE $GET_ROWS_OF_WORKSPACE", mapOf("workspaceId" to workspaceId), MAPPER)
 
     /**
      * Every binding of ONE workspace — what its tree screen may see. Promotion reads no binding (#1153).
@@ -205,6 +215,9 @@ class EndpointKeyBindingRepository(
         /** The row's workspace is its key's own (#1111): a mismatched historical row decides nothing (class KDoc). */
         const val VALID_KEY_WORKSPACE =
             "EXISTS (SELECT 1 FROM api_keys k WHERE k.id = b.api_key_id AND k.workspace_id = b.workspace_id)"
+
+        /** The serve path's predicate: GET rows of one workspace whose key is its own ([findByPrefixes], [findGetBindings]). */
+        const val GET_ROWS_OF_WORKSPACE = "b.workspace_id = :workspaceId AND b.method = 'GET' AND $VALID_KEY_WORKSPACE"
 
         /** Create-or-upgrade in one statement; `xmax = 0` is PostgreSQL's "this row was inserted, not updated". */
         val UPGRADE_SQL =

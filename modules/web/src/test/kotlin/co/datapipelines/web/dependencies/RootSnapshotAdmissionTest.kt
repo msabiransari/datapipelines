@@ -19,6 +19,7 @@ import co.datapipelines.typesystem.DatapipelinesException
 import co.datapipelines.visualization.DashboardService
 import co.datapipelines.visualization.VisualizationService
 import io.kotest.assertions.throwables.shouldThrow
+import io.kotest.assertions.withClue
 import io.kotest.matchers.shouldBe
 import io.mockk.every
 import io.mockk.mockk
@@ -42,7 +43,7 @@ class RootSnapshotAdmissionTest {
         ProductionRootLenses.of(pipelines, templates, sets, visualizations, dashboards, endpoints, endpointVersions, schedules)
     private val principal = member(WorkspaceRole.PROMOTER)
     private val names = ReadLens.Only(setOf(ROOT_NAME))
-    private val view = LensedView(names, names, parameterSets = names, visualizations = names, dashboards = names)
+    private val view = LensedView(names, names, parameterSets = names, visualizations = names, dashboards = names, endpoints = names)
     private var nativeVisible = true
     private var nativeStatus = PipelineVersionStatus.RELEASED
     private var nativeHash = ORIGINAL_HASH
@@ -196,6 +197,33 @@ class RootSnapshotAdmissionTest {
         read(family, lenses.apiEndpoint).nodes.single().lifecycle shouldBe "DRAFT"
     }
 
+    /**
+     * An API root follows the API's own reads, which are the lens's API arm (`EndpointPublishService.get` and the version
+     * read; the arm itself is `EndpointPublishServiceTest`'s): admitted when they admit it although no arm of the view
+     * names it, and hidden when either refuses it although every arm of the view names it.
+     */
+    @Test
+    fun `an API root follows the API's own reads, not the view's other arms`() {
+        val family = StubFamily(FamilyKey.API_ENDPOINT)
+        family.put(exact(FamilyKey.API_ENDPOINT, ROOT_NAME, 1), bodyHash = ORIGINAL_HASH)
+        val nothing = ReadLens.NOTHING
+        val noArm =
+            LensedView(nothing, nothing, parameterSets = nothing, visualizations = nothing, dashboards = nothing, endpoints = nothing)
+
+        withClue("the API's reads admit it, no arm of the view names it: visible") {
+            read(family, lenses.apiEndpoint, noArm).nodes.first().lifecycle shouldBe "RELEASED"
+        }
+        withClue("every arm names it, the API's entity read refuses it: hidden") {
+            every { endpoints.get(any(), any(), any()) } returns null
+            notFound { read(family, lenses.apiEndpoint) }
+        }
+        withClue("every arm names it, the entity read admits it, its version read refuses that version: hidden") {
+            every { endpoints.get(any(), any(), any()) } returns mockk()
+            nativeVisible = false
+            notFound { read(family, lenses.apiEndpoint) }
+        }
+    }
+
     @Test
     fun `a changed schedule revision does not admit the earlier target snapshot`() {
         val family = schedule { nativeRevision++ }
@@ -236,8 +264,9 @@ class RootSnapshotAdmissionTest {
     private fun read(
         family: StubFamily,
         lens: RootLens,
+        lensed: LensedView = view,
     ): DependencyTreeData =
-        treeService(listOf(family), listOf(stubRow(family.key, lens = lens)), view = { view })
+        treeService(listOf(family), listOf(stubRow(family.key, lens = lens)), view = { lensed })
             .tree(principal, family.key, "name=$ROOT_NAME&version=1")
 
     private fun notFound(read: () -> Any) {

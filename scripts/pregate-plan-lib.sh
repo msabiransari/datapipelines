@@ -231,6 +231,7 @@ GUARDS[":modules:web"]+=" co.datapipelines.web.endpoints.EndpointAuditEventsSpec
 GUARDS[":modules:web"]+=" co.datapipelines.web.endpoints.ExecutionCaptureAuditEventsSpecDriftTest"  # #1043: reads docs/enums.md
 GUARDS[":modules:web"]+=" co.datapipelines.web.parameters.ParameterSetAuditEventsSpecDriftTest"  # inventory 995: reads docs/enums.md
 GUARDS[":modules:web"]+=" co.datapipelines.web.pipelines.EndpointPromotionImportReachabilityTest"  # inventory 995: walks the tree (git ls-files)
+GUARDS[":modules:web"]+=" co.datapipelines.web.pipelines.PromotionInventoryServiceTest"  # #879: reads modules/app/src/main/resources/db/migration
 GUARDS[":modules:web"]+=" co.datapipelines.web.pipelines.PromotionProviderExpiryPressTest"  # #523: reads modules/app/src/main/resources/db/migration
 GUARDS[":modules:web"]+=" co.datapipelines.web.pipelines.PromotionRunnerReachabilityTest"  # #523: walks the tree (git ls-files)
 GUARDS[":modules:web"]+=" co.datapipelines.web.pipelines.PromotionSourceMaterializationDeadlineTest"  # #523: reads modules/app/src/main/resources/db/migration

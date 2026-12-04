@@ -24,6 +24,19 @@ object PromotionStubInventory {
         val hash: String,
     )
 
+    /**
+     * One API the stub target stores (level 2): the route as stored ([path], [method]), its highest RELEASED number and
+     * that release's hash, its pointer word and its current number.
+     */
+    data class EndpointRow(
+        val path: String,
+        val method: String,
+        val version: Int,
+        val hash: String,
+        val pointer: String = "release",
+        val currentVersion: Int? = version,
+    )
+
     private val mapper = ObjectMapper()
 
     /** The five arms of `stored_releases`, in the wire's order, with the family word of each. */
@@ -49,22 +62,36 @@ object PromotionStubInventory {
     /**
      * The whole envelope a stub answers: `data` holds [olderLists] (the members a test wrote before #523, a JSON
      * object's members WITHOUT braces, e.g. `"pipelines":[],"templates":[]`), the [deployment], the posture
-     * ([authoringEnabled]), `promotion_steps` 1 and the `stored_releases` built from [rows].
+     * ([authoringEnabled]), `promotion_steps` [promotionSteps] (1 unless a test plays a level-2 target) and the
+     * `stored_releases` built from [rows] — with the API arm built from [endpoints] at level 2 or more.
      */
+    @Suppress("LongParameterList") // the envelope's members, each defaulted to the level-1 stub every older test plays
     fun document(
         workspace: String,
         olderLists: String,
         rows: List<Row>,
         deployment: String = "uat",
         authoringEnabled: Boolean = false,
+        promotionSteps: Int = 1,
+        endpoints: List<EndpointRow> = emptyList(),
     ): String {
         val members = if (olderLists.isBlank()) "" else "$olderLists,"
+        val stored = storedReleases(rows, endpoints.takeIf { promotionSteps >= API_LEVEL })
         return """{"schema_version":1,"correlation_id":"stub","data":{"deployment":"$deployment","authoring_enabled":$authoringEnabled,""" +
-            """"workspace":"$workspace",$members"promotion_steps":1,"stored_releases":${storedReleases(rows)}}}"""
+            """"workspace":"$workspace",$members"promotion_steps":$promotionSteps,"stored_releases":$stored}}"""
     }
 
-    /** `stored_releases` alone: the five arms, every row's members in §A's order. */
-    fun storedReleases(rows: List<Row>): String {
+    /** The lowest level whose `stored_releases` holds the API arm. */
+    private const val API_LEVEL = 2
+
+    /**
+     * `stored_releases` alone: the five arms, every row's members in §A's order; the sixth, `endpoints`, written when
+     * [endpoints] is given (a level-2 target), each row's six members in order.
+     */
+    fun storedReleases(
+        rows: List<Row>,
+        endpoints: List<EndpointRow>? = null,
+    ): String {
         val unknown = rows.map { it.family }.filter { family -> ARMS.none { it.second == family } }
         require(unknown.isEmpty()) { "not a level-1 family: $unknown" }
         val node = mapper.createObjectNode()
@@ -81,7 +108,24 @@ object PromotionStubInventory {
                     .put("current_version", row.version)
             }
         }
+        endpoints?.let { list -> node.putArray("endpoints").also { arm -> list.forEach { endpointRow(arm, it) } } }
         return mapper.writeValueAsString(node)
+    }
+
+    /** One API row of the `endpoints` arm, its six members in order; a null current number is written as null. */
+    private fun endpointRow(
+        arm: com.fasterxml.jackson.databind.node.ArrayNode,
+        row: EndpointRow,
+    ) {
+        val written =
+            arm
+                .addObject()
+                .put("path", row.path)
+                .put("method", row.method)
+                .put("newest_version", row.version)
+                .put("newest_hash", row.hash)
+                .put("pointer", row.pointer)
+        row.currentVersion?.let { written.put("current_version", it) } ?: written.putNull("current_version")
     }
 
     /**
@@ -107,6 +151,33 @@ object PromotionStubInventory {
                 statement.executeQuery().use { rs ->
                     check(rs.next()) { "$family '$name' has no RELEASED version in workspace '$workspace'" }
                     return Row(family, if (byName) name else rs.getString("id"), name, rs.getInt("version"), rs.getString("body_hash"))
+                }
+            }
+        }
+    }
+
+    /**
+     * level 2 — the API row at N = T for the source route ([path], [method]) in [workspace]: its highest RELEASED version
+     * and that version's stored hash, read through [connect]. Fails when the route has no release.
+     */
+    fun endpointRowOf(
+        connect: () -> Connection,
+        workspace: String,
+        path: String,
+        method: String = "GET",
+    ): EndpointRow {
+        val sql =
+            "SELECT v.version, v.body_hash FROM published_endpoints e JOIN workspaces w ON w.id = e.workspace_id " +
+                "JOIN published_endpoint_versions v ON v.endpoint_id = e.id WHERE w.name = ? AND e.path_pattern = ? " +
+                "AND e.method = ? AND v.status = 'RELEASED' ORDER BY v.version DESC LIMIT 1"
+        connect().use { connection ->
+            connection.prepareStatement(sql).use { statement ->
+                statement.setString(1, workspace)
+                statement.setString(2, path)
+                statement.setString(3, method)
+                statement.executeQuery().use { rs ->
+                    check(rs.next()) { "$method $path has no RELEASED version in workspace '$workspace'" }
+                    return EndpointRow(path, method, rs.getInt("version"), rs.getString("body_hash"))
                 }
             }
         }

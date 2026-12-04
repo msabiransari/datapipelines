@@ -89,12 +89,14 @@ class PromotableViews(
                 storedReleases.rowsOf(workspaceId, FamilyKey.TEMPLATE),
                 storedReleases.rowsOf(workspaceId, FamilyKey.PARAMETER_SET),
                 storedReleases.rowsOf(workspaceId, FamilyKey.PIPELINE),
+                storedReleases.endpointRows(workspaceId),
                 inventory,
             ) { PromotableView.DashboardArms(emptyList(), emptyList()) }
         return LensedView.withLazyDashboardArms(
             pipelines = families.pipelineLens,
             templates = families.templateLens,
             parameterSets = families.parameterSetLens,
+            endpoints = families.endpointLens,
             arms = {
                 PromotableView
                     .dashboardArms(
@@ -127,7 +129,7 @@ class PromotableViews(
                         authorizer.authorize(name, workspace.id, keyId, bindings) == DashboardKeyAuthorizer.Decision.Allowed
                     }.toSet()
             }
-        return LensedView(ReadLens.Everything, ReadLens.Everything, dashboards = ReadLens.Only(admitted))
+        return LensedView(ReadLens.Everything, ReadLens.Everything, dashboards = ReadLens.Only(admitted), endpoints = ReadLens.NOTHING)
     }
 
     /**
@@ -168,6 +170,7 @@ class PromotableViews(
             ReadLens.NOTHING,
             visualizations = ReadLens.NOTHING,
             dashboards = ReadLens.NOTHING,
+            endpoints = ReadLens.NOTHING,
         )
 
     private companion object {

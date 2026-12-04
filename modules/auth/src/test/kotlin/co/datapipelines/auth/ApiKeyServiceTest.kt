@@ -678,4 +678,182 @@ class ApiKeyServiceTest {
         every { repo.openAndClearSealedSecret(key.id, ownerId) } returns null
         serviceWithSealer.openSealedSecret(key.id, ownerId) shouldBe null
     }
+
+    // ------------------------------------------------------- wouldBeServed: the served-key question of a key count
+
+    /**
+     * A stored key of [kind], its secret hashed for real so `validate` can be asked about the SAME key: the oracle beside
+     * every `wouldBeServed` answer below. The record is stubbed before the first read, so the cache holds this row.
+     */
+    @Suppress("LongParameterList") // a row, spelled out
+    private fun storedKey(
+        id: String,
+        kind: ApiKeyKind = ApiKeyKind.ENDPOINT,
+        role: KeyRole? = KeyRole.forKind(kind),
+        createdBy: UUID = ownerId,
+        expiresAt: Instant? = null,
+        revoked: Boolean = false,
+    ): String {
+        val plaintext = "$id.${"C".repeat(48)}"
+        val row =
+            record(id = id, hash = Argon2SecretHasher().hash(plaintext), kind = kind, role = role, createdBy = createdBy)
+                .copy(isRevoked = revoked, expiresAt = expiresAt)
+        every { repo.findById(id) } returns row
+        return plaintext
+    }
+
+    private fun served(
+        plaintext: String,
+        uri: String = PUBLISHED,
+        permission: Permission = Permission.ENDPOINT_SERVE,
+        at: Instant = Instant.now(),
+    ) = service.wouldBeServed(plaintext.substringBefore('.'), permission, uri, at)
+
+    @Test
+    fun `wouldBeServed - the served key is true, and validate returns its principal`() {
+        val key = storedKey("dpk_SERVEDKEYAAB")
+
+        assertAll(
+            { served(key) shouldBe true },
+            { service.validate(key).keyId shouldBe "dpk_SERVEDKEYAAB" },
+        )
+    }
+
+    @Test
+    fun `wouldBeServed GROUP 1 - each refusal of authentication alone is false, and validate throws it`() {
+        val otherCreator = UUID.randomUUID()
+        every { userService.isActive(otherCreator) } returns false
+        val noRecord = "dpk_NORECORDAAAB.${"C".repeat(48)}"
+        every { repo.findById("dpk_NORECORDAAAB") } returns null
+        val revoked = storedKey("dpk_REVOKEDKEYAB", revoked = true)
+        val expired = storedKey("dpk_EXPIREDKEYAB", expiresAt = Instant.now().minusSeconds(60))
+        val noRole = storedKey("dpk_NOROLEKEYAAB", role = null)
+        val mcpCreatorGone = storedKey("dpk_MCPCREATORAB", kind = ApiKeyKind.MCP, role = KeyRole.PROMOTER, createdBy = otherCreator)
+
+        assertAll(
+            { served(noRecord) shouldBe false },
+            { shouldThrow<ApiKeyInvalidException> { service.validate(noRecord) } },
+            { served(revoked) shouldBe false },
+            { shouldThrow<ApiKeyInvalidException> { service.validate(revoked) } },
+            { served(expired) shouldBe false },
+            { shouldThrow<ApiKeyExpiredException> { service.validate(expired) } },
+            { served(noRole) shouldBe false },
+            { shouldThrow<ApiKeyInvalidException> { service.validate(noRole) } },
+            { served(mcpCreatorGone, uri = "/mcp") shouldBe false },
+            { shouldThrow<PrincipalDeactivatedException> { service.validate(mcpCreatorGone) } },
+        )
+    }
+
+    @Test
+    fun `wouldBeServed GROUP 1 - the identity gone, the identity deactivated, the key's workspace inactive`() {
+        val key = storedKey("dpk_IDENTITYKAAB")
+
+        every { userService.snapshot(identityId) } returns null
+        val gone = served(key)
+        val goneValidate = runCatching { service.validate(key) }.exceptionOrNull()
+        every { userService.snapshot(identityId) } answers { identity() }
+        every { userService.isActive(identityId) } returns false
+        val deactivated = served(key)
+        val deactivatedValidate = runCatching { service.validate(key) }.exceptionOrNull()
+        every { userService.isActive(identityId) } returns true
+        every { workspaceService.isActive(workspaceId) } returns false
+        val inactive = served(key)
+        val inactiveValidate = runCatching { service.validate(key) }.exceptionOrNull()
+
+        assertAll(
+            { gone shouldBe false },
+            { (goneValidate is ApiKeyInvalidException) shouldBe true },
+            { deactivated shouldBe false },
+            { (deactivatedValidate is PrincipalDeactivatedException) shouldBe true },
+            { inactive shouldBe false },
+            { (inactiveValidate is KeyWorkspaceInactiveException) shouldBe true },
+        )
+    }
+
+    /** THE CREATOR, isolated at the kind's own surface: two promoter `mcp` keys that differ in one fact. */
+    @Test
+    fun `wouldBeServed - the mcp creator alone, at the mcp surface - true for the live creator, false for the deactivated one`() {
+        val otherCreator = UUID.randomUUID()
+        every { userService.isActive(otherCreator) } returns false
+        val live = storedKey("dpk_MCPLIVEAAAAB", kind = ApiKeyKind.MCP, role = KeyRole.PROMOTER)
+        val creatorGone = storedKey("dpk_MCPGONEAAAAB", kind = ApiKeyKind.MCP, role = KeyRole.PROMOTER, createdBy = otherCreator)
+
+        assertAll(
+            { served(live, uri = "/mcp") shouldBe true },
+            { service.validate(live).keyRole shouldBe KeyRole.PROMOTER },
+            { served(creatorGone, uri = "/mcp") shouldBe false },
+            {
+                shouldThrow<PrincipalDeactivatedException> { service.validate(creatorGone) }.code shouldBe
+                    AuthErrorCodes.PRINCIPAL_DEACTIVATED
+            },
+        )
+    }
+
+    @Test
+    fun `wouldBeServed GROUP 2 - the gate refuses a key that authenticates - the kind's surface - false, and validate returns`() {
+        val mcp = storedKey("dpk_MCPPROMOTERB", kind = ApiKeyKind.MCP, role = KeyRole.PROMOTER)
+        val endpoint = storedKey("dpk_ENDPOINTOFFB")
+
+        assertAll(
+            { RolePermissions.of(WorkspaceRole.PROMOTER).contains(Permission.ENDPOINT_SERVE) shouldBe true },
+            { served(mcp) shouldBe false },
+            { service.validate(mcp).keyKind shouldBe ApiKeyKind.MCP },
+            { served(endpoint, uri = "/api/v1/executions/x") shouldBe false },
+            { service.validate(endpoint).keyKind shouldBe ApiKeyKind.ENDPOINT },
+        )
+    }
+
+    /** THE MATRIX BRANCH alone: the kind rule admits both calls, so the false is the matrix's and nothing else's. */
+    @Test
+    fun `wouldBeServed GROUP 2 - the matrix alone - one endpoint key, one published path, two permissions`() {
+        val key = storedKey("dpk_MATRIXKEYAAB")
+
+        assertAll(
+            { ScopeInterceptor.reachableBy(ApiKeyKind.ENDPOINT, PUBLISHED) shouldBe true },
+            { served(key, permission = Permission.ENDPOINT_SERVE) shouldBe true },
+            { served(key, permission = Permission.PROMOTION_PUSH) shouldBe false },
+            { service.validate(key).keyRole shouldBe KeyRole.API_CALLER },
+        )
+    }
+
+    @Test
+    fun `wouldBeServed - the instant - strict at E, and no clock read`() {
+        val e = Instant.parse("2026-12-04T12:00:00Z")
+        val key = storedKey("dpk_INSTANTKEYAB", expiresAt = e)
+
+        assertAll(
+            { served(key, at = e) shouldBe true },
+            { served(key, at = e.plusMillis(1)) shouldBe false },
+            { served(key, at = e.minusSeconds(1)) shouldBe true },
+        )
+    }
+
+    @Test
+    fun `wouldBeServed - the instant against the wall clock - it reads the instant it is given, validate reads the clock`() {
+        val past = Instant.now().minusSeconds(HOUR_SECONDS)
+        val expiredByClock = storedKey("dpk_PASTEXPIRYAB", expiresAt = past)
+        val future = Instant.now().plusSeconds(HOUR_SECONDS)
+        val liveByClock = storedKey("dpk_FUTUREEXPIRB", expiresAt = future)
+
+        assertAll(
+            { served(expiredByClock, at = past) shouldBe true },
+            { shouldThrow<ApiKeyExpiredException> { service.validate(expiredByClock) } },
+            { served(liveByClock, at = future.plusMillis(1)) shouldBe false },
+            { service.validate(liveByClock).keyId shouldBe "dpk_FUTUREEXPIRB" },
+        )
+    }
+
+    @Test
+    fun `wouldBeServed - an exception that is not an authentication refusal is thrown, not turned into false`() {
+        every { repo.findById("dpk_REPOFAILSAAA1") } throws IllegalStateException("metadata database unavailable")
+
+        val thrown = shouldThrow<IllegalStateException> { served("dpk_REPOFAILSAAA1.${"C".repeat(48)}") }
+        thrown.message shouldBe "metadata database unavailable"
+    }
+
+    private companion object {
+        /** A published path an `endpoint` key's kind reaches: `/api/` and a category that is not reserved. */
+        const val PUBLISHED = "/api/lending/v1/home"
+        const val HOUR_SECONDS = 3600L
+    }
 }

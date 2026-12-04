@@ -1,5 +1,8 @@
 package co.datapipelines.web.ui
 
+import co.datapipelines.application.endpoints.CurrentVersion
+import co.datapipelines.application.endpoints.EndpointVersionBody
+import co.datapipelines.application.endpoints.PublishedEndpoint
 import co.datapipelines.application.lens.LensedView
 import co.datapipelines.auth.AuthenticatedPrincipal
 import co.datapipelines.pipeline.DashboardPin
@@ -139,6 +142,78 @@ class PipelineBrowseModelUsageTest {
         lensed.parents shouldBe listOf(UsageView.ParentUse(PARENT, "acme/parent", 3, "n1", 1))
         lensed.total shouldBe 2 // the one released parent + the one admitted dashboard
         whole.parents.map { it.pipelineVersion } shouldBe listOf(3, 4)
+    }
+
+    // ---- level 2: the APIs a lensed reader sees are the API arm's, with a RELEASED pin ---------------------------
+
+    @Test
+    fun `a lensed reader sees exactly the admitted route with a RELEASED pin - not the unadmitted one nor the draft-only one`() {
+        val admitted = route("/acme/v1/admitted")
+        val unadmitted = route("/acme/v1/unadmitted")
+        val draftOnly = route("/acme/v1/draft_only")
+        val apis = apiModel(listOf(admitted, unadmitted, draftOnly), releasedPinning = setOf(admitted.id, unadmitted.id))
+        val narrowed =
+            LensedView(
+                ReadLens.Everything,
+                ReadLens.Everything,
+                dashboards = ReadLens.NOTHING,
+                endpoints = ReadLens.Only(setOf("/acme/v1/admitted", "/acme/v1/draft_only")),
+            )
+
+        val lensed = usage(apis, narrowed)
+        lensed.endpoints.map { it.path } shouldBe listOf("/acme/v1/admitted")
+        lensed.total shouldBe 1
+
+        val whole = usage(apis, LensedView.EVERYTHING)
+        whole.endpoints.map { it.path } shouldBe listOf("/acme/v1/admitted", "/acme/v1/unadmitted", "/acme/v1/draft_only")
+        whole.total shouldBe 3 + 2 // the three routes and the two dashboard pins an unlensed reader sees
+    }
+
+    @Test
+    fun `a pipeline whose ONLY pinning route the arm does not admit - the lensed view has no API and total 0`() {
+        val hidden = route("/acme/v1/hidden")
+        val apis = apiModel(listOf(hidden), releasedPinning = setOf(hidden.id))
+        val narrowed = LensedView(ReadLens.Everything, ReadLens.Everything, dashboards = ReadLens.NOTHING, endpoints = ReadLens.NOTHING)
+
+        val lensed = usage(apis, narrowed)
+        lensed.endpoints shouldBe emptyList()
+        lensed.total shouldBe 0
+    }
+
+    private fun route(path: String) =
+        PublishedEndpoint.of(
+            id = UUID.randomUUID(),
+            workspaceId = WS,
+            pathPattern = path,
+            isEnabled = true,
+            createdBy = OWNER,
+            createdAt = T0,
+            updatedAt = T0,
+            current = CurrentVersion(1, PipelineVersionStatus.RELEASED, EndpointVersionBody("acme/p", 1, 30, "")),
+        )
+
+    private fun apiModel(
+        routes: List<PublishedEndpoint>,
+        releasedPinning: Set<UUID>,
+    ) = pipelineBrowseModelOver(
+        repository,
+        service = service,
+        endpoints =
+            mockk {
+                every { findByPipeline(PIPELINE) } returns routes
+                every { findReleasedPinning(PIPELINE) } returns releasedPinning
+            },
+        schedules = mockk { every { listByTarget(any(), any(), any()) } returns emptyList() },
+        dashboards = dashboards,
+    )
+
+    private fun usage(
+        over: PipelineBrowseModel,
+        view: LensedView,
+    ): UsageView {
+        val page = ExtendedModelMap()
+        over.fillUsage(page, WS, view, PIPELINE, mockk<AuthenticatedPrincipal>(relaxed = true))
+        return page["usage"] as UsageView
     }
 
     private companion object {

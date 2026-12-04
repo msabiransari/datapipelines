@@ -52,13 +52,19 @@ class PromotionReceiveLakeWarningsTest {
 
     /**
      * #523 — the pipeline family's step port, a double that lands the one release ABSENT and hands the lake check the
-     * landed version; the other four ports are strict (a pipeline step never reaches them).
+     * landed version; the other five ports are strict (a pipeline step never reaches them).
      */
     private val pipelinePort = mockk<PromotionStepPort> { every { family } returns FamilyKey.PIPELINE }
     private val families =
         PromotionStepFamilies(
             listOf(pipelinePort) +
-                listOf(FamilyKey.TEMPLATE, FamilyKey.PARAMETER_SET, FamilyKey.VISUALIZATION, FamilyKey.DASHBOARD).map { key ->
+                listOf(
+                    FamilyKey.TEMPLATE,
+                    FamilyKey.PARAMETER_SET,
+                    FamilyKey.VISUALIZATION,
+                    FamilyKey.DASHBOARD,
+                    FamilyKey.API_ENDPOINT,
+                ).map { key ->
                     mockk<PromotionStepPort> { every { family } returns key }
                 },
         )
@@ -91,6 +97,10 @@ class PromotionReceiveLakeWarningsTest {
             StepItem(entry, "h3", entry.body.path("name").asText(), emptySet(), entry.body)
         }
         every { pipelinePort.checkNames(any(), any(), any()) } returns Unit
+        // Level 2's three defaulted port members, answered as the pipeline family's port answers them (its defaults).
+        every { pipelinePort.lockForSave(any(), any()) } returns Unit
+        every { pipelinePort.keyCount(any(), any()) } returns null
+        every { pipelinePort.missingDependency(any(), any()) } returns null
         every { pipelinePort.storedVersion(WORKSPACE, pipelineId.toString(), 3) } returns null
         every { pipelinePort.precheck(WORKSPACE, any(), WORKSPACE) } answers { secondArg() }
         every { pipelinePort.storedObject(WORKSPACE, pipelineId.toString()) } returns null
@@ -361,8 +371,9 @@ class PromotionReceiveLakeWarningsTest {
         val templates: List<com.fasterxml.jackson.databind.JsonNode> = emptyList(),
         @field:JsonProperty("pipelines") @get:JsonProperty("pipelines") @param:JsonProperty("pipelines")
         val pipelines: List<com.fasterxml.jackson.databind.JsonNode> = emptyList(),
+        /** Level 2 replaced the live entry type; the older receiver's binder reads the predecessors' entry, frozen. */
         @field:JsonProperty("endpoints") @get:JsonProperty("endpoints") @param:JsonProperty("endpoints")
-        val endpoints: List<PromotionWire.EndpointEntry> = emptyList(),
+        val endpoints: List<PromotionWireVersionsTest.FrozenEndpointEntry> = emptyList(),
         @field:JsonProperty("parameter_sets") @get:JsonProperty("parameter_sets") @param:JsonProperty("parameter_sets")
         val parameterSets: List<com.fasterxml.jackson.databind.JsonNode> = emptyList(),
         @field:JsonProperty("visualizations") @get:JsonProperty("visualizations") @param:JsonProperty("visualizations")

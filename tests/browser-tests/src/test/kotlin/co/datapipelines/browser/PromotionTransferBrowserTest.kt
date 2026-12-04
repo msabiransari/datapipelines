@@ -34,14 +34,16 @@ import java.util.concurrent.atomic.AtomicReference
  * opens `/promotion`, ticks rows and presses Promote.
  *
  * The higher environment is a STUB on a loopback port (the browser harness boots ONE app per spec class). It is a
- * level-1 target: its inventory says `promotion_steps` 1 and reports in `stored_releases` exactly what it stored,
- * so a released object here is a row until the stub stores it (R2a). Its push context answers each step with a valid
- * step answer built from the request — one `objects` row per object in the order of its first entry, each release
- * `added` (or `unchanged` when stored with the same hash), `object_created` when the stub did not store the object
- * before — and stores what it answered. A case can script the replies of its next pushes, in order: an answer with
- * extra members (#791's `lake_warnings`), a refusal, a dropped reply (the connection closed with no answer), or an
- * answer HELD until the test releases it. Every push body is kept for the case. Its inventory is never cached
- * (`inventory-cache-ttl-seconds` 0), so no page shows another case's inventory.
+ * level-2 target unless a case asks for level 1 (#879): its inventory says `promotion_steps` and reports in
+ * `stored_releases` exactly what it stored — the API arm too at level 2 — so a released object here is a row until the
+ * stub stores it (R2a). An API step is answered like any other, its object row of family `api_endpoint` named by the
+ * route key; the two key numbers of a created route are the case's own, scripted as the answer's extra members. Its
+ * push context answers each step with a valid step answer built from the request — one `objects` row per object in
+ * the order of its first entry, each release `added` (or `unchanged` when stored with the same hash), `object_created`
+ * when the stub did not store the object before — and stores what it answered. A case can script the replies of its
+ * next pushes, in order: an answer with extra members (#791's `lake_warnings`), a refusal, a dropped reply (the
+ * connection closed with no answer), or an answer HELD until the test releases it. Every push body is kept for the
+ * case. Its inventory is never cached (`inventory-cache-ttl-seconds` 0), so no page shows another case's inventory.
  *
  * `run-budget-seconds` is booted at its smallest, 1 (A22's pause): the press's other cases send at most four steps to a
  * loopback stub, each well inside it. The held case never sleeps for a fixed time to let the server get somewhere: it
@@ -51,11 +53,76 @@ import java.util.concurrent.atomic.AtomicReference
  * The visualization and dashboard fixtures are released BY SQL — the rows a real release writes (V42) stamped directly,
  * the L2 fixtures' precedent. The pipelines and templates are released over REST.
  */
+@Suppress("LargeClass") // one stub target and one booted app per spec class; a split boots both again per part
 class PromotionTransferBrowserTest : BrowserSuite() {
     @BeforeEach
     fun freshScript() {
         script.clear()
         pushBodies.clear()
+        stubLevel = API_LEVEL
+    }
+
+    // ------------------------------------------------------------------ #879: an API ticked alone, and the level-1 line
+
+    /**
+     * #879 (§F, A25) — an API ticked alone is promoted: its pipeline and template travel first as prerequisites, then
+     * its own step, and the block shows, inside the API's object element, `GET`, the path, and the ONE sentence the
+     * stub's two numbers give — the element's whole text equals that sentence. Three routes, one per `data-case`. A
+     * reload of the result URL shows no block.
+     */
+    @Test
+    fun `an API ticked alone is promoted - the block shows the sentence its two numbers give, one route per case`() {
+        val fixture = promotableFixture("api")
+        val cases =
+            listOf(
+                Triple("callable", 1 to 1, "1 key there can call this API now"),
+                Triple("unbound", 0 to 0, "No key can call it yet: nothing is bound at or above it. An administrator there binds a key."),
+                Triple(
+                    "no-live-key",
+                    0 to 1,
+                    "No key can call it yet: the folder that decides is bound, but none of its keys is live. An administrator " +
+                        "there binds a live key.",
+                ),
+            )
+        cases.forEachIndexed { index, (case, numbers, sentence) ->
+            val path = "/txk/v1/${fixture.suffix}/r$index"
+            publishGet(path, fixture.pipeline)
+            val prerequisites = if (index == 0) 2 else 0
+            repeat(prerequisites) { script += Reply.Answer() }
+            script += Reply.Answer(""","callable_keys":${numbers.first},"bound_nodes":${numbers.second}""")
+
+            press(listOf("endpoint" to path), expectedPushes = prerequisites + 1)
+
+            JsonPath.read<List<Map<String, Any?>>>(pushBodies.last(), "$.endpoints").map { it["path"] } shouldBe listOf(path)
+            val api = page.locator("[data-promotion-step=applied] [data-promotion-object]").last()
+            api.locator("[data-promotion-api-method]").innerText() shouldBe "GET"
+            api.locator("[data-promotion-api-path]").innerText() shouldBe path
+            val keys = api.locator("[data-promotion-api-keys]")
+            keys.count() shouldBe 1
+            keys.getAttribute("data-case") shouldBe case
+            keys.innerText().trim() shouldBe sentence
+            page.content() shouldNotContain "binds a key first"
+        }
+        page.reload()
+        page.waitForSelector("#app-main")
+        page.locator("[data-promotion-result]").count() shouldBe 0
+    }
+
+    /** #879 (A19) — the same page against a stub at level 1 shows the line and no API table, an API published here. */
+    @Test
+    fun `a level-1 target - the page shows the line and no API table`() {
+        val fixture = promotableFixture("lvl1")
+        publishGet("/txk/v1/${fixture.suffix}/one", fixture.pipeline)
+        stubLevel = 1
+
+        page.navigate("$baseUrl/promotion")
+        page.waitForSelector("#app-main")
+
+        page.locator("[data-promotion-apis-note]").count() shouldBe 1
+        page.locator("[data-promotion-apis-note]").innerText().trim() shouldBe
+            "APIs are not listed: this target does not accept API promotion yet"
+        page.locator("[data-promotion-endpoints]").count() shouldBe 0
+        page.locator("form input[name=endpoint]").count() shouldBe 0
     }
 
     @Test
@@ -623,6 +690,40 @@ class PromotionTransferBrowserTest : BrowserSuite() {
         return "tx-pipe-$suffix/revenue"
     }
 
+    /** Publishes a GET API at [path] pinning [pipeline] at 1 over the session's REST, and releases it. */
+    private fun publishGet(
+        path: String,
+        pipeline: String,
+    ) {
+        val auth = sessionAuth()
+        val created =
+            postForBody(
+                auth,
+                "/api/v1/endpoints",
+                """{"path": "$path", "method": "GET", "pipeline": "$pipeline", "pipeline_version": 1}""",
+                expected = 201,
+            )
+        val id = dataId(created)
+        val version = getBody(auth, "/api/v1/endpoints/$id/versions/1")
+        post(auth, "/api/v1/endpoints/$id/release", "", headers = mapOf("If-Match" to dataHash(version)), expected = 200)
+    }
+
+    private fun getBody(
+        auth: RestAuth,
+        path: String,
+    ): String {
+        val request =
+            HttpRequest
+                .newBuilder(URI.create("$baseUrl$path"))
+                .header("Cookie", auth.cookie)
+                .header("DP-Workspace", auth.workspace)
+                .GET()
+                .build()
+        val response = HttpClient.newHttpClient().send(request, HttpResponse.BodyHandlers.ofString())
+        if (response.statusCode() != 200) throw AssertionError("GET $path failed (status=${response.statusCode()}): ${response.body()}")
+        return response.body()
+    }
+
     /**
      * A released visualization: created as a DRAFT over the session's REST, then stamped by SQL (the L2 precedent). A
      * `table` (#860): the family rows are about the artifact, not its drawing.
@@ -842,6 +943,23 @@ class PromotionTransferBrowserTest : BrowserSuite() {
         /** What the stub stores, by identity (a template's name; another family's id). Never reset: names are unique. */
         private val stored = ConcurrentHashMap<String, Stored>()
 
+        /** One API the stub stores: its route, each stored number's hash, the number it serves. */
+        private class StoredApi(
+            val path: String,
+            val method: String,
+            val hashes: MutableMap<Int, String>,
+            var serving: Int?,
+        )
+
+        /** The APIs the stub stores, by route key. Never reset: paths are unique per case. */
+        private val storedApis = ConcurrentHashMap<String, StoredApi>()
+
+        /** The level the stub's inventory reports: 2 (the API arm), unless a case asks for 1. */
+        const val API_LEVEL = 2
+
+        @Volatile
+        var stubLevel: Int = API_LEVEL
+
         /**
          * The step answer for [body] (§A): the six counts (the step's arm its entry count, the others 0) and one `objects`
          * row per object in the order of its first entry. An object the stub did not store is created and serves the
@@ -853,6 +971,8 @@ class PromotionTransferBrowserTest : BrowserSuite() {
             body: String,
             extra: String,
         ): String {
+            val apis = JsonPath.read<List<Map<String, Any?>>>(body, "$.endpoints")
+            if (apis.isNotEmpty()) return apiAnswerTo(apis, extra)
             val arms = ARMS.map { (arm, family) -> Triple(arm, family, JsonPath.read<List<Map<String, Any?>>>(body, "$.$arm")) }
             val (_, family, entries) = arms.single { it.third.isNotEmpty() }
             val byObject = LinkedHashMap<String, MutableList<Map<String, Any?>>>()
@@ -879,6 +999,49 @@ class PromotionTransferBrowserTest : BrowserSuite() {
             return """{"schema_version":1,"correlation_id":"stub","data":{"workspace":"default","source_env":"browser",""" +
                 """$counts,"endpoints":0,"objects":$objects$extra}}"""
         }
+
+        /**
+         * #879 — the step answer for an API step: one `objects` row per route in the order of its first entry, of family
+         * `api_endpoint`, named by its route key (a GET's is the bare path); a route the stub did not store is created and
+         * serves its highest number. The answer is what the stub then stores.
+         */
+        private fun apiAnswerTo(
+            entries: List<Map<String, Any?>>,
+            extra: String,
+        ): String {
+            val byRoute = LinkedHashMap<String, MutableList<Map<String, Any?>>>()
+            entries.forEach { entry ->
+                val method = entry["method"] as String
+                val key = if (method == "GET") entry["path"] as String else "$method ${entry["path"]}"
+                byRoute.getOrPut(key) { ArrayList() } += entry
+            }
+            val objects =
+                byRoute.entries.joinToString(",", "[", "]") { (key, own) ->
+                    val before = storedApis[key]
+                    val target = before ?: StoredApi(own.first()["path"] as String, own.first()["method"] as String, HashMap(), null)
+                    val outcomes =
+                        own.map { entry ->
+                            val version = (entry["version"] as Number).toInt()
+                            version to if (before?.hashes?.get(version) == entry["body_hash"]) "unchanged" else "added"
+                        }
+                    own.forEach { target.hashes[(it["version"] as Number).toInt()] = it["body_hash"] as String }
+                    if (before == null) target.serving = outcomes.maxOf { it.first }
+                    storedApis[key] = target
+                    """{"family":"api_endpoint","id":${quoted(key)},"object_created":${before == null},""" +
+                        """"serving_version":${target.serving ?: "null"},"outcomes":""" +
+                        outcomes.joinToString(",", "[", "]") { (v, o) -> """{"version":$v,"outcome":"$o"}""" } + "}"
+                }
+            return """{"schema_version":1,"correlation_id":"stub","data":{"workspace":"default","source_env":"browser",""" +
+                """"templates":0,"parameter_sets":0,"pipelines":0,"visualizations":0,"dashboards":0,""" +
+                """"endpoints":${entries.size},"objects":$objects$extra}}"""
+        }
+
+        /** The stored APIs as level-2 rows. */
+        private fun storedApiRows(): List<PromotionStubInventory.EndpointRow> =
+            storedApis.values.map { api ->
+                val newest = api.hashes.keys.max()
+                PromotionStubInventory.EndpointRow(api.path, api.method, newest, api.hashes.getValue(newest), currentVersion = api.serving)
+            }
 
         private fun respond(
             exchange: HttpExchange,
@@ -914,6 +1077,8 @@ class PromotionTransferBrowserTest : BrowserSuite() {
                                 """"pipelines":[],"templates":[],"datasources":$datasources,"parameter_sets":[],""" +
                                     """"visualizations":[],"dashboards":[]""",
                                 storedRows(),
+                                promotionSteps = stubLevel,
+                                endpoints = storedApiRows(),
                             )
                         respond(exchange, 200, body)
                     }

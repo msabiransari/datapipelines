@@ -521,6 +521,7 @@ class LakeReferenceIndexE2eTest {
                     pipelines,
                     emptyList<String>(),
                     emptyList<String>(),
+                    emptyList<String>(),
                 )
             } catch (e: java.lang.reflect.InvocationTargetException) {
                 throw e.targetException
@@ -866,7 +867,7 @@ class LakeReferenceIndexE2eTest {
         private const val AUDIT_POLL_MILLIS = 100L
 
         /** The five name lists of `PromotionService.promote` (templates, parameter sets, pipelines, charts, dashboards). */
-        private const val FAMILY_LISTS = 5
+        private const val FAMILY_LISTS = 6
 
         /** Every arm a level-1 step writes, each present even when empty (#523 §A). */
         private val STEP_ARMS = listOf("templates", "parameter_sets", "pipelines", "endpoints", "visualizations", "dashboards")

@@ -44,11 +44,17 @@ class PromotionReceiveSetsOrderTest {
             keyRole = KeyRole.PROMOTION_RECEIVER,
         )
 
-    /** The real set port over doubles of the set family's code; the other four ports are strict: a set step never reaches them. */
+    /** The real set port over doubles of the set family's code; the other five ports are strict: a set step never reaches them. */
     private val families =
         PromotionStepFamilies(
             listOf(ParameterSetStepPort(promotion, sets, repository)) +
-                listOf(FamilyKey.TEMPLATE, FamilyKey.PIPELINE, FamilyKey.VISUALIZATION, FamilyKey.DASHBOARD).map { key ->
+                listOf(
+                    FamilyKey.TEMPLATE,
+                    FamilyKey.PIPELINE,
+                    FamilyKey.VISUALIZATION,
+                    FamilyKey.DASHBOARD,
+                    FamilyKey.API_ENDPOINT,
+                ).map { key ->
                     mockk<PromotionStepPort> { every { family } returns key }
                 },
         )

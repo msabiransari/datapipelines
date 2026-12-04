@@ -1,9 +1,9 @@
 package co.datapipelines.web.pipelines
 
-import com.fasterxml.jackson.annotation.JsonIgnore
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties
 import com.fasterxml.jackson.annotation.JsonInclude
 import com.fasterxml.jackson.annotation.JsonProperty
+import com.fasterxml.jackson.annotation.JsonPropertyOrder
 import com.fasterxml.jackson.annotation.JsonSetter
 import com.fasterxml.jackson.annotation.Nulls
 import com.fasterxml.jackson.databind.JsonNode
@@ -105,7 +105,8 @@ object PromotionWire {
     }
 
     /**
-     * #1040 — the receiver's advertisement for method-bearing routes. Every field must hold for a sender to send one:
+     * #1040 — the receiver's advertisement for method-bearing routes, still written for a sender older than #523 (level 2:
+     * this build's sender plans by the level and does not read it). Every field must hold for such a sender to send one:
      * [methods] names the route methods it imports; [exactPin] that a method entry is pinned to the sender's exact
      * pipeline version and hash, never retargeted; [requestBodyModes] the body modes it understands (`none`, `optional`,
      * `required`). #1153 removed the member that promised exact method grants: this build binds no key on a
@@ -122,13 +123,7 @@ object PromotionWire {
         @get:JsonProperty("request_body_modes")
         @param:JsonProperty("request_body_modes")
         val requestBodyModes: List<String> = emptyList(),
-    ) {
-        /** Whether a route of [method] with body mode [bodyMode] can be imported exactly as sent. */
-        fun admits(
-            method: String,
-            bodyMode: String,
-        ): Boolean = exactPin && method in methods && bodyMode in requestBodyModes
-    }
+    )
 
     /** One inventory row: the identity, the version the target serves, and its content hash. */
     @JsonIgnoreProperties(ignoreUnknown = true)
@@ -168,14 +163,12 @@ object PromotionWire {
         @field:JsonProperty("pipelines") @get:JsonProperty("pipelines") @param:JsonProperty("pipelines")
         val pipelines: List<JsonNode> = emptyList(),
         /**
-         * Published endpoints (074, rest-api §19.5), applied AFTER their pipelines — an endpoint
-         * over a pipeline the same batch is bringing must find it already stored.
-         *
-         * Defaulted to empty so a sender that predates 074 pushes a batch this receiver still
-         * accepts, and so a receiver that predates it ignores the field rather than refusing.
+         * level 2 (R10) — the API arm: the releases of ONE route as NODES, read by the receiver row by row like the
+         * five arms (§A); [EndpointEntry] is what the sender writes into each. Defaulted to empty so a step of another
+         * family, and a level-1 sender's, writes and reads as before.
          */
         @field:JsonProperty("endpoints") @get:JsonProperty("endpoints") @param:JsonProperty("endpoints")
-        val endpoints: List<EndpointEntry> = emptyList(),
+        val endpoints: List<JsonNode> = emptyList(),
         /**
          * #194 lane D — the parameter sets as NODES (rest-api §18.2; a whole §21.4 envelope as an
          * entry is refused by the strict bind), in push order AFTER the templates (a set's pins must
@@ -337,49 +330,36 @@ object PromotionWire {
     )
 
     /**
-     * One promoted endpoint. The pipeline travels by NAME; nothing about keys travels (#1153, promotion-tree-walk R9).
+     * level 2 (promotion-tree-walk R10) — one RELEASE of one API as the sender writes it into a step's `endpoints`
+     * arm, `pins` appended by the step's payload builder as for every family. The route is named by [path] and [method]
+     * (always written, `GET` included); [version] is the release's number on the source, the number it is stored under on
+     * every server, and [bodyHash] its stored hash. The four hashed fields follow; the body mode does not travel (the
+     * receiver derives it from the pinned release). Nothing about keys travels (#1153, D5): who may call the route is
+     * decided on the receiver, by its own bindings.
      *
-     * API keys and their bindings are environment-local (metadata-db §5A): who may call the route is decided on the
-     * receiver, by its own bindings. An older sender's `bindings` and `grants` are unknown members, dropped by
-     * `ignoreUnknown` when the entry is bound, so their content is never read.
+     * The receiver never binds this type: it reads the arm's entries as JSON nodes, row by row (§A's rows 8 to 10a), so a
+     * missing or mistyped member is answered by a row, never by the binder. The members are written in this order.
      */
-    @JsonIgnoreProperties(ignoreUnknown = true)
+    @JsonPropertyOrder("path", "method", "version", "body_hash", "pipeline", "pipeline_version", "timeout_seconds", "description")
     data class EndpointEntry(
         @field:JsonProperty("path") @get:JsonProperty("path") @param:JsonProperty("path")
         val path: String,
+        @field:JsonProperty("method") @get:JsonProperty("method") @param:JsonProperty("method")
+        val method: String,
+        @field:JsonProperty("version") @get:JsonProperty("version") @param:JsonProperty("version")
+        val version: Int,
+        @field:JsonProperty("body_hash") @get:JsonProperty("body_hash") @param:JsonProperty("body_hash")
+        val bodyHash: String,
         @field:JsonProperty("pipeline") @get:JsonProperty("pipeline") @param:JsonProperty("pipeline")
         val pipeline: String,
-        @field:JsonProperty("timeout_seconds") @get:JsonProperty("timeout_seconds") @param:JsonProperty("timeout_seconds")
-        val timeoutSeconds: Int? = null,
-        @field:JsonProperty("description") @get:JsonProperty("description") @param:JsonProperty("description")
-        val description: String = "",
-        /**
-         * #1037/#1040 — the route's method, written only for POST, PUT and DELETE (null for GET, and `NON_NULL` keeps a
-         * GET entry free of method members). A method entry also carries its exact pin ([pipelineVersion],
-         * [pipelineBodyHash]) and its [requestBody] mode. A receiver refuses a method entry missing any of them.
-         */
-        @field:JsonProperty("method") @get:JsonProperty("method") @param:JsonProperty("method")
-        @JsonInclude(JsonInclude.Include.NON_NULL)
-        val method: String? = null,
-        /** #1040 — a method entry's EXACT pinned pipeline version (the API's current version's pin on the sender). */
         @field:JsonProperty("pipeline_version") @get:JsonProperty("pipeline_version") @param:JsonProperty("pipeline_version")
-        @JsonInclude(JsonInclude.Include.NON_NULL)
-        val pipelineVersion: Int? = null,
-        /** #1040 — the sender's body hash of that exact pipeline version; the receiver's version must match it. */
-        @field:JsonProperty("pipeline_body_hash")
-        @get:JsonProperty("pipeline_body_hash")
-        @param:JsonProperty("pipeline_body_hash")
-        @JsonInclude(JsonInclude.Include.NON_NULL)
-        val pipelineBodyHash: String? = null,
-        /** #1040 — the pinned version's request-body mode (`none`, `optional`, `required`), checked against the capability. */
-        @field:JsonProperty("request_body") @get:JsonProperty("request_body") @param:JsonProperty("request_body")
-        @JsonInclude(JsonInclude.Include.NON_NULL)
-        val requestBody: String? = null,
-    ) {
-        /** True for a POST, PUT or DELETE entry — anything but an absent or explicit `GET` method. Never on the wire. */
-        @get:JsonIgnore
-        val isMethodEntry: Boolean get() = method != null && method != "GET"
-    }
+        val pipelineVersion: Int,
+        @field:JsonProperty("timeout_seconds") @get:JsonProperty("timeout_seconds") @param:JsonProperty("timeout_seconds")
+        val timeoutSeconds: Int,
+        /** The stored value; the empty string is a value and travels as `""`, never `null`. */
+        @field:JsonProperty("description") @get:JsonProperty("description") @param:JsonProperty("description")
+        val description: String,
+    )
 
     /** What the receiver reports back: what it stored, per kind. */
     @JsonIgnoreProperties(ignoreUnknown = true)
@@ -417,11 +397,24 @@ object PromotionWire {
         @field:JsonProperty("objects") @get:JsonProperty("objects") @param:JsonProperty("objects")
         @JsonInclude(JsonInclude.Include.NON_NULL)
         val objects: List<AppliedObject>? = null,
+        /**
+         * level 2 (R9) — of a route this API step CREATED: how many keys a GET of it would serve now, by the target's own
+         * bindings, and at how many folders the deciding bindings sit. Both integers of 0 or more when the step's one
+         * object has `object_created` true; both ABSENT otherwise (`NON_NULL`), and never written for another family —
+         * so a five-family answer keeps its bytes. Two numbers: never which key, never which folder (D5).
+         */
+        @field:JsonProperty("callable_keys") @get:JsonProperty("callable_keys") @param:JsonProperty("callable_keys")
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        val callableKeys: Int? = null,
+        @field:JsonProperty("bound_nodes") @get:JsonProperty("bound_nodes") @param:JsonProperty("bound_nodes")
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        val boundNodes: Int? = null,
     )
 
     /**
-     * #523 — `stored_releases`: exactly the five level-1 families, each a list written when empty. No `endpoints` member:
-     * APIs are level 2 (#879).
+     * #523 — `stored_releases`: the five level-1 families, each a list written when empty; level 2 adds
+     * [endpoints], the API rows. A level-1 server writes no `endpoints` member (`NON_NULL`), and a sender reads its absence
+     * at level 2 or more as an answer it cannot decode, never as an empty list.
      */
     @JsonIgnoreProperties(ignoreUnknown = true)
     data class StoredReleases(
@@ -435,6 +428,32 @@ object PromotionWire {
         val visualizations: List<StoredRelease>? = null,
         @field:JsonProperty("dashboards") @get:JsonProperty("dashboards") @param:JsonProperty("dashboards")
         val dashboards: List<StoredRelease>? = null,
+        @field:JsonProperty("endpoints") @get:JsonProperty("endpoints") @param:JsonProperty("endpoints")
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        val endpoints: List<StoredEndpointRelease>? = null,
+    )
+
+    /**
+     * level 2 (R10) — one API row of `stored_releases.endpoints`: the route as STORED ([path], [method], always written), T
+     * ([newestVersion], the highest stored RELEASED number) with its stored hash, the [pointer] word and the served release
+     * ([currentVersion]: JSON `null`, written, unless the pointer is `release`). Exactly these six members: no pinned name,
+     * no timeout, no description, no draft, no key. A sender never parses [path]: it compares the two strings.
+     */
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    data class StoredEndpointRelease(
+        @field:JsonProperty("path") @get:JsonProperty("path") @param:JsonProperty("path")
+        val path: String,
+        @field:JsonProperty("method") @get:JsonProperty("method") @param:JsonProperty("method")
+        val method: String,
+        @field:JsonProperty("newest_version") @get:JsonProperty("newest_version") @param:JsonProperty("newest_version")
+        val newestVersion: Int,
+        @field:JsonProperty("newest_hash") @get:JsonProperty("newest_hash") @param:JsonProperty("newest_hash")
+        val newestHash: String,
+        @field:JsonProperty("pointer") @get:JsonProperty("pointer") @param:JsonProperty("pointer")
+        val pointer: String,
+        @field:JsonProperty("current_version") @get:JsonProperty("current_version") @param:JsonProperty("current_version")
+        @JsonInclude(JsonInclude.Include.ALWAYS)
+        val currentVersion: Int?,
     )
 
     /**
@@ -500,6 +519,13 @@ object PromotionWire {
         const val NONE = "none"
     }
 
-    /** The promotion level this build speaks (R10): one object, or one group, per step; no APIs. */
-    const val PROMOTION_STEPS = 1
+    /**
+     * The promotion level this build speaks (R10): 2 — one object, or one group, per step, and an API is a row of its own
+     * (level 2: `stored_releases.endpoints` and the API step). A level-2 server answers a level-1 request byte for byte as a
+     * level-1 server does.
+     */
+    const val PROMOTION_STEPS = 2
+
+    /** level 2 (R4.1) — the lowest level a target must report to be sent an API step. */
+    const val API_PROMOTION_STEPS = 2
 }

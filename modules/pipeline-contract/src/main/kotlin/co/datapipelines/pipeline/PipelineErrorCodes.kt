@@ -1668,14 +1668,18 @@ object PipelineErrorCodes {
         const val KEY_KIND_REFUSED = "endpoint.key_kind_refused"
 
         /**
-         * #1037, narrowed by #1040 (published-mutation-apis §7) — 409: a method-bearing route cannot travel EXACTLY. On
-         * the sender, the target's inventory does not advertise the route's method, exact pins or its body mode (a
-         * receiver that predates #1040 advertises none), so the batch is refused before anything is pushed; on the
-         * receiver, an entry lacks its pin, hash or a known body mode, or names a method outside POST/PUT/DELETE, so
-         * the batch is refused before anything is imported. Either way the
-         * target is left byte-unchanged — a route is never reinterpreted as GET or on another pin.
+         * level 2 (promotion-tree-walk R8 (a)) — 400: a promoted API release's `body_hash` is not the hash this receiver
+         * recomputes from its four hashed fields (the pinned name and number, the timeout, the description) with the ONE
+         * hash expression; `details` `path`, `method`, `version`. Nothing of the step is saved.
          */
-        const val PROMOTION_METHOD_UNSUPPORTED = "endpoint.promotion.method_unsupported"
+        const val PROMOTION_HASH_MISMATCH = "endpoint.promotion.hash_mismatch"
+
+        /**
+         * level 2 (R8 (c)) — 409: a promoted API release the target lacks carries a timeout outside this target's two bounds
+         * (`datapipelines.endpoints.timeout-min-seconds` / `-max-seconds`). Never clamped: the release is stored as sent or
+         * not at all. `details` `path`, `method`, `version`, `timeout_seconds`, `minimum`, `maximum`.
+         */
+        const val PROMOTION_TIMEOUT_OUT_OF_BOUNDS = "endpoint.promotion.timeout_out_of_bounds"
 
         /** #786 (record §24) — 404: the API has no version with that number (or the API is not visible). */
         const val VERSION_NOT_FOUND = "endpoint.version.not_found"

@@ -89,95 +89,84 @@ class EndpointPublishServiceTest {
     // ------------------------------------------------------------------ 178, the promoter lens
 
     @Test
-    fun `list and get see every endpoint without a lens, and with an all-visible view - no pipeline read`() {
+    fun `a reader who is not lensed sees everything, the lens port is asked once per read, and no pipeline is read`() {
         val mine = endpoint()
         every { endpoints.findByWorkspace(WORKSPACE) } returns listOf(mine)
-        every { endpoints.findByPath("/mine/v1/x") } returns mine
+        every { endpoints.findByPath("/mine/v1/x", EndpointMethod.GET) } returns mine
+        every { endpoints.findLegacy(WORKSPACE) } returns listOf(legacy("/nyc/mine"))
 
         service().list(principal()).map { it.pathPattern } shouldBe listOf("/mine/v1/x")
         service().get(principal(), "/mine/v1/x")?.pathPattern shouldBe "/mine/v1/x"
-        val everything = PromoterLens { LensedView.EVERYTHING }
+        var asked = 0
+        val everything =
+            PromoterLens {
+                asked++
+                LensedView.EVERYTHING
+            }
         service(lens = everything).list(principal()).map { it.pathPattern } shouldBe listOf("/mine/v1/x")
+        asked shouldBe 1
         service(lens = everything).get(principal(), "/mine/v1/x")?.pathPattern shouldBe "/mine/v1/x"
-        // A strict mock: had the all-visible view read the index rows, `pipelines.list` would have thrown.
+        asked shouldBe 2
+        service(lens = everything).listLegacy(principal()).map { it.pathPattern } shouldBe listOf("/nyc/mine")
+        asked shouldBe 3
+        // A strict mock: had a read asked the pipeline index, `pipelines.list` would have thrown.
         verify(exactly = 0) { pipelines.list(any(), any(), any(), any(), any()) }
     }
 
     @Test
-    fun `listLegacy carries the workspace's legacy rows, and the same lens hides a hidden pipeline's row`() {
-        // #274's listing half: without a lens every legacy row of the caller's workspace and no pipeline
-        // read; under a narrowing lens the row of a hidden pipeline is absent, as a valid endpoint's would be.
-        fun legacy(
-            path: String,
-            pipelineName: String,
-        ) = EndpointRow.Legacy(
-            id = UUID.randomUUID(),
-            workspaceId = WORKSPACE,
-            pathPattern = path,
-            pipelineName = pipelineName,
-            reason = "a path needs at least 3 segments",
-            enabled = false,
-        )
-        every { endpoints.findLegacy(WORKSPACE) } returns
-            listOf(legacy("/nyc/mine", PIPELINE_NAME), legacy("/nyc/hidden", HIDDEN_PIPELINE_NAME))
+    fun `listLegacy carries the workspace's legacy rows, and answers a lensed reader nothing - a legacy route is never a row`() {
+        every { endpoints.findLegacy(WORKSPACE) } returns listOf(legacy("/nyc/mine"), legacy("/nyc/other"))
 
-        service().listLegacy(principal()).map { it.pathPattern } shouldBe listOf("/nyc/mine", "/nyc/hidden")
-
-        val lens = ReadLens.Only(setOf(PIPELINE_NAME))
-        every { pipelines.list(WORKSPACE, lens, null, null, null) } returns
-            listOf(
-                PipelineRecord(
-                    id = PIPELINE_ID,
-                    name = PIPELINE_NAME,
-                    displayName = PIPELINE_NAME,
-                    description = "",
-                    ownerId = ACTOR,
-                    currentVersion = 1,
-                    createdAt = Instant.EPOCH,
-                    updatedAt = Instant.EPOCH,
-                ),
-            )
-        service(lens = PromoterLens { LensedView(lens, ReadLens.NOTHING) }).listLegacy(principal()).map { it.pathPattern } shouldBe
-            listOf("/nyc/mine")
+        service().listLegacy(principal()).map { it.pathPattern } shouldBe listOf("/nyc/mine", "/nyc/other")
+        // Even an arm that admits the legacy path spelled as a key answers nothing: a legacy row is not a promotion row.
+        val lensed = PromoterLens { LensedView(ReadLens.Everything, ReadLens.NOTHING, endpoints = ReadLens.Only(setOf("/nyc/mine"))) }
+        service(lens = lensed).listLegacy(principal()) shouldBe emptyList()
     }
 
     @Test
-    fun `under a narrowing lens an endpoint is visible iff its pipeline is`() {
-        // #786: visibility follows the pipeline the API's CURRENT version pins, by name.
-        val visible = endpoint()
-        val hidden =
-            endpoint().let {
-                it.copy(
-                    id = UUID.randomUUID(),
-                    pathPattern = "/mine/v1/hidden",
-                    parsed = EndpointPath.parse("/mine/v1/hidden").getOrThrow(),
-                    current = it.current?.let { c -> c.copy(body = c.body.copy(pipelineName = HIDDEN_PIPELINE_NAME)) },
-                )
-            }
-        every { endpoints.findByWorkspace(WORKSPACE) } returns listOf(visible, hidden)
-        every { endpoints.findByPath("/mine/v1/x") } returns visible
-        every { endpoints.findByPath("/mine/v1/hidden") } returns hidden
-        val lens = ReadLens.Only(setOf(PIPELINE_NAME))
-        every { pipelines.list(WORKSPACE, lens, null, null, null) } returns
-            listOf(
-                PipelineRecord(
-                    id = PIPELINE_ID,
-                    name = PIPELINE_NAME,
-                    displayName = PIPELINE_NAME,
-                    description = "",
-                    ownerId = ACTOR,
-                    currentVersion = 1,
-                    createdAt = Instant.EPOCH,
-                    updatedAt = Instant.EPOCH,
-                ),
-            )
-        val lensed = service(lens = PromoterLens { LensedView(lens, ReadLens.NOTHING) })
+    fun `an API the API arm admits is listed and read although the PIPELINE arm admits nothing`() {
+        val admitted = endpoint()
+        every { endpoints.findByWorkspace(WORKSPACE) } returns listOf(admitted)
+        every { endpoints.findByPath("/mine/v1/x", EndpointMethod.GET) } returns admitted
+        val apiArm = ReadLens.Only(setOf("/mine/v1/x"))
+        val lensed = service(lens = PromoterLens { LensedView(ReadLens.NOTHING, ReadLens.NOTHING, endpoints = apiArm) })
 
         lensed.list(principal()).map { it.pathPattern } shouldBe listOf("/mine/v1/x")
         lensed.get(principal(), "/mine/v1/x")?.pathPattern shouldBe "/mine/v1/x"
-        // A hidden pipeline's endpoint is the same null an unknown path gets — never a 403.
-        lensed.get(principal(), "/mine/v1/hidden") shouldBe null
+        verify(exactly = 0) { pipelines.list(any(), any(), any(), any(), any()) }
     }
+
+    @Test
+    fun `an API whose pipeline the pipeline arm admits is hidden when the API arm does not admit its route key`() {
+        // The arm reads the ROUTE KEY: a POST on the same path is another key, and the GET's admission does not reach it.
+        val get = endpoint()
+        val post = endpoint().copy(id = UUID.randomUUID(), method = EndpointMethod.POST)
+        every { endpoints.findByWorkspace(WORKSPACE) } returns listOf(get, post)
+        every { endpoints.findByPath("/mine/v1/x", EndpointMethod.GET) } returns get
+        every { endpoints.findByPath("/mine/v1/x", EndpointMethod.POST) } returns post
+        val pipelineArm = ReadLens.Only(setOf(PIPELINE_NAME))
+
+        val noApi = service(lens = PromoterLens { LensedView(pipelineArm, ReadLens.NOTHING, endpoints = ReadLens.NOTHING) })
+        noApi.list(principal()) shouldBe emptyList()
+        // A hidden API is the same null an unknown path gets — never a 403.
+        noApi.get(principal(), "/mine/v1/x") shouldBe null
+
+        val getArm = ReadLens.Only(setOf("/mine/v1/x"))
+        val getOnly = service(lens = PromoterLens { LensedView(pipelineArm, ReadLens.NOTHING, endpoints = getArm) })
+        getOnly.list(principal()).map { it.method } shouldBe listOf(EndpointMethod.GET)
+        getOnly.get(principal(), "/mine/v1/x", EndpointMethod.POST) shouldBe null
+        verify(exactly = 0) { pipelines.list(any(), any(), any(), any(), any()) }
+    }
+
+    private fun legacy(path: String) =
+        EndpointRow.Legacy(
+            id = UUID.randomUUID(),
+            workspaceId = WORKSPACE,
+            pathPattern = path,
+            pipelineName = PIPELINE_NAME,
+            reason = "a path needs at least 3 segments",
+            enabled = false,
+        )
 
     @Test
     fun `a malformed path is refused before the pipeline is even looked up`() {
@@ -599,7 +588,6 @@ class EndpointPublishServiceTest {
         val ACTOR: UUID = UUID.fromString("00000000-0000-0000-0000-000000000001")
         val PIPELINE_ID: UUID = UUID.fromString("00000000-0000-0000-0000-0000000000e5")
         const val PIPELINE_NAME = "nyc/mobility/revenue_by_borough"
-        const val HIDDEN_PIPELINE_NAME = "nyc/mobility/hidden"
         const val MAX_DEPTH = 5
     }
 }

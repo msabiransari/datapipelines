@@ -87,23 +87,63 @@ internal class EndpointWrites(
     }
 
     /**
-     * Appends a RELEASED version with [body] to the existing entity [endpointId] at `max(existing) + 1` and points the
-     * entity at it — the receiver's exact-pin import of a mutation route whose pin moved on the sender (#1040). Inside
-     * the caller's transaction, after the registry guard, under the entity's row lock; the registry is invalidated after
-     * the owning transaction commits. Numbers are the receiver's own: an API version's number is local, its pin is not.
+     * level 2 — the entity of a PROMOTED route, created once before its first release is inserted: the registry key first
+     * (path absence and overlap matter, record §15.1 class 3), then the entity insert with its overlap check — a route
+     * another workspace holds is the creation's own `endpoint.path_conflict` — with the target's own new id, switched on
+     * (D5), and its three older columns from [highest] (the highest release the step adds). No version row and no
+     * pointer here: the step inserts its releases at the sent numbers and sets the pointer last (O13).
      */
-    fun appendReleasedCurrent(
+    @Suppress("LongParameterList") // the entity's columns and the actor — one creation step
+    fun createRoute(
+        workspaceId: UUID,
+        parsed: EndpointPath.Parsed,
+        method: EndpointMethod,
+        pipelineId: UUID,
+        highest: EndpointVersionBody,
+        actor: UUID,
+    ): PublishedEndpoint {
+        writeGuard.endpointRegistry(PipelineErrorCodes.Endpoint.WRITE_BUSY)
+        val now = Instant.now()
+        val entity =
+            endpoints.insert(
+                PublishedEndpoint.of(
+                    id = UUID.randomUUID(),
+                    workspaceId = workspaceId,
+                    pathPattern = parsed.pattern,
+                    isEnabled = true,
+                    createdBy = actor,
+                    createdAt = now,
+                    updatedAt = now,
+                    method = method,
+                ),
+                LegacyEndpointColumns(pipelineId, highest.timeoutSeconds, highest.description),
+            )
+        invalidateAfterCommit()
+        return entity
+    }
+
+    /**
+     * level 2 — THE PROMOTION-ONLY WRITER: one RELEASED version row of [endpointId] at the SENT [version], in the caller's
+     * transaction under the writer guard. It chooses no number: the source's number is the number on every server (D4).
+     * Called from the receiver-only promotion import and from nowhere else (`EndpointPromotionImportReachabilityTest`).
+     */
+    fun insertPromotedRelease(
         endpointId: UUID,
+        version: Int,
         body: EndpointVersionBody,
         actor: UUID,
-    ): Int {
-        writeGuard.endpointRegistry(PipelineErrorCodes.Endpoint.WRITE_BUSY)
-        versions.lockEntity(endpointId)
-        val next = (versions.list(endpointId).maxOfOrNull { it.version } ?: 0) + 1
-        versions.insert(endpointId, next, PipelineVersionStatus.RELEASED, body, actor)
-        versions.setCurrent(endpointId, next)
+    ) {
+        versions.insert(endpointId, version, PipelineVersionStatus.RELEASED, body, actor)
         invalidateAfterCommit()
-        return next
+    }
+
+    /** level 2 (O13) — the promoted route's pointer, set to [version]; the registry invalidated after the commit. */
+    fun pointAt(
+        endpointId: UUID,
+        version: Int,
+    ) {
+        versions.setCurrent(endpointId, version)
+        invalidateAfterCommit()
     }
 
     companion object {
