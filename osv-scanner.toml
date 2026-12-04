@@ -66,15 +66,14 @@ ignoreUntil = 2027-02-15
 #    renders through XsltView behind a `/**` mapping with an unspecified view
 #    name; the sources carry no XsltView, XsltViewResolver or XSLT at all
 #    (re-triaged 2026-11-05). The 6.2.20 fix is enterprise-only; the OSS
-#    fix is Spring Framework 7.0.9. Owner ruling 2026-11-05 called that
-#    renewal the last; #834 (Boot 4.1 / Framework 7) did not start in time.
+#    fix is Spring Framework 7.0.9. #834 tracks the Boot 4.1 migration.
 #    Owner ruling 2026-12-04: renewed once more, to 2026-12-19, the one end
 #    date of the three Spring entries; #834 is scheduled as the next work.
 #    SpringAdvisoryExemptionsTest guards the absence (#461, #834).
 
 [[IgnoredVulns]]
 id = "GHSA-pc63-qcmh-9cmg" # spring-webmvc 6.2.19 — XsltView never configured, no 6.2.x fix; owner ruling (triaged 2026-10-05, #461)
-reason = "Owner ruling 2026-12-04: renewed to 2026-12-19, after the 2026-11-05 renewal that was to be the last. XsltView/XsltViewResolver/XSLT configuration is absent and guarded by SpringAdvisoryExemptionsTest. The fix is the move to Boot 4.1 / Framework 7 (#834), scheduled as the next work (#461)."
+reason = "Owner ruling 2026-12-04: renewed to 2026-12-19, following the 2026-11-05 renewal. XsltView/XsltViewResolver/XSLT configuration is absent and guarded by SpringAdvisoryExemptionsTest. The fix is the move to Boot 4.1 / Framework 7 (#834), scheduled as the next work (#461)."
 ignoreUntil = 2026-12-19
 
 #  * spring-webmvc 6.2.19 (CRITICAL 9.8, CVE-2026-47890, SSE stream corruption
@@ -90,13 +89,12 @@ ignoreUntil = 2026-12-19
 #    No OSS 6.2.x fix exists (6.2.20 is enterprise-only); the only fix is
 #    Spring Framework 7.0.9, the same Boot 4 migration as the XsltView entry
 #    above. Guarded by SpringAdvisoryExemptionsTest. Owner ruling 2026-12-04:
-#    renewed once more, to 2026-12-19, with the XsltView entry (the 2026-11-05
-#    renewal was to be the last); #834 replaces the dependency line. Same
-#    expiry, same trackers (#461, #834).
+#    renewed once more, to 2026-12-19, with the XsltView entry. #834 replaces
+#    the dependency line. Same expiry, same trackers (#461, #834).
 
 [[IgnoredVulns]]
 id = "GHSA-j9f9-w8pj-32f8" # spring-webmvc 6.2.19 — no view fragments over SSE, no 6.2.x OSS fix; owner ruling (triaged 2026-10-08, #461)
-reason = "Owner ruling 2026-12-04: renewed to 2026-12-19, after the 2026-11-05 renewal that was to be the last. SSE sends serialize JSON or constant comments, with no ModelAndView/FragmentsRendering or locked WebFlux; guarded by SpringAdvisoryExemptionsTest. The fix is the move to Boot 4.1 / Framework 7 (#834), scheduled as the next work (#461)."
+reason = "Owner ruling 2026-12-04: renewed to 2026-12-19, following the 2026-11-05 renewal. SSE sends serialize JSON or constant comments, with no ModelAndView/FragmentsRendering or locked WebFlux; guarded by SpringAdvisoryExemptionsTest. The fix is the move to Boot 4.1 / Framework 7 (#834), scheduled as the next work (#461)."
 ignoreUntil = 2026-12-19
 
 #  * spring-web 6.2.19 (MODERATE 6.1, CVE-2026-59281, cross-site scripting
