@@ -86,15 +86,18 @@ object EndUserHeader {
         values: List<String>,
         readsEndUser: Boolean,
     ): EndUserId? {
-        if (values.isNotEmpty() && !mayNameEndUser(principal)) throw refused(REASON_CALLER)
-        val id =
-            when (val parsed = parse(values)) {
-                Parsed.Absent -> null
-                is Parsed.Malformed -> throw refused(parsed.reason)
-                is Parsed.Present -> parsed.id
+        // The caller is judged first: its value is never parsed (null here), so its form cannot change the answer.
+        val parsed = if (values.isNotEmpty() && !mayNameEndUser(principal)) null else parse(values)
+        val refusal =
+            when {
+                parsed == null -> refused(REASON_CALLER)
+                parsed is Parsed.Malformed -> refused(parsed.reason)
+                readsEndUser && parsed is Parsed.Absent ->
+                    ApiException(DashboardErrorCodes.END_USER_MISSING, DashboardEndUserText.MISSING)
+                else -> null
             }
-        if (!readsEndUser) return null
-        return id ?: throw ApiException(DashboardErrorCodes.END_USER_MISSING, DashboardEndUserText.MISSING)
+        if (refusal != null) throw refusal
+        return if (readsEndUser) (parsed as? Parsed.Present)?.id else null
     }
 
     private fun refused(reason: String): ApiException =

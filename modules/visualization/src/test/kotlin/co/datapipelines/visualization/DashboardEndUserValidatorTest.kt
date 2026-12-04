@@ -48,8 +48,11 @@ class DashboardEndUserValidatorTest {
     fun `a document that would be valid without the binding is valid without it`() {
         fakes(declaring = true)
             .dashboardValidator()
-            .validate(ValidatorFakes.WORKSPACE, ValidatorFakes.dashboardDocument(DocumentFixtures.dashboard()), requireReleasedSources = true)
-            .shouldBeInstanceOf<ArtifactValidation.Valid<DashboardDocument>>()
+            .validate(
+                ValidatorFakes.WORKSPACE,
+                ValidatorFakes.dashboardDocument(DocumentFixtures.dashboard()),
+                requireReleasedSources = true,
+            ).shouldBeInstanceOf<ArtifactValidation.Valid<DashboardDocument>>()
     }
 
     @Test

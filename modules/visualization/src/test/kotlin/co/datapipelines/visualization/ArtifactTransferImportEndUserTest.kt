@@ -130,8 +130,7 @@ class ArtifactTransferImportEndUserTest {
     private fun count(
         table: String,
         workspace: UUID,
-    ): Int =
-        h.jdbc.queryForObject("SELECT count(*) FROM $table WHERE workspace_id = :ws", mapOf("ws" to workspace), Int::class.java) ?: 0
+    ): Int = h.jdbc.queryForObject("SELECT count(*) FROM $table WHERE workspace_id = :ws", mapOf("ws" to workspace), Int::class.java) ?: 0
 
     /** A TemplateBundle that records and answers nothing; these cases carry no templates. */
     private object EmptyBundle : TemplateBundle {
@@ -139,7 +138,7 @@ class ArtifactTransferImportEndUserTest {
             workspaceId: UUID,
             pins: List<TemplateRef>,
         ): List<JsonNode> = emptyList()
-    
+
         override fun import(
             workspaceId: UUID,
             templates: List<JsonNode>,

@@ -111,8 +111,7 @@ class EndUserHeaderTest {
         error.details.toString() shouldNotContain MARKER
     }
 
-    private fun session() =
-        AuthenticatedPrincipal(UUID.randomUUID(), "viewer@example.test", "Viewer", AuthMethod.OIDC)
+    private fun session() = AuthenticatedPrincipal(UUID.randomUUID(), "viewer@example.test", "Viewer", AuthMethod.OIDC)
 
     private fun key(kind: ApiKeyKind) =
         AuthenticatedPrincipal(UUID.randomUUID(), "key@example.test", "Key", AuthMethod.API_KEY, keyId = "k1", keyKind = kind)

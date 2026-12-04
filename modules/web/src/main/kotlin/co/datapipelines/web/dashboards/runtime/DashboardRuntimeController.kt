@@ -144,8 +144,7 @@ class DashboardRuntimeController(
     ): ApiResponse<ObjectNode> = ApiResponse.of(runtime.getRefresh(currentPrincipal(), id, refreshId))
 
     /** Every occurrence of `DP-End-User-Id`, in order, unread: the runtime judges sender, form and need (#1124). */
-    private fun endUserHeader(http: HttpServletRequest): List<String> =
-        http.getHeaders(EndUserHeader.NAME)?.toList().orEmpty()
+    private fun endUserHeader(http: HttpServletRequest): List<String> = http.getHeaders(EndUserHeader.NAME)?.toList().orEmpty()
 
     /**
      * The preview's optional `version` query parameter (#369 R2): absent = the current RELEASED version, exactly

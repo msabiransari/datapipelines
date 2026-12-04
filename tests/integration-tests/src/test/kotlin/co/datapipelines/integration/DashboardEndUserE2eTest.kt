@@ -93,8 +93,16 @@ class DashboardEndUserE2eTest {
             ROUTES.forEach { route ->
                 val withHeader = answer(caller, route, listOf("alice"))
                 val without = answer(caller, route, emptyList())
-                if (withHeader != caller.withHeader) wrong += "${caller.name} $route with the header: <${caller.withHeader}> but was <$withHeader>"
-                if (without != caller.withoutHeader) wrong += "${caller.name} $route without the header: <${caller.withoutHeader}> but was <$without>"
+                if (withHeader !=
+                    caller.withHeader
+                ) {
+                    wrong += "${caller.name} $route with the header: <${caller.withHeader}> but was <$withHeader>"
+                }
+                if (without !=
+                    caller.withoutHeader
+                ) {
+                    wrong += "${caller.name} $route without the header: <${caller.withoutHeader}> but was <$without>"
+                }
                 compared += 2
             }
         }
@@ -290,7 +298,12 @@ class DashboardEndUserE2eTest {
         val refused = admin().contentType(ContentType.JSON).body(mapper.writeValueAsString(bent)).post("/api/v1/pipelines/import")
         withClue(refused.asString().take(EXCERPT * 2)) {
             refused.statusCode shouldBe 400
-            val failures = mapper.readTree(refused.asString()).path("error").path("details").path("failures")
+            val failures =
+                mapper
+                    .readTree(refused.asString())
+                    .path("error")
+                    .path("details")
+                    .path("failures")
             failures.map { it.path("code").asText() to it.path("details").path("reason").asText() } shouldBe
                 listOf("pipeline.validation.end_user_parameter_shape" to "type")
         }
@@ -326,7 +339,13 @@ class DashboardEndUserE2eTest {
         private fun cells(column: String): List<String> =
             frames
                 .filter { it.event == "visualization_data" }
-                .flatMap { frame -> frame.json().path("bindings").path("cells.$column").map { it.asText() } }
+                .flatMap { frame ->
+                    frame
+                        .json()
+                        .path("bindings")
+                        .path("cells.$column")
+                        .map { it.asText() }
+                }
     }
 
     private data class Frame(
@@ -451,7 +470,14 @@ class DashboardEndUserE2eTest {
                     ),
                 ).post("/mcp")
         withClue(response.asString().take(EXCERPT)) { response.statusCode shouldBe 200 }
-        val body = mapper.readTree(response.asString().substringAfter("data:").trim().ifEmpty { response.asString() })
+        val body =
+            mapper.readTree(
+                response
+                    .asString()
+                    .substringAfter("data:")
+                    .trim()
+                    .ifEmpty { response.asString() },
+            )
         withClue("JSON-RPC: $body") {
             body.has("error") shouldBe false
             body["result"].path("isError").asBoolean(false) shouldBe false
