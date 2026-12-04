@@ -701,28 +701,7 @@ class PromoterLensSweepTest {
             } shouldBe true
         }
 
-        // A listed API's released version 2 pinning a pipeline the lens hides: a released version of a listed API is read
-        // whatever it pins (level 2, R2a), so its tree answers, whole, with the pin resolved.
-        addEndpointVersion(VISIBLE_ENDPOINT, version = 2, pipeline = "$P/behind", pipelineVersion = 1)
-        val olderApi = call(DependencyTreeQueries.path("api_endpoint", "/api$VISIBLE_ENDPOINT", 2), promoter)
-        withClue("a listed API's released version pinning a hidden pipeline answers its tree, whole") {
-            olderApi.status shouldBe HTTP_OK
-            val tree = MAPPER.readTree(olderApi.body).path("data")
-            tree.path("complete").asBoolean() shouldBe true
-            tree.path("nodes").any {
-                it.path("family").asText() == "pipeline" && it.path("name").asText() == "$P/behind" &&
-                    it.path("version").asInt() == 1 && it.path("resolution").asText() == "resolved"
-            } shouldBe true
-        }
-        val absentApi = call(DependencyTreeQueries.path("api_endpoint", "/api/lens/v1/nobody_owns_this", 1), promoter)
-        val hiddenApi = call(DependencyTreeQueries.path("api_endpoint", "/api$HIDDEN_ENDPOINT", 1), promoter)
-        withClue("the absent API root is 404, byte for byte the hidden API's tree") {
-            absentApi.status shouldBe HTTP_NOT_FOUND
-            hiddenApi.body.replace(CORRELATION_ID, "") shouldBe absentApi.body.replace(CORRELATION_ID, "")
-        }
-        withClue("the author reads that version's tree — the pair above was not vacuous") {
-            call(DependencyTreeQueries.path("api_endpoint", "/api$VISIBLE_ENDPOINT", 2), sessionFor(AUTHOR)).status shouldBe HTTP_OK
-        }
+        apiTreesAsThePromoter(promoter)
 
         val hiddenSchedule = authorSchedule("lsch/hidden_behind", "$P/behind", 1)
         val visibleSchedule = authorSchedule("lsch/visible_newer", "$P/newer", 3)
@@ -750,6 +729,34 @@ class PromoterLensSweepTest {
             } else {
                 mine.fingerprint shouldBe authors.fingerprint
             }
+        }
+    }
+
+    /**
+     * A listed API's released version 2 pinning a pipeline the lens hides: a released version of a listed API is read
+     * whatever it pins (level 2, R2a), so its tree answers, whole, with the pin resolved; an absent API root and a
+     * hidden one answer the same 404.
+     */
+    private fun apiTreesAsThePromoter(promoter: (RequestSpecification) -> RequestSpecification) {
+        addEndpointVersion(VISIBLE_ENDPOINT, version = 2, pipeline = "$P/behind", pipelineVersion = 1)
+        val olderApi = call(DependencyTreeQueries.path("api_endpoint", "/api$VISIBLE_ENDPOINT", 2), promoter)
+        withClue("a listed API's released version pinning a hidden pipeline answers its tree, whole") {
+            olderApi.status shouldBe HTTP_OK
+            val tree = MAPPER.readTree(olderApi.body).path("data")
+            tree.path("complete").asBoolean() shouldBe true
+            tree.path("nodes").any {
+                it.path("family").asText() == "pipeline" && it.path("name").asText() == "$P/behind" &&
+                    it.path("version").path("number").asInt() == 1 && it.path("resolution").asText() == "resolved"
+            } shouldBe true
+        }
+        val absentApi = call(DependencyTreeQueries.path("api_endpoint", "/api/lens/v1/nobody_owns_this", 1), promoter)
+        val hiddenApi = call(DependencyTreeQueries.path("api_endpoint", "/api$HIDDEN_ENDPOINT", 1), promoter)
+        withClue("the absent API root is 404, byte for byte the hidden API's tree") {
+            absentApi.status shouldBe HTTP_NOT_FOUND
+            hiddenApi.body.replace(CORRELATION_ID, "") shouldBe absentApi.body.replace(CORRELATION_ID, "")
+        }
+        withClue("the author reads that version's tree — the pair above was not vacuous") {
+            call(DependencyTreeQueries.path("api_endpoint", "/api$VISIBLE_ENDPOINT", 2), sessionFor(AUTHOR)).status shouldBe HTTP_OK
         }
     }
 

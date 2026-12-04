@@ -108,20 +108,24 @@ object PromotionStubInventory {
                     .put("current_version", row.version)
             }
         }
-        endpoints?.let { list ->
-            val arm = node.putArray("endpoints")
-            list.forEach { row ->
-                arm
-                    .addObject()
-                    .put("path", row.path)
-                    .put("method", row.method)
-                    .put("newest_version", row.version)
-                    .put("newest_hash", row.hash)
-                    .put("pointer", row.pointer)
-                    .apply { row.currentVersion?.let { put("current_version", it) } ?: putNull("current_version") }
-            }
-        }
+        endpoints?.let { list -> node.putArray("endpoints").also { arm -> list.forEach { endpointRow(arm, it) } } }
         return mapper.writeValueAsString(node)
+    }
+
+    /** One API row of the `endpoints` arm, its six members in order; a null current number is written as null. */
+    private fun endpointRow(
+        arm: com.fasterxml.jackson.databind.node.ArrayNode,
+        row: EndpointRow,
+    ) {
+        val written =
+            arm
+                .addObject()
+                .put("path", row.path)
+                .put("method", row.method)
+                .put("newest_version", row.version)
+                .put("newest_hash", row.hash)
+                .put("pointer", row.pointer)
+        row.currentVersion?.let { written.put("current_version", it) } ?: written.putNull("current_version")
     }
 
     /**
