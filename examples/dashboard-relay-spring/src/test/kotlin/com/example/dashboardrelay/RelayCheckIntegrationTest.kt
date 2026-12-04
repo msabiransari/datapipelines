@@ -75,8 +75,8 @@ class RelayCheckIntegrationTest {
                     "round-a",
                     listOf(
                         "--relay", "http://127.0.0.1:$port", "--stand-in-port", "$standInPort",
-                        "--sign-in-header", "X-Example-User: person-1", "--second-sign-in-header", "X-Example-User: person-2",
-                        "--log", log.toString(), "--origin", ORIGIN, "--expect-client-files", "--slow", "--observations", obs.toString(), "--relay-build", build,
+                        "--sign-in-header", "X-Example-User: person-1", "--log", log.toString(), "--origin", ORIGIN,
+                        "--expect-client-files", "--slow", "--observations", obs.toString(), "--relay-build", build,
                         "--stand-in-tls-cert", trusted.cert.toString(), "--stand-in-tls-key", trusted.key.toString(),
                         "--stand-in-tls-untrusted-cert", untrusted.cert.toString(),
                         "--stand-in-tls-untrusted-key", untrusted.key.toString(), "--json",

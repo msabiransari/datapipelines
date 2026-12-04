@@ -18,23 +18,9 @@ object RelayCheckJudge {
     /** R16 "at once": the relay closed the upstream within the tool's first bound, as a stack told of the departure does. */
     const val AT_ONCE = "at once"
 
-    /**
-     * The subchecks round A requires to PASS by name: TLS, the departure, the stream's backpressure and the files' pause,
-     * and (#1124) the end user's id: never the browser's, from the sign-in on all four routes, one per person.
-     */
+    /** The subchecks round A requires to PASS by name: TLS, the departure, the stream's backpressure and the files' pause. */
     val ROUND_A_PASS =
-        listOf(
-            "R7.end-user-forged",
-            "R7.end-user-sign-in",
-            "R7.end-user-distinct",
-            "R9.tls",
-            "R16",
-            "R18.backpressure",
-            "R18.ordered-completion",
-            "R18.retained",
-            "R18.release",
-            "S5.pause-resume",
-        )
+        listOf("R9.tls", "R16", "R18.backpressure", "R18.ordered-completion", "R18.retained", "R18.release", "S5.pause-resume")
 
     /** One subcheck of the report: its id, status and text. */
     class Subcheck(

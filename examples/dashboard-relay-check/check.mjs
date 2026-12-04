@@ -7,7 +7,8 @@
 // unchanged, the request header set, timings, disconnect, backpressure, the error envelope, the
 // log line, and the client's public files. Rejection and access control (R2, R3, R4, R5) are the
 // fixture regression suite's job, not this CLI's — by the owner's amendment this tool never
-// probes a caller-supplied URL with a rejection.
+// probes a caller-supplied URL with a rejection. The end user's id (DP-End-User-Id, #1124) is
+// fixture-owned the same way: the tool sends none and judges none, and prints R7.end-user MANUAL.
 //
 // Usage (see README.md for the full grammar):
 //   node check.mjs --print-setup
@@ -137,11 +138,6 @@ const ID = {
 const STATUS_IDS = [ID.s400, ID.s403, ID.s404, ID.s409, ID.s429, ID.s500];
 const FAKE_KEY = "relay-check-fake-key";
 const MARKER = "relay-check-quiet-marker-7f3a";
-// #1124: the DP-End-User-Id value the tool sends as a browser would. Fresh per run, so a relay
-// that forwards the browser's header (or copies it from the body) is caught by its exact value.
-const FORGED_END_USER = `relay-check-forged-end-user-${crypto.randomBytes(6).toString("hex")}`;
-// The relay's own end user's id: 1 to 256 visible ASCII characters (docs/dashboard-relay.md §3.10).
-const END_USER_FORM = /^[\x21-\x7e]{1,256}$/;
 
 // The deterministic byte pattern (duplicated from stand-in.mjs).
 const CHUNK = 64 * 1024;
@@ -933,7 +929,6 @@ async function main() {
     { key: "R1-routes", rules: ["R1", "R6", "R12", "R15", "H3"], deps: [] },
     { key: "mainStream", rules: ["R1", "R12", "R13", "R15", "H3"], deps: [] },
     { key: "R7-rich", rules: ["R7"], deps: [] },
-    { key: "R7-end-user", rules: ["R7"], deps: [] },
     { key: "R8-bodies", rules: ["R8"], deps: [] },
     { key: "R11-statuses", rules: ["R11", "R12", "R15", "R20", "H3"], deps: [] },
     { key: "R9R10", rules: ["R9", "R10", "R21"], deps: [] },
@@ -1037,7 +1032,6 @@ async function main() {
     forwarded: "for=10.0.0.1",
     referer: OPT.origin ? `${OPT.origin}/dashboard` : "http://relay-check.invalid/dashboard",
     origin: OPT.origin || "http://relay-check.invalid",
-    "dp-end-user-id": FORGED_END_USER,
     "dp-nonsense": "browser-supplied-nonsense",
     ...(antiForgery ? { [antiForgery.name]: antiForgery.value } : {}),
   };
@@ -1048,36 +1042,6 @@ async function main() {
     remember(rich, { context: "R7.rich" });
   }
   // The closed-set check itself runs at the end, over every API record of this run (r7Check below).
-
-  // ============================================================================ R7 — the end user's id (#1124)
-  // Each sign-in drives all four routes while ALSO sending, as a browser would, a forged
-  // DP-End-User-Id header and the same forged value in the body. The stand-in records what
-  // arrived: the relay must send its own id for that sign-in — the same on every route, of the
-  // contract's form — and never the browser's. The judgment is in the passive block below
-  // (R7.end-user-*), so the forged value is also looked for over every record of the run.
-  const endUserSeen = []; // { label, route, status, value } — value undefined when the header never arrived
-  if (RUNS.has("R7-end-user")) {
-    const forged = { "dp-end-user-id": FORGED_END_USER };
-    const forgedBody = (extra) => Buffer.from(JSON.stringify({ ...extra, end_user_id: FORGED_END_USER }));
-    for (const { label, identity } of identities) {
-      if (!identity && !OPT.signInCookie) continue; // nobody is signed in: nothing to send an id for
-      const steps = [
-        ["config", ID.main, { method: "GET" }],
-        ["parameters", ID.main, { body: forgedBody({ selection: { region: "north" } }) }],
-        ["abort", ID.main, { method: "POST", refresh: crypto.randomUUID() }],
-        ["visualizations", ID.end, { body: forgedBody({}) }],
-      ];
-      for (const [route, id, extra] of steps) {
-        await pollRecords();
-        const before = (await recordsFor(id)).length;
-        const answer = await apiRequest(route, id, { identity, headers: forged, ...extra, timeoutMs: T.answerMs + T.late + 5000 });
-        await pollRecords();
-        const mine = await recordsFor(id);
-        const rec = mine.length > before ? mine.at(-1) : null;
-        endUserSeen.push({ label, route, status: answer.status, arrived: !!rec, value: rec ? rec.headers["dp-end-user-id"] : undefined });
-      }
-    }
-  }
 
   // ============================================================================ R8 — the body, byte for byte
   const atLimit = Buffer.alloc(262144, 0x61);
@@ -1950,57 +1914,7 @@ async function main() {
         if (r.method === "POST" && r.headers["content-type"] !== "application/json") r7bad.push(`${r.path}: content-type ${r.headers["content-type"]}`);
       }
       sub("R7", "R7.closed-set", r7bad.length === 0 ? "PASS" : "FAIL",
-        r7bad.length === 0 ? `${seenRecords.filter((r) => r.path.startsWith("/api/")).length} upstream requests carried exactly DP-API-Key, Accept, Content-Type, Accept-Encoding: identity, DP-Correlation-Id (fresh each time) and the transport framing; DP-End-User-Id where the relay set it (judged in R7.end-user-*); nothing the browser sent traveled` : r7bad.slice(0, 8).join("; ") + (r7bad.length > 8 ? ` (+${r7bad.length - 8} more)` : ""));
-    }
-
-    // R7, #1124: the end user's id. The forged value must reach the stand-in nowhere — no header
-    // and no path of any record — over every API record of the run (the rich exchange sent it
-    // too). Each sign-in's id must arrive on all four routes, identical, of the contract's form;
-    // two sign-ins must give two ids (a constant, or the key, would pass the first half alone).
-    if (!RUNS.has("R7-end-user")) {
-      for (const id of ["R7.end-user-forged", "R7.end-user-sign-in", "R7.end-user-distinct"]) {
-        sub("R7", id, "SKIP", "the end user's exchange was scoped out of this run");
-      }
-    } else {
-      const leaks = seenRecords.filter((r) => r.path.startsWith("/api/")
-        && (r.path.includes(FORGED_END_USER) || Object.values(r.headers).some((v) => String(v).includes(FORGED_END_USER))));
-      sub("R7", "R7.end-user-forged", leaks.length === 0 ? "PASS" : "FAIL",
-        leaks.length === 0
-          ? `the browser's DP-End-User-Id (a fresh marker, also in the bodies) reached the stand-in in no header of ${seenRecords.filter((r) => r.path.startsWith("/api/")).length} upstream requests`
-          : `the browser's DP-End-User-Id marker traveled upstream on ${leaks.length} request(s), e.g. ${leaks[0].path} — the relay must send its own id from its sign-in, never the browser's header or body`);
-      const byLabel = new Map();
-      for (const e of endUserSeen) byLabel.set(e.label, [...(byLabel.get(e.label) || []), e]);
-      if (byLabel.size === 0) {
-        sub("R7", "R7.end-user-sign-in", "SKIP", "no sign-in given: there is no person, so no end user's id to judge — run with --sign-in-header");
-        sub("R7", "R7.end-user-distinct", "SKIP", "no sign-in given — run with --sign-in-header and --second-sign-in-header");
-      } else {
-        const bad = [];
-        const ids = [];
-        for (const [label, list] of byLabel) {
-          for (const e of list) {
-            if (!e.arrived) bad.push(`${label}: ${e.route} answered ${e.status} and never reached the stand-in`);
-            else if (e.value === undefined) bad.push(`${label}: ${e.route} arrived with no DP-End-User-Id`);
-            else if (e.value.includes(FORGED_END_USER)) bad.push(`${label}: ${e.route} carried the browser's DP-End-User-Id, not the relay's own`);
-            else if (!END_USER_FORM.test(e.value)) bad.push(`${label}: ${e.route} carried a DP-End-User-Id outside 1 to 256 visible ASCII characters`);
-          }
-          const values = new Set(list.filter((e) => e.value !== undefined).map((e) => e.value));
-          if (values.size > 1) bad.push(`${label}: the four routes carried ${values.size} different ids`);
-          ids.push({ label, value: values.size === 1 ? [...values][0] : undefined });
-        }
-        sub("R7", "R7.end-user-sign-in", bad.length === 0 ? "PASS" : "FAIL",
-          bad.length === 0
-            ? `each sign-in (${ids.length}) sent one DP-End-User-Id on all four routes, of the contract's form, while the browser sent a different one`
-            : bad.slice(0, 6).join("; ") + (bad.length > 6 ? ` (+${bad.length - 6} more)` : ""));
-        if (ids.length < 2) {
-          sub("R7", "R7.end-user-distinct", "SKIP", "one sign-in given: two people are needed to show the id follows the person — run with --second-sign-in-header naming a different test person");
-        } else {
-          const distinct = ids.every((i) => i.value !== undefined) && new Set(ids.map((i) => i.value)).size === ids.length;
-          sub("R7", "R7.end-user-distinct", distinct ? "PASS" : "FAIL",
-            distinct
-              ? "the two sign-ins sent two different ids: the id follows the person signed in"
-              : "the two sign-ins did not send two different ids — the relay must send each signed-in person's own id (from its sign-in record), never one fixed value");
-        }
-      }
+        r7bad.length === 0 ? `${seenRecords.filter((r) => r.path.startsWith("/api/")).length} upstream requests carried exactly DP-API-Key, Accept, Content-Type, Accept-Encoding: identity, DP-Correlation-Id (fresh each time) and the transport framing; a relay may also send DP-End-User-Id, and this tool does not check where its value comes from (R7.end-user); nothing the browser sent traveled` : r7bad.slice(0, 8).join("; ") + (r7bad.length > 8 ? ` (+${r7bad.length - 8} more)` : ""));
     }
 
     // R12: three pass, three set, nothing else. Pass-headers needs all three evidence families
@@ -2163,6 +2077,8 @@ async function main() {
   sub("R4", "R4", "MANUAL", "who may open which dashboard: the relay decides by the host's own rules (a refusal is the same 404 as an unknown id, no upstream call) — the host's wiring is a person's check");
   sub("R5", "R5", "MANUAL", "when sign-in rides a cookie, every POST carries the host's usual protection against forged cross-site requests — the host's own behavior");
   sub("R22", "R22", "MANUAL", "a sign-in that ends while a stream is open does not cut the stream (it ends by itself within the refresh limit); the next request is answered by R3 — the fixture holds this");
+  // #1124: the end user's id is fixture-owned too — the tool sends none and judges none (the owner's amendment to #1121).
+  sub("R7", "R7.end-user", "MANUAL", "on every one of the four routes the relay sends the signed-in person's own id, taken from its own sign-in record — never anything the browser sent, and none when nobody is signed in; this tool sends no end user's id and did not check this — each relay's own tests do: for the Node example modules/web/src/test/js/dashboard-proxy.test.mjs, for the Spring example examples/dashboard-relay-spring/src/test/kotlin/com/example/dashboardrelay/EndUserIdentityTest.kt; for another relay, that relay's own tests or a person");
 
   // The manifest's schedule is a contract: every case it declares was exercised this run. A
   // scoped or interrupted run leaves a case unfulfilled, and the report says so instead of
@@ -2893,7 +2809,6 @@ function mandatoryIds() {
   const ids = [
     ["R1", "R1.config"], ["R1", "R1.parameters"], ["R1", "R1.abort"], ["R1", "R1.visualizations"],
     ["R6", "R6.headers"], ["R6", "R6.bodies"], ["R7", "R7.closed-set"],
-    ["R7", "R7.end-user-forged"], ["R7", "R7.end-user-sign-in"], ["R7", "R7.end-user-distinct"],
     ["R8", "R8.at-limit-declared"], ["R8", "R8.at-limit-chunked"],
     ["R9", "R9.redirect"], ["R9", "R9.no-headers"], ["R9", "R9.port-closed"],
     ["R10", "R10.non-stream-total"], ["R10", "R10.stream-idle"], ["R10", "R10.idle-reset"],
@@ -3100,10 +3015,10 @@ is R18.retained, R18.release and S5.pause-resume, and the run reports any case t
 
 4. Run the check:
      node examples/dashboard-relay-check/check.mjs --relay http://127.0.0.1:8080 \\
-         [--base-path /your/base] --sign-in-header 'X-Example-User: person-1' \\
-         --second-sign-in-header 'X-Example-User: person-2' [--log your-relay.log] \\
+         [--base-path /your/base] --sign-in-header 'X-Example-User: person-1' [--log your-relay.log] \\
          [--origin https://your-page.example] [--slow] [--json]
-   (two different test people: R7 checks the end user's id your relay sends follows the person)
+   (the end user's id your relay sends is not checked here: R7.end-user is MANUAL — your relay's
+   own tests hold it; see the README's section on the end user's id)
 
 5. Three subchecks are invisible from the browser side and need more than the run above:
    - the relay's TLS handshake and dial timer upstream (R9.tls, R9.connect-timer): run the check
