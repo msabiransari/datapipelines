@@ -167,15 +167,19 @@ class ApiKeysAdminController(
      *
      * #1137 — and each GET node's "Allow namespace writes" box (auth.md §7.7): `bindingsOffered` names every GET node
      * the form rendered (the picker plus the key's retained paths), `namespaceWritesOffered` the nodes whose box was
-     * editable and `namespaceWrites` the ticked ones. [ApiKeyForm.planAssociations] turns the post into writes against
-     * the rows read here; [EndpointKeyService.applyAssociations] validates all of them before the first write and runs
-     * them through the REST surface's own verbs and audit events. The whole save is ONE transaction — the REST bind
-     * route's own boundary — so a refusal leaves every row and every audit row as it was.
+     * editable and `namespaceWrites` the ticked ones. Beside them the form posts what the server DREW checked —
+     * `bindingsDrawn`, `namespaceWritesDrawn`, `grantsDrawn` — so a box writes only when the administrator changed it:
+     * one whose drawn and submitted values are equal writes nothing, and a change made elsewhere after the page was
+     * drawn is kept. The drawn fields only choose WHICH permitted change a save makes; every check stays the service's.
+     * [ApiKeyForm.planAssociations] turns the post into writes against the rows read here, inside the transaction;
+     * [EndpointKeyService.applyAssociations] validates all of them before the first write and runs them through the REST
+     * surface's own verbs and audit events. The whole save is ONE transaction — the REST bind route's own boundary — so a
+     * refusal leaves every row and every audit row as it was, and the page then redraws the rows from the server.
      */
     @PostMapping("/partials/api-keys/{keyId}/bindings")
     @RequiredScope(Permission.API_KEY_BIND)
     @Transactional("metadataTransactionManager")
-    @Suppress("LongParameterList") // the form's three pairs of sets (offered + chosen) and the key
+    @Suppress("LongParameterList") // the form's three triples of sets (offered, drawn, chosen) and the key
     fun associate(
         @PathVariable keyId: String,
         @RequestParam("bindings", required = false) selected: List<String>?,
@@ -184,6 +188,9 @@ class ApiKeysAdminController(
         @RequestParam("bindingsOffered", required = false) bindingsOffered: List<String>?,
         @RequestParam("namespaceWritesOffered", required = false) namespaceWritesOffered: List<String>?,
         @RequestParam("namespaceWrites", required = false) namespaceWrites: List<String>?,
+        @RequestParam("bindingsDrawn", required = false) bindingsDrawn: List<String>?,
+        @RequestParam("namespaceWritesDrawn", required = false) namespaceWritesDrawn: List<String>?,
+        @RequestParam("grantsDrawn", required = false) grantsDrawn: List<String>?,
         model: Model,
     ): String {
         val principal = requirePrincipal()
@@ -197,6 +204,9 @@ class ApiKeysAdminController(
                 markers = postedPaths(namespaceWrites),
                 grants = grants.orEmpty().map(ApiKeyForm::parseGrant).toSet(),
                 grantsOffered = offered.orEmpty().map(ApiKeyForm::parseGrant).toSet(),
+                drawn = postedPaths(bindingsDrawn),
+                markersDrawn = postedPaths(namespaceWritesDrawn),
+                grantsDrawn = grantsDrawn.orEmpty().map(ApiKeyForm::parseGrant).toSet(),
             )
         val changes = ApiKeyForm.planAssociations(form, pickerNodes(principal), bindings.findByKey(key.id))
         endpointKeys.applyAssociations(principal, key.id, changes)

@@ -540,8 +540,16 @@ class ApiKeysAdminControllerTest {
         verify(exactly = 0) { bindingRepository.insert(match { it.pathPrefix == "/nyc" }) }
         verify(exactly = 0) { bindingRepository.delete(any(), any(), any(), any()) }
 
-        // The current form OFFERS /old (bindingsOffered) — unticking it there is the explicit removal.
-        associate("dpk_abc123", listOf("/nyc"), null, null, bindingsOffered = listOf("/", "/nyc", "/lending", "/old"))
+        // The current form OFFERS /old (bindingsOffered) and drew it ticked (bindingsDrawn) — unticking it there is the
+        // explicit removal.
+        associate(
+            "dpk_abc123",
+            listOf("/nyc"),
+            null,
+            null,
+            bindingsOffered = listOf("/", "/nyc", "/lending", "/old"),
+            bindingsDrawn = listOf("/nyc", "/old"),
+        )
 
         verify(exactly = 1) { bindingRepository.delete("/old", "dpk_abc123", workspaceId) }
         verify(exactly = 0) { bindingRepository.delete("/nyc", any(), any(), any()) }
@@ -729,7 +737,10 @@ class ApiKeysAdminControllerTest {
         refused.code shouldBe PipelineErrorCodes.Endpoint.NOT_FOUND
     }
 
-    /** The association partial as the pre-#1137 tests post it: no namespace-writes fields; [bindingsOffered] when named. */
+    /**
+     * The association partial as the pre-#1137 tests post it: no namespace-writes fields; [bindingsOffered] and the nodes
+     * the form drew ticked ([bindingsDrawn]) when named.
+     */
     private fun associate(
         keyId: String,
         selected: List<String>?,
@@ -737,7 +748,8 @@ class ApiKeysAdminControllerTest {
         offered: List<String>?,
         model: ExtendedModelMap = ExtendedModelMap(),
         bindingsOffered: List<String>? = null,
-    ): String = controller.associate(keyId, selected, grants, offered, bindingsOffered, null, null, model)
+        bindingsDrawn: List<String>? = null,
+    ): String = controller.associate(keyId, selected, grants, offered, bindingsOffered, null, null, bindingsDrawn, null, null, model)
 
     private fun engine(): SpringTemplateEngine =
         SpringTemplateEngine().apply {
@@ -962,6 +974,91 @@ class ApiKeysNamespaceWritesControllerTest {
     }
 
     @Test
+    fun `stale - writes allowed elsewhere after the drawing survive an unrelated save, and the redraw shows them`() {
+        // The editor drew /nyc bound and unmarked; since then the marker was set elsewhere. The save ticks /lending only.
+        stored(get("/nyc", marked = true))
+
+        val doc =
+            rendered(
+                save(
+                    selected = listOf("/nyc", "/lending"),
+                    markersOffered = PICKER,
+                    drawn = listOf("/nyc"),
+                    markersDrawn = emptyList(),
+                ),
+            )
+
+        verify(exactly = 0) { bindingRepository.setNamespaceWrites(any(), any(), any(), any(), any()) }
+        verify(exactly = 0) { bindingRepository.delete(any(), any(), any(), any()) }
+        audit.count(NAMESPACE_EVENT) shouldBe 0
+        verify(exactly = 1) { bindingRepository.insert(match { it.pathPrefix == "/lending" && it.method == EndpointMethod.GET }) }
+        audit.count(BOUND_EVENT) shouldBe 1
+        doc.select("input[name=namespaceWrites][value=/nyc][checked]").size shouldBe 1
+        doc.select("input[name=namespaceWritesDrawn][value=/nyc]").size shouldBe 1
+    }
+
+    @Test
+    fun `stale - writes cleared elsewhere after the drawing are not restored by an unrelated save, and the redraw shows them clear`() {
+        // The editor drew /nyc bound and marked; since then the marker was cleared elsewhere. The save ticks /lending only.
+        stored(get("/nyc"))
+
+        val doc =
+            rendered(
+                save(
+                    selected = listOf("/nyc", "/lending"),
+                    markersOffered = PICKER,
+                    markers = listOf("/nyc"),
+                    drawn = listOf("/nyc"),
+                    markersDrawn = listOf("/nyc"),
+                ),
+            )
+
+        verify(exactly = 0) { bindingRepository.setNamespaceWrites(any(), any(), any(), any(), any()) }
+        verify(exactly = 0) { bindingRepository.delete(any(), any(), any(), any()) }
+        audit.count(NAMESPACE_EVENT) shouldBe 0
+        verify(exactly = 1) { bindingRepository.insert(match { it.pathPrefix == "/lending" && it.method == EndpointMethod.GET }) }
+        audit.count(BOUND_EVENT) shouldBe 1
+        doc.select("input[name=namespaceWrites][value=/nyc][checked]").size shouldBe 0
+        doc.select("input[name=namespaceWritesDrawn][value=/nyc]").size shouldBe 0
+    }
+
+    @Test
+    fun `stale - a node bound and marked elsewhere after the drawing is not removed by an unrelated save`() {
+        // The editor drew /nyc unbound; since then it was bound and marked elsewhere. The save ticks /lending only.
+        stored(get("/nyc", marked = true))
+
+        val doc = rendered(save(selected = listOf("/lending"), markersOffered = PICKER, drawn = emptyList(), markersDrawn = emptyList()))
+
+        verify(exactly = 0) { bindingRepository.delete(any(), any(), any(), any()) }
+        verify(exactly = 0) { bindingRepository.setNamespaceWrites(any(), any(), any(), any(), any()) }
+        audit.count(NAMESPACE_EVENT) shouldBe 0
+        audit.count(UNBOUND_EVENT) shouldBe 0
+        verify(exactly = 1) { bindingRepository.insert(match { it.pathPrefix == "/lending" && it.method == EndpointMethod.GET }) }
+        audit.count(BOUND_EVENT) shouldBe 1
+        doc.select("input[name=bindings][value=/nyc][checked]").size shouldBe 1
+        doc.select("input[name=namespaceWrites][value=/nyc][checked]").size shouldBe 1
+    }
+
+    @Test
+    fun `a forged drawn field that claims a box was unchecked is refused exactly as a forged tick is`() {
+        // Security (#1137 r2): the drawn fields choose WHICH permitted change a save makes and never skip a check. A post
+        // claiming /nyc's box was drawn unchecked and is now checked is an enable — refused on the managed key and with
+        // authoring off, nothing written.
+        stored(get("/nyc"))
+        val managed = controller(managed = { id, ws -> id == KEY && ws == workspaceId })
+        val forged = { c: ApiKeysAdminController ->
+            save(c, selected = listOf("/nyc"), markersOffered = listOf("/nyc"), markers = listOf("/nyc"), markersDrawn = emptyList())
+        }
+
+        shouldThrow<DatapipelinesException> { forged(managed) }.code shouldBe PipelineErrorCodes.Endpoint.KEY_KIND_REFUSED
+        shouldThrow<DatapipelinesException> { forged(controller(authoring = false)) }.code shouldBe
+            PipelineErrorCodes.Endpoint.AUTHORING_DISABLED
+        verify(exactly = 0) { bindingRepository.setNamespaceWrites(any(), any(), any(), any(), any()) }
+        verify(exactly = 0) { bindingRepository.insert(any()) }
+        audit.events shouldBe emptyList()
+    }
+
+    @Test
     fun `the managed demo key is refused an enable from the page, and its box is drawn disabled with the reason`() {
         stored(get("/nyc"))
         val managed = controller(managed = { id, ws -> id == KEY && ws == workspaceId })
@@ -1017,7 +1114,19 @@ class ApiKeysNamespaceWritesControllerTest {
         listOf("dpk_foreign", "dpk_mcp").forEach { id ->
             val refused =
                 shouldThrow<DatapipelinesException> {
-                    controller().associate(id, listOf("/nyc"), null, null, PICKER, listOf("/nyc"), listOf("/nyc"), ExtendedModelMap())
+                    controller().associate(
+                        id,
+                        listOf("/nyc"),
+                        null,
+                        null,
+                        PICKER,
+                        listOf("/nyc"),
+                        listOf("/nyc"),
+                        null,
+                        null,
+                        null,
+                        ExtendedModelMap(),
+                    )
                 }
             refused.code shouldBe PipelineErrorCodes.Endpoint.NOT_FOUND
         }
@@ -1044,18 +1153,38 @@ class ApiKeysNamespaceWritesControllerTest {
         mockk(),
     )
 
-    /** One save of the bindings partial as the #1137 form posts it ([offered] null: a form drawn before #1137). */
+    /**
+     * One save of the bindings partial as the #1137 form posts it ([offered] null: a form drawn before #1137). The drawn
+     * fields default to what the server draws for the [stored] rows — the GET nodes bound ([drawn]) and the markers set
+     * ([markersDrawn]) — so a case posts what its form drew; a stale case passes the earlier drawing explicitly.
+     */
     private fun save(
         controller: ApiKeysAdminController = controller(),
         selected: List<String>,
         offered: List<String>? = PICKER,
         markersOffered: List<String> = emptyList(),
         markers: List<String> = emptyList(),
+        drawn: List<String> = storedRows.filter { it.method == EndpointMethod.GET }.map { it.pathPrefix },
+        markersDrawn: List<String> = storedRows.filter { it.allowNamespaceWrites }.map { it.pathPrefix },
     ): ExtendedModelMap {
         val model = ExtendedModelMap()
-        controller.associate(KEY, selected, null, null, offered, markersOffered, markers, model) shouldBe "partials/api-keys-rows"
+        controller.associate(
+            KEY,
+            selected,
+            null,
+            null,
+            offered,
+            markersOffered,
+            markers,
+            drawn,
+            markersDrawn,
+            null,
+            model,
+        ) shouldBe "partials/api-keys-rows"
         return model
     }
+
+    private var storedRows: List<EndpointKeyBinding> = emptyList()
 
     /** The key's stored rows, and the page reads every save's redraw needs. */
     private fun stored(vararg rows: EndpointKeyBinding) {
@@ -1068,6 +1197,7 @@ class ApiKeysNamespaceWritesControllerTest {
         every { apiKeyRepository.findById(KEY) } returns key(KEY)
         every { apiKeyRepository.findByWorkspace(workspaceId) } returns listOf(key(KEY))
         every { userRepository.findById(any()) } returns null
+        storedRows = rows.toList()
         every { bindingRepository.findByKey(KEY) } returns rows.toList()
         every { bindingRepository.setNamespaceWrites(any(), any(), any(), any(), any()) } answers {
             EndpointKeyBindingRepository.NamespaceWritesState(allow = arg(4), bound = true, created = false)

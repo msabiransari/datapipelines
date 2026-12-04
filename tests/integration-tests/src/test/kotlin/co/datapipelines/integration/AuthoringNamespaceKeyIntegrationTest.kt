@@ -737,6 +737,10 @@ class AuthoringNamespaceKeyIntegrationTest {
         // nothing of it is applied. The bind is the write the service would apply BEFORE reaching the refused enable, so
         // this case fails if the save is not validated whole and is not one transaction.
         val drawn = submitted(editor(ui, receiverPort))
+        withClue("the posts carry the drawn state (#1137 r2), so the bind and the unbind below are real changes") {
+            drawn shouldContain ("bindingsDrawn" to "/")
+            drawn shouldContain ("bindingsDrawn" to PARENT)
+        }
         val spare = drawn.filter { it.first == "bindingsOffered" }.map { it.second }.first { ("bindings" to it) !in drawn }
         val forged = drawn.without("bindings", "/").with("bindings", spare).with("namespaceWritesOffered", PARENT)
         val compound = save(ui, forged.with("namespaceWrites", PARENT), receiverPort)
@@ -802,6 +806,55 @@ class AuthoringNamespaceKeyIntegrationTest {
         hits("deactivated") shouldBe 0
         mutate(dev, "POST", "$ORDERS?tag=reactivated", "reactivated-1").statusCode() shouldBe 200
         hits("reactivated") shouldBe 1
+    }
+
+    @Test
+    @Order(41)
+    fun `a stale Keys page save neither withdraws nor restores the opt-in changed elsewhere since the drawing`() {
+        // An unrelated node: offered, not bound, and not at or under PARENT (a binding there would shadow its opt-in).
+        fun unrelated(form: List<Pair<String, String>>) =
+            form
+                .filter { it.first == "bindingsOffered" }
+                .map { it.second }
+                .first { ("bindings" to it) !in form && !it.startsWith(PARENT) }
+
+        // 1. Drawn with PARENT bound and unmarked; the opt-in is then set over REST; the old drawing is saved with one
+        //    unrelated tick. The newer opt-in stays, the save writes no marker event, and a fresh child call is admitted.
+        val unmarkedDrawing = submitted(editor(ui))
+        withClue("drawn bound and unmarked") {
+            unmarkedDrawing shouldContain ("bindingsDrawn" to PARENT)
+            (("namespaceWritesDrawn" to PARENT) in unmarkedDrawing) shouldBe false
+        }
+        val spare = unrelated(unmarkedDrawing)
+        allow(ui, PARENT, true).statusCode() shouldBe 201
+        val afterAllow = auditCount(ui)
+        val kept = save(ui, unmarkedDrawing.with("bindings", spare))
+        withClue(kept.asString()) { kept.statusCode() shouldBe 200 }
+        withClue("rows after the stale save") { markedAt(ui, PARENT) shouldBe true }
+        withClue("marker audit count unchanged by the stale save") { auditCount(ui) shouldBe afterAllow }
+        val admitted = mutate(ui, "POST", "$PARENT/again?tag=ui-stale-kept", "ui-stale-kept-1")
+        withClue("fresh child call after the stale save: ${admitted.asString()}") { admitted.statusCode() shouldBe 200 }
+        hits("ui-stale-kept") shouldBe 1
+
+        // 2. Drawn with PARENT bound and marked; the opt-in is then cleared over REST; the old drawing is saved with one
+        //    unrelated change (the spare node unticked). The withdrawal stays and a fresh child call is refused.
+        val markedDrawing = submitted(editor(ui))
+        withClue("drawn bound and marked") { markedDrawing shouldContain ("namespaceWritesDrawn" to PARENT) }
+        allow(ui, PARENT, false).statusCode() shouldBe 201
+        val afterClear = auditCount(ui)
+        val notRestored = save(ui, markedDrawing.without("bindings", spare))
+        withClue(notRestored.asString()) { notRestored.statusCode() shouldBe 200 }
+        withClue("rows after the stale save") {
+            markedAt(ui, PARENT) shouldBe false
+            bindingRows(ui).none { it.startsWith("GET $spare ") } shouldBe true
+        }
+        withClue("marker audit count unchanged by the stale save") { auditCount(ui) shouldBe afterClear }
+        val refused = mutate(ui, "POST", "$PARENT/again?tag=ui-stale-cleared", "ui-stale-cleared-1")
+        withClue("fresh child call after the stale save: ${refused.asString()}") {
+            refused.statusCode() shouldBe 405
+            allowOf(refused) shouldBe setOf("GET")
+        }
+        hits("ui-stale-cleared") shouldBe 0
     }
 
     // ---------------------------------------------------------------------------------- helpers

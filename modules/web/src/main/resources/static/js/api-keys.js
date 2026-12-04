@@ -92,6 +92,26 @@
     initKeyForm();
   }
 
+  // #1137: redraw the key table's rows from the server (the page's own GET, only its
+  // #keys-table-body rows swapped in) and re-open the editor whose form posts to [postUrl].
+  function redrawKeyRows(postUrl) {
+    if (!window.htmx || !document.getElementById("keys-table-body")) return;
+    window.htmx.ajax("GET", "/api-keys", {
+      target: "#keys-table-body",
+      swap: "innerHTML ignoreTitle:true",
+      select: "#keys-table-body > tr",
+    }).then(function () {
+      if (!postUrl) return;
+      var forms = document.querySelectorAll("#keys-table-body .app-assoc-form");
+      for (var i = 0; i < forms.length; i++) {
+        if (forms[i].getAttribute("hx-post") === postUrl) {
+          var details = forms[i].closest("details");
+          if (details) details.open = true;
+        }
+      }
+    }, function () { /* the reset above is the floor when the re-read fails */ });
+  }
+
   if (!window.__dpApiKeysArmed) {
     window.__dpApiKeysArmed = true;
     document.body.addEventListener("click", function (evt) {
@@ -122,12 +142,20 @@
       }
     });
     // #1137: a refused save is a toast (UiExceptionHandler), and htmx swaps nothing into the
-    // table — so the form would keep showing the unsaved ticks as if they were stored. Reset it to
-    // the state the server rendered (each box's `checked` attribute is the persisted state).
+    // table — so the form would keep showing the unsaved ticks as if they were stored, and the
+    // HTML it was drawn with may be older than what is stored now (a change made elsewhere).
+    // So the key table's rows are read again from the server and drawn again: a same-origin GET
+    // of the page this caller already holds (it renders #keys-table-body), no form data, no write.
+    // Every box and every drawn field is then the state stored at that moment, and the editor
+    // that was open is opened again. Both association forms (endpoint and dashboard folders)
+    // share .app-assoc-form and take this path. The form is reset FIRST: if the re-read itself
+    // fails, the form still shows its drawn state, never an unsaved tick as stored.
     document.body.addEventListener("htmx:responseError", function (evt) {
       var elt = evt.detail && evt.detail.elt;
       var form = elt && elt.closest && elt.closest(".app-assoc-form");
-      if (form) form.reset();
+      if (!form) return;
+      form.reset();
+      redrawKeyRows(form.getAttribute("hx-post"));
     });
   }
 })();

@@ -189,6 +189,47 @@ class ApiKeysPageRenderTest {
         box.attr("aria-describedby").split(' ').size shouldBe 2
     }
 
+    /**
+     * #1137 round 2 — every box the form draws CHECKED carries its drawn field with the same value, and no unchecked box
+     * has one: the save tells a changed box from a replayed one by these fields alone. Counted per kind, with a floor of
+     * one checked and one unchecked box each, so the case cannot pass on an empty form.
+     */
+    @Test
+    fun `drawn fields match the boxes - every checked box of the three kinds has its drawn field, no unchecked box has one`() {
+        val nodes =
+            ApiKeyForm.associationNodes(
+                ApiKeyForm.bindingNodes(listOf("/nyc/v1/revenue", "/lending/v1/summary")),
+                listOf(binding("/nyc", marked = true), binding("/lending", marked = false), binding("/old", marked = true)),
+                mapOf("/old" to co.datapipelines.application.endpoints.EndpointKeyService.NamespaceWritesBlock.NO_PUBLISHED_ROUTE),
+            )
+        val held = "POST /nyc/v1/revenue"
+        val html =
+            render {
+                setVariable("methodRoutes", listOf(held, "DELETE /lending/v1/summary"))
+                setVariable(
+                    "keys",
+                    listOf(row(boundPaths = listOf("/nyc", "/lending", "/old", held), associationNodes = nodes)),
+                )
+            }
+        val form =
+            org.jsoup.Jsoup
+                .parse(html)
+                .selectFirst("form.app-assoc-form")!!
+
+        listOf("bindings" to "bindingsDrawn", "namespaceWrites" to "namespaceWritesDrawn", "grants" to "grantsDrawn")
+            .forEach { (box, drawnField) ->
+                val checked = form.select("input[type=checkbox][name=$box][checked]").eachAttr("value")
+                val unchecked = form.select("input[type=checkbox][name=$box]:not([checked])").eachAttr("value")
+                val drawn = form.select("input[type=hidden][name=$drawnField]").eachAttr("value")
+                withClue("$box: checked $checked, unchecked $unchecked, $drawnField $drawn") {
+                    (checked.size >= 1) shouldBe true
+                    (unchecked.size >= 1) shouldBe true
+                    drawn shouldBe checked
+                    drawn.filter { it in unchecked } shouldBe emptyList()
+                }
+            }
+    }
+
     @Test
     fun `a key whose editor the page did not build draws no namespace-writes box`() {
         val html = render { setVariable("keys", listOf(row(boundPaths = listOf("/nyc")))) }
