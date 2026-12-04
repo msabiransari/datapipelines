@@ -8,6 +8,7 @@ import co.datapipelines.auth.WorkspaceContext
 import co.datapipelines.dependencies.FamilyKey
 import co.datapipelines.pipeline.PipelineErrorCodes
 import co.datapipelines.pipeline.PipelineJson
+import co.datapipelines.pipeline.release.StoredReleaseRow
 import co.datapipelines.web.api.ApiException
 import co.datapipelines.web.requestlimits.StrictRequestBodies
 import com.fasterxml.jackson.annotation.JsonIgnore
@@ -611,6 +612,21 @@ class PromotionWireVersionsTest {
         val isMethodEntry: Boolean get() = method != null && method != "GET"
     }
 
+    // ---- #792 §A.1: the base's inventory, frozen before the member exists ---------------------------------------------
+
+    @Test
+    fun `before 792 - two runs of the real inventory service over the fixture write the same bytes`() {
+        InventoryBefore792.bytes() shouldBe InventoryBefore792.bytes()
+    }
+
+    @Test
+    fun `before 792 - the frozen reader decodes the base's own output to the expected value, every nested list non-empty`() {
+        val decoded = mapper.readValue(InventoryBefore792.frozenFile(), Before792Inventory::class.java)
+
+        decoded shouldBe InventoryBefore792.EXPECTED
+        InventoryBefore792.nestedLists(decoded).forEach { (path, list) -> withClue(path) { list.isNullOrEmpty() shouldBe false } }
+    }
+
     // ---- frozen copies of level 2's base (c46bd9563): the level-1 wire, annotations and all -------------------------
 
     /** FROZEN: the base's `PromotionWire.Inventory` (`PromotionWire.kt:33-105`), its helper functions left out. */
@@ -924,3 +940,305 @@ class PromotionWireVersionsTest {
             """.trimIndent()
     }
 }
+
+/**
+ * #792 §A.1 — the inventory as the base BEFORE #792 (`ddd334d07`) wrote it, frozen in the lane's first commit: ONE
+ * deterministic fixture over the REAL [PromotionInventoryService] (its collaborators answer fixed ids, names, versions
+ * and hashes; one object of every family, so every nested list has an element, `stored_releases.endpoints` included),
+ * the base's own output of it (`promotion-wire/inventory-before-792.json`, written by the real mapper, never typed), a
+ * FROZEN reader (`Before792…`, copies of the base's `Inventory` and every type nested in it, annotations and all) and
+ * ONE expected value of that reader, built by hand from the fixture's constants. #523's `Frozen…` and #879's `Base…`
+ * classes above are other lanes' frozen bases and are neither edited nor reused.
+ */
+internal object InventoryBefore792 {
+    const val RESOURCE = "/promotion-wire/inventory-before-792.json"
+    private val WORKSPACE_ID: UUID = UUID.fromString("7920a000-0000-4000-8000-000000000001")
+    private val PIPELINE_ID: UUID = UUID.fromString("7920a000-0000-4000-8000-000000000002")
+    private val SET_ID: UUID = UUID.fromString("7920a000-0000-4000-8000-000000000003")
+    private val CHART_ID: UUID = UUID.fromString("7920a000-0000-4000-8000-000000000004")
+    private val DASHBOARD_ID: UUID = UUID.fromString("7920a000-0000-4000-8000-000000000005")
+    private val OWNER_ID: UUID = UUID.fromString("7920a000-0000-4000-8000-000000000006")
+    private val AT: java.time.Instant = java.time.Instant.parse("2026-12-04T00:00:00Z")
+    private const val RELEASE = PromotionWire.Pointer.RELEASE
+
+    /** The real service over collaborators that answer this fixture and nothing else. */
+    fun service(): PromotionInventoryService {
+        val workspaces =
+            mockk<co.datapipelines.auth.WorkspaceRepository> {
+                every { findByName("acme") } returns
+                    co.datapipelines.auth.Workspace(
+                        WORKSPACE_ID,
+                        "acme",
+                        "Acme",
+                        isPersonal = false,
+                        createdBy = null,
+                        isDeleted = false,
+                        createdAt = AT,
+                    )
+            }
+        val pipelines =
+            mockk<co.datapipelines.pipeline.PipelineRepository> {
+                every { findAll(WORKSPACE_ID) } returns
+                    listOf(co.datapipelines.pipeline.PipelineRecord(PIPELINE_ID, "acme/p", "P", "", OWNER_ID, 3, AT, AT))
+                every { findCurrentVersionDetail(WORKSPACE_ID, PIPELINE_ID) } returns
+                    co.datapipelines.pipeline.PipelineVersionDetail(
+                        PIPELINE_ID,
+                        3,
+                        co.datapipelines.pipeline.PipelineVersionStatus.RELEASED,
+                        "h-p3",
+                        AT,
+                        OWNER_ID,
+                    )
+            }
+        val templates =
+            mockk<co.datapipelines.templates.TemplateRepository> {
+                every { list(workspaceId = WORKSPACE_ID, offset = 0, limit = 200, releasedOnly = true) } returns
+                    listOf(
+                        co.datapipelines.templates.Template(
+                            id = "acme/t.sql",
+                            version = 2,
+                            dialect = co.datapipelines.typesystem.Dialect.POSTGRES,
+                            displayName = "T",
+                            description = "",
+                            body = "",
+                            bodyHash = "h-t2",
+                            createdAt = AT,
+                            createdBy = OWNER_ID,
+                        ),
+                    )
+            }
+        val datasources =
+            mockk<co.datapipelines.datasources.DatasourceRegistry> {
+                every { listVisible(dialect = null, workspaceId = WORKSPACE_ID) } returns
+                    listOf(
+                        co.datapipelines.datasources.Datasource(
+                            name = "lake_main",
+                            displayName = "Lake",
+                            dialect = co.datapipelines.typesystem.Dialect.LAKE,
+                            jdbcUrl = "jdbc:duckdb:",
+                            ownerWorkspaceId = WORKSPACE_ID,
+                        ),
+                    )
+            }
+        val released = co.datapipelines.pipeline.PipelineVersionStatus.RELEASED
+        val parameterSets =
+            mockk<co.datapipelines.parameters.ParameterSetRepository> {
+                every { findCurrentVersions(WORKSPACE_ID) } returns
+                    listOf(co.datapipelines.parameters.CurrentParameterSetVersion(SET_ID, "acme/s", "S", 4, "h-s4", released))
+            }
+        val visualizations =
+            mockk<co.datapipelines.visualization.VisualizationService> {
+                every { currentVersions(WORKSPACE_ID) } returns
+                    listOf(co.datapipelines.visualization.CurrentArtifactVersion(CHART_ID, "acme/v", "V", 5, "h-v5", released))
+            }
+        val dashboards =
+            mockk<co.datapipelines.visualization.DashboardService> {
+                every { currentVersions(WORKSPACE_ID) } returns
+                    listOf(co.datapipelines.visualization.CurrentArtifactVersion(DASHBOARD_ID, "acme/d", "D", 6, "h-d6", released))
+            }
+        val row = { id: UUID, name: String, version: Int -> StoredReleaseRow(id.toString(), name, name, version, "h-$version", RELEASE, version) }
+        val storedReleases =
+            mockk<PromotionStoredReleases> {
+                every { projection(WORKSPACE_ID) } returns
+                    PromotionStoredReleases.Projection(
+                        templates = listOf(StoredReleaseRow("acme/t.sql", "acme/t.sql", "T", 2, "h-2", RELEASE, 2)),
+                        parameterSets = listOf(row(SET_ID, "acme/s", 4)),
+                        pipelines = listOf(row(PIPELINE_ID, "acme/p", 3)),
+                        visualizations = listOf(row(CHART_ID, "acme/v", 5)),
+                        dashboards = listOf(row(DASHBOARD_ID, "acme/d", 6)),
+                        endpoints =
+                            listOf(
+                                co.datapipelines.application.endpoints.StoredEndpointReleaseRow(
+                                    path = "/acme/orders",
+                                    method = "POST",
+                                    legacy = false,
+                                    newestVersion = 7,
+                                    newestHash = "h-7",
+                                    pointer = RELEASE,
+                                    currentVersion = 7,
+                                ),
+                            ),
+                    )
+            }
+        return PromotionInventoryService(
+            workspaces = workspaces,
+            pipelines = pipelines,
+            templates = templates,
+            datasources = datasources,
+            deploymentName = "uat",
+            authoringEnabled = false,
+            parameterSets = parameterSets,
+            visualizations = visualizations,
+            dashboards = dashboards,
+            storedReleases = storedReleases,
+        )
+    }
+
+    /** The real service's output for the fixture, written by the real mapper. */
+    fun bytes(): String = PipelineJson.objectMapper().writeValueAsString(service().inventoryOf("acme"))
+
+    /** The base's output, as the first commit froze it. */
+    fun frozenFile(): String =
+        requireNotNull(InventoryBefore792::class.java.getResource(RESOURCE)) { "missing $RESOURCE" }.readText()
+
+    /** The expected value of the frozen reader, every member at every depth written out from the constants above. */
+    val EXPECTED =
+        Before792Inventory(
+            deployment = "uat",
+            authoringEnabled = false,
+            workspace = "acme",
+            pipelines = listOf(Before792Entry("acme/p", 3, "h-p3")),
+            templates = listOf(Before792Entry("acme/t.sql", 2, "h-t2")),
+            datasources = listOf("lake_main"),
+            parameterSets = listOf(Before792Entry("acme/s", 4, "h-s4")),
+            visualizations = listOf(Before792Entry("acme/v", 5, "h-v5")),
+            dashboards = listOf(Before792Entry("acme/d", 6, "h-d6")),
+            endpointCapabilities =
+                Before792EndpointCapabilities(
+                    methods = listOf("POST", "PUT", "DELETE"),
+                    exactPin = true,
+                    requestBodyModes = listOf("none", "optional", "required"),
+                ),
+            promotionSteps = 2,
+            storedReleases =
+                Before792StoredReleases(
+                    templates = listOf(Before792StoredRelease("acme/t.sql", "acme/t.sql", 2, "h-2", RELEASE, 2)),
+                    parameterSets = listOf(Before792StoredRelease(SET_ID.toString(), "acme/s", 4, "h-4", RELEASE, 4)),
+                    pipelines = listOf(Before792StoredRelease(PIPELINE_ID.toString(), "acme/p", 3, "h-3", RELEASE, 3)),
+                    visualizations = listOf(Before792StoredRelease(CHART_ID.toString(), "acme/v", 5, "h-5", RELEASE, 5)),
+                    dashboards = listOf(Before792StoredRelease(DASHBOARD_ID.toString(), "acme/d", 6, "h-6", RELEASE, 6)),
+                    endpoints = listOf(Before792StoredEndpointRelease("/acme/orders", "POST", 7, "h-7", RELEASE, 7)),
+                ),
+        )
+
+    /** Every nested list of a decoded value, by its wire path: each must hold an element. */
+    fun nestedLists(value: Before792Inventory): Map<String, List<*>?> {
+        val stored = value.storedReleases
+        return linkedMapOf(
+            "pipelines" to value.pipelines,
+            "templates" to value.templates,
+            "datasources" to value.datasources,
+            "parameter_sets" to value.parameterSets,
+            "visualizations" to value.visualizations,
+            "dashboards" to value.dashboards,
+            "endpoint_capabilities.methods" to value.endpointCapabilities?.methods,
+            "endpoint_capabilities.request_body_modes" to value.endpointCapabilities?.requestBodyModes,
+            "stored_releases.templates" to stored?.templates,
+            "stored_releases.parameter_sets" to stored?.parameterSets,
+            "stored_releases.pipelines" to stored?.pipelines,
+            "stored_releases.visualizations" to stored?.visualizations,
+            "stored_releases.dashboards" to stored?.dashboards,
+            "stored_releases.endpoints" to stored?.endpoints,
+        )
+    }
+}
+
+/** FROZEN (#792): the base's `PromotionWire.Inventory` (`ddd334d07`, `PromotionWire.kt:33-90`), its helper functions left out. */
+@JsonIgnoreProperties(ignoreUnknown = true)
+internal data class Before792Inventory(
+    @field:JsonProperty("deployment") @get:JsonProperty("deployment") @param:JsonProperty("deployment")
+    val deployment: String,
+    @field:JsonProperty("authoring_enabled") @get:JsonProperty("authoring_enabled") @param:JsonProperty("authoring_enabled")
+    val authoringEnabled: Boolean,
+    @field:JsonProperty("workspace") @get:JsonProperty("workspace") @param:JsonProperty("workspace")
+    val workspace: String,
+    @field:JsonProperty("pipelines") @get:JsonProperty("pipelines") @param:JsonProperty("pipelines")
+    val pipelines: List<Before792Entry> = emptyList(),
+    @field:JsonProperty("templates") @get:JsonProperty("templates") @param:JsonProperty("templates")
+    val templates: List<Before792Entry> = emptyList(),
+    @field:JsonProperty("datasources") @get:JsonProperty("datasources") @param:JsonProperty("datasources")
+    val datasources: List<String> = emptyList(),
+    @field:JsonProperty("parameter_sets") @get:JsonProperty("parameter_sets") @param:JsonProperty("parameter_sets")
+    val parameterSets: List<Before792Entry> = emptyList(),
+    @field:JsonProperty("visualizations") @get:JsonProperty("visualizations") @param:JsonProperty("visualizations")
+    val visualizations: List<Before792Entry> = emptyList(),
+    @field:JsonProperty("dashboards") @get:JsonProperty("dashboards") @param:JsonProperty("dashboards")
+    val dashboards: List<Before792Entry> = emptyList(),
+    @field:JsonProperty("endpoint_capabilities")
+    @get:JsonProperty("endpoint_capabilities")
+    @param:JsonProperty("endpoint_capabilities")
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    val endpointCapabilities: Before792EndpointCapabilities? = null,
+    @field:JsonProperty("promotion_steps") @get:JsonProperty("promotion_steps") @param:JsonProperty("promotion_steps")
+    val promotionSteps: Int? = null,
+    @field:JsonProperty("stored_releases") @get:JsonProperty("stored_releases") @param:JsonProperty("stored_releases")
+    val storedReleases: Before792StoredReleases? = null,
+)
+
+/** FROZEN (#792): the base's `PromotionWire.EndpointCapabilities` (`PromotionWire.kt:115-126`). */
+@JsonIgnoreProperties(ignoreUnknown = true)
+internal data class Before792EndpointCapabilities(
+    @field:JsonProperty("methods") @get:JsonProperty("methods") @param:JsonProperty("methods")
+    val methods: List<String> = emptyList(),
+    @field:JsonProperty("exact_pin") @get:JsonProperty("exact_pin") @param:JsonProperty("exact_pin")
+    val exactPin: Boolean = false,
+    @field:JsonProperty("request_body_modes")
+    @get:JsonProperty("request_body_modes")
+    @param:JsonProperty("request_body_modes")
+    val requestBodyModes: List<String> = emptyList(),
+)
+
+/** FROZEN (#792): the base's `PromotionWire.Entry` (`PromotionWire.kt:129-137`). */
+@JsonIgnoreProperties(ignoreUnknown = true)
+internal data class Before792Entry(
+    @field:JsonProperty("name") @get:JsonProperty("name") @param:JsonProperty("name")
+    val name: String,
+    @field:JsonProperty("current_version") @get:JsonProperty("current_version") @param:JsonProperty("current_version")
+    val currentVersion: Int,
+    @field:JsonProperty("body_hash") @get:JsonProperty("body_hash") @param:JsonProperty("body_hash")
+    val bodyHash: String,
+)
+
+/** FROZEN (#792): the base's `PromotionWire.StoredReleases` (`PromotionWire.kt:420-437`): six lists. */
+@JsonIgnoreProperties(ignoreUnknown = true)
+internal data class Before792StoredReleases(
+    @field:JsonProperty("templates") @get:JsonProperty("templates") @param:JsonProperty("templates")
+    val templates: List<Before792StoredRelease>? = null,
+    @field:JsonProperty("parameter_sets") @get:JsonProperty("parameter_sets") @param:JsonProperty("parameter_sets")
+    val parameterSets: List<Before792StoredRelease>? = null,
+    @field:JsonProperty("pipelines") @get:JsonProperty("pipelines") @param:JsonProperty("pipelines")
+    val pipelines: List<Before792StoredRelease>? = null,
+    @field:JsonProperty("visualizations") @get:JsonProperty("visualizations") @param:JsonProperty("visualizations")
+    val visualizations: List<Before792StoredRelease>? = null,
+    @field:JsonProperty("dashboards") @get:JsonProperty("dashboards") @param:JsonProperty("dashboards")
+    val dashboards: List<Before792StoredRelease>? = null,
+    @field:JsonProperty("endpoints") @get:JsonProperty("endpoints") @param:JsonProperty("endpoints")
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    val endpoints: List<Before792StoredEndpointRelease>? = null,
+)
+
+/** FROZEN (#792): the base's `PromotionWire.StoredEndpointRelease` (`PromotionWire.kt:443-457`). */
+@JsonIgnoreProperties(ignoreUnknown = true)
+internal data class Before792StoredEndpointRelease(
+    @field:JsonProperty("path") @get:JsonProperty("path") @param:JsonProperty("path")
+    val path: String,
+    @field:JsonProperty("method") @get:JsonProperty("method") @param:JsonProperty("method")
+    val method: String,
+    @field:JsonProperty("newest_version") @get:JsonProperty("newest_version") @param:JsonProperty("newest_version")
+    val newestVersion: Int,
+    @field:JsonProperty("newest_hash") @get:JsonProperty("newest_hash") @param:JsonProperty("newest_hash")
+    val newestHash: String,
+    @field:JsonProperty("pointer") @get:JsonProperty("pointer") @param:JsonProperty("pointer")
+    val pointer: String,
+    @field:JsonProperty("current_version") @get:JsonProperty("current_version") @param:JsonProperty("current_version")
+    @JsonInclude(JsonInclude.Include.ALWAYS)
+    val currentVersion: Int?,
+)
+
+/** FROZEN (#792): the base's `PromotionWire.StoredRelease` (`PromotionWire.kt:465-479`). */
+@JsonIgnoreProperties(ignoreUnknown = true)
+internal data class Before792StoredRelease(
+    @field:JsonProperty("id") @get:JsonProperty("id") @param:JsonProperty("id")
+    val id: String,
+    @field:JsonProperty("name") @get:JsonProperty("name") @param:JsonProperty("name")
+    val name: String,
+    @field:JsonProperty("newest_version") @get:JsonProperty("newest_version") @param:JsonProperty("newest_version")
+    val newestVersion: Int,
+    @field:JsonProperty("newest_hash") @get:JsonProperty("newest_hash") @param:JsonProperty("newest_hash")
+    val newestHash: String,
+    @field:JsonProperty("pointer") @get:JsonProperty("pointer") @param:JsonProperty("pointer")
+    val pointer: String,
+    @field:JsonProperty("current_version") @get:JsonProperty("current_version") @param:JsonProperty("current_version")
+    @JsonInclude(JsonInclude.Include.ALWAYS)
+    val currentVersion: Int?,
+)
