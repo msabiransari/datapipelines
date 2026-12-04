@@ -361,11 +361,15 @@ class PromotionApiStepReceiveIntegrationTest {
 
     @Test
     @Order(31)
-    fun `R8 b - the servers agree on the pipeline at 2 but differ at the pinned 1 - pipeline import version_conflict, no route`() {
-        val route = "/rcvd/v1/differ"
-        val differing = api(route, "GET", 1).also { pinRow(it).put("body_hash", NO_SUCH_HASH) }
-        assertRefused(apiStep(differing), PIPELINE_CONFLICT, 409, exactStatus = false)
-        routeCount(route, "GET") shouldBe 0
+    fun `R8 b - the servers agree at 2 and differ at the pinned 1 - pipeline import version_conflict, no route, GET and POST`() {
+        assertSoftly {
+            for (method in listOf("GET", "POST")) {
+                val route = "/rcvd/v1/differ_${method.lowercase()}"
+                val differing = api(route, method, 1).also { pinRow(it).put("body_hash", NO_SUCH_HASH) }
+                assertRefused(apiStep(differing), PIPELINE_CONFLICT, 409, exactStatus = false)
+                withClue("no $method route") { routeCount(route, method) shouldBe 0 }
+            }
+        }
     }
 
     @Test
