@@ -193,6 +193,11 @@ class PromotableViewTest {
             listOf("/acme/v1/orders")
     }
 
+    /**
+     * The ONE case that the arm calls the shared rule: every pointer state of the source row a pipeline uses, against #523's
+     * T variation — nothing stored, T 2 and T 5, each with no pointer there and with the pointer on a release — gives the
+     * same (target, local) answers for an API as for a pipeline, listed and not listed alike; a legacy route is never a row.
+     */
     @Test
     fun `an API follows the shared rule - the pointer states a pipeline uses give the same answers, and a legacy route is never a row`() {
         val states =
@@ -201,21 +206,40 @@ class PromotableViewTest {
                 StoredReleaseRow.POINTER_OTHER to 5,
                 StoredReleaseRow.POINTER_NONE to null,
             )
+        val targets: List<Triple<Int, String, Int?>?> =
+            listOf(
+                null,
+                Triple(2, PromotionWire.Pointer.NONE, null),
+                Triple(2, PromotionWire.Pointer.RELEASE, 1),
+                Triple(5, PromotionWire.Pointer.NONE, null),
+                Triple(5, PromotionWire.Pointer.RELEASE, 2),
+            )
+        val answers = ArrayList<Int>()
         states.forEach { (pointer, current) ->
-            withClue(pointer) {
-                val asPipeline =
-                    PromotableView.rowsOf(
-                        FamilyKey.PIPELINE,
-                        listOf(row("acme/p", "id-p", 5, "h", pointer = pointer, current = current)),
-                        inventory(FamilyKey.PIPELINE, listOf(stored("id-p", "acme/p", 2, "h2"))),
-                    )
-                val asApi =
-                    PromotableView.endpointRowsOf(
-                        listOf(api("/acme/v1/p", "GET", 5, pointer = pointer, current = current)),
-                        apiInventory(listOf(storedApi("/acme/v1/p", "GET", 2))),
-                    )
-                asApi.map { it.targetVersion to it.localVersion } shouldBe asPipeline.map { it.targetVersion to it.localVersion }
+            targets.forEach { target ->
+                withClue("$pointer against $target") {
+                    val asPipeline =
+                        PromotableView.rowsOf(
+                            FamilyKey.PIPELINE,
+                            listOf(row("acme/p", "id-p", 5, "h", pointer = pointer, current = current)),
+                            inventory(
+                                FamilyKey.PIPELINE,
+                                listOfNotNull(target?.let { (t, there, served) -> stored("id-p", "acme/p", t, "h$t", there, served) }),
+                            ),
+                        )
+                    val apiTarget = listOfNotNull(target?.let { (t, there, served) -> storedApi("/acme/v1/p", "GET", t, there, served) })
+                    val asApi =
+                        PromotableView.endpointRowsOf(
+                            listOf(api("/acme/v1/p", "GET", 5, pointer = pointer, current = current)),
+                            apiInventory(apiTarget),
+                        )
+                    asApi.map { it.targetVersion to it.localVersion } shouldBe asPipeline.map { it.targetVersion to it.localVersion }
+                    answers += asApi.size
+                }
             }
+        }
+        withClue("the grid holds both answers, listed and not listed: $answers") {
+            answers.toSet() shouldBe setOf(0, 1)
         }
         PromotableView.endpointRowsOf(listOf(api("/acme/v1/old", "GET", 3, legacy = true)), apiInventory(emptyList())) shouldBe
             emptyList()
@@ -297,8 +321,9 @@ class PromotableViewTest {
         path: String,
         method: String,
         newest: Int,
+        pointer: String = PromotionWire.Pointer.RELEASE,
         current: Int? = newest,
-    ) = PromotionWire.StoredEndpointRelease(path, method, newest, "h-$method-$path-$newest", PromotionWire.Pointer.RELEASE, current)
+    ) = PromotionWire.StoredEndpointRelease(path, method, newest, "h-$method-$path-$newest", pointer, current)
 
     private fun apiInventory(
         rows: List<PromotionWire.StoredEndpointRelease>,
