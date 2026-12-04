@@ -232,7 +232,13 @@ class WorkspaceIsolationSweepTest {
         withClue("the grant is live before it is withdrawn -> ${listed.result}") {
             assertAll(
                 { listed.result.path("isError").asBoolean() shouldBe false },
-                { listed.decodedText()?.path("facts")?.map { it.path("id").asText() }.orEmpty() shouldContain fact },
+                {
+                    listed
+                        .decodedText()
+                        ?.path("facts")
+                        ?.map { it.path("id").asText() }
+                        .orEmpty() shouldContain fact
+                },
             )
         }
         WorkspaceIsolationIntegrationTest.withdrawAcmeGrant() shouldBe 1
@@ -307,8 +313,7 @@ class WorkspaceIsolationSweepTest {
     )
 
     /** One `semantics_retire` of [factId] as the acme MCP key. */
-    private fun retireOverMcp(factId: String): McpToolAnswer =
-        toolOverMcp("semantics_retire", """{"id":"$factId","reason":"isolation"}""")
+    private fun retireOverMcp(factId: String): McpToolAnswer = toolOverMcp("semantics_retire", """{"id":"$factId","reason":"isolation"}""")
 
     /**
      * One `tools/call` of [tool] with the JSON object [arguments] as the acme MCP key; a 429 is the limiter, waited out
