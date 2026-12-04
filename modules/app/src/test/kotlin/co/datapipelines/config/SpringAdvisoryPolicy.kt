@@ -1,7 +1,7 @@
 package co.datapipelines.config
 
 /**
- * Source policy behind the final #461 exemptions. Scan every main source/resource and lockfile,
+ * Source policy behind the Spring advisory exemptions of `osv-scanner.toml` (#461, #834). Scan every main source/resource and lockfile,
  * not today's sender filenames. SSE sources cannot mix view types with emitters; sends must build
  * an event inline, with Jackson-serialized JSON or a constant comment. An opaque builder/helper
  * requires review rather than silently inheriting the exemption. This is a conservative lexical
@@ -16,6 +16,50 @@ internal object SpringAdvisoryPolicy {
     private val CONSTANT = Regex("""(?:[\w]+\.)*[A-Z][A-Z_0-9]*""")
     private val JSON = Regex("""(?:org\.springframework\.http\.)?MediaType\.APPLICATION_JSON""")
     private val SERIALIZE = Regex("""[\w.]+\.writeValueAsString\s*\(""")
+    private val FIELD_ERROR_ACCESSOR = Regex("""(?i)\b(?:getFieldErrors?|fieldErrors?)\b""")
+    private val ESCAPED_ERRORS_TYPE =
+        Regex(
+            """\b(?:EscapedErrors|BindStatus)\b|""" +
+                """\borg\.springframework\.web\.(?:servlet\.support|reactive\.result\.view)\.(?:RequestContext\b|\*)""",
+        )
+    private val FIELD_ERROR_TAG =
+        Regex(
+            """(?i)\b(?:data-)?th[:-](?:errors|errorclass|field|object)\b|#fields\.|""" +
+                """\bspring:(?:bind|hasBindErrors|nestedPath)\b|\bform:errors\b|<@spring\.""",
+        )
+    private val TEMPLATE_ATTRIBUTE = Regex("""\bth:[a-z-]+=""")
+    private const val FIELD_ERROR_INVALIDATES = "invalidates the GHSA-549f-4rpc-3rw9 exemption (#834)"
+
+    /**
+     * GHSA-549f-4rpc-3rw9 needs an `Errors` obtained with HTML escaping and its no-argument field-error accessors. In
+     * `.kt` and `.java` code (comments and literals masked) the two accessors are refused by name in any letter case, as
+     * a call, a Kotlin property, a reference or the `FieldError` type itself, and so are the types that hand out an
+     * escaped `Errors`. In every main source and resource the field-error and form-binding tags of Thymeleaf, JSP and
+     * FreeMarker are refused. A product identifier that merely shares a name is reported too: review it, never widen the
+     * exemption silently.
+     */
+    fun fieldErrorAudit(files: List<AdvisorySource>): FieldErrorAudit {
+        val violations = mutableListOf<String>()
+        var code = 0
+        var templates = 0
+        files.forEach { file ->
+            if (file.path.endsWith(".kt") || file.path.endsWith(".java")) {
+                code++
+                val masked = codeOnly(file.text)
+                FIELD_ERROR_ACCESSOR.findAll(masked).forEach {
+                    violations += "${file.path}:${line(masked, it.range.first)}: field-error accessor $FIELD_ERROR_INVALIDATES"
+                }
+                ESCAPED_ERRORS_TYPE.findAll(masked).forEach {
+                    violations += "${file.path}:${line(masked, it.range.first)}: escaped Errors type $FIELD_ERROR_INVALIDATES"
+                }
+            }
+            if (TEMPLATE_ATTRIBUTE.containsMatchIn(file.text)) templates++
+            FIELD_ERROR_TAG.findAll(file.text).forEach {
+                violations += "${file.path}:${line(file.text, it.range.first)}: field-error or form-binding tag $FIELD_ERROR_INVALIDATES"
+            }
+        }
+        return FieldErrorAudit(code, templates, violations.distinct())
+    }
 
     fun xsltViolations(files: List<AdvisorySource>): List<String> =
         files.flatMap { file ->
@@ -228,6 +272,12 @@ internal object SpringAdvisoryPolicy {
 internal data class AdvisorySource(
     val path: String,
     val text: String,
+)
+
+internal data class FieldErrorAudit(
+    val code: Int,
+    val templates: Int,
+    val violations: List<String>,
 )
 
 internal data class SseSourceAudit(
