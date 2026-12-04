@@ -468,9 +468,26 @@ class PromotionServiceTest {
         verify(exactly = 1) { endpointVersions.findStoredReleases(workspace, any()) }
     }
 
+    /**
+     * The plan's level is the snapshot's own, 1 and 2, with ONE inventory request each: the REAL views over the client, so
+     * the request counted is the client's own inventory read — one cached read per plan, and no fresh read.
+     */
     @Test
-    fun `plan's level - targetPromotionSteps is the snapshot's own, 1 and 2, with ONE view computation each`() {
+    fun `plan's level - targetPromotionSteps is the snapshot's own, 1 and 2, with ONE inventory request each`() {
         every { client.targetBaseUrl } returns "https://uat.example"
+        projection()
+        val realViews = PromotableViews(stored, client, mockk(), mockk())
+        val planner =
+            PromotionService(
+                client = client,
+                promotionProperties = PromotionProperties(target = PromotionProperties.Target("https://uat.example", "dpk_x.y")),
+                deploymentName = "dev",
+                views = realViews,
+                sourceReads =
+                    PromotionSourceReads(stored, walk, pipelines, templates, sets, visualizations, dashboards, StatementCeiling.NONE),
+                payloads = payloads,
+                runIds = { "run-1" },
+            )
         listOf(1, 2).forEach { level ->
             withClue("level $level") {
                 val inventory =
@@ -489,16 +506,12 @@ class PromotionServiceTest {
                                 endpoints = if (level >= 2) emptyList() else null,
                             ),
                     )
-                val view =
-                    PromotableView.of(
-                        PromotionStoredReleases.Projection(emptyList(), emptyList(), emptyList(), emptyList(), emptyList()),
-                        inventory,
-                    )
-                clearMocks(views)
-                every { views.compute(workspace, "acme") } returns PromotableViews.Computed.Ready(view, inventory)
+                clearMocks(client, answers = false, recordedCalls = true, verificationMarks = true)
+                every { client.cachedInventory("acme") } returns PromotionTargetClient.CachedInventory.Present(inventory)
 
-                service.plan(workspace, "acme").targetPromotionSteps shouldBe level
-                verify(exactly = 1) { views.compute(workspace, "acme") }
+                planner.plan(workspace, "acme").targetPromotionSteps shouldBe level
+                verify(exactly = 1) { client.cachedInventory(any()) }
+                verify(exactly = 0) { client.inventory(any()) }
             }
         }
     }
