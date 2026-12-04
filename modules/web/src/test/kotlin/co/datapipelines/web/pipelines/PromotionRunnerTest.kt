@@ -408,16 +408,21 @@ class PromotionRunnerTest {
 
         run.state shouldBe PromotionRun.STATE_COMPLETED
         val held = PipelineJson.objectMapper().valueToTree<JsonNode>((run.asTree()["applied"] as List<*>).single())
-        held shouldBe PipelineJson.objectMapper().readTree(CREATED_API_STEP)
-        withClue("the step's row holds exactly family, objects and lake_warnings; its ONE object row #523's six plus the two") {
-            held.fieldNames().asSequence().toList() shouldBe listOf("family", "objects", "lake_warnings")
-            held
-                .path("objects")
-                .single()
-                .fieldNames()
-                .asSequence()
-                .toList() shouldBe
-                SIX_MEMBERS + listOf("callable_keys", "bound_nodes")
+        val row = held.path("objects").single()
+        // Each assertion reports by itself: the literal, each row's exact member set, and the two numbers' values.
+        assertSoftly {
+            withClue("the held step equals the run tree literal") {
+                held shouldBe PipelineJson.objectMapper().readTree(CREATED_API_STEP)
+            }
+            withClue("the step's row holds exactly family, objects and lake_warnings") {
+                held.fieldNames().asSequence().toList() shouldBe listOf("family", "objects", "lake_warnings")
+            }
+            withClue("its ONE object row holds #523's six plus the two numbers") {
+                row.fieldNames().asSequence().toList() shouldBe SIX_MEMBERS + listOf("callable_keys", "bound_nodes")
+            }
+            withClue("the two numbers in the object row") {
+                (row.path("callable_keys").asInt() to row.path("bound_nodes").asInt()) shouldBe (3 to 1)
+            }
         }
     }
 
