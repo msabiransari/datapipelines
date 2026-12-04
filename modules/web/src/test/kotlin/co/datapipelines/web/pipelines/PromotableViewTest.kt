@@ -1,254 +1,185 @@
 package co.datapipelines.web.pipelines
 
-import co.datapipelines.pipeline.CurrentPipelineVersion
-import co.datapipelines.pipeline.PipelineVersionStatus
-import co.datapipelines.templates.CurrentTemplateVersion
+import co.datapipelines.dependencies.FamilyKey
+import co.datapipelines.pipeline.release.StoredReleaseRow
 import io.kotest.assertions.withClue
 import io.kotest.matchers.collections.shouldContainExactly
 import io.kotest.matchers.shouldBe
 import org.junit.jupiter.api.Test
-import java.util.UUID
 
 /**
- * [PromotableView] — versioning §10.2's four-line rule, per kind, over the one-join reads
- * (178). The pipeline arm was `PromotionService.plan`'s inline rule before 178; the template
- * arm is stated here for the first time (the push closure only implied it), and each of its
- * four clauses gets its own row so a template that regresses on one is named by that clause.
+ * [PromotableView] — the listing rule R2a (promotion-tree-walk, #523 §E), the same for the five families: X is a row
+ * when N(X) > T(X) and X's SOURCE pointer names a release. N, the name and the identity come from the source
+ * projection; T is the target's highest stored RELEASED number for the same `id` (0 when it has no row). No pointer
+ * number and no hash is compared with anything.
  */
 class PromotableViewTest {
     @Test
-    fun `a pipeline is promotable iff the target lacks it, or the content differs AND the version is greater`() {
-        val local =
-            listOf(
-                pipeline("absent_there", 1, "h-absent"),
-                pipeline("newer", 3, "h-new"),
-                pipeline("same_hash_higher_number", 4, "h-shared"),
-                pipeline("behind", 1, "h-behind"),
-                pipeline("equal", 2, "h-equal-ours"),
-            )
-        val inventory =
-            inventory(
-                pipelines =
+    fun `per family - N above T is listed, N equal to T is not, equal content at a higher number is listed`() {
+        FAMILIES.forEach { family ->
+            withClue(family.wire) {
+                val source =
                     listOf(
-                        entry("newer", 2, "h-old"),
-                        entry("same_hash_higher_number", 3, "h-shared"),
-                        entry("behind", 5, "h-theirs"),
-                        entry("equal", 2, "h-equal-theirs"),
-                    ),
-            )
-
-        val view = PromotableView.of(local, emptyList(), inventory)
-
-        view.pipelines.map { it.name } shouldContainExactly listOf("absent_there", "newer")
-        view.pipelines.single { it.name == "absent_there" }.targetVersion shouldBe 0
-        view.pipelines.single { it.name == "newer" }.targetVersion shouldBe 2
-        view.examinedPipelines shouldBe 5
-        withClue("the lens is exactly the listing's names") {
-            view.pipelineLens.admits("newer") shouldBe true
-            view.pipelineLens.admits("absent_there") shouldBe true
-            listOf("same_hash_higher_number", "behind", "equal", "never_heard_of").forEach { view.pipelineLens.admits(it) shouldBe false }
-        }
-        view.pipeline("newer")?.localVersion shouldBe 3
-        view.pipeline("behind") shouldBe null
-    }
-
-    @Test
-    fun `the template arm is the same four lines with the template's id for its name`() {
-        val local =
-            listOf(
-                template("finance/absent.sql", 1, "t-absent"),
-                template("finance/newer.sql", 2, "t-new"),
-                template("finance/same_hash.sql", 3, "t-shared"),
-                template("finance/behind.sql", 1, "t-behind"),
-            )
-        val inventory =
-            inventory(
-                templates =
+                        row("$family/newer", "id-newer", 3, "h-new"),
+                        row("$family/equal", "id-equal", 2, "h-equal"),
+                        row("$family/same_content", "id-same", 4, "h-shared"),
+                        row("$family/absent_there", "id-absent", 1, "h-absent"),
+                    )
+                val target =
                     listOf(
-                        entry("finance/newer.sql", 1, "t-old"),
-                        entry("finance/same_hash.sql", 2, "t-shared"),
-                        entry("finance/behind.sql", 4, "t-theirs"),
-                    ),
-            )
+                        stored("id-newer", "$family/newer", 2, "h-old"),
+                        stored("id-equal", "$family/equal", 2, "h-equal"),
+                        stored("id-same", "$family/same_content", 3, "h-shared"),
+                    )
 
-        val view = PromotableView.of(emptyList(), local, inventory)
+                val rows = PromotableView.rowsOf(family, source, inventory(family, target))
 
-        view.templates.map { it.name } shouldContainExactly listOf("finance/absent.sql", "finance/newer.sql")
-        view.templateLens.admits("finance/newer.sql") shouldBe true
-        view.templateLens.admits("finance/same_hash.sql") shouldBe false
-        view.templateLens.admits("finance/behind.sql") shouldBe false
-        view.examinedTemplates shouldBe 4
-        withClue("the two arms are independent: a template's entry never governs a pipeline of the same name") {
-            val crossed = PromotableView.of(listOf(pipeline("finance/newer.sql", 2, "p")), local, inventory)
-            crossed.pipelineLens.admits("finance/newer.sql") shouldBe true
+                rows.map { it.name } shouldContainExactly listOf("$family/absent_there", "$family/newer", "$family/same_content")
+                rows.map { it.targetVersion } shouldContainExactly listOf(0, 2, 3)
+                rows.map { it.localVersion } shouldContainExactly listOf(1, 3, 4)
+            }
         }
     }
 
     @Test
-    fun `an empty workspace or an empty target are both legal inputs`() {
-        PromotableView.of(emptyList(), emptyList(), inventory()).pipelines shouldBe emptyList()
-        val all = PromotableView.of(listOf(pipeline("a", 1, "h")), listOf(template("t/x.sql", 1, "h")), inventory())
-        all.pipelines.map { it.name } shouldContainExactly listOf("a")
-        all.templates.map { it.name } shouldContainExactly listOf("t/x.sql")
-    }
+    fun `per family - a source pointer on a draft and an object with no pointer are never rows`() {
+        FAMILIES.forEach { family ->
+            withClue(family.wire) {
+                val source =
+                    listOf(
+                        row("$family/draft_pointer", "id-draft", 3, "h", pointer = StoredReleaseRow.POINTER_OTHER),
+                        row("$family/no_pointer", "id-none", 2, "h", pointer = StoredReleaseRow.POINTER_NONE, current = null),
+                    )
 
-    // ---- #563: a pointer can name the DRAFT under development posture (D60); the RELEASED half of
-    // rule 1 is applied HERE, so a draft-pointer object is invisible to a promoter. Per arm.
-
-    @Test
-    fun `a pipeline whose pointer names the DRAFT is not promotable and is in no lens, but is still examined`() {
-        val view =
-            PromotableView.of(
-                listOf(
-                    pipeline("released_one", 1, "h-one"),
-                    pipeline("draft_pointer", 2, "h-two", PipelineVersionStatus.DRAFT),
-                    pipeline("discarded_pointer", 3, "h-three", PipelineVersionStatus.DISCARDED),
-                ),
-                emptyList(),
-                inventory(),
-            )
-
-        view.pipelines.map { it.name } shouldContainExactly listOf("released_one")
-        view.pipelineLens.admits("released_one") shouldBe true
-        view.pipelineLens.admits("draft_pointer") shouldBe false
-        view.pipelineLens.admits("discarded_pointer") shouldBe false
-        view.pipeline("draft_pointer") shouldBe null
-        // The count is over POINTER rows, before the status filter: the object exists, it is
-        // just not promotable — an empty listing must read as "in sync", not "broken".
-        view.examinedPipelines shouldBe 3
+                PromotableView.rowsOf(family, source, inventory(family, emptyList())) shouldBe emptyList()
+            }
+        }
     }
 
     @Test
-    fun `a template whose pointer names the DRAFT is not promotable and is in no lens, but is still examined`() {
-        val view =
-            PromotableView.of(
-                emptyList(),
-                listOf(
-                    template("finance/live.sql", 1, "h-live"),
-                    template("finance/draft.sql", 2, "h-draft", PipelineVersionStatus.DRAFT),
-                ),
-                inventory(),
-            )
+    fun `per family - the target row is matched by id when the names differ, and another id's row hides nothing`() {
+        FAMILIES.forEach { family ->
+            withClue(family.wire) {
+                val source =
+                    listOf(
+                        row("$family/renamed_here", "id-renamed", 2, "h2"),
+                        row("$family/shared_name", "id-mine", 1, "h1"),
+                    )
+                val target =
+                    listOf(
+                        // A26: the same id under its old name — T is 2, so the row is not newer.
+                        stored("id-renamed", "$family/old_name", 2, "h2"),
+                        // Another object of the same name at 9: it does not hide this one.
+                        stored("id-theirs", "$family/shared_name", 9, "h9"),
+                    )
 
-        view.templates.map { it.name } shouldContainExactly listOf("finance/live.sql")
-        view.templateLens.admits("finance/draft.sql") shouldBe false
-        view.examinedTemplates shouldBe 2
+                val rows = PromotableView.rowsOf(family, source, inventory(family, target))
+
+                rows.map { it.name } shouldContainExactly listOf("$family/shared_name")
+                rows.single().targetVersion shouldBe 0
+                rows.single().id shouldBe "id-mine"
+            }
+        }
     }
 
     @Test
-    fun `a set whose pointer names the DRAFT is dropped even though its reader already filters - the arm restates rule 1`() {
-        val local =
-            listOf(
-                co.datapipelines.parameters.CurrentParameterSetVersion(
-                    UUID.randomUUID(),
-                    "ops/sets/released",
-                    "Released",
-                    1,
-                    "h-set",
-                    PipelineVersionStatus.RELEASED,
-                ),
-                co.datapipelines.parameters.CurrentParameterSetVersion(
-                    UUID.randomUUID(),
-                    "ops/sets/draft",
-                    "Draft",
-                    2,
-                    "h-set-draft",
-                    PipelineVersionStatus.DRAFT,
-                ),
-            )
+    fun `the three-state case - N 5 against T 0, T 2 and T 5 with no pointer there - listed, listed, not listed`() {
+        val source = listOf(row("acme/p", "id-p", 5, "h5"))
+        val against = { target: List<PromotionWire.StoredRelease> ->
+            PromotableView.rowsOf(FamilyKey.PIPELINE, source, inventory(FamilyKey.PIPELINE, target)).map { it.name }
+        }
 
-        val view = PromotableView.of(emptyList(), emptyList(), inventory(), localParameterSets = local)
-
-        view.parameterSets.map { it.name } shouldContainExactly listOf("ops/sets/released")
-        view.parameterSetLens.admits("ops/sets/draft") shouldBe false
-        view.parameterSet("ops/sets/draft") shouldBe null
+        against(emptyList()) shouldContainExactly listOf("acme/p")
+        against(listOf(stored("id-p", "acme/p", 2, "h2", pointer = PromotionWire.Pointer.NONE, current = null))) shouldContainExactly
+            listOf("acme/p")
+        against(listOf(stored("id-p", "acme/p", 5, "h5", pointer = PromotionWire.Pointer.NONE, current = null))) shouldBe emptyList()
     }
 
     @Test
-    fun `a draft visualization's pin is not a lens name even when an admitted dashboard pins it`() {
-        val local =
-            listOf(
-                visualization("ops/visualizations/released_pin", PipelineVersionStatus.RELEASED),
-                visualization("ops/visualizations/draft_pin", PipelineVersionStatus.DRAFT),
-            )
-        val dashboard =
-            projection(
-                "ops/dashboards/board",
-                PipelineVersionStatus.RELEASED,
-                listOf("ops/visualizations/released_pin", "ops/visualizations/draft_pin"),
-            )
-        val draftDashboard =
-            projection(
-                "ops/dashboards/draft_board",
-                PipelineVersionStatus.DRAFT,
-                listOf("ops/visualizations/released_pin"),
-            )
+    fun `the control - the same T 2 and T 5 with the pointer on a release give the same answers, whatever is served`() {
+        val source = listOf(row("acme/p", "id-p", 5, "h5"))
+        val against = { target: List<PromotionWire.StoredRelease> ->
+            PromotableView.rowsOf(FamilyKey.PIPELINE, source, inventory(FamilyKey.PIPELINE, target)).map { it.name }
+        }
 
-        val view =
-            PromotableView.of(
-                listOf(pipeline("p", 1, "h")),
-                emptyList(),
-                inventory(),
-                localVisualizations = local,
-                currentDashboards = listOf(dashboard, draftDashboard),
-            )
-
-        // Only the RELEASED dashboard is admitted, and only its RELEASED pin is a lens name.
-        view.dashboards.map { it.name } shouldContainExactly listOf("ops/dashboards/board")
-        view.visualizations.map { it.name } shouldContainExactly listOf("ops/visualizations/released_pin")
-        view.visualizationsLens.admits("ops/visualizations/released_pin") shouldBe true
-        view.visualizationsLens.admits("ops/visualizations/draft_pin") shouldBe false
-        view.dashboardsLens.admits("ops/dashboards/draft_board") shouldBe false
+        against(listOf(stored("id-p", "acme/p", 2, "h2", current = 1))) shouldContainExactly listOf("acme/p")
+        against(listOf(stored("id-p", "acme/p", 5, "h5", current = 2))) shouldBe emptyList()
     }
 
-    private fun visualization(
+    @Test
+    fun `the view's lenses and rows are its five families' rows, and the template id is its name`() {
+        val projection =
+            PromotionStoredReleases.Projection(
+                templates = listOf(row("acme/sql/t", "acme/sql/t", 2, "ht")),
+                parameterSets = listOf(row("acme/sets/s", "id-s", 1, "hs")),
+                pipelines = listOf(row("acme/p", "id-p", 3, "hp"), row("acme/draft", "id-d", 1, "hd", StoredReleaseRow.POINTER_OTHER)),
+                visualizations = listOf(row("acme/viz/v", "id-v", 1, "hv")),
+                dashboards = listOf(row("acme/dash/d", "id-dd", 1, "hdd")),
+            )
+        val view = PromotableView.of(projection, PromotionWire.Inventory("uat", false, "acme", promotionSteps = 1, storedReleases = EMPTY))
+
+        view.pipelineLens.admits("acme/p") shouldBe true
+        view.pipelineLens.admits("acme/draft") shouldBe false
+        view.templateLens.admits("acme/sql/t") shouldBe true
+        view.parameterSetLens.admits("acme/sets/s") shouldBe true
+        view.visualizationsLens.admits("acme/viz/v") shouldBe true
+        view.dashboardsLens.admits("acme/dash/d") shouldBe true
+        view.examinedPipelines shouldBe 2
+        view.rows(FamilyKey.TEMPLATE).single().id shouldBe "acme/sql/t"
+        view.rows(FamilyKey.DASHBOARD).single().id shouldBe "id-dd"
+    }
+
+    /** An empty workspace is a legal input (r8 D45, base line 14): no row and no lens name on any family, nothing examined. */
+    @Test
+    fun `an empty workspace is a legal input - no row on any family and nothing examined`() {
+        val projection = PromotionStoredReleases.Projection(emptyList(), emptyList(), emptyList(), emptyList(), emptyList())
+
+        val view = PromotableView.of(projection, PromotionWire.Inventory("uat", false, "acme", promotionSteps = 1, storedReleases = EMPTY))
+
+        PromotionFamilies.RANKED.forEach { family -> view.rows(family) shouldBe emptyList() }
+        view.pipelineLens.admits("acme/p") shouldBe false
+        view.examinedPipelines shouldBe 0
+    }
+
+    private fun row(
         name: String,
-        status: PipelineVersionStatus,
-    ) = co.datapipelines.visualization.CurrentArtifactVersion(UUID.randomUUID(), name, name.substringAfterLast('/'), 1, "h-$name", status)
-
-    private fun projection(
-        name: String,
-        status: PipelineVersionStatus,
-        pins: List<String>,
-    ) = co.datapipelines.visualization.DashboardCurrentPins(
-        UUID.randomUUID(),
-        name,
-        "Board",
-        1,
-        "h-board",
-        status,
-        listOf("p"),
-        pins,
-    )
-
-    private fun pipeline(
-        name: String,
-        version: Int,
-        hash: String,
-        status: PipelineVersionStatus = PipelineVersionStatus.RELEASED,
-    ) = CurrentPipelineVersion(UUID.randomUUID(), name, name, version, hash, status)
-
-    private fun template(
         id: String,
-        version: Int,
+        newest: Int,
         hash: String,
-        status: PipelineVersionStatus = PipelineVersionStatus.RELEASED,
-    ) = CurrentTemplateVersion(id, id, version, hash, status)
+        pointer: String = StoredReleaseRow.POINTER_RELEASE,
+        current: Int? = newest,
+    ) = StoredReleaseRow(id, name, name.substringAfterLast('/'), newest, hash, pointer, current)
 
-    private fun entry(
+    private fun stored(
+        id: String,
         name: String,
-        version: Int,
+        newest: Int,
         hash: String,
-    ) = PromotionWire.Entry(name, version, hash)
+        pointer: String = PromotionWire.Pointer.RELEASE,
+        current: Int? = newest,
+    ) = PromotionWire.StoredRelease(id, name, newest, hash, pointer, current)
 
     private fun inventory(
-        pipelines: List<PromotionWire.Entry> = emptyList(),
-        templates: List<PromotionWire.Entry> = emptyList(),
+        family: FamilyKey,
+        rows: List<PromotionWire.StoredRelease>,
     ) = PromotionWire.Inventory(
-        deployment = "uat",
-        authoringEnabled = false,
-        workspace = "analytics",
-        pipelines = pipelines,
-        templates = templates,
+        "uat",
+        false,
+        "acme",
+        promotionSteps = 1,
+        storedReleases =
+            EMPTY.copy(
+                templates = if (family == FamilyKey.TEMPLATE) rows else emptyList(),
+                parameterSets = if (family == FamilyKey.PARAMETER_SET) rows else emptyList(),
+                pipelines = if (family == FamilyKey.PIPELINE) rows else emptyList(),
+                visualizations = if (family == FamilyKey.VISUALIZATION) rows else emptyList(),
+                dashboards = if (family == FamilyKey.DASHBOARD) rows else emptyList(),
+            ),
     )
+
+    private companion object {
+        val FAMILIES = PromotionFamilies.RANKED
+
+        val EMPTY = PromotionWire.StoredReleases(emptyList(), emptyList(), emptyList(), emptyList(), emptyList())
+    }
 }

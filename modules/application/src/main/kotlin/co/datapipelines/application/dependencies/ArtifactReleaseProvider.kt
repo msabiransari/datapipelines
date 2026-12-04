@@ -18,7 +18,9 @@ import co.datapipelines.dependencies.ResolveContext
 import co.datapipelines.dependencies.ResolvedIdentity
 import co.datapipelines.dependencies.SelectorKind
 import co.datapipelines.dependencies.VersionInfo
+import co.datapipelines.dependencies.WorkMeter
 import co.datapipelines.pipeline.PipelineVersionStatus
+import co.datapipelines.pipeline.release.ReadProgress
 import co.datapipelines.pipeline.release.ReleaseFamily
 import co.datapipelines.pipeline.release.ReleaseNodeIdentity
 import java.util.UUID
@@ -82,30 +84,66 @@ abstract class ArtifactReleaseProvider<B : Any>(
         context: ResolveContext,
     ): IncomingResult = incoming?.find(query, context) ?: IncomingResult.Unsupported
 
-    /** The stored versions [keys] (pin key, version) name in [workspaceId], in ONE statement; absent keys are absent. */
+    /**
+     * The stored versions [keys] (pin key, version) name in [workspaceId], in ONE statement; absent keys are absent.
+     * #523 r12: each row the read maps and each version it returns is one unit of [progress], and each stored body's
+     * column read and decode sits between two of its clock reads ([ReadProgress.check]); [ReadProgress.NONE] unmetered.
+     */
     protected abstract fun read(
         workspaceId: UUID,
         keys: List<Pair<String, Int>>,
+        progress: ReadProgress,
     ): List<StoredVersion<B>>
 
-    /** The outgoing references of [stored]'s body, in body order (record §6: one per occurrence). */
-    abstract fun references(stored: StoredVersion<B>): List<Reference>
+    /**
+     * The outgoing references of [stored]'s body, in body order (record §6: one per occurrence). #523 r12: each element
+     * the extraction visits is one unit of [work]; the references are the same whatever the meter.
+     */
+    abstract fun references(
+        stored: StoredVersion<B>,
+        work: WorkMeter,
+    ): List<Reference>
+
+    /** [references] unmetered: what every caller but the promotion planner's walk reads. */
+    fun references(stored: StoredVersion<B>): List<Reference> = references(stored, WorkMeter.NONE)
 
     final override fun resolveMany(
         requests: List<ObjectRequest>,
         context: ResolveContext,
+    ): Map<ObjectRequest, Outcome<StoredVersion<B>>> = resolveMany(requests, context, WorkMeter.NONE)
+
+    /**
+     * #523 r12 — every request, identity, key, row and answer is one unit of [work]; the read's rows and bodies are
+     * counted inside it ([read]'s progress is [work]'s). Unmetered ([WorkMeter.NONE]) this is the read it always was.
+     */
+    final override fun resolveMany(
+        requests: List<ObjectRequest>,
+        context: ResolveContext,
+        work: WorkMeter,
     ): Map<ObjectRequest, Outcome<StoredVersion<B>>> {
-        val identities = requests.associateWith { request -> ReleaseDependencyFamilies.identityOf(request)?.takeIf { it.family == family } }
+        val identities = HashMap<ObjectRequest, ReleaseNodeIdentity?>()
+        val byWorkspace = LinkedHashMap<UUID, LinkedHashSet<ReleaseNodeIdentity>>()
+        requests.forEach { request ->
+            work.unit()
+            val identity = ReleaseDependencyFamilies.identityOf(request)?.takeIf { it.family == family }
+            identities[request] = identity
+            if (identity != null) byWorkspace.getOrPut(identity.workspaceId, ::LinkedHashSet) += identity
+        }
+        val progress = work.progress()
         val found = HashMap<ReleaseNodeIdentity, StoredVersion<B>>()
-        identities.values
-            .filterNotNull()
-            .distinct()
-            .groupBy { it.workspaceId }
-            .forEach { (workspaceId, wanted) ->
-                val keys = wanted.map { it.entityId to it.version }
-                ReleaseDependencyFamilies.bounded(family, ceiling, context) { read(workspaceId, keys) }.forEach { found[it.identity] = it }
+        byWorkspace.forEach { (workspaceId, wanted) ->
+            val keys = ArrayList<Pair<String, Int>>()
+            wanted.forEach {
+                work.unit()
+                keys += it.entityId to it.version
             }
+            ReleaseDependencyFamilies.bounded(family, ceiling, context) { read(workspaceId, keys, progress) }.forEach {
+                work.unit()
+                found[it.identity] = it
+            }
+        }
         return requests.associateWith { request ->
+            work.unit()
             val identity = identities[request]
             when {
                 identity == null -> Outcome.Unsupported
@@ -114,7 +152,12 @@ abstract class ArtifactReleaseProvider<B : Any>(
         }
     }
 
-    final override fun outgoing(resolved: Outcome.Resolved<StoredVersion<B>>): List<Reference> = references(resolved.body)
+    final override fun outgoing(resolved: Outcome.Resolved<StoredVersion<B>>): List<Reference> = references(resolved.body, WorkMeter.NONE)
+
+    final override fun outgoing(
+        resolved: Outcome.Resolved<StoredVersion<B>>,
+        work: WorkMeter,
+    ): List<Reference> = references(resolved.body, work)
 
     private fun resolved(stored: StoredVersion<B>): Outcome.Resolved<StoredVersion<B>> =
         Outcome.Resolved(
@@ -181,3 +224,19 @@ abstract class ArtifactReleaseProvider<B : Any>(
             }
     }
 }
+
+/**
+ * #523 r12 — the walk's [WorkMeter] as a repository's [ReadProgress]: each unit a read reports (a row mapped) is one unit
+ * of the meter, and each clock read it asks for (before and after one stored body) is the meter's [WorkMeter.check].
+ * [WorkMeter.NONE] is [ReadProgress.NONE], so an unmetered walk's reads are exactly what they were.
+ */
+internal fun WorkMeter.progress(): ReadProgress =
+    if (this === WorkMeter.NONE) {
+        ReadProgress.NONE
+    } else {
+        object : ReadProgress {
+            override fun unit() = this@progress.unit()
+
+            override fun check() = this@progress.check()
+        }
+    }

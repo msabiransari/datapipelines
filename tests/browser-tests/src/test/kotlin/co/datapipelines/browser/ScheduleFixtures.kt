@@ -68,7 +68,11 @@ internal object ScheduleFixtures {
         }
     }
 
-    /** Loopback higher environment already holding [HIDDEN_PIPELINE] at its released version. */
+    /**
+     * Loopback higher environment already holding [HIDDEN_PIPELINE] at its released version. It answers a level-1
+     * inventory (#523): the older lists as before, plus the hidden pipeline's own `stored_releases` row, read from the
+     * suite's database for the requested workspace when the stub is asked (N = T: not listed).
+     */
     fun promotionTarget(key: String): HttpServer =
         HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).also { server ->
             server.createContext("/api/v1/promotion/inventory") { exchange ->
@@ -83,9 +87,12 @@ internal object ScheduleFixtures {
                 val admitted = exchange.requestHeaders.getFirst("DP-Promotion-Key") == key
                 val body =
                     if (admitted) {
-                        """{"schema_version":1,"correlation_id":"stub","data":{"deployment":"uat",""" +
-                            """"authoring_enabled":false,"workspace":"$workspace","pipelines":[{"name":"$HIDDEN_PIPELINE",""" +
-                            """"current_version":1,"body_hash":"hash-on-target"}],"templates":[],"datasources":[],"parameter_sets":[]}}"""
+                        PromotionStubInventory.document(
+                            workspace,
+                            """"pipelines":[{"name":"$HIDDEN_PIPELINE","current_version":1,"body_hash":"hash-on-target"}],""" +
+                                """"templates":[],"datasources":[],"parameter_sets":[]""",
+                            listOf(PromotionStubInventory.rowOf(::connect, workspace, "pipeline", HIDDEN_PIPELINE)),
+                        )
                     } else {
                         """{"error":{"code":"promotion.key_invalid","message":"bad key"}}"""
                     }
@@ -96,6 +103,10 @@ internal object ScheduleFixtures {
             }
             server.start()
         }
+
+    /** A connection to the suite's database: the stub reads the row it stores from the SOURCE (#523). */
+    private fun connect(): java.sql.Connection =
+        DriverManager.getConnection(SharedBrowserE2e.jdbcUrl, SharedBrowserE2e.username, SharedBrowserE2e.password)
 
     /** Once a year, 03:00 UTC on 1 January — never due while a suite runs. */
     const val YEARLY = "0 3 1 1 *"

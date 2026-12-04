@@ -34,14 +34,16 @@ open class LensedView(
      */
     val parameterSets: ReadLens = ReadLens.Everything,
     /**
-     * #10 L1b — the visualization lens (`visualization.read`'s promoter cell): the visualizations an admitted
-     * dashboard pins. Appended after the set lens and defaulted, the same compatibility rule. The lazy-armed
+     * #10 L1b — the visualization lens (`visualization.read`'s promoter cell); since #523 (R2a) the visualizations
+     * whose current version is released and that have a released version newer than the newest one the promotion
+     * target stores, by their own row. Appended after the set lens and defaulted, the same compatibility rule. The lazy-armed
      * subclass overrides the getter — its derivation runs once, on the first read of either dashboard arm.
      */
     open val visualizations: ReadLens = ReadLens.Everything,
     /**
-     * #10 L1b — the dashboard lens (`dashboard.read`'s promoter cell): RELEASED dashboards newer than the promotion
-     * target's whose EVERY source pipeline the [pipelines] lens admits. Same override rule as [visualizations].
+     * #10 L1b — the dashboard lens (`dashboard.read`'s promoter cell); since #523 (R2a) the dashboards whose current
+     * version is released and that have a released version newer than the newest one the promotion target stores, by
+     * their own row. Same override rule as [visualizations].
      */
     open val dashboards: ReadLens = ReadLens.Everything,
 ) {

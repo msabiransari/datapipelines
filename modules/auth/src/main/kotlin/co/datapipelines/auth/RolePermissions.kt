@@ -244,8 +244,8 @@ object RolePermissions {
             // #194 lane D: the promoter reads parameter sets through the LENS (§9.3) — released
             // sets newer than the promotion target's; the lens travels on the read.
             PARAMETER_SET_READ,
-            // #10 L1b: the promoter reads dashboards and visualizations through the LENS — released dashboards whose
-            // every source pipeline the pipeline lens admits, and the visualizations they pin.
+            // #10 L1b: the promoter reads dashboards and visualizations through the LENS — since #523 (R2a) each by its
+            // own row: current version released and newer than the newest release the promotion target stores.
             VISUALIZATION_READ,
             DASHBOARD_READ,
             // #10 L2: she refreshes a dashboard she can read (the lens is the same value on the runtime routes — a

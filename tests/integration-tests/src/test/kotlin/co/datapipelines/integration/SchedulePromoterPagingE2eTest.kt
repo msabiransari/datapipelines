@@ -194,7 +194,7 @@ class SchedulePromoterPagingE2eTest {
     }
 
     private fun sql(statement: String) {
-        DriverManager.getConnection(postgres.jdbcUrl, postgres.username, postgres.password).use { connection ->
+        connect().use { connection ->
             connection.createStatement().use { it.execute(statement) }
         }
     }
@@ -218,10 +218,17 @@ class SchedulePromoterPagingE2eTest {
         private val PROMOTER_SESSION get() = E2eSession.jwt(JWT_SECRET, PROMOTER_ID, "pp-promoter@e2e.test", WORKSPACE)
 
         private val postgres get() = SharedE2e.postgres
+
+        /** A connection to the suite's database: the source the stub reads its stored rows from (#523). */
+        private fun connect(): java.sql.Connection = DriverManager.getConnection(postgres.jdbcUrl, postgres.username, postgres.password)
+
         private val redis get() = SharedE2e.redis
         private val oidc = OidcDiscoveryStub()
 
-        /** The stub higher environment: it already holds every HIDDEN pipeline at its released version. */
+        /**
+         * The stub higher environment: it already holds every HIDDEN pipeline at its released version. It answers a
+         * level-1 inventory (#523): each hidden pipeline's own `stored_releases` row, read from the source (N = T).
+         */
         private val stub: HttpServer by lazy {
             HttpServer
                 .create(InetSocketAddress("127.0.0.1", 0), 0)
@@ -232,9 +239,11 @@ class SchedulePromoterPagingE2eTest {
                                 """{"name":"$name","current_version":1,"body_hash":"hash-on-target"}"""
                             }
                         val body =
-                            """{"schema_version":1,"correlation_id":"stub","data":{"deployment":"uat",""" +
-                                """"authoring_enabled":false,"workspace":"$WORKSPACE",""" +
-                                """"pipelines":[$entries],"templates":[],"datasources":[]}}"""
+                            PromotionStubInventory.document(
+                                WORKSPACE,
+                                """"pipelines":[$entries],"templates":[],"datasources":[]""",
+                                HIDDEN_NAMES.map { name -> PromotionStubInventory.rowOf(::connect, WORKSPACE, "pipeline", name) },
+                            )
                         val bytes = body.toByteArray(Charsets.UTF_8)
                         exchange.responseHeaders.add("Content-Type", "application/json")
                         exchange.sendResponseHeaders(200, bytes.size.toLong())

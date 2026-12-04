@@ -21,6 +21,29 @@ interface DependencyProvider<B : Any> {
     fun outgoing(resolved: Outcome.Resolved<B>): List<Reference>
 
     /**
+     * #523 r12 (owner ruling 2026-12-03) — [resolveMany] with the walk's [work] meter: a provider that counts its JVM work
+     * (each row its batch read maps, each element it visits) on [work] and reads it ([WorkMeter.check]) immediately
+     * before and after reading one stored body overrides this one. The default ignores [work] and is [resolveMany]
+     * exactly, so a provider that does not override it reads and answers as it always did. The walk calls THIS function;
+     * with [WorkMeter.NONE] for every walk but the promotion planner's raw tree.
+     */
+    fun resolveMany(
+        requests: List<ObjectRequest>,
+        context: ResolveContext,
+        work: WorkMeter,
+    ): Map<ObjectRequest, Outcome<B>> = resolveMany(requests, context)
+
+    /**
+     * #523 r12 — [outgoing] with the walk's [work] meter: each element the extraction visits (a binding, a source, an
+     * import, a parameter, a node, a pin) is one unit. The default ignores [work] and is [outgoing] exactly. A provider
+     * that overrides it answers the same references in the same order whatever the meter.
+     */
+    fun outgoing(
+        resolved: Outcome.Resolved<B>,
+        work: WorkMeter,
+    ): List<Reference> = outgoing(resolved)
+
+    /**
      * The dependent families whose references INTO this family [findIncoming] answers (#877, record §14) — empty by
      * default: a provider that declares none answers [IncomingResult.Unsupported] for every query.
      */

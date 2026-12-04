@@ -267,6 +267,7 @@ waived-for-cost co.datapipelines.parameters.ParameterSetDashboardGuardsIntegrati
 waived-for-cost co.datapipelines.parameters.ParameterSetDatasourceRefsIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.parameters.ParameterSetRestorePinsIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.parameters.ParameterSetServiceIntegrationTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.parameters.ParameterSetStepIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.parameters.ParameterSetTemplatePinsIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.parameters.ParameterSetValidatorTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.parameters.ParametersConfigTest  starts a container or context: PostgreSQLContainer
@@ -291,6 +292,7 @@ waived-for-cost co.datapipelines.visualization.ArtifactDependentsIntegrationTest
 waived-for-cost co.datapipelines.visualization.ArtifactInventoryIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.visualization.ArtifactLifecycleFilterIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.visualization.ArtifactLifecycleIntegrationTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.visualization.ArtifactStepImportIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.visualization.ArtifactTransferImportAtomicityTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.visualization.ArtifactTransferImportReleaseRulesTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.visualization.ArtifactTransferReaderBoundsTest  starts a container or context: PostgreSQLContainer
@@ -365,6 +367,7 @@ waived-for-cost co.datapipelines.integration.KeysV2MigrationTest  starts a conta
 waived-for-cost co.datapipelines.integration.ManagedLakeEgressAllowlistE2eTest  starts a container or context: GenericContainer, PostgreSQLContainer
 waived-for-cost co.datapipelines.integration.ManagedLakeEgressProxyE2eTest  starts a container or context: GenericContainer, PostgreSQLContainer, SpringApplicationBuilder
 waived-for-cost co.datapipelines.integration.PermissionSeamE2eTest  starts a container or context: GenericContainer, PostgreSQLContainer
+waived-for-cost co.datapipelines.integration.PromotionSenderIntegrationTest  starts a container or context: GenericContainer, PostgreSQLContainer, SpringApplicationBuilder
 waived-for-cost co.datapipelines.integration.RbacCoreMigrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.integration.RoleWalkE2eTest  starts a container or context: GenericContainer, PostgreSQLContainer
 waived-for-cost co.datapipelines.integration.ScriptNodeMigrationTest  starts a container or context: PostgreSQLContainer
@@ -373,6 +376,7 @@ waived-for-cost co.datapipelines.integration.WorkspacesRekeyMigrationTest  start
 waived-for-cost co.datapipelines.pipeline.ChartInventorySourceIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.pipeline.NavigationSourceIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.pipeline.PipelineRepositoryIntegrationTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.pipeline.PipelineRepositoryStepIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.pipeline.PipelineRestorePinsIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.pipeline.PipelineServiceIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.pipeline.PipelineVersionBodiesIntegrationTest  starts a container or context: PostgreSQLContainer

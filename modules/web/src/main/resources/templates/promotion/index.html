@@ -5,8 +5,8 @@
   <div class="app-page-h">
     <div>
       <h1 class="ds-headline">Promotion</h1>
-      <p class="app-page-sub">Send released pipelines, the template versions they pin and the
-        parameter sets selected to the next environment, in one transaction.</p>
+      <p class="app-page-sub">Send released templates, parameter sets, pipelines, visualizations and
+        dashboards to the next environment, one step at a time.</p>
     </div>
     <div class="app-page-actions">
       <span th:if="${hasTarget}" class="app-chip app-chip-mono" th:text="${targetBaseUrl}">https://uat.example.com</span>
@@ -25,49 +25,82 @@
        into the layout's code→text map would put one screen's language in every screen's
        shell. So this screen renders its OWN bin, marked [data-toast-flash]; toast.js drains
        every marked bin, not only the layout's #toast-flash. -->
-  <!-- #791 §C — exactly one of three states: `error` → its danger toast and nothing else (even with `ok`); `ok`
-       alone → the success toast; `ok` with `lake_warnings` → ONE warning toast and no success toast. Every parameter
-       is untrusted (anyone can type the URL): text only, through the partial's th:text, no arithmetic. The page never
-       calls the log complete: it repeats the listed count the redirect carried, and says nothing about the log when
-       that count is absent. -->
+  <!-- #523 §F — the outcome of a press renders from the HELD result this session took (the controller's `result`
+       model attribute), never from `ok`/`error`: a crafted or stale URL renders no outcome at all. The toast is
+       chosen by the run's STATE (PromotionResultView); only `nothing_selected` and `session_required` render from the
+       query string alone — they carry no token and nothing of the target. Every value is text, through the partial's
+       th:text. -->
   <div data-toast-flash hidden>
-    <th:block th:if="${param.ok != null and param.error == null}"
-              th:with="counts=${(param.pipelines != null ? param.pipelines[0] : '0') + ' pipeline(s), ' + (param.templates != null ? param.templates[0] : '0') + ' template version(s) and ' + (param.parameter_sets != null ? param.parameter_sets[0] : '0') + ' parameter set(s) were applied on the target, in one transaction.'}">
-      <th:block th:if="${param.lake_warnings == null}">
-        <div th:replace="~{partials/toast :: toast('success', 'Promoted', ${counts})}"></div>
-      </th:block>
-      <!-- The message is computed HERE, in th:with: a fragment's arguments are evaluated in Thymeleaf's restricted
-           mode, which refuses request parameters (the success toast passes its th:with local the same way). -->
-      <th:block th:if="${param.lake_warnings != null}"
-                th:with="samples=${param.lake_warning != null ? ': ' + #strings.listJoin(param.lake_warning, '; ') : ''},
-                         logged=${param.lake_warnings_listed != null ? ' This deployment’s log lists ' + param.lake_warnings_listed[0] + ' of them (pipeline.promotion.lake_warnings).' : ''},
-                         warned=${counts + ' ' + param.lake_warnings[0] + ' lake table name(s) resolve to a different table on the target' + samples + '.' + logged}">
-        <div th:replace="~{partials/toast :: toast('warning', 'Promoted with warnings', ${warned})}"></div>
-      </th:block>
+    <th:block th:if="${result != null}">
+      <div th:replace="~{partials/toast :: toast(${result.toast.variant}, ${result.toast.title}, ${result.toast.message})}"></div>
     </th:block>
-    <th:block th:if="${param.error}" th:with="code=${param.error[0]}">
-      <th:block th:if="${code == 'nothing_selected'}"><div th:replace="~{partials/toast :: toast('danger', 'Nothing was promoted', 'Select at least one pipeline, parameter set, visualization or dashboard first.')}"></div></th:block>
-      <th:block th:if="${code == 'not_released'}"><div th:replace="~{partials/toast :: toast('danger', 'Nothing was promoted', 'One of the selected pipelines has no released version. Drafts are never promoted — release it first.')}"></div></th:block>
-      <th:block th:if="${code == 'not_newer'}"><div th:replace="~{partials/toast :: toast('danger', 'Nothing was promoted', 'The target already serves that version. Nothing changed here since the last promotion.')}"></div></th:block>
-      <th:block th:if="${code == 'missing_datasources'}"><div th:replace="~{partials/toast :: toast('danger', 'Nothing was promoted', 'The target has no datasource by one of the names these pipelines reference. Register it there — with the target’s own credentials — and try again.')}"></div></th:block>
-      <th:block th:if="${code == 'target_is_authoring'}"><div th:replace="~{partials/toast :: toast('danger', 'Nothing was promoted', 'The target has authoring enabled and does not accept promoted content. Set authoring-enabled=false there.')}"></div></th:block>
-      <th:block th:if="${code == 'target_unreachable'}"><div th:replace="~{partials/toast :: toast('danger', 'Nothing was promoted', 'The target did not answer. Check that it is running and that the base URL is right.')}"></div></th:block>
-      <th:block th:if="${code == 'key_invalid'}"><div th:replace="~{partials/toast :: toast('danger', 'Nothing was promoted', 'The target refused this deployment’s promotion key. The same secret must be set on both sides.')}"></div></th:block>
-      <th:block th:if="${code == 'missing_template' or code == 'missing_datasource' or code == 'version_conflict' or code == 'hash_mismatch'}"><div th:replace="~{partials/toast :: toast('danger', 'Nothing was promoted', ${'The target refused the batch and rolled all of it back. Its own refusal code is ' + code + '.'})}"></div></th:block>
-      <!-- A2 (L1c-c): the receiver's count bounds and strict readers refuse body_invalid — an unmapped
-           key rendered NOTHING (the layout's "safe direction"), which for a refused batch is silence
-           about a push that did not happen. The toast points the operator at the REST answer, which
-           carries the bound's count, max and config key. -->
-      <!-- A2 (L1c-c): the receiver's count bounds and strict readers refuse body_invalid — an unmapped
-           key rendered NOTHING (the layout's "safe direction"), which for a refused batch is silence
-           about a push that did not happen. The toast points the operator at the REST answer, which
-           carries the bound's count, max and config key. -->
-      <th:block th:if="${code == 'body_invalid'}"><div th:replace="~{partials/toast :: toast('danger', 'Nothing was promoted', 'The target’s validation refused the batch — for example a count bound on the batch’s size — and rolled all of it back. Nothing was pushed. The REST promotion response names the bound, the count and the key.')}"></div></th:block>
+    <th:block th:if="${result == null and param.error != null}" th:with="code=${param.error[0]}">
+      <th:block th:if="${code == 'nothing_selected'}"><div th:replace="~{partials/toast :: toast('danger', 'Nothing was promoted', 'Select at least one template, parameter set, pipeline, visualization or dashboard first.')}"></div></th:block>
       <th:block th:if="${code == 'session_required'}"><div th:replace="~{partials/toast :: toast('danger', 'Nothing was promoted', 'Promoting needs a signed-in session — an API key cannot drive a deployment-to-deployment push.')}"></div></th:block>
-      <th:block th:if="${code == 'lake_table_unavailable'}"><div th:replace="~{partials/toast :: toast('danger', 'Nothing was promoted', 'The target cannot serve a lake table these objects read: the table is not registered there, or its name is written without a namespace and cannot be resolved there. Register the table on the target, or release a version that writes the namespace.')}"></div></th:block>
-      <th:block th:if="${code == 'not_found'}"><div th:replace="~{partials/toast :: toast('danger', 'Nothing was promoted', 'The target has no workspace by this name. Create it there first.')}"></div></th:block>
     </th:block>
   </div>
+
+  <!-- #523 §F (R6) — the result block, OUTSIDE the listing's wrappers and the plan-error branch: a taken result shows
+       on a page whose listing is empty or cannot be computed. -->
+  <section th:if="${result != null}" class="ds-card app-reading u-mb-lg" data-promotion-result th:attr="data-state=${result.state}">
+    <th:block th:if="${result.refusal == null}">
+      <p class="u-text-sm">
+        Planned: <span data-promotion-planned-steps th:text="${result.plannedSteps}">3</span> step(s),
+        <span data-promotion-planned-releases th:text="${result.plannedReleases}">5</span> release(s).
+      </p>
+      <div th:each="step : ${result.applied}" data-promotion-step="applied">
+        <p class="u-text-sm"><strong>Applied</strong> — <span th:text="${step.family}">pipelines</span></p>
+        <ul>
+          <li th:each="obj : ${step.objects}" data-promotion-object>
+            <span class="app-path" th:text="${obj.name}">acme/daily</span>
+            <span th:if="${obj.created}" class="ds-badge">created</span>
+            <span th:each="release : ${obj.releases}" class="u-secondary">v<span th:text="${release.version}">4</span>
+              <span th:text="${release.outcome}">added</span></span>
+            <span th:if="${obj.serving != null}" class="u-secondary" th:text="${obj.serving}">still serves version 3; switch on the target when ready</span>
+          </li>
+        </ul>
+        <th:block th:if="${!#lists.isEmpty(step.lakeRows)}">
+          <ul data-promotion-lake-warnings>
+            <li th:each="row : ${step.lakeRows}" th:text="${row}">events in acme v4</li>
+          </ul>
+          <p th:if="${step.lakeNote != null}" class="u-secondary u-text-sm" data-promotion-lake-note th:text="${step.lakeNote}">51 in all; 50 listed</p>
+        </th:block>
+      </div>
+      <div th:if="${result.stopped != null}" data-promotion-step="stopped" th:attr="data-kind=${result.stopped.kind}">
+        <p class="u-text-sm"><strong>Stopped</strong> — <span th:text="${result.stopped.step.family}">pipelines</span>
+          <code th:if="${result.stopped.code != null}" th:text="${result.stopped.code}">pipeline.version.conflict</code></p>
+        <ul>
+          <li th:each="obj : ${result.stopped.step.objects}" data-promotion-object>
+            <span class="app-path" th:text="${obj.name}">acme/daily</span>
+            <span th:each="release : ${obj.releases}" class="u-secondary">v<span th:text="${release.version}">4</span></span>
+          </li>
+        </ul>
+        <p th:each="line : ${result.stopped.lines}" class="u-text-sm" th:text="${line}">unknown</p>
+      </div>
+      <div th:each="step : ${result.notAttempted}" data-promotion-step="not-attempted">
+        <p class="u-text-sm"><strong>Not attempted</strong> — <span th:text="${step.family}">dashboards</span></p>
+        <ul>
+          <li th:each="obj : ${step.objects}" data-promotion-object>
+            <span class="app-path" th:text="${obj.name}">acme/overview</span>
+            <span th:each="release : ${obj.releases}" class="u-secondary">v<span th:text="${release.version}">2</span></span>
+          </li>
+        </ul>
+      </div>
+      <p th:if="${result.state == 'paused'}" class="u-text-sm" data-promotion-paused>
+        <span th:text="${result.remainingSteps}">2</span> step(s) remain: press Promote again.
+      </p>
+    </th:block>
+    <th:block th:if="${result.refusal != null}">
+      <p class="u-text-sm"><code th:text="${result.refusal.code}">pipeline.promotion.name_held</code>
+        <span th:text="${result.refusal.message}"></span></p>
+      <th:block th:if="${!#lists.isEmpty(result.refusal.offenders)}">
+        <ul data-promotion-offenders>
+          <li th:each="offender : ${result.refusal.offenders}" th:text="${offender}">pipelines acme/daily: not_newer</li>
+        </ul>
+        <p th:if="${result.refusal.total != null}" class="u-secondary u-text-sm"><span th:text="${result.refusal.total}">2</span> in all.</p>
+      </th:block>
+    </th:block>
+  </section>
 
   <!-- State 1: this deployment promotes nowhere. A config change, not a promotion. -->
   <div th:unless="${hasTarget}" class="ds-empty app-reading">
@@ -96,9 +129,11 @@
         Promoting workspace <code th:text="${plan.workspace}">acme</code>
         to <strong th:text="${plan.targetDeployment}">uat</strong>
         at <code th:text="${plan.targetBaseUrl}">https://uat.example.com</code>.
-        Only <strong>released</strong> pipelines and parameter sets whose version is newer than
-        the target's are listed.
+        Only objects whose current version is <strong>released</strong> and newer than the newest one the target stores are listed.
       </p>
+      <!-- #523 (R2a) — outside the three wrappers: shown whenever the plan was computed against a level-1 target.
+           #879 replaces it with the rows. -->
+      <p class="app-reading u-secondary u-text-sm u-mb-lg" data-promotion-apis-note>APIs are not listed: this target does not accept API promotion yet</p>
 
       <!-- versioning D7: dev is where drafts live. A target that authors is a misconfiguration
            the operator must fix on the TARGET, so say so instead of offering a doomed button. -->
@@ -112,13 +147,9 @@
       </div>
 
       <!-- State 2: reachable, nothing to promote. Says "in sync", not "broken". -->
-      <div th:if="${#lists.isEmpty(plan.promotable) and #lists.isEmpty(plan.promotableParameterSets) and #lists.isEmpty(plan.promotableVisualizations) and #lists.isEmpty(plan.promotableDashboards)}" class="ds-empty app-reading">
+      <div th:if="${#lists.isEmpty(plan.promotable) and #lists.isEmpty(plan.promotableParameterSets) and #lists.isEmpty(plan.promotableVisualizations) and #lists.isEmpty(plan.promotableDashboards) and #lists.isEmpty(plan.promotableTemplates)}" class="ds-empty app-reading">
         <p class="ds-empty-title">Nothing to promote</p>
-        <p class="ds-empty-description">
-          All <span th:text="${plan.examined}">0</span> pipelines — and every parameter set — in
-          this workspace are already at the target's version, or have no released version yet.
-          Drafts are never promoted.
-        </p>
+        <p class="ds-empty-description">Nothing in this workspace is newer than what the target stores.</p>
       </div>
 
       <!-- 114 §B — `canPromote` in the SOURCE workspace. PromotionUiController reads
@@ -131,7 +162,7 @@
       <!-- 143 (T315): the form — Send column, selection boxes, Promote — exists for a PROMOTER
            only. A reader gets the same plan as a plain table below: no form, no input, no
            control the server would refuse, and the note naming who can send it. -->
-      <form th:if="${canPromote == true and (!#lists.isEmpty(plan.promotable) or !#lists.isEmpty(plan.promotableParameterSets) or !#lists.isEmpty(plan.promotableVisualizations) or !#lists.isEmpty(plan.promotableDashboards))}"
+      <form th:if="${canPromote == true and (!#lists.isEmpty(plan.promotable) or !#lists.isEmpty(plan.promotableParameterSets) or !#lists.isEmpty(plan.promotableVisualizations) or !#lists.isEmpty(plan.promotableDashboards) or !#lists.isEmpty(plan.promotableTemplates))}"
             th:action="@{/promotion/promote}" method="post">
         <!-- 282 (#282): PAGE-FLOW data-table frames (ui-screens §3.7). -->
         <div class="dt-frame" th:if="${!#lists.isEmpty(plan.promotable)}">
@@ -210,10 +241,9 @@
         </table>
           </div>
         </div>
-        <!-- #10 L1c — the visualization and dashboard rows (the spec's §12, D61): the admitted
-             dashboards' pins newer than the target, and the admitted dashboards themselves. A
-             dashboard brings its pinned visualizations with it; the target lands the batch's
-             visualizations before any dashboard. The same frame, the same Send column and the
+        <!-- #10 L1c — the visualization and dashboard rows (the spec's §12, D61); since #523 each
+             family by its own R2a rows. A ticked dashboard's pins travel as steps of their own,
+             sent before it. The same frame, the same Send column and the
              same role guard as the pipelines table; the field names are `visualization` and
              `dashboard`, the action's third and fourth inputs. -->
         <h2 class="ds-title" th:if="${!#lists.isEmpty(plan.promotableVisualizations)}">Visualizations</h2>
@@ -284,20 +314,50 @@
         </table>
           </div>
         </div>
+        <h2 class="ds-title" th:if="${!#lists.isEmpty(plan.promotableTemplates)}">Templates</h2>
+        <div class="dt-frame" th:if="${!#lists.isEmpty(plan.promotableTemplates)}">
+          <div class="dt-viewport" tabindex="-1">
+        <table class="ds-table" data-promotion-templates="send">
+          <thead>
+            <tr>
+              <th class="app-col-check" data-sort="off" data-resize="off">Send</th>
+              <th>Template</th>
+              <th class="num">Here</th>
+              <th class="num">On target</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr th:each="candidate : ${plan.promotableTemplates}">
+              <td>
+                <input type="checkbox" name="template" th:value="${candidate.name}"
+                       th:id="'promote-template-' + ${candidate.name}" checked>
+              </td>
+              <td>
+                <label th:for="'promote-template-' + ${candidate.name}">
+                  <span class="app-name" th:text="${candidate.displayName}">Daily rollup</span>
+                  <span class="app-path" th:text="${candidate.name}">acme/sql/daily_rollup</span>
+                </label>
+              </td>
+              <td class="num">v<span th:text="${candidate.localVersion}">4</span></td>
+              <td class="num">
+                <span th:if="${candidate.targetVersion > 0}">v<span th:text="${candidate.targetVersion}">3</span></span>
+                <span th:if="${candidate.targetVersion == 0}" class="ds-badge">absent</span>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+          </div>
+        </div>
         <div class="u-row-md u-mt-lg">
           <button type="submit" data-verb="promote" class="ds-button ds-button-primary"
                   th:disabled="${plan.targetAuthoringEnabled}">Promote</button>
-          <span class="u-secondary u-text-sm">
-            The templates each pipeline pins, the parameter sets selected, and the child
-            pipelines it runs are sent with it, in dependency order. The target applies the
-            whole batch or none of it.
-          </span>
+          <span class="u-secondary u-text-sm" data-promotion-steps-note>Objects are sent one step at a time, each after the objects it uses. A step is one object; objects whose releases need each other travel together in one step. If a step cannot be saved, nothing of that step is stored, the steps already saved stay on the target, and the rest is not sent.</span>
         </div>
       </form>
 
       <!-- The reader's plan (143): the same rows, read-only — 114 §B's "the PLAN stays readable
            for everyone" kept, without the submission controls it used to carry. -->
-      <th:block th:if="${canPromote != true and (!#lists.isEmpty(plan.promotable) or !#lists.isEmpty(plan.promotableParameterSets) or !#lists.isEmpty(plan.promotableVisualizations) or !#lists.isEmpty(plan.promotableDashboards))}">
+      <th:block th:if="${canPromote != true and (!#lists.isEmpty(plan.promotable) or !#lists.isEmpty(plan.promotableParameterSets) or !#lists.isEmpty(plan.promotableVisualizations) or !#lists.isEmpty(plan.promotableDashboards) or !#lists.isEmpty(plan.promotableTemplates))}">
         <div class="dt-frame" th:if="${!#lists.isEmpty(plan.promotable)}">
           <div class="dt-viewport" tabindex="-1">
         <table class="ds-table" data-promotion-plan="read-only">
@@ -397,6 +457,32 @@
               <td class="num">v<span th:text="${candidate.localVersion}">1</span></td>
               <td class="num">
                 <span th:if="${candidate.targetVersion > 0}">v<span th:text="${candidate.targetVersion}">1</span></span>
+                <span th:if="${candidate.targetVersion == 0}" class="ds-badge">absent</span>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+          </div>
+        </div>
+        <div class="dt-frame" th:if="${!#lists.isEmpty(plan.promotableTemplates)}">
+          <div class="dt-viewport" tabindex="-1">
+        <table class="ds-table" data-promotion-plan-templates="read-only">
+          <thead>
+            <tr>
+              <th>Template</th>
+              <th class="num">Here</th>
+              <th class="num">On target</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr th:each="candidate : ${plan.promotableTemplates}">
+              <td>
+                <span class="app-name" th:text="${candidate.displayName}">Daily rollup</span>
+                <span class="app-path" th:text="${candidate.name}">acme/sql/daily_rollup</span>
+              </td>
+              <td class="num">v<span th:text="${candidate.localVersion}">4</span></td>
+              <td class="num">
+                <span th:if="${candidate.targetVersion > 0}">v<span th:text="${candidate.targetVersion}">3</span></span>
                 <span th:if="${candidate.targetVersion == 0}" class="ds-badge">absent</span>
               </td>
             </tr>

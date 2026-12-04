@@ -9,6 +9,7 @@ import co.datapipelines.dependencies.DeadlineExceeded
 import co.datapipelines.dependencies.FamilyDescriptor
 import co.datapipelines.dependencies.FamilyRegistry
 import co.datapipelines.dependencies.GraphLimits
+import co.datapipelines.dependencies.Lifecycle
 import co.datapipelines.dependencies.MetadataSnapshot
 import co.datapipelines.dependencies.ObjectRequest
 import co.datapipelines.dependencies.Outcome
@@ -384,6 +385,41 @@ class PipelineReleaseProviderPostgresTest {
             ) shouldNotBe 0
         }
     }
+
+    // ------------------------------------------------------------------------------------- #523 the raw snapshot
+
+    @Test
+    fun `#523 snapshot - the raw tree of one release, a DRAFT dependency a node and not a refusal`() {
+        seed.template("query", 1)
+        seed.pipeline("acme/child", 1, DRAFT, templates = listOf("query" to 1))
+        seed.pipeline("acme/root", 1, DRAFT, children = listOf("acme/child" to 1))
+        val root = seed.identity(ReleaseFamily.PIPELINE, "acme/root", 1)
+
+        val snapshot = walk(registry(descriptor)).snapshot(root, seed.userId, Deadline.after(Duration.ofSeconds(BUDGET_SECONDS)))
+
+        // The datasource both pipelines read (the seed's default `pg`) is a node too.
+        snapshot.nodes.map { it.requestedAddress.lookupKey }.toSet() shouldBe setOf("acme/root", "acme/child", "query", "pg")
+        snapshot.nodes.single { it.requestedAddress.lookupKey == "acme/child" }.lifecycle shouldBe Lifecycle.DRAFT
+        snapshot.edges.size shouldBeGreaterThanOrEqualTo 3
+    }
+
+    @Test
+    fun `#523 snapshot - a caller deadline already spent is the caller's DeadlineExceeded, never metadata_unavailable`() {
+        seed.pipeline("acme/root", 1, DRAFT)
+        val root = seed.identity(ReleaseFamily.PIPELINE, "acme/root", 1)
+        val spent = Deadline.after(Duration.ZERO)
+
+        shouldThrow<DeadlineExceeded> { walk(registry(descriptor)).snapshot(root, seed.userId, spent) }
+    }
+
+    private fun walk(registry: FamilyRegistry): ReleasePlanningWalk =
+        ReleasePlanningWalk(
+            registry,
+            ReleaseBounds(),
+            ReleasePlanningWalk.planningTransaction(manager),
+            ReleasePlanningWalk.speculativeReads(manager),
+            ReleasePlanningDeadline.after(Duration.ofSeconds(BUDGET_SECONDS)),
+        )
 
     private fun registry(pipelines: FamilyDescriptor<*>): FamilyRegistry = FamilyRegistry.production(listOf(pipelines, templates))
 

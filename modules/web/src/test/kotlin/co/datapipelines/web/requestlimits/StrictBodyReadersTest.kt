@@ -233,6 +233,36 @@ class StrictBodyReadersTest {
         reply.at("/error/details/path").asText() shouldBe "endpoints[0].pipeline"
     }
 
+    /**
+     * #523 — `run_id` is declared a string: a number, a boolean, an array or an object there is refused at the binder with
+     * its path, never coerced to text and never handed to the receiver (whose own check, `run_id_invalid`, judges only a
+     * string's form).
+     */
+    @Test
+    fun `the promotion step refuses a run_id of any JSON type but a string, with its path`() {
+        listOf(SENTINEL.toString(), "true", "[\"$RUN_ID\"]", "{\"id\":\"$RUN_ID\"}").forEach { value ->
+            withClue("run_id = $value") {
+                val reply = refused(PUSH, """{"source_env":"s","key_fingerprint":"f","workspace":"w","run_id":$value}""")
+
+                reply.at("/error/code").asText() shouldBe PipelineErrorCodes.Execution.INVALID_PARAMETER_TYPE
+                reply.at("/error/details/reason").asText() shouldBe "wrong_type"
+                reply.at("/error/details/path").asText() shouldBe "run_id"
+                reply.at("/error/details/expected").asText() shouldBe "a string"
+            }
+        }
+    }
+
+    /** #523 — the binder hands a string `run_id` through as it is; its form is the receiver's row 4. */
+    @Test
+    fun `the promotion step binds a string run_id and hands it to the receiver unchanged`() {
+        every { receiveService.apply(any(), any()) } returns PromotionWire.Applied("w", "s", 0, 0)
+
+        val result = mvc.perform(post(PUSH).contentType(MediaType.APPLICATION_JSON).content("""{$PUSH_HEAD}""")).andReturn()
+
+        result.response.status shouldBe 200
+        verify(exactly = 1) { receiveService.apply(match { it.runId == RUN_ID }, any()) }
+    }
+
     /** #791 — a `lake_references` row binds strictly for types: a string where the integer `version` is declared refuses. */
     @Test
     fun `the promotion batch refuses a lake reference row whose version is a string`() {
@@ -347,8 +377,11 @@ class StrictBodyReadersTest {
                 DASHBOARD_BINDINGS to ("""{"api_key_id":"dpk_1"}""" to "name_prefix"),
             )
 
-        /** The three required keys of a well-typed batch, without the braces. */
-        const val PUSH_HEAD = """"source_env":"s","key_fingerprint":"f","workspace":"w""""
+        /** A canonical run id: since #523 every step carries one, so the batch cases carry one too. */
+        const val RUN_ID = "0b6f8a52-3c1d-4e7a-9f20-5d4c3b2a1908"
+
+        /** The three required keys of a well-typed batch and the step's `run_id`, without the braces. */
+        const val PUSH_HEAD = """"source_env":"s","key_fingerprint":"f","workspace":"w","run_id":"$RUN_ID""""
 
         val JSON = ObjectMapper()
 
@@ -367,9 +400,10 @@ class StrictBodyReadersTest {
                 StringCase(DASHBOARD_BINDINGS, "name_prefix", """{"name_prefix":%s,"api_key_id":"dpk_1"}"""),
                 StringCase(DASHBOARD_BINDINGS, "api_key_name", """{"name_prefix":"a","api_key_name":%s}"""),
                 StringCase(DASHBOARD_BINDINGS, "api_key_id", """{"name_prefix":"a","api_key_id":%s}"""),
-                StringCase(PUSH, "source_env", """{"source_env":%s,"key_fingerprint":"f","workspace":"w"}"""),
-                StringCase(PUSH, "key_fingerprint", """{"source_env":"s","key_fingerprint":%s,"workspace":"w"}"""),
-                StringCase(PUSH, "workspace", """{"source_env":"s","key_fingerprint":"f","workspace":%s}"""),
+                StringCase(PUSH, "source_env", """{"source_env":%s,"key_fingerprint":"f","workspace":"w","run_id":"$RUN_ID"}"""),
+                StringCase(PUSH, "key_fingerprint", """{"source_env":"s","key_fingerprint":%s,"workspace":"w","run_id":"$RUN_ID"}"""),
+                StringCase(PUSH, "workspace", """{"source_env":"s","key_fingerprint":"f","workspace":%s,"run_id":"$RUN_ID"}"""),
+                StringCase(PUSH, "run_id", """{"source_env":"s","key_fingerprint":"f","workspace":"w","run_id":%s}"""),
                 StringCase(
                     PUSH,
                     "endpoints[0].path",

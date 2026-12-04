@@ -323,6 +323,11 @@ datapipelines:
       # remembered for the same window (one probe, one WARN per window). A successful push
       # invalidates the entry; the push path itself always reads a FRESH inventory (§10.3).
       inventory-cache-ttl-seconds: ${DATAPIPELINES_DEPLOYMENT_PROMOTION_INVENTORY_CACHE_TTL_SECONDS:60}
+      # #523 (promotion-tree-walk R11, §3.19) — one press's limits: the distinct (object, release) pairs it may plan
+      # (1..100000), how long it may plan in seconds (1..120), and how long after planning a step may still start (1..120).
+      max-plan-versions: ${DATAPIPELINES_DEPLOYMENT_PROMOTION_MAX_PLAN_VERSIONS:1000}
+      plan-deadline-seconds: ${DATAPIPELINES_DEPLOYMENT_PROMOTION_PLAN_DEADLINE_SECONDS:20}
+      run-budget-seconds: ${DATAPIPELINES_DEPLOYMENT_PROMOTION_RUN_BUDGET_SECONDS:45}
 
   # §3.17 — workspaces. `provisioning-mode` and `open-join` were REMOVED in RBAC round 1
   # (D-R11): workspaces are created by super admins, and the workspace that ships is `demo`,

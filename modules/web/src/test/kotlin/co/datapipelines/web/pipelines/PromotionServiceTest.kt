@@ -1,887 +1,779 @@
 package co.datapipelines.web.pipelines
 
+import co.datapipelines.application.dependencies.ReleasePlanningWalk
+import co.datapipelines.application.dependencies.StatementCeiling
 import co.datapipelines.auth.PromotionProperties
-import co.datapipelines.pipeline.CurrentPipelineVersion
+import co.datapipelines.dependencies.FamilyKey
+import co.datapipelines.dependencies.GraphSnapshot
+import co.datapipelines.dependencies.Lifecycle
+import co.datapipelines.dependencies.Node
+import co.datapipelines.dependencies.Resolution
+import co.datapipelines.logcapture.capturingLogEvents
+import co.datapipelines.parameters.ParameterSetRepository
 import co.datapipelines.pipeline.PipelineErrorCodes
-import co.datapipelines.pipeline.PipelineRecord
 import co.datapipelines.pipeline.PipelineRepository
-import co.datapipelines.pipeline.PipelineVersionDetail
-import co.datapipelines.pipeline.PipelineVersionStatus
-import co.datapipelines.templates.ContractColumn
-import co.datapipelines.templates.ScriptContract
-import co.datapipelines.templates.ScriptInput
-import co.datapipelines.templates.ScriptMode
-import co.datapipelines.templates.ScriptOutput
-import co.datapipelines.templates.Template
-import co.datapipelines.templates.TemplateImport
+import co.datapipelines.pipeline.release.StoredReleaseRow
+import co.datapipelines.pipeline.release.StoredReleaseVersion
 import co.datapipelines.templates.TemplateRepository
-import co.datapipelines.templates.TemplateVersion
-import co.datapipelines.typesystem.LogicalType
+import co.datapipelines.typesystem.DatapipelinesException
+import co.datapipelines.visualization.DashboardRepository
+import co.datapipelines.visualization.VisualizationRepository
 import co.datapipelines.web.api.ApiException
+import com.fasterxml.jackson.databind.node.JsonNodeFactory
 import io.kotest.assertions.throwables.shouldThrow
-import io.kotest.assertions.withClue
 import io.kotest.matchers.collections.shouldContainExactly
 import io.kotest.matchers.shouldBe
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.slot
 import io.mockk.verify
+import io.mockk.verifyOrder
 import org.junit.jupiter.api.Test
-import org.junit.jupiter.api.assertAll
+import java.time.Duration
 import java.time.Instant
 import java.util.UUID
 
 /**
- * The SENDER's rules over mocked repositories and a mocked target (versioning §10.2–§10.5).
- *
- * The two-deployment E2E proves promotion works end to end; it cannot cheaply enumerate the
- * decision table, because every row there costs two application contexts. These are the rows:
- * what [PromotionService.plan] lists and what it silently drops, which refusal each §10.3
- * guard raises, and — the property the whole round rests on — that the batch is ordered
- * children-before-parents and imports-before-importers.
- *
- * The ordering assertions are written against the BATCH the sender hands the client, captured
- * with a slot, rather than against anything the receiver did: push order is the sender's
- * contract (§10.4 — "the receiver applies them in the order given and does not re-derive it"),
- * so it is the sender's test that has to pin it.
+ * [PromotionService] on its two entries (#523 §C). The source repositories are STRICT mocks with only the five
+ * projection reads stubbed, so a read beyond them fails the case; the press's order is inventory, R4.1, projection,
+ * then any by-name read; the walk receives the caller as actor; a lensed caller learns nothing about a hidden name.
  */
-@Suppress("LargeClass") // one sender contract: the plan, the batch it builds and pushes, and what the reply makes it log
 class PromotionServiceTest {
+    private val workspace = UUID.randomUUID()
+    private val actor = UUID.randomUUID()
     private val pipelines = mockk<PipelineRepository>()
     private val templates = mockk<TemplateRepository>()
+    private val sets = mockk<ParameterSetRepository>()
+    private val visualizations = mockk<VisualizationRepository>()
+    private val dashboards = mockk<DashboardRepository>()
+    private val walk = mockk<ReleasePlanningWalk>()
     private val client = mockk<PromotionTargetClient>()
+    private val payloads = mockk<PromotionStepPayloads>()
+    private val views = mockk<PromotableViews>()
+    private val stored = PromotionStoredReleases(pipelines, templates, sets, visualizations, dashboards)
 
-    private val workspaceId = UUID.randomUUID()
-    private val workspace = "analytics"
-
-    private val properties =
-        PromotionProperties(
-            serverKey = null,
-            target = PromotionProperties.Target(baseUrl = TARGET_URL, serverKey = "sender-side-secret"),
-        )
-
-    // #300: views and the set half of promotion are required constructor arguments now — the
-    // page's set arm and the sender's set payloads can no longer be silently absent.
-    private val parameterSets = mockk<co.datapipelines.parameters.ParameterSetRepository>(relaxed = true)
-    private val views =
-        PromotableViews(
-            pipelines,
-            templates,
-            client,
-            parameterSets,
-            mockk<co.datapipelines.visualization.DashboardService>(relaxed = true),
-            mockk<co.datapipelines.visualization.VisualizationService>(relaxed = true),
-            mockk<co.datapipelines.application.dashboards.DashboardKeyBindingRepository>(relaxed = true),
-        )
-    private val parameterSetPromotion = mockk<co.datapipelines.web.parameters.ParameterSetPromotion>()
-    private val visualizationPromotion = mockk<co.datapipelines.web.visualizations.VisualizationPromotion>()
-    private val dashboardPromotion = mockk<co.datapipelines.web.visualizations.DashboardPromotion>()
     private val service =
         PromotionService(
-            pipelines,
-            templates,
-            client,
-            properties,
-            "dev",
+            client = client,
+            promotionProperties = PromotionProperties(target = PromotionProperties.Target("https://uat.example", "dpk_x.y")),
+            deploymentName = "dev",
             views = views,
-            parameterSetPromotion = parameterSetPromotion,
-            visualizationPromotion = visualizationPromotion,
-            dashboardPromotion = dashboardPromotion,
+            sourceReads = PromotionSourceReads(stored, walk, pipelines, templates, sets, visualizations, dashboards, StatementCeiling.NONE),
+            payloads = payloads,
+            runIds = { "run-1" },
         )
 
-    init {
-        every { client.targetBaseUrl } returns TARGET_URL
-        // 178: the push path rebuilds §10.2's view over the FRESH inventory; the ordering tests
-        // below carry roots the target lacks, so an empty local view is the honest default —
-        // the root guard only consults it for a name the target already serves.
-        every { pipelines.findCurrentVersions(workspaceId) } returns emptyList()
-        every { templates.findCurrentVersions(workspaceId) } returns emptyList()
-        every { client.invalidate(workspace) } returns Unit
+    private fun projection(vararg pipelineRows: StoredReleaseRow) {
+        every { templates.findStoredReleases(workspace, any()) } returns emptyList()
+        every { sets.findStoredReleases(workspace, any()) } returns emptyList()
+        every { pipelines.findStoredReleases(workspace, any()) } returns pipelineRows.toList()
+        every { visualizations.findStoredReleases(workspace, any()) } returns emptyList()
+        every { dashboards.findStoredReleases(workspace, any()) } returns emptyList()
     }
 
-    // ---------------------------------------------------------------- §10.2, the listing rule
+    private fun inventory(vararg targetPipelines: PromotionWire.StoredRelease) {
+        every { client.targetBaseUrl } returns "https://uat.example"
+        every { client.invalidate("acme") } returns Unit
+        every { client.inventory("acme") } returns
+            PromotionWire.Inventory(
+                "uat",
+                false,
+                "acme",
+                promotionSteps = 1,
+                storedReleases =
+                    PromotionWire.StoredReleases(emptyList(), emptyList(), targetPipelines.toList(), emptyList(), emptyList()),
+            )
+    }
+
+    private fun press(
+        lensed: Boolean,
+        vararg names: String,
+    ) = service.promote(workspace, "acme", actor, lensed, emptyList(), emptyList(), names.toList(), emptyList(), emptyList())
+
+    private fun refusal(
+        lensed: Boolean,
+        name: String,
+    ): ApiException = shouldThrow<ApiException> { press(lensed, name) }
 
     @Test
-    fun `plan lists released pipelines the target does not already serve, and nothing else`() {
-        // One row per reason §10.2 gives for listing or not listing a pipeline. Since 178 the
-        // rule is PromotableView's over the one-join current-version read, which by
-        // construction carries no draft: a draft-only pipeline has no row (D55), see the
-        // never-released test below.
-        val newer = record("newer", version = 3)
-        val same = record("same_hash", version = 4)
-        val behind = record("behind", version = 1)
-        val absent = record("absent_there", version = 1)
-        every { pipelines.findCurrentVersions(workspaceId) } returns
-            listOf(
-                current(newer, "hash-newer"),
-                current(same, "hash-shared"),
-                current(behind, "hash-behind"),
-                current(absent, "hash-absent"),
-            )
-        every { client.cachedInventory(workspace) } returns
-            present(
-                inventory(
-                    pipelines =
+    fun `a lensed caller ticking a hidden name - one inventory, the five projection reads only, the family's not-found`() {
+        inventory()
+        projection()
+
+        val refused = refusal(lensed = true, name = "acme/hidden")
+
+        refused.code shouldBe PromotionFamilies.notFound(FamilyKey.PIPELINE, "acme/hidden").code
+        verify(exactly = 1) { client.inventory("acme") }
+        verify(exactly = 1) { client.invalidate("acme") }
+        // Strict mocks: any by-name or release read would have thrown "no answer found" above.
+        verify(exactly = 1) { pipelines.findStoredReleases(workspace, any()) }
+    }
+
+    @Test
+    fun `four names lensed - one body each, equal but for the name`() {
+        inventory(PromotionWire.StoredRelease(NOT_NEWER_ID, "acme/not_newer", 2, "h2", PromotionWire.Pointer.RELEASE, 2))
+        projection(
+            StoredReleaseRow(DRAFT_ID, "acme/draft_pointer", "D", 1, "h1", StoredReleaseRow.POINTER_OTHER, 2),
+            StoredReleaseRow(NOT_NEWER_ID, "acme/not_newer", "N", 2, "h2", StoredReleaseRow.POINTER_RELEASE, 2),
+        )
+
+        val bodies =
+            listOf("acme/hidden", "acme/draft_pointer", "acme/not_newer", "acme/nonexistent").map { name ->
+                val refused = refusal(lensed = true, name = name)
+                Triple(refused.code, refused.message!!.replace(name, "<name>"), refused.details.toString().replace(name, "<name>"))
+            }
+
+        bodies.distinct().size shouldBe 1
+    }
+
+    @Test
+    fun `four names not lensed - not_released, not_released, not_newer, absent - three codes`() {
+        inventory(PromotionWire.StoredRelease(NOT_NEWER_ID, "acme/not_newer", 2, "h2", PromotionWire.Pointer.RELEASE, 2))
+        projection(
+            StoredReleaseRow(DRAFT_ID, "acme/draft_pointer", "D", 1, "h1", StoredReleaseRow.POINTER_OTHER, 2),
+            StoredReleaseRow(NOT_NEWER_ID, "acme/not_newer", "N", 2, "h2", StoredReleaseRow.POINTER_RELEASE, 2),
+        )
+        // The hidden one exists here with no RELEASED version; the nonexistent one does not exist.
+        every { pipelines.findByNameAnyStatus(workspace, "acme/hidden") } returns mockk()
+        every { pipelines.findByNameAnyStatus(workspace, "acme/nonexistent") } returns null
+
+        val categories =
+            listOf("acme/hidden", "acme/draft_pointer", "acme/not_newer", "acme/nonexistent").map { name ->
+                @Suppress("UNCHECKED_CAST")
+                val offender = (refusal(lensed = false, name = name).details["offenders"] as List<Map<String, Any?>>).single()
+                offender["category"]
+            }
+
+        categories shouldContainExactly listOf("not_released", "not_released", "not_newer", "absent")
+        listOf("acme/hidden", "acme/not_newer", "acme/nonexistent")
+            .map { refusal(lensed = false, name = it).code }
+            .distinct()
+            .size shouldBe 3
+    }
+
+    @Test
+    fun `the order - inventory, the projection, then a by-name read - and the cache cleared at the end`() {
+        inventory()
+        projection()
+        every { pipelines.findByNameAnyStatus(workspace, "acme/x") } returns null
+
+        refusal(lensed = false, name = "acme/x")
+
+        verifyOrder {
+            client.inventory("acme")
+            pipelines.findStoredReleases(workspace, any())
+            pipelines.findByNameAnyStatus(workspace, "acme/x")
+            client.invalidate("acme")
+        }
+    }
+
+    @Test
+    fun `R4-1 - a target without promotion_steps is refused with the upgrade sentence before any source read`() {
+        every { client.targetBaseUrl } returns "https://uat.example"
+        every { client.invalidate("acme") } returns Unit
+        every { client.inventory("acme") } returns PromotionWire.Inventory("uat", false, "acme")
+
+        val refused = refusal(lensed = false, name = "acme/p")
+
+        refused.code shouldBe PipelineErrorCodes.Versioning.PROMOTION_STEPS_UNSUPPORTED
+        refused.message shouldBe PromotionMessages.UPGRADE
+        verify(exactly = 0) { pipelines.findStoredReleases(any(), any()) }
+        verify(exactly = 1) { client.invalidate("acme") }
+    }
+
+    @Test
+    fun `a planned release is walked as the caller, sent as one step with the run id, and the run is completed`() {
+        val id = UUID.randomUUID()
+        inventory()
+        projection(StoredReleaseRow(id.toString(), "acme/p", "P", 1, "h1", StoredReleaseRow.POINTER_RELEASE, 1))
+        every { pipelines.findReleasedVersions(workspace, id, any()) } returns listOf(StoredReleaseVersion(1, "h1", "acme/p"))
+        every { walk.snapshot(any(), actor, any()) } returns snapshotOfOneReleasedPipeline()
+        every { payloads.entryOf(workspace, FamilyKey.PIPELINE, any()) } returns
+            JsonNodeFactory.instance
+                .objectNode()
+                .put("id", id.toString())
+                .put("version", 1)
+        val sent = slot<PromotionWire.Batch>()
+        every { client.push(capture(sent)) } returns
+            PromotionTargetClient.Pushed.Applied(
+                PromotionWire.Applied(
+                    workspace = "acme",
+                    sourceEnv = "dev",
+                    templates = 0,
+                    pipelines = 1,
+                    objects =
                         listOf(
-                            entry("newer", 2, "hash-older"),
-                            // Same content at a lower number: hash wins, nothing to push (§10.2).
-                            entry("same_hash", 3, "hash-shared"),
-                            // The target is AHEAD — never listed.
-                            entry("behind", 5, "hash-theirs"),
+                            PromotionWire.AppliedObject(
+                                "pipeline",
+                                id.toString(),
+                                true,
+                                null,
+                                listOf(PromotionWire.AppliedOutcome(1, "added")),
+                            ),
                         ),
                 ),
             )
 
-        val plan = service.plan(workspaceId, workspace)
+        val run = press(lensed = false, "acme/p")
 
-        plan.promotable.map { it.name } shouldContainExactly listOf("absent_there", "newer")
-        plan.promotable.single { it.name == "newer" }.targetVersion shouldBe 2
-        // A pipeline the target does not have counts as version 0 (§10.2).
-        plan.promotable.single { it.name == "absent_there" }.targetVersion shouldBe 0
-        // Every live pipeline with a current version was examined, so an empty listing reads
-        // as "in sync", not "broken".
-        plan.examined shouldBe 4
+        run.state shouldBe PromotionRun.STATE_COMPLETED
+        run.runId shouldBe "run-1"
+        verify(exactly = 1) { walk.snapshot(any(), actor, any()) }
+        sent.captured.runId shouldBe "run-1"
+        sent.captured.pipelines.size shouldBe 1
+        sent.captured.templates shouldBe emptyList()
+        sent.captured.sourceEnv shouldBe "dev"
+        verify(exactly = 1) { client.invalidate("acme") }
+    }
+
+    @Test
+    fun `A14 - a slow inventory read and slow planning do not eat the budget - it opens when planning ends`() {
+        val clock = MutableClock(Instant.parse("2026-12-02T00:00:00Z"))
+        val id = stubOnePipeline()
+        // The inventory answer arrives 100 s after the press, the walk takes 15 s (inside the 20 s planning deadline):
+        // 115 s in all, more than the 45 s budget — a budget opened at the press would pause before the first step.
+        every { client.inventory("acme") } answers {
+            clock.advance(Duration.ofSeconds(SLOW_INVENTORY_SECONDS))
+            inventoryAnswer()
+        }
+        every { walk.snapshot(any(), actor, any()) } answers {
+            clock.advance(Duration.ofSeconds(SLOW_WALK_SECONDS))
+            snapshotOfOneReleasedPipeline()
+        }
+
+        val run =
+            serviceWith(clock) {
+                "run-1"
+            }.promote(workspace, "acme", actor, false, emptyList(), emptyList(), listOf("acme/p"), emptyList(), emptyList())
+
+        run.state shouldBe PromotionRun.STATE_COMPLETED
+        run.applied
+            .single()
+            .answer.objects
+            ?.single()
+            ?.id shouldBe id.toString()
+    }
+
+    @Test
+    fun `A18 - one run id per press, the same in every step of it, and another for the next press`() {
+        stubOnePipeline()
+        var minted = 0
+        val ids = serviceWith(java.time.Clock.systemUTC()) { "run-${++minted}" }
+        val sent = mutableListOf<PromotionWire.Batch>()
+        every { client.push(capture(sent)) } answers { appliedFor(sent.last()) }
+
+        val first = ids.promote(workspace, "acme", actor, false, emptyList(), emptyList(), listOf("acme/p"), emptyList(), emptyList())
+        val second = ids.promote(workspace, "acme", actor, false, emptyList(), emptyList(), listOf("acme/p"), emptyList(), emptyList())
+
+        first.runId shouldBe "run-1"
+        second.runId shouldBe "run-2"
+        sent.map { it.runId } shouldBe listOf("run-1", "run-2")
+    }
+
+    @Test
+    @Suppress("LongMethod") // two steps' stubs and each step's own lake rows asserted side by side
+    fun `#791 per step - a plan of two steps sends each step the lake rows of its own entries and no other`() {
+        val other = UUID.randomUUID()
+        inventory()
+        projection(
+            StoredReleaseRow(pipelineId.toString(), "acme/p", "P", 1, "h1", StoredReleaseRow.POINTER_RELEASE, 1),
+            StoredReleaseRow(other.toString(), "acme/q", "Q", 1, "h2", StoredReleaseRow.POINTER_RELEASE, 1),
+        )
+        every { pipelines.findReleasedVersions(workspace, pipelineId, any()) } returns listOf(StoredReleaseVersion(1, "h1", "acme/p"))
+        every { pipelines.findReleasedVersions(workspace, other, any()) } returns listOf(StoredReleaseVersion(1, "h2", "acme/q"))
+        every { walk.snapshot(any(), actor, any()) } returns snapshotOfOneReleasedPipeline()
+        every { payloads.entryOf(workspace, FamilyKey.PIPELINE, any()) } answers {
+            val release = thirdArg<PlannedRelease>()
+            JsonNodeFactory.instance
+                .objectNode()
+                .put("id", release.id)
+                .put("name", release.name)
+                .put("version", release.version)
+        }
+        val index = mockk<co.datapipelines.application.lake.LakeReferenceIndexRepository>()
+        listOf(pipelineId to "read_p", other to "read_q").forEach { (id, node) ->
+            every {
+                index.references(
+                    co.datapipelines.application.lake.ScannedVersion(
+                        workspace,
+                        co.datapipelines.pipeline.release.ReleaseFamily.PIPELINE,
+                        id,
+                        1,
+                    ),
+                )
+            } returns listOf(lakeReference(node))
+        }
+        val sent = mutableListOf<PromotionWire.Batch>()
+        every { client.push(capture(sent)) } answers {
+            val batch = firstArg<PromotionWire.Batch>()
+            val id =
+                batch.pipelines
+                    .single()
+                    .path("id")
+                    .asText()
+            PromotionTargetClient.Pushed.Applied(
+                PromotionWire.Applied(
+                    workspace = "acme",
+                    sourceEnv = "dev",
+                    templates = 0,
+                    pipelines = 1,
+                    objects =
+                        listOf(
+                            PromotionWire.AppliedObject("pipeline", id, true, 1, listOf(PromotionWire.AppliedOutcome(1, "added"))),
+                        ),
+                ),
+            )
+        }
+        val lakeService =
+            PromotionService(
+                client = client,
+                promotionProperties = PromotionProperties(target = PromotionProperties.Target("https://uat.example", "dpk_x.y")),
+                deploymentName = "dev",
+                views = views,
+                sourceReads =
+                    PromotionSourceReads(
+                        stored,
+                        walk,
+                        pipelines,
+                        templates,
+                        sets,
+                        visualizations,
+                        dashboards,
+                        StatementCeiling.NONE,
+                    ),
+                payloads = payloads,
+                lakeReferences = PromotionLakeReferences(index),
+                runIds = { "run-1" },
+            )
+
+        val run =
+            lakeService.promote(
+                workspace,
+                "acme",
+                actor,
+                false,
+                emptyList(),
+                emptyList(),
+                listOf("acme/p", "acme/q"),
+                emptyList(),
+                emptyList(),
+            )
+
+        run.state shouldBe PromotionRun.STATE_COMPLETED
+        sent.size shouldBe 2
+        sent.map { batch -> batch.lakeReferences.orEmpty().map { it.name to it.nodeId } } shouldBe
+            listOf(listOf("acme/p" to "read_p"), listOf("acme/q" to "read_q"))
+    }
+
+    /** One resolved lake position of node [nodeId] (`north.events`). */
+    private fun lakeReference(nodeId: String) =
+        co.datapipelines.application.lake.LakeTableReference(
+            ordinal = 0,
+            nodeId = nodeId,
+            selector = null,
+            templateId = "t/read.sql",
+            templateVersion = 1,
+            datasourceName = "lake_main",
+            writtenCatalog = null,
+            writtenSchema = null,
+            writtenTable = "events",
+            resolved =
+                co.datapipelines.application.lake
+                    .LakeTableIdentity(listOf("north"), "events"),
+            timeTravel = false,
+            statementIndex = 0,
+        )
+
+    @Test
+    fun `plan - an older target is R4-1's upgrade sentence, an unreadable one its own code`() {
+        every { client.targetBaseUrl } returns "https://uat.example"
+        every { views.compute(workspace, "acme") } returns
+            PromotableViews.Computed.Unavailable("steps_unsupported", PipelineErrorCodes.Versioning.PROMOTION_STEPS_UNSUPPORTED)
+        shouldThrow<ApiException> { service.plan(workspace, "acme") }.message shouldBe PromotionMessages.UPGRADE
+
+        every { views.compute(workspace, "acme") } returns PromotableViews.Computed.Unavailable("connect_refused", "pipeline.promotion.x")
+        shouldThrow<DatapipelinesException> { service.plan(workspace, "acme") }.code shouldBe "pipeline.promotion.x"
+    }
+
+    @Test
+    fun `plan - the five families' rows, the template rows the fifth member`() {
+        every { client.targetBaseUrl } returns "https://uat.example"
+        val inventory =
+            PromotionWire.Inventory(
+                "uat",
+                false,
+                "acme",
+                promotionSteps = 1,
+                storedReleases = PromotionWire.StoredReleases(emptyList(), emptyList(), emptyList(), emptyList(), emptyList()),
+            )
+        val view =
+            PromotableView.of(
+                PromotionStoredReleases.Projection(
+                    templates = listOf(StoredReleaseRow("acme/sql/t", "acme/sql/t", "T", 2, "h", StoredReleaseRow.POINTER_RELEASE, 2)),
+                    parameterSets = emptyList(),
+                    pipelines = listOf(StoredReleaseRow("id-p", "acme/p", "P", 1, "h", StoredReleaseRow.POINTER_RELEASE, 1)),
+                    visualizations = emptyList(),
+                    dashboards = emptyList(),
+                ),
+                inventory,
+            )
+        every { views.compute(workspace, "acme") } returns PromotableViews.Computed.Ready(view, inventory)
+
+        val plan = service.plan(workspace, "acme")
+
+        plan.promotableTemplates.map { it.name } shouldContainExactly listOf("acme/sql/t")
+        plan.promotable.map { it.name } shouldContainExactly listOf("acme/p")
+        plan.examined shouldBe 1
         plan.targetDeployment shouldBe "uat"
-        plan.workspace shouldBe workspace
-    }
-
-    @Test
-    fun `plan IS the promotable view - one rule for the page and the lens`() {
-        // Gate 4 (178): the listing the page renders and the set the lens admits are the same
-        // computation, asserted by comparing the plan with the view built from the same rows.
-        val newer = record("newer", version = 3)
-        val behind = record("behind", version = 1)
-        val rows = listOf(current(newer, "hash-newer"), current(behind, "hash-behind"))
-        val inventory = inventory(pipelines = listOf(entry("newer", 2, "hash-older"), entry("behind", 5, "hash-theirs")))
-        every { pipelines.findCurrentVersions(workspaceId) } returns rows
-        every { client.cachedInventory(workspace) } returns present(inventory)
-
-        val plan = service.plan(workspaceId, workspace)
-        val view = PromotableView.of(rows, emptyList(), inventory)
-
-        plan.promotable.map { it.name } shouldContainExactly view.pipelines.map { it.name }
-        view.pipelineLens.admits("newer") shouldBe true
-        view.pipelineLens.admits("behind") shouldBe false
-    }
-
-    @Test
-    fun `plan re-raises an unreadable target as the page's error state, with the reason`() {
-        every { client.cachedInventory(workspace) } returns
-            PromotionTargetClient.CachedInventory.Unreachable(
-                "ConnectException",
-                PipelineErrorCodes.Versioning.PROMOTION_TARGET_UNREACHABLE,
-            )
-
-        val thrown = shouldThrow<ApiException> { service.plan(workspaceId, workspace) }
-
-        thrown.code shouldBe PipelineErrorCodes.Versioning.PROMOTION_TARGET_UNREACHABLE
-        thrown.details["reason"] shouldBe "ConnectException"
-        thrown.details["target"] shouldBe TARGET_URL
-    }
-
-    @Test
-    fun `plan skips a pipeline with no current version at all`() {
-        // The one-join read has no row for it — the rule never sees it, examined counts it out.
-        every { pipelines.findCurrentVersions(workspaceId) } returns emptyList()
-        every { client.cachedInventory(workspace) } returns present(inventory())
-
-        service.plan(workspaceId, workspace).promotable.shouldBeEmptyList()
-    }
-
-    @Test
-    fun `a never-released pipeline is not a promotion candidate`() {
-        // D55's everyday shape — created, never released, `current_version` null. Promotion still
-        // pushes released versions only (D6), so this pipeline simply is not offered; the rule did
-        // not change, but the state it excludes is now the one every new pipeline starts in.
-        // Since 178 that exclusion is the READ's: `findCurrentVersions` joins on the pointer,
-        // so a NULL pointer yields no row, and the view never has to ask a status.
-        every { pipelines.findCurrentVersions(workspaceId) } returns emptyList()
-        every { client.cachedInventory(workspace) } returns present(inventory())
-
-        val plan = service.plan(workspaceId, workspace)
-
-        plan.promotable.shouldBeEmptyList()
-        plan.examined shouldBe 0
-    }
-
-    // ------------------------------------------------------------------ §10.3, the push guards
-
-    @Test
-    fun `promote refuses a parameter-set root the lens hides or that does not exist - never a silent drop`() {
-        // The 312 security pass: ParameterSetPromotion.entryFor answers null for a hidden or
-        // unknown name (the lens's 404 shape), and the sender used to DROP it — the operator's
-        // count and the audit row under-reported the request. A set root is refused the way a
-        // pipeline root is: the parameters' catalogued 404, naming the NAME the caller submitted
-        // and nothing about what the lens hides.
-        every { client.inventory(workspace) } returns inventory()
-        every { parameterSetPromotion.entryFor(workspaceId, "finance/hidden", any()) } returns null
-
-        val thrown =
-            shouldThrow<ApiException> {
-                service.promote(workspaceId, workspace, emptyList(), listOf("finance/hidden"))
-            }
-
-        thrown.code shouldBe co.datapipelines.parameters.ParameterErrorCodes.NOT_FOUND
-        thrown.details["id"] shouldBe "finance/hidden"
-        verify(exactly = 0) { client.push(any()) }
-    }
-
-    @Test
-    fun `promote refuses a visualization root the view hides or that does not exist - never a silent drop`() {
-        // #10 L1c — the families' spelling of the same rule: VisualizationPromotion.entryFor answers
-        // null for a hidden or unknown name, and the sender refuses with the family's catalogued 404
-        // naming the NAME the caller submitted.
-        every { client.inventory(workspace) } returns inventory()
-        every { visualizationPromotion.entryFor(workspaceId, "finance/hidden", any(), any()) } returns null
-
-        val thrown =
-            shouldThrow<ApiException> {
-                service.promote(workspaceId, workspace, emptyList(), emptyList(), listOf("finance/hidden"), emptyList())
-            }
-
-        assertAll(
-            { thrown.code shouldBe co.datapipelines.visualization.VisualizationErrorCodes.NOT_FOUND },
-            { thrown.details["id"] shouldBe "finance/hidden" },
-            { verify(exactly = 0) { client.push(any()) } },
-        )
-    }
-
-    @Test
-    fun `promote refuses a dashboard root the view hides or that does not exist - never a silent drop`() {
-        every { client.inventory(workspace) } returns inventory()
-        every {
-            dashboardPromotion.entriesForRoot(workspaceId, "finance/hidden", any(), any(), any(), any())
-        } returns null
-
-        val thrown =
-            shouldThrow<ApiException> {
-                service.promote(workspaceId, workspace, emptyList(), emptyList(), emptyList(), listOf("finance/hidden"))
-            }
-
-        assertAll(
-            { thrown.code shouldBe co.datapipelines.visualization.DashboardErrorCodes.NOT_FOUND },
-            { thrown.details["id"] shouldBe "finance/hidden" },
-            { verify(exactly = 0) { client.push(any()) } },
-        )
-    }
-
-    @Test
-    fun `promote refuses a target that has authoring enabled`() {
-        every { client.inventory(workspace) } returns inventory(authoringEnabled = true)
-
-        val thrown = shouldThrow<ApiException> { service.promote(workspaceId, workspace, listOf("anything")) }
-
-        thrown.code shouldBe PipelineErrorCodes.Versioning.PROMOTION_TARGET_IS_AUTHORING
-        // Refused before any work: no repository read, nothing pushed.
-        verify(exactly = 0) { client.push(any()) }
-    }
-
-    @Test
-    fun `promote refuses a root whose current version is a draft`() {
-        val drafted = record("drafted", version = 2)
-        every { client.inventory(workspace) } returns inventory()
-        every { pipelines.findByName(workspaceId, "drafted") } returns drafted
-        every { pipelines.findCurrentVersionDetail(workspaceId, drafted.id) } returns
-            detail(drafted, "hash", PipelineVersionStatus.DRAFT)
-
-        val thrown = shouldThrow<ApiException> { service.promote(workspaceId, workspace, listOf("drafted")) }
-
-        thrown.code shouldBe PipelineErrorCodes.Versioning.PROMOTION_NOT_RELEASED
-        verify(exactly = 0) { client.push(any()) }
-    }
-
-    @Test
-    fun `promote refuses a root the target already serves at the same version`() {
-        val level = record("level", version = 4)
-        every { client.inventory(workspace) } returns
-            inventory(pipelines = listOf(entry("level", 4, "hash-theirs")))
-        every { pipelines.findByName(workspaceId, "level") } returns level
-        every { pipelines.findCurrentVersionDetail(workspaceId, level.id) } returns detail(level, "hash-ours")
-
-        val thrown = shouldThrow<ApiException> { service.promote(workspaceId, workspace, listOf("level")) }
-
-        thrown.code shouldBe PipelineErrorCodes.Versioning.PROMOTION_NOT_NEWER
-        verify(exactly = 0) { client.push(any()) }
-    }
-
-    @Test
-    fun `promote refuses a root whose content the target already serves under a lower number - the page's rule, not a second one`() {
-        // 178: before, the page hid a same-hash root while the push guard let it through. One
-        // rule now — a root the view does not list is not newer, whichever clause dropped it.
-        val level = record("level", version = 5)
-        every { client.inventory(workspace) } returns inventory(pipelines = listOf(entry("level", 3, "hash-shared")))
-        every { pipelines.findCurrentVersions(workspaceId) } returns listOf(current(level, "hash-shared"))
-        every { pipelines.findByName(workspaceId, "level") } returns level
-        every { pipelines.findCurrentVersionDetail(workspaceId, level.id) } returns detail(level, "hash-shared")
-
-        val thrown = shouldThrow<ApiException> { service.promote(workspaceId, workspace, listOf("level")) }
-
-        thrown.code shouldBe PipelineErrorCodes.Versioning.PROMOTION_NOT_NEWER
-        thrown.message.orEmpty().contains("same content") shouldBe true
-        verify(exactly = 0) { client.push(any()) }
-    }
-
-    @Test
-    fun `promote carries a root the target serves at a lower version, and invalidates the lens's cache after the push`() {
-        val ahead = record("ahead", version = 2)
-        stubReleased(ahead, bodyOf("ahead"))
-        every { client.inventory(workspace) } returns inventory(pipelines = listOf(entry("ahead", 1, "hash-older")))
-        every { pipelines.findCurrentVersions(workspaceId) } returns listOf(current(ahead, "hash-ahead"))
-        every { templates.lookupVersion(workspaceId, any(), any()) } returns null
-
-        val batch = capturePush { service.promote(workspaceId, workspace, listOf("ahead")) }
-
-        batch.pipelines.map { it.get("name").asText() } shouldContainExactly listOf("ahead")
-        // The push path read the FRESH inventory, never the lens's cached one …
-        verify(exactly = 0) { client.cachedInventory(any()) }
-        // … and dropped the cached entry so the next lensed read sees the target as it now is.
-        verify(exactly = 1) { client.invalidate(workspace) }
-    }
-
-    // ------------------------------------------------------- §10.5, datasource pre-validation
-
-    @Test
-    fun `promote refuses the whole batch when a datasource is missing on the target, naming every one`() {
-        val parent = record("parent", version = 1)
-        stubReleased(parent, bodyOf("parent", sources = listOf("warehouse", "ledger")))
-        every { client.inventory(workspace) } returns inventory(datasources = listOf("warehouse"))
-        every { templates.lookupVersion(workspaceId, any(), any()) } returns null
-
-        val thrown = shouldThrow<ApiException> { service.promote(workspaceId, workspace, listOf("parent")) }
-
-        thrown.code shouldBe PipelineErrorCodes.Versioning.PROMOTION_MISSING_DATASOURCES
-        // Consolidated and sorted — one refusal naming all of them, not a mid-batch failure.
-        thrown.details["missing_datasources"] shouldBe listOf("ledger")
-        // Nothing was pushed: the target is byte-unchanged.
-        verify(exactly = 0) { client.push(any()) }
-    }
-
-    // ------------------------------------------------------------------ §10.4, the push order
-
-    @Test
-    fun `the batch carries children before their parents`() {
-        // parent -> child -> grandchild. The push must land the deepest first, or the receiver's
-        // import cannot resolve the PIPELINE node of whatever arrives before its callee.
-        val parent = record("parent", version = 5)
-        val child = record("child", version = 2)
-        val grandchild = record("grandchild", version = 7)
-        stubReleased(parent, bodyOf("parent", child = "child" to 2))
-        stubReleased(child, bodyOf("child", child = "grandchild" to 7), atVersion = 2)
-        stubReleased(grandchild, bodyOf("grandchild"), atVersion = 7)
-        every { client.inventory(workspace) } returns inventory()
-        every { templates.lookupVersion(workspaceId, any(), any()) } returns null
-
-        val batch = capturePush { service.promote(workspaceId, workspace, listOf("parent")) }
-
-        batch.pipelines.map { it.get("id").asText() } shouldContainExactly
-            listOf(grandchild.id.toString(), child.id.toString(), parent.id.toString())
-    }
-
-    @Test
-    fun `a child shared by two parents is carried once, ahead of both`() {
-        val left = record("left", version = 1)
-        val right = record("right", version = 1)
-        val shared = record("shared", version = 3)
-        stubReleased(left, bodyOf("left", child = "shared" to 3))
-        stubReleased(right, bodyOf("right", child = "shared" to 3))
-        stubReleased(shared, bodyOf("shared"), atVersion = 3)
-        every { client.inventory(workspace) } returns inventory()
-        every { templates.lookupVersion(workspaceId, any(), any()) } returns null
-
-        val batch = capturePush { service.promote(workspaceId, workspace, listOf("left", "right")) }
-
-        val ids = batch.pipelines.map { it.get("id").asText() }
-        ids.count { it == shared.id.toString() } shouldBe 1
-        ids.indexOf(shared.id.toString()) shouldBe 0
-        ids.size shouldBe 3
-    }
-
-    @Test
-    fun `template imports are carried before the templates that import them`() {
-        val root = record("root", version = 1)
-        stubReleased(root, bodyOf("root", template = "test/importer.sql" to 4))
-        every { client.inventory(workspace) } returns inventory()
-        // test/importer.sql imports test/base.sql@2 — the transitive imports_json closure (§10.4 step 1).
-        every { templates.lookupVersion(workspaceId, "test/importer.sql", 4) } returns
-            templateVersion("test/importer.sql", 4, imports = listOf(TemplateImport("test/base.sql", 2, "base")))
-        every { templates.lookupVersion(workspaceId, "test/base.sql", 2) } returns templateVersion("test/base.sql", 2)
-        every { templates.findVersion(workspaceId, "test/importer.sql", 4) } returns storedTemplate("test/importer.sql", 4)
-        every { templates.findVersion(workspaceId, "test/base.sql", 2) } returns storedTemplate("test/base.sql", 2)
-
-        val batch = capturePush { service.promote(workspaceId, workspace, listOf("root")) }
-
-        batch.templates.map { it.get("id").asText() } shouldContainExactly listOf("test/base.sql", "test/importer.sql")
     }
 
     /**
-     * #344, the owner's ruling of 2026-10-02: the batch's templates are what the pushed artifacts PIN, read without
-     * the promoter's template lens — §10.4's skip rule is the only thing that leaves a pinned template out. The root
-     * pins `test/behind.sql@2`, which imports `test/on_target_same.sql@1`; the target holds `behind` AHEAD (v5,
-     * another hash) and `on_target_same` at the identical version and hash, so §10.2's view hides BOTH. `behind`
-     * must ride (a lens filter drops it — red); `on_target_same` must be omitted (so "carry everything" is red too).
+     * #791 §C at the sender, restored from the base's two cases (r8 D45, base lines 25 and 26): a step's reply with lake
+     * warnings logs ONE line whose rows are ONE JSON string from the mapper, so a line break in a name stays escaped; a
+     * reply without warnings, with total 0 or not compared, logs no lake line.
      */
     @Test
-    fun `the batch still carries the pinned template the template lens hides, and skips only the identical one (#344)`() {
-        val root = record("root", version = 1)
-        stubReleased(root, bodyOf("root", template = BEHIND to 2))
-        every { templates.findCurrentVersions(workspaceId) } returns
-            listOf(
-                co.datapipelines.templates.CurrentTemplateVersion(BEHIND, BEHIND, 2, "hash-$BEHIND", PipelineVersionStatus.RELEASED),
-                co.datapipelines.templates.CurrentTemplateVersion(
-                    ON_TARGET_SAME,
-                    ON_TARGET_SAME,
-                    1,
-                    "hash-$ON_TARGET_SAME",
-                    PipelineVersionStatus.RELEASED,
-                ),
-            )
-        val target =
-            inventory(templates = listOf(entry(BEHIND, 5, "hash-theirs"), entry(ON_TARGET_SAME, 1, "hash-$ON_TARGET_SAME")))
-        every { client.inventory(workspace) } returns target
-        every { templates.lookupVersion(workspaceId, BEHIND, 2) } returns
-            templateVersion(BEHIND, 2, imports = listOf(TemplateImport(ON_TARGET_SAME, 1, "same")))
-        every { templates.lookupVersion(workspaceId, ON_TARGET_SAME, 1) } returns templateVersion(ON_TARGET_SAME, 1)
-        every { templates.findVersion(workspaceId, BEHIND, 2) } returns storedTemplate(BEHIND, 2)
-        every { templates.findVersion(workspaceId, ON_TARGET_SAME, 1) } returns storedTemplate(ON_TARGET_SAME, 1)
-
-        val batch = capturePush { service.promote(workspaceId, workspace, listOf("root")) }
-
-        val lens = views.compute(workspaceId, target).templateLens
-        assertAll(
-            {
-                withClue("non-vacuity: the promoter's template lens hides both pins") {
-                    listOf(BEHIND, ON_TARGET_SAME).filter(lens::admits) shouldBe emptyList()
-                }
-            },
-            { batch.templates.map { it.get("id").asText() to it.get("version").asInt() } shouldContainExactly listOf(BEHIND to 2) },
-        )
-    }
-
-    @Test
-    fun `a dependency already on the target at the same version and hash is left out of the batch`() {
-        val parent = record("parent", version = 2)
-        val child = record("child", version = 1)
-        stubReleased(parent, bodyOf("parent", child = "child" to 1), hash = "hash-parent")
-        stubReleased(child, bodyOf("child"), atVersion = 1, hash = "hash-child")
-        // The target already holds the child at exactly this version and content.
-        every { client.inventory(workspace) } returns
-            inventory(pipelines = listOf(entry("child", 1, "hash-child")))
-        every { templates.lookupVersion(workspaceId, any(), any()) } returns null
-
-        val batch = capturePush { service.promote(workspaceId, workspace, listOf("parent")) }
-
-        batch.pipelines.map { it.get("id").asText() } shouldContainExactly listOf(parent.id.toString())
-    }
-
-    @Test
-    fun `the batch names the source deployment and a key fingerprint, never the key`() {
-        val only = record("only", version = 1)
-        stubReleased(only, bodyOf("only"))
-        every { client.inventory(workspace) } returns inventory()
-        every { templates.lookupVersion(workspaceId, any(), any()) } returns null
-
-        val batch = capturePush { service.promote(workspaceId, workspace, listOf("only")) }
-
-        batch.sourceEnv shouldBe "dev"
-        batch.workspace shouldBe workspace
-        batch.keyFingerprint.startsWith("sha256:") shouldBe true
-        batch.keyFingerprint.contains("sender-side-secret") shouldBe false
-    }
-
-    // ----------------------------------------------------------------- 7b: the script blocks
-
-    @Test
-    fun `a script template's payload carries its contract, invariants and tests`() {
-        // 7b §A.3(4): the payload is built field by field, so the three blocks ride only
-        // because templatePayloadOf sets them — and the receiver's hash guard recomputes
-        // over them, so a dropped block is a refused import, not a silent loss.
-        val root = record("root", version = 1)
-        stubReleased(root, bodyOf("root", template = "test/xform.jsonata" to 1))
-        every { templates.lookupVersion(workspaceId, "test/xform.jsonata", 1) } returns
-            TemplateVersion(
-                id = "test/xform.jsonata",
-                version = 1,
-                type = co.datapipelines.pipeline.TemplateType.JSONATA,
-                isLibrary = false,
-                imports = emptyList(),
-                body = "rows",
-                createdAt = EPOCH,
-                createdBy = UUID.randomUUID(),
-            )
-        val contract =
-            ScriptContract(
-                mode = ScriptMode.ROW,
-                inputs = mapOf("orders" to ScriptInput.Table(listOf(ContractColumn("order_id", LogicalType.INTEGER)))),
-                output = ScriptOutput.Table(listOf(ContractColumn("order_id", LogicalType.INTEGER))),
-            )
-        val stored =
-            storedTemplate("test/xform.jsonata", 1).copy(
-                type = co.datapipelines.pipeline.TemplateType.JSONATA,
-                engine = Template.NONE_ENGINE,
-                contract = contract,
-                invariants = emptyList(),
-                tests = emptyList(),
-            )
-        every { templates.findVersion(workspaceId, "test/xform.jsonata", 1) } returns stored
-        every { client.inventory(workspace) } returns inventory()
-
-        val batch = capturePush { service.promote(workspaceId, workspace, listOf("root")) }
-
-        val payload = batch.templates.single()
-        payload["type"].asText() shouldBe "jsonata"
-        payload["engine"].asText() shouldBe "none"
-        payload["contract"]["mode"].asText() shouldBe "row"
-        payload["contract"]["inputs"]["orders"]["kind"].asText() shouldBe "table"
-        payload["invariants"].isArray shouldBe true
-        payload["tests"].isArray shouldBe true
-    }
-
-    /**
-     * #328 F (D5) — the sender's payload carries `caller_output` beside `version` and
-     * `body_hash`, only for a version that HAS a record, verbatim from the stored row. The
-     * receiver validates and stores it; the hash recompute reads the body only, so the record
-     * riding outside it is what keeps a recorded push importable at all.
-     */
-    @Test
-    fun `a pipeline payload carries caller_output beside version and body_hash - only when recorded`() {
-        val recorded = record("recorded", version = 3)
-        val bare = record("bare", version = 1)
-        val recordJson = """[{"name":"month","type":"DATE","nullable":false}]"""
-        stubReleased(recorded, bodyOf("recorded"))
-        every { pipelines.findVersionDetail(workspaceId, recorded.id, 3) } returns
-            detail(recorded, "hash-recorded").copy(callerOutputJson = recordJson)
-        stubReleased(bare, bodyOf("bare"))
-        every { templates.lookupVersion(workspaceId, any(), any()) } returns templateVersion("test/q.sql", 1)
-        every { templates.findVersion(workspaceId, any(), any()) } returns storedTemplate("test/q.sql", 1)
-        every { client.inventory(workspace) } returns inventory()
-
-        val batch = capturePush { service.promote(workspaceId, workspace, listOf("recorded", "bare")) }
-
-        val pushed = batch.pipelines.associateBy { it["name"].asText() }
-        pushed.getValue("recorded")["caller_output"][0]["name"].asText() shouldBe "month"
-        pushed.getValue("recorded")["caller_output"][0]["type"].asText() shouldBe "DATE"
-        pushed.getValue("recorded")["version"].asInt() shouldBe 3
-        pushed.getValue("recorded").has("caller_output").shouldBe(true)
-        pushed.getValue("bare").has("caller_output") shouldBe false
-    }
-
-    // ------------------------------------------------------- #791 §B/§C, the lake resolutions and the log
-
-    private val lakeIndex = mockk<co.datapipelines.application.lake.LakeReferenceIndexRepository>()
-
-    private fun serviceWithReader() =
-        PromotionService(
-            pipelines,
-            templates,
-            client,
-            properties,
-            "dev",
-            views = views,
-            parameterSetPromotion = parameterSetPromotion,
-            visualizationPromotion = visualizationPromotion,
-            dashboardPromotion = dashboardPromotion,
-            lakeReferences = PromotionLakeReferences(lakeIndex),
-        )
-
-    private fun stubOneRoot(): PipelineRecord {
-        val root = record("lake_root", version = 2)
-        stubReleased(root, bodyOf("lake_root"))
-        every { client.inventory(workspace) } returns inventory()
-        every { templates.lookupVersion(workspaceId, any(), any()) } returns null
-        return root
-    }
-
-    @Test
-    fun `with the reader the pushed batch carries lake_references - an empty array when no row (#791)`() {
-        stubOneRoot()
-        every { lakeIndex.references(any()) } returns emptyList()
-
-        val batch = capturePush { serviceWithReader().promote(workspaceId, workspace, listOf("lake_root")) }
-
-        batch.lakeReferences shouldBe emptyList()
-        val json =
-            co.datapipelines.pipeline.PipelineJson.objectMapper().readTree(
-                co.datapipelines.pipeline.PipelineJson
-                    .objectMapper()
-                    .writeValueAsString(batch),
-            )
-        json.get("lake_references").isArray shouldBe true
-        json.get("lake_references").size() shouldBe 0
-    }
-
-    @Test
-    fun `with the reader the rows are the carried version's own, read at the payload's id and version (#791)`() {
-        val root = stubOneRoot()
-        every {
-            lakeIndex.references(
-                co.datapipelines.application.lake.ScannedVersion(
-                    workspaceId,
-                    co.datapipelines.pipeline.release.ReleaseFamily.PIPELINE,
-                    root.id,
-                    2,
-                ),
-            )
-        } returns
-            listOf(
-                lakeReference(
-                    co.datapipelines.application.lake
-                        .LakeTableIdentity(listOf("north"), "events"),
-                ),
-            )
-
-        val batch = capturePush { serviceWithReader().promote(workspaceId, workspace, listOf("lake_root")) }
-
-        batch.lakeReferences shouldBe
-            listOf(
-                PromotionWire.LakeReference(
-                    family = "pipeline",
-                    name = "lake_root",
-                    version = 2,
-                    nodeId = "n0",
-                    datasource = "lake_main",
-                    written = PromotionWire.LakeWrittenName(null, null, "events"),
-                    resolved = PromotionWire.LakeIdentity(listOf("north"), "events"),
-                ),
-            )
-    }
-
-    @Test
-    fun `built without the reader the serialized batch has no lake_references key (#791)`() {
-        stubOneRoot()
-
-        val batch = capturePush { service.promote(workspaceId, workspace, listOf("lake_root")) }
-
-        batch.lakeReferences shouldBe null
-        co.datapipelines.pipeline.PipelineJson
-            .objectMapper()
-            .readTree(
-                co.datapipelines.pipeline.PipelineJson
-                    .objectMapper()
-                    .writeValueAsString(batch),
-            ).has("lake_references") shouldBe false
-    }
-
-    @Test
-    fun `a reply with lake warnings logs ONE line - the rows as one JSON string, a line break escaped (#791 C)`() {
-        stubOneRoot()
+    fun `#791 a step reply with lake warnings logs ONE line - the rows as one escaped JSON string - and none without`() {
+        stubOnePipeline()
         val warning =
             PromotionWire.LakeWarning(
                 family = "pipeline",
-                name = "lake_root",
-                version = 2,
+                name = "acme/p",
+                version = 1,
                 nodeId = "n0",
                 datasource = "lake_main",
                 written = PromotionWire.LakeWrittenName(null, null, "ev\nents"),
                 sender = PromotionWire.LakeIdentity(listOf("north"), "ev\nents"),
                 target = PromotionWire.LakeIdentity(listOf("south"), "ev\nents"),
             )
-        every { client.push(any()) } returns
-            PromotionWire.Applied(workspace, "dev", 0, 1, lakeWarnings = PromotionWire.LakeWarnings(true, 51, listOf(warning)))
-
         val logger = org.slf4j.LoggerFactory.getLogger(PromotionService::class.java) as ch.qos.logback.classic.Logger
-        val lines =
-            co.datapipelines.logcapture
-                .capturingLogEvents(logger) { service.promote(workspaceId, workspace, listOf("lake_root")) }
+
+        fun lakeLinesOf(warnings: PromotionWire.LakeWarnings?): List<String> {
+            every { client.push(any()) } answers {
+                val applied = appliedFor(firstArg()) as PromotionTargetClient.Pushed.Applied
+                PromotionTargetClient.Pushed.Applied(applied.applied.copy(lakeWarnings = warnings))
+            }
+            return co.datapipelines.logcapture
+                .capturingLogEvents(logger) { press(lensed = false, "acme/p") }
                 .map { it.formattedMessage }
                 .filter { it.startsWith("event=pipeline.promotion.lake_warnings") }
+        }
 
+        val lines = lakeLinesOf(PromotionWire.LakeWarnings(true, 51, listOf(warning)))
         lines.size shouldBe 1
         lines.single() shouldBe
-            "event=pipeline.promotion.lake_warnings target=$TARGET_URL workspace=$workspace total=51 listed=1 rows=" +
-            "[{\"family\":\"pipeline\",\"name\":\"lake_root\",\"version\":2,\"node_id\":\"n0\",\"datasource\":\"lake_main\"," +
+            "event=pipeline.promotion.lake_warnings target=https://uat.example workspace=acme total=51 listed=1 rows=" +
+            "[{\"family\":\"pipeline\",\"name\":\"acme/p\",\"version\":1,\"node_id\":\"n0\",\"datasource\":\"lake_main\"," +
             "\"written\":{\"catalog\":null,\"schema\":null,\"table\":\"ev\\nents\"}," +
             "\"sender\":{\"namespace\":[\"north\"],\"table\":\"ev\\nents\"}," +
             "\"target\":{\"namespace\":[\"south\"],\"table\":\"ev\\nents\"}}]"
         lines.single().contains('\n') shouldBe false
-    }
-
-    @Test
-    fun `a reply without lake warnings, or with total 0, logs no lake line (#791 C)`() {
-        stubOneRoot()
-        val logger = org.slf4j.LoggerFactory.getLogger(PromotionService::class.java) as ch.qos.logback.classic.Logger
-        listOf(null, PromotionWire.LakeWarnings(true, 0, emptyList()), PromotionWire.LakeWarnings.NOT_COMPARED).forEach { warnings ->
-            every { client.push(any()) } returns PromotionWire.Applied(workspace, "dev", 0, 1, lakeWarnings = warnings)
-            co.datapipelines.logcapture
-                .capturingLogEvents(logger) { service.promote(workspaceId, workspace, listOf("lake_root")) }
-                .count { it.formattedMessage.startsWith("event=pipeline.promotion.lake_warnings") } shouldBe 0
+        listOf(null, PromotionWire.LakeWarnings(true, 0, emptyList()), PromotionWire.LakeWarnings.NOT_COMPARED).forEach {
+            lakeLinesOf(it) shouldBe emptyList()
         }
     }
 
-    private fun lakeReference(resolved: co.datapipelines.application.lake.LakeTableIdentity?) =
-        co.datapipelines.application.lake.LakeTableReference(
-            ordinal = 0,
-            nodeId = "n0",
-            selector = null,
-            templateId = "test/q_lake_root.sql",
-            templateVersion = 1,
-            datasourceName = "lake_main",
-            writtenCatalog = null,
-            writtenSchema = null,
-            writtenTable = "events",
-            resolved = resolved,
-            timeTravel = false,
-            statementIndex = 0,
+    /**
+     * #791 §B on the wire, restored from the base's two cases (r8 D45, base lines 28 and 46): with the reader a step whose
+     * entries have no lake row serializes `lake_references` as an EMPTY ARRAY; built without the reader the member is
+     * absent from the serialized step, so an older receiver reads exactly the bytes it read before.
+     */
+    @Test
+    fun `#791 lake_references is an empty array with the reader and no row, and no key at all without the reader`() {
+        stubOnePipeline()
+        val index = mockk<co.datapipelines.application.lake.LakeReferenceIndexRepository>()
+        every { index.references(any()) } returns emptyList()
+        val withReader =
+            PromotionService(
+                client = client,
+                promotionProperties = PromotionProperties(target = PromotionProperties.Target("https://uat.example", "dpk_x.y")),
+                deploymentName = "dev",
+                views = views,
+                sourceReads =
+                    PromotionSourceReads(
+                        stored,
+                        walk,
+                        pipelines,
+                        templates,
+                        sets,
+                        visualizations,
+                        dashboards,
+                        StatementCeiling.NONE,
+                    ),
+                payloads = payloads,
+                lakeReferences = PromotionLakeReferences(index),
+                runIds = { "run-1" },
+            )
+        val mapper =
+            co.datapipelines.pipeline.PipelineJson
+                .objectMapper()
+
+        fun sentBy(promotion: PromotionService): com.fasterxml.jackson.databind.JsonNode {
+            val sent = slot<PromotionWire.Batch>()
+            every { client.push(capture(sent)) } answers { appliedFor(firstArg()) }
+            promotion.promote(workspace, "acme", actor, false, emptyList(), emptyList(), listOf("acme/p"), emptyList(), emptyList())
+            return mapper.readTree(mapper.writeValueAsString(sent.captured))
+        }
+
+        val read = sentBy(withReader)
+        read.has("lake_references") shouldBe true
+        read.get("lake_references").isArray shouldBe true
+        read.get("lake_references").size() shouldBe 0
+        sentBy(service).has("lake_references") shouldBe false
+    }
+
+    // ---- r9 §B: the planning deadline from the projection to the complete plan (R11) -----------------------
+
+    /**
+     * #523 r9 (R11) — a press of an administrator (not lensed) whose ticked name is not in the projection reads the name
+     * on the source; that read runs past the deadline. The press answers the ONE standalone refusal: `plan_limit_exceeded`
+     * with exactly `{limit: plan_deadline_seconds, maximum}`, no offender; no run id, no plan-ready event, no push.
+     */
+    @Test
+    fun `r9 B - the deadline passing in the administrator's name lookup is the standalone plan_limit_exceeded`() {
+        val clock = MutableClock(Instant.parse("2026-12-02T00:00:00Z"))
+        inventory()
+        projection()
+        every { pipelines.findByNameAnyStatus(workspace, "acme/x") } answers {
+            clock.advance(PAST_THE_DEADLINE)
+            null
+        }
+
+        val pressed = deadlinePress(clock, "acme/x")
+
+        pressed.assertDeadlineRefusal()
+        verify(exactly = 1) { pipelines.findByNameAnyStatus(workspace, "acme/x") }
+    }
+
+    /**
+     * #523 r9 (R11) — the FIRST grouped projection read (templates) runs past the deadline: the same standalone refusal,
+     * and none of the four later grouped reads is issued.
+     */
+    @Test
+    fun `r9 B - the deadline passing in a grouped projection read is the standalone plan_limit_exceeded, no later read`() {
+        val clock = MutableClock(Instant.parse("2026-12-02T00:00:00Z"))
+        inventory()
+        projection()
+        every { templates.findStoredReleases(workspace, any()) } answers {
+            clock.advance(PAST_THE_DEADLINE)
+            emptyList()
+        }
+
+        val pressed = deadlinePress(clock, "acme/p")
+
+        pressed.assertDeadlineRefusal()
+        verify(exactly = 0) { sets.findStoredReleases(any(), any()) }
+        verify(exactly = 0) { pipelines.findStoredReleases(any(), any()) }
+    }
+
+    /**
+     * #523 r9 (R11) — every read of a one-release plan returns in time; the clock passes the deadline right AFTER the
+     * walk's own check of its last read (the snapshot), while the planner computes the offenders and the order. The press
+     * answers the standalone refusal before any plan is given back: no run id, no plan-ready event, no push.
+     */
+    @Test
+    fun `r9 B - the deadline passing after the last read and before the plan is complete is the standalone plan_limit_exceeded`() {
+        stubOnePipeline()
+        val clock = CountingClock(Instant.parse("2026-12-02T00:00:00Z"))
+        every { walk.snapshot(any(), actor, any()) } answers {
+            // The walk reads the clock once more after this read returns (its own check); every read after that is late.
+            clock.jumpAt = clock.calls + 2
+            snapshotOfOneReleasedPipeline()
+        }
+
+        val pressed = deadlinePress(clock, "acme/p")
+
+        pressed.assertDeadlineRefusal()
+        verify(exactly = 1) { walk.snapshot(any(), actor, any()) }
+    }
+
+    // ---- r9 §C: a step whose body fails on the SOURCE -----------------------------------------------------
+
+    /**
+     * #523 r9 (D2, R5–R6) — the planned release is no longer RELEASED on the source when its body is built: the family's
+     * catalogued not-found from [PromotionStepPayloads] is the run's stopped step `source_failed`, and no push is made.
+     */
+    @Test
+    fun `r9 C - a catalogued failure building the step's body is the stopped step source_failed and no push`() {
+        stubOnePipeline()
+        every { payloads.entryOf(workspace, FamilyKey.PIPELINE, any()) } throws PromotionFamilies.notFound(FamilyKey.PIPELINE, "acme/p@1")
+
+        val run = press(lensed = false, "acme/p")
+
+        val stopped = run.asTree()["stopped"] as Map<*, *>
+        run.state shouldBe PromotionRun.STATE_STOPPED
+        stopped["kind"] shouldBe PromotionRun.KIND_SOURCE_FAILED
+        stopped["source_error"] shouldBe
+            mapOf("code" to PipelineErrorCodes.Execution.NOT_FOUND, "message" to "Pipeline 'acme/p@1' not found.")
+        run.applied shouldBe emptyList()
+        verify(exactly = 0) { client.push(any()) }
+        verify(exactly = 1) { client.invalidate("acme") }
+    }
+
+    /** A deadline press: its refusal (or null), the run ids minted, the plan-ready events logged. */
+    private class DeadlinePress(
+        val refused: ApiException?,
+        val minted: Int,
+        val planReady: Int,
+        val pushes: Int,
+    ) {
+        fun assertDeadlineRefusal() {
+            io.kotest.assertions.assertSoftly {
+                io.kotest.assertions.withClue("the standalone refusal") {
+                    refused?.code shouldBe PipelineErrorCodes.Versioning.PROMOTION_PLAN_LIMIT_EXCEEDED
+                    refused?.details shouldBe
+                        mapOf("limit" to PromotionRefusals.LIMIT_DEADLINE, "maximum" to PromotionProperties().planDeadlineSeconds)
+                }
+                io.kotest.assertions.withClue("no run id, no plan-ready event, no push") {
+                    listOf(minted, planReady, pushes) shouldBe listOf(0, 0, 0)
+                }
+            }
+        }
+    }
+
+    private fun deadlinePress(
+        clock: java.time.Clock,
+        name: String,
+    ): DeadlinePress {
+        var pushes = 0
+        every { client.push(any()) } answers {
+            pushes++
+            appliedFor(firstArg())
+        }
+        var minted = 0
+        val service = serviceWith(clock) { "run-${++minted}" }
+        val logger = org.slf4j.LoggerFactory.getLogger(PromotionService::class.java) as ch.qos.logback.classic.Logger
+        var refused: ApiException? = null
+        val events =
+            capturingLogEvents(logger) {
+                refused =
+                    try {
+                        service.promote(workspace, "acme", actor, false, emptyList(), emptyList(), listOf(name), emptyList(), emptyList())
+                        null
+                    } catch (e: ApiException) {
+                        e
+                    }
+            }
+        val planReady = events.count { it.formattedMessage.startsWith("event=pipeline.promotion.plan_ready") }
+        return DeadlinePress(refused, minted, planReady, pushes)
+    }
+
+    /** A clock that stands still until [jumpAt] reads have been made, then reads an hour later; [calls] counts the reads. */
+    private class CountingClock(
+        private val start: Instant,
+    ) : java.time.Clock() {
+        var calls = 0
+        var jumpAt = Int.MAX_VALUE
+
+        override fun getZone(): java.time.ZoneId = java.time.ZoneOffset.UTC
+
+        override fun withZone(zone: java.time.ZoneId): java.time.Clock = this
+
+        override fun instant(): Instant {
+            calls++
+            return if (calls >= jumpAt) start.plus(PAST_THE_DEADLINE) else start
+        }
+    }
+
+    /** One RESOLVED, RELEASED pipeline root with no edge: a plan of one release. */
+    private val pipelineId: UUID = UUID.randomUUID()
+
+    /** One released pipeline `acme/p` at 1 on an empty target, its payload and an applied answer. */
+    private fun stubOnePipeline(): UUID {
+        inventory()
+        projection(StoredReleaseRow(pipelineId.toString(), "acme/p", "P", 1, "h1", StoredReleaseRow.POINTER_RELEASE, 1))
+        every { pipelines.findReleasedVersions(workspace, pipelineId, any()) } returns listOf(StoredReleaseVersion(1, "h1", "acme/p"))
+        every { walk.snapshot(any(), actor, any()) } returns snapshotOfOneReleasedPipeline()
+        every { payloads.entryOf(workspace, FamilyKey.PIPELINE, any()) } returns
+            JsonNodeFactory.instance
+                .objectNode()
+                .put("id", pipelineId.toString())
+                .put("version", 1)
+        every { client.push(any()) } answers { appliedFor(firstArg()) }
+        return pipelineId
+    }
+
+    private fun inventoryAnswer() =
+        PromotionWire.Inventory(
+            "uat",
+            false,
+            "acme",
+            promotionSteps = 1,
+            storedReleases = PromotionWire.StoredReleases(emptyList(), emptyList(), emptyList(), emptyList(), emptyList()),
         )
 
-    // ------------------------------------------------------------------------------- fixtures
+    private fun appliedFor(batch: PromotionWire.Batch): PromotionTargetClient.Pushed =
+        PromotionTargetClient.Pushed.Applied(
+            PromotionWire.Applied(
+                workspace = "acme",
+                sourceEnv = "dev",
+                templates = 0,
+                pipelines = batch.pipelines.size,
+                objects =
+                    listOf(
+                        PromotionWire.AppliedObject(
+                            "pipeline",
+                            pipelineId.toString(),
+                            true,
+                            1,
+                            listOf(PromotionWire.AppliedOutcome(1, "added")),
+                        ),
+                    ),
+            ),
+        )
 
-    private fun capturePush(promote: () -> Unit): PromotionWire.Batch {
-        val captured = slot<PromotionWire.Batch>()
-        every { client.push(capture(captured)) } returns PromotionWire.Applied(workspace, "dev", 0, 0)
-        promote()
-        return captured.captured
+    private fun serviceWith(
+        clock: java.time.Clock,
+        runIds: () -> String,
+    ) = PromotionService(
+        client = client,
+        promotionProperties = PromotionProperties(target = PromotionProperties.Target("https://uat.example", "dpk_x.y")),
+        deploymentName = "dev",
+        views = views,
+        sourceReads = PromotionSourceReads(stored, walk, pipelines, templates, sets, visualizations, dashboards, StatementCeiling.NONE),
+        payloads = payloads,
+        clock = clock,
+        runIds = runIds,
+    )
+
+    private class MutableClock(
+        private var now: Instant,
+    ) : java.time.Clock() {
+        fun advance(by: Duration) {
+            now = now.plus(by)
+        }
+
+        override fun getZone(): java.time.ZoneId = java.time.ZoneOffset.UTC
+
+        override fun withZone(zone: java.time.ZoneId): java.time.Clock = this
+
+        override fun instant(): Instant = now
     }
 
-    /**
-     * Everything [PromotionService.Closure] reads for one pipeline it decides to carry. Named
-     * for what it means rather than for the four calls it stubs, because every ordering test
-     * needs the whole set and none of them cares which call supplied which field.
-     */
-    private fun stubReleased(
-        record: PipelineRecord,
-        body: String,
-        atVersion: Int = checkNotNull(record.currentVersion),
-        hash: String = "hash-${record.name}",
-    ) {
-        every { pipelines.findByName(workspaceId, record.name) } returns record
-        every { pipelines.findByNameAnyStatus(workspaceId, record.name) } returns record
-        every { pipelines.findCurrentVersionDetail(workspaceId, record.id) } returns detail(record, hash)
-        every { pipelines.findVersionDetail(workspaceId, record.id, atVersion) } returns
-            detail(record, hash).copy(version = atVersion)
-        every { pipelines.findVersionBody(workspaceId, record.id, atVersion) } returns body
-        every { pipelines.releasedAtFor(workspaceId, any()) } returns emptyMap()
+    private fun snapshotOfOneReleasedPipeline(): GraphSnapshot {
+        val root =
+            mockk<Node>(relaxed = true) {
+                every { nodeId } returns "n1"
+                every { family } returns FamilyKey.PIPELINE
+                every { resolution } returns Resolution.RESOLVED
+                every { lifecycle } returns Lifecycle.RELEASED
+            }
+        return mockk(relaxed = true) {
+            every { roots } returns listOf("n1")
+            every { node("n1") } returns root
+            every { nodes } returns listOf(root)
+            every { edges } returns emptyList()
+            every { diagnostics } returns emptyList()
+        }
     }
-
-    private fun record(
-        name: String,
-        version: Int,
-    ) = PipelineRecord(
-        id = UUID.randomUUID(),
-        name = name,
-        displayName = name.replaceFirstChar(Char::uppercase),
-        description = "",
-        ownerId = UUID.randomUUID(),
-        currentVersion = version,
-        createdAt = EPOCH,
-        updatedAt = EPOCH,
-    )
-
-    private fun current(
-        record: PipelineRecord,
-        hash: String,
-        status: PipelineVersionStatus = PipelineVersionStatus.RELEASED,
-    ) = CurrentPipelineVersion(record.id, record.name, record.displayName, checkNotNull(record.currentVersion), hash, status)
-
-    private fun present(inventory: PromotionWire.Inventory) = PromotionTargetClient.CachedInventory.Present(inventory)
-
-    private fun detail(
-        record: PipelineRecord,
-        hash: String,
-        status: PipelineVersionStatus = PipelineVersionStatus.RELEASED,
-    ) = PipelineVersionDetail(
-        pipelineId = record.id,
-        version = checkNotNull(record.currentVersion),
-        status = status,
-        bodyHash = hash,
-        createdAt = EPOCH,
-        createdBy = UUID.randomUUID(),
-    )
-
-    private fun inventory(
-        authoringEnabled: Boolean = false,
-        pipelines: List<PromotionWire.Entry> = emptyList(),
-        templates: List<PromotionWire.Entry> = emptyList(),
-        datasources: List<String> = listOf("warehouse", "ledger"),
-    ) = PromotionWire.Inventory(
-        deployment = "uat",
-        authoringEnabled = authoringEnabled,
-        workspace = workspace,
-        pipelines = pipelines,
-        templates = templates,
-        datasources = datasources,
-    )
-
-    private fun entry(
-        name: String,
-        version: Int,
-        hash: String,
-    ) = PromotionWire.Entry(name, version, hash)
-
-    private fun templateVersion(
-        id: String,
-        version: Int,
-        imports: List<TemplateImport> = emptyList(),
-    ) = TemplateVersion(
-        id = id,
-        version = version,
-        isLibrary = false,
-        imports = imports,
-        body = "SELECT 1",
-        createdAt = EPOCH,
-        createdBy = UUID.randomUUID(),
-    )
-
-    private fun storedTemplate(
-        id: String,
-        version: Int,
-    ) = Template(
-        id = id,
-        version = version,
-        dialect = null,
-        displayName = id,
-        description = "",
-        body = "SELECT 1",
-        createdAt = EPOCH,
-        createdBy = UUID.randomUUID(),
-        bodyHash = "hash-$id",
-    )
-
-    /**
-     * One pipeline body. [child] adds a PIPELINE node at a PINNED version (§10.4's recursive
-     * half), [template] a template reference, [sources] the datasource names §10.5 collects.
-     */
-    private fun bodyOf(
-        name: String,
-        child: Pair<String, Int>? = null,
-        template: Pair<String, Int>? = null,
-        sources: List<String> = listOf("warehouse"),
-    ): String {
-        val dql =
-            sources.mapIndexed { index, source ->
-                val ref = template ?: ("test/q_$name.sql" to 1)
-                """
-                {"id": "n$index", "type": "DQL", "source": "$source",
-                 "template": {"id": "${ref.first}", "version": ${ref.second}},
-                 "output": {"target": "tempdb", "table": "t$index"}, "depends_on": []}
-                """.trimIndent()
-            }
-        val pipelineNode =
-            child?.let {
-                """
-                {"id": "run_child", "type": "PIPELINE",
-                 "pipeline": {"name": "${it.first}", "version": ${it.second}}, "depends_on": []}
-                """.trimIndent()
-            }
-        val nodes = (dql + listOfNotNull(pipelineNode)).joinToString(",\n")
-        return """
-            {
-              "schema_version": 1,
-              "name": "$name",
-              "display_name": "$name",
-              "description": "",
-              "settings": {"tempdb": {"engine": "H2"}},
-              "parameters": {},
-              "nodes": [$nodes]
-            }
-            """.trimIndent()
-    }
-
-    private fun <T> List<T>.shouldBeEmptyList() = this.size shouldBe 0
 
     private companion object {
-        const val TARGET_URL = "https://uat.example.com"
-        const val BEHIND = "test/behind.sql"
-        const val ON_TARGET_SAME = "test/on_target_same.sql"
-        val EPOCH: Instant = Instant.parse("2026-01-01T00:00:00Z")
+        val DRAFT_ID = UUID.randomUUID().toString()
+        val NOT_NEWER_ID = UUID.randomUUID().toString()
+        const val SLOW_INVENTORY_SECONDS = 100L
+        const val SLOW_WALK_SECONDS = 15L
+
+        /** Past any configured planning deadline. */
+        val PAST_THE_DEADLINE: Duration = Duration.ofHours(1)
     }
 }

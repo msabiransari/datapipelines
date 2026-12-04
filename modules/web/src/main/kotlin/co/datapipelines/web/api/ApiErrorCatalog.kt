@@ -345,6 +345,18 @@ object ApiErrorCatalog {
             // §13.13 (#778) — the receiver's lake-table check: 409 like its sibling, its own row (025 A2).
             PipelineErrorCodes.Versioning.PROMOTION_LAKE_TABLE_UNAVAILABLE to HttpStatus.CONFLICT,
             PipelineErrorCodes.Versioning.PROMOTION_TARGET_IS_AUTHORING to HttpStatus.CONFLICT,
+            // §13.13 (#523, promotion-tree-walk) — nine codes of the stepped promotion, each its own row (025 A2): eight
+            // 409 refusals like the family default, and step_malformed a 400 — a step that cannot be read is a bad
+            // request, and no state of the target would make it valid.
+            PipelineErrorCodes.Versioning.PROMOTION_STEPS_UNSUPPORTED to HttpStatus.CONFLICT,
+            PipelineErrorCodes.Versioning.PROMOTION_SENDER_OUTDATED to HttpStatus.CONFLICT,
+            PipelineErrorCodes.Versioning.PROMOTION_STEP_MALFORMED to HttpStatus.BAD_REQUEST,
+            PipelineErrorCodes.Versioning.PROMOTION_TARGET_CHANGED to HttpStatus.CONFLICT,
+            PipelineErrorCodes.Versioning.PROMOTION_PLAN_LIMIT_EXCEEDED to HttpStatus.CONFLICT,
+            PipelineErrorCodes.Versioning.PROMOTION_CANNOT_BE_ORDERED to HttpStatus.CONFLICT,
+            PipelineErrorCodes.Versioning.PROMOTION_NAME_HELD to HttpStatus.CONFLICT,
+            PipelineErrorCodes.Versioning.PROMOTION_PIN_NAME_UNKNOWN to HttpStatus.CONFLICT,
+            PipelineErrorCodes.Versioning.PROMOTION_PIN_IDENTITY_MISMATCH to HttpStatus.CONFLICT,
             // §13.13 (055) — a transport failure reaching the target: 502, against the
             // promotion family's 409. It is the one promotion code that is not a refusal.
             PipelineErrorCodes.Versioning.PROMOTION_TARGET_UNREACHABLE to HttpStatus.BAD_GATEWAY,

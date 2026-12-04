@@ -93,6 +93,8 @@ class ConfigValidatorCheckCountTest {
                 "modules/app/src/main/kotlin/co/datapipelines/config/SchedulerThreadsRules.kt",
                 // #1043 — the §3.22 capture window and detail retention, split out for the same size reason.
                 "modules/app/src/main/kotlin/co/datapipelines/config/EndpointCaptureRules.kt",
+                // #523 — the §3.19 promotion plan bounds, split out for the same size reason.
+                "modules/app/src/main/kotlin/co/datapipelines/config/PromotionPlanRules.kt",
             )
     }
 }

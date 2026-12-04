@@ -43,6 +43,14 @@ import java.util.UUID
  * individually valid dashboards whose pins together exceed the configured ceiling refuse whole; a genuine batch
  * at exactly the ceiling lands whole).
  *
+ * ## Promotion in steps (#523)
+ * Orders 1 to 4 are the IMPORT route's controls and do not move. The promotion Orders push ONE step at a time —
+ * one family's arm, a `run_id`, every entry with its hand-written `pins` — and every object that must land first
+ * has its dependencies sent first, as steps of their own (R3's order). What landed stays: a later refusing step
+ * undoes nothing, so Orders 10 and 11 are one Order. No count of entries refuses a step (O19): the batch-wide
+ * ceiling of Order 12 is retired, and its per-document half is kept — one dashboard over 51 charts, authored on a
+ * source configured for 60, is refused by its family on the step exactly as on the import route.
+ *
  * ## Three deployments, because ids are global (P24)
  * The artifact tables' ids are PRIMARY KEYS of the whole server (C29), so a kept id can land only once per
  * database: the source (which authors and exports), the import target (authoring on — the import is not an
@@ -64,6 +72,8 @@ import java.util.UUID
     properties = [
         "datapipelines.rate-limit.requests-per-second=100000",
         "datapipelines.rate-limit.requests-per-minute=1000000",
+        // #523 Charts 12: the SOURCE authors a 51-chart dashboard; the receiver and the import target keep the default 50.
+        "datapipelines.visualization.max-visualizations-per-dashboard=60",
     ],
 )
 class VisualizationTransferE2eTest {
@@ -195,12 +205,12 @@ class VisualizationTransferE2eTest {
 
     @Test
     @Order(5)
-    fun `a promotion batch carrying a plain visualization is received whole - live in the target workspace`() {
+    fun `a promotion step carrying a plain visualization is received - live in the target workspace`() {
         val entry = payloadOf(VIZ_PLAIN_NAME)
-        val (status, applied) = pushBatch(batchOf(WS_PROMO, visualizations = listOf(entry)))
+        val (status, applied) = pushBatch(batchOf(WS_PROMO, VISUALIZATIONS, withPins(entry)))
 
-        withClue("the receiver must accept the batch: $applied") { status shouldBe 200 }
-        applied.path("data").path("visualizations").asInt() shouldBe 1
+        withClue("the receiver must accept the step: $applied") { status shouldBe 200 }
+        assertAddedAlone(applied, entry.path("id").asText())
 
         // What the TARGET holds — read from the receiver's database, not from its report.
         val exportedHash = entry.path("body_hash").asText()
@@ -221,21 +231,29 @@ class VisualizationTransferE2eTest {
 
     @Test
     @Order(6)
-    fun `a batch whose visualization pins a transform template the SAME batch brings is received whole`() {
-        // The D61 order on the receiver: the batch's templates land FIRST, inside the transaction, and the
-        // visualization's import lens resolves its pin against the just-landed rows. Unlike the sets (#302)
-        // nothing here opens a customer datasource, so there is no wall — but validating BEFORE the templates
-        // land would refuse `visualization.import.missing_template`; the order pin in the web suite is that
-        // falsification lever.
+    fun `a visualization and the transform template it pins are received as two steps, the template first`() {
+        // #523: the template lands as a step of its own, then the visualization, whose `pins` row names it. The
+        // control first: the chart's step alone, on a workspace that does not hold the template, is the family's
+        // missing-dependency refusal (§D (iii): a `pins` row is resolved before the family's import validation) and
+        // stores nothing.
         val entry = payloadOf(VIZ_NAME)
-        val batch = setTemplates(batchOf(WS_PROMO, visualizations = listOf(entry)), entry.templatePins(mapper))
-        val (status, applied) = pushBatch(batch)
+        val receiverDb = checkNotNull(receiver).jdbc
+        val ws2 = receiverDb.scalar("SELECT id::text FROM workspaces WHERE name = '$WS_PROMO2'")
+        val (controlStatus, control) = pushBatch(batchOf(WS_PROMO2, VISUALIZATIONS, withPins(entry, pin(TEMPLATE, TRANSFORM))))
+        withClue("the chart's step without its template: $control") { controlStatus shouldBe 409 }
+        assertMissingDependency(control, "visualization", TEMPLATE, TRANSFORM)
+        withClue("the refused step stores nothing") {
+            receiverDb.scalar("SELECT count(*) FROM visualizations WHERE id = '${entry.path("id").asText()}'") shouldBe "0"
+            receiverDb.scalar("SELECT count(*) FROM templates WHERE workspace_id::text = '$ws2'") shouldBe "0"
+        }
 
-        withClue("the receiver must accept the template-backed batch: $applied") { status shouldBe 200 }
-        applied.path("data").path("visualizations").asInt() shouldBe 1
+        landTemplate(WS_PROMO, TRANSFORM)
+        val (status, applied) = pushBatch(batchOf(WS_PROMO, VISUALIZATIONS, withPins(entry, pin(TEMPLATE, TRANSFORM))))
+
+        withClue("the receiver must accept the template-backed step: $applied") { status shouldBe 200 }
+        assertAddedAlone(applied, entry.path("id").asText())
 
         val exportedHash = entry.path("body_hash").asText()
-        val receiverDb = checkNotNull(receiver).jdbc
         val row =
             receiverDb.row(
                 "SELECT v.status AS status, v.body_hash AS hash FROM visualizations s" +
@@ -252,21 +270,21 @@ class VisualizationTransferE2eTest {
 
     @Test
     @Order(7)
-    fun `a batch whose second visualization refuses rolls the whole batch back - the templates included (C36)`() {
-        // The SAME plain-visualization id into the receiver's SECOND workspace: the id PK is global (P24),
-        // so the landing refuses C29's id_taken — AFTER the batch's templates were pushed inside the one
-        // transaction. The rollback is whole: the template is gone too.
-        val entry = payloadOf(VIZ_PLAIN_NAME)
-        val batch = setTemplates(batchOf(WS_PROMO2, visualizations = listOf(entry)), entry.templatePins(mapper))
-        val (status, refused) = pushBatch(batch)
+    fun `a visualization whose landing refuses id_taken - the template's step landed before it and STAYS`() {
+        // The SAME template-backed visualization id into the receiver's SECOND workspace: the id PK is global
+        // (P24), so the landing refuses C29's id_taken. #523: the template it pins is sent first, as its own
+        // step, and stays — no step undoes an earlier one.
+        val entry = payloadOf(VIZ_NAME)
+        landTemplate(WS_PROMO2, TRANSFORM)
+        val (status, refused) = pushBatch(batchOf(WS_PROMO2, VISUALIZATIONS, withPins(entry, pin(TEMPLATE, TRANSFORM))))
 
         withClue("C29 at the landing: $refused") { status shouldBe 409 }
         errorCode(refused) shouldBe "visualization.import.id_taken"
 
         val receiverDb = checkNotNull(receiver).jdbc
         val ws2 = receiverDb.scalar("SELECT id::text FROM workspaces WHERE name = '$WS_PROMO2'")
-        withClue("nothing of the batch may have survived the rollback") {
-            receiverDb.scalar("SELECT count(*) FROM templates WHERE workspace_id::text = '$ws2'") shouldBe "0"
+        withClue("the template's step stays; the refusing visualization is not stored") {
+            receiverDb.scalar("SELECT count(*) FROM templates WHERE workspace_id::text = '$ws2' AND name = '$TRANSFORM'") shouldBe "1"
             receiverDb
                 .scalar(
                     "SELECT count(*) FROM visualizations WHERE workspace_id::text = '$ws2'" +
@@ -277,46 +295,66 @@ class VisualizationTransferE2eTest {
 
     @Test
     @Order(8)
-    fun `a batch whose second visualization refuses validation lands nothing - the refusal is the entry's own code`() {
-        // Two visualizations: the first (plain) would land; the SECOND pins a transform template neither the
-        // batch brings nor the receiver holds — `visualization.import.missing_template` INSIDE the transaction,
-        // so the whole batch rolls back and the first visualization is absent too.
-        val good = payloadOf(VIZ_PLAIN_2_NAME)
-        val badEntry = ghostPinnedEntry(payloadOf(VIZ_GHOST_NAME))
-        val batch = batchOf(WS_PROMO, visualizations = listOf(good, badEntry))
-        val (status, refused) = pushBatch(batch)
-
-        withClue("the second visualization's own refusal: $refused") { status shouldBe 400 }
-        errorCode(refused) shouldBe "visualization.import.missing_template"
-
+    fun `two visualizations are never one step - as steps, what landed stays and the refusing chart answers its own code`() {
+        // The refusing fixture is REAL: a visualization released on the source pinning a real released transform
+        // that is never sent to the receiver — its entry has its true hash and a true `pins` row; what is missing
+        // is the dependency, on the receiver: the family's missing-dependency refusal, which §D (iii) answers
+        // before the import validation that answered `visualization.import.missing_template` inside the old
+        // batch. The good chart is template-backed: its template's step goes first.
+        createReleasedTransformTemplateNamed(TRANSFORM_NEVER_SENT)
+        createReleasedVisualization(VIZ_NEVER_SENT_NAME, VIZ_DOCUMENT.replace(TRANSFORM, TRANSFORM_NEVER_SENT))
+        createReleasedVisualization(VIZ_SHAPED_2_NAME, VIZ_DOCUMENT)
+        val good = withPins(payloadOf(VIZ_SHAPED_2_NAME), pin(TEMPLATE, TRANSFORM))
+        val bad = withPins(payloadOf(VIZ_NEVER_SENT_NAME), pin(TEMPLATE, TRANSFORM_NEVER_SENT))
         val receiverDb = checkNotNull(receiver).jdbc
         val ws = receiverDb.scalar("SELECT id::text FROM workspaces WHERE name = '$WS_PROMO'")
-        withClue("nothing of the batch may land") {
-            receiverDb.scalar(
-                "SELECT count(*) FROM visualizations WHERE workspace_id::text = '$ws' AND name = '$VIZ_PLAIN_2_NAME'",
-            ) shouldBe
-                "0"
-            receiverDb.scalar("SELECT count(*) FROM visualizations WHERE workspace_id::text = '$ws' AND name = '$VIZ_GHOST_NAME'") shouldBe
-                "0"
+        val stored = { table: String, name: String ->
+            receiverDb.scalar("SELECT count(*) FROM $table WHERE workspace_id::text = '$ws' AND name = '$name'")
+        }
+
+        // (a) both in one arm: neither pins the other, so the two are not tied.
+        val (malformed, refusal) = pushBatch(batchOf(WS_PROMO, VISUALIZATIONS, good, bad))
+        withClue("two charts in one step: $refusal") { malformed shouldBe 400 }
+        errorCode(refusal) shouldBe "pipeline.promotion.step_malformed"
+        refusal
+            .path("error")
+            .path("details")
+            .path("reason")
+            .asText() shouldBe "objects_not_tied"
+        withClue("neither chart is stored") {
+            stored("visualizations", VIZ_SHAPED_2_NAME) shouldBe "0"
+            stored("visualizations", VIZ_NEVER_SENT_NAME) shouldBe "0"
+        }
+
+        // (b) as steps: the good chart's template, the good chart, then the refusing chart.
+        landTemplate(WS_PROMO, TRANSFORM)
+        val (landed, applied) = pushBatch(batchOf(WS_PROMO, VISUALIZATIONS, good))
+        withClue("the good chart's step lands: $applied") { landed shouldBe 200 }
+        val (status, refused) = pushBatch(batchOf(WS_PROMO, VISUALIZATIONS, bad))
+
+        withClue("the refusing chart's own code: $refused") { status shouldBe 409 }
+        assertMissingDependency(refused, "visualization", TEMPLATE, TRANSFORM_NEVER_SENT)
+        withClue("what was sent before stays; the refusing step stores nothing") {
+            stored("templates", TRANSFORM) shouldBe "1"
+            stored("visualizations", VIZ_SHAPED_2_NAME) shouldBe "1"
+            stored("visualizations", VIZ_NEVER_SENT_NAME) shouldBe "0"
+            stored("templates", TRANSFORM_NEVER_SENT) shouldBe "0"
         }
     }
 
     @Test
     @Order(9)
-    fun `a dashboard bundling its two pinned visualizations is received whole after its dependencies`() {
-        // D61's full order: the pipeline and the set were promoted FIRST (case 9's first batch), then the
-        // dashboard's batch carries its two pinned visualizations and the dashboard — all three land, the
-        // dashboard's validation judging its pins against the rows the SAME transaction just landed.
+    fun `a dashboard and its pinned visualizations are received step by step after its dependencies`() {
+        // R3's order: the dependencies' steps (the leaf template, the set, the pipeline), then each chart as a
+        // step, then the dashboard whose `pins` rows name the pipeline and both charts — every step `200`.
         promoteDependencies()
+        listOf(VIZ_PLAIN_NAME, VIZ_PLAIN_2_NAME).forEach { name ->
+            val (chartStatus, chart) = pushBatch(batchOf(WS_PROMO, VISUALIZATIONS, withPins(payloadOf(name))))
+            withClue("chart $name's step: $chart") { chartStatus shouldBe 200 }
+        }
+        val (status, applied) = pushBatch(batchOf(WS_PROMO, DASHBOARDS, withPins(dashboardPayload(), *dashboardPins(DASHBOARD_PINS))))
 
-        val plain = payloadOf(VIZ_PLAIN_NAME)
-        val shaped = payloadOf(VIZ_PLAIN_2_NAME)
-        val batch = batchOf(WS_PROMO, visualizations = listOf(plain, shaped), dashboards = listOf(dashboardPayload()))
-        val (status, applied) = pushBatch(batch)
-
-        withClue("the receiver must accept the dashboard batch: $applied") { status shouldBe 200 }
-        applied.path("data").path("visualizations").asInt() shouldBe 2
-        applied.path("data").path("dashboards").asInt() shouldBe 1
+        withClue("the receiver must accept the dashboard's step: $applied") { status shouldBe 200 }
 
         val receiverDb = checkNotNull(receiver).jdbc
         val ws = receiverDb.scalar("SELECT id::text FROM workspaces WHERE name = '$WS_PROMO'")
@@ -333,140 +371,93 @@ class VisualizationTransferE2eTest {
 
     @Test
     @Order(10)
-    fun `a batch that lands a template and a visualization then refuses its dashboard leaves nothing - the whole rollback witnessed`() {
-        // A1 of the L1c-c round — the receive's refused-dashboard rollback, witnessed END TO END for the
-        // first time (the L1c handback's claim was retracted; this case is its witness). WS_PROMO2 is empty
-        // (Order 7's C29 batch rolled back whole). The batch brings a template and a template-backed
-        // visualization that WOULD land (VIZ_GHOST: its id has never landed on this receiver), then the
-        // dashboard of Order 9 — whose PIPELINE pin exists on the receiver only in WS_PROMO — so the
-        // dashboard refuses `dashboard.import.missing_dependency` ON LANDING, inside the transaction,
-        // after earlier members were written.
-        val batch =
-            setTemplates(
-                batchOf(WS_PROMO2, visualizations = listOf(payloadOf(VIZ_GHOST_NAME)), dashboards = listOf(dashboardPayload())),
-                templateNodes(TRANSFORM to 1),
+    fun `a template and a chart land as steps and STAY - the dashboard's step then refuses and is not stored`() {
+        // Charts 10 and 11 as ONE Order (#523): WS_PROMO2 holds Order 7's template. The template's step and a
+        // template-backed chart's step land (VIZ_GHOST: its id has never landed on this receiver) and stay; then a
+        // dashboard of Order 9's content whose id has never landed here (Order 9's own dashboard id is taken in
+        // WS_PROMO, and C29's id check answers before its dependencies are looked at) — its PIPELINE pin exists on the
+        // receiver only in WS_PROMO — is refused, and nothing of it is stored. The refusal is the family's
+        // missing-dependency one (§D (iii) resolves `pins` before the import validation that answered
+        // `dashboard.import.missing_dependency` inside the old batch).
+        createReleasedDashboardNamed(DASH_PROMO2_NAME)
+        landTemplate(WS_PROMO2, TRANSFORM)
+        val (chartStatus, chart) =
+            pushBatch(
+                batchOf(WS_PROMO2, VISUALIZATIONS, withPins(payloadOf(VIZ_GHOST_NAME), pin(TEMPLATE, TRANSFORM))),
             )
-        val (status, refused) = pushBatch(batch)
-
-        withClue("the dashboard's own landing refusal: $refused") { status shouldBe 400 }
-        errorCode(refused) shouldBe "dashboard.import.missing_dependency"
-
-        // The residue, against the receiver's DATABASE: no template, no visualization, no version row, no
-        // dashboard, no current pointer — and no `auth.promotion.accepted` audit row (that row is written
-        // only after the transaction commits).
+        withClue("the chart's step lands: $chart") { chartStatus shouldBe 200 }
         val receiverDb = checkNotNull(receiver).jdbc
+        val accepted =
+            "SELECT count(*) FROM audit_log WHERE event = 'auth.promotion.accepted' AND details_json->>'workspace' = '$WS_PROMO2'"
+        val acceptedBefore = receiverDb.scalar(accepted)
+
+        val dashboard = withPins(dashboardPayloadByName(DASH_PROMO2_NAME), *dashboardPins(DASHBOARD_PINS))
+        val (status, refused) = pushBatch(batchOf(WS_PROMO2, DASHBOARDS, dashboard))
+
+        withClue("the dashboard's own refusal: $refused") { status shouldBe 409 }
+        assertMissingDependency(refused, "dashboard", "pipeline", PIPELINE)
         val ws = receiverDb.scalar("SELECT id::text FROM workspaces WHERE name = '$WS_PROMO2'")
-        withClue("nothing of the batch may have survived the rollback") {
-            receiverDb.scalar("SELECT count(*) FROM templates WHERE workspace_id::text = '$ws'") shouldBe "0"
-            receiverDb.scalar("SELECT count(*) FROM visualizations WHERE workspace_id::text = '$ws'") shouldBe "0"
-            receiverDb
-                .scalar(
-                    "SELECT count(*) FROM visualization_versions v JOIN visualizations s ON s.id = v.visualization_id" +
-                        " WHERE s.workspace_id::text = '$ws'",
-                ) shouldBe
-                "0"
+        withClue("the earlier steps stay; the dashboard is not stored and no accepted audit row was added") {
+            receiverDb.scalar("SELECT count(*) FROM templates WHERE workspace_id::text = '$ws'") shouldBe "1"
+            receiverDb.scalar("SELECT count(*) FROM visualizations WHERE workspace_id::text = '$ws'") shouldBe "1"
             receiverDb.scalar("SELECT count(*) FROM dashboards WHERE workspace_id::text = '$ws'") shouldBe "0"
-            receiverDb
-                .scalar(
-                    "SELECT count(*) FROM audit_log WHERE event = 'auth.promotion.accepted' AND details_json->>'workspace' = '$WS_PROMO2'",
-                ) shouldBe
-                "0"
+            receiverDb.scalar(accepted) shouldBe acceptedBefore
         }
-    }
-
-    @Test
-    @Order(11)
-    fun `the same batch without its dashboard is the positive control - the earlier members land and stay`() {
-        // The witness's control: the identical template + visualization (Order 10's batch minus its
-        // refusing dashboard) is received whole into the SAME workspace — proving Order 10's emptiness is
-        // the rollback's, not the workspace's.
-        val batch =
-            setTemplates(batchOf(WS_PROMO2, visualizations = listOf(payloadOf(VIZ_GHOST_NAME))), templateNodes(TRANSFORM to 1))
-        val (status, applied) = pushBatch(batch)
-
-        withClue("the control batch must be received: $applied") { status shouldBe 200 }
-        applied.path("data").path("visualizations").asInt() shouldBe 1
-
-        val receiverDb = checkNotNull(receiver).jdbc
-        val ws = receiverDb.scalar("SELECT id::text FROM workspaces WHERE name = '$WS_PROMO2'")
-        receiverDb.scalar("SELECT count(*) FROM templates WHERE workspace_id::text = '$ws'") shouldBe "1"
-        receiverDb.scalar("SELECT count(*) FROM visualizations WHERE workspace_id::text = '$ws'") shouldBe "1"
-        receiverDb
-            .scalar(
-                "SELECT count(*) FROM audit_log WHERE event = 'auth.promotion.accepted' AND details_json->>'workspace' = '$WS_PROMO2'",
-            ) shouldBe
-            "1"
     }
 
     @Test
     @Order(12)
-    fun `two individually valid dashboards whose pins together exceed the ceiling refuse the whole batch - the aggregate bound`() {
-        // A2 of the L1c-c round — the aggregate honesty, proven: AGG_A (30 distinct pins) and AGG_B (21)
-        // are each valid on their own (AGG_A lands whole in Order 13), but their batches' visualization
-        // arm would carry 51 distinct entries — over the configured 50. The receiver refuses BEFORE the
-        // transaction opens, naming the configured key, and NOTHING of either dashboard lands.
+    fun `a dashboard whose own document pins more than the ceiling is refused by its family - on the step as on the import route`() {
+        // Charts 12's batch-wide count is RETIRED (#523 O19: no count of entries refuses a step; its successor is
+        // A23). Its second assertion is kept: ONE dashboard whose own document pins 51 visualizations, over the
+        // receiver's and the import target's configured 50, is refused by the family's own validation. The source
+        // authors it under a higher ceiling (this class's properties). The fixtures Order 13 reads are seeded here.
         seedAggregateFixtures()
+        createReleasedAggregateDashboard(AGG_ALL, AGG_PINS)
+        val envelope = exportDashboardEnvelopeOf(AGG_ALL)
 
-        val entries = AGG_PINS.map { payloadOf(it) }
-        val batch =
-            batchOf(
-                WS_PROMO,
-                visualizations = entries,
-                dashboards = listOf(dashboardPayloadByName(AGG_A), dashboardPayloadByName(AGG_B)),
-            )
-        val (status, refused) = pushBatch(batch)
+        val (imported, importRefusal) =
+            restOn(restTargetPort, "POST", "/api/v1/dashboards/import", sessionFor(WS_REST), envelopeText(envelope))
+        val entry = withPins(envelope.path("dashboard"), *dashboardPins(listOf(PIPELINE_PIN) + AGG_PINS.map { VISUALIZATION to it }))
+        val (status, refused) = pushBatch(batchOf(WS_PROMO, DASHBOARDS, entry))
 
-        withClue("the aggregate refusal must name the configured ceiling: $refused") { status shouldBe 400 }
-        errorCode(refused) shouldBe "visualization.validation.body_invalid"
-        val details = refused.path("error").path("details")
+        withClue("the import route's refusal: $importRefusal") { imported shouldBe 400 }
+        withClue("the step's refusal, the same as the import route's: $refused") { status shouldBe imported }
+        val failures = refused.path("error").path("details").path("failures")
+        val importFailures = importRefusal.path("error").path("details").path("failures")
+        println("#523 Charts 12 successor: the import route answers ${errorCode(importRefusal)} $importFailures")
+        errorCode(refused) shouldBe errorCode(importRefusal)
+        errorCode(refused) shouldBe "dashboard.validation.body_invalid"
+        withClue("the step's failures are the import route's: $failures") { failures shouldBe importFailures }
+        failures.size() shouldBe 1
+        val details = failures.path(0).path("details")
         details.path("reason").asText() shouldBe "too_many"
         details.path("count").asInt() shouldBe AGG_PINS.size
         details.path("max").asInt() shouldBe 50
-        details.path("config_key").asText() shouldBe
-            "datapipelines.visualization.max-visualizations-per-dashboard"
-
+        details.path("config_key").asText() shouldBe "datapipelines.visualization.max-visualizations-per-dashboard"
         val receiverDb = checkNotNull(receiver).jdbc
-        val ws = receiverDb.scalar("SELECT id::text FROM workspaces WHERE name = '$WS_PROMO'")
-        withClue("no partial writes: neither dashboard's pins nor the dashboards themselves may land") {
-            val nameList = AGG_PINS.joinToString(",") { "'$it'" }
-            receiverDb
-                .scalar(
-                    "SELECT count(*) FROM visualizations WHERE workspace_id::text = '$ws' AND name IN ($nameList)",
-                ) shouldBe
-                "0"
-            receiverDb
-                .scalar(
-                    "SELECT count(*) FROM dashboards WHERE workspace_id::text = '$ws'" +
-                        " AND name IN ('$AGG_A', '$AGG_B', '$AGG_C')",
-                ) shouldBe
-                "0"
-        }
+        receiverDb.scalar("SELECT count(*) FROM dashboards WHERE name = '$AGG_ALL'") shouldBe "0"
     }
 
     @Test
     @Order(13)
-    fun `a genuine batch at the configured ceiling lands whole - the aggregate bound's positive control`() {
-        // The control for Order 12: the same two-dashboard scenario trimmed to EXACTLY the configured
-        // ceiling (50 distinct entries: AGG_A's 30 pins + AGG_C's 20) is received whole — every pin, both
-        // dashboards, judged RELEASED in-transaction. The bound is the operator's ceiling, not a refusal
-        // of multi-dashboard batches.
-        val entries = AGG_PINS.dropLast(1).map { payloadOf(it) }
-        val batch =
-            batchOf(
-                WS_PROMO,
-                visualizations = entries,
-                dashboards = listOf(dashboardPayloadByName(AGG_A), dashboardPayloadByName(AGG_C)),
-            )
-        val (status, applied) = pushBatch(batch)
-
-        withClue("the at-cap batch must be received whole: $applied") { status shouldBe 200 }
-        applied.path("data").path("visualizations").asInt() shouldBe 50
-        applied.path("data").path("dashboards").asInt() shouldBe 2
+    fun `fifty chart steps and two dashboard steps all land - the content of the at-ceiling batch, as steps`() {
+        // Order 12's fixtures, as steps: the fifty charts, then AGG_A (30 pins), then AGG_C (20) — every step `200`.
+        val charts = AGG_PINS.dropLast(1)
+        charts.forEach { name ->
+            val (chartStatus, chart) = pushBatch(batchOf(WS_PROMO, VISUALIZATIONS, withPins(payloadOf(name))))
+            withClue("chart $name's step: $chart") { chartStatus shouldBe 200 }
+        }
+        mapOf(AGG_A to AGG_PINS.take(30), AGG_C to AGG_PINS.drop(30).dropLast(1)).forEach { (dashboard, pins) ->
+            val entry = withPins(dashboardPayloadByName(dashboard), *dashboardPins(listOf(PIPELINE_PIN) + pins.map { VISUALIZATION to it }))
+            val (status, applied) = pushBatch(batchOf(WS_PROMO, DASHBOARDS, entry))
+            withClue("dashboard $dashboard's step: $applied") { status shouldBe 200 }
+        }
 
         val receiverDb = checkNotNull(receiver).jdbc
         val ws = receiverDb.scalar("SELECT id::text FROM workspaces WHERE name = '$WS_PROMO'")
-        withClue("all fifty entries and both dashboards must be live in the promotion target") {
-            val atCapList = AGG_PINS.dropLast(1).joinToString(",") { "'$it'" }
+        withClue("all fifty charts and both dashboards must be live in the promotion target") {
+            val atCapList = charts.joinToString(",") { "'$it'" }
             receiverDb
                 .scalar(
                     "SELECT count(*) FROM visualizations WHERE workspace_id::text = '$ws' AND name IN ($atCapList)",
@@ -538,22 +529,6 @@ class VisualizationTransferE2eTest {
         return body.path("data").path("dashboard")
     }
 
-    /** The batch's template closure over one entry's transform pin — what the real sender merges. */
-    private fun JsonNode.templatePins(mapper: ObjectMapper): com.fasterxml.jackson.databind.node.ArrayNode {
-        val templates = mapper.createArrayNode()
-        val pin = path("transform").path("template")
-        if (pin.has("name")) {
-            templateNode(pin.path("name").asText(), pin.path("version").asInt())?.let { templates.add(it) }
-        }
-        return templates
-    }
-
-    private fun templateNodes(vararg refs: Pair<String, Int>): com.fasterxml.jackson.databind.node.ArrayNode {
-        val templates = mapper.createArrayNode()
-        refs.forEach { (id, version) -> templateNode(id, version)?.let { templates.add(it) } }
-        return templates
-    }
-
     /** One stored template version as a wire node — the sender payload's shape, read from the source database. */
     private fun templateNode(
         id: String,
@@ -586,14 +561,7 @@ class VisualizationTransferE2eTest {
         return node
     }
 
-    private fun setTemplates(
-        batch: com.fasterxml.jackson.databind.node.ObjectNode,
-        templates: com.fasterxml.jackson.databind.node.ArrayNode,
-    ): com.fasterxml.jackson.databind.node.ObjectNode {
-        batch.set<JsonNode>("templates", templates)
-        return batch
-    }
-
+    /** The dashboard's dependencies as steps, bottom-up (R3): the leaf template, the set, then the pipeline that pins the leaf. */
     private fun promoteDependencies() {
         val pipelineId = sourceJdbc.scalar("SELECT id::text FROM pipelines WHERE name = '$PIPELINE'")
         val (pipelineStatus, pipelineExport) = rest("GET", "/api/v1/pipelines/$pipelineId/export", sessionFor(WS_SOURCE))
@@ -602,13 +570,11 @@ class VisualizationTransferE2eTest {
         // fields (owner, stamps, current_version, status) are stripped exactly as the sender never sends them.
         val pipelinePayload = pipelineExport.path("data").path("pipeline").deepCopy() as com.fasterxml.jackson.databind.node.ObjectNode
         listOf("status", "owner", "created_at", "updated_at", "current_version", "draft").forEach { pipelinePayload.remove(it) }
-        val setEnvelope = exportSet()
-        // The pipeline's DQL node pins the leaf template — the sender's closure brings it FIRST.
-        val batch = setTemplates(batchOf(WS_PROMO), templateNodes(LEAF to 1))
-        batch.set<JsonNode>("pipelines", mapper.createArrayNode().add(pipelinePayload))
-        batch.set<JsonNode>("parameter_sets", mapper.createArrayNode().add(setEnvelope.path("parameter_set")))
-        val (status, applied) = pushBatch(batch)
-        withClue("the dependencies batch must be received: $applied") { status shouldBe 200 }
+        landTemplate(WS_PROMO, LEAF)
+        val (setStatus, set) = pushBatch(batchOf(WS_PROMO, PARAMETER_SETS, withPins(exportSet().path("parameter_set"))))
+        withClue("the set's step must be received: $set") { setStatus shouldBe 200 }
+        val (status, applied) = pushBatch(batchOf(WS_PROMO, PIPELINES, withPins(pipelinePayload, pin(TEMPLATE, LEAF))))
+        withClue("the pipeline's step must be received: $applied") { status shouldBe 200 }
     }
 
     private fun seedTables() {
@@ -673,6 +639,27 @@ class VisualizationTransferE2eTest {
         withClue("transform template must release: $released") { releaseStatus shouldBe 200 }
     }
 
+    /** #523 Charts 8: a released transform [name] the receiver is never sent — [TRANSFORM]'s content under another name. */
+    private fun createReleasedTransformTemplateNamed(name: String) {
+        val (status, created) =
+            rest(
+                "POST",
+                "/api/v1/templates",
+                sessionFor(WS_SOURCE),
+                """
+                {"id": "$name", "type": "jsonata", "display_name": "Revenue shape (never sent)",
+                 "description": "a transform the receiver never receives",
+                 "body": ${mapper.writeValueAsString(TRANSFORM_BODY)},
+                 "contract": ${TRANSFORM_CONTRACT}, "invariants": [], "tests": $TRANSFORM_TESTS}
+                """.trimIndent(),
+            )
+        withClue("transform template $name must create: $created") { status shouldBe 201 }
+        val hash = created.path("data").path("body_hash").asText()
+        val (releaseStatus, released) =
+            rest("POST", "/api/v1/templates/release", sessionFor(WS_SOURCE), """{"name": "$name"}""", mapOf("If-Match" to hash))
+        withClue("transform template $name must release: $released") { releaseStatus shouldBe 200 }
+    }
+
     private fun createReleasedVisualization(
         name: String,
         document: String,
@@ -693,6 +680,14 @@ class VisualizationTransferE2eTest {
         val (status, created) = rest("POST", "/api/v1/dashboards", sessionFor(WS_SOURCE), document)
         withClue("dashboard must create: $created") { status shouldBe 201 }
         releaseBySql(created, "dashboards", "dashboard_versions", "dashboard_id", DASH_NAME)
+    }
+
+    /** #523 Charts 10: a second dashboard of [DASH_NAME]'s content under [name] — its own id, never landed on the receiver. */
+    private fun createReleasedDashboardNamed(name: String) {
+        val document = DASHBOARD_DOCUMENT.replaceFirst("NAME_PLACEHOLDER", name)
+        val (status, created) = rest("POST", "/api/v1/dashboards", sessionFor(WS_SOURCE), document)
+        withClue("dashboard $name must create: $created") { status shouldBe 201 }
+        releaseBySql(created, "dashboards", "dashboard_versions", "dashboard_id", name)
     }
 
     /** The rows a real release writes (V42), stamped by SQL — the evidence gate refuses every REST release until L4. */
@@ -780,6 +775,14 @@ class VisualizationTransferE2eTest {
         return body.path("data")
     }
 
+    /** [name]'s dashboard export envelope (#523 Charts 12: the import route's input). */
+    private fun exportDashboardEnvelopeOf(name: String): JsonNode {
+        val id = sourceJdbc.scalar("SELECT id::text FROM dashboards WHERE name = '$name'")
+        val (status, body) = rest("GET", "/api/v1/dashboards/$id/export", sessionFor(WS_SOURCE))
+        withClue("dashboard $name export must answer the envelope: $body") { status shouldBe 200 }
+        return body.path("data")
+    }
+
     private fun exportSet(): JsonNode {
         val id = sourceJdbc.scalar("SELECT id::text FROM parameter_sets WHERE name = '$SET_NAME'")
         val (status, body) = rest("GET", "/api/v1/parameter-sets/$id/export", sessionFor(WS_SOURCE))
@@ -794,36 +797,109 @@ class VisualizationTransferE2eTest {
 
     private fun envelopeText(envelope: JsonNode): String = mapper.writeValueAsString(envelope)
 
-    /** The ghost entry of the validation-refusal case: the pin moved to a template nobody brings or holds. */
-    private fun ghostPinnedEntry(good: JsonNode): JsonNode {
-        val entry = good.deepCopy<JsonNode>() as com.fasterxml.jackson.databind.node.ObjectNode
-        entry.put("id", UUID.randomUUID().toString())
-        entry.put("name", VIZ_GHOST_NAME)
-        (
-            (entry.get("transform") as com.fasterxml.jackson.databind.node.ObjectNode)
-                .get("template") as com.fasterxml.jackson.databind.node.ObjectNode
-        ).put("name", "vt$RUN/does_not_exist.jsonata")
-        return entry
-    }
-
+    /** A level-1 step (#523 §A) to [workspace]: every arm written, a canonical `run_id`, the [entries] in [arm] alone. */
     private fun batchOf(
         workspace: String,
-        visualizations: List<JsonNode> = emptyList(),
-        dashboards: List<JsonNode> = emptyList(),
+        arm: String,
+        vararg entries: JsonNode,
     ): com.fasterxml.jackson.databind.node.ObjectNode =
         mapper
             .createObjectNode()
             .put("source_env", "vt-src")
             .put("key_fingerprint", "e2e-fingerprint")
             .put("workspace", workspace)
+            .put("run_id", UUID.randomUUID().toString())
             .also { batch ->
-                batch.set<JsonNode>("templates", mapper.createArrayNode())
-                batch.set<JsonNode>("pipelines", mapper.createArrayNode())
-                batch.set<JsonNode>("endpoints", mapper.createArrayNode())
-                batch.set<JsonNode>("parameter_sets", mapper.createArrayNode())
-                batch.set<JsonNode>("visualizations", mapper.createArrayNode().addAll(visualizations))
-                batch.set<JsonNode>("dashboards", mapper.createArrayNode().addAll(dashboards))
+                STEP_ARMS.forEach { batch.putArray(it) }
+                entries.forEach { (batch.get(arm) as com.fasterxml.jackson.databind.node.ArrayNode).add(it) }
             }
+
+    /** [node] (an exported wire node) as a step entry whose hand-written `pins` are [pins], in the order given. */
+    private fun withPins(
+        node: JsonNode,
+        vararg pins: JsonNode,
+    ): JsonNode =
+        node.deepCopy<com.fasterxml.jackson.databind.node.ObjectNode>().also { entry ->
+            entry.putArray("pins").addAll(pins.toList())
+        }
+
+    /**
+     * One `pins` row for release [version] of the source's [family] object [name], written from the SOURCE's stored row:
+     * `key` its name, `id` its id (a template's name), the release's hash.
+     */
+    private fun pin(
+        family: String,
+        name: String,
+        version: Int = 1,
+    ): JsonNode {
+        val (table, foreignKey) = PIN_TABLES.getValue(family)
+        val versions = table.removeSuffix("s") + "_versions"
+        val row =
+            sourceJdbc.row(
+                "SELECT o.id::text AS id, v.body_hash AS hash FROM $table o JOIN $versions v ON v.$foreignKey = o.id " +
+                    "WHERE o.name = '$name' AND v.version = $version",
+            )
+        return mapper
+            .createObjectNode()
+            .put("family", family)
+            .put("key", name)
+            .put("version", version)
+            .put("id", if (family == TEMPLATE) name else row.getValue("id"))
+            .put("body_hash", row.getValue("hash"))
+    }
+
+    /** The `pins` rows of a dashboard: one per (family, name) it names, each at version 1. */
+    private fun dashboardPins(pinned: List<Pair<String, String>>): Array<JsonNode> =
+        pinned.map { (family, name) -> pin(family, name) }.toTypedArray()
+
+    /** The source's template [name] version 1 landed in [workspace] as a step of its OWN (it pins nothing): `200`. */
+    private fun landTemplate(
+        workspace: String,
+        name: String,
+    ) {
+        val node = checkNotNull(templateNode(name, 1)) { "template $name has no version 1 on the source" }
+        val (status, body) = pushBatch(batchOf(workspace, TEMPLATES, withPins(node)))
+        withClue("template $name must land as its own step: $body") { status shouldBe 200 }
+    }
+
+    /**
+     * The [family]'s missing-dependency refusal (§D (iii)): `ReleaseFamily`'s `dependency_not_released` of the pinning
+     * family, naming the [pinFamily] object [key] at version 1 as the pin.
+     */
+    private fun assertMissingDependency(
+        refused: JsonNode,
+        family: String,
+        pinFamily: String,
+        key: String,
+    ) {
+        withClue("the missing-dependency refusal: $refused") {
+            errorCode(refused) shouldBe "$family.release.dependency_not_released"
+            val pin = refused.path("error").path("details").path("pin")
+            pin.path("family").asText() shouldBe pinFamily
+            pin.path("key").asText() shouldBe key
+            pin.path("version").asInt() shouldBe 1
+            refused
+                .path("error")
+                .path("details")
+                .path("pinned_by")
+                .path("family")
+                .asText() shouldBe family
+        }
+    }
+
+    /** The answer of a one-object step that ADDED its one release: `outcomes` one row `added`, `object_created` true. */
+    private fun assertAddedAlone(
+        applied: JsonNode,
+        id: String,
+    ) {
+        val objects = applied.path("data").path("objects")
+        withClue("the step's answer: $applied") {
+            objects.size() shouldBe 1
+            objects.path(0).path("id").asText() shouldBe id
+            objects.path(0).path("object_created").asBoolean() shouldBe true
+            objects.path(0).path("outcomes").map { it.path("outcome").asText() } shouldBe listOf("added")
+        }
+    }
 
     /** Pushes [batch] to the receiver with the pre-shared key — the promotion channel's one route. */
     private fun pushBatch(batch: JsonNode): Pair<Int, JsonNode> {
@@ -881,6 +957,40 @@ class VisualizationTransferE2eTest {
         val AGG_A = "vt$RUN/dashboards/agg_a"
         val AGG_B = "vt$RUN/dashboards/agg_b"
         val AGG_C = "vt$RUN/dashboards/agg_c"
+
+        /** #523 Charts 12's successor: ONE dashboard over all 51 [AGG_PINS] — over the receiver's ceiling of 50. */
+        val AGG_ALL = "vt$RUN/dashboards/agg_all"
+
+        /** #523 Charts 10's refusing dashboard: [DASH_NAME]'s content, its own id. */
+        val DASH_PROMO2_NAME = "vt$RUN/dashboards/revenue_overview_two"
+
+        /** #523 Charts 8's REAL refusing fixture and its good sibling. */
+        val TRANSFORM_NEVER_SENT = "vt$RUN/transforms/revenue_shape_never_sent.jsonata"
+        val VIZ_NEVER_SENT_NAME = "vt$RUN/charts/revenue_never_sent"
+        val VIZ_SHAPED_2_NAME = "vt$RUN/charts/revenue_shaped_two"
+
+        /** The family words of `pins` rows and the arms of a level-1 step (#523 §A). */
+        const val TEMPLATE = "template"
+        const val VISUALIZATION = "visualization"
+        const val TEMPLATES = "templates"
+        const val PARAMETER_SETS = "parameter_sets"
+        const val PIPELINES = "pipelines"
+        const val VISUALIZATIONS = "visualizations"
+        const val DASHBOARDS = "dashboards"
+        val STEP_ARMS = listOf(TEMPLATES, PARAMETER_SETS, PIPELINES, "endpoints", VISUALIZATIONS, DASHBOARDS)
+
+        /** Each pinned family's object table and the foreign key of its version table. */
+        val PIN_TABLES =
+            mapOf(
+                TEMPLATE to ("templates" to "template_id"),
+                "parameter_set" to ("parameter_sets" to "parameter_set_id"),
+                "pipeline" to ("pipelines" to "pipeline_id"),
+                VISUALIZATION to ("visualizations" to "visualization_id"),
+            )
+        val PIPELINE_PIN = "pipeline" to PIPELINE
+
+        /** [DASH_NAME]'s pins: its source pipeline and its two charts. */
+        val DASHBOARD_PINS = listOf(PIPELINE_PIN, VISUALIZATION to VIZ_PLAIN_NAME, VISUALIZATION to VIZ_PLAIN_2_NAME)
 
         /** The row-mode transform body: the rows array, one output row per input row. */
         const val TRANSFORM_BODY = """[ rows.{"month_labels": month, "amounts": amount} ]"""

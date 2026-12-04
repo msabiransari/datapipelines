@@ -5,13 +5,9 @@ import co.datapipelines.auth.AuthMethod
 import co.datapipelines.auth.AuthenticatedPrincipal
 import co.datapipelines.auth.WorkspaceContext
 import co.datapipelines.auth.WorkspaceRole
-import co.datapipelines.pipeline.AuthoringGuard
 import co.datapipelines.pipeline.CreateLifecycle
-import co.datapipelines.pipeline.CurrentPipelineVersion
 import co.datapipelines.pipeline.PipelineRepository
-import co.datapipelines.pipeline.PipelineVersionStatus
 import co.datapipelines.pipeline.ReadLens
-import co.datapipelines.pipeline.TemplateVersionStatuses
 import co.datapipelines.pipeline.WriteSurface
 import co.datapipelines.templates.TemplateRepository
 import co.datapipelines.visualization.ArtifactRef
@@ -20,9 +16,7 @@ import co.datapipelines.visualization.DashboardLayout
 import co.datapipelines.visualization.DashboardRepository
 import co.datapipelines.visualization.DashboardService
 import co.datapipelines.visualization.DashboardSource
-import co.datapipelines.visualization.DashboardValidator
 import co.datapipelines.visualization.VisualizationRepository
-import co.datapipelines.visualization.VisualizationService
 import co.datapipelines.web.SharedPostgres
 import io.kotest.matchers.shouldBe
 import io.mockk.every
@@ -31,53 +25,34 @@ import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
-import org.springframework.jdbc.datasource.DataSourceTransactionManager
 import org.springframework.jdbc.datasource.DelegatingDataSource
 import org.springframework.security.core.context.SecurityContextHolder
-import org.springframework.transaction.support.TransactionTemplate
 import java.lang.reflect.Proxy
 import java.util.UUID
 import javax.sql.DataSource
 
 /**
- * #330's acceptance, at the JDBC boundary: a lensed principal's request that touches neither family issues ZERO
- * dashboard reads; one that does issues the pins-and-sources projection ONCE for both arms plus the ONE released
- * pins read that narrows the pin arm (#563) — two statements, never the dashboards' bodies, never per-arm work.
- * The dashboard reads are real statements against the module's migrated [SharedPostgres];
- * the other families are mocks, so every statement the counter sees is a dashboard read. The workspace holds
- * [SEEDED_DASHBOARDS] current RELEASED dashboards sourcing the one admitted pipeline, so the bound is measured
- * against rows that exist: red if the view builds the dashboard arms eagerly (the pre-#330 view read every
- * current released dashboard's BODY per lensed request — `1 + N` here, not 2), if it runs the derivation once
- * per arm, if the projection stopped admitting the dashboards it read (the review of #330's merge, F3), or if
- * the pin narrowing read was dropped or run outside the arms' lazy window (#563).
+ * #330's acceptance under R2a (#523 §E), at the JDBC boundary: the lens of a lensed principal is computed from the
+ * source projection — ONE grouped stored-release read per family. The three families every read asks derive when the
+ * view is created (3 statements); the two artifact arms wait for a reader, ONE thunk whose two grouped reads run on the
+ * first read of either (5 in all), never again. The reads are real statements against the module's migrated
+ * [SharedPostgres]; the workspace holds [SEEDED_DASHBOARDS] RELEASED dashboards, so the arm admits rows that exist.
+ * Red if the arms are built eagerly (5 on creation), once per arm (7), or on every read.
  */
 class PromotableViewsStatementCountTest {
     private val workspace = UUID.randomUUID()
     private val counting = CountingDataSource(SharedPostgres.dataSource())
 
-    private val dashboards =
-        DashboardService(
-            repository = DashboardRepository(NamedParameterJdbcTemplate(counting)),
-            validator = DashboardValidator({ _, _ -> null }, { _, _ -> null }, { _, _ -> null }),
-            visualizations = mockk<VisualizationService>(),
-            sets = { _, _ -> null },
-            authoring = AuthoringGuard(true),
-            transactions = TransactionTemplate(DataSourceTransactionManager(SharedPostgres.dataSource())),
-        )
-
-    /**
-     * REAL over the counting source, not a mock (#563): the pin narrowing's released-visualization
-     * read is one of the two statements the bound counts, and a mock would hide it from the
-     * counter — the exact silence a statement-count test exists to prevent.
-     */
-    private val visualizations =
-        VisualizationService(
-            VisualizationRepository(NamedParameterJdbcTemplate(counting)),
-            mockk(),
-            DashboardRepository(NamedParameterJdbcTemplate(counting)),
-            AuthoringGuard(true),
-            mockk<TemplateVersionStatuses>(),
-        )
+    private val storedReleases =
+        NamedParameterJdbcTemplate(counting).let { jdbc ->
+            PromotionStoredReleases(
+                PipelineRepository(jdbc),
+                TemplateRepository(jdbc),
+                co.datapipelines.parameters.ParameterSetRepository(jdbc),
+                VisualizationRepository(jdbc),
+                DashboardRepository(jdbc),
+            )
+        }
 
     @BeforeEach
     fun seedReleasedDashboards() {
@@ -100,7 +75,7 @@ class PromotableViewsStatementCountTest {
                 name,
                 DashboardBody(
                     displayName = name.substringAfterLast('/'),
-                    sources = listOf(DashboardSource("a", ArtifactRef(ADMITTED_PIPELINE, 1))),
+                    sources = listOf(DashboardSource("a", ArtifactRef("ops/pipelines/a", 1))),
                     visualizations = emptyList(),
                     layout = DashboardLayout(),
                 ),
@@ -115,43 +90,55 @@ class PromotableViewsStatementCountTest {
     fun clearContext() = SecurityContextHolder.clearContext()
 
     @Test
-    fun `a lensed request that touches neither family runs ZERO dashboard reads`() {
-        // The counted window is the REQUEST: viewFor itself included — the pre-#330 view read the
-        // dashboards inside viewFor, and a window that started after it would measure nothing.
+    fun `created 3, visualizations read 5, dashboards read 5, both again 5 - one thunk, two grouped reads`() {
         counting.statements = 0
         val view = views().viewFor(promoter())
+        counting.statements shouldBe 3
 
-        view.pipelines shouldBe ReadLens.Only(emptySet())
-        view.templates shouldBe ReadLens.Only(emptySet())
-        view.parameterSets shouldBe ReadLens.Only(emptySet())
+        view.visualizations shouldBe ReadLens.Only(emptySet())
+        counting.statements shouldBe 5
+        // The seeded dashboards are SEEN (an empty target: N above T), not merely present.
+        view.dashboards shouldBe ReadLens.Only(SEEDED_NAMES.toSet())
+        counting.statements shouldBe 5
+        view.visualizations
+        view.dashboards
+        counting.statements shouldBe 5
+    }
+
+    @Test
+    fun `a second view on which dashboards is read first - 3, 5, and 5 after visualizations`() {
+        counting.statements = 0
+        val view = views().viewFor(promoter())
+        counting.statements shouldBe 3
+        view.dashboards shouldBe ReadLens.Only(SEEDED_NAMES.toSet())
+        counting.statements shouldBe 5
+        view.visualizations
+        counting.statements shouldBe 5
+    }
+
+    @Test
+    fun `an older target - no promotion_steps - reads nothing`() {
+        val client = mockk<PromotionTargetClient>()
+        every { client.cachedInventory("ops") } returns
+            PromotionTargetClient.CachedInventory.Present(PromotionWire.Inventory("uat", false, "ops"))
+        every { client.targetBaseUrl } returns "https://uat.example.test"
+
+        counting.statements = 0
+        val view = views(client).viewFor(promoter())
+
+        view.dashboards shouldBe ReadLens.NOTHING
+        view.unavailable?.reason shouldBe "steps_unsupported"
         counting.statements shouldBe 0
     }
 
     @Test
-    fun `a request that touches the families derives BOTH arms from TWO statements - the projection and the released pins`() {
-        val pipelines = mockk<PipelineRepository>()
-        every { pipelines.findCurrentVersions(workspace) } returns
-            listOf(CurrentPipelineVersion(UUID.randomUUID(), ADMITTED_PIPELINE, "A", 1, "h", PipelineVersionStatus.RELEASED))
-
-        counting.statements = 0
-        val view = views(pipelines = pipelines).viewFor(promoter())
-
-        // The seeded dashboards source the one admitted pipeline, so the arm admits every one of them
-        // (the seed is SEEN, not merely present) — and reading them cost the projection statement plus
-        // the released-pins narrowing read (#563), never a per-dashboard body.
-        view.dashboards shouldBe ReadLens.Only(SEEDED_NAMES.toSet())
-        view.visualizations shouldBe ReadLens.Only(emptySet())
-        counting.statements shouldBe 2
-    }
-
-    @Test
-    fun `an unreachable target fails closed with no dashboard read at all`() {
+    fun `an unreachable target fails closed with no read at all`() {
         val client = mockk<PromotionTargetClient>()
         every { client.cachedInventory("ops") } returns PromotionTargetClient.CachedInventory.Unreachable("connect_refused", "x")
         every { client.targetBaseUrl } returns "https://uat.example.test"
 
         counting.statements = 0
-        val view = views(client = client).viewFor(promoter())
+        val view = views(client).viewFor(promoter())
 
         view.visualizations shouldBe ReadLens.NOTHING
         view.dashboards shouldBe ReadLens.NOTHING
@@ -162,39 +149,27 @@ class PromotableViewsStatementCountTest {
     // ---- fixtures --------------------------------------------------------------------------------------
 
     private companion object {
-        /** More than one, so a per-dashboard body read (`1 + N`) cannot pass as the one projection statement. */
+        /** More than one, so a per-dashboard read cannot pass as the one grouped statement. */
         const val SEEDED_DASHBOARDS = 3
-        const val ADMITTED_PIPELINE = "ops/pipelines/a"
         val SEEDED_NAMES = (1..SEEDED_DASHBOARDS).map { "ops/dashboards/board_$it" }
     }
 
-    private fun views(
-        pipelines: PipelineRepository =
-            mockk<PipelineRepository>().also {
-                every { it.findCurrentVersions(workspace) } returns emptyList()
-            },
-        client: PromotionTargetClient = defaultClient(),
-    ): PromotableViews {
-        val templates = mockk<TemplateRepository>()
-        every { templates.findCurrentVersions(workspace) } returns emptyList()
-        val sets = mockk<co.datapipelines.parameters.ParameterSetRepository>()
-        every { sets.findCurrentVersions(workspace) } returns emptyList()
-        // a promoter never reaches the key arm (L5): a strict mock proves no binding read runs
-        return PromotableViews(
-            pipelines,
-            templates,
-            client,
-            sets,
-            dashboards,
-            visualizations,
-            mockk<DashboardKeyBindingRepository>(),
-        )
-    }
+    // a promoter never reaches the key arm (L5): a strict mock proves no binding read runs
+    private fun views(client: PromotionTargetClient = defaultClient()): PromotableViews =
+        PromotableViews(storedReleases, client, mockk<DashboardService>(), mockk<DashboardKeyBindingRepository>())
 
     private fun defaultClient(): PromotionTargetClient {
         val client = mockk<PromotionTargetClient>()
         every { client.cachedInventory("ops") } returns
-            PromotionTargetClient.CachedInventory.Present(PromotionWire.Inventory("uat", false, "ops"))
+            PromotionTargetClient.CachedInventory.Present(
+                PromotionWire.Inventory(
+                    "uat",
+                    false,
+                    "ops",
+                    promotionSteps = 1,
+                    storedReleases = PromotionWire.StoredReleases(emptyList(), emptyList(), emptyList(), emptyList(), emptyList()),
+                ),
+            )
         return client
     }
 

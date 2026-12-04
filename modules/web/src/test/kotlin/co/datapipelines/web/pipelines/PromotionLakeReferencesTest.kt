@@ -127,6 +127,37 @@ class PromotionLakeReferencesTest {
         reader.rowsFor(workspace, listOf(payload(pipeline, "acme/p", 1)), emptyList()).size shouldBe 1
     }
 
+    /**
+     * #523 (§H) — the builder is called once PER STEP with that step's own entries, so it must read exactly those: for a
+     * plan of two steps — the child C's release 1, then the parent P's release 1, whose entry carries a `pins` row naming
+     * C at 1 — the first call's rows are C's alone and the second call's are P's alone. The pin in P's entry is the step's
+     * dependency record, never a reason to read C again: C's index is read once in total, by the first call.
+     */
+    @Test
+    fun `called per step, each step's rows are those of its own entries and no other - a pins row is not followed`() {
+        val child = UUID.randomUUID()
+        val parent = UUID.randomUUID()
+        val childV1 = ScannedVersion(workspace, ReleaseFamily.PIPELINE, child, 1)
+        val parentV1 = ScannedVersion(workspace, ReleaseFamily.PIPELINE, parent, 1)
+        every { index.references(childV1) } returns listOf(reference(north))
+        every { index.references(parentV1) } returns listOf(reference(south, nodeId = "join"))
+        val parentEntry =
+            mapper.readTree(
+                """{"id": "$parent", "name": "acme/parent", "version": 1,
+                   "pins": [{"family": "pipeline", "key": "$child", "version": 1, "id": "$child", "body_hash": "h"}]}""",
+            )
+
+        val first = reader.rowsFor(workspace, listOf(payload(child, "acme/child", 1)), emptyList())
+        val second = reader.rowsFor(workspace, listOf(parentEntry), emptyList())
+
+        first.map { Triple(it.name, it.version, it.resolved.namespace) } shouldContainExactly
+            listOf(Triple("acme/child", 1, listOf("north")))
+        second.map { Triple(it.name, it.version, it.resolved.namespace) } shouldContainExactly
+            listOf(Triple("acme/parent", 1, listOf("south")))
+        verify(exactly = 1) { index.references(childV1) }
+        verify(exactly = 1) { index.references(parentV1) }
+    }
+
     @Test
     fun `a resolved namespace of one space is sent verbatim - the space kept in the serialized batch`() {
         val pipeline = UUID.randomUUID()

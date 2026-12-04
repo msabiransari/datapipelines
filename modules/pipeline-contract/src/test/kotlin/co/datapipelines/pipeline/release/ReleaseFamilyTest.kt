@@ -42,8 +42,9 @@ class ReleaseFamilyTest {
     }
 
     @Test
-    fun `there are exactly nine refusals with the record's reason words`() {
-        // The 2026-10-18 eight, extended by metadata_unavailable (owner ruling 2026-11-08, record Draft 10 erratum (6)).
+    fun `there are exactly eight refusals with the record's reason words`() {
+        // The 2026-10-18 eight, extended by metadata_unavailable (owner ruling 2026-11-08, record Draft 10 erratum (6)),
+        // less the full-closure refusal (#523, promotion-tree-walk O8: promotion walks the tree in steps).
         ReleaseRefusal.entries.map { it.wire } shouldBe
             listOf(
                 "dependency_not_released",
@@ -53,7 +54,6 @@ class ReleaseFamilyTest {
                 "dependency_cycle",
                 "dependency_limit",
                 "busy",
-                "bundle_unsupported",
                 "metadata_unavailable",
             )
     }

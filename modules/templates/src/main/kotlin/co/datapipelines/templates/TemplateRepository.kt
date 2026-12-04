@@ -11,6 +11,12 @@ import co.datapipelines.pipeline.inverse.InverseRow
 import co.datapipelines.pipeline.inverse.InverseSql
 import co.datapipelines.pipeline.inverse.PinNodeRules
 import co.datapipelines.pipeline.release.RaceSavepoint
+import co.datapipelines.pipeline.release.ReadProgress
+import co.datapipelines.pipeline.release.StepObject
+import co.datapipelines.pipeline.release.StoredReleaseRow
+import co.datapipelines.pipeline.release.StoredReleaseSql
+import co.datapipelines.pipeline.release.StoredReleaseVersion
+import co.datapipelines.pipeline.release.countedKeyArrays
 import co.datapipelines.typesystem.Dialect
 import org.springframework.jdbc.core.RowMapper
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
@@ -206,17 +212,22 @@ class TemplateRepository(
     fun findReleaseVersions(
         workspaceId: UUID,
         keys: Collection<Pair<String, Int>>,
+        progress: ReadProgress = ReadProgress.NONE,
     ): List<TemplateReleaseRow> {
         if (keys.isEmpty()) return emptyList()
         return jdbc.query(
             "$SELECT_RELEASE_ROW WHERE t.workspace_id = :workspaceId AND (t.name, v.version) IN (:keys)",
-            mapOf("workspaceId" to workspaceId, "keys" to keys.map { (id, version) -> arrayOf<Any>(id, version) }),
+            mapOf("workspaceId" to workspaceId, "keys" to countedKeyArrays(keys, progress)),
         ) { rs, rowNum ->
-            TemplateReleaseRow(
-                entityUuid = rs.getObject("entity_uuid", UUID::class.java),
-                currentVersion = rs.getObject("live_current_version") as Int?,
-                template = checkNotNull(MAPPER.mapRow(rs, rowNum)),
-            )
+            // #523 r12 (owner ruling 2026-12-03): one unit per row; the stored template's columns (body, imports,
+            // contract, invariants, tests, citations) are read and decoded as a unit, between two clock reads.
+            progress.unit()
+            val entityUuid = rs.getObject("entity_uuid", UUID::class.java)
+            val currentVersion = rs.getObject("live_current_version") as Int?
+            progress.check()
+            val template = checkNotNull(MAPPER.mapRow(rs, rowNum))
+            progress.check()
+            TemplateReleaseRow(entityUuid = entityUuid, currentVersion = currentVersion, template = template)
         }
     }
 
@@ -576,6 +587,35 @@ class TemplateRepository(
                 status = PipelineVersionStatus.fromWire(rs.getString("status")),
             )
         }
+
+    /**
+     * #523 (promotion-tree-walk R10, §A) — the stored-release read: one row per template (identity: its NAME) with at least
+     * one RELEASED version (identity, name, display name, the highest RELEASED number and hash, the pointer word), ONE
+     * statement whatever the number of objects. On a target it fills the inventory's `stored_releases`; on a source it is
+     * the source projection.
+     */
+    fun findStoredReleases(
+        workspaceId: UUID,
+        progress: ReadProgress = ReadProgress.NONE,
+    ): List<StoredReleaseRow> =
+        StoredReleaseSql.rows(
+            jdbc.query(STORED_RELEASES.grouped, mapOf("workspaceId" to workspaceId)) { rs, _ -> StoredReleaseSql.row(rs, progress) },
+            progress,
+        )
+
+    /**
+     * #523 — the RELEASED numbers of one template (identity: its NAME), ascending, each with its stored hash and the name
+     * it bears (§B).
+     */
+    fun findReleasedVersions(
+        workspaceId: UUID,
+        id: String,
+        progress: ReadProgress = ReadProgress.NONE,
+    ): List<StoredReleaseVersion> =
+        jdbc.query(
+            STORED_RELEASES.releasesOfOne,
+            mapOf("workspaceId" to workspaceId, "id" to id),
+        ) { rs, _ -> StoredReleaseSql.release(rs, progress) }
 
     /** Version metadata, newest first (§9 list-versions). */
     fun listVersions(
@@ -1207,6 +1247,87 @@ class TemplateRepository(
                 DETAIL_MAPPER,
             ).singleOrNull()
 
+    /**
+     * #523 (promotion-tree-walk R7.4, O13) — the template row named [id] as the step's transaction reads it, deleted or not
+     * (the name is the row's key): null when there is none, else the release it serves.
+     */
+    fun findStepObject(
+        workspaceId: UUID,
+        id: String,
+    ): StepObject? =
+        jdbc
+            .query(
+                "SELECT current_version FROM templates WHERE name = :name AND workspace_id = :workspaceId",
+                mapOf("name" to id, "workspaceId" to workspaceId),
+            ) { rs, _ -> StepObject(rs.getObject("current_version") as Int?) }
+            .singleOrNull()
+
+    /**
+     * #523 (promotion-tree-walk R7.4, O13) — a step's NEW template row: no pointer, no version yet; the step's version rows
+     * and its pointer follow. The import ROUTE keeps [importTemplateVersion] and [insertReleasedVersion] byte for byte.
+     */
+    fun createStepTemplate(
+        workspaceId: UUID,
+        id: String,
+        displayName: String,
+        description: String,
+        actor: UUID,
+    ) {
+        mappingDuplicateName(id) {
+            jdbc.update(
+                STEP_NEW_TEMPLATE_SQL,
+                mapOf(
+                    "name" to id,
+                    "displayName" to displayName,
+                    "description" to description,
+                    "workspaceId" to workspaceId,
+                    "actor" to actor,
+                ),
+            )
+        }
+    }
+
+    /** #523 (R7.4 (iii)) — one RELEASED version row at its exact number and nothing else. Null when the number is taken. */
+    fun insertStepVersion(
+        workspaceId: UUID,
+        id: String,
+        draft: TemplateDraft,
+        version: Int,
+        bodyHash: String,
+        releasedAt: java.time.Instant?,
+        actor: UUID,
+    ): TemplateVersionDetail? =
+        jdbc
+            .query(
+                STEP_INSERT_VERSION_SQL,
+                params(workspaceId, id, draft, actor) +
+                    mapOf(
+                        "version" to version,
+                        "bodyHash" to bodyHash,
+                        "releasedAt" to releasedAt?.let(java.sql.Timestamp::from),
+                    ),
+                DETAIL_MAPPER,
+            ).singleOrNull()
+
+    /** #523 (O13) — the step's pointer: set to [version] only when the template has none, adopting that release's metadata. */
+    fun setStepPointer(
+        workspaceId: UUID,
+        id: String,
+        version: Int,
+        displayName: String,
+        description: String,
+    ): Boolean =
+        jdbc.update(
+            STEP_POINTER_SQL,
+            mapOf(
+                "name" to id,
+                "workspaceId" to workspaceId,
+                "version" to version,
+                "displayName" to displayName,
+                "description" to description,
+            ),
+        ) == 1
+
     /** Soft-deletes the template (§9). Returns false when nothing live was there to delete in [workspaceId]. */
     private fun params(
         workspaceId: UUID,
@@ -1238,6 +1359,17 @@ class TemplateRepository(
         )
 
     companion object {
+        /** #523 — the stored-release read of the template family: identity AND release name are the template's name. */
+        private val STORED_RELEASES =
+            StoredReleaseSql(
+                index = "templates",
+                versions = "template_versions",
+                fk = "template_id",
+                idExpr = "s.name",
+                releaseNameExpr = "s.name",
+                idPredicate = "s.name = :id",
+            )
+
         /** The per-workspace name constraint behind `UNIQUE (workspace_id, name)` (metadata-db §4.8, V4). */
         private const val NAME_CONSTRAINT = "uq_templates_workspace_name"
 
@@ -1763,6 +1895,47 @@ class TemplateRepository(
                    ${TemplateImplementsRepository.NO_CITATIONS_COLUMNS}
               FROM new_template t
               JOIN new_version v ON v.template_id = t.id
+            """.trimIndent()
+
+        /** #523 — a step's new template row: no pointer (R7.4). */
+        private val STEP_NEW_TEMPLATE_SQL =
+            """
+            INSERT INTO templates (name, display_name, description, current_version, workspace_id, created_by)
+            VALUES (:name, :displayName, :description, NULL, :workspaceId, :actor)
+            """.trimIndent()
+
+        /** #523 — a step's version row alone: RELEASED at its exact number, the pointer untouched. */
+        private val STEP_INSERT_VERSION_SQL =
+            """
+            WITH ins AS (
+                INSERT INTO template_versions
+                    (template_id, version, engine, type, dialect, is_library, imports_json, body,
+                     contract_json, invariants_json, tests_json,
+                     status, body_hash, created_by, released_by, released_at)
+                SELECT t.id, :version, :engine, CAST(:type AS TEXT), CAST(:dialect AS TEXT), :isLibrary, CAST(:importsJson AS jsonb), :body,
+                       CAST(:contractJson AS jsonb), CAST(:invariantsJson AS jsonb), CAST(:testsJson AS jsonb),
+                       'RELEASED', :bodyHash, :actor, :actor, COALESCE(:releasedAt, NOW())
+                  FROM templates t
+                 WHERE t.name = :name AND t.workspace_id = :workspaceId
+                   AND NOT EXISTS (SELECT 1 FROM template_versions v
+                                    WHERE v.template_id = t.id AND v.version = :version)
+                RETURNING template_id, version, status, body_hash, created_at, created_by,
+                          released_at, released_by, discarded_at, discarded_by, updated_by, updated_at,
+                          created_via, updated_via
+            )
+            SELECT t.name AS template_id, i.version, i.status, i.body_hash, i.created_at, i.created_by,
+                   i.released_at, i.released_by, i.discarded_at, i.discarded_by, i.updated_by, i.updated_at,
+                   i.created_via, i.updated_via
+              FROM ins i
+              JOIN templates t ON t.id = i.template_id
+            """.trimIndent()
+
+        /** #523 (O13) — the step's pointer, set only when there is none. */
+        private val STEP_POINTER_SQL =
+            """
+            UPDATE templates
+               SET current_version = :version, display_name = :displayName, description = :description, updated_at = NOW()
+             WHERE name = :name AND workspace_id = :workspaceId AND current_version IS NULL
             """.trimIndent()
 
         /**

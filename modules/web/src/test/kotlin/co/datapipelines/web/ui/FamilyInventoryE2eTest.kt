@@ -12,6 +12,7 @@ import co.datapipelines.visualization.DashboardRepository
 import co.datapipelines.visualization.VisualizationRepository
 import co.datapipelines.web.SharedPostgres
 import co.datapipelines.web.pipelines.PromotableView
+import co.datapipelines.web.pipelines.PromotionStoredReleases
 import co.datapipelines.web.pipelines.PromotionWire
 import com.zaxxer.hikari.HikariConfig
 import com.zaxxer.hikari.HikariDataSource
@@ -206,8 +207,8 @@ class FamilyInventoryE2eTest {
         }
 
         // The pointer returns to the release (the manual switch back): each family's object is
-        // promotable again — the dashboard admits vacuously (no recorded sources), its pin
-        // carries the visualization — and surface c counts exactly the one admitted object.
+        // promotable again — R2a (#523): N above the empty target's 0 and a released source
+        // pointer, the same rule for every family — and surface c counts exactly the one admitted object.
         NavigationFamily.entries.forEach { family ->
             jdbc.update(
                 "UPDATE ${family.table} SET current_version = 1 WHERE id = :id",
@@ -228,19 +229,29 @@ class FamilyInventoryE2eTest {
     private fun pinBody(): String = """{"sources": [], "visualizations": [{"visualization": {"name": "$chain"}}]}"""
 
     /**
-     * The REAL §10.2 derivation (PromotableView.of) over the current rows, against an empty
-     * stub target — the computation the promotion page and the promoter lens share — reduced
-     * to the LensedView the production inventory factory consumes.
+     * The REAL derivation (PromotableView.of over the source projection, R2a, #523 §E) against an
+     * empty stub target that speaks promotion steps — the computation the promotion page and the
+     * promoter lens share — reduced to the LensedView the production inventory factory consumes.
      */
     private fun derivedLens(): LensedView {
+        val projection =
+            PromotionStoredReleases(
+                PipelineRepository(jdbc),
+                TemplateRepository(jdbc),
+                ParameterSetRepository(jdbc),
+                VisualizationRepository(jdbc),
+                DashboardRepository(jdbc),
+            ).projection(workspace)
         val view =
             PromotableView.of(
-                localPipelines = PipelineRepository(jdbc).findCurrentVersions(workspace),
-                localTemplates = TemplateRepository(jdbc).findCurrentVersions(workspace),
-                inventory = PromotionWire.Inventory("e2e-stub", authoringEnabled = false, workspace = "inventory"),
-                localParameterSets = ParameterSetRepository(jdbc).findCurrentVersions(workspace),
-                localVisualizations = VisualizationRepository(jdbc).findCurrentVersions(workspace),
-                currentDashboards = DashboardRepository(jdbc).findCurrentPinsAndSources(workspace),
+                projection,
+                PromotionWire.Inventory(
+                    "e2e-stub",
+                    authoringEnabled = false,
+                    workspace = "inventory",
+                    promotionSteps = 1,
+                    storedReleases = PromotionWire.StoredReleases(emptyList(), emptyList(), emptyList(), emptyList(), emptyList()),
+                ),
             )
         return LensedView(
             pipelines = view.pipelineLens,

@@ -40,7 +40,9 @@ class PromotionController(
     /**
      * §18.1 — what this deployment already holds in [workspace], plus its datasource names and
      * its posture. The sender's whole delta input (§10.2) and §10.5's pre-validation set, in
-     * one round trip.
+     * one round trip. Since #523 it also says the promotion level it takes (`promotion_steps`) and,
+     * per family, what it stores (`stored_releases`: T, its hash and the pointer word, never a draft's
+     * number, hash or name).
      *
      * An unknown workspace is `workspace.not_found` (404), not the no-oracle 403 an ordinary
      * caller gets: the peer is a trusted deployment, and "you do not have that workspace" is
@@ -53,8 +55,11 @@ class PromotionController(
     ): ApiResponse<PromotionWire.Inventory> = ApiResponse.of(inventoryService.inventoryOf(workspace.trim()))
 
     /**
-     * §18.2 — apply one batch: all of it, or none of it (§10.4). The body arrives in push
-     * order and is applied in the order given.
+     * §18.2 — apply ONE STEP (#523, promotion-tree-walk R7): one object's releases, or the releases of the objects that
+     * need each other, in ascending order, saved whole or not at all in one transaction with its accepted audit row
+     * (§10.4). The answer is the step's report: the six counts and one `objects` row per object, each release `added` or
+     * `unchanged`. A body without `run_id` (an older sender's batch) is refused whole, before any import
+     * (`pipeline.promotion.sender_outdated`); the shape rules and their order are the receive service's.
      */
     @PostMapping("/push")
     @RequiredScope(Permission.PROMOTION_PUSH)

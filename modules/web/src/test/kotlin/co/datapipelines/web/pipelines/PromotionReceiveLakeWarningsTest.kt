@@ -1,6 +1,5 @@
 package co.datapipelines.web.pipelines
 
-import co.datapipelines.application.checks.PipelineCheckRunner
 import co.datapipelines.application.lake.LakePromotionCheck
 import co.datapipelines.application.lake.LakeReferenceIndexRepository
 import co.datapipelines.application.lake.LakeTableIdentity
@@ -15,15 +14,13 @@ import co.datapipelines.auth.KeyRole
 import co.datapipelines.auth.WorkspaceContext
 import co.datapipelines.datasources.LakeRegisteredTable
 import co.datapipelines.datasources.LakeTableCatalog
+import co.datapipelines.dependencies.FamilyKey
 import co.datapipelines.pipeline.PipelineErrorCodes
 import co.datapipelines.pipeline.PipelineJson
-import co.datapipelines.pipeline.PipelineRecord
 import co.datapipelines.pipeline.release.ReleaseFamily
 import co.datapipelines.typesystem.DatapipelinesException
 import co.datapipelines.web.api.ApiException
-import co.datapipelines.web.parameters.ParameterSetPromotion
 import co.datapipelines.web.requestlimits.StrictRequestBodies
-import co.datapipelines.web.templates.TemplateImportService
 import com.fasterxml.jackson.annotation.JsonProperty
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.matchers.shouldBe
@@ -36,7 +33,6 @@ import org.springframework.transaction.TransactionDefinition
 import org.springframework.transaction.TransactionStatus
 import org.springframework.transaction.support.SimpleTransactionStatus
 import org.springframework.transaction.support.TransactionTemplate
-import java.time.Instant
 import java.util.UUID
 
 /**
@@ -48,28 +44,32 @@ import java.util.UUID
 class PromotionReceiveLakeWarningsTest {
     private val mapper = PipelineJson.objectMapper()
     private val inventory = mockk<PromotionInventoryService>()
-    private val pipelineImportService = mockk<PipelineImportService>()
-    private val templateImportService = mockk<TemplateImportService>()
     private val auditLogger = mockk<AuditLogger>(relaxed = true)
     private val index = mockk<LakeReferenceIndexRepository>()
     private val registry = mutableMapOf<String, List<LakeRegisteredTable>>()
     private val pipelineId = UUID.randomUUID()
     private val landedVersion = ScannedVersion(WORKSPACE, ReleaseFamily.PIPELINE, pipelineId, 3)
 
+    /**
+     * #523 — the pipeline family's step port, a double that lands the one release ABSENT and hands the lake check the
+     * landed version; the other four ports are strict (a pipeline step never reaches them).
+     */
+    private val pipelinePort = mockk<PromotionStepPort> { every { family } returns FamilyKey.PIPELINE }
+    private val families =
+        PromotionStepFamilies(
+            listOf(pipelinePort) +
+                listOf(FamilyKey.TEMPLATE, FamilyKey.PARAMETER_SET, FamilyKey.VISUALIZATION, FamilyKey.DASHBOARD).map { key ->
+                    mockk<PromotionStepPort> { every { family } returns key }
+                },
+        )
+
     private val service =
         PromotionReceiveService(
             inventory,
-            pipelineImportService,
-            templateImportService,
+            families,
             auditLogger,
             TransactionTemplate(NoopTransactionManager()),
             authoringEnabled = false,
-            endpointPromotion = mockk<EndpointPromotion>(relaxed = true),
-            checkRunner = mockk<PipelineCheckRunner>(relaxed = true),
-            parameterSetPromotion = mockk<ParameterSetPromotion>(),
-            visualizationPromotion = mockk(),
-            dashboardPromotion = mockk(),
-            visualizationConfig = co.datapipelines.visualization.VisualizationConfig(),
             lakeCheck = LakePromotionCheck(index, RegisteredLakeTableAvailability(LakeTableCatalog { registry[it].orEmpty() })),
         )
 
@@ -86,23 +86,19 @@ class PromotionReceiveLakeWarningsTest {
 
     init {
         every { inventory.contextFor("acme") } returns WorkspaceContext(WORKSPACE, "acme")
-        every { pipelineImportService.import(any(), WORKSPACE, WORKSPACE) } answers {
-            val body = mapper.readTree(firstArg<String>())
-            PipelineImportService.Imported(
-                PipelineRecord(
-                    id = pipelineId,
-                    name = body.path("name").asText(),
-                    displayName = "p",
-                    description = "",
-                    ownerId = WORKSPACE,
-                    currentVersion = body.path("version").asInt(),
-                    createdAt = Instant.EPOCH,
-                    updatedAt = Instant.EPOCH,
-                ),
-                "{}",
-                false,
-                body.path("version").asInt(),
-            )
+        every { pipelinePort.read(WORKSPACE, any()) } answers {
+            val entry = secondArg<PromotionStepShape.Entry>()
+            StepItem(entry, "h3", entry.body.path("name").asText(), emptySet(), entry.body)
+        }
+        every { pipelinePort.checkNames(any(), any(), any()) } returns Unit
+        every { pipelinePort.storedVersion(WORKSPACE, pipelineId.toString(), 3) } returns null
+        every { pipelinePort.precheck(WORKSPACE, any(), WORKSPACE) } answers { secondArg() }
+        every { pipelinePort.storedObject(WORKSPACE, pipelineId.toString()) } returns null
+        every { pipelinePort.prepareRow(WORKSPACE, any(), false, WORKSPACE) } returns true
+        every { pipelinePort.land(WORKSPACE, any(), WORKSPACE) } returns Unit
+        every { pipelinePort.setPointer(WORKSPACE, any()) } returns true
+        every { pipelinePort.landed(WORKSPACE, any()) } answers {
+            LakePromotionCheck.Landed(landedVersion, secondArg<StepItem>().name)
         }
     }
 
@@ -132,13 +128,19 @@ class PromotionReceiveLakeWarningsTest {
         statementIndex = 0,
     )
 
-    /** The batch JSON, with [lakeReferences] spliced in verbatim as the member's value (null = the member absent). */
-    private fun batch(lakeReferences: String?): PromotionWire.Batch {
+    /**
+     * The step JSON (#523: a `run_id` and the entry's `id` and `pins`), with [lakeReferences] spliced in verbatim as the
+     * member's value (null = the member absent); [extraArm] adds a second arm (row 6).
+     */
+    private fun batch(
+        lakeReferences: String?,
+        extraArm: String = "",
+    ): PromotionWire.Batch {
         val member = lakeReferences?.let { """, "lake_references": $it""" }.orEmpty()
         val json =
             """
-            {"source_env": "dev", "key_fingerprint": "fp", "workspace": "acme",
-             "pipelines": [{"name": "acme/lake/events_read", "version": 3}]$member}
+            {"source_env": "dev", "key_fingerprint": "fp", "workspace": "acme", "run_id": "$RUN_ID",
+             "pipelines": [{"id": "$pipelineId", "name": "acme/lake/events_read", "version": 3, "pins": []}]$extraArm$member}
             """.trimIndent()
         return StrictRequestBodies.bind(mapper.readTree(json), PromotionWire.Batch::class.java)
     }
@@ -238,9 +240,25 @@ class PromotionReceiveLakeWarningsTest {
         refused.details shouldBe
             mapOf("reason" to "wrong_type", "path" to "lake_references[0].resolved.namespace", "expected" to "a non-empty array")
         refused.message shouldBe "'lake_references[0].resolved.namespace' must be a non-empty array."
-        verify(exactly = 0) { pipelineImportService.import(any(), any(), any()) }
-        verify(exactly = 0) { templateImportService.import(any(), any(), any()) }
+        verify(exactly = 0) { pipelinePort.land(any(), any(), any()) }
         verify(exactly = 0) { auditLogger.log(any(), any(), any(), any(), any(), any()) }
+    }
+
+    /** #523 — row 6 answers before row 13: the same empty namespace in a step that is also two arms is `step_malformed`. */
+    @Test
+    fun `an empty resolved namespace in a step that is also two arms answers row 6, not the namespace refusal`() {
+        val refused =
+            shouldThrow<ApiException> {
+                service.apply(
+                    batch("[${senderRow("[]")}]", extraArm = """, "templates": [{"id": "t/read.sql", "version": 1, "pins": []}]"""),
+                    peer,
+                )
+            }
+
+        refused.code shouldBe PipelineErrorCodes.Versioning.PROMOTION_STEP_MALFORMED
+        refused.details shouldBe mapOf("reason" to "two_arms", "arms" to listOf("templates", "pipelines"))
+        verify(exactly = 0) { inventory.contextFor(any()) }
+        verify(exactly = 0) { pipelinePort.land(any(), any(), any()) }
     }
 
     @Test
@@ -251,7 +269,7 @@ class PromotionReceiveLakeWarningsTest {
             }
         refused.details["path"] shouldBe "lake_references[1].resolved.namespace"
         refused.details["reason"] shouldBe "wrong_type"
-        verify(exactly = 0) { pipelineImportService.import(any(), any(), any()) }
+        verify(exactly = 0) { pipelinePort.land(any(), any(), any()) }
     }
 
     @Test
@@ -363,6 +381,7 @@ class PromotionReceiveLakeWarningsTest {
 
     private companion object {
         val WORKSPACE: UUID = UUID.fromString("11111111-2222-3333-4444-555555555555")
+        const val RUN_ID = "0b6c2f4e-1d3a-4c5b-8e7f-9a0b1c2d3e4f"
         val NORTH = LakeTableIdentity(listOf("north"), "events")
         val SOUTH = LakeTableIdentity(listOf("south"), "events")
 

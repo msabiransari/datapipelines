@@ -306,6 +306,81 @@ internal class PromotionChainFixtures(
         releasePipelineOn(port, name, id, draftHash)
     }
 
+    /**
+     * #523 — [bumpAndReleaseOn]'s first half alone: the pipeline's [nodes] written back under a revised description as
+     * a DRAFT, not released. [expectedHash] is the If-Match the PUT carries (the pointer's version by default).
+     */
+    fun draftOn(
+        port: Int,
+        jdbc: Jdbc,
+        name: String,
+        nodes: List<Map<String, Any?>>,
+        expectedHash: String = currentHash(jdbc, Family.PIPELINE, name),
+    ) {
+        val id = jdbc.scalar("SELECT id::text FROM pipelines WHERE name = '$name'")
+        val body =
+            mapper.writeValueAsString(
+                mapOf(
+                    "schema_version" to 1,
+                    "name" to name,
+                    "display_name" to name,
+                    "description" to "Promotion chain E2E, draft ${UUID.randomUUID()}",
+                    "nodes" to nodes,
+                ),
+            )
+        given()
+            .port(port)
+            .contentType(ContentType.JSON)
+            .asSession(session())
+            .header("If-Match", expectedHash)
+            .body(body)
+            .`when`()
+            .put("/api/v1/pipelines/$id")
+            .then()
+            .extract()
+            .let { require(it.statusCode() == 200) { "pipeline '$name' draft failed ${it.statusCode()}: ${it.body().asString()}" } }
+    }
+
+    /** #523 — the supported discard verb (versioning §3.4) of one RELEASED [version] of the pipeline [name]. */
+    fun discardOn(
+        port: Int,
+        jdbc: Jdbc,
+        name: String,
+        version: Int,
+    ) {
+        val id = jdbc.scalar("SELECT id::text FROM pipelines WHERE name = '$name'")
+        given()
+            .port(port)
+            .asSession(session())
+            .`when`()
+            .post("/api/v1/pipelines/$id/versions/$version/discard")
+            .then()
+            .extract()
+            .let {
+                require(
+                    it.statusCode() == 200,
+                ) { "pipeline '$name' discard of $version failed ${it.statusCode()}: ${it.body().asString()}" }
+            }
+    }
+
+    /** #523 — an endpoint key named [name] minted on [port] (keys are environment-local); its plaintext. */
+    fun mintEndpointKeyOn(
+        port: Int,
+        name: String,
+    ): String =
+        given()
+            .port(port)
+            .contentType(ContentType.JSON)
+            .asSession(session())
+            .body("""{"name": "$name", "kind": "endpoint", "bindings": []}""")
+            .`when`()
+            .post("/api/v1/auth/api-keys")
+            .then()
+            .statusCode(201)
+            .extract()
+            .jsonPath()
+            .getString("data.key")
+
     /** The exemplar's `createReleasedSetOn`: a constants-only parameter set, released. */
     fun createReleasedSetOn(
         port: Int,
@@ -488,8 +563,13 @@ internal class PromotionChainFixtures(
         val parameterSets: List<Row>,
         val visualizations: List<Row>,
         val dashboards: List<Row>,
+        /** #523: templates are rows of the listing too (R2a). */
+        val templates: List<Row> = emptyList(),
     ) {
-        val isEmpty: Boolean get() = pipelines.isEmpty() && parameterSets.isEmpty() && visualizations.isEmpty() && dashboards.isEmpty()
+        val isEmpty: Boolean
+            get() =
+                templates.isEmpty() && pipelines.isEmpty() && parameterSets.isEmpty() && visualizations.isEmpty() &&
+                    dashboards.isEmpty()
     }
 
     /** A refusal's catalogued code and details, unwrapped from the reflective call. */
@@ -519,46 +599,61 @@ internal class PromotionChainFixtures(
                 parameterSets = rows(plan, "getPromotableParameterSets"),
                 visualizations = rows(plan, "getPromotableVisualizations"),
                 dashboards = rows(plan, "getPromotableDashboards"),
+                templates = rows(plan, "getPromotableTemplates"),
             )
         }
 
-        /** Every row [plan] lists, selected — the full six-argument `promote`. */
+        /** Every row [plan] lists, selected — the mutation entry with every family's names. */
         fun promote(plan: Plan): Map<String, Any?> =
             promote(
+                templates = plan.templates.map { it.name },
                 pipelines = plan.pipelines.map { it.name },
                 parameterSets = plan.parameterSets.map { it.name },
                 visualizations = plan.visualizations.map { it.name },
                 dashboards = plan.dashboards.map { it.name },
             )
 
-        /** The six-argument `promote`, every count of the answer read; a refusal is thrown as [Refused]. */
+        /**
+         * #523 §C's mutation entry `promote(workspaceId, workspaceName, actor, lensed, templates, parameterSets,
+         * pipelines, visualizations, dashboards)` as the administrator ([lensed] false unless asked), its run read as
+         * `asTree()`; a refusal is thrown as [Refused].
+         */
         fun promote(
+            templates: List<String> = emptyList(),
             pipelines: List<String> = emptyList(),
             parameterSets: List<String> = emptyList(),
             visualizations: List<String> = emptyList(),
             dashboards: List<String> = emptyList(),
+            lensed: Boolean = false,
         ): Map<String, Any?> {
             val method =
                 service.javaClass.getMethod(
                     "promote",
                     UUID::class.java,
                     String::class.java,
+                    UUID::class.java,
+                    java.lang.Boolean.TYPE,
+                    List::class.java,
                     List::class.java,
                     List::class.java,
                     List::class.java,
                     List::class.java,
                 )
-            val applied = invoke(method, WORKSPACE_ID, WORKSPACE, pipelines, parameterSets, visualizations, dashboards)
-            return listOf(
-                "workspace" to "getWorkspace",
-                "source_env" to "getSourceEnv",
-                "templates" to "getTemplates",
-                "pipelines" to "getPipelines",
-                "endpoints" to "getEndpoints",
-                "parameter_sets" to "getParameterSets",
-                "visualizations" to "getVisualizations",
-                "dashboards" to "getDashboards",
-            ).associate { (key, name) -> key to getter(applied, name) }
+            val run =
+                invoke(
+                    method,
+                    WORKSPACE_ID,
+                    WORKSPACE,
+                    UUID.fromString(ADMIN_USER_ID),
+                    lensed,
+                    templates,
+                    parameterSets,
+                    pipelines,
+                    visualizations,
+                    dashboards,
+                )
+            @Suppress("UNCHECKED_CAST")
+            return run.javaClass.getMethod("asTree").invoke(run) as Map<String, Any?>
         }
 
         /**

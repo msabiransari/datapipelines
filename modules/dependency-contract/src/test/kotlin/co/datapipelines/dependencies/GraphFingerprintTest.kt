@@ -38,6 +38,89 @@ class GraphFingerprintTest {
         snapshot.internalFingerprint shouldBe GOLDEN_DIGEST
     }
 
+    /**
+     * #523 r11 — the metered digest (the promotion planner's walk) hashes the SAME bytes as the canonical text: the worked
+     * graph walked with a meter gives the golden digest, and over generated graphs — names with quotes, backslashes,
+     * control characters, non-ASCII and lone surrogates, every constraint kind, repeated edges — the record-by-record
+     * digest equals `digest(canonical(…))`. Every record counts on the meter.
+     */
+    @Test
+    fun `r11 - the metered digest is the canonical digest, on the worked graph and on 300 generated graphs`() {
+        var units = 0
+        val metered = WorkedGraph().walk(WorkMeter { units++ })
+        metered.internalFingerprint shouldBe GOLDEN_DIGEST
+        metered shouldBe WorkedGraph().walk().copy(observedAt = metered.observedAt)
+        withClue("the metered walk counted its work: $units units") { (units > metered.nodes.size + metered.edges.size) shouldBe true }
+
+        val base = WorkedGraph().walk()
+        val random = java.util.Random(PARITY_SEED)
+        var compared = 0
+        repeat(PARITY_CASES) { case ->
+            val nodes =
+                base.nodes.map {
+                    it.copy(
+                        bodyHash =
+                            if (random.nextInt(4) ==
+                                0
+                            ) {
+                                null
+                            } else {
+                                text(random)
+                            },
+                        currentVersion = random.nextInt(3),
+                    )
+                }
+            val edges =
+                (0 until random.nextInt(base.edges.size * 3) + 1).map {
+                    base.edges[random.nextInt(base.edges.size)].copy(
+                        sourcePath = if (random.nextInt(5) == 0) null else text(random),
+                        constraints = List(random.nextInt(4)) { constraint(random) },
+                    )
+                }
+            val extractor: (FamilyKey) -> Int? = { if (it == TEMPLATE) case % 3 else null }
+            var counted = 0
+            val recordByRecord = GraphFingerprint.digest(base.roots, nodes, edges, extractor, WorkMeter { counted++ })
+            withClue("case $case") {
+                recordByRecord shouldBe GraphFingerprint.digest(GraphFingerprint.canonical(base.roots, nodes, edges, extractor))
+                (counted >= base.roots.size + nodes.size * 2 + edges.size * 2) shouldBe true
+            }
+            compared++
+        }
+        compared shouldBe PARITY_CASES
+        println("event=promotion.r11.fingerprint.parity seed=$PARITY_SEED cases=$compared")
+    }
+
+    private fun text(random: java.util.Random): String =
+        buildString {
+            repeat(random.nextInt(12)) {
+                append(
+                    when (random.nextInt(8)) {
+                        0 -> '"'
+
+                        1 -> '\\'
+
+                        2 -> Char(random.nextInt(0x20))
+
+                        3 -> 'é'
+
+                        4 -> '\uD83D'
+
+                        // a lone high surrogate: encoded as '?' on both paths
+                        5 -> '\u4E2D'
+
+                        else -> 'a' + random.nextInt(26)
+                    },
+                )
+            }
+        }
+
+    private fun constraint(random: java.util.Random): Constraint =
+        when (random.nextInt(3)) {
+            0 -> Constraint.ParameterNames(List(random.nextInt(4)) { text(random) })
+            1 -> Constraint.DatasourceAccess(AccessMode.entries[random.nextInt(AccessMode.entries.size)])
+            else -> Constraint.DatasourceDialect(text(random))
+        }
+
     @Test
     fun `observed time, labels, operational state, observations and discovery order do not move the fingerprint`() {
         val golden = WorkedGraph().walk().internalFingerprint
@@ -238,7 +321,8 @@ class GraphFingerprintTest {
                 families.values.map { it.descriptor(extractorSchemaVersion = if (it.key == TEMPLATE) templateExtractor else 1) },
             )
 
-        fun walk(): GraphSnapshot = DependencyWalker(registry(), TestGraph.LIMITS, clock).walk(roots, context())
+        fun walk(work: WorkMeter = WorkMeter.NONE): GraphSnapshot =
+            DependencyWalker(registry(), TestGraph.LIMITS, clock).walk(roots, context(), work)
 
         fun canonical(): String {
             val snapshot = walk()
@@ -252,5 +336,7 @@ class GraphFingerprintTest {
             "modules/dependency-contract/src/test/resources/" + "co/datapipelines/dependencies/fingerprint/worked-graph.canonical.txt"
         const val WRITE_FLAG = "DP_WRITE_FINGERPRINT_GOLDEN"
         const val GOLDEN_DIGEST = "fp1:af31c112a4b4b2fce8866a39946888a243f63cad1cb21392cb2a3c26fefbd049"
+        const val PARITY_SEED = 52311L
+        const val PARITY_CASES = 300
     }
 }

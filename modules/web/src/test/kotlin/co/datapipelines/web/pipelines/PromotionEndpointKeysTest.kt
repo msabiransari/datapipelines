@@ -20,7 +20,6 @@ import co.datapipelines.pipeline.PipelineRepository
 import co.datapipelines.pipeline.PipelineVersionDetail
 import co.datapipelines.pipeline.PipelineVersionStatus
 import co.datapipelines.typesystem.DatapipelinesException
-import co.datapipelines.web.templates.TemplateImportService
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.assertions.withClue
 import io.kotest.matchers.shouldBe
@@ -47,8 +46,6 @@ import java.util.UUID
  */
 class PromotionEndpointKeysTest {
     private val inventory = mockk<PromotionInventoryService>()
-    private val pipelineImport = mockk<PipelineImportService>(relaxed = true)
-    private val templateImport = mockk<TemplateImportService>(relaxed = true)
     private val auditLogger = mockk<AuditLogger>(relaxed = true)
     private val publishing = mockk<EndpointPublishService>(relaxed = true)
 
@@ -62,24 +59,15 @@ class PromotionEndpointKeysTest {
 
     private val promotion = EndpointPromotion(publishing, importer, endpoints, pipelines, pins)
 
+    // #523 — the receiver saves one STEP of the five level-1 families; an endpoints arm answers before any family is
+    // reached (§A rows 3 and 7), so the families are a STRICT double: touching one would throw.
     private val service =
         PromotionReceiveService(
             inventory,
-            pipelineImport,
-            templateImport,
+            mockk<PromotionStepFamilies>(),
             auditLogger,
-            // A template with no real manager: this suite never reaches a commit, and the two
-            // paths it does reach are "refuse before the transaction" and "apply inside it".
             TransactionTemplate(mockk(relaxed = true)),
             false,
-            promotion,
-            mockk(relaxed = true),
-            // #300: required — a strict double is right here: a batch carrying sets would hit it.
-            mockk<co.datapipelines.web.parameters.ParameterSetPromotion>(),
-            // #10 L1c: strict doubles — a batch carrying visualizations or dashboards would hit them.
-            mockk<co.datapipelines.web.visualizations.VisualizationPromotion>(),
-            mockk<co.datapipelines.web.visualizations.DashboardPromotion>(),
-            co.datapipelines.visualization.VisualizationConfig(),
         )
 
     @Test
@@ -123,6 +111,10 @@ class PromotionEndpointKeysTest {
             listOf(emptyList(), emptyList())
     }
 
+    /**
+     * #523 — through `apply` the body answers row 3 (no `run_id`) or row 7 (an endpoints step) and nothing is imported;
+     * the whole-batch method refusal is kept on [EndpointPromotion.refuseIfMethodUnsupported], called directly.
+     */
     @Test
     fun `a batch entry naming a non-GET method is refused whole, before anything is imported`() {
         // #1037, #1040: a POST entry without its exact pin (the shape a #1037-era entry would
@@ -141,7 +133,8 @@ class PromotionEndpointKeysTest {
                 ),
             )
 
-        val refused = shouldThrow<DatapipelinesException> { service.apply(batch(entries), peer) }
+        assertRefusedBeforeAnyFamily(batch(entries))
+        val refused = shouldThrow<DatapipelinesException> { promotion.refuseIfMethodUnsupported(entries) }
 
         assertAll(
             { refused.code shouldBe PipelineErrorCodes.Endpoint.PROMOTION_METHOD_UNSUPPORTED },
@@ -150,6 +143,7 @@ class PromotionEndpointKeysTest {
         verify(exactly = 0) { importer.importPromoted(any(), any(), any(), any(), any(), any()) }
     }
 
+    /** #523 — as above: `apply` imports nothing; the legacy GET import is kept on [EndpointPromotion.apply], called directly. */
     @Test
     fun `an entry naming GET explicitly is the legacy GET entry`() {
         stubContext()
@@ -162,9 +156,23 @@ class PromotionEndpointKeysTest {
                 method = "GET",
             )
 
-        service.apply(batch(listOf(entry)), peer)
+        assertRefusedBeforeAnyFamily(batch(listOf(entry)))
+        verify(exactly = 0) { importer.importPromoted(any(), any(), any(), any(), any(), any()) }
+
+        promotion.apply(entry, peer.copy(workspaceName = WORKSPACE_NAME, workspace = WorkspaceContext(WORKSPACE_ID, WORKSPACE_NAME)))
 
         verify(exactly = 1) { importer.importPromoted(WORKSPACE_ID, ACTOR, "/lending/home", "lending_home", 30, "") }
+    }
+
+    /** Without `run_id`: `sender_outdated`; with one: `steps_unsupported`; the workspace is never resolved. */
+    private fun assertRefusedBeforeAnyFamily(batch: PromotionWire.Batch) {
+        val outdated = shouldThrow<co.datapipelines.web.api.ApiException> { service.apply(batch, peer) }
+        val unsupported = shouldThrow<co.datapipelines.web.api.ApiException> { service.apply(batch.copy(runId = RUN_ID), peer) }
+        assertAll(
+            { outdated.code shouldBe PipelineErrorCodes.Versioning.PROMOTION_SENDER_OUTDATED },
+            { unsupported.code shouldBe PipelineErrorCodes.Versioning.PROMOTION_STEPS_UNSUPPORTED },
+        )
+        verify(exactly = 0) { inventory.contextFor(any()) }
     }
 
     private fun stubContext() {
@@ -226,5 +234,6 @@ class PromotionEndpointKeysTest {
         val WORKSPACE_ID: UUID = UUID.fromString("defa0000-0000-0000-0000-000000000001")
         val ACTOR: UUID = UUID.fromString("00000000-0000-0000-0000-0000000000aa")
         const val WORKSPACE_NAME = "default"
+        const val RUN_ID = "0b6c2f4e-1d3a-4c5b-8e7f-9a0b1c2d3e4f"
     }
 }

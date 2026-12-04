@@ -37,6 +37,18 @@ class PromotionProperties(
      * `0` disables caching (every read calls the target).
      */
     val inventoryCacheTtlSeconds: Long = DEFAULT_INVENTORY_CACHE_TTL_SECONDS,
+    /**
+     * #523 (promotion-tree-walk R11) — the most DISTINCT (object, release) pairs one press may plan; planning stops when
+     * the count passes it and the press is refused `plan_limit_exceeded` naming this key (§3.19).
+     */
+    val maxPlanVersions: Int = DEFAULT_MAX_PLAN_VERSIONS,
+    /** #523 (R11) — how long one press may plan, from the inventory answer in hand to the plan (§3.19). */
+    val planDeadlineSeconds: Int = DEFAULT_PLAN_DEADLINE_SECONDS,
+    /**
+     * #523 (R5, R11) — how long after planning a step may still START; a step in flight is never cut, and a press that
+     * needs more is continued by the next press (§3.19).
+     */
+    val runBudgetSeconds: Int = DEFAULT_RUN_BUDGET_SECONDS,
 ) {
     /** The single configured higher environment (§10.6's sender half). */
     class Target(
@@ -53,11 +65,17 @@ class PromotionProperties(
     val receives: Boolean get() = !serverKey.isNullOrBlank()
 
     override fun toString(): String =
-        "PromotionProperties(serverKey=${redact(serverKey)}, target=$target, inventoryCacheTtlSeconds=$inventoryCacheTtlSeconds)"
+        "PromotionProperties(serverKey=${redact(serverKey)}, target=$target, inventoryCacheTtlSeconds=$inventoryCacheTtlSeconds, " +
+            "maxPlanVersions=$maxPlanVersions, planDeadlineSeconds=$planDeadlineSeconds, runBudgetSeconds=$runBudgetSeconds)"
 
     companion object {
         /** One minute — the same liveness window `AuthCache` gives memberships. */
         const val DEFAULT_INVENTORY_CACHE_TTL_SECONDS: Long = 60
+
+        /** #523 (R11) — the defaults of the three keys (§3.19). */
+        const val DEFAULT_MAX_PLAN_VERSIONS: Int = 1000
+        const val DEFAULT_PLAN_DEADLINE_SECONDS: Int = 20
+        const val DEFAULT_RUN_BUDGET_SECONDS: Int = 45
 
         private fun redact(value: String?): String = if (value.isNullOrBlank()) "(unset)" else "(set)"
     }

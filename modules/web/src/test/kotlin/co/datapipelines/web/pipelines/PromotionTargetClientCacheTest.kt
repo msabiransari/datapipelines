@@ -4,6 +4,7 @@ import ch.qos.logback.classic.Level
 import ch.qos.logback.classic.Logger
 import ch.qos.logback.classic.spi.ILoggingEvent
 import ch.qos.logback.core.read.ListAppender
+import co.datapipelines.application.dependencies.StatementCeiling
 import co.datapipelines.auth.PromotionProperties
 import co.datapipelines.pipeline.PipelineErrorCodes
 import com.sun.net.httpserver.HttpServer
@@ -161,6 +162,436 @@ class PromotionTargetClientCacheTest {
         }
     }
 
+    // ---- #523 r9 §A: a step-capable inventory without its five stored-release lists is malformed AT THE CLIENT ----
+
+    /**
+     * #523 r9 (§A, R10) — five incomplete step-capable answers, each through the REAL client over real JSON: no
+     * `stored_releases`, a null one, a family list missing (at level 2), a family list null, and the five lists with one
+     * of them missing at level 1. The fresh read throws the existing `malformed_response` (code, reason, target,
+     * status) and its message names members, never the body's bytes.
+     */
+    @Test
+    fun `r9 A - a step-capable answer without stored_releases or one of its five lists - the fresh read is malformed_response`() {
+        INCOMPLETE.forEach { (label, data) ->
+            requests.set(0)
+            val client = client(document(data), ttlSeconds = 60)
+
+            val refused = runCatching { client.inventory("analytics") }.exceptionOrNull()
+
+            withClue(label) {
+                refused.shouldBeInstanceOf<co.datapipelines.web.api.ApiException>()
+                refused.code shouldBe PipelineErrorCodes.Versioning.PROMOTION_TARGET_UNREACHABLE
+                refused.details["reason"] shouldBe "malformed_response"
+                refused.details["target_status"] shouldBe 200
+                refused.details["target"] shouldBe client.targetBaseUrl
+                refused.message.orEmpty().contains(BODY_SENTINEL) shouldBe false
+                requests.get() shouldBe 1
+            }
+            server?.stop(0)
+        }
+    }
+
+    /**
+     * #523 r9 §A on the CACHED path: the malformed answer is remembered with its reason and code (one probe, one WARN,
+     * the in-window reread a hit returning the same failure), and the page's rule and the promoter lens both fail
+     * closed on it — never a listing read from an incomplete answer.
+     */
+    @Test
+    fun `r9 A - the cached read remembers malformed_response for the window, and the page and the lens fail closed`() {
+        INCOMPLETE.forEach { (label, data) ->
+            requests.set(0)
+            warnings.list.clear()
+            val client = client(document(data), ttlSeconds = 60)
+            val views = PromotableViews(io.mockk.mockk(), client, io.mockk.mockk(), io.mockk.mockk())
+            val workspace = java.util.UUID.randomUUID()
+
+            val first = client.cachedInventory("analytics")
+            val page = views.compute(workspace, "analytics")
+            val lens =
+                views.viewFor(
+                    co.datapipelines.auth.AuthenticatedPrincipal(
+                        java.util.UUID.randomUUID(),
+                        "p@e.test",
+                        "P",
+                        co.datapipelines.auth.AuthMethod.OIDC,
+                        workspace =
+                            co.datapipelines.auth.WorkspaceContext(
+                                workspace,
+                                "analytics",
+                                role = co.datapipelines.auth.WorkspaceRole.PROMOTER,
+                            ),
+                    ),
+                )
+
+            withClue(label) {
+                first shouldBe
+                    PromotionTargetClient.CachedInventory.Unreachable(
+                        "malformed_response",
+                        PipelineErrorCodes.Versioning.PROMOTION_TARGET_UNREACHABLE,
+                    )
+                page shouldBe
+                    PromotableViews.Computed.Unavailable("malformed_response", PipelineErrorCodes.Versioning.PROMOTION_TARGET_UNREACHABLE)
+                lens.unavailable?.reason shouldBe "malformed_response"
+                lens.pipelines shouldBe co.datapipelines.pipeline.ReadLens.NOTHING
+                lens.templates shouldBe co.datapipelines.pipeline.ReadLens.NOTHING
+                lens.parameterSets shouldBe co.datapipelines.pipeline.ReadLens.NOTHING
+                withClue("one probe in the window: the page and the lens read the remembered failure") { requests.get() shouldBe 1 }
+                warnings.list.count { it.formattedMessage.contains("reason=malformed_response") } shouldBe 1
+            }
+            server?.stop(0)
+        }
+        count("unreachable") shouldBe INCOMPLETE.size.toDouble()
+        count("hit") shouldBe (2 * INCOMPLETE.size).toDouble()
+    }
+
+    /**
+     * #523 r9 §A's controls: five EMPTY lists are a complete step-capable answer (Present, the page's rule ready); an
+     * older answer — no level, a null one, a level of 0 — passes unchanged, and the page reads it as R4.1's
+     * `steps_unsupported`, not as malformed.
+     */
+    @Test
+    fun `r9 A - five empty lists are complete, and an older answer without a level passes to the upgrade path`() {
+        val complete = client(document(STEPS_1 + ""","stored_releases":$FIVE_EMPTY"""), ttlSeconds = 0)
+        val present = complete.inventory("analytics")
+        present.promotionSteps shouldBe 1
+        PromotionStoredReleases.readable(present) shouldBe true
+        server?.stop(0)
+
+        listOf("", ""","promotion_steps":null""", ""","promotion_steps":0""").forEach { level ->
+            val older = client(document(level), ttlSeconds = 0)
+            val views = PromotableViews(io.mockk.mockk(), older, io.mockk.mockk(), io.mockk.mockk())
+            withClue("older answer '$level'") {
+                older.inventory("analytics").storedReleases shouldBe null
+                views.compute(java.util.UUID.randomUUID(), "analytics") shouldBe
+                    PromotableViews.Computed.Unavailable("steps_unsupported", PipelineErrorCodes.Versioning.PROMOTION_STEPS_UNSUPPORTED)
+            }
+            server?.stop(0)
+        }
+    }
+
+    /**
+     * #523 r9 §A on the press: an incomplete step-capable answer to the press's own fresh read ends the press with the
+     * malformed failure BEFORE posture and the projection — no grouped read, no run id, no push — and the cache is still
+     * cleared on that exit.
+     */
+    @Test
+    fun `r9 A - the fresh press refuses an incomplete answer before any source read - no run id, no push`() {
+        INCOMPLETE.forEach { (label, data) ->
+            val press = Press(inventoryData = data)
+
+            val refused = runCatching { press.promote("acme/p") }.exceptionOrNull()
+
+            withClue(label) {
+                refused.shouldBeInstanceOf<co.datapipelines.web.api.ApiException>()
+                refused.code shouldBe PipelineErrorCodes.Versioning.PROMOTION_TARGET_UNREACHABLE
+                refused.details["reason"] shouldBe "malformed_response"
+                press.assertNoSourceReadNoRunNoPush()
+            }
+            server?.stop(0)
+        }
+    }
+
+    // ---- #523 §C: the cache is cleared on each of the six exits of a press (a REAL client and the REAL service) ----
+
+    @Test
+    fun `exit 1 - the press's own inventory request fails - the cache is still cleared`() {
+        val press = Press(inventoryFailsOnce = true)
+        press.seed()
+
+        runCatching { press.promote("acme/p") }.isFailure shouldBe true
+
+        press.reloadSawTwoMoreGets()
+    }
+
+    @Test
+    fun `exit 2 - a refusal of R4-2 - the cache is cleared`() {
+        val press = Press()
+        press.seed()
+
+        runCatching { press.promote("acme/hidden", lensed = true) }.isFailure shouldBe true
+
+        press.reloadSawTwoMoreGets()
+    }
+
+    @Test
+    fun `exit 3 - completed - the cache is cleared`() {
+        val press = Press()
+        press.seed()
+
+        press.promote("acme/p").state shouldBe PromotionRun.STATE_COMPLETED
+
+        press.reloadSawTwoMoreGets()
+    }
+
+    @Test
+    fun `exit 4 - stopped - the cache is cleared`() {
+        val press = Press(pushStatus = 409)
+        press.seed()
+
+        press.promote("acme/p").state shouldBe PromotionRun.STATE_STOPPED
+
+        press.reloadSawTwoMoreGets()
+    }
+
+    @Test
+    fun `exit 5 - paused - the cache is cleared`() {
+        val press = Press(budgetSpent = true)
+        press.seed()
+
+        press.promote("acme/p").state shouldBe PromotionRun.STATE_PAUSED
+
+        press.reloadSawTwoMoreGets()
+    }
+
+    @Test
+    fun `exit 6 - an exception thrown from inside the run - the cache is cleared`() {
+        val press = Press(payloadThrows = true)
+        press.seed()
+
+        runCatching { press.promote("acme/p") }.isFailure shouldBe true
+
+        press.reloadSawTwoMoreGets()
+    }
+
+    /** One press of the real service through a real client, against [stepServer]; the source reads are mocks. */
+    private inner class Press(
+        private val inventoryFailsOnce: Boolean = false,
+        pushStatus: Int = 200,
+        private val budgetSpent: Boolean = false,
+        private val payloadThrows: Boolean = false,
+        /** r9 §A — the `data` the stub's inventory answers with; null = the complete level-1 answer. */
+        inventoryData: String? = null,
+    ) {
+        private val workspace = java.util.UUID.randomUUID()
+        private val pipelineId = java.util.UUID.randomUUID()
+        private val url = stepServer(pushStatus, inventoryData)
+        private var minted = 0
+        private val client = client(url, ttlSeconds = 60)
+        private var spent = false
+        private val clock =
+            object : java.time.Clock() {
+                private var at = java.time.Instant.parse("2026-12-01T10:00:00Z")
+
+                override fun getZone() = java.time.ZoneOffset.UTC
+
+                override fun withZone(zone: java.time.ZoneId?) = this
+
+                override fun instant(): java.time.Instant {
+                    if (spent) at = at.plusSeconds(BUDGET_JUMP_SECONDS)
+                    return at
+                }
+            }
+        private val pipelines = io.mockk.mockk<co.datapipelines.pipeline.PipelineRepository>()
+        private val templates = io.mockk.mockk<co.datapipelines.templates.TemplateRepository>()
+        private val sets = io.mockk.mockk<co.datapipelines.parameters.ParameterSetRepository>()
+        private val visualizations = io.mockk.mockk<co.datapipelines.visualization.VisualizationRepository>()
+        private val dashboards = io.mockk.mockk<co.datapipelines.visualization.DashboardRepository>()
+        private val walk = io.mockk.mockk<co.datapipelines.application.dependencies.ReleasePlanningWalk>()
+        private val payloads = io.mockk.mockk<PromotionStepPayloads>()
+        private val stored = PromotionStoredReleases(pipelines, templates, sets, visualizations, dashboards)
+        private val service =
+            PromotionService(
+                client = client,
+                promotionProperties = PromotionProperties(target = PromotionProperties.Target(url, "sender-side-secret")),
+                deploymentName = "dev",
+                views = io.mockk.mockk(),
+                sourceReads =
+                    PromotionSourceReads(
+                        stored,
+                        walk,
+                        pipelines,
+                        templates,
+                        sets,
+                        visualizations,
+                        dashboards,
+                        StatementCeiling.NONE,
+                    ),
+                payloads = payloads,
+                clock = clock,
+                runIds = {
+                    spent = budgetSpent
+                    minted++
+                    "run-1"
+                },
+            )
+
+        init {
+            io.mockk.every { templates.findStoredReleases(workspace, any()) } returns emptyList()
+            io.mockk.every { sets.findStoredReleases(workspace, any()) } returns emptyList()
+            io.mockk.every { visualizations.findStoredReleases(workspace, any()) } returns emptyList()
+            io.mockk.every { dashboards.findStoredReleases(workspace, any()) } returns emptyList()
+            io.mockk.every { pipelines.findStoredReleases(workspace, any()) } returns
+                listOf(
+                    co.datapipelines.pipeline.release.StoredReleaseRow(
+                        pipelineId.toString(),
+                        "acme/p",
+                        "P",
+                        1,
+                        "h1",
+                        co.datapipelines.pipeline.release.StoredReleaseRow.POINTER_RELEASE,
+                        1,
+                    ),
+                )
+            io.mockk.every { pipelines.findReleasedVersions(workspace, pipelineId, any()) } returns
+                listOf(
+                    co.datapipelines.pipeline.release
+                        .StoredReleaseVersion(1, "h1", "acme/p"),
+                )
+            io.mockk.every { walk.snapshot(any(), any(), any()) } answers { releasedRoot() }
+            io.mockk.every { payloads.entryOf(workspace, co.datapipelines.dependencies.FamilyKey.PIPELINE, any()) } answers {
+                if (payloadThrows) error("a payload read failed")
+                com.fasterxml.jackson.databind.node.JsonNodeFactory.instance
+                    .objectNode()
+                    .put("id", pipelineId.toString())
+                    .put("version", 1)
+            }
+        }
+
+        /** The cache seeded: two cached reads, ONE inventory GET. */
+        fun seed() {
+            client.cachedInventory("acme")
+            client.cachedInventory("acme")
+            withClue("the cache is seeded: two cached reads, one GET") { inventoryGets.get() shouldBe 1 }
+            inventoryGets.set(0)
+            // "Fails once" is the PRESS's own request (a 500), never the seeding read; the reload finds it healthy.
+            failNextInventory.set(inventoryFailsOnce)
+        }
+
+        fun promote(
+            name: String,
+            lensed: Boolean = false,
+        ): PromotionRun =
+            service.promote(
+                workspace,
+                "acme",
+                java.util.UUID.randomUUID(),
+                lensed,
+                emptyList(),
+                emptyList(),
+                listOf(name),
+                emptyList(),
+                emptyList(),
+            )
+
+        /** r9 §A — the press ended at its inventory: no grouped source read, no run id minted, no push. */
+        fun assertNoSourceReadNoRunNoPush() {
+            io.mockk.verify(exactly = 0) { templates.findStoredReleases(any(), any()) }
+            io.mockk.verify(exactly = 0) { pipelines.findStoredReleases(any(), any()) }
+            minted shouldBe 0
+            pushes.get() shouldBe 0
+        }
+
+        /** The press's own GET (or its failed attempt) and the reload's: exactly two more. */
+        fun reloadSawTwoMoreGets() {
+            client.cachedInventory("acme")
+            withClue("the press's inventory GET and the reload's — a cache left warm would serve the reload") {
+                inventoryGets.get() shouldBe 2
+            }
+        }
+    }
+
+    private val inventoryGets = AtomicInteger()
+
+    /** A stub target: the level-1 inventory (failing once when asked), and a push answered by the step it carried. */
+    private fun stepServer(
+        pushStatus: Int,
+        inventoryData: String? = null,
+    ): String {
+        val started = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        started.createContext("/api/v1/promotion/inventory") { exchange ->
+            inventoryGets.incrementAndGet()
+            if (failNextInventory.getAndSet(false)) {
+                reply(exchange, 500, """{"schema_version":1,"correlation_id":"c","error":{"code":"internal","message":"x"}}""")
+            } else if (inventoryData != null) {
+                reply(exchange, 200, envelope(inventoryData))
+            } else {
+                reply(
+                    exchange,
+                    200,
+                    """{"schema_version":1,"correlation_id":"c","data":{"deployment":"uat","authoring_enabled":false,""" +
+                        """"workspace":"acme","pipelines":[],"templates":[],"datasources":[],"promotion_steps":1,""" +
+                        """"stored_releases":{"templates":[],"parameter_sets":[],"pipelines":[],"visualizations":[],"dashboards":[]}}}""",
+                )
+            }
+        }
+        started.createContext("/api/v1/promotion/push") { exchange ->
+            pushes.incrementAndGet()
+            val sent = MAPPER.readTree(exchange.requestBody.readAllBytes())
+            val entry = sent.path("pipelines").first()
+            if (pushStatus == 200) {
+                reply(
+                    exchange,
+                    200,
+                    """{"schema_version":1,"correlation_id":"c","data":{"workspace":"acme","source_env":"dev",""" +
+                        """"templates":0,"pipelines":1,"endpoints":0,"parameter_sets":0,"visualizations":0,"dashboards":0,""" +
+                        """"objects":[{"family":"pipeline","id":"${entry.path("id").asText()}","object_created":true,""" +
+                        """"serving_version":null,"outcomes":[{"version":1,"outcome":"added"}]}]}}""",
+                )
+            } else {
+                reply(
+                    exchange,
+                    pushStatus,
+                    """{"schema_version":1,"correlation_id":"c","error":{"code":"pipeline.version.conflict","message":"no"}}""",
+                )
+            }
+        }
+        started.start()
+        server = started
+        return "http://127.0.0.1:${started.address.port}"
+    }
+
+    private val pushes = AtomicInteger()
+
+    /** r9 §A — a stub receiver answering the envelope around [data]'s members, counting requests. */
+    private fun document(data: String): String {
+        val started = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        started.createContext("/api/v1/promotion/inventory") { exchange ->
+            requests.incrementAndGet()
+            reply(exchange, 200, envelope(data))
+        }
+        started.start()
+        server = started
+        return "http://127.0.0.1:${started.address.port}"
+    }
+
+    /** The success envelope of an inventory whose older members are fixed and whose level-1 members are [data]. */
+    private fun envelope(data: String): String =
+        """{"schema_version":1,"correlation_id":"c","data":{"deployment":"$BODY_SENTINEL","authoring_enabled":false,""" +
+            """"workspace":"acme","pipelines":[],"templates":[],"datasources":[]$data}}"""
+
+    private val failNextInventory =
+        java.util.concurrent.atomic
+            .AtomicBoolean(false)
+
+    private fun reply(
+        exchange: com.sun.net.httpserver.HttpExchange,
+        status: Int,
+        body: String,
+    ) {
+        val bytes = body.toByteArray(Charsets.UTF_8)
+        exchange.responseHeaders.add("Content-Type", "application/json")
+        exchange.sendResponseHeaders(status, bytes.size.toLong())
+        exchange.responseBody.use { it.write(bytes) }
+    }
+
+    /** One RESOLVED, RELEASED pipeline root with no edge. */
+    private fun releasedRoot(): co.datapipelines.dependencies.GraphSnapshot {
+        val root =
+            io.mockk.mockk<co.datapipelines.dependencies.Node>(relaxed = true) {
+                io.mockk.every { nodeId } returns "n1"
+                io.mockk.every { family } returns co.datapipelines.dependencies.FamilyKey.PIPELINE
+                io.mockk.every { resolution } returns co.datapipelines.dependencies.Resolution.RESOLVED
+                io.mockk.every { lifecycle } returns co.datapipelines.dependencies.Lifecycle.RELEASED
+            }
+        return io.mockk.mockk(relaxed = true) {
+            io.mockk.every { roots } returns listOf("n1")
+            io.mockk.every { node("n1") } returns root
+            io.mockk.every { nodes } returns listOf(root)
+            io.mockk.every { edges } returns emptyList()
+            io.mockk.every { diagnostics } returns emptyList()
+        }
+    }
+
     private fun count(outcome: String): Double =
         registry
             .find(PromotionTargetClient.LENS_INVENTORY_METRIC)
@@ -203,5 +634,33 @@ class PromotionTargetClientCacheTest {
     private fun deadPort(): String {
         val port = ServerSocket(0).use { it.localPort }
         return "http://127.0.0.1:$port"
+    }
+
+    private companion object {
+        val MAPPER =
+            co.datapipelines.pipeline.PipelineJson
+                .objectMapper()
+
+        /** r9 §A — a value only the body carries: a message that echoed the body would contain it. */
+        const val BODY_SENTINEL = "uat-body-sentinel-r9"
+        const val STEPS_1 = ""","promotion_steps":1"""
+        const val FIVE_EMPTY = """{"templates":[],"parameter_sets":[],"pipelines":[],"visualizations":[],"dashboards":[]}"""
+
+        /** r9 §A — the incomplete step-capable answers, each with its label: the members after the older lists. */
+        val INCOMPLETE: List<Pair<String, String>> =
+            listOf(
+                "level 1, no stored_releases" to STEPS_1,
+                "level 1, stored_releases null" to "$STEPS_1,\"stored_releases\":null",
+                "level 2, no dashboards list" to
+                    ""","promotion_steps":2,"stored_releases":{"templates":[],"parameter_sets":[],"pipelines":[],"visualizations":[]}""",
+                "level 1, pipelines list null" to
+                    """$STEPS_1,"stored_releases":{"templates":[],"parameter_sets":[],"pipelines":null,"visualizations":[],""" +
+                    """"dashboards":[]}""",
+                "level 1, no templates list" to
+                    """$STEPS_1,"stored_releases":{"parameter_sets":[],"pipelines":[],"visualizations":[],"dashboards":[]}""",
+            )
+
+        /** Past the default 45 s budget on every read once armed: the budget is spent before the first step. */
+        const val BUDGET_JUMP_SECONDS = 60L
     }
 }

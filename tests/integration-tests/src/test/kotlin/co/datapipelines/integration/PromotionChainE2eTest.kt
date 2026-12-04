@@ -88,30 +88,21 @@ class PromotionChainE2eTest {
 
     @Test
     @Order(10)
-    fun `dev promotes the whole tree to uat - every listed row selected`() {
+    fun `dev promotes the whole tree to uat - every listed row selected, one step at a time`() {
         seedDev()
 
         val plan = dev().plan()
+        assertEquals(listOf(LEAF_TEMPLATE, LIB_TEMPLATE), plan.templates.map { it.name }, "dev lists both templates")
         assertEquals(listOf(CHILD, PARENT), plan.pipelines.map { it.name }, "dev lists both pipelines")
         assertEquals(listOf(SET), plan.parameterSets.map { it.name }, "dev lists the set")
         assertEquals(listOf(VIZ), plan.visualizations.map { it.name }, "dev lists the visualization")
         assertEquals(listOf(DASH), plan.dashboards.map { it.name }, "dev lists the dashboard")
 
-        val applied = promoteOrExplain(dev(), plan)
+        val (tree, pushes) = pressRecorded(relayToUat, uatJdbc) { promoteOrExplain(dev(), plan) }
 
-        assertEquals(
-            mapOf(
-                "workspace" to WORKSPACE,
-                "source_env" to "dev",
-                "templates" to 2,
-                "pipelines" to 2,
-                "endpoints" to 1,
-                "parameter_sets" to 1,
-                "visualizations" to 1,
-                "dashboards" to 1,
-            ),
-            applied,
-            "dev → uat: the whole tree in one batch",
+        assertAll(
+            { assertEquals(WHOLE_TREE, releasesByFamily(tree), "dev → uat: every release of the tree, in its steps") },
+            { assertEquals(appliedSteps(tree).size, pushes.size, "one recorded push per applied step") },
         )
         assertSameAsDev(uatJdbc, "uat")
     }
@@ -126,6 +117,7 @@ class PromotionChainE2eTest {
         assertAll(
             { assertEquals("prod", plan.targetDeployment, "uat's one configured target") },
             { assertEquals(false, plan.targetAuthoringEnabled, "the target is a receiver") },
+            { assertEquals(listOf(row(LEAF_TEMPLATE), row(LIB_TEMPLATE)), plan.templates, "templates, absent on prod") },
             { assertEquals(listOf(row(CHILD), row(PARENT)), plan.pipelines, "pipelines, absent on prod") },
             { assertEquals(listOf(row(SET)), plan.parameterSets, "the set, absent on prod") },
             { assertEquals(listOf(row(VIZ)), plan.visualizations, "the visualization, absent on prod") },
@@ -138,32 +130,22 @@ class PromotionChainE2eTest {
     @Test
     @Order(21)
     fun `uat, authoring off, promotes onward to prod - prod holds dev's versions and hashes`() {
-        val applied = promoteOrExplain(uat(), uat().plan())
+        val (tree, pushes) = pressRecorded(relayToProd, prodJdbc) { promoteOrExplain(uat(), uat().plan()) }
 
-        assertEquals(
-            mapOf(
-                "workspace" to WORKSPACE,
-                "source_env" to "uat",
-                "templates" to 2,
-                "pipelines" to 2,
-                "endpoints" to 1,
-                "parameter_sets" to 1,
-                "visualizations" to 1,
-                "dashboards" to 1,
-            ),
-            applied,
-            "uat → prod: the whole tree in one batch",
-        )
+        assertEquals(WHOLE_TREE, releasesByFamily(tree), "uat → prod: every release of the tree, in its steps")
         // A.3 — prod's own database, not the sender's report.
         assertSameAsDev(prodJdbc, "prod")
+        val runId = tree["run_id"] as String
         val audit =
             prodJdbc.row(
-                "SELECT details_json->>'source_env' AS env, details_json::text AS whole FROM audit_log" +
-                    " WHERE event = 'auth.promotion.accepted' ORDER BY timestamp DESC LIMIT 1",
+                "SELECT count(*)::text AS rows, count(*) FILTER (WHERE details_json->>'source_env' = 'uat')::text AS from_uat," +
+                    " coalesce(bool_or(details_json::text LIKE '%' || '$PROD_KEY' || '%'), false)::text AS leaked FROM audit_log" +
+                    " WHERE event = 'auth.promotion.accepted' AND details_json->>'run_id' = '$runId'",
             )
         assertAll(
-            { assertEquals("uat", audit["env"], "prod's accepted audit row names uat as source_env") },
-            { assertEquals(false, audit.getValue("whole").contains(PROD_KEY), "the audit row carried the credential") },
+            { assertEquals(pushes.size.toString(), audit["rows"], "prod's accepted audit rows: one per step the relay recorded") },
+            { assertEquals(audit["rows"], audit["from_uat"], "every one names uat as source_env") },
+            { assertEquals("false", audit["leaked"], "no audit row carries the credential") },
             {
                 assertEquals(
                     "system",
@@ -187,14 +169,19 @@ class PromotionChainE2eTest {
     @Order(30)
     fun `promoting uat to prod again pushes nothing - the plan is empty and a forced root is not newer`() {
         assertEquals(true, uat().plan().isEmpty, "nothing should be promotable from uat")
+        val mark = relayToProd.mark()
         assertEquals("pipeline.promotion.not_newer", refusalOf { uat().promote(pipelines = listOf(PARENT)) }, "a forced root")
+        assertAll(
+            { assertEquals(1, relayToProd.inventoryReads(mark), "the forced press read prod's inventory once (the floor)") },
+            { assertEquals(0, relayToProd.pushes(mark).size, "and pushed nothing") },
+        )
     }
 
-    // ------------------------------------------------------------------ A.5: one child moves, two hops
+    // ------------------------------------------------------------------ A.5 under R2a: one child moves, two hops, no switch
 
     @Test
     @Order(40)
-    fun `a second CHILD version travels both hops alone - each receiver's operator switches`() {
+    fun `a second CHILD version travels both hops alone - no receiver switches, both still serve 1`() {
         val childV1Hash = fixtures.hashOf(devJdbc, Family.PIPELINE, CHILD, 1)
         fixtures.bumpAndReleaseOn(portDev, devJdbc, CHILD, listOf(calculatorNode()))
         val devV2Hash = fixtures.hashOf(devJdbc, Family.PIPELINE, CHILD, 2)
@@ -203,29 +190,272 @@ class PromotionChainE2eTest {
 
         // dev → uat, root CHILD: version 2 lands on uat, uat's pointer still names 1 (D60).
         val uatBefore = snapshot(uatJdbc)
-        assertOnlyTheChildMoved(promoteOrExplain(dev(), pipelines = listOf(CHILD)), "dev → uat")
+        val (_, first) = pressRecorded(relayToUat, uatJdbc) { promoteOrExplain(dev(), pipelines = listOf(CHILD)) }
+        assertOnlyTheChildMoved(first, "dev → uat")
         assertOnlyTheChildLanded(uatJdbc, uatBefore, devV2Hash, "uat")
 
-        // uat's plan toward prod is EMPTY: uat still serves 1, prod has 1 (#523 changes this line).
-        assertEquals(true, uat().plan().isEmpty, "uat serves CHILD 1 until its operator switches")
-        assertEquals("pipeline.promotion.not_newer", refusalOf { uat().promote(pipelines = listOf(CHILD)) }, "a forced CHILD")
+        // A6 (R2a): T is what the target STORES. uat serves 1 and stores 2; prod stores 1: uat lists exactly the CHILD.
+        val listed = uat().plan()
+        assertAll(
+            { assertEquals(1, fixtures.currentVersion(uatJdbc, Family.PIPELINE, CHILD), "uat serves 1") },
+            { assertEquals(2, fixtures.landedVersion(uatJdbc, Family.PIPELINE, CHILD), "uat stores 2") },
+            { assertEquals(listOf(Row(CHILD, 2, 1)), listed.pipelines, "uat lists exactly the CHILD") },
+            { assertEquals(true, listed.copy(pipelines = emptyList()).isEmpty, "and nothing else: $listed") },
+        )
 
-        // The operator's switch on uat — the exemplar's technique (its Order 30): the REST switch is
-        // session-only and this harness drives server keys; the metadata row is the same fact.
-        uatJdbc.execute("UPDATE pipelines SET current_version = 2 WHERE name = '$CHILD'")
-        val afterSwitch = uat().plan()
-        assertEquals(listOf(Row(CHILD, 2, 1)), afterSwitch.pipelines, "uat now lists exactly the CHILD")
-        assertEquals(true, afterSwitch.copy(pipelines = emptyList()).isEmpty, "and nothing else: $afterSwitch")
-
-        // uat → prod, root CHILD: version 2 lands on prod with dev's hash, prod's pointer still names 1.
+        // uat → prod, root CHILD, NO switch anywhere: ONE step whose one entry is version 2 with dev's hash.
         val prodBefore = snapshot(prodJdbc)
-        assertOnlyTheChildMoved(promoteOrExplain(uat(), pipelines = listOf(CHILD)), "uat → prod")
+        val (_, second) = pressRecorded(relayToProd, prodJdbc) { promoteOrExplain(uat(), pipelines = listOf(CHILD)) }
+        assertOnlyTheChildMoved(second, "uat → prod")
+        val entries = mapper.readTree(second.single().body).path("pipelines").toList()
+        assertAll(
+            { assertEquals(listOf(2), entries.map { it.path("version").asInt() }, "uat → prod: one entry, version 2") },
+            { assertEquals(listOf(devV2Hash), entries.map { it.path("body_hash").asText() }, "with dev's hash") },
+        )
         assertOnlyTheChildLanded(prodJdbc, prodBefore, devV2Hash, "prod")
+        assertEquals(1, fixtures.currentVersion(uatJdbc, Family.PIPELINE, CHILD), "uat's pointer still names 1 after both hops")
+    }
+
+    // ------------------------------------------------------------------ A6: the record's row, sentence by sentence
+
+    /**
+     * A6's first sentence, literally: `SKIP` moves two releases together past a server that serves an older one. After
+     * the first two hops uat and prod store 1 and 2 and SERVE 2 (a new object ends serving the highest release of its
+     * step). dev then holds RELEASED 3 and 5 and a DISCARDED 4 (A2's fixture, by the supported verbs). Each hop sends ONE
+     * step whose entries are 3 then 5, and nothing switches anywhere.
+     */
+    @Test
+    @Order(50)
+    fun `A6 - releases 3 and 5 travel as one step past servers that serve 2, and nobody switches`() {
+        fixtures.createReleasedPipelineOn(portDev, SKIP, listOf(calculatorNode()))
+        fixtures.bumpAndReleaseOn(portDev, devJdbc, SKIP, listOf(calculatorNode()))
+        pressRecorded(relayToUat, uatJdbc) { promoteOrExplain(dev(), pipelines = listOf(SKIP)) }
+        pressRecorded(relayToProd, prodJdbc) { promoteOrExplain(uat(), pipelines = listOf(SKIP)) }
+        listOf(uatJdbc to "uat", prodJdbc to "prod").forEach { (jdbc, label) ->
+            assertAll(
+                { assertEquals(listOf(1, 2), storedVersions(jdbc, SKIP), "$label stores 1 and 2") },
+                { assertEquals(2, fixtures.currentVersion(jdbc, Family.PIPELINE, SKIP), "$label serves 2") },
+            )
+        }
+
+        // A2's fixture: RELEASED 3, 4 and 5, then 4 discarded (no release pins it, so the discard is allowed).
+        repeat(3) { fixtures.bumpAndReleaseOn(portDev, devJdbc, SKIP, listOf(calculatorNode())) }
+        fixtures.discardOn(portDev, devJdbc, SKIP, 4)
+        assertEquals("1:RELEASED,2:RELEASED,3:RELEASED,4:DISCARDED,5:RELEASED", statuses(devJdbc, SKIP), "dev's fixture")
+
+        val uatPointer = pointerRow(uatJdbc, SKIP)
+        val (_, toUat) = pressRecorded(relayToUat, uatJdbc) { promoteOrExplain(dev(), pipelines = listOf(SKIP)) }
+        assertAll(
+            { assertEquals(1, toUat.size, "dev → uat: ONE step") },
+            { assertEquals(listOf(3, 5), entryVersions(toUat.single()), "its entries are 3 then 5") },
+            { assertEquals(listOf(1, 2, 3, 5), storedVersions(uatJdbc, SKIP), "uat stores 1, 2, 3 and 5") },
+            { assertEquals(uatPointer, pointerRow(uatJdbc, SKIP), "uat still serves 2: its pointer row byte-equal") },
+        )
+
+        val listed = uat().plan()
+        assertEquals(listOf(Row(SKIP, 5, 2)), listed.pipelines.filter { it.name == SKIP }, "uat lists SKIP: N 5 above prod's T 2")
+        val (_, toProd) = pressRecorded(relayToProd, prodJdbc) { promoteOrExplain(uat(), pipelines = listOf(SKIP)) }
+        val entries = mapper.readTree(toProd.single().body).path("pipelines").toList()
+        assertAll(
+            { assertEquals(1, toProd.size, "uat → prod: ONE step") },
+            { assertEquals(listOf(3, 5), entries.map { it.path("version").asInt() }, "its entries are 3 then 5") },
+            {
+                assertEquals(
+                    listOf(fixtures.hashOf(devJdbc, Family.PIPELINE, SKIP, 3), fixtures.hashOf(devJdbc, Family.PIPELINE, SKIP, 5)),
+                    entries.map { it.path("body_hash").asText() },
+                    "with dev's hashes",
+                )
+            },
+            { assertEquals(listOf(1, 2, 3, 5), storedVersions(prodJdbc, SKIP), "prod stores 1, 2, 3 and 5") },
+            { assertEquals(2, fixtures.currentVersion(prodJdbc, Family.PIPELINE, SKIP), "prod serves 2") },
+            { assertEquals(uatPointer, pointerRow(uatJdbc, SKIP), "uat's pointer still names 2") },
+        )
+    }
+
+    /**
+     * A6 (i): equal content at a higher number is listed. The product does not release an unchanged body (a draft
+     * write of the served body is a no-op, `PipelineService.update`), so CHILD 3 with version 2's content is seeded on
+     * dev by a REPOSITORY FIXTURE — one row copied from version 2, RELEASED, and dev's pointer moved to it. dev lists the
+     * CHILD (N 3, T 2); it travels to uat; uat lists it; it travels to prod: the same hash at 2 and 3 on prod.
+     */
+    @Test
+    @Order(51)
+    fun `A6 (i) - a release with the content of the one before is listed and travels both hops`() {
+        devJdbc.execute(
+            "INSERT INTO pipeline_versions (pipeline_id, version, body_json, body_hash, status, created_by, released_by, released_at)" +
+                " SELECT pipeline_id, 3, body_json, body_hash, 'RELEASED', created_by, created_by, NOW() FROM pipeline_versions" +
+                " WHERE pipeline_id = (SELECT id FROM pipelines WHERE name = '$CHILD') AND version = 2",
+        )
+        devJdbc.execute("UPDATE pipelines SET current_version = 3 WHERE name = '$CHILD'")
+        val hash = fixtures.hashOf(devJdbc, Family.PIPELINE, CHILD, 2)
+        assertEquals(hash, fixtures.hashOf(devJdbc, Family.PIPELINE, CHILD, 3), "setup: dev's 3 has 2's content")
+
+        assertEquals(listOf(Row(CHILD, 3, 2)), dev().plan().pipelines.filter { it.name == CHILD }, "dev lists the CHILD")
+        pressRecorded(relayToUat, uatJdbc) { promoteOrExplain(dev(), pipelines = listOf(CHILD)) }
+        assertEquals(listOf(Row(CHILD, 3, 2)), uat().plan().pipelines.filter { it.name == CHILD }, "uat lists the CHILD")
+        pressRecorded(relayToProd, prodJdbc) { promoteOrExplain(uat(), pipelines = listOf(CHILD)) }
+        assertAll(
+            { assertEquals(hash, fixtures.hashOf(prodJdbc, Family.PIPELINE, CHILD, 2), "prod's 2") },
+            { assertEquals(hash, fixtures.hashOf(prodJdbc, Family.PIPELINE, CHILD, 3), "prod's 3: the same hash") },
+        )
+    }
+
+    /**
+     * A6 (ii): on dev a pipeline whose pointer is parked on a DRAFT (by the supported verbs: released 1, a draft 2,
+     * then 1 discarded — the pointer falls to the draft) is not a row of dev's listing, and an administrator ticking it
+     * gets `not_released` with zero pushes (the floor: exactly one inventory read).
+     */
+    @Test
+    @Order(52)
+    fun `A6 (ii) - a pipeline whose pointer is parked on a draft is not listed and ticking it is not_released`() {
+        fixtures.createReleasedPipelineOn(portDev, PARKED, listOf(calculatorNode()))
+        fixtures.draftOn(portDev, devJdbc, PARKED, listOf(calculatorNode()))
+        fixtures.discardOn(portDev, devJdbc, PARKED, 1)
+        val pointer =
+            devJdbc.scalar(
+                "SELECT v.status FROM pipeline_versions v JOIN pipelines p ON p.id = v.pipeline_id" +
+                    " WHERE p.name = '$PARKED' AND v.version = p.current_version",
+            )
+        assertEquals("DRAFT", pointer, "setup: dev's pointer names the draft")
+
+        val listed = dev().plan().pipelines.map { it.name }
+        val mark = relayToUat.mark()
+        val code = refusalOf { dev().promote(pipelines = listOf(PARKED)) }
+        println(
+            "event=promotion.chain.a6_ii listed=${PARKED in listed} code=$code reads=${relayToUat.inventoryReads(
+                mark,
+            )} pushes=${relayToUat.pushes(mark).size}",
+        )
+        assertAll(
+            { assertEquals(false, PARKED in listed, "not a row of dev's listing: $listed") },
+            { assertEquals("pipeline.promotion.not_released", code, "ticked as an administrator") },
+            { assertEquals(1, relayToUat.inventoryReads(mark), "the press reached uat: one inventory read") },
+            { assertEquals(0, relayToUat.pushes(mark).size, "zero pushes") },
+        )
+    }
+
+    /**
+     * A6 (iii), R2a as the owner ruled on 2026-11-29: a source object without a pointer is not listed. `SEEDED` is
+     * released twice on dev and never pressed (uat stores nothing of it, T = 0). The control first: it IS a row. Then
+     * the fixture clears its pointer with ONE statement — no route leaves that state — inside a `try` whose `finally`
+     * puts the pointer back to 2 and reads it back. The preconditions are read back, the listing no longer holds it, and
+     * an administrator's press is `not_released` with exactly one inventory read and no push.
+     */
+    @Test
+    @Order(53)
+    fun `A6 (iii) - an object without a pointer on the source is not listed and ticking it is not_released`() {
+        fixtures.createReleasedPipelineOn(portDev, SEEDED, listOf(calculatorNode()))
+        fixtures.bumpAndReleaseOn(portDev, devJdbc, SEEDED, listOf(calculatorNode()))
+        val id = devJdbc.scalar("SELECT id::text FROM pipelines WHERE name = '$SEEDED'")
+
+        val control = dev().plan().pipelines.filter { it.name == SEEDED }
+        assertEquals(listOf(Row(SEEDED, 2, 0)), control, "the control: a row of dev's real listing, N 2 above T 0")
+
+        val uatBefore = uatRowsOf(id)
+        try {
+            devJdbc.execute("UPDATE pipelines SET current_version = NULL WHERE id = '$id'")
+            val readBack =
+                devJdbc.row(
+                    "SELECT (SELECT count(*) FROM pipeline_versions WHERE pipeline_id = '$id' AND status = 'RELEASED')::text AS released," +
+                        " (SELECT (current_version IS NULL)::text FROM pipelines WHERE id = '$id') AS cleared",
+                )
+            val onUat =
+                mapper.readTree(inventoryOn(portUat, UAT_KEY).body()).path("data").path("stored_releases").path("pipelines").count {
+                    it.path("id").asText() ==
+                        id
+                }
+            val listed = dev().plan().pipelines.map { it.name }
+            val mark = relayToUat.mark()
+            val code = outcomeOf { dev().promote(pipelines = listOf(SEEDED)) }
+            val reads = relayToUat.inventoryReads(mark)
+            val pushes = relayToUat.pushes(mark).size
+            println(
+                "event=promotion.chain.a6_iii control=$control released=${readBack["released"]} cleared=${readBack["cleared"]} " +
+                    "on_uat=$onUat listed=${SEEDED in listed} code=$code reads=$reads pushes=$pushes",
+            )
+            assertAll(
+                { assertEquals("2", readBack["released"], "dev still holds both RELEASED rows") },
+                { assertEquals("true", readBack["cleared"], "its pointer is cleared") },
+                { assertEquals(0, onUat, "uat's inventory has no row of its id: T is 0") },
+                { assertEquals(false, SEEDED in listed, "dev's real listing no longer holds it") },
+                { assertEquals("pipeline.promotion.not_released", code, "ticked as an administrator") },
+                { assertEquals(1, reads, "exactly one inventory read: the press reached uat") },
+                { assertEquals(0, pushes, "zero pushes") },
+                { assertEquals(uatBefore, uatRowsOf(id), "uat's tables for its id: empty before and after") },
+            )
+        } finally {
+            devJdbc.execute("UPDATE pipelines SET current_version = 2 WHERE id = '$id'")
+            assertEquals(2, fixtures.currentVersion(devJdbc, Family.PIPELINE, SEEDED), "the pointer is back on 2")
+        }
     }
 
     // ------------------------------------------------------------------ assertions
 
-    /** A.3 — every family on [jdbc] at dev's version numbers and body hashes; the API pinned to dev's pipeline version. */
+    /**
+     * One press through [relay] with the API omission asserted around it (O10, §H): no recorded push has an entry in
+     * `endpoints`, the receiver's endpoint and binding tables are byte-equal to before, and [API_PATH] does not answer
+     * on uat or prod (an unpublished path's answer: 404 `endpoint.not_found`). Answers the run tree and the pushes.
+     */
+    private fun pressRecorded(
+        relay: PromotionRecordingRelay,
+        receiver: Jdbc,
+        press: () -> Map<String, Any?>,
+    ): Pair<Map<String, Any?>, List<PromotionRecordingRelay.Exchange>> {
+        val before = endpointTables(receiver)
+        val mark = relay.mark()
+        val tree = press()
+        val pushes = relay.pushes(mark)
+        assertAll(
+            { assertEquals("completed", tree["state"], "the run completed: $tree") },
+            {
+                assertEquals(
+                    true,
+                    pushes.all { it.status == HTTP_OK },
+                    "every recorded step was answered 200: ${pushes.map { it.status }}",
+                )
+            },
+            {
+                assertEquals(
+                    emptyList<Int>(),
+                    pushes.map { mapper.readTree(it.body).path("endpoints").size() }.filter { it > 0 },
+                    "no recorded step has an entry in endpoints",
+                )
+            },
+            { assertEquals(before, endpointTables(receiver), "the receiver's endpoint and binding tables are byte-equal to before") },
+            { assertUnpublished(portUat, "uat") },
+            { assertUnpublished(portProd, "prod") },
+        )
+        return tree to pushes
+    }
+
+    /** The API's path answers on [port] as a path nothing publishes: 404 `endpoint.not_found` (resolve first). */
+    private fun assertUnpublished(
+        port: Int,
+        label: String,
+    ) {
+        val key = probeKeys.getOrPut(port) { fixtures.mintEndpointKeyOn(port, "promo-chain-probe") }
+        val answer =
+            httpClient.send(
+                HttpRequest
+                    .newBuilder(URI.create("http://localhost:$port/api$API_PATH"))
+                    .header(API_KEY_HEADER, key)
+                    .GET()
+                    .build(),
+                HttpResponse.BodyHandlers.ofString(),
+            )
+        assertEquals(HTTP_NOT_FOUND, answer.statusCode(), "the API's path on $label: ${answer.body()}")
+        assertEquals(
+            "endpoint.not_found",
+            mapper
+                .readTree(answer.body())
+                .path("error")
+                .path("code")
+                .asText(),
+            "its code on $label",
+        )
+    }
+
+    /** A.3 — every family on [jdbc] at dev's version numbers and body hashes (the API does not travel: O10). */
     private fun assertSameAsDev(
         jdbc: Jdbc,
         label: String,
@@ -259,39 +489,45 @@ class PromotionChainE2eTest {
                     },
                 )
             }
-        // The API's OWN version number is the receiver's at this base (#879 makes it equal): not asserted.
-        val api =
-            jdbc.row(
-                "SELECT e.method, v.status, v.pipeline_name, v.pipeline_version FROM published_endpoints e" +
-                    " JOIN published_endpoint_versions v ON v.endpoint_id = e.id AND v.version = e.current_version" +
-                    " WHERE e.path_pattern = '$API_PATH'",
-            )
-        assertAll(
-            *sameVersionAndHash.toTypedArray(),
-            { assertEquals("GET", api["method"], "the API's method on $label") },
-            { assertEquals("RELEASED", api["status"], "the API's current version on $label is released") },
-            { assertEquals(PARENT, api["pipeline_name"], "the API's pinned pipeline on $label") },
-            { assertEquals("1", api["pipeline_version"], "the API's pinned pipeline version on $label") },
-        )
+        assertAll(*sameVersionAndHash.toTypedArray())
     }
 
-    /** A.5 — the answer's counts when only the CHILD moves. */
+    /** A.5 — read from the step's recorded ANSWER: the counts when only the CHILD moves, its one `added` outcome. */
     private fun assertOnlyTheChildMoved(
-        applied: Map<String, Any?>,
+        pushes: List<PromotionRecordingRelay.Exchange>,
         hop: String,
     ) {
-        assertEquals(
-            mapOf(
-                "pipelines" to 1,
-                "templates" to 0,
-                // The sender builds API entries only over the pipelines of the push; none is over the CHILD.
-                "endpoints" to 0,
-                "parameter_sets" to 0,
-                "visualizations" to 0,
-                "dashboards" to 0,
-            ),
-            applied.filterKeys { it != "workspace" && it != "source_env" },
-            "$hop: only the CHILD moves",
+        assertEquals(1, pushes.size, "$hop: one step")
+        val data = mapper.readTree(pushes.single().answer).path("data")
+        val counts =
+            listOf("templates", "parameter_sets", "pipelines", "visualizations", "dashboards", "endpoints").associateWith {
+                data.path(it).asInt(-1)
+            }
+        val objects = data.path("objects").toList()
+        assertAll(
+            {
+                assertEquals(
+                    mapOf(
+                        "templates" to 0,
+                        "parameter_sets" to 0,
+                        "pipelines" to 1,
+                        "visualizations" to 0,
+                        "dashboards" to 0,
+                        "endpoints" to 0,
+                    ),
+                    counts,
+                    "$hop: only the CHILD moves",
+                )
+            },
+            { assertEquals(1, objects.size, "$hop: one object row") },
+            { assertEquals(false, objects.single().path("object_created").asBoolean(true), "$hop: the CHILD existed") },
+            {
+                assertEquals(
+                    listOf(2 to "added"),
+                    objects.single().path("outcomes").map { it.path("version").asInt() to it.path("outcome").asText() },
+                    "$hop: one outcome, version 2 added",
+                )
+            },
         )
     }
 
@@ -308,11 +544,11 @@ class PromotionChainE2eTest {
             { assertEquals(2, fixtures.landedVersion(jdbc, Family.PIPELINE, CHILD), "CHILD version 2 landed on $label") },
             { assertEquals(devHash, fixtures.hashOf(jdbc, Family.PIPELINE, CHILD, 2), "with dev's hash on $label") },
             { assertEquals(1, fixtures.currentVersion(jdbc, Family.PIPELINE, CHILD), "$label's pointer still names 1 (D60)") },
-            { assertEquals(expected, after, "$label: exactly one new version row, every other count and the API's version unchanged") },
+            { assertEquals(expected, after, "$label: exactly one new version row, every other count unchanged") },
         )
     }
 
-    /** Every object's version-row count, and the API's current version — what A.5 compares around a push. */
+    /** Every object's version-row count — what A.5 compares around a push. */
     private fun snapshot(jdbc: Jdbc): Map<String, Int> =
         listOf(
             Family.TEMPLATE to LIB_TEMPLATE,
@@ -322,9 +558,66 @@ class PromotionChainE2eTest {
             Family.PIPELINE to PARENT,
             Family.VISUALIZATION to VIZ,
             Family.DASHBOARD to DASH,
-            Family.API to API_PATH,
-        ).associate { (family, name) -> "versions $family $name" to fixtures.versionRows(jdbc, family, name) } +
-            ("current ${Family.API} $API_PATH" to fixtures.currentVersion(jdbc, Family.API, API_PATH))
+        ).associate { (family, name) -> "versions $family $name" to fixtures.versionRows(jdbc, family, name) }
+
+    /** The receiver's `published_endpoints`, `published_endpoint_versions` and `endpoint_key_bindings`, every row as text. */
+    private fun endpointTables(jdbc: Jdbc): String =
+        listOf("published_endpoints", "published_endpoint_versions", "endpoint_key_bindings").joinToString("\n") { table ->
+            "$table: " + jdbc.scalar("SELECT coalesce(string_agg(t::text, '|' ORDER BY t::text COLLATE \"C\"), '') FROM $table t")
+        }
+
+    /** The releases the run's applied steps carried, summed per family word. */
+    private fun releasesByFamily(tree: Map<String, Any?>): Map<String, Int> =
+        (tree["applied"] as List<*>)
+            .map { it as Map<*, *> }
+            .groupBy { it["family"] as String }
+            .mapValues { (_, steps) ->
+                steps.sumOf { step ->
+                    (step["objects"] as List<*>).sumOf { ((it as Map<*, *>)["versions"] as List<*>).size }
+                }
+            }
+
+    private fun appliedSteps(tree: Map<String, Any?>): List<*> = tree["applied"] as List<*>
+
+    /** The `version` of each entry of a recorded pipeline step, in the step's order. */
+    private fun entryVersions(push: PromotionRecordingRelay.Exchange): List<Int> =
+        mapper.readTree(push.body).path("pipelines").map { it.path("version").asInt() }
+
+    /** The RELEASED version numbers [name] holds on [jdbc], ascending. */
+    private fun storedVersions(
+        jdbc: Jdbc,
+        name: String,
+    ): List<Int> =
+        jdbc
+            .scalar(
+                "SELECT coalesce(string_agg(v.version::text, ',' ORDER BY v.version), '') FROM pipeline_versions v" +
+                    " JOIN pipelines p ON p.id = v.pipeline_id WHERE p.name = '$name' AND v.status = 'RELEASED'",
+            ).split(',')
+            .filter { it.isNotEmpty() }
+            .map { it.toInt() }
+
+    /** Every version of [name] on [jdbc] as `number:STATUS`, ascending. */
+    private fun statuses(
+        jdbc: Jdbc,
+        name: String,
+    ): String =
+        jdbc.scalar(
+            "SELECT string_agg(v.version || ':' || v.status, ',' ORDER BY v.version) FROM pipeline_versions v" +
+                " JOIN pipelines p ON p.id = v.pipeline_id WHERE p.name = '$name'",
+        )
+
+    /** The pipeline's registry row as text: compared byte for byte around a press that must not switch it. */
+    private fun pointerRow(
+        jdbc: Jdbc,
+        name: String,
+    ): String = jdbc.scalar("SELECT p::text FROM pipelines p WHERE p.name = '$name'")
+
+    /** uat's pipeline and version rows of the source id [id], as text (empty when uat stores nothing of it). */
+    private fun uatRowsOf(id: String): String =
+        uatJdbc.scalar(
+            "SELECT coalesce((SELECT string_agg(p::text, '|') FROM pipelines p WHERE p.id = '$id'), '') || '/' ||" +
+                " coalesce((SELECT string_agg(v::text, '|' ORDER BY v.version) FROM pipeline_versions v WHERE v.pipeline_id = '$id'), '')",
+        )
 
     // ------------------------------------------------------------------ content
 
@@ -415,6 +708,19 @@ class PromotionChainE2eTest {
             e.code
         }
 
+    /**
+     * The press's outcome as a value: the refusal's code, or [ACCEPTED] — so a case whose press is ACCEPTED still reaches
+     * its listing and floor assertions under `assertAll` (A6 (iii): a plant that lists the pointerless object is caught by
+     * the listing assertion, not first by this read).
+     */
+    private fun outcomeOf(push: () -> Unit): String =
+        try {
+            push()
+            ACCEPTED
+        } catch (e: Refused) {
+            e.code
+        }
+
     /** The CHILD version the PARENT's current release runs. */
     private fun pinnedChildVersion(jdbc: Jdbc): Int =
         jdbc
@@ -458,6 +764,9 @@ class PromotionChainE2eTest {
 
     companion object {
         private const val PROMOTION_HEADER = "DP-Promotion-Key"
+
+        /** [outcomeOf]'s word for a press that was not refused. */
+        private const val ACCEPTED = "accepted"
         private const val DATASOURCE = "promo_chain_ds"
         private const val LIB_TEMPLATE = "test/promo_chain_lib.sql"
         private const val LEAF_TEMPLATE = "test/promo_chain_leaf.sql"
@@ -467,6 +776,20 @@ class PromotionChainE2eTest {
         private const val VIZ = "test/promo_chain_viz"
         private const val DASH = "test/promo_chain_dash"
         private const val API_PATH = "/promo/v1/chain"
+
+        /** #523 A6's own pipelines: two releases moved together, a pointer parked on a draft, an object without a pointer. */
+        private const val SKIP = "test/promo_chain_skip"
+        private const val PARKED = "test/promo_chain_parked"
+        private const val SEEDED = "test/promo_chain_seeded"
+        private const val API_KEY_HEADER = "DP-API-Key"
+        private const val HTTP_OK = 200
+        private const val HTTP_NOT_FOUND = 404
+
+        /** What the whole tree of A.1 carries, per family: every release, in its steps. */
+        private val WHOLE_TREE = mapOf("template" to 2, "parameter_set" to 1, "pipeline" to 2, "visualization" to 1, "dashboard" to 1)
+
+        /** One endpoint key per server, minted on first use: the caller that proves the API's path does not answer. */
+        private val probeKeys = HashMap<Int, String>()
 
         private val httpClient: HttpClient = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).build()
 
@@ -516,6 +839,10 @@ class PromotionChainE2eTest {
         private var portUat: Int = 0
         private var portDev: Int = 0
 
+        /** §H's two relays: dev's target is the first (to uat), uat's target is the second (to prod). */
+        private lateinit var relayToProd: PromotionRecordingRelay
+        private lateinit var relayToUat: PromotionRecordingRelay
+
         private lateinit var prodJdbc: Jdbc
         private lateinit var uatJdbc: Jdbc
         private lateinit var devJdbc: Jdbc
@@ -534,6 +861,7 @@ class PromotionChainE2eTest {
                 )
             prod = booted
             portProd = portOf(booted)
+            relayToProd = PromotionRecordingRelay("http://localhost:$portProd")
 
             val middle =
                 fixtures.boot(
@@ -544,12 +872,13 @@ class PromotionChainE2eTest {
                     extra =
                         listOf(
                             "--datapipelines.deployment.promotion.server-key=$UAT_KEY",
-                            "--datapipelines.deployment.promotion.target.base-url=http://localhost:$portProd",
+                            "--datapipelines.deployment.promotion.target.base-url=${relayToProd.url}",
                             "--datapipelines.deployment.promotion.target.server-key=$PROD_KEY",
                         ),
                 )
             uat = middle
             portUat = portOf(middle)
+            relayToUat = PromotionRecordingRelay("http://localhost:$portUat")
 
             val authoring =
                 fixtures.boot(
@@ -559,7 +888,7 @@ class PromotionChainE2eTest {
                     authoring = true,
                     extra =
                         listOf(
-                            "--datapipelines.deployment.promotion.target.base-url=http://localhost:$portUat",
+                            "--datapipelines.deployment.promotion.target.base-url=${relayToUat.url}",
                             "--datapipelines.deployment.promotion.target.server-key=$UAT_KEY",
                         ),
                 )
@@ -578,6 +907,8 @@ class PromotionChainE2eTest {
             dev?.close()
             uat?.close()
             prod?.close()
+            if (::relayToUat.isInitialized) relayToUat.close()
+            if (::relayToProd.isInitialized) relayToProd.close()
         }
     }
 }

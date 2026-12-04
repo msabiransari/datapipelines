@@ -6,13 +6,10 @@ import co.datapipelines.auth.ApiKeyKind
 import co.datapipelines.auth.AuthMethod
 import co.datapipelines.auth.AuthenticatedPrincipal
 import co.datapipelines.auth.KeyRole
-import co.datapipelines.pipeline.PipelineRepository
 import co.datapipelines.pipeline.PipelineVersionStatus
 import co.datapipelines.pipeline.ReadLens
-import co.datapipelines.templates.TemplateRepository
 import co.datapipelines.visualization.CurrentArtifactVersion
 import co.datapipelines.visualization.DashboardService
-import co.datapipelines.visualization.VisualizationService
 import io.kotest.matchers.shouldBe
 import io.mockk.every
 import io.mockk.mockk
@@ -28,16 +25,13 @@ import java.util.UUID
  */
 class PromotableViewDashboardKeyLensTest {
     private val workspace = UUID.randomUUID()
-    private val pipelines = mockk<PipelineRepository>(relaxed = true)
-    private val templates = mockk<TemplateRepository>(relaxed = true)
+    private val storedReleases = mockk<PromotionStoredReleases>(relaxed = true)
     private val client = mockk<PromotionTargetClient>(relaxed = true)
-    private val sets = mockk<co.datapipelines.parameters.ParameterSetRepository>(relaxed = true)
-    private val visualizations = mockk<VisualizationService>(relaxed = true)
     private val bindings = mockk<DashboardKeyBindingRepository>()
     private val dashboards = mockk<DashboardService>()
 
     private val view =
-        PromotableViews(pipelines, templates, client, sets, dashboards, visualizations, bindings)
+        PromotableViews(storedReleases, client, dashboards, bindings)
 
     private fun keyPrincipal(keyId: String?): AuthenticatedPrincipal =
         AuthenticatedPrincipal(

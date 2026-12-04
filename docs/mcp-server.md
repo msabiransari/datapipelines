@@ -1,9 +1,9 @@
 # MCP Server Specification
 
-**Status:** v1.99 (frozen contract — additive-only changes after this point)
+**Status:** v1.100 (frozen contract — additive-only changes after this point)
 **Owner:** datapipelines.co core
 **Depends on:** [Type System spec](type-system.md), [Pipeline Contract spec](pipeline-contract.md), [REST API spec](rest-api.md), [Auth spec](auth.md), [Templates spec](templates.md)
-**Last updated:** 2026-11-27
+**Last updated:** 2026-12-02
 
 ---
 
@@ -1990,12 +1990,12 @@ Hard-delete a set's DRAFT by id (versioning §5.4): the draft row is deleted, ne
 
 #### 6.2.50 `visualizations_list`
 
-Browse ONE level of the key's pinned workspace's visualization tree (`prefix` — the `parameter_sets_list` shape; names are folder paths, P24; an absent or empty `prefix` is the roots). Every row carries the visualization's `id` (what the other `visualizations_*` tools take), `name`, `display_name`, `version`, `status`, `current_version` and `used_by` — the dashboards that pin it, as `name@version` (D30): every live one under the whole view, only the dashboards the key's lens admits for a promoter. A promoter's key sees only the visualizations a released dashboard its lens admits pins (rest-api §23.1).
+Browse ONE level of the key's pinned workspace's visualization tree (`prefix` — the `parameter_sets_list` shape; names are folder paths, P24; an absent or empty `prefix` is the roots). Every row carries the visualization's `id` (what the other `visualizations_*` tools take), `name`, `display_name`, `version`, `status`, `current_version` and `used_by` — the dashboards that pin it, as `name@version` (D30): every live one under the whole view, only the dashboards the key's lens admits for a promoter. A promoter's key sees only the visualizations whose current version is released and that have a released version newer than the newest one the promotion target stores (R2a, versioning §10.2; rest-api §22.1).
 
 ```json
 {
   "name": "visualizations_list",
-  "description": "List the visualizations of the key's pinned workspace by BROWSING one level of the name tree. A visualization is a versioned chart, table or KPI bound to named inputs, reusable across dashboards; every row carries the id the other visualizations_* tools take, and used_by — the dashboards that pin it (name@version). Names are FOLDER PATHS (acme/visualizations/monthly_revenue): prefix:\"\" lists the roots, prefix:\"acme\" what is directly under acme; folders and visualizations are answered apart. A promoter's key sees only the visualizations a released dashboard its lens admits pins.",
+  "description": "List the visualizations of the key's pinned workspace by BROWSING one level of the name tree. A visualization is a versioned chart, table or KPI bound to named inputs, reusable across dashboards; every row carries the id the other visualizations_* tools take, and used_by — the dashboards that pin it (name@version). Names are FOLDER PATHS (acme/visualizations/monthly_revenue): prefix:\"\" lists the roots, prefix:\"acme\" what is directly under acme; folders and visualizations are answered apart. A promoter's key sees only the visualizations whose current version is released and that have a released version newer than the newest one the promotion target stores.",
   "inputSchema": {
     "type": "object",
     "properties": {
@@ -2222,12 +2222,12 @@ Hard-delete a visualization's DRAFT by id (versioning §5.4): never restorable; 
 
 #### 6.2.55 `dashboards_list`
 
-Browse ONE level of the dashboard tree, the `visualizations_list` shape. A promoter's key sees only RELEASED dashboards whose every source pipeline its pipeline lens admits (rest-api §23.1).
+Browse ONE level of the dashboard tree, the `visualizations_list` shape. A promoter's key sees only the dashboards whose current version is released and that have a released version newer than the newest one the promotion target stores (R2a, versioning §10.2; rest-api §23.1).
 
 ```json
 {
   "name": "dashboards_list",
-  "description": "List the dashboards of the key's pinned workspace by BROWSING one level of the name tree. A dashboard pins exact pipeline versions as sources, maps their results onto pinned visualizations' inputs and lays them out; every row carries the id the other dashboards_* tools take. Names are FOLDER PATHS (acme/dashboards/revenue_overview): prefix:\"\" lists the roots. A promoter's key sees only released dashboards whose every source pipeline its lens admits.",
+  "description": "List the dashboards of the key's pinned workspace by BROWSING one level of the name tree. A dashboard pins exact pipeline versions as sources, maps their results onto pinned visualizations' inputs and lays them out; every row carries the id the other dashboards_* tools take. Names are FOLDER PATHS (acme/dashboards/revenue_overview): prefix:\"\" lists the roots. A promoter's key sees only the dashboards whose current version is released and that have a released version newer than the newest one the promotion target stores.",
   "inputSchema": {
     "type": "object",
     "properties": {
@@ -3173,6 +3173,7 @@ the audit green over the exported set.
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-02 | v1.100 | 523 (#523, promotion walks the tree) | `visualizations_list` and `dashboards_list` (§6.2.50, §6.2.55) and their tool descriptions: a promoter's key sees the objects of R2a's rule — current version released and a released version newer than the newest one the promotion target stores — each family by its own row; a dashboard no longer needs its source pipelines admitted, a visualization no longer needs an admitted dashboard. |
 | 2026-11-27 | v1.99 | 1077 (#1077) | Chart configuration and mark counts include radar points. |
 | 2026-11-27 | v1.98 | 1076 (#1076) | Chart configuration includes sparkline without a title; mark counts include its non-null data points. |
 | 2026-11-27 | v1.97 | 1069 (#1069) | Chart configuration and mark counts include combo cells with a value. |

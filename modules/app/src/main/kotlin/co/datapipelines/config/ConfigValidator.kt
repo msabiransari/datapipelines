@@ -87,7 +87,7 @@ class ConfigValidator(
          * 51 since #1043 added `EndpointCaptureRules.checkEndpointsCaptureDurations` (§3.22 / §7 — the capture window and
          * detail retention are positive integers whose deadlines are representable).
          */
-        internal const val CHECK_COUNT = 51
+        internal const val CHECK_COUNT = 52
 
         /**
          * `users.provider` values the system writes itself (`UserService.BOOTSTRAP_PROVIDER`,
@@ -156,6 +156,7 @@ class ConfigValidator(
             checkBootstrapActorConfigured(snapshot, violations)
             checkReservedProviderNames(snapshot, violations)
             checkPromotionTarget(snapshot, violations)
+            PromotionPlanRules.checkPromotionPlanBounds(snapshot, violations)
             checkPromotionServerKeyDeprecated(snapshot, warnings)
             checkLocalAuth(snapshot, violations)
             checkExecutorConcurrencyAlias(snapshot, violations, warnings)
@@ -902,6 +903,10 @@ class ConfigValidator(
                 promotionTargetKeySet = !environment.getProperty("datapipelines.deployment.promotion.target.server-key").isNullOrBlank(),
                 promotionServerKeySet =
                     !environment.getProperty("datapipelines.deployment.promotion.server-key").isNullOrBlank(),
+                // §3.19 (#523) — the three keys of one press, raw: a word is a NAMED violation.
+                promotionMaxPlanVersions = environment.getProperty("datapipelines.deployment.promotion.max-plan-versions"),
+                promotionPlanDeadlineSeconds = environment.getProperty("datapipelines.deployment.promotion.plan-deadline-seconds"),
+                promotionRunBudgetSeconds = environment.getProperty("datapipelines.deployment.promotion.run-budget-seconds"),
                 // §3.21 (calculators design §0.1) — org facts. Raw strings so a malformed value
                 // becomes a NAMED violation here instead of a binder crash at bean creation.
                 orgCurrencyName = environment.getProperty("datapipelines.org.currency.name"),
@@ -1178,6 +1183,12 @@ internal data class ConfigSnapshot(
     val promotionTargetKeySet: Boolean = false,
     /** §3.19 (091) — the RECEIVER's deprecated pre-shared value; presence only, never the value. */
     val promotionServerKeySet: Boolean = false,
+    /** §3.19 (#523) — `max-plan-versions`, raw. */
+    val promotionMaxPlanVersions: String? = null,
+    /** §3.19 (#523) — `plan-deadline-seconds`, raw. */
+    val promotionPlanDeadlineSeconds: String? = null,
+    /** §3.19 (#523) — `run-budget-seconds`, raw. */
+    val promotionRunBudgetSeconds: String? = null,
     /** §3.21 — org facts, raw. Never secrets; they are in every Context and every report. */
     val orgCurrencyName: String? = null,
     val orgCurrencySymbol: String? = null,

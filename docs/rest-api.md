@@ -1,6 +1,6 @@
 # REST API + SSE Specification
 
-**Status:** v2.138 (frozen contract — additive-only changes after this point; see the 2026-09-20, 2026-09-24, 2026-09-26 (v2.36, v2.37), 2026-11-11 (v2.112, v2.116), 2026-11-12 (v2.120), 2026-11-15 (v2.122, v2.123) and 2026-12-02 (v2.137, v2.138) rows for the deliberate breaks)
+**Status:** v2.139 (frozen contract — additive-only changes after this point; see the 2026-09-20, 2026-09-24, 2026-09-26 (v2.36, v2.37), 2026-11-11 (v2.112, v2.116), 2026-11-12 (v2.120), 2026-11-15 (v2.122, v2.123) and 2026-12-02 (v2.137, v2.138, v2.139) rows for the deliberate breaks)
 **Owner:** datapipelines.co core
 **Depends on:** [Type System spec](type-system.md), [Pipeline Contract spec](pipeline-contract.md), [Auth spec](auth.md)
 **Last updated:** 2026-12-02
@@ -168,8 +168,8 @@ Query parameters: `?offset=0&limit=50`. Max `limit` is 200 (configurable).
 
 **The promoter lens (178).** Every read in this section — §5.2, §5.3, §5.4, §5.7 (both shapes),
 §5.9 and the checks read — answers a **promoter** (session or key) through the lens ([Auth §11A.1](auth.md#11a1-the-404-rule)):
-only pipelines that are RELEASED and newer than the promotion target's inventory entry
-([Versioning §10.2](versioning.md#102-the-listing-rule-what-the-ui-shows)) exist for it. A hidden
+only pipelines whose current version is RELEASED and that have a released version newer than the
+newest one the promotion target stores (R2a, [Versioning §10.2](versioning.md#102-the-listing-rule-what-the-ui-shows)) exist for it. A hidden
 pipeline is `404 pipeline.execution.not_found` on every by-id read, exactly as an id from another
 workspace is — and so is a DRAFT version of a visible one, on §5.3's version read and on the
 version's checks read (178b: a status is never probeable by number); the listings, the folder
@@ -1167,7 +1167,7 @@ Registry of record: [Pipeline Contract §13.10](pipeline-contract.md#1310-result
 Templates are first-class entities. See [Templates spec](templates.md) for the entity model.
 
 **The promoter lens (178)** applies to every read here as it does in §5: a **promoter** sees only
-templates with a current RELEASED version newer than the promotion target's ([Auth §11A.1](auth.md#11a1-the-404-rule),
+templates whose current version is RELEASED and that have a released version newer than the newest one the promotion target stores ([Auth §11A.1](auth.md#11a1-the-404-rule),
 [Versioning §10.2](versioning.md#102-the-listing-rule-what-the-ui-shows) — the template arm); a hidden
 template is `404 template.not_found` by name (§8.2, §8.3), and absent from §8.5's page, level,
 `total` and `template_count`. Fail closed while the target is unreadable; every other role unchanged.
@@ -2165,9 +2165,38 @@ route the target would import as a `GET` or refuse.
 differ: a sender built before #1153 requires `method_grants` and therefore refuses to send a batch that holds a
 `POST`, `PUT` or `DELETE` route to a receiver of this build — the whole batch, its `GET` routes included, with
 `409 endpoint.promotion.method_unsupported`, before anything is sent — until that sender is upgraded. A batch of
-`GET` routes only still travels between the two builds in either direction.
+`GET` routes only still travels between the two builds in either direction. **At promotion level 1 (#523)** a sender
+of this build sends no API in any step, so it reads `endpoint_capabilities` for no press; the receiver keeps
+writing it, and #879 reads it again when APIs become steps.
 
 `parameter_sets` (#194 lane D, the record's §8.3), `visualizations` and `dashboards` (#10 L1c) are the same `(name, current_version, body_hash)` triple for the workspace's sets and released artifacts; a sender that predates an engine reads an inventory whose extra lists it ignores.
+
+**`promotion_steps` and `stored_releases` (#523, promotion-tree-walk R10).** Two more members, always written. `promotion_steps` is the promotion level this receiver speaks: `1` — it saves one step per push (§18.2). A sender that finds it absent or `null` is talking to an older target and refuses the press before anything is sent (`409 pipeline.promotion.steps_unsupported`, whose message says to upgrade the target); the promoter lens of such a sender shows nothing. `stored_releases` is what the sender's listing and planning read (T, [Versioning §10.2](versioning.md#102-the-listing-rule-what-the-ui-shows)): exactly five arrays at level 1 — `templates`, `parameter_sets`, `pipelines`, `visualizations`, `dashboards` — each written when empty, and NO `endpoints` member. One row per object that stores at least one RELEASED version, ordered by `id` as UTF-8 bytes; one grouped read per family answers each array, whatever the number of objects.
+
+| Member of a row | JSON type | Rule |
+|---|---|---|
+| `id` | string | the object's identity; for a template, its name |
+| `name` | string | the name this deployment shows for the object |
+| `newest_version` | integer ≥ 1 | the highest stored RELEASED number: T |
+| `newest_hash` | string | the stored hash of that release |
+| `pointer` | string | `release` (the pointer names a release), `other` (it names a draft) or `none` (there is no pointer) |
+| `current_version` | integer or `null` | the release served when `pointer` is `release`; otherwise `null`, written, not omitted |
+
+The level-1 members, beside the ones above (shortened ids and placeholder hashes):
+
+```json
+{ "deployment": "uat", "authoring_enabled": false, "workspace": "acme", "promotion_steps": 1,
+  "pipelines": [ { "name": "acme/a", "current_version": 2, "body_hash": "h-a2" } ],
+  "stored_releases": {
+    "templates": [], "parameter_sets": [],
+    "pipelines": [ { "id": "7c1f…", "name": "acme/a", "newest_version": 5, "newest_hash": "h-a5",
+                     "pointer": "release", "current_version": 2 },
+                   { "id": "9e42…", "name": "acme/b", "newest_version": 3, "newest_hash": "h-b3",
+                     "pointer": "other", "current_version": null } ],
+    "visualizations": [], "dashboards": [] } }
+```
+
+`acme/a` serves release 2 and stores up to 5, so T is 5; `acme/b`'s pointer names a draft, so it serves nothing, and T is still 3. An object with no RELEASED version is in no list. A sender reading `promotion_steps` 1 or more treats a missing `stored_releases`, or a missing one of its five arrays, as an answer it cannot decode — a missing list is never read as an empty one.
 
 **The sender caches this answer (178).** The promoter lens evaluates §10.2 on every read a promoter makes, so the sender reads this endpoint through a per-workspace cache (`datapipelines.deployment.promotion.inventory-cache-ttl-seconds`, default 60 s — [Configuration §3.19](configuration.md#319-deployment)); an unreachable answer is remembered for the same window, a successful push invalidates the entry, and the push path itself always reads fresh (§10.3).
 
@@ -2186,47 +2215,72 @@ Workspaces are addressed by **name**, because names are a global namespace and i
 POST /promotion/push
 ```
 
-Apply one batch. **All of it, or none of it** ([§10.4](versioning.md#104-push-order-dependency-closure)): the receiver applies the batch in a single transaction, so a mid-batch failure cannot leave pipelines whose template pins or child pipelines do not resolve. The batch is read through the strict request mapper (#333): a number or boolean where it declares a string (`source_env`, `key_fingerprint`, `workspace`, an endpoint entry's `path`, `pipeline` or `description`) is `400 pipeline.execution.invalid_parameter_type` (`details.reason: "wrong_type"`, `details.path`). Unknown keys stay tolerated — the batch is a cross-version wire, so a newer sender's additive field is ignored, not refused; an older sender's `bindings` and `grants` on an endpoint entry are such unknown members (#1153), ignored whatever they hold.
+Save ONE step (#523, [Versioning §10.4](versioning.md#104-promotion-as-steps)): the releases of ONE object — or of the objects of one GROUP, objects whose releases need each other — in exactly one family arm. **All of the step, or none of it:** the receiver saves the step's releases and its accepted audit row in one transaction, under the workspace writer guard; the steps a sender sent before this one stay saved whatever this one answers. The step is read through the strict request mapper (#333): a number or boolean where it declares a string (`source_env`, `key_fingerprint`, `workspace`, `run_id`) is `400 pipeline.execution.invalid_parameter_type` (`details.reason: "wrong_type"`, `details.path`). Unknown top-level keys stay tolerated — the step is a cross-version wire, so a newer sender's additive field is ignored, not refused. The five family arms are lists of raw JSON objects: the binder checks the top level only, and everything inside an entry is checked by the table of answers below and then by the family's own import code.
+
+| Member | JSON type | What the sender writes | What the receiver tolerates |
+|---|---|---|---|
+| `run_id` | string | always; one canonical UUID per press, the same in every step of the press | absent or `null` → row 3 below |
+| `source_env`, `key_fingerprint`, `workspace` | strings | always | as before |
+| `templates`, `parameter_sets`, `pipelines`, `visualizations`, `dashboards` | arrays | always all five; exactly ONE has entries, the others are `[]` | an absent arm is an empty one |
+| `endpoints` | array | always `[]` at level 1 | absent is empty; entries → row 6 or 7 |
+| `lake_references` | array | always; `[]` when the step has none (#791, below) | absent or `null`: not compared |
+| an entry | object | the family's payload of that release, with its `id` (string) and `version` (integer ≥ 1) — the identity and the number | rows 8 and 9 |
+| an entry: `pins` | array | always, may be `[]`; the exact releases the entry pins, beside `id`, `version` and `body_hash`; in no hash; rows distinct by (`family`, `key`, `version`) and ordered by those three | row 10; removed before the family's reader binds the body |
+| a `pins` row | object | `family` (`template`, `parameter_set`, `pipeline`, `visualization` or `dashboard`); `key`, what the body pins the object by; `version` ≥ 1; `id`, the pinned object's identity on the sender (a template's name); `body_hash`, that release's stored hash on the sender | exactly these types; unknown members ignored |
+
+The SHAPE of one step (a pipeline, two releases; schematic — ids shortened, hashes placeholders, payloads elided):
 
 ```json
-{
-  "source_env": "dev",
-  "key_fingerprint": "sha256:1a2b3c4d5e6f",
-  "workspace": "acme",
-  "templates": [ { "id": "finance/revenue.sql", "version": 2, "body_hash": "...", "body": "...", "...": "..." } ],
+{ "source_env": "dev", "key_fingerprint": "ab12cd34", "workspace": "acme",
+  "run_id": "3f2b6c1e-8a57-4d0c-9a41-0c5e2f7b9d10",
+  "templates": [], "parameter_sets": [],
   "pipelines": [
-    { "id": "…uuid…", "version": 4, "body_hash": "...", "name": "acme/finance/daily_revenue", "nodes": [] },
-    { "id": "…uuid…", "version": 3, "body_hash": "...", "name": "acme/lake/events_read", "nodes": [ { "id": "read_events", "…": "…" } ] }
-  ],
-  "parameter_sets": [ { "id": "3f2a…", "name": "acme/sales/region_filters", "version": 4, "body_hash": "…", "released_at": "…", "parameters": [] } ],
-  "visualizations": [ { "id": "9c1b…", "name": "acme/charts/monthly_revenue", "version": 1, "body_hash": "…", "released_at": "…", "renderer": { "…": "…" } } ],
-  "dashboards": [ { "id": "51e0…", "name": "acme/dash/revenue_overview", "version": 2, "body_hash": "…", "released_at": "…", "sources": [] } ],
-  "lake_references": [
-    { "family": "pipeline", "name": "acme/lake/events_read", "version": 3, "node_id": "read_events",
-      "datasource": "lake_main", "written": { "catalog": null, "schema": null, "table": "events" },
-      "resolved": { "namespace": ["north"], "table": "events" } }
-  ]
-}
+    { "id": "7c1f…", "version": 3, "body_hash": "h-a3", "name": "acme/a", "…": "the rest of the payload",
+      "pins": [ { "family": "template", "key": "acme/lib", "version": 4, "id": "acme/lib", "body_hash": "h-l4" } ] },
+    { "id": "7c1f…", "version": 5, "body_hash": "h-a5", "name": "acme/a", "…": "the rest of the payload",
+      "pins": [] } ],
+  "endpoints": [], "visualizations": [], "dashboards": [],
+  "lake_references": [] }
 ```
 
-`parameter_sets` (#194 lane D) are the §21.4 envelopes' `parameter_set` NODES (a whole envelope as an entry is refused by the strict bind), applied in the same one transaction AFTER the templates (a set's pins must resolve) and BEFORE the pipelines — the record's §8.3 order. A pin the batch does not bring is `400 parameter.import.missing_template`; the id is KEPT (P24) and an id held by another workspace's set refuses `409 parameter.version.conflict` / `id_taken` (C29).
+**What the receiver answers to what arrives** — in this order, the first that applies; the key filter comes before all of it. Rows 1 to 13 read no stored row: each refuses the whole step, changes nothing and writes no accepted audit row. Only then is the workspace resolved and the step saved.
 
-`visualizations` and `dashboards` (#10 L1c, [Dashboards §3.3](dashboards.md#33-export-and-import)) are the versions' payloads — the body with its lifecycle fields, NEVER the §22/§23 export envelopes (the transform templates ride the batch's template closure) — applied LAST in the receiver's order (§10.4: templates → sets → pipelines → endpoints → visualizations → dashboards, D61), bound through the families' strict readers and landed inside the same transaction, where the just-landed rows are what the import lens resolves against (neither validator opens a customer datasource, so there is no probe wall — unlike the sets, no out-of-transaction validation phase). **The arms are per family** (the L1c-b round, O1): a dashboard's pinned visualizations travel as entries of the `visualizations` arm — deduplicated by name + version + body hash against the explicit visualization roots and against each other — and the `dashboards` arm carries dashboards ALONE, because every entry an arm carries is bound by that family's reader (a visualization payload in the dashboard arm refuses `dashboard.validation.body_invalid` and rolls the batch back). Each arm is COUNT-bounded before any member binds (O7): at most `datapipelines.visualization.max-visualizations-per-dashboard` entries, refused with the family's `body_invalid` and `reason: too_many` before the transaction opens. **The ceiling is AGGREGATE** (the L1c-c round): the value also caps each WHOLE arm — and, on the import surfaces, each whole envelope array — as an ADDITIONAL ceiling on top of the per-document bound the key's name describes, not a consequence of it. Two dashboards that are each individually valid — 30 distinct pins apiece under a 50 ceiling — can together present 60 entries, and such a batch refuses WHOLE (one refusal naming the configured key and the count, nothing landed, no automatic split); a genuine batch at exactly the configured ceiling lands whole. A landing is judged by the RELEASE rules (O2): a batch entry lands RELEASED, so a pin it carries that exists here but is not RELEASED — a draft, or a discarded version — refuses with the family's release code (`visualization.release.dependency_not_released` / `dashboard.release.dependency_not_released`); a pin this deployment does not hold at all is `400 dashboard.import.missing_dependency`; and a refusal at ANY entry after the first rolls the whole batch back — templates included (witnessed end to end: earlier batch members land, the dashboard refuses on landing, every preceding write is absent — the L1c-c round's receive case). The sender re-raises a receiver refusal verbatim — the code, the message and the details — so the promote verb's answer names the bound, the count and the key; the promotion page renders a `body_invalid` flash as a toast naming the same.
+| # | What arrives | Code (HTTP) | `details` |
+|---|---|---|---|
+| 1 | the strict binder refuses the body (a `run_id` that is not a JSON string is one of these) | the binder's own | the binder's |
+| 2 | this deployment has authoring on — whatever the body holds | `pipeline.promotion.target_is_authoring` (409) | as before |
+| 3 | `run_id` absent or `null` — an older sender's batch, whatever else it holds | `pipeline.promotion.sender_outdated` (409) | none |
+| 4 | `run_id` is not the canonical text of a UUID | `pipeline.promotion.step_malformed` (400) | `reason` `run_id_invalid` |
+| 5 | no arm has an entry | `step_malformed` (400) | `reason` `no_entry` |
+| 6 | two or more arms have entries (the `endpoints` arm counts) | `step_malformed` (400) | `reason` `two_arms`, `arms` (the names, in the member table's order) |
+| 7 | the one arm with entries is `endpoints` | `pipeline.promotion.steps_unsupported` (409) | `required` 2, `reported` 1 |
+| 8 | an entry that is not an object, or has no non-empty string `id` | `step_malformed` (400) | `reason` `identity_missing`, `arm`, `path` (e.g. `pipelines[1].id`) |
+| 9 | an entry whose `version` is not a JSON integer of 1 or more | `step_malformed` (400) | `reason` `version_missing`, `arm`, `path` |
+| 10 | an entry without an array `pins` → `pins_missing`; a `pins` row that is not an object, lacks a member, has one of the wrong type or an empty string, a `version` below 1, another family word, or repeats an earlier row's (`family`, `key`, `version`) → `pins_invalid` | `step_malformed` (400) | `reason`, `arm`, `path` (e.g. `pipelines[1].pins[0].version`) |
+| 11 | entries of two or more `id`s that the step's own `pins` do not tie into one group | `step_malformed` (400) | `reason` `objects_not_tied`, `arm` |
+| 12 | the versions of one `id` are not strictly ascending along the arm | `step_malformed` (400) | `reason` `versions_not_ascending`, `arm` |
+| 13 | #791's structural check: a `lake_references` row whose `resolved.namespace` is `[]` | #791's 400, below | #791's |
 
-A **template-backed set is received** (#302): each entry's full parameter-set validation — the selector probe among it, which opens a CUSTOMER-datasource connection — runs BEFORE the one transaction opens, on this deployment's own datasources, with the batch's template payloads overlaying the receiver's registry so a pin the same batch brings resolves. A refusal at that phase is the entry's own catalogued code and NOTHING has landed; the transaction then lands the pre-validated entries, and a refusal there (a brought template's hash mismatch, C29's `id_taken`) rolls the batch back whole, templates included.
+Rows 8 to 10 are checked entry by entry in the arm's order; then row 11, then row 12. `details` holds exactly the members the row names. **Row 11's tie:** an entry's `id` is tied to the `id` of one of its `pins` rows when that row's family is the arm's family and the step carries an entry with that `id` and that `version`; a step of two or more `id`s passes only when every `id` reaches every other along such ties. Row 11 reads the `pins` as sent; under the guard the receiver counts the tie a second time from verified rows and answers the same row when that count fails. A step of one `id` never meets row 11. Inside the save, an entry whose `pins` do not match what its body pins — a pin without a row, or a row without a pin — is `400 step_malformed` with `reason` `pins_mismatch`, `arm`, `version` and `pin`; a pinned name this deployment holds under ANOTHER identity is `409 pipeline.promotion.pin_identity_mismatch`; a release that was a duplicate at the first look and is absent under the guard is `409 pipeline.promotion.target_changed`.
 
-`templates` and `pipelines` arrive **in push order** — template versions in the transitive `imports_json` closure first, then child pipelines, then their parents (children before parents) — and are applied in the order given. The receiver does not re-derive the closure: the sender owns that rule (§10.4), and a second implementation of it here would be a second thing to keep correct. Entries already present at the same version and hash are omitted by the sender and are an idempotent no-op if sent anyway.
+`parameter_sets` (#194 lane D) entries are the §21.4 envelopes' `parameter_set` NODES (a whole envelope as an entry is refused by the strict bind). A pin to a template the step does not bring and this deployment does not store is `400 parameter.import.missing_template`; the id is KEPT (P24) and an id held by another workspace's set refuses `409 parameter.version.conflict` / `id_taken` (C29).
+
+`visualizations` and `dashboards` (#10 L1c, [Dashboards §3.3](dashboards.md#33-export-and-import)) entries are the versions' payloads — the body with its lifecycle fields, NEVER the §22/§23 export envelopes — bound through the families' strict readers inside the step's transaction. Each arm carries its own family alone: a dashboard's pinned visualizations, and a visualization's templates and parameter sets, travel as steps of their own, BEFORE the dashboard or the visualization that pins them, so a dashboard step finds its pins stored. The per-document ceiling `datapipelines.visualization.max-visualizations-per-dashboard` bounds each dashboard document as its reader judges it; no ceiling applies to a step or an arm as a whole (O19). A landing is judged by the RELEASE rules (O2): a step's entry lands RELEASED, so a pin it carries that this deployment does not hold RELEASED — absent, a draft, or a discarded version — refuses with the family's release code (`<family>.release.dependency_not_released`, `details.pin` and `details.pinned_by`). The sender re-raises a receiver refusal verbatim — the code, the message and the details — and the promotion page names the step it stopped at.
+
+A **template-backed set is received** (#302): each entry's full parameter-set validation — the selector probe among it, which opens a CUSTOMER-datasource connection — runs BEFORE the step's transaction opens, on this deployment's own datasources, against the templates this deployment stores (the template steps came first). A refusal at that phase is the entry's own catalogued code and NOTHING of the step has landed.
+
+The sender owns the order (§10.4): it sends every dependency's step before the step of a release that pins it, so the receiver does not re-derive a closure. A release this deployment already stores RELEASED with the same hash under the same identity is answered `unchanged`; a DRAFT or DISCARDED row of that number, another hash, or another object under the name refuses the step with the family's conflict code. **The pointer rule:** the step never moves a pointer that names a release or a draft; an object without a pointer after the save is pointed at the highest release of the step, and nothing on the wire can ask for a move.
 
 **`lake_references` — sender resolutions (#791, [Versioning §10.5](versioning.md#105-datasource-pre-validation)).**
 An absent or null member means the sender supplied no resolutions. An array, including an empty array, requests
 comparison. The sender includes every resolved position in the pipeline and parameter-set versions carried by the
-batch, including a child's exact pin. The request byte limit bounds the list.
+step, including a child's exact pin. The request byte limit bounds the list.
 
 | Row key | JSON type | Meaning |
 |---|---|---|
 | `family` | string | `pipeline` or `parameter_set` |
 | `name` | string | Object name |
-| `version` | integer | Version carried by this batch |
+| `version` | integer | Version carried by this step |
 | `node_id` or `selector` | string | Exactly one site, the pipeline node or the set parameter |
 | `datasource` | string | Datasource name |
 | `written` | object | Name as written. `table` is a string. `catalog` and `schema` each accept a string, null, or omission. |
@@ -2244,7 +2298,7 @@ sender's rows. The position key contains the family, name, version, site, dataso
 members. Key strings match exactly, including case, and null matches null. A position warns when its key matches
 at least one sender row and none of the sender identities equals the receiver's, comparing identity segments
 and table names without regard to case. An unmatched sender row, an unknown family or a row with both or neither
-site member has no effect. A local refusal rolls back the batch before comparison.
+site member has no effect. A local refusal rolls back the step before comparison.
 
 **`lake_warnings` — receiver comparison.** A receiver on this version always includes this object.
 
@@ -2259,71 +2313,59 @@ plus `sender` (the first matching sender identity) and `target` (the receiver id
 `namespace` and `table`. The acceptance audit stores the `lake_compared` boolean and the `lake_warnings` total.
 
 **Compatibility.** An older sender supplies no list, so the receiver runs its local lake check and returns
-no warnings. An older receiver ignores the list and omits `lake_warnings`. The new receiver refuses batches
+no warnings. An older receiver ignores the list and omits `lake_warnings`. The new receiver refuses steps
 that older receivers admitted when a bare name cannot be resolved (`state` `unresolved`).
 
 Each entry is the ordinary portable body plus the [§9.2](versioning.md#92-import-with-preserved-versions) lifecycle fields (`version`, `body_hash`, `released_at`), so the receiver's preserved-version import path applies unchanged: version numbers are honored, never renumbered; `body_hash` is recomputed and must match; a local DRAFT is never clobbered; a same-hash re-import is a no-op.
 
-**The `endpoints` arm's entries (#1040, #1153).** A `GET` route travels as `path`, `pipeline`,
-`timeout_seconds` and `description`, pinned on the target to that pipeline's CURRENT version (the exact-pin
-transfer of a `GET` route is #879). A `POST`, `PUT` or `DELETE` route travels EXACTLY pinned and adds `method`,
-`pipeline_version`, `pipeline_body_hash` (the pinned pipeline version's content hash) and `request_body` (its body
-mode: `none`, `optional` or `required`). **No entry names an API key** (#1153): keys and their bindings are
-environment-local, and who may call an API is decided on each server by its own administrator.
+**The `endpoints` arm at level 1 (#523).** A sender of this build writes `endpoints: []` in every step, and this receiver answers a step whose one arm with entries is `endpoints` with `409 pipeline.promotion.steps_unsupported` (row 7): between #523 and #879 no API is promoted, and #879 makes an API a row and a step of its own. No entry ever names an API key (#1153): keys and their bindings are environment-local, and who may call an API is decided on each server by its own administrator ([Auth §7.7](auth.md#77-key-kinds-and-published-endpoint-bindings)).
 
-```json
-{ "path": "/lending/v1/applications", "method": "POST", "pipeline": "acme/lending/apply",
-  "pipeline_version": 3, "pipeline_body_hash": "sha256-...", "request_body": "required",
-  "timeout_seconds": 30, "description": "" }
-```
+`source_env` is the sender's `deployment.name` and `key_fingerprint` a truncated SHA-256 of the key it presented — **never the key**. Both are recorded by the receiver against the step (`auth.promotion.accepted`, one row per saved step, with the step's `run_id` and its `objects`), so a promoted row's provenance survives in the audit trail. Every promoted row is stamped with the receiver's own system service account ([Auth §4.5](auth.md#45-the-system-service-account-r7)) — the payload carries no user id that would mean anything locally.
 
-The receiver imports such an entry on THAT pipeline version, which the same batch or this deployment must hold
-RELEASED with the same content — never this deployment's current, never a reinterpretation: a version present
-here with different content refuses `409 pipeline.import.version_conflict`, an absent one
-`400 endpoint.pipeline_version.not_found`, a non-RELEASED one `409 endpoint.pipeline_version.not_eligible`. Version
-numbers of the API are the receiver's own (the pin is the portable identity): an absent route is created with
-v1 RELEASED and current; a route already current on the same pin is left alone; a route on another pin gains a
-new RELEASED version that becomes current. The receiver binds and grants nothing: on arrival a new `GET` API is
-callable by the keys this deployment's own tree bindings already give its path (a key bound at the API's node or
-an ancestor, the root included), and by nobody otherwise; a new route of another method is callable by nobody
-until this deployment's administrator grants it exactly ([Auth §7.7](auth.md#77-key-kinds-and-published-endpoint-bindings)).
-An entry with no pin, no hash, an unknown body mode or a method outside `POST`/`PUT`/`DELETE` refuses the batch
-`409 endpoint.promotion.method_unsupported` (`details.unsupported_routes` naming each `path`) before anything is
-imported. Every refusal rolls the whole batch back.
+**The answer.** Each count is the number of entries the step carried in that arm; `lake_warnings` is always written by this receiver; and `objects` has one row per object of the step, in the order of each object's first entry — a step of one object answers one row.
 
-`source_env` is the sender's `deployment.name` and `key_fingerprint` a truncated SHA-256 of the key it presented — **never the key**. Both are recorded by the receiver against the import (`auth.promotion.accepted`), so a promoted row's provenance survives in the audit trail. Every promoted row is stamped with the receiver's own system service account ([Auth §4.5](auth.md#45-the-system-service-account-r7)) — the payload carries no user id that would mean anything locally.
+| Member of an `objects` row | JSON type | Rule |
+|---|---|---|
+| `family`, `id` | strings | the family word and the object's identity |
+| `object_created` | boolean | true when this step's transaction created the object |
+| `serving_version` | integer or `null` | the release the object serves after the save; `null`, written, when it serves none |
+| `outcomes` | array | one row per entry of THIS object, in the step's order: `version` (integer) and `outcome` (`added` or `unchanged`) |
 
 ```json
 {
   "schema_version": 1,
   "correlation_id": "...",
-  "data": { "workspace": "acme", "source_env": "dev", "templates": 1, "pipelines": 2, "parameter_sets": 1, "visualizations": 2, "dashboards": 1,
-            "lake_warnings": { "compared": true, "total": 1, "rows": [
-              { "family": "pipeline", "name": "acme/lake/events_read", "version": 3, "node_id": "read_events",
-                "datasource": "lake_main", "written": { "catalog": null, "schema": null, "table": "events" },
-                "sender": { "namespace": ["north"], "table": "events" }, "target": { "namespace": ["south"], "table": "events" } } ] } }
+  "data": { "workspace": "acme", "source_env": "dev", "templates": 0, "pipelines": 2, "endpoints": 0, "parameter_sets": 0,
+            "visualizations": 0, "dashboards": 0,
+            "lake_warnings": { "compared": true, "total": 0, "rows": [] },
+            "objects": [ { "family": "pipeline", "id": "7c1f…", "object_created": false, "serving_version": 2,
+                           "outcomes": [ { "version": 3, "outcome": "added" }, { "version": 5, "outcome": "unchanged" } ] } ] }
 }
 ```
 
-Compared, nothing differs: `"lake_warnings": {"compared": true, "total": 0, "rows": []}`. Not compared: `{"compared": false, "total": 0, "rows": []}`.
+A warning row of `lake_warnings`, when the comparison found one: `{ "family": "pipeline", "name": "acme/lake/events_read", "version": 3, "node_id": "read_events", "datasource": "lake_main", "written": { "catalog": null, "schema": null, "table": "events" }, "sender": { "namespace": ["north"], "table": "events" }, "target": { "namespace": ["south"], "table": "events" } }`. Compared, nothing differs: `"lake_warnings": {"compared": true, "total": 0, "rows": []}`. Not compared: `{"compared": false, "total": 0, "rows": []}`.
 
 | Error | HTTP | When |
 |---|---|---|
 | `auth.promotion.key_invalid` | 401 | Any credential failure on this prefix |
 | `workspace.not_found` | 404 | This deployment has no workspace with that name |
 | `pipeline.promotion.target_is_authoring` | 409 | This deployment has `authoring-enabled: true` — dev is where drafts live (§10.1 D7) |
-| `pipeline.import.missing_datasource` | 400 | A pushed pipeline references a datasource not registered here. The sender pre-validates (§10.5) and refuses with `pipeline.promotion.missing_datasources` before pushing; this is the receiver's own end of the same guard |
-| `pipeline.import.missing_template` | 400 | A pushed pipeline pins a template version not present here and not in the batch |
-| `pipeline.promotion.lake_table_unavailable` | 409 | A landed version reads a lake table this deployment has not registered (`state` `absent`), or a BARE table name its registry for that datasource cannot resolve — no namespace or several (`state` `unresolved`, #791). Checked last, inside the transaction; `details.unavailable` (at most 50 rows) and `details.unavailable_truncated` ([Pipeline Contract §13.13](pipeline-contract.md#1313-versioning--draft-release-lifecycle--promotion)) |
+| `pipeline.promotion.sender_outdated` | 409 | The body has no `run_id`: a sender older than this receiver sent a whole batch. Nothing is read or written; upgrade the sender |
+| `pipeline.promotion.step_malformed` | 400 | The body is not one step (rows 4–6, 8–12 above) or an entry's `pins` do not match its body (`pins_mismatch`); `details.reason` names which |
+| `pipeline.promotion.steps_unsupported` | 409 | The step's entries are APIs (row 7); `details.required`, `details.reported` |
+| `pipeline.promotion.target_changed` | 409 | A release that was already stored at the first look is gone under the guard; `details.object`, `details.version`. Nothing was written; press again |
+| `pipeline.promotion.pin_identity_mismatch` | 409 | A pinned name is held here by another object; `details.family`, `key`, `expected_id`, `found_id` |
+| `pipeline.import.missing_datasource` | 400 | A pushed pipeline references a datasource not registered here. The sender pre-validates (§10.5) and refuses with `pipeline.promotion.missing_datasources` before the first push; this is the receiver's own end of the same guard |
+| `<family>.release.dependency_not_released` | 409 | An entry pins a release this deployment does not hold RELEASED; `details.pin`, `details.pinned_by` |
+| `pipeline.promotion.lake_table_unavailable` | 409 | A landed version reads a lake table this deployment has not registered (`state` `absent`), or a BARE table name its registry for that datasource cannot resolve — no namespace or several (`state` `unresolved`, #791). Checked last, inside the step's transaction; `details.unavailable` (at most 50 rows) and `details.unavailable_truncated` ([Pipeline Contract §13.13](pipeline-contract.md#1313-versioning--draft-release-lifecycle--promotion)) |
 | `pipeline.import.hash_mismatch` | 400 | A declared `body_hash` does not match its body — transfer corruption or canonicalization drift |
-| `pipeline.import.version_conflict` | 409 | That version exists here with different content, as a local DRAFT, or was DISCARDED (§9.2's table) |
-| `parameter.import.missing_template` | 400 | A pushed set pins a template version neither in the batch nor stored here — refused before anything lands |
-| `parameter.validation.*` | 400 | A pushed set failed its validation on this deployment (the selector probe included — it runs BEFORE the batch's transaction, on this deployment's own datasources); `details.failures[]` lists every one |
-| `parameter.version.conflict` | 409 | A pushed set's landing refused: the id held by another workspace (`details.reason = id_taken`), a hash mismatch, or a taken version number — the batch rolls back whole, templates included |
-| `endpoint.promotion.method_unsupported` | 409 | A method entry this receiver cannot import exactly — no pin, no hash, an unknown body mode, or a method outside `POST`/`PUT`/`DELETE` (#1040); `details.unsupported_routes` names each entry's `path` |
-| `endpoint.pipeline_version.not_found` / `.not_eligible` | 400 / 409 | A method entry pins a pipeline version this deployment does not hold, or holds but not RELEASED (#1040) |
+| `pipeline.import.version_conflict` | 409 | That version exists here with different content, as a local DRAFT, or was DISCARDED (§9.2's table); each family answers its own conflict code |
+| `parameter.import.missing_template` | 400 | A pushed set pins a template version this deployment does not store |
+| `parameter.validation.*` | 400 | A pushed set failed its validation on this deployment (the selector probe included — it runs BEFORE the step's transaction, on this deployment's own datasources); `details.failures[]` lists every one |
+| `parameter.version.conflict` | 409 | A pushed set's landing refused: the id held by another workspace (`details.reason = id_taken`), a hash mismatch, or a taken version number |
+| `pipeline.release.busy` | 409 | The workspace writer guard's wait ran out; nothing of the step was written |
 
-The whole batch rolls back on any of the above. The sender's own refusals — `pipeline.promotion.not_released`, `.not_newer`, `.missing_datasources`, `.target_is_authoring`, and `endpoint.promotion.method_unsupported` for a method route the target's inventory does not advertise (#1040, §18.1) — happen before the request is made and never reach this endpoint.
+The step rolls back whole on any of the above; the steps saved before it stay. The sender's own refusals — `pipeline.promotion.steps_unsupported` for a target that reports no `promotion_steps`, `.not_released`, `.not_newer`, `.plan_limit_exceeded`, `.cannot_be_ordered`, `.name_held`, `.pin_name_unknown`, `.missing_datasources` and `.target_is_authoring` — happen before the first push and never reach this endpoint.
 
 ---
 
@@ -2695,7 +2737,8 @@ administrator, and a promotion neither adds, removes nor alters a binding on the
 **Method routes travel exactly pinned (#1040; #1037 refused them).** A published `POST`, `PUT` or
 `DELETE` route over a promoted pipeline travels with its exact pipeline version, that version's content hash
 and its body mode (§18.2); the receiver imports it on that exact version, as its own route, and grants it to
-nobody. The sender reads the target's
+nobody. **Between #523 and #879 no API travels** (§18.2: the `endpoints` arm of a step is empty); what follows is the
+pre-#523 sender's rule, which #879 restores for APIs as steps. The sender reads the target's
 `endpoint_capabilities` (§18.1) FRESH before building the batch: a target that does not advertise the route's
 method, exact pins or its body mode refuses the whole batch on the sender with `409
 endpoint.promotion.method_unsupported` (`details.unsupported_routes` naming each route's `method` and `path`,
@@ -3132,7 +3175,7 @@ The visualization artifact's REST surface (#10; the [dashboard implementation sp
 
 ### 22.1 Reading and writing
 
-Reads follow the working-version rule ([Versioning §7.1](versioning.md#71-authoring-reads-return-the-working-version-039)) exactly as §21.1 states it: a GET answers the DRAFT when one exists, else the current RELEASED version; `version` and `status` name the returned row, `current_version` the latest release, and a `draft` pointer (its `version`, `body_hash`, `updated_by`, `updated_at`) rides the whole-view read — never a promoter's. Every read is the caller's LENS: a promoter sees the visualizations a dashboard her lens admits pins (§23.1), RELEASED only, and anything else answers the same `404 visualization.not_found` an absent id gets. Every mutation takes `If-Match: <body_hash>` ([Versioning §4.2](versioning.md#42-the-precondition-protocol)); a stale hash is `409 visualization.version.conflict`.
+Reads follow the working-version rule ([Versioning §7.1](versioning.md#71-authoring-reads-return-the-working-version-039)) exactly as §21.1 states it: a GET answers the DRAFT when one exists, else the current RELEASED version; `version` and `status` name the returned row, `current_version` the latest release, and a `draft` pointer (its `version`, `body_hash`, `updated_by`, `updated_at`) rides the whole-view read — never a promoter's. Every read is the caller's LENS: a promoter sees the visualizations whose current version is released and that have a released version newer than the newest one the promotion target stores (R2a, [Versioning §10.2](versioning.md#102-the-listing-rule-what-the-ui-shows); #523), each by its own row and whatever dashboard pins it, and anything else answers the same `404 visualization.not_found` an absent id gets. Every mutation takes `If-Match: <body_hash>` ([Versioning §4.2](versioning.md#42-the-precondition-protocol)); a stale hash is `409 visualization.version.conflict`.
 
 **Bodies.** A `POST`/`PUT` body is read through the request copy of the module's strict mapper (§13.21's nesting, string and number bounds) and bound by the visualization READER, which refuses an unknown key, a wrong JSON type or a missing key naming its path, and applies the seven `datapipelines.visualization.*` bounds ([Configuration §3.33](configuration.md)) before it walks a member; the platform's 2 MiB request cap (§4.2) stands ahead of both. A body that is not JSON — or no body where one is required — is `400 visualization.validation.body_invalid` with `details.reason = "malformed_json"`, never another family's code and never a 500.
 
@@ -3202,7 +3245,7 @@ The dashboard artifact's REST surface (#10; the implementation spec's §6.2) —
 
 ### 23.1 The promoter's lens
 
-A promoter reads a dashboard only when it is RELEASED, newer than the promotion target's, and her pipeline lens admits EVERY pipeline it sources — so her dashboards can never outrun her pipelines; the visualizations she reads (§22.1) are the ones such a dashboard pins. Since the transfer landed (L1c) the wire carries a dashboard inventory, so the "newer than the target" arm is real: a dashboard the target already holds at the same version and hash is HIDDEN. A dashboard's pins stay readable even when the target holds the same visualization — the dashboard can be promotable on a NEW version while pinning the SAME visualization the target holds, and hiding that pin would blind the read the promotion is judged with. An unreadable target admits nothing (fail closed).
+A promoter reads the dashboards whose current version is released and that have a released version newer than the newest one the promotion target stores (R2a, [Versioning §10.2](versioning.md#102-the-listing-rule-what-the-ui-shows); #523): each dashboard by its own row, whether or not the pipelines it sources are listed, and the visualizations she reads (§22.1) by theirs. T is read from the target's `stored_releases` by number: a dashboard whose newest release here is the newest one the target stores is HIDDEN, whatever the hashes. A dashboard's pins stay readable even when the target holds the same visualization — the dashboard can be promotable on a NEW version while pinning the SAME visualization the target holds, and hiding that pin would blind the read the promotion is judged with. An unreadable target admits nothing (fail closed).
 
 ### 23.2 Routes
 
@@ -3546,6 +3589,7 @@ A workspace administrator's temporary, private capture of what a published `POST
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-02 | v2.139 | #523 promotion walks the tree | **Breaking, deliberate (promotion-tree-walk R7, R10).** **§18.1:** the inventory gains `promotion_steps` (1) and `stored_releases` (five arrays of `id`, `name`, `newest_version`, `newest_hash`, `pointer`, `current_version`; one grouped read per family) — the sender's T. **§18.2:** the push saves ONE step — one object, or one group of objects whose releases need each other, in one arm — with its audit row in one transaction; the member table (`run_id`, `pins`), the table of answers in its order (rows 1–13), the answer's `objects` rows, and the new codes `sender_outdated`, `step_malformed`, `steps_unsupported`, `target_changed`, `pin_identity_mismatch`. A body without `run_id` (an older sender's batch) is refused whole; the aggregate arm ceiling is retired (O19); the `endpoints` arm is empty at level 1 (APIs are #879's). |
 | 2026-12-02 | v2.138 | #791 promotion lake check | **Breaking, deliberate (#791 option C).** **§18.2:** the batch gains the optional `lake_references` (the sender's resolved lake positions; an empty `resolved.namespace` is `400 pipeline.execution.invalid_parameter_type`) and the reply the optional `lake_warnings` (`compared`, the exact `total`, the first 50 rows); the error table names `pipeline.promotion.lake_table_unavailable`, which now also refuses an unresolvable bare name (`state` `unresolved`). An older receiver admits what this one refuses. |
 | 2026-12-02 | v2.137 | 1153 (#1153, promotion keys leave the wire) | **Breaking, deliberate (promotion-tree-walk D5, R9).** Nothing about API keys travels in a promotion. §18.1: `endpoint_capabilities` loses `method_grants` (an older receiver's is ignored); a sender built before #1153 therefore refuses to send a batch holding a `POST`, `PUT` or `DELETE` route to this build, whole, until it is upgraded. §18.2: an endpoint entry carries no `bindings` and no `grants` (an older sender's are unknown members, ignored whatever they hold — the strict reader no longer lists a `bindings` entry); the receiver binds and grants nothing and refuses nothing for a key; `endpoint.promotion.key_missing` is retired; `endpoint.promotion.method_unsupported` no longer names node bindings. §19.5: promotion carries endpoint rows and no binding; a receiver's own rows, marked or not, are left as they are. |
 | 2026-11-23 | v2.136 | 1111 (#1111, authoring namespace key) | **Additive.** §19.5: the binding body's optional strict boolean `allow` ("allow namespace writes") on the GET node shape — `true` creates or marks the key's GET binding (authoring deployments only; `409 endpoint.authoring_disabled`, `403 endpoint.key_kind_refused` `managed_key`, `400 endpoint.path_invalid`), `false` clears it and creates nothing at an absent node, omitted keeps the ordinary bind; explicit null, a non-boolean or `allow` beside a mutation method is `400 pipeline.execution.invalid_parameter_type` (`wrong_type` / `allow_with_method`); the explicit forms answer `allow` and `bound`. By-name binding resolves the caller's keys of the ACTIVE workspace only. §19.3 / §19.3a / §19.6: a mutation is visible, replayable and pollable under the union of the exact grant and a namespace opt-in that decides the path while authoring is on. No route, permission or status added. |

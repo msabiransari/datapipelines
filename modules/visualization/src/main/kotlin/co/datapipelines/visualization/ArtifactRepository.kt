@@ -9,6 +9,11 @@ import co.datapipelines.pipeline.inverse.InverseRow
 import co.datapipelines.pipeline.inverse.InverseScope
 import co.datapipelines.pipeline.inverse.InverseSql
 import co.datapipelines.pipeline.release.RaceSavepoint
+import co.datapipelines.pipeline.release.ReadProgress
+import co.datapipelines.pipeline.release.StoredReleaseRow
+import co.datapipelines.pipeline.release.StoredReleaseSql
+import co.datapipelines.pipeline.release.StoredReleaseVersion
+import co.datapipelines.pipeline.release.countedKeyArrays
 import co.datapipelines.typesystem.DatapipelinesException
 import com.fasterxml.jackson.databind.JsonNode
 import org.springframework.dao.DuplicateKeyException
@@ -127,13 +132,13 @@ open class ArtifactRepository<B : Any>(
     fun findVersionsByName(
         workspaceId: UUID,
         keys: Collection<Pair<String, Int>>,
+        progress: ReadProgress = ReadProgress.NONE,
     ): List<ArtifactVersion<B>> {
         if (keys.isEmpty()) return emptyList()
         return jdbc.query(
             "${sql.selectVersion} WHERE s.workspace_id = :workspaceId AND (s.name, v.version) IN (:keys)",
-            mapOf("workspaceId" to workspaceId, "keys" to keys.map { (name, version) -> arrayOf<Any>(name, version) }),
-            versionMapper,
-        )
+            mapOf("workspaceId" to workspaceId, "keys" to countedKeyArrays(keys, progress)),
+        ) { rs, _ -> versionOf(rs, progress) }
     }
 
     /**
@@ -146,14 +151,15 @@ open class ArtifactRepository<B : Any>(
         keys: Collection<Pair<String, Int>>,
         columns: String,
         lateral: String,
+        progress: ReadProgress = ReadProgress.NONE,
         extra: (ResultSet) -> E,
     ): List<Pair<ArtifactVersion<B>, E>> {
         if (keys.isEmpty()) return emptyList()
         return jdbc.query(
             "SELECT x.*, $columns FROM (${sql.selectVersion} WHERE s.workspace_id = :workspaceId AND (s.name, v.version) IN (:keys)) x" +
                 " $lateral",
-            mapOf("workspaceId" to workspaceId, "keys" to keys.map { (name, version) -> arrayOf<Any>(name, version) }),
-        ) { rs, row -> checkNotNull(versionMapper.mapRow(rs, row)) to extra(rs) }
+            mapOf("workspaceId" to workspaceId, "keys" to countedKeyArrays(keys, progress)),
+        ) { rs, _ -> versionOf(rs, progress) to extra(rs) }
     }
 
     /** The version the pointer names, or null (never released, or every release discarded). */
@@ -319,6 +325,31 @@ open class ArtifactRepository<B : Any>(
                 status = PipelineVersionStatus.fromWire(rs.getString("status")),
             )
         }
+
+    /**
+     * #523 (promotion-tree-walk R10, §A) — the stored-release read: one row per artifact of this kind with at least one RELEASED version
+     * (identity, name, display name, the highest RELEASED number and hash, the pointer word), ONE statement whatever the
+     * number of objects. On a target it fills the inventory's `stored_releases`; on a source it is the source projection.
+     */
+    fun findStoredReleases(
+        workspaceId: UUID,
+        progress: ReadProgress = ReadProgress.NONE,
+    ): List<StoredReleaseRow> =
+        StoredReleaseSql.rows(
+            jdbc.query(sql.storedReleases.grouped, mapOf("workspaceId" to workspaceId)) { rs, _ -> StoredReleaseSql.row(rs, progress) },
+            progress,
+        )
+
+    /** #523 — the RELEASED numbers of one artifact of this kind, ascending, each with its stored hash and the name it bears (§B). */
+    fun findReleasedVersions(
+        workspaceId: UUID,
+        id: UUID,
+        progress: ReadProgress = ReadProgress.NONE,
+    ): List<StoredReleaseVersion> =
+        jdbc.query(
+            sql.storedReleases.releasesOfOne,
+            mapOf("workspaceId" to workspaceId, "id" to id),
+        ) { rs, _ -> StoredReleaseSql.release(rs, progress) }
 
     /** The hash the database would store for [body] — the import's recompute guard (versioning §9.2). */
     fun computeBodyHash(body: B): String =
@@ -511,6 +542,50 @@ open class ArtifactRepository<B : Any>(
         return jdbc.query(sql.insertReleasedVersion, params, detail).singleOrNull()?.also { jdbc.update(sql.reindex, params) }
     }
 
+    /**
+     * #523 (promotion-tree-walk R7.4, O13) — a step's NEW artifact row: the exported [id] kept, no pointer, no version yet;
+     * the step's version rows and its pointer follow. The import ROUTE keeps `importNew` and `insertReleased` byte for byte.
+     */
+    fun createStepObject(
+        workspaceId: UUID,
+        id: UUID,
+        name: String,
+        body: B,
+        actor: UUID,
+    ) {
+        mappingUniqueViolations(name, id) {
+            jdbc.update(sql.stepNew, writeParams(workspaceId, id, body, actor) + mapOf("name" to name))
+        }
+    }
+
+    /** #523 (R7.4 (iii)) — one RELEASED version row at its exact number and nothing else. Null when the number is taken. */
+    fun insertStepVersion(
+        workspaceId: UUID,
+        id: UUID,
+        body: B,
+        version: Int,
+        releasedAt: Instant?,
+        actor: UUID,
+    ): ArtifactVersionDetail? =
+        jdbc
+            .query(
+                sql.stepInsertVersion,
+                writeParams(workspaceId, id, body, actor) + mapOf("version" to version, "releasedAt" to releasedAt?.let(Timestamp::from)),
+                detail,
+            ).singleOrNull()
+
+    /** #523 (O13) — the step's pointer: set to [version] only when there is none; the index row then adopts that body. */
+    fun setStepPointer(
+        workspaceId: UUID,
+        id: UUID,
+        version: Int,
+    ): Boolean {
+        val params = mapOf("id" to id, "workspaceId" to workspaceId, "version" to version)
+        val set = jdbc.update(sql.stepPointer, params) == 1
+        if (set) jdbc.update(sql.reindex, params)
+        return set
+    }
+
     /** The §4.2 conflict `details`: the current hash, status and author — what the caller rebases on. */
     fun conflictDetails(current: ArtifactVersionDetail?): Map<String, Any?> =
         mapOf(
@@ -652,25 +727,35 @@ open class ArtifactRepository<B : Any>(
     /** A discard/restore row: the touched version's detail beside the pointer pair its statement answered (#372). */
     private val moved = RowMapper { rs: ResultSet, _: Int -> movedOf(rs) }
 
-    private val versionMapper =
-        RowMapper { rs: ResultSet, _: Int ->
-            ArtifactVersion(
-                record =
-                    ArtifactRecord(
-                        id = rs.getObject("id", UUID::class.java),
-                        workspaceId = rs.getObject("workspace_id", UUID::class.java),
-                        name = rs.getString("name"),
-                        displayName = rs.getString("display_name"),
-                        description = rs.getString("description"),
-                        currentVersion = rs.getObject("current_version") as Int?,
-                        createdAt = checkNotNull(rs.instant("set_created_at")),
-                        updatedAt = checkNotNull(rs.instant("set_updated_at")),
-                        createdBy = rs.getObject("set_created_by", UUID::class.java),
-                    ),
-                detail = detailOf(rs),
-                body = codec.read(rs.getString("body_json")),
+    private val versionMapper = RowMapper { rs: ResultSet, _: Int -> versionOf(rs, ReadProgress.NONE) }
+
+    /**
+     * One version row. #523 r12 (owner ruling 2026-12-03): one unit of [progress] per row, and the body's column read and
+     * decode finish as a unit between two clock reads ([ReadProgress.check]); [ReadProgress.NONE] for every other read.
+     */
+    private fun versionOf(
+        rs: ResultSet,
+        progress: ReadProgress,
+    ): ArtifactVersion<B> {
+        progress.unit()
+        val record =
+            ArtifactRecord(
+                id = rs.getObject("id", UUID::class.java),
+                workspaceId = rs.getObject("workspace_id", UUID::class.java),
+                name = rs.getString("name"),
+                displayName = rs.getString("display_name"),
+                description = rs.getString("description"),
+                currentVersion = rs.getObject("current_version") as Int?,
+                createdAt = checkNotNull(rs.instant("set_created_at")),
+                updatedAt = checkNotNull(rs.instant("set_updated_at")),
+                createdBy = rs.getObject("set_created_by", UUID::class.java),
             )
-        }
+        val detail = detailOf(rs)
+        progress.check()
+        val body = codec.read(rs.getString("body_json"))
+        progress.check()
+        return ArtifactVersion(record = record, detail = detail, body = body)
+    }
 
     private fun detailOf(rs: ResultSet) =
         ArtifactVersionDetail(
@@ -739,11 +824,13 @@ class VisualizationRepository(
     fun findVersionsWithLatestRun(
         workspaceId: UUID,
         keys: Collection<Pair<String, Int>>,
+        progress: ReadProgress = ReadProgress.NONE,
     ): List<Pair<ArtifactVersion<VisualizationBody>, LatestRunFacts?>> =
         findVersionsByNameJoined(
             workspaceId,
             keys,
             columns = "lr.status AS latest_run_status, lr.body_hash AS latest_run_body_hash, lr.expires_at AS latest_run_expires_at",
+            progress = progress,
             lateral =
                 "LEFT JOIN LATERAL (SELECT r.status, r.body_hash, r.expires_at FROM visualization_test_runs r" +
                     " WHERE r.visualization_id = x.id AND r.version = x.version ORDER BY r.started_at DESC, r.id DESC LIMIT 1) lr ON TRUE",

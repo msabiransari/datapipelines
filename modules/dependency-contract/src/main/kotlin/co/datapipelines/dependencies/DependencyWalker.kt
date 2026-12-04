@@ -34,6 +34,12 @@ import java.time.Clock
  *
  * The visit order is a depth-first walk in reference order, the order today's release closure walks in, so a release
  * snapshot's node ids (`n<discovery index>`), edge order and post-order match it exactly (#868 section D).
+ *
+ * #523 r11 — **in-memory work, metered on request**: a caller whose deadline must also bound the work between and after
+ * the reads (the promotion planner's raw tree) hands [walk] a [WorkMeter]; every reference followed (from the memo or
+ * not), every target measured, every request queued, scanned or grouped for a read, every node of the post-order and
+ * every fingerprint record counts one unit on it, and the meter ends the walk in progress ([DeadlineExceeded]). Every
+ * other walk passes [WorkMeter.NONE] and runs exactly as before: the same reads, the same snapshot, the same bytes.
  */
 class DependencyWalker(
     private val registry: FamilyRegistry,
@@ -48,6 +54,7 @@ class DependencyWalker(
     fun walk(
         roots: List<ObjectRequest>,
         context: ResolveContext,
+        work: WorkMeter = WorkMeter.NONE,
     ): GraphSnapshot {
         require(roots.isNotEmpty()) { "a walk needs at least one root" }
         roots.forEach { root ->
@@ -56,15 +63,16 @@ class DependencyWalker(
                 "family ${root.family} does not admit a ${root.selector.kind} root"
             }
         }
-        return Walk(roots.distinct(), context).run()
+        return Walk(roots.distinct(), context, work).run()
     }
 
     /** One walk's state; never shared between walks (per-request memoization only, §7.3). */
     private inner class Walk(
         private val roots: List<ObjectRequest>,
         private val context: ResolveContext,
+        private val work: WorkMeter,
     ) {
-        private val resolutions = Resolutions(registry, limits, context)
+        private val resolutions = Resolutions(registry, limits, context, work)
         private val nodeIndex = HashMap<NodeKey, Int>()
         private val nodes = ArrayList<Node>()
         private val edges = ArrayList<Edge>()
@@ -108,6 +116,7 @@ class DependencyWalker(
         /** The explicit-stack depth-first loop. */
         private fun drain() {
             while (stack.isNotEmpty() && !stopped) {
+                work.unit()
                 val frame = stack.last()
                 if (frame.next < frame.references.size) {
                     follow(frame, frame.references[frame.next++])
@@ -149,7 +158,12 @@ class DependencyWalker(
         private fun finish(frame: Frame) {
             onPath.remove(frame.index)
             // A back edge's target is still on the active path and has no height yet: it adds no depth.
-            height[frame.index] = frame.targets.mapNotNull { height[it] }.maxOfOrNull { it + 1 } ?: 0
+            var tallest = 0
+            frame.targets.forEach {
+                work.unit()
+                height[it]?.let { known -> tallest = maxOf(tallest, known + 1) }
+            }
+            height[frame.index] = tallest
             postOrder.add(frame.index)
         }
 
@@ -177,7 +191,12 @@ class DependencyWalker(
             val node = nodes[index]
             if (loaded is Loaded.Found && node.lifecycle != Lifecycle.DISCARDED) {
                 val references = loaded.references()
-                resolutions.expect(references.map { it.request })
+                resolutions.expect(
+                    references.map {
+                        work.unit()
+                        it.request
+                    },
+                )
                 onPath.add(index)
                 stack.addLast(Frame(index, depth, references))
                 return
@@ -228,12 +247,31 @@ class DependencyWalker(
             edge: Edge,
         ) {
             cyclic = true
-            val active = stack.map { it.index }
+            val active =
+                stack.map {
+                    work.unit()
+                    it.index
+                }
             // Bounded without truncation: the active path never holds more than depth + 1 frames (the depth bound is
             // enforced before a frame is entered), so the trail is the whole cycle — what the release refusal names.
-            val trail = active.subList(active.indexOf(target), active.size) + target
+            val trail = ArrayList<Int>()
+            active.forEach {
+                work.unit()
+                if (it == target || trail.isNotEmpty()) trail += it
+            }
+            trail += target
             diagnostics.add(
-                Diagnostic(DiagnosticKind.CYCLE, nodes[target].nodeId, edge.edgeId, CYCLE_MESSAGE, trail = trail.map { nodes[it].nodeId }),
+                Diagnostic(
+                    DiagnosticKind.CYCLE,
+                    nodes[target].nodeId,
+                    edge.edgeId,
+                    CYCLE_MESSAGE,
+                    trail =
+                        trail.map {
+                            work.unit()
+                            nodes[it].nodeId
+                        },
+                ),
             )
             if (cycles == CycleHandling.STOP) stopped = true
         }
@@ -289,19 +327,49 @@ class DependencyWalker(
             if (diagnostics.overflowed) incomplete = true
             val complete = !stopped && !incomplete
             val acyclic = if (complete) !cyclic else null
+            // #523 r12 (D50.3): each whole-list copy finishes as a unit, between two reads of the deadline.
+            val nodeList = copied(nodes)
+            val edgeList = copied(edges)
+            val diagnosticList = diagnostics.entries().also { work.check() }
             return GraphSnapshot(
                 schemaVersion = GraphSnapshot.SCHEMA_VERSION,
                 roots = rootIds,
-                nodes = nodes.toList(),
-                edges = edges.toList(),
-                diagnostics = diagnostics.entries(),
+                nodes = nodeList,
+                edges = edgeList,
+                diagnostics = diagnosticList,
                 complete = complete,
                 acyclic = acyclic,
-                dependencyFirst = if (acyclic == true) postOrder.map { nodes[it].nodeId } else null,
+                dependencyFirst =
+                    if (acyclic == true) {
+                        postOrder.map {
+                            work.unit()
+                            nodes[it].nodeId
+                        }
+                    } else {
+                        null
+                    },
                 observedAt = clock.instant(),
-                internalFingerprint =
-                    GraphFingerprint.digest(GraphFingerprint.canonical(rootIds, nodes, edges) { registry[it]?.extractorSchemaVersion }),
+                internalFingerprint = fingerprint(rootIds),
             )
+        }
+
+        /** [list] copied whole, the deadline read immediately before and after the copy ([WorkMeter.check]). */
+        private fun <T> copied(list: List<T>): List<T> {
+            work.check()
+            return list.toList().also { work.check() }
+        }
+
+        /**
+         * §5.3's digest. Unmetered, the canonical text is built and hashed as it always was; metered (#523 r11), the same
+         * bytes are hashed record by record ([GraphFingerprint.digest] with a meter), each record one unit.
+         */
+        private fun fingerprint(rootIds: List<String>): String {
+            val extractor: (FamilyKey) -> Int? = { registry[it]?.extractorSchemaVersion }
+            return if (work === WorkMeter.NONE) {
+                GraphFingerprint.digest(GraphFingerprint.canonical(rootIds, nodes, edges, extractor))
+            } else {
+                GraphFingerprint.digest(rootIds, nodes, edges, extractor, work)
+            }
         }
     }
 

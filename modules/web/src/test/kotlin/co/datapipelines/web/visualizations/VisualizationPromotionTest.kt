@@ -18,8 +18,6 @@ import co.datapipelines.visualization.VisualizationReader
 import co.datapipelines.visualization.VisualizationRepository
 import co.datapipelines.visualization.VisualizationService
 import co.datapipelines.web.api.ApiException
-import co.datapipelines.web.pipelines.PromotableView
-import co.datapipelines.web.pipelines.PromotionWire
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.node.ArrayNode
 import com.fasterxml.jackson.databind.node.ObjectNode
@@ -39,8 +37,8 @@ import java.util.UUID
  * The transfer families' promotion half (the `ParameterSetPromotionTest` mould): a REAL batch entry binds through
  * the REAL transfer entry bind — the family READER, so the document bounds hold on receive as on save — a shape
  * refusal lands before any port is touched, `land` hands the bound export to the service's `import` (whose
- * `validateForImport` judges the just-landed rows inside the transaction), and the sender's entry rules are the
- * §10.3 rule plus the view's admission (refuse, never drop).
+ * `validateForImport` judges the just-landed rows inside the transaction), and the sender's step entry is the exact
+ * RELEASED version the plan sends (#523: the listing rule and the lens live in `PromotableView`, not here).
  */
 class VisualizationPromotionTest {
     private val repository = mockk<VisualizationRepository>()
@@ -170,38 +168,19 @@ class VisualizationPromotionTest {
     }
 
     @Test
-    fun `entryFor answers the current release only when it is RELEASED, newer than the target, and the view admits it`() {
-        val lens = mockk<co.datapipelines.pipeline.ReadLens>()
-        val view = mockk<PromotableView>()
-        every { view.visualizationsLens } returns lens
-        every { repository.findRecordByName(workspaceId, NAME) } returns record(currentVersion = 1)
-        every { repository.findVersionDetail(workspaceId, artifactId, 1) } returns detail(1, PipelineVersionStatus.RELEASED)
-        every { repository.findVersion(workspaceId, artifactId, 1) } returns releasedVersion()
-
-        // The view admits and the target holds nothing: promotable.
-        every { lens.admits(NAME) } returns true
-        promotion.entryFor(workspaceId, NAME, null, view)?.get("id")?.asText() shouldBe artifactId.toString()
-
-        // The view hides it: refused (null — the caller throws the family's 404), nothing read further.
-        every { lens.admits(NAME) } returns false
-        promotion.entryFor(workspaceId, NAME, null, view) shouldBe null
-    }
-
-    @Test
-    fun `entryForPin skips an entry the target holds at the same version and hash - the dependency skip rule`() {
-        val detail = detail(2, PipelineVersionStatus.RELEASED)
-        every { repository.findRecordByName(workspaceId, NAME) } returns record(currentVersion = 2)
-        every { repository.findVersionDetail(workspaceId, artifactId, 2) } returns detail
+    fun `entryAt answers the exact release's payload only when that version is RELEASED - #523 step entries`() {
+        val released = releasedVersion()
+        every { repository.findVersion(workspaceId, artifactId, 1) } returns released
+        every { repository.findVersion(workspaceId, artifactId, 2) } returns
+            released.copy(detail = detail(2, PipelineVersionStatus.DRAFT))
+        every { repository.findVersion(workspaceId, artifactId, 3) } returns null
 
         assertAll(
-            // Same version + same hash: OMITTED (the §10.4 idempotent re-push), and the version body is not read.
-            { promotion.entryForPin(workspaceId, NAME, 2, PromotionWire.Entry(NAME, 2, detail.bodyHash)) shouldBe null },
-            // Same version, different hash: SENT — the landing refuses it if it truly conflicts (§9.2).
-            {
-                every { repository.findVersion(workspaceId, artifactId, 2) } returns releasedVersion()
-                val sent = promotion.entryForPin(workspaceId, NAME, 2, PromotionWire.Entry(NAME, 2, "different"))
-                (sent != null) shouldBe true
-            },
+            { promotion.entryAt(workspaceId, artifactId, 1)?.get("id")?.asText() shouldBe artifactId.toString() },
+            { promotion.entryAt(workspaceId, artifactId, 1)?.get("body_hash")?.asText() shouldBe "hash-v1" },
+            // A DRAFT at that number, or no row at all: nothing to send (the payload builder reports the race).
+            { promotion.entryAt(workspaceId, artifactId, 2) shouldBe null },
+            { promotion.entryAt(workspaceId, artifactId, 3) shouldBe null },
         )
     }
 

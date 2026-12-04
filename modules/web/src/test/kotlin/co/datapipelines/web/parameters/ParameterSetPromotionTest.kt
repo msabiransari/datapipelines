@@ -7,6 +7,7 @@ import co.datapipelines.parameters.ParameterSetReader
 import co.datapipelines.parameters.ParameterSetRecord
 import co.datapipelines.parameters.ParameterSetRepository
 import co.datapipelines.parameters.ParameterSetService
+import co.datapipelines.parameters.ParameterSetVersion
 import co.datapipelines.parameters.ParameterSetVersionDetail
 import co.datapipelines.pipeline.PipelineVersionStatus
 import co.datapipelines.web.api.ApiException
@@ -204,6 +205,55 @@ class ParameterSetPromotionTest {
             { refusal.details["reason"] shouldBe "wrong_type" },
             { verify { receiveValidation wasNot Called } },
         )
+    }
+
+    /**
+     * #523 — the sender's step entry: `entryAt` answers the set's payload at the EXACT number the plan sends — the body of
+     * that version with `version`, `body_hash` and `released_at` — and only when that number is RELEASED. A DRAFT at that
+     * number, a number with no row, and an id with no record each answer null (the payload reader reports the race).
+     */
+    @Test
+    fun `entryAt answers the exact release's payload only when that version is RELEASED`() {
+        val draftDetail = detail.copy(version = 2, status = PipelineVersionStatus.DRAFT, releasedAt = null)
+        every { repository.findRecord(workspaceId, setId) } returns record
+        every { repository.findVersionDetail(workspaceId, setId, 1) } returns detail
+        every { repository.findVersion(workspaceId, setId, 1) } returns ParameterSetVersion(record, detail, document.body)
+        every { repository.findVersionDetail(workspaceId, setId, 2) } returns draftDetail
+        every { repository.findVersion(workspaceId, setId, 2) } returns ParameterSetVersion(record, draftDetail, document.body)
+        every { repository.findVersionDetail(workspaceId, setId, 3) } returns null
+        val unknown = UUID.randomUUID()
+        every { repository.findRecord(workspaceId, unknown) } returns null
+
+        val sent = promotion.entryAt(workspaceId, setId, 1)
+
+        assertAll(
+            { sent?.path("id")?.asText() shouldBe setId.toString() },
+            { sent?.path("name")?.asText() shouldBe SET_NAME },
+            { sent?.path("version")?.asInt() shouldBe 1 },
+            { sent?.path("body_hash")?.asText() shouldBe BODY_HASH },
+            { sent?.path("released_at")?.asText() shouldBe now.toString() },
+            // The entry the sender builds is the entry the receiver binds: the round trip holds the same release.
+            { sent?.let { promotion.bind(it).version } shouldBe 1 },
+            { promotion.entryAt(workspaceId, setId, 2) shouldBe null },
+            { promotion.entryAt(workspaceId, setId, 3) shouldBe null },
+            { promotion.entryAt(workspaceId, unknown, 1) shouldBe null },
+        )
+    }
+
+    /**
+     * #523 (§D point 3) — a step carries one family, so a set step's validation has no template payload to overlay: the
+     * receive validation is handed the bound entries and an EMPTY template list, and judges the pins against the
+     * receiver's own registry.
+     */
+    @Test
+    fun `validateBound hands the bound entries with no template payload to the receive validation`() {
+        val bound = promotion.bind(entry())
+        val validated = ParameterSetPromotion.Validated(bound, bound.body)
+        every { receiveValidation.validate(workspaceId, emptyList(), listOf(bound)) } returns listOf(validated)
+
+        promotion.validateBound(listOf(bound), workspaceId) shouldBe listOf(validated)
+
+        verify(exactly = 1) { receiveValidation.validate(workspaceId, emptyList(), listOf(bound)) }
     }
 
     private companion object {

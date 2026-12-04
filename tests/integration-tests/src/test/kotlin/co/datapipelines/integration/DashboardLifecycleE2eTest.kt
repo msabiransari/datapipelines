@@ -17,6 +17,7 @@ import org.junit.jupiter.api.Order
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
 import org.junit.jupiter.api.TestMethodOrder
+import org.junit.jupiter.api.assertAll
 import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.test.web.server.LocalServerPort
 import org.springframework.test.annotation.DirtiesContext
@@ -135,27 +136,34 @@ class DashboardLifecycleE2eTest {
 
     @Test
     @Order(6)
-    fun `the promoter sees the dashboard her pipelines admit - the hidden one and its visualization are absent`() {
-        val listing = get("/api/v1/dashboards", PROMOTER_SESSION).jsonPath()
-        withClue("non-vacuity: the promoter's page must carry her visible dashboard before the total is judged") {
-            listing.getList<String>("data.items.name") shouldContainExactly listOf("$ROOT/boards/shown")
-        }
-        listing.getInt("data.pagination.total") shouldBe 1
-        get("/api/v1/dashboards/$SHOWN_DASHBOARD", PROMOTER_SESSION).statusCode shouldBe 200
-        get("/api/v1/visualizations/$SHOWN_VISUALIZATION", PROMOTER_SESSION).statusCode shouldBe 200
-
-        val hidden = get("/api/v1/dashboards/$HIDDEN_DASHBOARD", PROMOTER_SESSION)
-        val absent = get("/api/v1/dashboards/${UUID.randomUUID()}", PROMOTER_SESSION)
-        refused(hidden, 404) shouldBe "dashboard.not_found"
-        refused(absent, 404) shouldBe "dashboard.not_found"
-        withClue("a hidden dashboard answers exactly as an absent one - nothing but the id differs") {
-            hidden.asString().contains("$ROOT/boards/hidden") shouldBe false
-        }
-        refused(get("/api/v1/visualizations/$HIDDEN_VISUALIZATION", PROMOTER_SESSION), 404) shouldBe "visualization.not_found"
-        get("/api/v1/visualizations", PROMOTER_SESSION).jsonPath().getList<String>("data.items.name") shouldContainExactly
-            listOf("$ROOT/charts/shown")
-        // A draft dashboard is never in a promoter's view — the authoring walk's `revenue` is absent too.
-        refused(get("/api/v1/dashboards/$dashboardId", PROMOTER_SESSION), 404) shouldBe "dashboard.not_found"
+    fun `the promoter sees the dashboard the target lacks - the one the target stores and its visualization are absent`() {
+        assertAll(
+            {
+                val listing = get("/api/v1/dashboards", PROMOTER_SESSION).jsonPath()
+                withClue("non-vacuity: the promoter's page must carry her visible dashboard before the total is judged") {
+                    listing.getList<String>("data.items.name") shouldContainExactly listOf("$ROOT/boards/shown")
+                }
+                listing.getInt("data.pagination.total") shouldBe 1
+                get("/api/v1/dashboards/$SHOWN_DASHBOARD", PROMOTER_SESSION).statusCode shouldBe 200
+                get("/api/v1/visualizations/$SHOWN_VISUALIZATION", PROMOTER_SESSION).statusCode shouldBe 200
+            },
+            {
+                val hidden = get("/api/v1/dashboards/$HIDDEN_DASHBOARD", PROMOTER_SESSION)
+                val absent = get("/api/v1/dashboards/${UUID.randomUUID()}", PROMOTER_SESSION)
+                refused(hidden, 404) shouldBe "dashboard.not_found"
+                refused(absent, 404) shouldBe "dashboard.not_found"
+                withClue("a hidden dashboard answers exactly as an absent one - nothing but the id differs") {
+                    hidden.asString().contains("$ROOT/boards/hidden") shouldBe false
+                }
+            },
+            {
+                refused(get("/api/v1/visualizations/$HIDDEN_VISUALIZATION", PROMOTER_SESSION), 404) shouldBe "visualization.not_found"
+                get("/api/v1/visualizations", PROMOTER_SESSION).jsonPath().getList<String>("data.items.name") shouldContainExactly
+                    listOf("$ROOT/charts/shown")
+                // A draft dashboard is never in a promoter's view — the authoring walk's `revenue` is absent too.
+                refused(get("/api/v1/dashboards/$dashboardId", PROMOTER_SESSION), 404) shouldBe "dashboard.not_found"
+            },
+        )
     }
 
     @Test
@@ -467,17 +475,39 @@ class DashboardLifecycleE2eTest {
         private val redis get() = SharedE2e.redis
         private val oidc = OidcDiscoveryStub()
 
-        /** The stub higher environment: it already serves the HIDDEN pipeline at its released hash. */
+        /**
+         * The stub higher environment: it already serves the HIDDEN pipeline at its released hash, and stores the hidden
+         * dashboard and the hidden chart at the version and hash their seeds write. A level-1 inventory (#523): each of the
+         * three is hidden by its OWN `stored_releases` row (N = T), whatever the others' rows say; the shown ones have none.
+         */
         private val stub: HttpServer by lazy {
             HttpServer
                 .create(InetSocketAddress("127.0.0.1", 0), 0)
                 .also { server ->
                     server.createContext("/api/v1/promotion/inventory") { exchange ->
                         val body =
-                            """{"schema_version":1,"correlation_id":"stub","data":{"deployment":"uat",""" +
-                                """"authoring_enabled":false,"workspace":"$WORKSPACE","templates":[],"datasources":[],""" +
-                                """"parameter_sets":[],"pipelines":[""" +
-                                """{"name":"$HIDDEN_PIPELINE","current_version":1,"body_hash":"$HIDDEN_HASH"}]}}"""
+                            PromotionStubInventory.document(
+                                WORKSPACE,
+                                """"templates":[],"datasources":[],"parameter_sets":[],"pipelines":[""" +
+                                    """{"name":"$HIDDEN_PIPELINE","current_version":1,"body_hash":"$HIDDEN_HASH"}]""",
+                                listOf(
+                                    PromotionStubInventory.Row("pipeline", HIDDEN_PIPELINE_ID, HIDDEN_PIPELINE, 1, HIDDEN_HASH),
+                                    PromotionStubInventory.Row(
+                                        "visualization",
+                                        HIDDEN_VISUALIZATION,
+                                        "$ROOT/charts/hidden",
+                                        1,
+                                        "seeded-$HIDDEN_VISUALIZATION",
+                                    ),
+                                    PromotionStubInventory.Row(
+                                        "dashboard",
+                                        HIDDEN_DASHBOARD,
+                                        "$ROOT/boards/hidden",
+                                        1,
+                                        "seeded-$HIDDEN_DASHBOARD",
+                                    ),
+                                ),
+                            )
                         val bytes = body.toByteArray(Charsets.UTF_8)
                         exchange.responseHeaders.add("Content-Type", "application/json")
                         exchange.sendResponseHeaders(200, bytes.size.toLong())

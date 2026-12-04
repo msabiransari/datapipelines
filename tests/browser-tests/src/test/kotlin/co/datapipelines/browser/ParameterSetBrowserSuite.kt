@@ -195,10 +195,15 @@ abstract class ParameterSetBrowserSuite : DashboardBrowserSuite() {
                             ?.substringAfter("workspace=")
                             ?.let { java.net.URLDecoder.decode(it, Charsets.UTF_8) }
                             ?: ""
+                    // A level-1 inventory (#523) that stores nothing: every `stored_releases` arm empty.
                     val body =
-                        """{"schema_version":1,"correlation_id":"00000000-0000-0000-0000-000000000000","data":{""" +
-                            """"deployment":"p374-lower","authoring_enabled":true,"workspace":"$workspace",""" +
-                            """"pipelines":[],"templates":[],"datasources":[],"parameter_sets":[]}}"""
+                        PromotionStubInventory.document(
+                            workspace,
+                            """"pipelines":[],"templates":[],"datasources":[],"parameter_sets":[]""",
+                            emptyList(),
+                            deployment = "p374-lower",
+                            authoringEnabled = true,
+                        )
                     val bytes = body.toByteArray(Charsets.UTF_8)
                     exchange.responseHeaders.add("Content-Type", "application/json")
                     exchange.sendResponseHeaders(200, bytes.size.toLong())
