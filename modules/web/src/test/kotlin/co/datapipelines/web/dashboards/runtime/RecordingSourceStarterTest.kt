@@ -121,6 +121,28 @@ class RecordingSourceStarterTest {
     }
 
     @Test
+    fun `#1124 - a source that receives the end user's id runs in the bounded form, a source that does not keeps its diagnostics`() {
+        runTest {
+            every { pipeline.parameters } returns
+                mapOf(
+                    co.datapipelines.pipeline.EndUserParameter.NAME to
+                        co.datapipelines.pipeline.Parameter(type = co.datapipelines.typesystem.LogicalType.STRING, required = true),
+                )
+            val seen = mutableListOf<ExecuteRequest>()
+            coEvery { runner.run(any(), workspace, ExecutionTrigger.DASHBOARD, any(), any()) } coAnswers {
+                seen += firstArg<ExecuteRequest>()
+                result()
+            }
+            val id = com.fasterxml.jackson.databind.node.TextNode("alice")
+            val receiving = launch(mapOf(co.datapipelines.pipeline.EndUserParameter.NAME to id))
+            starter.run(receiving) {} shouldBe SourceOutcome.Succeeded(executionId)
+            every { pipeline.parameters } returns emptyMap()
+            starter.run(launch()) {} shouldBe SourceOutcome.Succeeded(executionId)
+            seen.map { it.boundedDiagnosticsRequired to it.boundedDiagnostics } shouldBe listOf(true to true, false to false)
+        }
+    }
+
+    @Test
     fun `#463 - a draft preview sends a read-only request too`() {
         runTest {
             every { pipelines.findVersionDetail(any(), any(), any()) } returns
