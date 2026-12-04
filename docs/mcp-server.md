@@ -1,6 +1,6 @@
 # MCP Server Specification
 
-**Status:** v1.100 (frozen contract — additive-only changes after this point)
+**Status:** v1.101 (frozen contract — additive-only changes after this point)
 **Owner:** datapipelines.co core
 **Depends on:** [Type System spec](type-system.md), [Pipeline Contract spec](pipeline-contract.md), [REST API spec](rest-api.md), [Auth spec](auth.md), [Templates spec](templates.md)
 **Last updated:** 2026-12-02
@@ -1056,7 +1056,7 @@ The published endpoints of the key's pinned workspace.
 ```json
 {
   "name": "endpoints_list",
-  "description": "List the published endpoints of the key's workspace: path, pipeline name, timeout, whether it is enabled, and the path variables it binds. A disabled endpoint answers 404 exactly like an unpublished one, so this listing is the only way to see that it exists. A promoter's key lists only the endpoints of pipelines it can see (the promoter lens: released, newer than the promotion target's). Legacy rows (#274) are listed last with \"legacy\": true and their \"reason\": a stored path saved before the current grammar that is retired — never served, never a conflict partner; endpoints_delete removes one.",
+  "description": "List the published endpoints of the key's workspace: path, pipeline name, timeout, whether it is enabled, and the path variables it binds. A disabled endpoint answers 404 exactly like an unpublished one, so this listing is the only way to see that it exists. A promoter's key sees only the APIs whose current version is released and that have a released version newer than the newest one the promotion target stores. Legacy rows (#274) are listed last with \"legacy\": true and their \"reason\": a stored path saved before the current grammar that is retired — never served, never a conflict partner; endpoints_delete removes one.",
   "inputSchema": {
     "type": "object",
     "additionalProperties": false,
@@ -1074,7 +1074,7 @@ One published endpoint, by its path PATTERN and method (absent meaning `GET`, th
 ```json
 {
   "name": "endpoints_get",
-  "description": "One published endpoint by its path (the pattern, not a request URL — '/finance/v1/revenue/{region}') and method (absent meaning GET, the pre-#1037 shape). A GET and a POST at one pattern are two routes, each with its own versions. For a promoter's key an endpoint over a pipeline it cannot see resolves as not-found.",
+  "description": "One published endpoint by its path (the pattern, not a request URL — '/finance/v1/revenue/{region}') and method (absent meaning GET, the pre-#1037 shape). A GET and a POST at one pattern are two routes, each with its own versions. For a promoter's key an API the promoter lens hides resolves as not-found.",
   "inputSchema": {
   "type": "object",
   "required": [
@@ -3173,6 +3173,7 @@ the audit green over the exported set.
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-04 | v1.101 | promotion-tree-walk, APIs as rows | `endpoints_list` and `endpoints_get` (§6.2.24, §6.2.25) and their tool descriptions: a promoter's key sees the APIs of R2a's rule at a level-2 target — current version released and a released version newer than the newest one the promotion target stores — by the API's own row; an API no longer follows its pipeline's admission, and a legacy row is not listed to a promoter. |
 | 2026-12-02 | v1.100 | 523 (#523, promotion walks the tree) | `visualizations_list` and `dashboards_list` (§6.2.50, §6.2.55) and their tool descriptions: a promoter's key sees the objects of R2a's rule — current version released and a released version newer than the newest one the promotion target stores — each family by its own row; a dashboard no longer needs its source pipelines admitted, a visualization no longer needs an admitted dashboard. |
 | 2026-11-27 | v1.99 | 1077 (#1077) | Chart configuration and mark counts include radar points. |
 | 2026-11-27 | v1.98 | 1076 (#1076) | Chart configuration includes sparkline without a title; mark counts include its non-null data points. |

@@ -1,6 +1,6 @@
 # Environments — naming them, and telling the product how careful to be
 
-**Status:** v1.7 (normative)
+**Status:** v1.8 (normative)
 **Owner:** datapipelines.co core
 **Depends on:** [Configuration](configuration.md) · [Deployment](deployment.md) · [Auth](auth.md)
 **Last updated:** 2026-12-02
@@ -266,7 +266,7 @@ The datasource-credential encryption key can come from a cloud key store instead
 
 Content is built in one environment and pushed to exactly one higher environment: a sender holds the target's URL and a pre-shared key; the receiver holds the same key and, by default under `hardened`, has authoring switched off. The label you gave each deployment is what a receiver records as the source of what it received, which is why the names chain the way your environments do. A receiver can also send: each server points at the next one as its one target, so uat receives from dev and promotes onward to prod with its own authoring off ([Versioning §10.1](versioning.md#101-policy)).
 
-**Upgrade either server first (#523).** Promotion moves one object per step, and the two servers say which level they speak: a sender of this version refuses a target that does not report `promotion_steps` before sending anything (`pipeline.promotion.steps_unsupported`, "upgrade the target"), and a target of this version refuses an older sender's whole batch (`pipeline.promotion.sender_outdated`), changing nothing. So the servers may be upgraded in either order; promotion between them resumes once both run this version. Between this version and #879 no API is promoted: each server's APIs are managed on that server.
+**Upgrade either server first (#523).** Promotion moves one object per step, and the two servers say which level they speak: a sender of this version refuses a target that does not report `promotion_steps` before sending anything (`pipeline.promotion.steps_unsupported`, "upgrade the target"), and a target of this version refuses an older sender's whole batch (`pipeline.promotion.sender_outdated`), changing nothing. So the servers may be upgraded in either order; promotion between them resumes once both run this version. An API is promoted only to a target that reports promotion level 2, as its own row with the same version numbers; against a level-1 target no API is listed.
 
 The credential is a **server key, not a user**: no account, no scope, no API key, and rotating it is "set the new value on both, restart both". [Deployment §6.3A](deployment.md#63a-promotion-a-receiver-deployment-055) is the receiver's configuration, and [Versioning §10](versioning.md#10-promotion-ui-driven-separate-use-case) is what promotion moves and what it refuses.
 
@@ -347,6 +347,7 @@ To evaluate the product instead, on a laptop, the whole thing is one line — `.
 
 | Date | Version | Change |
 |---|---|---|
+| 2026-12-04 | v1.8 | §7: an API is promoted only to a level-2 target, as its own row with the same version numbers; against a level-1 target no API is listed. |
 | 2026-12-02 | v1.7 | §7 (#523): the two servers may be upgraded in either order — a new sender refuses an older target before the first push (`steps_unsupported`), a new target refuses an older sender whole (`sender_outdated`); no API is promoted until #879. |
 | 2026-12-01 | v1.6 | §7 (#1152): a receiver can also send — a chain is each server pointing at the next as its one target; links versioning §10.1. |
 | 2026-11-10 | v1.5 | §2 (#786, record R3 — owner ruling 2026-11-05): `hardened` with authoring enabled is now a **refusal** at boot, not a supported override; the "Turning a hardened deployment into an authoring one" subsection is replaced by "A hardened deployment does not author". |

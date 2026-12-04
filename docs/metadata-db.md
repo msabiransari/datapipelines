@@ -1,6 +1,6 @@
 # Metadata Database Schema Specification
 
-**Status:** v1.77 (frozen — Flyway V1 migration source of truth; **sole DDL authority**, D4)
+**Status:** v1.78 (frozen — Flyway V1 migration source of truth; **sole DDL authority**, D4)
 **Owner:** datapipelines.co core
 **Depends on:** all specs (this is the physical schema for every logical model)
 **Last updated:** 2026-12-02
@@ -2718,7 +2718,7 @@ table and the test's expected-table list in the same commit.
 | `pipeline_executions` | derived | Execution | — | `execution_id` | Produced by running; each environment's history is its own (versioning §9.3: "its own history references its own numbers") |
 | `execution_events` | derived | Event | — | `(execution_id, event_id)` | The durable SSE trail of local executions |
 | `audit_log` | derived | AuditEvent | — | — | Records local activity; not authored, not transferable |
-| `published_endpoint_versions` | promotable | PublishedEndpoint | `version` (per API) | `(path_pattern, version)` | An API version is authored content (#786). Until follow-up #879 carries exact versions on the wire, promotion keeps today's by-path transfer: the receiver's import creates an absent API's v1 pinned to the TARGET pipeline's CURRENT, never a transmitted version or hash |
+| `published_endpoint_versions` | promotable | PublishedEndpoint | `version` (per API) | `(path_pattern, version)` | An API version is authored content (#786). Numbered by the SOURCE: a promotion step stores each release under the sender's number with the sender's hash and exact pin, so the numbers are equal on every server (promotion-tree-walk, level 2) |
 | `published_endpoints` | promotable | PublishedEndpoint | — (follows the pipeline it publishes) | `path_pattern` | The URL contract is authored, and an endpoint that exists in dev and not in prod is the whole point of promoting it. The row references its pipeline by NAME in the batch, like everything promoted; `workspace_id`, `created_by` and the timestamps are resolved locally on the target |
 | `published_mutation_reservations` | derived | Execution | — | `execution_id` | Produced by admitting a published mutation in THIS environment: its replay reservation and its run's origin, keyed under this deployment's secret; never authored, never promoted |
 | `execution_capture_sessions` | derived | ExecutionCapture | — | — | An administrator's capture windows on THIS deployment's route entities (§4.62): operational diagnosis of local traffic, never authored, never promoted — a promoted route arrives with capture off |
@@ -3242,6 +3242,7 @@ Three pieces of execution state that a reader might reasonably expect to find he
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-04 | v1.78 | promotion-tree-walk, APIs as rows | The promotability table's `published_endpoint_versions` row: numbered by the source, equal on every server. No DDL change. |
 | 2026-12-02 | v1.77 | 1153 (#1153, promotion keys leave the wire) | No DDL change. §5A: `endpoint_key_bindings` and `dashboard_key_bindings` become **environment-local** (were promotable by key name); §4.14: promotion neither reads nor writes a binding row (promotion-tree-walk D5). |
 | 2026-11-23 | v1.76 | V69 (#1111, authoring namespace key) | **V69 — `endpoint_key_bindings.allow_namespace_writes`** (`BOOLEAN NOT NULL DEFAULT FALSE`, the default the backfill) and **`chk_endpoint_key_bindings_namespace_writes`** (`TRUE` on GET rows only). **§4.14**: the column's meaning and writers, the read-only inventory of opt-ins, the rule that a row whose key belongs to another workspace is ignored, with its count-only preflight and transaction-scoped cleanup. **§5A**: the marker never travels. **§7.8** the rollback. |
 | 2026-11-22 | v1.75 | V68 (#1043, runtime capture) | **V68 — runtime capture of published mutations.** New **§4.62 `execution_capture_sessions`** (administrator windows; one open per route entity and method by a partial unique index; deadline stored at start; stop by window id), **§4.63 `execution_capture_values`** (a captured run's private declared outputs or omission markers, outside the business transaction, bounded by the run's byte budget) and **§4.64 `execution_capture_runs`** (the closing summary the capture status derives from). **§4.61** gains `capture_session_id` / `capture_expires_at`, stamped in the reserving transaction after its `INSERT` and open-window `FOR SHARE` waits so a stop orders against admission. **§3** ERD lines, **§5** eight index rows, **§7.7** the rollback, **§8.6** the batched purge. Status line follows the changelog (was a stale v1.72). |
