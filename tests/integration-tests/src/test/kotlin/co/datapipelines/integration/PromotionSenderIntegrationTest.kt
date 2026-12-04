@@ -2555,272 +2555,272 @@ class PromotionSenderIntegrationTest {
                 .statusCode(HTTP_CREATED)
         }
     }
-}
 
-/*
- * FROZEN — level 2, pair (c) of §A: copies of the BASE's (`c46bd9563`) `PromotionWire.Batch` and `PromotionWire.Applied`
- * with every type they hold, their annotations included, renamed with the `FrozenBase` prefix. They are what a level-1
- * receiver reads and writes; they are never edited to follow the live types (a copy that stops binding is the finding).
- * The web module's test sources are not visible here, so the copies live in this module; the receiver's group case
- * (`PromotionApiStepReceiveIntegrationTest`) reads its answer with [FrozenBaseApplied] too.
- */
+    /*
+     * FROZEN — level 2, pair (c) of §A: copies of the BASE's (`c46bd9563`) `PromotionWire.Batch` and `PromotionWire.Applied`
+     * with every type they hold, their annotations included, renamed with the `FrozenBase` prefix. They are what a level-1
+     * receiver reads and writes; they are never edited to follow the live types (a copy that stops binding is the finding).
+     * The web module's test sources are not visible here, so the copies live in this module; the receiver's group case
+     * (`PromotionApiStepReceiveIntegrationTest`) reads its answer with [FrozenBaseApplied] too.
+     */
 
-@JsonIgnoreProperties(ignoreUnknown = true)
-data class FrozenBaseBatch(
-    @field:JsonProperty("source_env") @get:JsonProperty("source_env") @param:JsonProperty("source_env")
-    val sourceEnv: String,
-    @field:JsonProperty("key_fingerprint") @get:JsonProperty("key_fingerprint") @param:JsonProperty("key_fingerprint")
-    val keyFingerprint: String,
-    @field:JsonProperty("workspace") @get:JsonProperty("workspace") @param:JsonProperty("workspace")
-    val workspace: String,
-    @field:JsonProperty("templates") @get:JsonProperty("templates") @param:JsonProperty("templates")
-    val templates: List<JsonNode> = emptyList(),
-    @field:JsonProperty("pipelines") @get:JsonProperty("pipelines") @param:JsonProperty("pipelines")
-    val pipelines: List<JsonNode> = emptyList(),
-    @field:JsonProperty("endpoints") @get:JsonProperty("endpoints") @param:JsonProperty("endpoints")
-    val endpoints: List<FrozenBaseEndpointEntry> = emptyList(),
-    @field:JsonProperty("parameter_sets") @get:JsonProperty("parameter_sets") @param:JsonProperty("parameter_sets")
-    val parameterSets: List<JsonNode> = emptyList(),
-    @field:JsonProperty("visualizations") @get:JsonProperty("visualizations") @param:JsonProperty("visualizations")
-    val visualizations: List<JsonNode> = emptyList(),
-    @field:JsonProperty("dashboards") @get:JsonProperty("dashboards") @param:JsonProperty("dashboards")
-    val dashboards: List<JsonNode> = emptyList(),
-    @field:JsonProperty("lake_references") @get:JsonProperty("lake_references") @param:JsonProperty("lake_references")
-    @field:JsonSetter(contentNulls = Nulls.FAIL)
-    @param:JsonSetter(contentNulls = Nulls.FAIL)
-    @JsonInclude(JsonInclude.Include.NON_NULL)
-    val lakeReferences: List<FrozenBaseLakeReference>? = null,
-    @field:JsonProperty("run_id") @get:JsonProperty("run_id") @param:JsonProperty("run_id")
-    @JsonInclude(JsonInclude.Include.NON_NULL)
-    val runId: String? = null,
-)
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    data class FrozenBaseBatch(
+        @field:JsonProperty("source_env") @get:JsonProperty("source_env") @param:JsonProperty("source_env")
+        val sourceEnv: String,
+        @field:JsonProperty("key_fingerprint") @get:JsonProperty("key_fingerprint") @param:JsonProperty("key_fingerprint")
+        val keyFingerprint: String,
+        @field:JsonProperty("workspace") @get:JsonProperty("workspace") @param:JsonProperty("workspace")
+        val workspace: String,
+        @field:JsonProperty("templates") @get:JsonProperty("templates") @param:JsonProperty("templates")
+        val templates: List<JsonNode> = emptyList(),
+        @field:JsonProperty("pipelines") @get:JsonProperty("pipelines") @param:JsonProperty("pipelines")
+        val pipelines: List<JsonNode> = emptyList(),
+        @field:JsonProperty("endpoints") @get:JsonProperty("endpoints") @param:JsonProperty("endpoints")
+        val endpoints: List<FrozenBaseEndpointEntry> = emptyList(),
+        @field:JsonProperty("parameter_sets") @get:JsonProperty("parameter_sets") @param:JsonProperty("parameter_sets")
+        val parameterSets: List<JsonNode> = emptyList(),
+        @field:JsonProperty("visualizations") @get:JsonProperty("visualizations") @param:JsonProperty("visualizations")
+        val visualizations: List<JsonNode> = emptyList(),
+        @field:JsonProperty("dashboards") @get:JsonProperty("dashboards") @param:JsonProperty("dashboards")
+        val dashboards: List<JsonNode> = emptyList(),
+        @field:JsonProperty("lake_references") @get:JsonProperty("lake_references") @param:JsonProperty("lake_references")
+        @field:JsonSetter(contentNulls = Nulls.FAIL)
+        @param:JsonSetter(contentNulls = Nulls.FAIL)
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        val lakeReferences: List<FrozenBaseLakeReference>? = null,
+        @field:JsonProperty("run_id") @get:JsonProperty("run_id") @param:JsonProperty("run_id")
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        val runId: String? = null,
+    )
 
-@JsonIgnoreProperties(ignoreUnknown = true)
-data class FrozenBaseLakeReference(
-    @field:JsonProperty("family") @get:JsonProperty("family") @param:JsonProperty("family")
-    val family: String,
-    @field:JsonProperty("name") @get:JsonProperty("name") @param:JsonProperty("name")
-    val name: String,
-    @field:JsonProperty("version")
-    @get:JsonProperty("version")
-    @param:JsonProperty("version", required = true)
-    @field:JsonSetter(nulls = Nulls.FAIL)
-    @param:JsonSetter(nulls = Nulls.FAIL)
-    val version: Int,
-    @field:JsonProperty("node_id") @get:JsonProperty("node_id") @param:JsonProperty("node_id")
-    @JsonInclude(JsonInclude.Include.NON_NULL)
-    val nodeId: String? = null,
-    @field:JsonProperty("selector") @get:JsonProperty("selector") @param:JsonProperty("selector")
-    @JsonInclude(JsonInclude.Include.NON_NULL)
-    val selector: String? = null,
-    @field:JsonProperty("datasource") @get:JsonProperty("datasource") @param:JsonProperty("datasource")
-    val datasource: String,
-    @field:JsonProperty("written") @get:JsonProperty("written") @param:JsonProperty("written")
-    val written: FrozenBaseLakeWrittenName,
-    @field:JsonProperty("resolved") @get:JsonProperty("resolved") @param:JsonProperty("resolved")
-    val resolved: FrozenBaseLakeIdentity,
-)
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    data class FrozenBaseLakeReference(
+        @field:JsonProperty("family") @get:JsonProperty("family") @param:JsonProperty("family")
+        val family: String,
+        @field:JsonProperty("name") @get:JsonProperty("name") @param:JsonProperty("name")
+        val name: String,
+        @field:JsonProperty("version")
+        @get:JsonProperty("version")
+        @param:JsonProperty("version", required = true)
+        @field:JsonSetter(nulls = Nulls.FAIL)
+        @param:JsonSetter(nulls = Nulls.FAIL)
+        val version: Int,
+        @field:JsonProperty("node_id") @get:JsonProperty("node_id") @param:JsonProperty("node_id")
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        val nodeId: String? = null,
+        @field:JsonProperty("selector") @get:JsonProperty("selector") @param:JsonProperty("selector")
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        val selector: String? = null,
+        @field:JsonProperty("datasource") @get:JsonProperty("datasource") @param:JsonProperty("datasource")
+        val datasource: String,
+        @field:JsonProperty("written") @get:JsonProperty("written") @param:JsonProperty("written")
+        val written: FrozenBaseLakeWrittenName,
+        @field:JsonProperty("resolved") @get:JsonProperty("resolved") @param:JsonProperty("resolved")
+        val resolved: FrozenBaseLakeIdentity,
+    )
 
-@JsonIgnoreProperties(ignoreUnknown = true)
-data class FrozenBaseLakeWrittenName(
-    @field:JsonProperty("catalog") @get:JsonProperty("catalog") @param:JsonProperty("catalog")
-    val catalog: String? = null,
-    @field:JsonProperty("schema") @get:JsonProperty("schema") @param:JsonProperty("schema")
-    val schema: String? = null,
-    @field:JsonProperty("table") @get:JsonProperty("table") @param:JsonProperty("table")
-    val table: String,
-)
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    data class FrozenBaseLakeWrittenName(
+        @field:JsonProperty("catalog") @get:JsonProperty("catalog") @param:JsonProperty("catalog")
+        val catalog: String? = null,
+        @field:JsonProperty("schema") @get:JsonProperty("schema") @param:JsonProperty("schema")
+        val schema: String? = null,
+        @field:JsonProperty("table") @get:JsonProperty("table") @param:JsonProperty("table")
+        val table: String,
+    )
 
-@JsonIgnoreProperties(ignoreUnknown = true)
-data class FrozenBaseLakeIdentity(
-    @field:JsonProperty("namespace")
-    @get:JsonProperty("namespace")
-    @param:JsonProperty("namespace")
-    @field:JsonSetter(contentNulls = Nulls.FAIL)
-    @param:JsonSetter(contentNulls = Nulls.FAIL)
-    val namespace: List<String>,
-    @field:JsonProperty("table") @get:JsonProperty("table") @param:JsonProperty("table")
-    val table: String,
-)
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    data class FrozenBaseLakeIdentity(
+        @field:JsonProperty("namespace")
+        @get:JsonProperty("namespace")
+        @param:JsonProperty("namespace")
+        @field:JsonSetter(contentNulls = Nulls.FAIL)
+        @param:JsonSetter(contentNulls = Nulls.FAIL)
+        val namespace: List<String>,
+        @field:JsonProperty("table") @get:JsonProperty("table") @param:JsonProperty("table")
+        val table: String,
+    )
 
-@JsonIgnoreProperties(ignoreUnknown = true)
-data class FrozenBaseLakeWarnings(
-    @field:JsonProperty("compared") @get:JsonProperty("compared") @param:JsonProperty("compared")
-    val compared: Boolean,
-    @field:JsonProperty("total") @get:JsonProperty("total") @param:JsonProperty("total")
-    val total: Int = 0,
-    @field:JsonProperty("rows") @get:JsonProperty("rows") @param:JsonProperty("rows")
-    @field:JsonSetter(contentNulls = Nulls.FAIL)
-    @param:JsonSetter(contentNulls = Nulls.FAIL)
-    val rows: List<FrozenBaseLakeWarning> = emptyList(),
-)
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    data class FrozenBaseLakeWarnings(
+        @field:JsonProperty("compared") @get:JsonProperty("compared") @param:JsonProperty("compared")
+        val compared: Boolean,
+        @field:JsonProperty("total") @get:JsonProperty("total") @param:JsonProperty("total")
+        val total: Int = 0,
+        @field:JsonProperty("rows") @get:JsonProperty("rows") @param:JsonProperty("rows")
+        @field:JsonSetter(contentNulls = Nulls.FAIL)
+        @param:JsonSetter(contentNulls = Nulls.FAIL)
+        val rows: List<FrozenBaseLakeWarning> = emptyList(),
+    )
 
-@JsonIgnoreProperties(ignoreUnknown = true)
-data class FrozenBaseLakeWarning(
-    @field:JsonProperty("family") @get:JsonProperty("family") @param:JsonProperty("family")
-    val family: String,
-    @field:JsonProperty("name") @get:JsonProperty("name") @param:JsonProperty("name")
-    val name: String,
-    @field:JsonProperty("version") @get:JsonProperty("version") @param:JsonProperty("version")
-    val version: Int,
-    @field:JsonProperty("node_id") @get:JsonProperty("node_id") @param:JsonProperty("node_id")
-    @JsonInclude(JsonInclude.Include.NON_NULL)
-    val nodeId: String? = null,
-    @field:JsonProperty("selector") @get:JsonProperty("selector") @param:JsonProperty("selector")
-    @JsonInclude(JsonInclude.Include.NON_NULL)
-    val selector: String? = null,
-    @field:JsonProperty("datasource") @get:JsonProperty("datasource") @param:JsonProperty("datasource")
-    val datasource: String,
-    @field:JsonProperty("written") @get:JsonProperty("written") @param:JsonProperty("written")
-    val written: FrozenBaseLakeWrittenName,
-    @field:JsonProperty("sender") @get:JsonProperty("sender") @param:JsonProperty("sender")
-    val sender: FrozenBaseLakeIdentity,
-    @field:JsonProperty("target") @get:JsonProperty("target") @param:JsonProperty("target")
-    val target: FrozenBaseLakeIdentity,
-)
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    data class FrozenBaseLakeWarning(
+        @field:JsonProperty("family") @get:JsonProperty("family") @param:JsonProperty("family")
+        val family: String,
+        @field:JsonProperty("name") @get:JsonProperty("name") @param:JsonProperty("name")
+        val name: String,
+        @field:JsonProperty("version") @get:JsonProperty("version") @param:JsonProperty("version")
+        val version: Int,
+        @field:JsonProperty("node_id") @get:JsonProperty("node_id") @param:JsonProperty("node_id")
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        val nodeId: String? = null,
+        @field:JsonProperty("selector") @get:JsonProperty("selector") @param:JsonProperty("selector")
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        val selector: String? = null,
+        @field:JsonProperty("datasource") @get:JsonProperty("datasource") @param:JsonProperty("datasource")
+        val datasource: String,
+        @field:JsonProperty("written") @get:JsonProperty("written") @param:JsonProperty("written")
+        val written: FrozenBaseLakeWrittenName,
+        @field:JsonProperty("sender") @get:JsonProperty("sender") @param:JsonProperty("sender")
+        val sender: FrozenBaseLakeIdentity,
+        @field:JsonProperty("target") @get:JsonProperty("target") @param:JsonProperty("target")
+        val target: FrozenBaseLakeIdentity,
+    )
 
-@JsonIgnoreProperties(ignoreUnknown = true)
-data class FrozenBaseEndpointEntry(
-    @field:JsonProperty("path") @get:JsonProperty("path") @param:JsonProperty("path")
-    val path: String,
-    @field:JsonProperty("pipeline") @get:JsonProperty("pipeline") @param:JsonProperty("pipeline")
-    val pipeline: String,
-    @field:JsonProperty("timeout_seconds") @get:JsonProperty("timeout_seconds") @param:JsonProperty("timeout_seconds")
-    val timeoutSeconds: Int? = null,
-    @field:JsonProperty("description") @get:JsonProperty("description") @param:JsonProperty("description")
-    val description: String = "",
-    @field:JsonProperty("method") @get:JsonProperty("method") @param:JsonProperty("method")
-    @JsonInclude(JsonInclude.Include.NON_NULL)
-    val method: String? = null,
-    @field:JsonProperty("pipeline_version") @get:JsonProperty("pipeline_version") @param:JsonProperty("pipeline_version")
-    @JsonInclude(JsonInclude.Include.NON_NULL)
-    val pipelineVersion: Int? = null,
-    @field:JsonProperty("pipeline_body_hash")
-    @get:JsonProperty("pipeline_body_hash")
-    @param:JsonProperty("pipeline_body_hash")
-    @JsonInclude(JsonInclude.Include.NON_NULL)
-    val pipelineBodyHash: String? = null,
-    @field:JsonProperty("request_body") @get:JsonProperty("request_body") @param:JsonProperty("request_body")
-    @JsonInclude(JsonInclude.Include.NON_NULL)
-    val requestBody: String? = null,
-)
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    data class FrozenBaseEndpointEntry(
+        @field:JsonProperty("path") @get:JsonProperty("path") @param:JsonProperty("path")
+        val path: String,
+        @field:JsonProperty("pipeline") @get:JsonProperty("pipeline") @param:JsonProperty("pipeline")
+        val pipeline: String,
+        @field:JsonProperty("timeout_seconds") @get:JsonProperty("timeout_seconds") @param:JsonProperty("timeout_seconds")
+        val timeoutSeconds: Int? = null,
+        @field:JsonProperty("description") @get:JsonProperty("description") @param:JsonProperty("description")
+        val description: String = "",
+        @field:JsonProperty("method") @get:JsonProperty("method") @param:JsonProperty("method")
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        val method: String? = null,
+        @field:JsonProperty("pipeline_version") @get:JsonProperty("pipeline_version") @param:JsonProperty("pipeline_version")
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        val pipelineVersion: Int? = null,
+        @field:JsonProperty("pipeline_body_hash")
+        @get:JsonProperty("pipeline_body_hash")
+        @param:JsonProperty("pipeline_body_hash")
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        val pipelineBodyHash: String? = null,
+        @field:JsonProperty("request_body") @get:JsonProperty("request_body") @param:JsonProperty("request_body")
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        val requestBody: String? = null,
+    )
 
-@JsonIgnoreProperties(ignoreUnknown = true)
-data class FrozenBaseApplied(
-    @field:JsonProperty("workspace") @get:JsonProperty("workspace") @param:JsonProperty("workspace")
-    val workspace: String,
-    @field:JsonProperty("source_env") @get:JsonProperty("source_env") @param:JsonProperty("source_env")
-    val sourceEnv: String,
-    @field:JsonProperty("templates") @get:JsonProperty("templates") @param:JsonProperty("templates")
-    val templates: Int,
-    @field:JsonProperty("pipelines") @get:JsonProperty("pipelines") @param:JsonProperty("pipelines")
-    val pipelines: Int,
-    @field:JsonProperty("endpoints") @get:JsonProperty("endpoints") @param:JsonProperty("endpoints")
-    val endpoints: Int = 0,
-    @field:JsonProperty("parameter_sets") @get:JsonProperty("parameter_sets") @param:JsonProperty("parameter_sets")
-    val parameterSets: Int = 0,
-    @field:JsonProperty("visualizations") @get:JsonProperty("visualizations") @param:JsonProperty("visualizations")
-    val visualizations: Int = 0,
-    @field:JsonProperty("dashboards") @get:JsonProperty("dashboards") @param:JsonProperty("dashboards")
-    val dashboards: Int = 0,
-    @field:JsonProperty("lake_warnings") @get:JsonProperty("lake_warnings") @param:JsonProperty("lake_warnings")
-    @JsonInclude(JsonInclude.Include.NON_NULL)
-    val lakeWarnings: FrozenBaseLakeWarnings? = null,
-    @field:JsonProperty("objects") @get:JsonProperty("objects") @param:JsonProperty("objects")
-    @JsonInclude(JsonInclude.Include.NON_NULL)
-    val objects: List<FrozenBaseAppliedObject>? = null,
-)
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    data class FrozenBaseApplied(
+        @field:JsonProperty("workspace") @get:JsonProperty("workspace") @param:JsonProperty("workspace")
+        val workspace: String,
+        @field:JsonProperty("source_env") @get:JsonProperty("source_env") @param:JsonProperty("source_env")
+        val sourceEnv: String,
+        @field:JsonProperty("templates") @get:JsonProperty("templates") @param:JsonProperty("templates")
+        val templates: Int,
+        @field:JsonProperty("pipelines") @get:JsonProperty("pipelines") @param:JsonProperty("pipelines")
+        val pipelines: Int,
+        @field:JsonProperty("endpoints") @get:JsonProperty("endpoints") @param:JsonProperty("endpoints")
+        val endpoints: Int = 0,
+        @field:JsonProperty("parameter_sets") @get:JsonProperty("parameter_sets") @param:JsonProperty("parameter_sets")
+        val parameterSets: Int = 0,
+        @field:JsonProperty("visualizations") @get:JsonProperty("visualizations") @param:JsonProperty("visualizations")
+        val visualizations: Int = 0,
+        @field:JsonProperty("dashboards") @get:JsonProperty("dashboards") @param:JsonProperty("dashboards")
+        val dashboards: Int = 0,
+        @field:JsonProperty("lake_warnings") @get:JsonProperty("lake_warnings") @param:JsonProperty("lake_warnings")
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        val lakeWarnings: FrozenBaseLakeWarnings? = null,
+        @field:JsonProperty("objects") @get:JsonProperty("objects") @param:JsonProperty("objects")
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        val objects: List<FrozenBaseAppliedObject>? = null,
+    )
 
-@JsonIgnoreProperties(ignoreUnknown = true)
-data class FrozenBaseAppliedObject(
-    @field:JsonProperty("family") @get:JsonProperty("family") @param:JsonProperty("family")
-    val family: String,
-    @field:JsonProperty("id") @get:JsonProperty("id") @param:JsonProperty("id")
-    val id: String,
-    @field:JsonProperty("object_created") @get:JsonProperty("object_created") @param:JsonProperty("object_created")
-    val objectCreated: Boolean,
-    @field:JsonProperty("serving_version") @get:JsonProperty("serving_version") @param:JsonProperty("serving_version")
-    @JsonInclude(JsonInclude.Include.ALWAYS)
-    val servingVersion: Int?,
-    @field:JsonProperty("outcomes") @get:JsonProperty("outcomes") @param:JsonProperty("outcomes")
-    val outcomes: List<FrozenBaseAppliedOutcome>,
-)
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    data class FrozenBaseAppliedObject(
+        @field:JsonProperty("family") @get:JsonProperty("family") @param:JsonProperty("family")
+        val family: String,
+        @field:JsonProperty("id") @get:JsonProperty("id") @param:JsonProperty("id")
+        val id: String,
+        @field:JsonProperty("object_created") @get:JsonProperty("object_created") @param:JsonProperty("object_created")
+        val objectCreated: Boolean,
+        @field:JsonProperty("serving_version") @get:JsonProperty("serving_version") @param:JsonProperty("serving_version")
+        @JsonInclude(JsonInclude.Include.ALWAYS)
+        val servingVersion: Int?,
+        @field:JsonProperty("outcomes") @get:JsonProperty("outcomes") @param:JsonProperty("outcomes")
+        val outcomes: List<FrozenBaseAppliedOutcome>,
+    )
 
-@JsonIgnoreProperties(ignoreUnknown = true)
-data class FrozenBaseAppliedOutcome(
-    @field:JsonProperty("version") @get:JsonProperty("version") @param:JsonProperty("version")
-    val version: Int,
-    @field:JsonProperty("outcome") @get:JsonProperty("outcome") @param:JsonProperty("outcome")
-    val outcome: String,
-)
-
-/**
- * The predecessor at the push, for pair (c): [bind] reads a body with the base's `Batch` through the product's own strict
- * binder (`StrictRequestBodies.bind`, reached by reflection: this module may name only `app`); [applied] builds the
- * base's answer from what was received and nothing typed; [write] writes it as a level-1 receiver does; [readApplied]
- * reads an answer's bytes as a level-1 sender does.
- */
-object FrozenBase {
-    private const val BINDER = "co.datapipelines.web.requestlimits.StrictRequestBodies"
-    private val mapper = jacksonObjectMapper()
-
-    /** The base's arm of each family, in the wire's order, with the family word an `objects` row carries. */
-    private val ARMS =
-        listOf<Pair<String, (FrozenBaseBatch) -> List<JsonNode>>>(
-            "template" to { it.templates },
-            "parameter_set" to { it.parameterSets },
-            "pipeline" to { it.pipelines },
-            "visualization" to { it.visualizations },
-            "dashboard" to { it.dashboards },
-        )
-
-    fun bind(body: JsonNode): FrozenBaseBatch {
-        val binder = Class.forName(BINDER)
-        val instance = binder.getField("INSTANCE").get(null)
-        return try {
-            binder.getMethod("bind", JsonNode::class.java, Class::class.java).invoke(instance, body, FrozenBaseBatch::class.java)
-                as FrozenBaseBatch
-        } catch (e: InvocationTargetException) {
-            throw e.targetException
-        }
-    }
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    data class FrozenBaseAppliedOutcome(
+        @field:JsonProperty("version") @get:JsonProperty("version") @param:JsonProperty("version")
+        val version: Int,
+        @field:JsonProperty("outcome") @get:JsonProperty("outcome") @param:JsonProperty("outcome")
+        val outcome: String,
+    )
 
     /**
-     * The base's answer to [batch]: the received `workspace` and `source_env`; the count of each arm; `lake_warnings` in
-     * its compared, nothing-differs form; ONE `objects` row of the arm that holds entries — its entries' one `id`,
-     * `object_created` true, `serving_version` the last entry's `version`, one `added` outcome per entry in the order
-     * received.
+     * The predecessor at the push, for pair (c): [bind] reads a body with the base's `Batch` through the product's own strict
+     * binder (`StrictRequestBodies.bind`, reached by reflection: this module may name only `app`); [applied] builds the
+     * base's answer from what was received and nothing typed; [write] writes it as a level-1 receiver does; [readApplied]
+     * reads an answer's bytes as a level-1 sender does.
      */
-    fun applied(batch: FrozenBaseBatch): FrozenBaseApplied {
-        val (family, entries) = ARMS.map { (family, arm) -> family to arm(batch) }.single { it.second.isNotEmpty() }
-        return FrozenBaseApplied(
-            workspace = batch.workspace,
-            sourceEnv = batch.sourceEnv,
-            templates = batch.templates.size,
-            pipelines = batch.pipelines.size,
-            endpoints = batch.endpoints.size,
-            parameterSets = batch.parameterSets.size,
-            visualizations = batch.visualizations.size,
-            dashboards = batch.dashboards.size,
-            lakeWarnings = FrozenBaseLakeWarnings(compared = true, total = 0, rows = emptyList()),
-            objects =
-                listOf(
-                    FrozenBaseAppliedObject(
-                        family = family,
-                        id = entries.map { it.path("id").asText() }.distinct().single(),
-                        objectCreated = true,
-                        servingVersion = entries.last().path("version").asInt(),
-                        outcomes = entries.map { FrozenBaseAppliedOutcome(it.path("version").asInt(), "added") },
+    object FrozenBase {
+        private const val BINDER = "co.datapipelines.web.requestlimits.StrictRequestBodies"
+        private val mapper = jacksonObjectMapper()
+
+        /** The base's arm of each family, in the wire's order, with the family word an `objects` row carries. */
+        private val ARMS =
+            listOf<Pair<String, (FrozenBaseBatch) -> List<JsonNode>>>(
+                "template" to { it.templates },
+                "parameter_set" to { it.parameterSets },
+                "pipeline" to { it.pipelines },
+                "visualization" to { it.visualizations },
+                "dashboard" to { it.dashboards },
+            )
+
+        fun bind(body: JsonNode): FrozenBaseBatch {
+            val binder = Class.forName(BINDER)
+            val instance = binder.getField("INSTANCE").get(null)
+            return try {
+                binder.getMethod("bind", JsonNode::class.java, Class::class.java).invoke(instance, body, FrozenBaseBatch::class.java)
+                    as FrozenBaseBatch
+            } catch (e: InvocationTargetException) {
+                throw e.targetException
+            }
+        }
+
+        /**
+         * The base's answer to [batch]: the received `workspace` and `source_env`; the count of each arm; `lake_warnings` in
+         * its compared, nothing-differs form; ONE `objects` row of the arm that holds entries — its entries' one `id`,
+         * `object_created` true, `serving_version` the last entry's `version`, one `added` outcome per entry in the order
+         * received.
+         */
+        fun applied(batch: FrozenBaseBatch): FrozenBaseApplied {
+            val (family, entries) = ARMS.map { (family, arm) -> family to arm(batch) }.single { it.second.isNotEmpty() }
+            return FrozenBaseApplied(
+                workspace = batch.workspace,
+                sourceEnv = batch.sourceEnv,
+                templates = batch.templates.size,
+                pipelines = batch.pipelines.size,
+                endpoints = batch.endpoints.size,
+                parameterSets = batch.parameterSets.size,
+                visualizations = batch.visualizations.size,
+                dashboards = batch.dashboards.size,
+                lakeWarnings = FrozenBaseLakeWarnings(compared = true, total = 0, rows = emptyList()),
+                objects =
+                    listOf(
+                        FrozenBaseAppliedObject(
+                            family = family,
+                            id = entries.map { it.path("id").asText() }.distinct().single(),
+                            objectCreated = true,
+                            servingVersion = entries.last().path("version").asInt(),
+                            outcomes = entries.map { FrozenBaseAppliedOutcome(it.path("version").asInt(), "added") },
+                        ),
                     ),
-                ),
-        )
+            )
+        }
+
+        /** [applied] as a level-1 receiver's answer document. */
+        fun write(applied: FrozenBaseApplied): String =
+            """{"schema_version":1,"correlation_id":"frozen-base","data":${mapper.writeValueAsString(applied)}}"""
+
+        /** An answer document's `data`, read with the base's `Applied`. */
+        fun readApplied(document: String): FrozenBaseApplied =
+            mapper.treeToValue(mapper.readTree(document).path("data"), FrozenBaseApplied::class.java)
     }
-
-    /** [applied] as a level-1 receiver's answer document. */
-    fun write(applied: FrozenBaseApplied): String =
-        """{"schema_version":1,"correlation_id":"frozen-base","data":${mapper.writeValueAsString(applied)}}"""
-
-    /** An answer document's `data`, read with the base's `Applied`. */
-    fun readApplied(document: String): FrozenBaseApplied =
-        mapper.treeToValue(mapper.readTree(document).path("data"), FrozenBaseApplied::class.java)
 }

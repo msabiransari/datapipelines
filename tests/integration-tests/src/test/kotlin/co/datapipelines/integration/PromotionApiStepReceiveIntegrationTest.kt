@@ -607,9 +607,9 @@ class PromotionApiStepReceiveIntegrationTest {
      * Pair (b) of §A at this receiver: #523's group — B release 1 (no call), A release 1 calling B at 1, B release 2
      * calling A at 1 — hand-made as #523's group case makes it, in one `pipelines` arm as a level-1 sender sends it, and
      * sent through the real route. The answer's BYTES are read with the FROZEN copy of the base's `Applied` that pair (c)
-     * made in this module ([FrozenBaseApplied]): it binds; `pipelines` 3 and the five other counts 0; TWO `objects` rows
-     * in first-entry order, B's first with `serving_version` 2 and its outcomes for 1 and 2, then A's with its one; and
-     * the bytes hold neither `callable_keys` nor `bound_nodes`.
+     * made in this module ([PromotionSenderIntegrationTest.FrozenBaseApplied]): it binds; `pipelines` 3 and the five other
+     * counts 0; TWO `objects` rows in first-entry order, B's first with `serving_version` 2 and its outcomes for 1 and 2,
+     * then A's with its one; and the bytes hold neither `callable_keys` nor `bound_nodes`.
      */
     @Test
     @Order(70)
@@ -626,7 +626,7 @@ class PromotionApiStepReceiveIntegrationTest {
             }
         val (status, bytes) = pushBytes(step)
         withClue("the group lands: $bytes") { status shouldBe 200 }
-        val answer = FrozenBase.readApplied(bytes)
+        val answer = PromotionSenderIntegrationTest.FrozenBase.readApplied(bytes)
         assertSoftly {
             withClue("the six counts") {
                 listOf(
