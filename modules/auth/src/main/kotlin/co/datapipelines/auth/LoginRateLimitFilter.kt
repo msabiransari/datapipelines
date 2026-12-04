@@ -80,7 +80,9 @@ class LoginRateLimitFilter(
         val count = AtomicInteger()
     }
 
-    override fun shouldNotFilter(request: HttpServletRequest): Boolean = METERED_PREFIXES.none { request.appPath().startsWith(it) }
+    /** Reads the request path decoded once (`decodedAppPath()`), as routing does; a path that cannot be read is metered. */
+    override fun shouldNotFilter(request: HttpServletRequest): Boolean =
+        request.decodedAppPath()?.let { path -> METERED_PREFIXES.none { path.startsWith(it) } } == true
 
     override fun doFilterInternal(
         request: HttpServletRequest,
