@@ -322,6 +322,85 @@ class LakePromotionCheckTest {
         e.details["unavailable_truncated"] shouldBe true
     }
 
+    private val nested = LakeTableIdentity(listOf("a", "b"), "c")
+    private val dottedNamespace = LakeTableIdentity(listOf("a.b"), "c")
+
+    private fun refusedRows(vararg references: LakeTableReference): List<Map<String, Any?>> {
+        every { index.references(pipeline) } returns references.toList()
+        return unavailable(refusal(LakePromotionCheck(index, availability), listOf(LakePromotionCheck.Landed(pipeline, "p"))))
+    }
+
+    @Test
+    fun `two tables that print one text - the registered one first - the second is still asked and refused once (#1163 case 1)`() {
+        registered("lake", nested)
+
+        val rows = refusedRows(reference(nested), reference(dottedNamespace, ordinal = 1))
+
+        rows.size shouldBe 1
+        rows.single()["table"] shouldBe "a.b.c"
+    }
+
+    @Test
+    fun `two tables that print one text - the absent one first - the same single refusal (#1163 case 2)`() {
+        registered("lake", nested)
+
+        val rows = refusedRows(reference(dottedNamespace), reference(nested, ordinal = 1))
+
+        rows.size shouldBe 1
+        rows.single()["table"] shouldBe "a.b.c"
+    }
+
+    @Test
+    fun `one identity in two cases is one row and it is the first (#1163 case 3)`() {
+        val rows =
+            refusedRows(
+                reference(LakeTableIdentity(listOf("LK"), "Zones")),
+                reference(LakeTableIdentity(listOf("lk"), "zones"), ordinal = 1),
+            )
+
+        rows.map { it["table"] } shouldContainExactly listOf("LK.Zones")
+    }
+
+    @Test
+    fun `two absent identities that print one text are two rows (#1163 case 4)`() {
+        val rows = refusedRows(reference(nested), reference(dottedNamespace, ordinal = 1))
+
+        rows.map { it["table"] } shouldContainExactly listOf("a.b.c", "a.b.c")
+    }
+
+    @Test
+    fun `one identity at two sites is two rows (#1163 case 5)`() {
+        val rows = refusedRows(reference(zones), reference(zones, nodeId = "other", ordinal = 1))
+
+        rows.map { it["node_id"] } shouldContainExactly listOf("read", "other")
+    }
+
+    @Test
+    fun `one identity under two datasources is two rows (#1163 case 6)`() {
+        registered("lake")
+        registered("lake2")
+
+        val rows = refusedRows(reference(zones), reference(zones, datasource = "lake2", ordinal = 1))
+
+        rows.map { it["datasource"] } shouldContainExactly listOf("lake", "lake2")
+    }
+
+    @Test
+    fun `one identity in two spellings that lowercase keeps apart is one row (#1163 case 7)`() {
+        val sigma = "σ"
+        val finalSigma = "ς"
+        sigma.equals(finalSigma, ignoreCase = true) shouldBe true
+        (sigma.lowercase() == finalSigma.lowercase()) shouldBe false
+
+        val rows =
+            refusedRows(
+                reference(LakeTableIdentity(listOf("lk"), sigma)),
+                reference(LakeTableIdentity(listOf("lk"), finalSigma), ordinal = 1),
+            )
+
+        rows.map { it["table"] } shouldContainExactly listOf("lk.$sigma")
+    }
+
     @Test
     fun `via names the batch's pinning chains, outermost first`() {
         every { index.references(pipeline) } returns listOf(reference(zones))
