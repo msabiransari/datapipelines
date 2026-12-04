@@ -7,6 +7,7 @@ import co.datapipelines.logcapture.SnapshotListAppender
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.sun.net.httpserver.HttpServer
+import io.kotest.assertions.assertSoftly
 import io.kotest.assertions.withClue
 import io.kotest.matchers.collections.shouldContain
 import io.kotest.matchers.collections.shouldContainExactly
@@ -914,8 +915,147 @@ class PromoterLensSweepTest {
         fun name(leaf: String): String = "$root/$leaf$suffix"
     }
 
+    // ------------------------------------------------------------------ level 2: the API arm, by method
+
+    /**
+     * The first isolated pair (R2a at level 2): an API of its own whose only release pins a pipeline the lens HIDES and
+     * that the target does not store. A row of the API arm, so the promoter lists it, reads it by key and reads its
+     * version, as the author does. Asked of the pipeline arm instead, it would vanish.
+     */
     @Test
     @Order(9)
+    fun `an admitted API whose only release pins a hidden pipeline - listed, read by key, its version read`() {
+        ensureSeeded()
+        val id = seedApi(ISO_ADMITTED, "$P/behind", 1)
+        client.javaClass.getMethod("invalidate", String::class.java).invoke(client, WS_NAME)
+        val promoter = sessionFor(PROMOTER)
+        val key = keyFor(PROMOTER)
+        assertSoftly {
+            withClue("the pipeline it pins is one the lens hides") {
+                names(getJson("/api/v1/pipelines", promoter).path("data").path("items"), "name").contains("$P/behind") shouldBe false
+            }
+            withClue("the promoter's list holds it") {
+                names(getJson("/api/v1/endpoints", promoter).path("data"), "path") shouldContain ISO_ADMITTED
+            }
+            withClue("read by key") {
+                toolResult(tool("endpoints_get", """{"path":"$ISO_ADMITTED"}""", key)).path("path").asText() shouldBe ISO_ADMITTED
+            }
+            withClue("its released version read") {
+                names(getJson("/api/v1/endpoints/$id/versions", promoter).path("data"), "version") shouldContainExactly listOf("1")
+                call("/api/v1/endpoints/$id/versions/1", promoter).status shouldBe HTTP_OK
+            }
+            withClue("the author lists it too - the pair is not vacuous") {
+                names(getJson("/api/v1/endpoints", sessionFor(AUTHOR)).path("data"), "path") shouldContain ISO_ADMITTED
+            }
+        }
+    }
+
+    /**
+     * The second isolated pair: an API of its own that the target stores at its newest number (N = T), over a pipeline
+     * the promoter SEES. Not a row of the API arm, so the promoter's list omits it and its key and every version answer
+     * as absent; the author reads it. Asked of the pipeline arm instead, it would appear.
+     */
+    @Test
+    @Order(10)
+    fun `an API the target stores at its newest, over a pipeline the promoter sees - absent from the list, by key and for every version`() {
+        ensureSeeded()
+        val id = seedApi(ISO_STORED, "$P/newer", 3)
+        client.javaClass.getMethod("invalidate", String::class.java).invoke(client, WS_NAME)
+        val promoter = sessionFor(PROMOTER)
+        val key = keyFor(PROMOTER)
+        assertSoftly {
+            withClue("the pipeline it pins is one the promoter sees") {
+                names(getJson("/api/v1/pipelines", promoter).path("data").path("items"), "name") shouldContain "$P/newer"
+            }
+            withClue("the promoter's list omits it") {
+                names(getJson("/api/v1/endpoints", promoter).path("data"), "path").contains(ISO_STORED) shouldBe false
+            }
+            withClue("by key it is the absent path's answer") {
+                refused(tool("endpoints_get", """{"path":"$ISO_STORED"}""", key)) shouldBe true
+            }
+            withClue("every version answers 404") {
+                call("/api/v1/endpoints/$id/versions", promoter).status shouldBe HTTP_NOT_FOUND
+                call("/api/v1/endpoints/$id/versions/1", promoter).status shouldBe HTTP_NOT_FOUND
+            }
+            withClue("the author lists it - the pair is not vacuous") {
+                names(getJson("/api/v1/endpoints", sessionFor(AUTHOR)).path("data"), "path") shouldContain ISO_STORED
+            }
+        }
+    }
+
+    /**
+     * The Usage panel, on what the partial RENDERS (one route row per API, the cell `/api` + its path): an admitted
+     * pipeline that a listed API and a hidden API both pin shows the promoter the listed one alone and the author both;
+     * an admitted pipeline that ONLY a hidden API pins, with no schedule, is the promoter's empty state and the author's row.
+     */
+    @Test
+    @Order(11)
+    fun `the Usage panel - the promoter's rows are the listed APIs alone, and a pipeline only a hidden API pins is empty`() {
+        ensureSeeded()
+        seedApi(USAGE_LISTED, "$P/absent_there", 1)
+        seedApi(USAGE_HIDDEN, "$P/absent_there", 1)
+        seedApi(USAGE_ONLY_HIDDEN, "$P/pins_hidden", 1)
+        client.javaClass.getMethod("invalidate", String::class.java).invoke(client, WS_NAME)
+        val promoter = sessionFor(PROMOTER)
+        val author = sessionFor(AUTHOR)
+        val shared = call("/partials/pipelines/$PIPE_ABSENT/usage", promoter).body
+        val sharedAuthor = call("/partials/pipelines/$PIPE_ABSENT/usage", author).body
+        val only = call("/partials/pipelines/$PIPE_PINS_HIDDEN/usage", promoter).body
+        val onlyAuthor = call("/partials/pipelines/$PIPE_PINS_HIDDEN/usage", author).body
+        assertSoftly {
+            withClue("the promoter's rows of the shared pipeline: the listed API alone") {
+                usageRows(shared) shouldContainExactly listOf("/api$USAGE_LISTED")
+                shared.contains(USAGE_HIDDEN) shouldBe false
+            }
+            withClue("the author's rows of the shared pipeline: both") {
+                usageRows(sharedAuthor) shouldContainExactlyInAnyOrder listOf("/api$USAGE_LISTED", "/api$USAGE_HIDDEN")
+            }
+            withClue("the promoter's partial of the pipeline only a hidden API pins: the empty state") {
+                only.contains(NOTHING_DEPENDS) shouldBe true
+                usageRows(only) shouldBe emptyList()
+                only.contains(USAGE_ONLY_HIDDEN) shouldBe false
+            }
+            withClue("the author's partial of the same pipeline: the row") {
+                usageRows(onlyAuthor) shouldContainExactly listOf("/api$USAGE_ONLY_HIDDEN")
+                onlyAuthor.contains(NOTHING_DEPENDS) shouldBe false
+            }
+        }
+    }
+
+    /** The `/api` paths of a Usage partial's route rows, in the rendered order. */
+    private fun usageRows(html: String): List<String> = USAGE_ROW.findAll(html).map { it.groupValues[1] }.toList()
+
+    /**
+     * An API of its own, seeded after boot: the GET route [path] in the walk's workspace, its version 1 RELEASED pinning
+     * [pipeline] at [version], and served. Its id.
+     */
+    private fun seedApi(
+        path: String,
+        pipeline: String,
+        version: Int,
+    ): UUID {
+        val id = UUID.randomUUID()
+        val owner = USERS.getValue(VIEWER)
+        DriverManager.getConnection(postgres.jdbcUrl, postgres.username, postgres.password).use { connection ->
+            connection.createStatement().use { statement ->
+                statement.execute(
+                    "INSERT INTO published_endpoints (id, workspace_id, path_pattern, pipeline_id, timeout_seconds, description, " +
+                        "created_by) SELECT '$id', '$WS_ID', '$path', p.id, 30, 'isolated', '$owner' FROM pipelines p " +
+                        "WHERE p.workspace_id = '$WS_ID' AND p.name = '$pipeline'",
+                )
+                statement.execute(
+                    "INSERT INTO published_endpoint_versions (endpoint_id, version, status, pipeline_name, pipeline_version, " +
+                        "timeout_seconds, description, body_hash, released_at, released_by, created_by) VALUES " +
+                        "('$id', 1, 'RELEASED', '$pipeline', $version, 30, 'isolated', 'iso-$path', NOW(), '$owner', '$owner')",
+                )
+                statement.execute("UPDATE published_endpoints SET current_version = 1 WHERE id = '$id'")
+            }
+        }
+        return id
+    }
+
+    @Test
+    @Order(12)
     fun `with the target unreachable the promoter sees nothing, is told once per window, and the counter moved`() {
         ensureSeeded()
         // A snapshot (#484): the booted application's threads log while the capture is attached.
@@ -1359,6 +1499,17 @@ class PromoterLensSweepTest {
         private const val HIDDEN_ENDPOINT = "/lens/v1/hidden_behind"
         private const val VISIBLE_ENDPOINT = "/lens/v1/visible_newer"
 
+        /** The API arm's isolated pairs and the Usage panel's APIs (Orders 9 to 11): objects no other method reads. */
+        private const val ISO_ADMITTED = "/lens/v1/iso_admitted"
+        private const val ISO_STORED = "/lens/v1/iso_stored"
+        private const val USAGE_LISTED = "/lens/v1/usage_listed"
+        private const val USAGE_HIDDEN = "/lens/v1/usage_hidden"
+        private const val USAGE_ONLY_HIDDEN = "/lens/v1/usage_only_hidden"
+        private const val NOTHING_DEPENDS = "Nothing depends on this pipeline"
+
+        /** One route row of the Usage partial: its `/api` path cell. */
+        private val USAGE_ROW = Regex("<td class=\"u-mono\">(/api/[^<]*)</td>")
+
         /**
          * #875: every seeded root the lens hides, by tree family, at the version its row holds — test 1 pairs each with an
          * absent root. Schedules are authored by test 7 (no SQL seed carries one); a datasource has no lens.
@@ -1569,7 +1720,10 @@ class PromoterLensSweepTest {
          */
         private fun stubEndpoints(): List<PromotionStubInventory.EndpointRow> {
             val connect = { DriverManager.getConnection(postgres.jdbcUrl, postgres.username, postgres.password) }
-            return listOfNotNull(runCatching { PromotionStubInventory.endpointRowOf(connect, WS_NAME, HIDDEN_ENDPOINT) }.getOrNull())
+            // The APIs of the later methods are stored once those methods seed them; before that they have no row.
+            return listOf(HIDDEN_ENDPOINT, ISO_STORED, USAGE_HIDDEN, USAGE_ONLY_HIDDEN).mapNotNull { path ->
+                runCatching { PromotionStubInventory.endpointRowOf(connect, WS_NAME, path) }.getOrNull()
+            }
         }
 
         /** The lists the stub answered before #523 (§18.1's level-0 inventory), kept as they were. */
