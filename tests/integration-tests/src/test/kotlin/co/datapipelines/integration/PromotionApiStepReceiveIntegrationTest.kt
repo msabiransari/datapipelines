@@ -1008,8 +1008,10 @@ class PromotionApiStepReceiveIntegrationTest {
     // ---- the held cases' fixtures ------------------------------------------------------------------------------
 
     /**
-     * A pipeline [name] created and released at 1 by the authoring server's own routes (its one node reads the class's
-     * datasource through the literal template); its id is the one that server gave it.
+     * A pipeline [name] created and released at 1, then revised and released at 2, by the authoring server's own routes
+     * (its one node reads the class's datasource through the literal template); its id is the one that server gave it.
+     * The cases pin release 1: discarding it leaves the pipeline live at 2, so a release saved over the discarded pin
+     * would be stored rather than stopped by the route's own lookup of the pipeline.
      */
     private fun landPipeline(name: String): String {
         val authorPort = checkNotNull(author().environment.getProperty("local.server.port")).toInt()
@@ -1023,29 +1025,52 @@ class PromotionApiStepReceiveIntegrationTest {
                 "output" to mapOf("target" to "caller"),
                 "depends_on" to emptyList<String>(),
             )
-        val body =
-            mapOf("schema_version" to 1, "name" to name, "display_name" to name, "description" to "held case", "nodes" to listOf(node))
+        val body = { description: String ->
+            mapper.writeValueAsString(
+                mapOf("schema_version" to 1, "name" to name, "display_name" to name, "description" to description, "nodes" to listOf(node)),
+            )
+        }
         val created =
             given()
                 .port(authorPort)
                 .contentType(ContentType.JSON)
                 .asSession(adminSession())
-                .body(mapper.writeValueAsString(body))
+                .body(body("held case"))
                 .`when`()
                 .post("/api/v1/pipelines")
                 .thenReturn()
         check(created.statusCode == 201) { "the pipeline $name was not created: ${created.body.asString()}" }
         val id = created.jsonPath().getString("data.id")
+        releaseDraft(authorPort, id, created.jsonPath().getString("data.body_hash"))
+        val revised =
+            given()
+                .port(authorPort)
+                .contentType(ContentType.JSON)
+                .asSession(adminSession())
+                .header("If-Match", created.jsonPath().getString("data.body_hash"))
+                .body(body("held case, revised"))
+                .`when`()
+                .put("/api/v1/pipelines/$id")
+                .thenReturn()
+        check(revised.statusCode == 200) { "the pipeline $name was not revised: ${revised.body.asString()}" }
+        releaseDraft(authorPort, id, revised.jsonPath().getString("data.body_hash"))
+        return id
+    }
+
+    private fun releaseDraft(
+        authorPort: Int,
+        id: String,
+        hash: String,
+    ) {
         val released =
             given()
                 .port(authorPort)
                 .asSession(adminSession())
-                .header("If-Match", created.jsonPath().getString("data.body_hash"))
+                .header("If-Match", hash)
                 .`when`()
                 .post("/api/v1/pipelines/$id/release")
                 .thenReturn()
-        check(released.statusCode == 200) { "the pipeline $name was not released: ${released.body.asString()}" }
-        return id
+        check(released.statusCode == 200) { "the pipeline $id was not released: ${released.body.asString()}" }
     }
 
     /** An API release over [pipeline] (id [pipelineId]) at 1, its `pins` row and hash naming that stored release. */
