@@ -74,7 +74,7 @@ object PromotionAnswerRule {
     ): Boolean =
         arms.all { (arm, entries) ->
             val count = data.get(arm)
-            count != null && count.isIntegralNumber && count.asLong() == entries.size.toLong()
+            count != null && count.isIntegralNumber && count.canConvertToInt() && count.intValue() == entries.size
         }
 
     private fun objectsMatch(

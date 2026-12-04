@@ -22,6 +22,7 @@ import io.micrometer.core.instrument.simple.SimpleMeterRegistry
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Test
 import org.slf4j.LoggerFactory
+import java.math.BigInteger
 import java.net.InetSocketAddress
 import java.time.Clock
 import java.time.Duration
@@ -254,6 +255,46 @@ class PromotionRunnerTest {
 
         answers += { body -> ok(rightData(body).put("templates", 1)) }
         stoppedKind(pipelineStep) shouldBe (PromotionRun.KIND_UNKNOWN to "unreadable_answer")
+    }
+
+    /**
+     * The six counts are compared as exact integers: a count beyond the range of a long, which narrows to the number of
+     * entries sent (2^64 + n to n, 2^64 to 0), is not this step's answer on any arm; nor is a long beyond the int range.
+     * Each count is written as a BigInteger and read back from the answer's bytes by the client's own mapper, so the case
+     * cannot pass because the count is not a number.
+     */
+    @Test
+    fun `the answer rule - a count beyond the integer range is unknown on every arm, never narrowed to the entries sent`() {
+        val wire = ArrayList<Pair<String, String>>()
+        val sendsOversized = { arm: String, count: BigInteger ->
+            answers += { body -> ok(rightData(body).put(arm, count)).also { wire += arm to it.second } }
+        }
+        val levelOne = pipelineStep.releases.size.toBigInteger()
+        val counts =
+            listOf("templates", "parameter_sets", "pipelines", "visualizations", "dashboards", "endpoints")
+                .map { arm -> Triple(pipelineStep, arm, if (arm == "pipelines") TWO_TO_64 + levelOne else TWO_TO_64) } +
+                Triple(apiStep, "endpoints", TWO_TO_64 + apiStep.releases.size.toBigInteger()) +
+                Triple(pipelineStep, "pipelines", INT_SPAN + levelOne)
+        assertSoftly {
+            counts.forEach { (step, arm, count) ->
+                withClue("${step.family.wire} step, the $arm count at $count") {
+                    sendsOversized(arm, count)
+                    stoppedKind(step) shouldBe (PromotionRun.KIND_UNKNOWN to "unreadable_answer")
+                    val (answeredArm, bytes) = wire.last()
+                    val read =
+                        PipelineJson
+                            .objectMapper()
+                            .readTree(bytes)
+                            .path("data")
+                            .path(answeredArm)
+                    withClue("the count reached the rule as an integral number: $read") {
+                        read.isIntegralNumber shouldBe true
+                        read.bigIntegerValue() shouldBe count
+                    }
+                }
+            }
+        }
+        wire shouldHaveSize counts.size
     }
 
     // ---- THE TWO ORDERS ---------------------------------------------------------------------------------
@@ -674,6 +715,12 @@ class PromotionRunnerTest {
         const val POST_KEY = "POST /ord/v1/x"
         const val CALLABLE_KEYS = 3
         const val BOUND_NODES = 1
+
+        /** 2^64, beyond a long: an integer node of it narrows to 0 under a long read. */
+        val TWO_TO_64: BigInteger = BigInteger.ONE.shiftLeft(64)
+
+        /** 2^32, a long beyond the int range. */
+        val INT_SPAN: BigInteger = BigInteger.ONE.shiftLeft(32)
 
         /** #523's six members of an applied object row, in the tree's order. */
         val SIX_MEMBERS = listOf("id", "name", "versions", "object_created", "serving_version", "outcomes")
