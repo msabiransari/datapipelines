@@ -8,10 +8,16 @@ import io.kotest.assertions.withClue
 import io.kotest.matchers.collections.shouldContainExactlyInAnyOrder
 import io.kotest.matchers.ints.shouldBeGreaterThanOrEqual
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldEndWith
 import io.kotest.matchers.string.shouldStartWith
+import io.mockk.every
+import io.mockk.mockk
+import io.mockk.verify
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertAll
+import java.time.Clock
 import java.time.Instant
+import java.time.ZoneOffset
 import java.util.UUID
 import kotlin.random.Random
 
@@ -114,6 +120,51 @@ class EndpointDecidingNodesTest {
                 }
             },
             { withClue("nothing bound") { nodes("/lending/v1/{id}", row("/trade", "dpk_A", FOREIGN)) shouldBe emptyList() } },
+        )
+    }
+
+    /**
+     * [EndpointKeyCount] over these nodes (R9): a GET counts the DISTINCT keys bound at its deciding nodes that the key
+     * service would serve, each asked once with ONE instant for the whole count and the app path of a GET of the first
+     * representative; a row of another workspace is never asked about; a mutation is 0 and 0 and reads no binding.
+     */
+    @Test
+    fun `the count over the deciding nodes - distinct served keys, one instant, one path, and 0 and 0 for a mutation`() {
+        val bindings = mockk<EndpointKeyBindingRepository>()
+        every { bindings.findGetBindings(WORKSPACE) } returns
+            listOf(
+                row("/sales", "dpk_K1"),
+                row("/sales", "dpk_K2"),
+                row("/sales/v1/east", "dpk_K1"),
+                row("/sales/v1/east", "dpk_K3"),
+                row("/sales/v1", "dpk_F", FOREIGN),
+            )
+        val asked = mutableListOf<Triple<String, String, Instant>>()
+        val count =
+            EndpointKeyCount(
+                bindings,
+                { keyId, uri, at ->
+                    asked += Triple(keyId, uri, at)
+                    keyId != "dpk_K2"
+                },
+                Clock.fixed(AT, ZoneOffset.UTC),
+            )
+
+        val get = count.of(WORKSPACE, EndpointMethod.GET, parsed("/sales/v1/{region}/detail"))
+        val post = count.of(WORKSPACE, EndpointMethod.POST, parsed("/sales/v1/{region}/detail"))
+
+        assertAll(
+            { withClue("K1 and K3 served, K2 not; two deciding nodes") { get shouldBe EndpointKeyCount.Count(2, 2) } },
+            { withClue("each key once, the foreign one never") { asked.map { it.first } shouldContainExactlyInAnyOrder KEYS_ASKED } },
+            { withClue("one instant for the whole count") { asked.map { it.third }.toSet() shouldBe setOf(AT) } },
+            {
+                withClue("one path, a GET of the first representative under /api") {
+                    asked.map { it.second }.toSet().single() shouldStartWith "/api/sales/v1/"
+                    asked.map { it.second }.toSet().single() shouldEndWith "/detail"
+                }
+            },
+            { withClue("a mutation route: 0 and 0") { post shouldBe EndpointKeyCount.Count(0, 0) } },
+            { withClue("the mutation read no binding") { verify(exactly = 1) { bindings.findGetBindings(WORKSPACE) } } },
         )
     }
 
@@ -300,6 +351,8 @@ class EndpointDecidingNodesTest {
         val WORKSPACE: UUID = UUID.fromString("00000000-0000-0000-0000-0000000000a1")
         val FOREIGN: UUID = UUID.fromString("00000000-0000-0000-0000-0000000000f1")
         val ACTOR: UUID = UUID.fromString("00000000-0000-0000-0000-0000000000b1")
+        val AT: Instant = Instant.parse("2026-12-04T00:00:00Z")
+        val KEYS_ASKED = listOf("dpk_K1", "dpk_K2", "dpk_K3")
         const val FIXED_SEED = 879L
         const val CASES_PER_SEED = 2000
         const val MIN_SEGMENTS = 2

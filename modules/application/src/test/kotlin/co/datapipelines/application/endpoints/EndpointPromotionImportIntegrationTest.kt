@@ -212,6 +212,64 @@ class EndpointPromotionImportIntegrationTest {
     }
 
     /**
+     * What the NEXT inventory reads of the routes these imports stored (§A, the API family's grouped read): one row per route
+     * with a RELEASED version, T and its stored hash, the pointer word and the served release, in the order of the path's
+     * bytes and then the method's — never the route key's order, which would put the POST under `/acme/v1/a` last. The
+     * planner's numbers of a route are its RELEASED versions, ascending, named by the route key.
+     */
+    @Test
+    fun `the routes the imports stored read back as the next inventory reads them - T, its hash, the pointer word, path then method`() {
+        val pipelineId = pipeline("acme/rides/daily", current = 2, RELEASED, RELEASED)
+        val served = listOf(release(1, "acme/rides/daily", 1), release(2, "acme/rides/daily", 2))
+        val post = routeRelease(EndpointMethod.POST, PATH, 1, "acme/rides/daily", 1)
+        val early = routeRelease(EndpointMethod.POST, EARLY_PATH, 1, "acme/rides/daily", 2)
+        val drafted = routeRelease(EndpointMethod.GET, DRAFTED_PATH, 1, "acme/rides/daily", 1)
+        val unpointed = routeRelease(EndpointMethod.GET, UNPOINTED_PATH, 1, "acme/rides/daily", 2)
+        receiverTransaction.execute {
+            receive(*served.toTypedArray())
+            listOf(post, early, drafted, unpointed).forEach { receive(it) }
+        }
+        val draftedId = endpoints.findByPath(DRAFTED_PATH, EndpointMethod.GET).shouldNotBeNull().id
+        jdbc.update(
+            "INSERT INTO published_endpoint_versions (endpoint_id, version, status, pipeline_name, pipeline_version, " +
+                "timeout_seconds, body_hash, created_by) VALUES (:id, 2, 'DRAFT', 'acme/rides/daily', 1, 30, 'draft-hash', :owner)",
+            mapOf("id" to draftedId, "owner" to userId),
+        )
+        jdbc.update("UPDATE published_endpoints SET current_version = 2 WHERE id = :id", mapOf("id" to draftedId))
+        jdbc.update(
+            "UPDATE published_endpoints SET current_version = NULL WHERE workspace_id = :ws AND path_pattern = :path",
+            mapOf("ws" to workspaceId, "path" to UNPOINTED_PATH),
+        )
+
+        val rows = versions.findStoredReleases(workspaceId)
+
+        withClue("one row per route, path bytes then method bytes: $rows") {
+            rows.map { it.path to it.method } shouldBe
+                listOf(EARLY_PATH to "POST", DRAFTED_PATH to "GET", PATH to "GET", PATH to "POST", UNPOINTED_PATH to "GET")
+        }
+        withClue("T and its stored hash; the pointer word; the served release only when the pointer names a release") {
+            rows.map { listOf(it.newestVersion, it.newestHash, it.pointer, it.currentVersion, it.legacy) } shouldBe
+                listOf(
+                    listOf(1, early.bodyHash, POINTER_RELEASE, 1, false),
+                    listOf(1, drafted.bodyHash, POINTER_OTHER, null, false),
+                    listOf(2, served[1].bodyHash, POINTER_RELEASE, 2, false),
+                    listOf(1, post.bodyHash, POINTER_RELEASE, 1, false),
+                    listOf(1, unpointed.bodyHash, POINTER_NONE, null, false),
+                )
+        }
+        withClue("the planner's numbers: the RELEASED versions ascending, each named by the route key") {
+            versions.findReleasedNumbers(workspaceId, EndpointMethod.GET, PATH).map { Triple(it.version, it.bodyHash, it.name) } shouldBe
+                served.map { Triple(it.version, it.bodyHash, PATH) }
+            versions.findReleasedNumbers(workspaceId, EndpointMethod.GET, DRAFTED_PATH).map { it.version } shouldBe listOf(1)
+            versions.findReleasedNumbers(workspaceId, EndpointMethod.POST, EARLY_PATH).single().name shouldBe "POST $EARLY_PATH"
+        }
+        withClue("a lensed reader's usage: every stored route pins the pipeline through a RELEASED version") {
+            endpoints.findReleasedPinning(pipelineId) shouldBe
+                rows.map { endpoints.findByPath(it.path, EndpointMethod.valueOf(it.method)).shouldNotBeNull().id }.toSet()
+        }
+    }
+
+    /**
      * What the receiver's save does with releases the target lacks, in its order: the route created from the HIGHEST
      * release, each release landed at its sent number, then the pointer when the route has none.
      */
@@ -233,6 +291,17 @@ class EndpointPromotionImportIntegrationTest {
     ): EndpointPromotionImport.Release {
         val body = EndpointVersionBody(pipeline, pinned, 30, "release $number")
         return EndpointPromotionImport.Release(EndpointMethod.GET, PATH, number, sharedHash(body), body)
+    }
+
+    private fun routeRelease(
+        method: EndpointMethod,
+        path: String,
+        number: Int,
+        pipeline: String,
+        pinned: Int,
+    ): EndpointPromotionImport.Release {
+        val body = EndpointVersionBody(pipeline, pinned, 30, "$method $path $number")
+        return EndpointPromotionImport.Release(method, path, number, sharedHash(body), body)
     }
 
     private fun storedNumbers(id: UUID): List<Int> =
@@ -357,6 +426,12 @@ class EndpointPromotionImportIntegrationTest {
     private companion object {
         const val MAX_DEPTH = 5
         const val PATH = "/acme/v1/rides"
+        const val EARLY_PATH = "/acme/v1/a"
+        const val DRAFTED_PATH = "/acme/v1/ride"
+        const val UNPOINTED_PATH = "/acme/v1/z"
+        const val POINTER_RELEASE = co.datapipelines.pipeline.release.StoredReleaseRow.POINTER_RELEASE
+        const val POINTER_OTHER = co.datapipelines.pipeline.release.StoredReleaseRow.POINTER_OTHER
+        const val POINTER_NONE = co.datapipelines.pipeline.release.StoredReleaseRow.POINTER_NONE
         val RELEASED = PipelineVersionStatus.RELEASED
         val TIMEOUTS = EndpointPublishService.TimeoutBounds(defaultSeconds = 30, minSeconds = 1, maxSeconds = 300)
     }

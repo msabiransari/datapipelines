@@ -206,6 +206,22 @@ class EndpointPromotionImportExactIntegrationTest {
         }
     }
 
+    /** R8 (b) — the missing-dependency refusal: the route, the pinned name and number, "promote it first", never "delete". */
+    @Test
+    fun `the missing pipeline version refusal names the route and the pin and says promote it first`() {
+        val refused = importer().missingPipelineVersion(release(EndpointMethod.GET, 4, pinned = 9))
+
+        refused.code shouldBe PipelineErrorCodes.Endpoint.PIPELINE_VERSION_NOT_FOUND
+        refused.details shouldBe
+            mapOf("path" to PATH, "method" to "GET", "version" to 4, "pipeline" to PIPELINE, "pipeline_version" to 9)
+        refused.message.shouldNotBeNull().let {
+            it shouldContain "Release 4 of the API GET $PATH pins pipeline '$PIPELINE' at version 9"
+            it shouldContain "Promote it first"
+            it.lowercase() shouldNotContain "delete"
+        }
+        entityCount() shouldBe 0
+    }
+
     @Test
     fun `a landed release is rolled back with the receiver's transaction when a later entry fails`() {
         receiverTransaction.execute { receive(release(EndpointMethod.POST, 1, pinned = 2)) }
