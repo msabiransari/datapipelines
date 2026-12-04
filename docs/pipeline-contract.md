@@ -1566,7 +1566,7 @@ The learned semantic layer ([design record](superpowers/specs/2026-09-11-learned
 | `semantics.evidence_refused` | 400 | `evidence_sql` is not a single read-only `SELECT`/`WITH` (the `sql_probe` classifier's rule), or names a `:parameter` — evidence binds nothing. Refused before any connection opens |
 | `semantics.evidence_failed` | 400 | `evidence_sql` ran once through the probe path and the database refused it, or it exceeded the probe's timeout; the fact is NOT recorded — evidence that does not run is not evidence. `details.reason` is `execution_failed` or `timeout`; an unreachable datasource stays `pipeline.execution.datasource_unreachable` (502) |
 | `semantics.duplicate` | 409 | An identical LIVE fact — same `(scope, workspace, datasource, kind, refs, fact)` — already exists; `details.existing_id` names it. Refused rather than rate-limited (O-4): an agent looping on the same fact learns nothing from a second row. A retired fact is not a duplicate |
-| `semantics.not_found` | 404 | The fact addressed by `id` (or by `supersedes`) does not exist, or is a WORKSPACE fact of another workspace — the D-R5 answer, identical for both |
+| `semantics.not_found` | 404 | The fact addressed by `id` (or by `supersedes`) does not exist, or is a WORKSPACE fact of another workspace, or is a DATASOURCE fact on a datasource the caller's workspace cannot see — the D-R5 answer, identical for all three |
 
 ### 13.16 MCP surface
 
