@@ -26,6 +26,22 @@ internal object PromotionStubInventory {
         val hash: String,
     )
 
+    /**
+     * One API the stub target stores (level 2): the route as stored ([path], [method]), its highest RELEASED number and
+     * that release's hash, its pointer word and its current number.
+     */
+    data class EndpointRow(
+        val path: String,
+        val method: String,
+        val version: Int,
+        val hash: String,
+        val pointer: String = "release",
+        val currentVersion: Int? = version,
+    )
+
+    /** The lowest level whose `stored_releases` holds the API arm. */
+    private const val API_LEVEL = 2
+
     /** A control character's escape: `\u` and four hex digits. */
     private const val HEX = 16
     private const val UNICODE_DIGITS = 4
@@ -53,30 +69,50 @@ internal object PromotionStubInventory {
     /**
      * The whole envelope a stub answers: `data` holds [olderLists] (the members a test wrote before #523, a JSON
      * object's members WITHOUT braces, e.g. `"pipelines":[],"templates":[]`), the [deployment], the posture
-     * ([authoringEnabled]), `promotion_steps` 1 and the `stored_releases` built from [rows].
+     * ([authoringEnabled]), `promotion_steps` [promotionSteps] (1 unless a test plays a level-2 target) and the
+     * `stored_releases` built from [rows] — with the API arm built from [endpoints] at level 2 or more.
      */
+    @Suppress("LongParameterList") // the envelope's members, each defaulted to the level-1 stub every older test plays
     fun document(
         workspace: String,
         olderLists: String,
         rows: List<Row>,
         deployment: String = "uat",
         authoringEnabled: Boolean = false,
+        promotionSteps: Int = 1,
+        endpoints: List<EndpointRow> = emptyList(),
     ): String {
         val members = if (olderLists.isBlank()) "" else "$olderLists,"
+        val stored = storedReleases(rows, endpoints.takeIf { promotionSteps >= API_LEVEL })
         return """{"schema_version":1,"correlation_id":"stub","data":{"deployment":"$deployment","authoring_enabled":$authoringEnabled,""" +
-            """"workspace":"$workspace",$members"promotion_steps":1,"stored_releases":${storedReleases(rows)}}}"""
+            """"workspace":"$workspace",$members"promotion_steps":$promotionSteps,"stored_releases":$stored}}"""
     }
 
-    /** `stored_releases` alone: the five arms, every row's members in §A's order. */
-    fun storedReleases(rows: List<Row>): String {
+    /**
+     * `stored_releases` alone: the five arms, every row's members in §A's order; the sixth, `endpoints`, written when
+     * [endpoints] is given (a level-2 target), each row's six members in order.
+     */
+    fun storedReleases(
+        rows: List<Row>,
+        endpoints: List<EndpointRow>? = null,
+    ): String {
         val unknown = rows.map { it.family }.filter { family -> ARMS.none { it.second == family } }
         require(unknown.isEmpty()) { "not a level-1 family: $unknown" }
-        return ARMS.joinToString(",", "{", "}") { (arm, family) ->
-            rows.filter { it.family == family }.joinToString(",", "\"$arm\":[", "]") { row ->
-                """{"id":${quoted(row.id)},"name":${quoted(row.name)},"newest_version":${row.version},""" +
-                    """"newest_hash":${quoted(row.hash)},"pointer":"release","current_version":${row.version}}"""
+        val arms =
+            ARMS.map { (arm, family) ->
+                rows.filter { it.family == family }.joinToString(",", "\"$arm\":[", "]") { row ->
+                    """{"id":${quoted(row.id)},"name":${quoted(row.name)},"newest_version":${row.version},""" +
+                        """"newest_hash":${quoted(row.hash)},"pointer":"release","current_version":${row.version}}"""
+                }
             }
-        }
+        val apis =
+            endpoints?.let { list ->
+                list.joinToString(",", "\"endpoints\":[", "]") { row ->
+                    """{"path":${quoted(row.path)},"method":${quoted(row.method)},"newest_version":${row.version},""" +
+                        """"newest_hash":${quoted(row.hash)},"pointer":${quoted(row.pointer)},"current_version":${row.currentVersion}}"""
+                }
+            }
+        return (arms + listOfNotNull(apis)).joinToString(",", "{", "}")
     }
 
     /** [text] as a JSON string literal (this module has no JSON library: quote, backslash and control characters escaped). */
