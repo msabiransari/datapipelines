@@ -28,7 +28,7 @@ internal object ParameterRules {
             checkName(name, into)
             checkPrecisionAndScale(name, parameter, into)
             checkCardinality(name, parameter, into)
-            if (name == EndUserParameter.NAME) checkEndUserShape(parameter, into)
+            if (name == EndUserParameter.NAME) checkEndUserShape(parameter, into, emptyMap())
             val declarationSound = checkConstraints(name, parameter, into)
             checkDefault(name, parameter, declarationSound, into)
         }
@@ -127,10 +127,13 @@ internal object ParameterRules {
      * #1124 D3 (record U5) — `end_user_id` is filled by a dashboard from the relay's `DP-End-User-Id` header, never by a
      * binding, so it has exactly one declaration: `type: STRING`, `required: true`, single. Each wrong part is its own
      * failure (`details.reason`: `type`, `not_required`, `cardinality`); `constraints` (length, pattern) stay allowed.
+     * A historical restore ([PipelineRestorePins]) asks the same question of a stored version and adds the object and
+     * version to [extra], so its refusal names what it judged.
      */
-    private fun checkEndUserShape(
+    fun checkEndUserShape(
         parameter: Parameter,
         into: FailureCollector,
+        extra: Map<String, Any?>,
     ) {
         EndUserParameter.shapeProblems(parameter).forEach { reason ->
             into.add(
@@ -138,7 +141,7 @@ internal object ParameterRules {
                 "parameters.${EndUserParameter.NAME}",
                 "Parameter '${EndUserParameter.NAME}' receives the end user's id: it must be a required, single STRING " +
                     "(${EndUserParameter.describe(reason)}).",
-                mapOf("parameter" to EndUserParameter.NAME, "reason" to reason),
+                mapOf("parameter" to EndUserParameter.NAME, "reason" to reason) + extra,
             )
         }
     }

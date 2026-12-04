@@ -271,7 +271,7 @@ class DashboardService(
         return guarded(workspaceId) {
             val stored = repository.findVersion(workspaceId, id, version)
             if (stored != null && stored.detail.status == PipelineVersionStatus.DISCARDED) {
-                refuseDanglingPins(workspaceId, id, stored.body)
+                refuseDanglingPins(workspaceId, id, version, stored.body)
                 refuseUnreleasedClosure(workspaceId, id, version)
             }
             lifecycle.restoreVersion(workspaceId, id, version)
@@ -312,16 +312,28 @@ class DashboardService(
         RestoreRechecks.notReleased(root, record.name, reaches, maxBlockers)?.let { throw it }
     }
 
+    /**
+     * The restore's own refusals from the §3.2 rules: a dangling pin (`dependency_not_found`), and — #1124 — a binding
+     * or an override of `end_user_id` a version saved before the name was reserved may carry (`body_invalid`,
+     * `end_user_bound` / `end_user_overridden`, naming the dashboard and the version). Every other rule that tightened
+     * since is not a restore blocker.
+     */
     private fun refuseDanglingPins(
         workspaceId: UUID,
         id: UUID,
+        version: Int,
         body: DashboardBody,
     ) {
         val record = repository.findRecord(workspaceId, id) ?: return
         val validation = validator.validate(workspaceId, DashboardDocument(record.name, body), requireReleasedSources = false)
         val invalid = validation as? ArtifactValidation.Invalid ?: return
         val dangling = invalid.result.failures.filter { it.code == DashboardErrorCodes.DEPENDENCY_NOT_FOUND }
-        if (dangling.isNotEmpty()) throw ArtifactValidationException(ValidationResult(dangling), DashboardErrorCodes.BODY_INVALID)
+        val endUser =
+            invalid.result.failures
+                .filter { it.details["reason"] in END_USER_REASONS }
+                .map { it.copy(details = it.details + mapOf("dashboard" to record.name, "version" to version)) }
+        val blocking = dangling + endUser
+        if (blocking.isNotEmpty()) throw ArtifactValidationException(ValidationResult(blocking), DashboardErrorCodes.BODY_INVALID)
     }
 
     fun switchCurrent(
@@ -615,6 +627,9 @@ class DashboardService(
     }
 
     private companion object {
+        /** #1124 — the validator's reasons for a document that binds or overrides `end_user_id`: a restore blocker. */
+        val END_USER_REASONS = setOf(DashboardValidator.REASON_END_USER_BOUND, DashboardValidator.REASON_END_USER_OVERRIDDEN)
+
         fun dependency(
             kind: String,
             ref: ArtifactRef,
