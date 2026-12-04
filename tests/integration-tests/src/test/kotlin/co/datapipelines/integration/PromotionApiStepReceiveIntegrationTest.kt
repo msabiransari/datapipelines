@@ -657,6 +657,16 @@ class PromotionApiStepReceiveIntegrationTest {
         val (status, answer) = push(apiStep(apiOver(route, method, 1, first, firstId), apiOver(route, method, 2, second, secondId)))
         withClue("the step lands: $answer") { status shouldBe 200 }
         outcomes(answer["data"]["objects"].single()) shouldBe listOf(1 to "added", 2 to "added")
+        withClue("two releases, two pipelines: each version row names its own pipeline and number") {
+            jdbc
+                .rows(
+                    "SELECT v.version::text AS v, v.pipeline_name AS p, v.pipeline_version::text AS pv " +
+                        "FROM published_endpoint_versions v " +
+                        "JOIN published_endpoints e ON e.id = v.endpoint_id WHERE e.path_pattern = '$route' AND e.method = '$method' " +
+                        "ORDER BY v.version",
+                ).map { listOf(it.getValue("v"), it.getValue("p"), it.getValue("pv")) } shouldBe
+                listOf(listOf("1", first, "1"), listOf("2", second, "1"))
+        }
         // The pinner's label: a GET route by its path, any other method before its path.
         val label = if (method == "GET") route else "$method $route"
         assertSoftly {
