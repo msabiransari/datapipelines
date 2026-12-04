@@ -28,6 +28,7 @@ import java.util.UUID
  * §6.2 in-use delete guard.
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
+@Suppress("LargeClass") // one registry contract over one Postgres metadata store and one H2 user datasource
 class DatasourceRegistryIntegrationTest {
     private lateinit var jdbc: NamedParameterJdbcTemplate
     private lateinit var owner: UUID

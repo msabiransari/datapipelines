@@ -258,24 +258,6 @@ class WorkspaceIsolationSweepTest {
         val controlPath: String = path,
     )
 
-    /**
-     * Every route this sweep can drive, with foreign identifiers substituted.
-     *
-     * Skipped, each for a reason that is about the ROUTE rather than about convenience:
-     * - **public routes**: they carry no principal and no workspace, so there is nothing for a
-     *   foreign id to reach;
-     * - **patterns whose variables the substitution table does not name**: substituting a
-     *   made-up value would assert nothing about isolation. An unnameable variable is a route
-     *   worth adding to the table rather than hiding;
-     * - **patterns with NO path variable at all.** This one is the important exclusion, and
-     *   the first run of this suite is why it exists: without it the walk swept
-     *   `GET /api/v1/auth/api-keys` — a listing of the caller's OWN keys — and called its 200
-     *   a leak. A route with no caller-supplied id cannot carry a foreign one, so it is not
-     *   what this suite is about; "no listing of A's contains a B row" is asserted directly by
-     *   [WorkspaceIsolationIntegrationTest]. Sweeping them also made the suite MUTATING
-     *   against a shared world (it fired every bodyless POST and DELETE), which is a second
-     *   reason the exclusion is structural rather than cosmetic.
-     */
     /** One `semantics_retire` of [factId] as the acme MCP key; a 429 is the limiter, waited out once as [call] does. */
     private fun retireOverMcp(factId: String): McpToolAnswer {
         val body =
@@ -308,22 +290,49 @@ class WorkspaceIsolationSweepTest {
     private fun factStateAndRetireAudits(factId: String): Triple<String?, java.sql.Timestamp?, Int> {
         val postgres = SharedE2e.postgres
         return DriverManager.getConnection(postgres.jdbcUrl, postgres.username, postgres.password).use { connection ->
-            val (trust, retiredAt) =
-                connection.prepareStatement("SELECT trust, retired_at FROM learned_facts WHERE id = ?::uuid").use { ps ->
-                    ps.setString(1, factId)
-                    ps.executeQuery().use { rs -> if (rs.next()) rs.getString(1) to rs.getTimestamp(2) else null to null }
-                }
-            val audits =
-                connection
-                    .prepareStatement("SELECT count(*) FROM audit_log WHERE event = 'semantics.retired' AND details_json->>'fact_id' = ?")
-                    .use { ps ->
-                        ps.setString(1, factId)
-                        ps.executeQuery().use { rs -> if (rs.next()) rs.getInt(1) else -1 }
-                    }
-            Triple(trust, retiredAt, audits)
+            val (trust, retiredAt) = factState(connection, factId)
+            Triple(trust, retiredAt, retireAudits(connection, factId))
         }
     }
 
+    private fun factState(
+        connection: java.sql.Connection,
+        factId: String,
+    ): Pair<String?, java.sql.Timestamp?> =
+        connection.prepareStatement("SELECT trust, retired_at FROM learned_facts WHERE id = ?::uuid").use { ps ->
+            ps.setString(1, factId)
+            ps.executeQuery().use { rs -> if (rs.next()) rs.getString(1) to rs.getTimestamp(2) else null to null }
+        }
+
+    private fun retireAudits(
+        connection: java.sql.Connection,
+        factId: String,
+    ): Int =
+        connection
+            .prepareStatement("SELECT count(*) FROM audit_log WHERE event = 'semantics.retired' AND details_json->>'fact_id' = ?")
+            .use { ps ->
+                ps.setString(1, factId)
+                ps.executeQuery().use { rs -> if (rs.next()) rs.getInt(1) else -1 }
+            }
+
+    /**
+     * Every route this sweep can drive, with foreign identifiers substituted.
+     *
+     * Skipped, each for a reason that is about the ROUTE rather than about convenience:
+     * - **public routes**: they carry no principal and no workspace, so there is nothing for a
+     *   foreign id to reach;
+     * - **patterns whose variables the substitution table does not name**: substituting a
+     *   made-up value would assert nothing about isolation. An unnameable variable is a route
+     *   worth adding to the table rather than hiding;
+     * - **patterns with NO path variable at all.** This one is the important exclusion, and
+     *   the first run of this suite is why it exists: without it the walk swept
+     *   `GET /api/v1/auth/api-keys` — a listing of the caller's OWN keys — and called its 200
+     *   a leak. A route with no caller-supplied id cannot carry a foreign one, so it is not
+     *   what this suite is about; "no listing of A's contains a B row" is asserted directly by
+     *   [WorkspaceIsolationIntegrationTest]. Sweeping them also made the suite MUTATING
+     *   against a shared world (it fired every bodyless POST and DELETE), which is a second
+     *   reason the exclusion is structural rather than cosmetic.
+     */
     private fun sweepableRoutes(): List<Route> =
         walkMappings()
             .flatMap { (patterns, methods, handler) ->
@@ -712,7 +721,13 @@ class WorkspaceIsolationSweepTest {
                     { decoded?.isObject shouldBe true },
                     { decoded?.fieldNames()?.asSequence()?.toList() shouldBe listOf("error") },
                     // Differs per request by design: present, never compared.
-                    { result.path("_meta").path("correlation_id").asText().isNotBlank() shouldBe true },
+                    {
+                        result
+                            .path("_meta")
+                            .path("correlation_id")
+                            .asText()
+                            .isNotBlank() shouldBe true
+                    },
                 )
             }
         }
