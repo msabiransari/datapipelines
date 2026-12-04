@@ -152,19 +152,24 @@ filter's entry to its one ending, and everything that runs beside it is a child 
   request's own lock: the first claim wins, decides there between an envelope and a cut by whether the headers were
   sent, cancels the request's work (every clock with it) and closes the upstream call, and **starts** that answer, all
   in the same step and without waiting for the request's children or for any I/O: the cut closes the browser's
-  connection, and the envelope's or the preflight's publisher is subscribed (`startedNow` in `Boundaries.kt`), so the
-  response is committed when the claim returns. The upstream is closed before the answer starts, so Datapipelines sees
-  its request closed no later than the browser sees the answer's end. Every later claim does nothing, and the header commitment takes the same lock, so a commit
-  after a claim applies nothing. A start that throws is an ordinary ending: the claim stands. The rest runs in one
-  `finally` that every exit reaches, a cancellation included, under `NonCancellable` and bounded (5 s for each wait),
-  in this order: the upstream call is closed once more, the stream place is given back, the started answer is waited
-  for, the pending writes are settled (`RelayCall.kt`, below), the release is reported, and the one log line is written
-  last. The release is reported only when the relay holds nothing of the answer; when it still holds bytes, it reports
-  no release and writes one warning instead. A step that throws (the upstream's close, the writes' settlement, the
-  tap) is one warning, and the steps after it still run. The warnings go to the logger `dashboard.relay`, never to the
-  request log, and carry the correlation id with the step's name and the exception's class name, or with the bytes
-  held, and nothing else. So a request that ends while its body is still being read, or whose body fails, gives its
-  place back and writes its line like any other (`EndingLifecycleTest`, `TerminalClaimTest`).
+  connection, and the envelope's or the preflight's publisher is subscribed (`startedNow` in `Boundaries.kt`).
+  Subscribing starts the commitment. It is complete when the claim returns, unless a response hook of the host
+  finishes later; then it completes afterwards, and the settlement's bounded wait covers it. The started answer
+  carries the request's Reactor context, so a response hook of a host filter ordered before the relay reads what that
+  filter put there. The relay starts closing the upstream call before it starts the browser's answer. Both are local
+  calls that return at once; neither waits for the other side to see anything. The order is of the relay's own
+  actions, not of what Datapipelines or the browser observes. Every later claim does nothing, and the header
+  commitment takes the same lock, so a commit after a claim applies nothing. A start that throws is an ordinary
+  ending: the claim stands. The rest runs in one `finally` that every exit reaches, a cancellation included, under
+  `NonCancellable` and bounded (5 s for each wait), in this order: the upstream call is closed once more, the stream
+  place is given back, the started answer is waited for, the pending writes are settled (`RelayCall.kt`, below), the
+  release is reported, and the one log line is written last. The release is reported only when the relay holds nothing
+  of the answer; when it still holds bytes, it reports no release and writes one warning instead. A step that throws
+  (the upstream's close, the writes' settlement, the tap) is one warning, and the steps after it still run. The
+  warnings go to the logger `dashboard.relay`, never to the request log, and carry the correlation id with the step's
+  name and the exception's class name, or with the bytes held, and nothing else. So a request that ends while its body
+  is still being read, or whose body fails, gives its place back and writes its line like any other
+  (`EndingLifecycleTest`, `TerminalClaimTest`).
 - `RelayCall.kt`: one relayed answer, from the upstream call to its ending. The headers are flushed when the
   upstream's headers arrive (R14); each piece is written to the channel and flushed alone. The next piece is read
   while the browser's channel is writable (its outbound buffer under Netty's high-water mark, 64 KiB by default); when
@@ -220,7 +225,10 @@ the claim (R16, R19, R24): with a child of the request held in its cleanup, the 
 response action or a step of the settlement that throws still ends the request once, with its place back and its one
 line. `CountedBufferTest` reads the reference count of every Netty buffer the relay receives (R8, R19): the request
 body, cancelled between its delivery and the coroutine's resumption included, and the upstream's pieces, on a
-dispatcher the test steps one task at a time.
+dispatcher the test steps one task at a time. `HostResponseContextTest` holds the host's request context (R3, R5, R15,
+R21, R25): a host filter ordered before the relay puts a marker in its Reactor context, and its response hook reads
+the marker back on the relay's own answers (the 401, 502 and 504 envelopes and the preflight's 204, with a hook that
+finishes at once and one that finishes later) and on the relayed answer and stream.
 
 `RelayCheckIntegrationTest` runs the checking tool (`examples/dashboard-relay-check/check.mjs`) against this relay
 twice: the full profile with the tool's observation records, both certificate pairs, the client's files and an
