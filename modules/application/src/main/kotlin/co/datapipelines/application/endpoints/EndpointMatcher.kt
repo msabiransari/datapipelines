@@ -67,16 +67,18 @@ class EndpointMatcher(
      * The endpoint this request path resolves to ON [method], with its extracted path variables — or null when
      * nothing matches (§5.6's `404`).
      *
-     * [path] is the part AFTER `/api`, with its leading `/` (`/nyc/v1/revenue/Manhattan`). The method filter is
-     * what makes same-path routes coexist (#1037): `GET /nyc/v1/revenue` and `POST /nyc/v1/revenue` are two
-     * entities, and a request for one never resolves to the other — a GET request at a POST-only path is the
-     * opaque `404`, not a hit.
+     * [path] is the part AFTER `/api`, with its leading `/` (`/nyc/v1/revenue/Manhattan`), already decoded once by its
+     * producer (the serve controller reads `decodedAppPath()`). It is compared AS IT IS: each segment between two `/` is
+     * the segment the pattern sees, byte for byte, and no `%XX` sequence in it is decoded again — so the segments matched
+     * here are exactly the segments `EndpointPath.ancestors` walks for the same text. The method filter is what makes
+     * same-path routes coexist (#1037): `GET /nyc/v1/revenue` and `POST /nyc/v1/revenue` are two entities, and a
+     * request for one never resolves to the other — a GET request at a POST-only path is the opaque `404`, not a hit.
      */
     fun match(
         path: String,
         method: EndpointMethod,
     ): Match? {
-        val parsed = PathContainer.parsePath(path)
+        val parsed = literal(path)
         val hit =
             compiled.firstOrNull { (pattern, endpoint) ->
                 endpoint.method == method && pattern.matches(parsed)
@@ -92,13 +94,14 @@ class EndpointMatcher(
     /**
      * Every endpoint of [method] whose pattern matches [path]. Only ever more than one if the §4.1 ambiguity
      * refusal has been bypassed — which is exactly what the fuzz test uses this for. Per method on purpose
-     * (#1037): several methods matching one path is the LEGAL cross-method shape, not an ambiguity.
+     * (#1037): several methods matching one path is the LEGAL cross-method shape, not an ambiguity. [path] is read as
+     * it is, as in [match]: nothing in it is decoded.
      */
     fun matchAll(
         path: String,
         method: EndpointMethod,
     ): List<PublishedEndpoint> {
-        val parsed = PathContainer.parsePath(path)
+        val parsed = literal(path)
         return compiled.filter { (pattern, endpoint) -> endpoint.method == method && pattern.matches(parsed) }.map { it.second }
     }
 
@@ -109,6 +112,22 @@ class EndpointMatcher(
     )
 
     private companion object {
+        /**
+         * [path] as a container whose segments are its own text, byte for byte.
+         *
+         * Spring's matching parse decodes each segment and drops what follows a `;`; its non-decoding form still turns an
+         * encoded separator (`%2F`) inside a segment into `/`. So the two characters that parse treats specially are
+         * escaped first — `%` as `%25`, `;` as `%3B` — and the one decoding the parse then applies restores exactly the
+         * text handed in.
+         */
+        fun literal(path: String): PathContainer =
+            PathContainer.parsePath(path.replace(PERCENT, ESCAPED_PERCENT).replace(SEMICOLON, ESCAPED_SEMICOLON))
+
+        const val PERCENT = "%"
+        const val ESCAPED_PERCENT = "%25"
+        const val SEMICOLON = ";"
+        const val ESCAPED_SEMICOLON = "%3B"
+
         /**
          * One parser for every pattern. `PathPatternParser` is thread-safe and its instances are
          * meant to be shared; the parsed [PathPattern]s are immutable.
