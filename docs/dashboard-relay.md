@@ -1060,4 +1060,4 @@ hop rule is judged only in a `--through-hops` run (section 8).
 | Date | Version | Change |
 |---|---|---|
 | 2026-11-30 | v1.0 | First version: the relay rules R1 to R25, the client's files S1 to S6, the hops H1 to H7, the timers, the reference algorithm, the ten steps, the stack and hop tables, sizing, the troubleshooting table, the security checklist, the examples and the tool. |
-| 2026-12-04 | v1.1 | #1124: R7 and section 3.6 add `DP-End-User-Id`, built from the relay's own sign-in; the reference algorithm sets it; section 3.10 "The end user's id" (where it comes from, trust, form, missing, what is recorded, adoption and rollback); section 14 no longer says per-person values are unavailable. |
+| 2026-12-04 | v1.1 | The end user's id: R7 and section 3.6 add `DP-End-User-Id`, built from the relay's own sign-in; the reference algorithm sets it; section 3.10 "The end user's id" (where it comes from, trust, form, missing, what is recorded, adoption and rollback); section 14 no longer says per-person values are unavailable. |
