@@ -6,6 +6,12 @@ package co.datapipelines.config
  * an event inline, with Jackson-serialized JSON or a constant comment. An opaque builder/helper
  * requires review rather than silently inheriting the exemption. This is a conservative lexical
  * audit, not whole-program data-flow analysis. Import aliases and qualified type names are covered.
+ *
+ * WebFlux: every product lock file refuses any WebFlux row, in any version. One lock file is the exception, the Kotlin
+ * example relay's own ([EXAMPLE_LOCKFILE], owner ruling 2026-12-02, #1125): it may lock
+ * `org.springframework:spring-webflux` at [WEBFLUX_FLOOR] or later (three plain numbers), the line both advisories are
+ * fixed in, and Spring Boot's own WebFlux modules beside such a row. Any other WebFlux row there is refused, and so is a
+ * spring-webflux below the floor, a pre-release, or a two-number version.
  */
 internal object SpringAdvisoryPolicy {
     private val XSLT = Regex("""(?i)\b(?:XsltView(?:Resolver)?|XSLT)\b|<\s*xsl:(?:stylesheet|transform)\b|\btext/xsl\b""")
@@ -81,10 +87,73 @@ internal object SpringAdvisoryPolicy {
             }
         }
 
+    /** The one lock file that may lock WebFlux, compared as the exact repository-relative path. */
+    const val EXAMPLE_LOCKFILE = "examples/dashboard-relay-spring/gradle.lockfile"
+
+    /** The first Spring Framework line in which both WebFlux advisories are fixed. */
+    const val WEBFLUX_FLOOR = "7.0.9"
+
+    private const val INVALIDATES = "WebFlux invalidates #461"
+
     fun webfluxViolations(files: List<AdvisorySource>): List<String> =
         files.flatMap { file ->
-            WEBFLUX.findAll(file.text).map { "${file.path}:${line(file.text, it.range.first)}: WebFlux invalidates #461" }.toList()
+            val rows = WEBFLUX.findAll(file.text).map { line(file.text, it.range.first) to rowAt(file.text, it.range.first) }.toList()
+            if (file.path != EXAMPLE_LOCKFILE) {
+                rows.map { (at, _) -> "${file.path}:$at: WebFlux invalidates #461" }
+            } else {
+                val admitted = rows.any { (_, row) -> admittedFramework(row) }
+                rows.mapNotNull { (at, row) -> exampleViolation(file.path, at, row, admitted) }
+            }
         }
+
+    /** Whether [files] holds the example's lock file with an admitted spring-webflux row: the allowance's reason to exist. */
+    fun exampleLocksAdmittedWebflux(files: List<AdvisorySource>): Boolean =
+        files.any { file -> file.path == EXAMPLE_LOCKFILE && file.text.lines().any { admittedFramework(it.trim()) } }
+
+    private fun exampleViolation(
+        path: String,
+        at: Int,
+        row: String,
+        admitted: Boolean,
+    ): String? {
+        val coordinate = row.substringBefore('=').split(':')
+        val group = coordinate.getOrNull(0)
+        val artifact = coordinate.getOrNull(1).orEmpty()
+        val framework = group == "org.springframework" && artifact == "spring-webflux"
+        val bootModule = group == "org.springframework.boot" && "webflux" in artifact
+        val floor = "$WEBFLUX_FLOOR or later"
+        return when {
+            framework && admittedFramework(row) -> null
+            framework -> "$path:$at: spring-webflux ${coordinate.getOrNull(2)} is not $floor in three plain numbers; $INVALIDATES"
+            bootModule && admitted -> null
+            bootModule -> "$path:$at: $artifact without an admitted spring-webflux row ($floor); $INVALIDATES"
+            else -> "$path:$at: $INVALIDATES"
+        }
+    }
+
+    /** `org.springframework:spring-webflux:V=…` with V three plain numbers at [WEBFLUX_FLOOR] or later, compared as numbers. */
+    private fun admittedFramework(row: String): Boolean {
+        val coordinate = row.substringBefore('=').split(':')
+        if (coordinate.size != 3 || coordinate[0] != "org.springframework" || coordinate[1] != "spring-webflux") return false
+        val version = coordinate[2]
+        if (!PLAIN_VERSION.matches(version)) return false
+        val parts = version.split('.').map { it.toBigInteger() }
+        val floor = WEBFLUX_FLOOR.split('.').map { it.toBigInteger() }
+        val first = parts.zip(floor).firstOrNull { (a, b) -> a != b } ?: return true
+        return first.first > first.second
+    }
+
+    private fun rowAt(
+        text: String,
+        offset: Int,
+    ): String =
+        text
+            .substring(offset)
+            .lineSequence()
+            .first()
+            .trim()
+
+    private val PLAIN_VERSION = Regex("""^\d+\.\d+\.\d+$""")
 
     fun sseAudit(files: List<AdvisorySource>): SseSourceAudit {
         val types = emitterTypes(files)

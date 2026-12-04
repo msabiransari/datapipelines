@@ -1,0 +1,29 @@
+# The relay's settings. Each reads the environment variable of the same name as the Node example's
+# (examples/dashboard-proxy/README.md); the value after the colon is the default when the variable is unset.
+# The four required settings have an empty default, and an empty value ends the start naming the setting.
+relay:
+  dp-base-url: ${DP_BASE_URL:}
+  dashboard-key: ${DASHBOARD_KEY:}
+  sign-in: ${RELAY_SIGN_IN:}
+  allowed-dashboards: ${RELAY_ALLOWED_DASHBOARDS:}
+  base-path: ${RELAY_BASE_PATH:}
+  allowed-origin: ${RELAY_ALLOWED_ORIGIN:}
+  client-files: ${RELAY_CLIENT_FILES:off}
+  max-streams: ${RELAY_MAX_STREAMS:100}
+  max-body-bytes: ${RELAY_MAX_BODY_BYTES:262144}
+  connect-ms: ${RELAY_CONNECT_MS:5000}
+  headers-ms: ${RELAY_HEADERS_MS:60000}
+  answer-ms: ${RELAY_ANSWER_MS:60000}
+  silence-ms: ${RELAY_SILENCE_MS:60000}
+  upstream-ca-file: ${RELAY_UPSTREAM_CA_FILE:}
+
+server:
+  port: ${PORT:8080}
+  # R15: no compression. The relay also turns it off on each of its answers, so a host that turns it on
+  # for its own pages does not compress the relay's.
+  compression:
+    enabled: false
+
+spring:
+  main:
+    banner-mode: off

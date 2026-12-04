@@ -1,0 +1,137 @@
+{
+ "exit_code": 1,
+ "incomplete_reasons": [
+  "the run stopped after the connect-deadline probe (--expect-pending-connect)"
+ ],
+ "rules": [
+  {
+   "rule": "R1",
+   "subchecks": []
+  },
+  {
+   "rule": "R2",
+   "subchecks": []
+  },
+  {
+   "rule": "R3",
+   "subchecks": []
+  },
+  {
+   "rule": "R4",
+   "subchecks": []
+  },
+  {
+   "rule": "R5",
+   "subchecks": []
+  },
+  {
+   "rule": "R6",
+   "subchecks": []
+  },
+  {
+   "rule": "R7",
+   "subchecks": []
+  },
+  {
+   "rule": "R8",
+   "subchecks": []
+  },
+  {
+   "rule": "R9",
+   "subchecks": [
+    {
+     "id": "R9.connect-timer",
+     "status": "PASS"
+    }
+   ]
+  },
+  {
+   "rule": "R10",
+   "subchecks": []
+  },
+  {
+   "rule": "R11",
+   "subchecks": []
+  },
+  {
+   "rule": "R12",
+   "subchecks": []
+  },
+  {
+   "rule": "R13",
+   "subchecks": []
+  },
+  {
+   "rule": "R14",
+   "subchecks": []
+  },
+  {
+   "rule": "R15",
+   "subchecks": []
+  },
+  {
+   "rule": "R16",
+   "subchecks": []
+  },
+  {
+   "rule": "R17",
+   "subchecks": []
+  },
+  {
+   "rule": "R18",
+   "subchecks": []
+  },
+  {
+   "rule": "R19",
+   "subchecks": []
+  },
+  {
+   "rule": "R20",
+   "subchecks": []
+  },
+  {
+   "rule": "R21",
+   "subchecks": []
+  },
+  {
+   "rule": "R22",
+   "subchecks": []
+  },
+  {
+   "rule": "R23",
+   "subchecks": []
+  },
+  {
+   "rule": "R24",
+   "subchecks": []
+  },
+  {
+   "rule": "R25",
+   "subchecks": []
+  },
+  {
+   "rule": "S2",
+   "subchecks": []
+  },
+  {
+   "rule": "S3",
+   "subchecks": []
+  },
+  {
+   "rule": "S4",
+   "subchecks": []
+  },
+  {
+   "rule": "S5",
+   "subchecks": []
+  },
+  {
+   "rule": "S6",
+   "subchecks": []
+  },
+  {
+   "rule": "H3",
+   "subchecks": []
+  }
+ ]
+}

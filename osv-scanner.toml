@@ -85,7 +85,9 @@ ignoreUntil = 2026-12-19
 #    RefreshStream, ParameterEvaluationStream) passes a Jackson-serialised
 #    String with MediaType.APPLICATION_JSON, or a constant comment; no
 #    ModelAndView, FragmentsRendering or reactive return type reaches an SSE
-#    response, and spring-webflux is on no lockfile (re-triaged 2026-11-05).
+#    response, and spring-webflux is on no product lockfile (re-triaged
+#    2026-11-05; the example relay's own lockfile may lock it only at 7.0.9 or
+#    later, owner ruling 2026-12-02).
 #    No OSS 6.2.x fix exists (6.2.20 is enterprise-only); the only fix is
 #    Spring Framework 7.0.9, the same Boot 4 migration as the XsltView entry
 #    above. Guarded by SpringAdvisoryExemptionsTest. Owner ruling 2026-12-04:
@@ -94,7 +96,7 @@ ignoreUntil = 2026-12-19
 
 [[IgnoredVulns]]
 id = "GHSA-j9f9-w8pj-32f8" # spring-webmvc 6.2.19 — no view fragments over SSE, no 6.2.x OSS fix; owner ruling (triaged 2026-10-08, #461)
-reason = "Owner ruling 2026-12-04: renewed to 2026-12-19, following the 2026-11-05 renewal. SSE sends serialize JSON or constant comments, with no ModelAndView/FragmentsRendering or locked WebFlux; guarded by SpringAdvisoryExemptionsTest. The fix is the move to Boot 4.1 / Framework 7 (#834), scheduled as the next work (#461)."
+reason = "Owner ruling 2026-12-04: renewed to 2026-12-19, following the 2026-11-05 renewal. SSE sends serialize JSON or constant comments, with no ModelAndView/FragmentsRendering or locked WebFlux in any product lockfile (the example relay's own lockfile, examples/dashboard-relay-spring/gradle.lockfile, may lock WebFlux only at 7.0.9 or later, the fixed line; owner ruling 2026-12-02); guarded by SpringAdvisoryExemptionsTest. The fix is the move to Boot 4.1 / Framework 7 (#834), scheduled as the next work (#461)."
 ignoreUntil = 2026-12-19
 
 #  * spring-web 6.2.19 (MODERATE 6.1, CVE-2026-59281, cross-site scripting

@@ -198,4 +198,6 @@ checking tool and paste its result in your handback. The exit code is 0 only whe
 when one failed or could not be judged, 2 for a usage or setup error. `MANUAL` lines are the host's own tests or a
 person's checks: name the test that covers each in the handback. The hop check (`--through-hops`) runs on a test
 deployment the host owns, behind its real hops, wired to the stand-in with the fake key and a test sign-in, never
-on a relay that holds a real key; it is partial and exits 1, and its `H3` line stays `MANUAL`.
+on a relay that holds a real key; it is partial and exits 1, and its `H3` line stays `MANUAL`. A worked relay in
+Kotlin on Spring WebFlux is `examples/dashboard-relay-spring/`: its own tests hold the `MANUAL` refusals, and its
+build runs this tool's full profile and its connect-limit probe against it.
