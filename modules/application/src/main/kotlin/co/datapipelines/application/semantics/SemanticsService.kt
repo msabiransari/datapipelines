@@ -45,7 +45,8 @@ class SemanticsService(
     private val audit: AuditEventSink,
     /**
      * The datasource visibility question `record` and `list` already had answered before they ran
-     * (`requireVisible`): `retire` arrives with an id alone, so it asks the registry itself. No
+     * (`requireVisible`): `retire` arrives with an id alone, so it asks the registry itself, through
+     * its live read (`getVisibleLive`, past the §6.3 cache) — a write asks as of the call. No
      * default — a construction that forgets it must not compile.
      */
     private val datasources: DatasourceRegistry,
@@ -162,7 +163,8 @@ class SemanticsService(
     /**
      * Retires the fact under [id] with [reason]; the visibility and the cross-workspace rule of §7.1.
      * A DATASOURCE fact is reachable only where its datasource is visible to the caller's workspace
-     * (D-S1): anywhere else it is the not-found an absent id gets, asked BEFORE the role rule, so no
+     * as of this call (D-S1; the registry's live read, so a grant withdrawn a moment ago counts):
+     * anywhere else it is the not-found an absent id gets, asked BEFORE the role rule, so no
      * answer distinguishes it from an id that exists nowhere.
      */
     fun retire(
@@ -172,7 +174,7 @@ class SemanticsService(
     ): Map<String, Any?> {
         val workspaceId = principal.requireWorkspace().id
         val fact = visibleOrNotFound(id, workspaceId, field = "id", datasource = null)
-        if (fact.scope == LearnedFactScope.DATASOURCE && datasources.getVisible(fact.datasourceName, workspaceId) == null) {
+        if (fact.scope == LearnedFactScope.DATASOURCE && datasources.getVisibleLive(fact.datasourceName, workspaceId) == null) {
             throw factNotFound(id, field = "id")
         }
         // #215 (owner ruling 2026-09-24): another workspace's DATASOURCE fact is retired by whoever

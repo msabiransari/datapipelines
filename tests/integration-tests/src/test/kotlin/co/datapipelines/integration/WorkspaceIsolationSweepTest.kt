@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.ObjectMapper
 import com.fasterxml.jackson.databind.node.ObjectNode
 import io.kotest.assertions.withClue
 import io.kotest.matchers.collections.shouldBeEmpty
+import io.kotest.matchers.collections.shouldContain
 import io.kotest.matchers.ints.shouldBeGreaterThanOrEqual
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
@@ -214,6 +215,59 @@ class WorkspaceIsolationSweepTest {
         assertAll(*checks.toTypedArray())
     }
 
+    /**
+     * D-S1 as of the call: a DATASOURCE fact is retired only where its datasource is visible WHEN the retire runs. The
+     * acme key first lists the facts of an acme datasource (the control that the grant is live — and the read that leaves
+     * this instance a warm visibility entry for it); the grant is then withdrawn with the grant writer's own statement,
+     * which touches no registry entry. The retire of that datasource's fact must then answer exactly as an id that exists
+     * nowhere, whole, with only the echoed id replaced, and leave the row and the audit trail untouched.
+     */
+    @Test
+    fun `semantics_retire asks whether the datasource is visible as of the call - a grant withdrawn a moment ago counts`() {
+        WorkspaceIsolationIntegrationTest.ensureSeeded()
+        WorkspaceIsolationIntegrationTest.seedAcmeThenWithdrawnDatasource()
+        val fact = WorkspaceIsolationIntegrationTest.FACT_ACME_THEN_WITHDRAWN
+
+        val listed = toolOverMcp("semantics_list", """{"datasource":"${WorkspaceIsolationIntegrationTest.ACME_THEN_WITHDRAWN_DB}"}""")
+        withClue("the grant is live before it is withdrawn -> ${listed.result}") {
+            assertAll(
+                { listed.result.path("isError").asBoolean() shouldBe false },
+                {
+                    listed
+                        .decodedText()
+                        ?.path("facts")
+                        ?.map { it.path("id").asText() }
+                        .orEmpty() shouldContain fact
+                },
+            )
+        }
+        WorkspaceIsolationIntegrationTest.withdrawAcmeGrant() shouldBe 1
+
+        val control = retireOverMcp(ABSENT_FACT)
+        val answer = retireOverMcp(fact)
+
+        val controlError = control.errorObject()
+        assertAll(
+            { controlError?.path("code")?.asText() shouldBe "semantics.not_found" },
+            { controlError?.path("message")?.asText().orEmpty() shouldContain ABSENT_FACT },
+            { controlError?.path("details")?.path("fact_id")?.asText() shouldBe ABSENT_FACT },
+        )
+        assertAll(
+            { control.assertSingleErrorBlock(ABSENT_FACT) },
+            { answer.assertSingleErrorBlock(fact) },
+            {
+                withClue("semantics_retire $fact must answer exactly as an id that exists nowhere") {
+                    answer.decodedText() shouldBe control.decodedText()?.withEchoedId(ABSENT_FACT, fact)
+                }
+            },
+            {
+                withClue("semantics_retire $fact must leave the fact and the audit trail as they were") {
+                    factStateAndRetireAudits(fact) shouldBe Triple("asserted", null, 0)
+                }
+            },
+        )
+    }
+
     @Test
     fun `the sweep actually walks the surface - a vacuous walk cannot pass`() {
         // Non-vacuity. Without this, a scan that stopped matching would sweep zero routes and
@@ -258,11 +312,20 @@ class WorkspaceIsolationSweepTest {
         val controlPath: String = path,
     )
 
-    /** One `semantics_retire` of [factId] as the acme MCP key; a 429 is the limiter, waited out once as [call] does. */
-    private fun retireOverMcp(factId: String): McpToolAnswer {
+    /** One `semantics_retire` of [factId] as the acme MCP key. */
+    private fun retireOverMcp(factId: String): McpToolAnswer = toolOverMcp("semantics_retire", """{"id":"$factId","reason":"isolation"}""")
+
+    /**
+     * One `tools/call` of [tool] with the JSON object [arguments] as the acme MCP key; a 429 is the limiter, waited out
+     * once as [call] does.
+     */
+    private fun toolOverMcp(
+        tool: String,
+        arguments: String,
+    ): McpToolAnswer {
         val body =
             """{"jsonrpc":"2.0","id":1,"method":"tools/call",""" +
-                """"params":{"name":"semantics_retire","arguments":{"id":"$factId","reason":"isolation"}}}"""
+                """"params":{"name":"$tool","arguments":$arguments}}"""
         val post = {
             given()
                 .port(port)
