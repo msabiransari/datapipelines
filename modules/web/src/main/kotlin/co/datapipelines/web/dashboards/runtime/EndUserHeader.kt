@@ -90,11 +90,21 @@ object EndUserHeader {
         val parsed = if (values.isNotEmpty() && !mayNameEndUser(principal)) null else parse(values)
         val refusal =
             when {
-                parsed == null -> refused(REASON_CALLER)
-                parsed is Parsed.Malformed -> refused(parsed.reason)
-                readsEndUser && parsed is Parsed.Absent ->
+                parsed == null -> {
+                    refused(REASON_CALLER)
+                }
+
+                parsed is Parsed.Malformed -> {
+                    refused(parsed.reason)
+                }
+
+                readsEndUser && parsed is Parsed.Absent -> {
                     ApiException(DashboardErrorCodes.END_USER_MISSING, DashboardEndUserText.MISSING)
-                else -> null
+                }
+
+                else -> {
+                    null
+                }
             }
         if (refusal != null) throw refusal
         return if (readsEndUser) (parsed as? Parsed.Present)?.id else null
