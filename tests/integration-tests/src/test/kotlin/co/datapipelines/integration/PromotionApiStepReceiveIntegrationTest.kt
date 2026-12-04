@@ -313,9 +313,13 @@ class PromotionApiStepReceiveIntegrationTest {
         assertSoftly {
             assertRefused(apiStep(api("/Acme/v1/orders", "GET", 1)), "endpoint.path_invalid", 400)
             val reserved = assertRefused(apiStep(api("/v1/orders/daily", "GET", 1)), "endpoint.path_reserved", 400)
-            withClue("the reserved category names its segment: $reserved") { reserved["error"].toString() shouldContain "v1" }
+            withClue("the reserved category names its segment: $reserved") {
+                reserved["error"]["details"]["segment"]?.asText() shouldBe "v1"
+            }
             val suffix = assertRefused(apiStep(api("/acme/v1/executions/{id}", "GET", 1)), "endpoint.path_reserved", 400)
-            withClue("the polling suffix is named: $suffix") { suffix["error"].toString() shouldContain "executions" }
+            withClue("the polling suffix is named: $suffix") {
+                suffix["error"]["details"]["segment"]?.asText() shouldBe "executions/{id}"
+            }
             val alias = assertRefused(apiStep(api("/api/acme/v1/orders", "GET", 1)), STEP_MALFORMED, 400)
             alias["error"]["details"]["reason"].asText() shouldBe "entry_invalid"
             alias["error"]["details"]["path"].asText() shouldBe "endpoints[0].path"
@@ -441,6 +445,49 @@ class PromotionApiStepReceiveIntegrationTest {
         val answer = assertRefused(apiStep(api(route, "GET", 1), late), PIPELINE_VERSION_NOT_FOUND, 400)
         withClue("the refusal is release 2's: $answer") { answer["error"]["details"]["version"].asInt() shouldBe 2 }
         routeCount(route, "GET") shouldBe 0
+    }
+
+    /**
+     * R8 (b)'s OTHER-OWNER fixture, built apart so that the id is the ONLY property that fails: the step pins `new` at 2
+     * with the source's id I; on this target ANOTHER pipeline, J, holds the name `new` and a RELEASED 2 whose stored hash is
+     * the `pins` row's. Before the step the preconditions are read back: J is not I, the stored hash equals the sent one,
+     * the native pin validation admits the release for the step's method, and the timeout is inside the bounds. Then the
+     * step is `pin_identity_mismatch` with `expected_id` I and `found_id` J, nothing stored; its control, the same entry
+     * with the `pins` row's id set to J, lands.
+     */
+    @Test
+    @Order(37)
+    fun `R8 b - OTHER OWNER - another pipeline holds the pinned name and an equal release - pin_identity_mismatch with both ids, and the control lands, GET and POST`() {
+        author()
+        assertSoftly {
+            for (method in listOf("GET", "POST")) {
+                val tag = method.lowercase()
+                val name = "test/rcvo_new_$tag"
+                val found = landPipeline(name)
+                val expected = newId()
+                val route = "/rcvo/v1/owner_$tag"
+                val entry = apiOver(route, method, 1, name, found, pipelineVersion = 2).also { pinRow(it).put("id", expected) }
+                withClue("$method - the preconditions, read back before the step") {
+                    expected shouldNotBe found
+                    jdbc.scalar(
+                        "SELECT v.body_hash FROM pipeline_versions v JOIN pipelines p ON p.id = v.pipeline_id " +
+                            "WHERE p.name = '$name' AND p.workspace_id = '${workspaceId()}' AND v.version = 2",
+                    ) shouldBe pinRow(entry)["body_hash"].asText()
+                    nativePinAdmits(route, method, name, 2, entry["description"].asText()) shouldBe true
+                    (TIMEOUT in timeoutBounds()) shouldBe true
+                }
+                val answer = assertRefused(apiStep(entry), PIN_IDENTITY_MISMATCH, 409)
+                withClue("$method - the refusal names I as expected and J as found: $answer") {
+                    answer["error"]["details"]["expected_id"]?.asText() shouldBe expected
+                    answer["error"]["details"]["found_id"]?.asText() shouldBe found
+                }
+                withClue("$method - no route") { routeCount(route, method) shouldBe 0 }
+                val control = entry.deepCopy().also { pinRow(it).put("id", found) }
+                withClue("$method - the control: the same entry with the pins row's id set to J lands") {
+                    push(apiStep(control)).first shouldBe 200
+                }
+            }
+        }
     }
 
     /**
@@ -570,6 +617,10 @@ class PromotionApiStepReceiveIntegrationTest {
                     .put("timeout_seconds", TIMEOUT)
             }
         assertRefused(old, SENDER_OUTDATED, 409)
+        withClue("the new-style body without a run_id: a valid level-2 API step with that one member removed") {
+            val noRunId = apiStep(api("/rcvo/v1/new_shape", "GET", 1)).apply { remove("run_id") }
+            assertRefused(noRunId, SENDER_OUTDATED, 409)
+        }
     }
 
     // ---- the audit store, Security 3 -----------------------------------------------------------------------------
@@ -1393,6 +1444,54 @@ class PromotionApiStepReceiveIntegrationTest {
                 .post("/api/v1/pipelines/$pipelineId/draft/discard")
                 .thenReturn()
         check(purged.statusCode == 204) { "the draft of $pipelineId was not purged: ${purged.body.asString()}" }
+    }
+
+    /**
+     * The native pin validation (`EndpointPinValidator.check`, `RELEASED_ONLY`, the step's method) called directly on this
+     * receiver for the release ([pipeline], [pipelineVersion]) at [path]; true when it admits it. Reached by reflection.
+     */
+    @Suppress("LongParameterList") // the route, its method and the three fields the validation reads
+    private fun nativePinAdmits(
+        path: String,
+        method: String,
+        pipeline: String,
+        pipelineVersion: Int,
+        description: String,
+    ): Boolean {
+        val pkg = "co.datapipelines.application.endpoints"
+        val validatorType = Class.forName("$pkg.EndpointPinValidator")
+        val admissionType = Class.forName("$pkg.EndpointPinValidator\$Admission")
+        val methodType = Class.forName("$pkg.EndpointMethod")
+        val parsedType = Class.forName("$pkg.EndpointPath\$Parsed")
+        val bodyType = Class.forName("$pkg.EndpointVersionBody")
+        val writes = Class.forName("$pkg.EndpointWrites").getField("Companion").get(null)
+        val parsed = writes.javaClass.getMethod("parsePath", String::class.java).invoke(writes, path)
+        val body =
+            bodyType
+                .getConstructor(String::class.java, Int::class.javaPrimitiveType, Int::class.javaPrimitiveType, String::class.java)
+                .newInstance(pipeline, pipelineVersion, TIMEOUT, description)
+        val check = validatorType.getMethod("check", UUID::class.java, parsedType, bodyType, admissionType, methodType)
+        return try {
+            check.invoke(
+                context.getBean(validatorType),
+                UUID.fromString(workspaceId()),
+                parsed,
+                body,
+                admissionType.getField("RELEASED_ONLY").get(null),
+                methodType.getField(method).get(null),
+            ) != null
+        } catch (e: InvocationTargetException) {
+            println("the native pin validation refused: ${e.targetException}")
+            false
+        }
+    }
+
+    /** This receiver's two timeout bounds, read from its bound `datapipelines.endpoints` properties. */
+    private fun timeoutBounds(): IntRange {
+        val properties = context.getBean(Class.forName("co.datapipelines.web.config.EndpointsProperties"))
+        val min = properties.javaClass.getMethod("getTimeoutMinSeconds").invoke(properties) as Int
+        val max = properties.javaClass.getMethod("getTimeoutMaxSeconds").invoke(properties) as Int
+        return min..max
     }
 
     /** The pointer of [pipelineId] on this server. */
