@@ -573,6 +573,8 @@ class RoleVisibilityRenderTest {
         admin shouldContain "data-verb=\"key-create\""
         admin shouldContain "data-verb=\"key-revoke\""
         admin shouldContain "data-verb=\"key-bind\""
+        // #1137 — the namespace-writes box rides api_key.bind's admins-only editor; the reader below draws no verb at all.
+        admin shouldContain "data-verb=\"key-namespace-writes\""
 
         // The page's own route refuses this render; what is pinned here is that the TEMPLATE
         // would not leak the verbs if it ever rendered off its route. Keys v2: a viewer's
@@ -610,6 +612,21 @@ class RoleVisibilityRenderTest {
                     expiresAbsolute = null,
                     isRevoked = false,
                     isExpired = false,
+                    associationNodes =
+                        ApiKeyForm.associationNodes(
+                            listOf("/", "/nyc"),
+                            listOf(
+                                co.datapipelines.application.endpoints.EndpointKeyBinding(
+                                    "/nyc",
+                                    "dpk_A7QxKF2MPLQR",
+                                    java.util.UUID.randomUUID(),
+                                    java.util.UUID.randomUUID(),
+                                    java.time.Instant.parse("2026-09-05T09:00:00Z"),
+                                    allowNamespaceWrites = true,
+                                ),
+                            ),
+                            emptyMap(),
+                        ),
                 ),
             ),
         )

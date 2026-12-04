@@ -102,8 +102,9 @@ and nothing else: not `/mcp`, and no other `/api/v1` route.
 
 **On a development deployment, one opt-in can cover a namespace's writes.** So that each new
 `POST`/`PUT`/`DELETE` route you publish does not need its own grant, a workspace admin may mark the
-application key's GET binding at a namespace node once — a one-time REST call the ADMIN makes, never
-you (there is no tool and no Keys-page box for it):
+application key's GET binding at a namespace node once — the ADMIN does it, never you: on the Keys
+page (the **Allow namespace writes** box beside the node in the key's association editor) or with one
+REST call (there is no tool for it):
 
 ```
 POST /api/v1/endpoints/bindings  {"api_key_id": "dpk_...", "path_prefix": "/finance/v1", "allow": true}
