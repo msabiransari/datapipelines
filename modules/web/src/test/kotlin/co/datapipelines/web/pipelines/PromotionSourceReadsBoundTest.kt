@@ -245,6 +245,24 @@ class PromotionSourceReadsBoundTest {
         withClue("the five grouped reads ran first, each bounded; the sixth is the API's") { bounds.size shouldBe 1 + 6 }
     }
 
+    @Test
+    fun `an API's exists read past the deadline is refused, never returned`() {
+        every { endpoints.findEntity(workspace, EndpointMethod.POST, API_PATH) } answers {
+            clock.advance(Duration.ofSeconds(DEADLINE_SECONDS))
+            PublishedEndpointVersionRepository.EntityPointer(UUID.randomUUID(), null)
+        }
+
+        val ended =
+            shouldThrow<DeadlineExceeded> {
+                source().exists(FamilyKey.API_ENDPOINT, API_KEY, Deadline.after(Duration.ofSeconds(DEADLINE_SECONDS), clock))
+            }
+
+        ended.family shouldBe FamilyKey.API_ENDPOINT
+        withClue("the read ran, bounded by the time left: the refusal is of its result") {
+            bounds shouldContainExactly listOf(Duration.ofSeconds(DEADLINE_SECONDS))
+        }
+    }
+
     private class MutableClock(
         private var now: Instant,
     ) : Clock() {
