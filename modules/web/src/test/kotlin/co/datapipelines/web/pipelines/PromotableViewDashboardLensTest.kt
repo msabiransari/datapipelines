@@ -111,6 +111,7 @@ class PromotableViewDashboardLensTest {
                 pipelines = ReadLens.Only(setOf("ops/pipelines/a")),
                 templates = ReadLens.Everything,
                 parameterSets = ReadLens.Everything,
+                endpoints = ReadLens.Everything,
             ) {
                 derivations++
                 ReadLens.Only(emptySet<String>()) to ReadLens.Only(emptySet<String>())
@@ -120,7 +121,7 @@ class PromotableViewDashboardLensTest {
         derivations shouldBe 0
 
         val wide =
-            LensedView.withLazyDashboardArms(ReadLens.Everything, ReadLens.Everything, ReadLens.Everything) {
+            LensedView.withLazyDashboardArms(ReadLens.Everything, ReadLens.Everything, ReadLens.Everything, ReadLens.Everything) {
                 derivations++
                 ReadLens.Only(setOf("ops/visualizations/one")) to ReadLens.Only(setOf("ops/dashboards/one"))
             }
@@ -214,6 +215,7 @@ class PromotableViewDashboardLensTest {
         every { stored.rowsOf(workspace, FamilyKey.PIPELINE) } returns listOf(row("ops/pipelines/a", "p1", 1))
         every { stored.rowsOf(workspace, FamilyKey.VISUALIZATION) } returns listOf(row("ops/visualizations/shown", "v1", 1))
         every { stored.rowsOf(workspace, FamilyKey.DASHBOARD) } returns listOf(row("ops/dashboards/shown", "d1", 1))
+        every { stored.endpointRows(workspace) } returns emptyList()
         // a promoter never reaches the key arm (L5): a strict mock proves no binding read runs
         return PromotableViews(stored, client, mockk<DashboardService>(), mockk<DashboardKeyBindingRepository>()) to stored
     }

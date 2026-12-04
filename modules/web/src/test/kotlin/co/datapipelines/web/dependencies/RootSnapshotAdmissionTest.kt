@@ -42,7 +42,7 @@ class RootSnapshotAdmissionTest {
         ProductionRootLenses.of(pipelines, templates, sets, visualizations, dashboards, endpoints, endpointVersions, schedules)
     private val principal = member(WorkspaceRole.PROMOTER)
     private val names = ReadLens.Only(setOf(ROOT_NAME))
-    private val view = LensedView(names, names, parameterSets = names, visualizations = names, dashboards = names)
+    private val view = LensedView(names, names, parameterSets = names, visualizations = names, dashboards = names, endpoints = names)
     private var nativeVisible = true
     private var nativeStatus = PipelineVersionStatus.RELEASED
     private var nativeHash = ORIGINAL_HASH

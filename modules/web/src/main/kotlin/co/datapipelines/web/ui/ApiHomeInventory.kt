@@ -30,12 +30,12 @@ class ApiHomeReads(
     private val lens: PromoterLens,
 ) {
     /**
-     * Whether the endpoint counts are an admitted subset — the pipelines arm of the caller's
-     * view, the one [EndpointPublishService.list] filters by. An unreadable view reads as lensed
-     * (OverviewController's rule): saying "admitted" about everything is the safe misstatement.
+     * Whether the endpoint counts are an admitted subset — the API arm of the caller's view (level 2), the one
+     * [EndpointPublishService.list] filters by. An unreadable view reads as lensed (OverviewController's rule): saying
+     * "admitted" about everything is the safe misstatement.
      */
     fun lensed(principal: AuthenticatedPrincipal): Boolean =
-        runCatching { !lens.viewFor(principal).pipelines.isEverything }.getOrDefault(true)
+        runCatching { !lens.viewFor(principal).endpoints.isEverything }.getOrDefault(true)
 
     /** The endpoints [principal] may see in their workspace, with what each one serves. */
     fun endpoints(principal: AuthenticatedPrincipal): EndpointInventory {

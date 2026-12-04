@@ -320,7 +320,7 @@ class PromoterLensSweepTest {
             getJson("/api/v1/templates?name=$T/newer.sql", auth).path("data").path("version").asInt() shouldBe 3
             call("/api/v1/templates/versions?name=$T/newer.sql&version=4", auth).status shouldBe HTTP_NOT_FOUND
         }
-        withClue("REST endpoints: visible iff the pipeline is") {
+        withClue("REST endpoints: visible iff the API is a row") {
             names(getJson("/api/v1/endpoints", auth).path("data"), "path") shouldContainExactly listOf(VISIBLE_ENDPOINT)
         }
     }
@@ -701,14 +701,24 @@ class PromoterLensSweepTest {
             } shouldBe true
         }
 
-        // A visible API's OLDER version pinning a hidden pipeline: the API is admitted, that version is not — its own
-        // version read refuses it, and so does its tree (the entity read alone would have admitted it).
+        // A listed API's released version 2 pinning a pipeline the lens hides: a released version of a listed API is read
+        // whatever it pins (level 2, R2a), so its tree answers, whole, with the pin resolved.
         addEndpointVersion(VISIBLE_ENDPOINT, version = 2, pipeline = "$P/behind", pipelineVersion = 1)
         val olderApi = call(DependencyTreeQueries.path("api_endpoint", "/api$VISIBLE_ENDPOINT", 2), promoter)
-        val absentApi = call(DependencyTreeQueries.path("api_endpoint", "/api/lens/v1/nobody_owns_this", 2), promoter)
-        withClue("a visible API's version pinning a hidden pipeline is the absent API's 404") {
-            olderApi.status shouldBe HTTP_NOT_FOUND
-            olderApi.fingerprint shouldBe absentApi.fingerprint
+        withClue("a listed API's released version pinning a hidden pipeline answers its tree, whole") {
+            olderApi.status shouldBe HTTP_OK
+            val tree = MAPPER.readTree(olderApi.body).path("data")
+            tree.path("complete").asBoolean() shouldBe true
+            tree.path("nodes").any {
+                it.path("family").asText() == "pipeline" && it.path("name").asText() == "$P/behind" &&
+                    it.path("version").asInt() == 1 && it.path("resolution").asText() == "resolved"
+            } shouldBe true
+        }
+        val absentApi = call(DependencyTreeQueries.path("api_endpoint", "/api/lens/v1/nobody_owns_this", 1), promoter)
+        val hiddenApi = call(DependencyTreeQueries.path("api_endpoint", "/api$HIDDEN_ENDPOINT", 1), promoter)
+        withClue("the absent API root is 404, byte for byte the hidden API's tree") {
+            absentApi.status shouldBe HTTP_NOT_FOUND
+            hiddenApi.body.replace(CORRELATION_ID, "") shouldBe absentApi.body.replace(CORRELATION_ID, "")
         }
         withClue("the author reads that version's tree — the pair above was not vacuous") {
             call(DependencyTreeQueries.path("api_endpoint", "/api$VISIBLE_ENDPOINT", 2), sessionFor(AUTHOR)).status shouldBe HTTP_OK
@@ -1539,8 +1549,21 @@ class PromoterLensSweepTest {
             return fixed + atNewest
         }
 
-        /** The stub's answer: the lists it answered before #523, then `promotion_steps` and [stubRows]. */
-        private fun inventory(): String = PromotionStubInventory.document(WS_NAME, OLDER_LISTS, stubRows())
+        /**
+         * The stub's answer: the lists it answered before #523, then `promotion_steps` 2, [stubRows] and [stubEndpoints] —
+         * a level-2 target, so an API is a row by the same rule as the five families.
+         */
+        private fun inventory(): String =
+            PromotionStubInventory.document(WS_NAME, OLDER_LISTS, stubRows(), promotionSteps = 2, endpoints = stubEndpoints())
+
+        /**
+         * The APIs the stub stores: the hidden API at its newest released number and hash (N = T, so it is not a row). The
+         * visible API has no stub row (T = 0), so its released version is newer than what the target stores.
+         */
+        private fun stubEndpoints(): List<PromotionStubInventory.EndpointRow> {
+            val connect = { DriverManager.getConnection(postgres.jdbcUrl, postgres.username, postgres.password) }
+            return listOfNotNull(runCatching { PromotionStubInventory.endpointRowOf(connect, WS_NAME, HIDDEN_ENDPOINT) }.getOrNull())
+        }
 
         /** The lists the stub answered before #523 (§18.1's level-0 inventory), kept as they were. */
         private val OLDER_LISTS =

@@ -34,10 +34,11 @@ import javax.sql.DataSource
 /**
  * #330's acceptance under R2a (#523 §E), at the JDBC boundary: the lens of a lensed principal is computed from the
  * source projection — ONE grouped stored-release read per family. The three families every read asks derive when the
- * view is created (3 statements); the two artifact arms wait for a reader, ONE thunk whose two grouped reads run on the
- * first read of either (5 in all), never again. The reads are real statements against the module's migrated
+ * view is created, and since level 2 the API arm with them (4 statements: the sixth family's ONE grouped read, re-pinned
+ * by exactly that family); the two artifact arms wait for a reader, ONE thunk whose two grouped reads run on the
+ * first read of either (6 in all), never again. The reads are real statements against the module's migrated
  * [SharedPostgres]; the workspace holds [SEEDED_DASHBOARDS] RELEASED dashboards, so the arm admits rows that exist.
- * Red if the arms are built eagerly (5 on creation), once per arm (7), or on every read.
+ * Red if the arms are built eagerly (6 on creation), once per arm (8), or on every read.
  */
 class PromotableViewsStatementCountTest {
     private val workspace = UUID.randomUUID()
@@ -51,6 +52,8 @@ class PromotableViewsStatementCountTest {
                 co.datapipelines.parameters.ParameterSetRepository(jdbc),
                 VisualizationRepository(jdbc),
                 DashboardRepository(jdbc),
+                co.datapipelines.application.endpoints
+                    .PublishedEndpointVersionRepository(jdbc),
             )
         }
 
@@ -90,30 +93,30 @@ class PromotableViewsStatementCountTest {
     fun clearContext() = SecurityContextHolder.clearContext()
 
     @Test
-    fun `created 3, visualizations read 5, dashboards read 5, both again 5 - one thunk, two grouped reads`() {
+    fun `created 4, visualizations read 6, dashboards read 6, both again 6 - one thunk, two grouped reads`() {
         counting.statements = 0
         val view = views().viewFor(promoter())
-        counting.statements shouldBe 3
+        counting.statements shouldBe 4
 
         view.visualizations shouldBe ReadLens.Only(emptySet())
-        counting.statements shouldBe 5
+        counting.statements shouldBe 6
         // The seeded dashboards are SEEN (an empty target: N above T), not merely present.
         view.dashboards shouldBe ReadLens.Only(SEEDED_NAMES.toSet())
-        counting.statements shouldBe 5
+        counting.statements shouldBe 6
         view.visualizations
         view.dashboards
-        counting.statements shouldBe 5
+        counting.statements shouldBe 6
     }
 
     @Test
-    fun `a second view on which dashboards is read first - 3, 5, and 5 after visualizations`() {
+    fun `a second view on which dashboards is read first - 4, 6, and 6 after visualizations`() {
         counting.statements = 0
         val view = views().viewFor(promoter())
-        counting.statements shouldBe 3
+        counting.statements shouldBe 4
         view.dashboards shouldBe ReadLens.Only(SEEDED_NAMES.toSet())
-        counting.statements shouldBe 5
+        counting.statements shouldBe 6
         view.visualizations
-        counting.statements shouldBe 5
+        counting.statements shouldBe 6
     }
 
     @Test

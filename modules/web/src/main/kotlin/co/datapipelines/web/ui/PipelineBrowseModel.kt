@@ -1,5 +1,7 @@
 package co.datapipelines.web.ui
 
+import co.datapipelines.application.endpoints.EndpointRouteKey
+import co.datapipelines.application.endpoints.PublishedEndpoint
 import co.datapipelines.application.endpoints.PublishedEndpointRepository
 import co.datapipelines.application.lens.LensedView
 import co.datapipelines.auth.AuthenticatedPrincipal
@@ -268,6 +270,8 @@ class PipelineBrowseModel(
      * badge counts refusal evidence, and a schedule is not that — so the detail badge's call
      * passes no principal and reads none.
      */
+    private fun routeKey(endpoint: PublishedEndpoint): String = EndpointRouteKey.of(endpoint.method, endpoint.pathPattern)
+
     private fun usage(
         workspaceId: UUID,
         view: LensedView,
@@ -283,9 +287,14 @@ class PipelineBrowseModel(
                 .through(view.pipelines) { it.pipelineName }
                 .filter { !view.isLensed || it.versionStatus == PipelineVersionStatus.RELEASED }
                 .map { UsageView.ParentUse(it.pipelineId, it.pipelineName, it.pipelineVersion, it.nodeId, it.pinnedVersion) }
+        // level 2 (promotion-tree-walk R2a): a lensed reader's APIs pass through the API arm by route key, and a route is
+        // kept only when a RELEASED version of it pins this pipeline; a reader who is not lensed gets every live pin. A
+        // pipeline no route pins pays no second read.
+        val pinning = endpoints.findByPipeline(record.id)
+        val releasedPinning = if (view.isLensed && pinning.isNotEmpty()) endpoints.findReleasedPinning(record.id) else emptySet()
         val served =
-            endpoints
-                .findByPipeline(record.id)
+            pinning
+                .filter { !view.isLensed || (it.id in releasedPinning && view.endpoints.admits(routeKey(it))) }
                 .map {
                     UsageView.EndpointUse(
                         it.pathPattern,
