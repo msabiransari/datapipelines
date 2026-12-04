@@ -98,4 +98,70 @@ class ServletPathsTest {
         ApiKeyCredentialMatcher().matches(request("/dp", "/dp/mcp")) shouldBe true
         ApiKeyCredentialMatcher().matches(request("/dp", "/dp/api/v1/pipelines")) shouldBe false
     }
+
+    // ---------------------------------------------------------------- decodedAppPath: one path text per request
+
+    @Test
+    fun `a plain path is its own decoded path`() {
+        decodedPathOf("/api/rp/v1/plain") shouldBe "/api/rp/v1/plain"
+        request("", "/api/rp/v1/plain").decodedAppPath() shouldBe "/api/rp/v1/plain"
+    }
+
+    @Test
+    fun `one percent-encoded letter is decoded`() {
+        decodedPathOf("/api/rp/v1/pl%61in") shouldBe "/api/rp/v1/plain"
+        decodedPathOf("/api/rp/v1/p%6Cain") shouldBe "/api/rp/v1/plain"
+        decodedPathOf("/api/r%70/%761/plain") shouldBe "/api/rp/v1/plain"
+    }
+
+    @Test
+    fun `every letter percent-encoded is decoded`() {
+        decodedPathOf("/%61%70%69/%72%70/%76%31/%70%6c%61%69%6E") shouldBe "/api/rp/v1/plain"
+    }
+
+    @Test
+    fun `an encoded multi-byte character is decoded as UTF-8`() {
+        decodedPathOf("/api/rq/v1/%C3%A9t%C3%A9/detail") shouldBe "/api/rq/v1/\u00e9t\u00e9/detail"
+    }
+
+    @Test
+    fun `the context path is removed before the path is decoded`() {
+        request("/dp", "/dp/api/rp/v1/pl%61in").decodedAppPath() shouldBe "/api/rp/v1/plain"
+    }
+
+    @Test
+    fun `path parameters after a segment are dropped as the matcher drops them`() {
+        decodedPathOf("/api/rp;x=1/v1/plain;y=2") shouldBe "/api/rp/v1/plain"
+    }
+
+    @Test
+    fun `a trailing slash and an empty segment stay where they were`() {
+        decodedPathOf("/api/rp/v1/plain/") shouldBe "/api/rp/v1/plain/"
+        decodedPathOf("/api/rp//v1/plain") shouldBe "/api/rp//v1/plain"
+        decodedPathOf("/") shouldBe "/"
+    }
+
+    @Test
+    fun `a doubly encoded letter is decoded once and no more`() {
+        decodedPathOf("/api/rp/v1/pl%2561in") shouldBe "/api/rp/v1/pl%61in"
+    }
+
+    @Test
+    fun `a decoded segment that holds a slash cannot be read as one path`() {
+        decodedPathOf("/api/rp/v1/pl%2Fain").shouldBeNull()
+        decodedPathOf("/api/rp/v1/pl%2fain").shouldBeNull()
+        request("", "/api/rp%2Fv1/plain").decodedAppPath().shouldBeNull()
+    }
+
+    @Test
+    fun `a malformed escape cannot be read as one path`() {
+        decodedPathOf("/api/rp/v1/pl%zzin").shouldBeNull()
+        decodedPathOf("/api/rp/v1/plain%").shouldBeNull()
+        decodedPathOf("/api/rp/v1/plain%6").shouldBeNull()
+    }
+
+    @Test
+    fun `an encoded semicolon is a character of its segment, not a parameter`() {
+        decodedPathOf("/api/rp/v1/pl%3Bin") shouldBe "/api/rp/v1/pl;in"
+    }
 }

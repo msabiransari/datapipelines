@@ -162,16 +162,22 @@ class PublishedEndpointServeService(
     }
 
     /**
-     * Resolves and serves [path] (the part after `/api`, with its leading `/`) for [method] — `GET` serves; a
-     * mutation method answers the #1037 §4.4 gate; null is a verb this surface cannot publish at all (PATCH, …),
-     * which follows the mutation gate's visibility rules. A browser session is refused first on every branch.
+     * Resolves and serves [path] for [method] — `GET` serves; a mutation method answers the #1037 §4.4 gate; null is a
+     * verb this surface cannot publish at all (PATCH, …), which follows the mutation gate's visibility rules. A browser
+     * session is refused first on every branch.
+     *
+     * [path] is the request path beneath `/api`, with its leading `/`, decoded ONCE by the controller
+     * (`decodedAppPath()`); the route match, the grants, the replay scope, the fingerprint and the business path stored
+     * with a mutation all read this one text, and nothing here decodes it again. Null is a path that cannot be read as
+     * one path (a decoded segment holding `/`, a malformed escape): after the session refusal it is answered exactly as
+     * an unmatched path, the opaque `404`.
      *
      * Blocking by design: a servlet thread calls this, and the `202` contract means the block is bounded by the
      * endpoint's own timeout.
      */
     @Suppress("ReturnCount") // §5's order IS the refusal order; each stage refuses on its own terms
     fun serve(
-        path: String,
+        path: String?,
         method: EndpointMethod?,
         principal: AuthenticatedPrincipal,
         request: EndpointRequestValidator.Request,
@@ -182,10 +188,11 @@ class PublishedEndpointServeService(
         if (principal.authMethod != AuthMethod.API_KEY) {
             return sessionRequired()
         }
+        val readable = path ?: return notFound()
         return if (method == EndpointMethod.GET) {
-            serveGet(path, principal, request)
+            serveGet(readable, principal, request)
         } else {
-            serveMutation(path, method, principal, request, mutation)
+            serveMutation(readable, method, principal, request, mutation)
         }
     }
 
