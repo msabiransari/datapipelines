@@ -306,6 +306,28 @@ class DatasourceRegistryIntegrationTest {
         registry.getVisibleLive("bound_live", UUID.randomUUID()) shouldBe null
     }
 
+    /**
+     * A write that depends on a grant asks as of the call: a grant row withdrawn after the cached read was warmed is
+     * absent from the live read at once. What the cached read answers meanwhile is its lifetime, not pinned here.
+     */
+    @Test
+    fun `getVisibleLive answers null as soon as the grant row is withdrawn, after the cached read was warmed`() {
+        val registry = registry()
+        val workspace = insertWorkspace("withdrawn_ws")
+        registry.save(Fixtures.h2(name = "granted_then_withdrawn", secret = "pw").copy(ownerWorkspaceId = workspace), owner)
+        // D-R7: visibility is the grant; this suite drives the registry directly, so it writes its own.
+        grant("granted_then_withdrawn", workspace)
+        registry.getVisible("granted_then_withdrawn", workspace).shouldNotBeNull()
+        registry.getVisibleLive("granted_then_withdrawn", workspace).shouldNotBeNull()
+
+        jdbc.update(
+            "DELETE FROM datasource_workspaces WHERE datasource_name = :ds AND workspace_id = :ws",
+            mapOf("ds" to "granted_then_withdrawn", "ws" to workspace),
+        )
+
+        registry.getVisibleLive("granted_then_withdrawn", workspace) shouldBe null
+    }
+
     @Test
     fun `a readonly row builds a read-only pool - real HikariConfig and pool build (layer 2b)`() {
         val registry = registry()
@@ -501,7 +523,10 @@ class DatasourceRegistryIntegrationTest {
 
         registry.delete("seen_then_gone").deleted shouldBe true
 
-        registry.getVisible("seen_then_gone", workspace) shouldBe null
+        assertAll(
+            { registry.getVisible("seen_then_gone", workspace) shouldBe null },
+            { registry.getVisibleLive("seen_then_gone", workspace) shouldBe null },
+        )
     }
 
     /**
