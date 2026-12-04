@@ -667,6 +667,10 @@ class PromotionApiStepReceiveIntegrationTest {
                 ).map { listOf(it.getValue("v"), it.getValue("p"), it.getValue("pv")) } shouldBe
                 listOf(listOf("1", first, "1"), listOf("2", second, "1"))
         }
+        withClue("the created route's three older columns are the highest added release's, never release 1's") {
+            val columns = routeRow(route, method)
+            listOf(columns.getValue("pipeline_id"), columns.getValue("description")) shouldBe listOf(secondId, "API $route v2")
+        }
         // The pinner's label: a GET route by its path, any other method before its path.
         val label = if (method == "GET") route else "$method $route"
         assertSoftly {
