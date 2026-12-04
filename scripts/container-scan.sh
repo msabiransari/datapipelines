@@ -10,8 +10,12 @@
 # scripts/lib/scan-tools.sh — shared by every checkout and worktree since #193;
 # OUTSIDE build/ so `gradlew clean` does not force a re-download),
 # SHA256-checked against the release's own checksums
-# file, reused on later runs. Bump by editing TRIVY_VERSION after verifying the
-# new release the same way.
+# file, extracted into a private temp dir and PUBLISHED with
+# scan_tools_publish_binary (828b): the binary is chmod 0755 BEFORE it is
+# renamed into place, and a per-binary `<binary>.sha256` sidecar is published
+# beside it — the per-run verification input (828b D3; trivy had NO per-run
+# verification before). Bump by editing TRIVY_VERSION after verifying the new
+# release the same way.
 #
 # Two scans:
 #   1. CONFIG — Dockerfile misconfigurations. Exit 1 on any finding not
@@ -80,21 +84,62 @@ esac
 asset="trivy_${TRIVY_VERSION}_${os_token}-${arch}.tar.gz"
 BIN="$TOOL_DIR/trivy-${TRIVY_VERSION}-${os}-$(uname -m)"
 
-install_trivy() {
+install_trivy() (
+  # Subshell: the exit releases the install lock on every path; the per-run
+  # verification hook runs INSIDE this hold (828b D3).
+  scan_tools_install_lock trivy
+  # Re-check under the lock (828b D1): skip the redundant reinstall when
+  # another installer published the binary while this caller waited. The skip
+  # still runs the per-run verification hooks (in-hold): every ready call
+  # verifies, warm or skipped or freshly installed.
+  if trivy_cached; then
+    echo "container-scan: trivy ${TRIVY_VERSION} appeared while this caller waited for the install lock — skipping the reinstall"
+    local hook
+    scan_tools_run_hooks "$@"
+    return 0
+  fi
   mkdir -p "$TOOL_DIR"
+  # One-time cleanup of the pre-828b layout's shared, unversioned manifest
+  # (it verified the tarball at install only; the per-binary sidecar replaces it).
+  rm -f "$TOOL_DIR/checksums.txt"
   local base="https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}"
   echo "container-scan: installing trivy ${TRIVY_VERSION} (${asset})"
   scan_tools_download container-scan "$base/$asset" "$TOOL_DIR/$asset"
-  scan_tools_download container-scan "$base/trivy_${TRIVY_VERSION}_checksums.txt" "$TOOL_DIR/checksums.txt"
-  scan_tools_verify_sha256 container-scan "$TOOL_DIR/$asset" "$TOOL_DIR/checksums.txt" "$asset"
-  tar -xzf "$TOOL_DIR/$asset" -C "$TOOL_DIR" trivy
-  mv "$TOOL_DIR/trivy" "$BIN"
-  chmod +x "$BIN"
-  rm -f "$TOOL_DIR/$asset"
+  scan_tools_download container-scan "$base/trivy_${TRIVY_VERSION}_checksums.txt" "$TOOL_DIR/$asset.checksums"
+  scan_tools_verify_sha256 container-scan "$TOOL_DIR/$asset" "$TOOL_DIR/$asset.checksums" "$asset"
+  # Extract into a private temp dir and publish from there (828b D2): the
+  # tool dir never holds a half-extracted or non-executable binary, and the
+  # published binary carries its own .sha256 sidecar for the per-run verify.
+  local tmp
+  tmp=$(mktemp -d "$TOOL_DIR/.tmp.XXXXXX")
+  trap 'rm -rf "$tmp"' EXIT
+  tar -xzf "$TOOL_DIR/$asset" -C "$tmp" trivy
+  scan_tools_publish_binary container-scan "$tmp/trivy" "$BIN"
+  rm -f "$TOOL_DIR/$asset" "$TOOL_DIR/$asset.checksums"
   scan_tools_prune container-scan trivy "$BIN"
+  # The hooks run INSIDE the hold (828b D3).
+  local hook
+  scan_tools_run_hooks "$@"
+)
+
+# Cached = the binary AND its per-binary sidecar (828b): a binary without the
+# sidecar beside it cannot be re-verified per run, so it is reinstalled rather
+# than trusted.
+trivy_cached() {
+  [ -x "$BIN" ] && [ -f "$BIN.sha256" ]
 }
 
-[ -x "$BIN" ] || install_trivy
+# The per-run verification hook (828b D3; 828 r4 D2): runs INSIDE the per-tool
+# install hold on every ready call, warm and cold. trivy had NO per-run verification
+# before 828b.
+trivy_verify_run() {
+  scan_tools_verify_sidecar container-scan "$BIN"
+}
+
+# One entry point for install + per-run verification (828b D3; 828 r4 D2):
+# warm and cold, the verification runs INSIDE the per-tool install hold; the
+# scan below runs outside it.
+scan_tools_ready container-scan trivy trivy_cached install_trivy trivy_verify_run
 
 IGNORE_ARGS=()
 [ -f "$ROOT/.trivyignore" ] && IGNORE_ARGS=(--ignorefile "$ROOT/.trivyignore")

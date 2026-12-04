@@ -336,7 +336,7 @@ class SiteHeaderMenuBrowserTest : BrowserSuite() {
 
     private companion object {
         /** The five primary pages and the docs, in the header's order (145 §2). */
-        val PRIMARY_PATHS = listOf("/how-it-works", "/use-cases", "/pricing", "/explore", "/docs")
+        val PRIMARY_PATHS = listOf("/how-it-works", "/use-cases", "/pricing", "/services", "/explore", "/docs")
 
         /**
          * The ten, in the header's order (130, restored by 148; #699 appended the three capability

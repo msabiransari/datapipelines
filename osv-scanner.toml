@@ -66,14 +66,15 @@ ignoreUntil = 2027-02-15
 #    renders through XsltView behind a `/**` mapping with an unspecified view
 #    name; the sources carry no XsltView, XsltViewResolver or XSLT at all
 #    (re-triaged 2026-11-05). The 6.2.20 fix is enterprise-only; the OSS
-#    fix is Spring Framework 7.0.9. Owner ruling 2026-11-05: this is the LAST
-#    renewal. SpringAdvisoryExemptionsTest guards the absence; #834 migrates
-#    to Boot 4.1 / Framework 7 before 2026-12-05 (#461).
+#    fix is Spring Framework 7.0.9. #834 tracks the Boot 4.1 migration.
+#    Owner ruling 2026-12-04: renewed once more, to 2026-12-19, the one end
+#    date of the three Spring entries; #834 is scheduled as the next work.
+#    SpringAdvisoryExemptionsTest guards the absence (#461, #834).
 
 [[IgnoredVulns]]
 id = "GHSA-pc63-qcmh-9cmg" # spring-webmvc 6.2.19 — XsltView never configured, no 6.2.x fix; owner ruling (triaged 2026-10-05, #461)
-reason = "Re-triaged 2026-11-05; owner ruling 2026-11-05: XsltView/XsltViewResolver/XSLT configuration is absent and guarded by SpringAdvisoryExemptionsTest. Final renewal; #834 migrates to Boot 4.1 / Framework 7 before expiry; no further renewal (#461)."
-ignoreUntil = 2026-12-05
+reason = "Owner ruling 2026-12-04: renewed to 2026-12-19, following the 2026-11-05 renewal. XsltView/XsltViewResolver/XSLT configuration is absent and guarded by SpringAdvisoryExemptionsTest. The fix is the move to Boot 4.1 / Framework 7 (#834), scheduled as the next work (#461)."
+ignoreUntil = 2026-12-19
 
 #  * spring-webmvc 6.2.19 (CRITICAL 9.8, CVE-2026-47890, SSE stream corruption
 #    with view fragments, CWE-93) — reviewed into the GitHub database
@@ -89,11 +90,34 @@ ignoreUntil = 2026-12-05
 #    later, owner ruling 2026-12-02).
 #    No OSS 6.2.x fix exists (6.2.20 is enterprise-only); the only fix is
 #    Spring Framework 7.0.9, the same Boot 4 migration as the XsltView entry
-#    above. Owner ruling 2026-11-05: LAST renewal, guarded by
-#    SpringAdvisoryExemptionsTest; #834 replaces the dependency line before
-#    2026-12-05. Same expiry, same tracker (#461).
+#    above. Guarded by SpringAdvisoryExemptionsTest. Owner ruling 2026-12-04:
+#    renewed once more, to 2026-12-19, with the XsltView entry. #834 replaces
+#    the dependency line. Same expiry, same trackers (#461, #834).
 
 [[IgnoredVulns]]
 id = "GHSA-j9f9-w8pj-32f8" # spring-webmvc 6.2.19 — no view fragments over SSE, no 6.2.x OSS fix; owner ruling (triaged 2026-10-08, #461)
-reason = "Re-triaged 2026-11-05; owner ruling 2026-11-05: SSE sends serialize JSON or constant comments, with no ModelAndView/FragmentsRendering or locked WebFlux in any product lockfile (the example relay's own lockfile, examples/dashboard-relay-spring/gradle.lockfile, may lock WebFlux only at 7.0.9 or later, the fixed line; owner ruling 2026-12-02); guarded by SpringAdvisoryExemptionsTest. Final renewal; #834 migrates before expiry; no further renewal (#461)."
-ignoreUntil = 2026-12-05
+reason = "Owner ruling 2026-12-04: renewed to 2026-12-19, following the 2026-11-05 renewal. SSE sends serialize JSON or constant comments, with no ModelAndView/FragmentsRendering or locked WebFlux in any product lockfile (the example relay's own lockfile, examples/dashboard-relay-spring/gradle.lockfile, may lock WebFlux only at 7.0.9 or later, the fixed line; owner ruling 2026-12-02); guarded by SpringAdvisoryExemptionsTest. The fix is the move to Boot 4.1 / Framework 7 (#834), scheduled as the next work (#461)."
+ignoreUntil = 2026-12-19
+
+#  * spring-web 6.2.19 (MODERATE 6.1, CVE-2026-59281, cross-site scripting
+#    through EscapedErrors, CWE-79) — the advisory database added the 6.2 line
+#    on 2026-12-03; reported on eight product lockfiles. Spring's advisory
+#    names two conditions that must BOTH hold: the application obtains a
+#    data-binding Errors instance with HTML escaping enabled, and it renders
+#    field errors through the no-argument getFieldErrors() or getFieldError().
+#    Neither holds: no main source names either accessor (as a call or as a
+#    Kotlin property), EscapedErrors, BindStatus or Spring's RequestContext,
+#    and no main source or resource uses a field-error or form-binding tag
+#    (th:errors, th:errorclass, th:field, th:object, #fields, spring:bind,
+#    form:errors); the two handlers that catch a binding failure answer a
+#    redirect or a fixed sentence (triaged 2026-12-04 over main sources and
+#    resources; the libraries on the classpath were not searched). No OSS
+#    6.2.x fix exists (6.2.20 is enterprise-only); the only fix is Spring
+#    Framework 7.0.9, the same Boot 4 migration as the two entries above.
+#    Owner ruling 2026-12-04: exempt until 2026-12-19, guarded by
+#    SpringAdvisoryExemptionsTest; #834 replaces the dependency line.
+
+[[IgnoredVulns]]
+id = "GHSA-549f-4rpc-3rw9" # spring-web 6.2.19 — no escaped Errors, no field-error accessor or tag, no 6.2.x OSS fix; owner ruling (triaged 2026-12-04, #834)
+reason = "Triaged 2026-12-04; owner ruling 2026-12-04: no main source names getFieldErrors/getFieldError (as a call or a Kotlin property), EscapedErrors, BindStatus or Spring's RequestContext, and no main source or resource uses a field-error or form-binding tag; guarded by SpringAdvisoryExemptionsTest. No 6.2.x OSS fix; the fix is the move to Boot 4.1 / Framework 7 (#834)."
+ignoreUntil = 2026-12-19

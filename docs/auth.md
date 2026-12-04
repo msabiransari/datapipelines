@@ -1,9 +1,9 @@
 # Auth & Security Specification
 
-**Status:** v3.88 (revised — see Change Log)
+**Status:** v3.90 (revised — see Change Log)
 **Owner:** datapipelines.co core
 **Depends on:** [Type System](type-system.md)
-**Last updated:** 2026-11-23
+**Last updated:** 2026-12-02
 
 ---
 
@@ -1266,7 +1266,7 @@ class SecurityConfig(
 14. Controller                      — handles the request
 ```
 
-If neither API key nor JWT is present (and the path requires auth), the AuthorizationFilter routes to the entry point, which splits by client shape (T31): a request whose `Accept` includes `text/html` — a browser navigating a UI route — gets a `302` to `/login` (the `Location` is a relative header, never `sendRedirect`'s Host-derived absolute URL); `/api/**` and `/mcp` NEVER redirect (their 401 JSON envelope is contract, byte-pinned), and non-HTML clients (`curl`'s `Accept: */*`, JSON API callers) keep the exact current envelope whatever path they hit. If authenticated but scope insufficient, the ScopeInterceptor returns `403`.
+If neither API key nor JWT is present (and the path requires auth), the AuthorizationFilter routes to the entry point, which splits by client shape (T31): a request whose `Accept` includes `text/html` — a browser navigating a UI route — gets a `302` to `/login` (the `Location` is a relative header, never `sendRedirect`'s Host-derived absolute URL); `/api/**` and `/mcp` NEVER redirect (their 401 JSON envelope is contract, byte-pinned), and non-HTML clients (`curl`'s `Accept: */*`, JSON API callers) keep the exact current envelope whatever path they hit. The third shape is an htmx request (`HX-Request` present, any `Accept`) outside `/api/**` and `/mcp` (#1146): it is never answered `302`; its `401` keeps the envelope byte for byte and gains `HX-Redirect: /login?error=expired` (`/login?error=inactive` for a recorded `auth.principal_deactivated`), so htmx navigates the whole page to the login notice. A refusal that is not a `401` (the `503` of #847) never carries it, and `/api/**` and `/mcp` never carry it with or without the header — the page's own script (`static/js/session.js`) moves the browser there instead. The ScopeInterceptor's no-principal `401` follows the same rule (`SessionEndedRedirect`). If authenticated but scope insufficient, the ScopeInterceptor returns `403`.
 
 A streaming response's completion (an SSE emitter, a CSV body) re-enters the servlet as an
 ASYNC dispatch. Steps 6–8 are `OncePerRequestFilter`s that skip it, so its `SecurityContext` is
@@ -1325,6 +1325,7 @@ Two things are deliberately **not** rows in this table:
 | `/how-it-works` | Site v2 intent page: GET-only constant content, no datastore and no principal on the request. | 115 |
 | `/demo-data` | Demo-data page: GET-only, renders the vendored manifests parsed at startup; no datastore, no principal. | 116 |
 | `/pricing` | Site v2 intent page: GET-only constant content, no datastore and no principal on the request. | 119 |
+| `/services` | Site v2 intent page: GET-only constant content, no datastore and no principal on the request. | 855 |
 | `/semantic-layer` | Site v2 intent page: GET-only constant content, no datastore and no principal on the request. | 119 |
 | `/use-cases` | Site v3 hub page: GET-only constant content, no datastore and no principal on the request. | 145 |
 | `/explore` | Site v3 directory, generated from the page registry and the packaged docs catalog; no datastore, no principal. | 145 |
@@ -1487,6 +1488,7 @@ Handler methods are not listed here: §7.6 is their reviewed table (B3 — one t
 | `/how-it-works` | Site v2 intent page: GET-only constant content, no datastore and no principal on the request. | `GET /how-it-works SitePagesController#howItWorks` | `/how-it-works` | 200 | no principal · no write · constant | refused |
 | `/demo-data` | Demo-data page: GET-only, renders the vendored manifests parsed at startup; no datastore, no principal. | `GET /demo-data SitePagesController#demoData` | `/demo-data` | 200 | no principal · no write · vendored manifests read at startup | refused |
 | `/pricing` | Site v2 intent page: GET-only constant content, no datastore and no principal on the request. | `GET /pricing SiteV2Batch2Controller#pricing` | `/pricing` | 200 | no principal · no write · constant | refused |
+| `/services` | Site v2 intent page: GET-only constant content, no datastore and no principal on the request. | `GET /services SiteV2Batch2Controller#services` | `/services` | 200 | no principal · no write · constant | refused |
 | `/semantic-layer` | Site v2 intent page: GET-only constant content, no datastore and no principal on the request. | `GET /semantic-layer SiteV2Batch2Controller#semanticLayer` | `/semantic-layer` | 200 | no principal · no write · constant | refused |
 | `/use-cases` | Site v3 hub page: GET-only constant content, no datastore and no principal on the request. | `GET /use-cases SiteHubController#useCases` | `/use-cases` | 200 | no principal · no write · constant | refused |
 | `/explore` | Site v3 directory, generated from the page registry and the packaged docs catalog; no datastore, no principal. | `GET /explore SiteHubController#explore` | `/explore` | 200 | no principal · no write · generated from the page registry and the docs catalog | refused |
@@ -1996,6 +1998,8 @@ All auth tables accessed via `JdbcTemplate` + `RowMapper`. No JPA. See [Metadata
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-02 | v3.90 | 1146 (#1146, session-ended click) | **§8.2** the entry point's third shape: an htmx request outside `/api/**` and `/mcp` keeps its `401` envelope and gains `HX-Redirect` to `/login?error=expired` (`?error=inactive` for a deactivated account), never a `302` and never on a non-`401` refusal; `/api/**` and `/mcp` bytes unchanged. The ScopeInterceptor's no-principal `401` uses the same rule. **§7.6: no row added or removed, no cell changed** (no action, no permission). |
+| 2026-12-01 | v3.89 | #855 the services page | §8.3 and §8.6.2 add the `/services` intent-page row (`GET /services SiteV2Batch2Controller#services`, anonymous 200, constant content): one new public route on the allowlist. No tool, no permission and no role changes. |
 | 2026-11-23 | v3.88 | 1111 (#1111, authoring namespace key) | **§7.7:** allow namespace writes on an endpoint key's GET binding while authoring is enabled; nearest-node shadowing, withdrawal, replay and poll reauthorization, workspace isolation, managed demo key refusal and deployment-local promotion behavior. Exact grants remain independent; a retained namespace opt-in can admit a recreated route without exposing earlier runs. **§7.6:** no row or permission changed; setup uses the existing `api_key.bind` route. |
 | 2026-11-22 | v3.87 | 1065 (#1065, js-rendered scoped stylesheet) — renumbered at final sync after #1040's v3.85 | **§7.6: no row added or removed, no cell changed** (no action, no permission). **§8.6.1: the `resourceHandlerMapping` row's patterns gain `/css/{name:datapipelines-theme-[a-z]+\.css}`** — the datapipelines-dashboard client's eight theme sheets, each a vendored theme sheet scoped by the application under `.dp-scope[data-theme="<name>"]` and served under the library stylesheet's rule; only the closed list of eight names answers, any other name of the pattern answers 404 (the `/css/**` glob is public already; no line added to the allowlist). `/css/datapipelines.css` keeps its path and headers; its body is now scoped to the `.dp-scope` class. |
 | 2026-11-22 | v3.86 | 1064 (#1064, js-rendered T13) — renumbered at final sync after #1040's v3.85 | **§7.6: no row added or removed, no cell changed** (no action, no permission). **§8.6.1: the `resourceHandlerMapping` row's patterns gain `/css/{name:datapipelines\.css}` and `/js/{name:datapipelines\.js}`** — the datapipelines-dashboard client's two files, joined by the application from the source files the product's pages load and served under every script's rule (the two prefixes are public already; no line added to the allowlist). **The `fontErrorCacheFilterRegistration` row and §8.1:** a font file's successful answer carries `Access-Control-Allow-Origin: *`; an answer of 400 or above never does. |

@@ -27,6 +27,7 @@ document.body.addEventListener("htmx:confirm", async event => {
   document.body.dispatchEvent(new CustomEvent(PREPARE_START));
   try {
     const response = await fetch(detail.path, { signal: controller.signal, credentials: "same-origin", cache: "no-store", headers: { Accept: "text/html" } });
+    if (window.DpSession.leaveIfSignedOut(response)) return;
     if (!response.ok || !response.headers.get("content-type")?.includes("text/html")) throw new Error("Could not open destination");
     const destination = new DOMParser().parseFromString(await response.text(), "text/html");
     const main = destination.getElementById("app-main");

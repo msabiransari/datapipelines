@@ -337,13 +337,62 @@ download).
 deliberate, in the same commit as the lockfile update:
 
 ```bash
-GRADLE_USER_HOME=$(mktemp -d) ./gradlew --write-verification-metadata sha256 --write-locks \
-  resolveAndLockAll :buildSrc:resolveAndLockAll help :modules:app:bootJar resolveDependencyVerificationSurface
+./scripts/verification-metadata-cold.sh write; echo "exit=$?"
 ```
 
-This resolves every configuration (the point of `resolveAndLockAll`) and
-records each artifact's checksum. **Run it against a COLD `GRADLE_USER_HOME`** (the
-`mktemp -d` above) with the same surface tasks CI's cold-verify job runs: a warm cache
+Read the exit. The three modes of the script (`write` here, `inventory` and `replay` under
+"Pruning") share one contract, and the usage text at the top of the script says the same:
+
+- `0` is done.
+- `75` means the checkout's verification lock refused (it is busy, or the machine is below the
+  lock's memory floor) and nothing was touched, so wait and run it again.
+- `2` means the script refused before touching anything and says why on its last lines: a wrong
+  argument; it was not started from the top of a checkout; the lock could not be set up; a path it
+  uses is reached through a symbolic link; or a file it writes by name is a directory or another
+  non-regular file, or has a second name (a hard link).
+- `3` and `129`, `130`, `131`, `141`, `143` belong to `inventory` (step 1 of "Pruning").
+- Any other value means a step failed after the run was admitted, and the metadata is incomplete.
+  The last lines name the FIRST failing step and its exit: the exit of the command that failed in
+  it (a copy, a byte comparison, a Gradle call, the daemon helper, the check against `HEAD`), or
+  `1` when one of the script's own checks failed (and it says which on its own line). The script
+  exits with that value, except when it is one of the values above: then the script exits `1`, so
+  a Gradle or helper exit of `2`, `75` or `130` never reads as a refusal or a signal. A later
+  failure (putting the committed file back, removing the home) is reported too, with its own
+  exit, and never replaces the first.
+
+The script takes the lock of §9.4 ("Focused iteration with existing tasks") before it touches
+anything, and holds it until it has removed what it made. It uses ONE cold Gradle home at a time,
+`build/verification-cold/`, on disk and never under `/tmp`, empty at the start. Afterwards it stops
+the Gradle and Kotlin daemons that run from that home (`scripts/lib/gradle-home-daemons.py`: a
+daemon is the home's when its classpath lies in the home, never because the path appears somewhere
+on its command line; never `./gradlew --stop`, which stops the daemons of every checkout on the
+machine) and removes the home only once nothing runs from it. It writes and removes only inside
+the checkout: when `build/verification-cold`, `build/verification-prune`, a TestKit cache, or a
+directory above one of them is a symbolic link, it names the path and stops with `2`.
+
+The script runs four writer passes, all in that one home, so what one downloads is recorded once:
+
+- `resolveAndLockAll :buildSrc:resolveAndLockAll help :modules:app:bootJar resolveDependencyVerificationSurface`, with `--write-locks`;
+- `-Pmysql :modules:app:bootJar :modules:app:generateThirdPartyNotices --rerun`;
+- `-Poracle :modules:app:bootJar :modules:app:generateThirdPartyNotices --rerun`;
+- `-Pmysql -Poracle :modules:app:generateThirdPartyNotices --rerun`.
+
+The first resolves every configuration (the point of `resolveAndLockAll`) and records each artifact's checksum; it is
+the only one that writes locks and the only one that asks every project. The other three ask
+for the documented driver builds, the jar (`./gradlew -Pmysql :modules:app:bootJar`,
+`./gradlew -Poracle bootJar`, [deployment.md](docs/deployment.md)) and the notices task with
+both flags (§10, "Third-party notices"), and nothing wider. MySQL is on the default test runtime, so the first
+pass already records the driver; its own pass adds what the MySQL JAR's runtime graph and
+its notices walk need. Oracle exists only under its flag, so a regeneration without its pass
+drops the driver from the file. A flag never goes on the all-project surface
+(`resolveDependencyVerificationSurface`, `resolveAndLockAll`): the drivers are excluded from
+lock validation only in `modules/app` and `modules/datasources` (MySQL also in `modules/dag`
+and `tests/integration-tests`), so in every other project that depends on
+`:modules:datasources` a flagged resolution meets a strict lock that does not hold the driver:
+it fails there, or under `--write-locks` writes the driver into that lockfile.
+
+**Run it against a COLD `GRADLE_USER_HOME`** (the
+empty home the script makes) with the same surface tasks CI's cold-verify job runs: a warm cache
 already holds parent POMs Gradle reads off the metadata graph, so the writer never
 records them and only CI's cold job finds the gap (2026-09-29, the jackson 2.21.6 bump:
 `jackson-modules-java8-2.21.6.pom` was missing on every CI job while the laptop was green). Review the diff like the lockfile diff:
@@ -353,9 +402,125 @@ test runtime included: #8's test-only isolate aggregator records all four platfo
 
 On a DuckDB bump this command runs after [deployment.md §3.1](docs/deployment.md#31-docker-image)'s
 steps 3–5, never between the catalog edit and the Dockerfile `ARG`: its `:modules:app:bootJar`
-runs the notices task, which refuses a catalog core ahead of the `ARG` (#936). The writer adds
-new components and keeps the ones nothing resolves any more (the old driver's block stayed in
-#936): remove those by hand and say so in the review.
+runs the notices task, which refuses a catalog core ahead of the `ARG` (#936).
+
+The writer adds new components and keeps the ones nothing resolves any more (the old driver's
+block stayed in #936). Removing those is a second operation, never mixed with the first:
+
+- A **bump** adds checksums. The writer adds, and you review the additions as above; it is
+  committed with its lockfiles.
+- A **prune** adds nothing. It runs against the committed, reviewed result of a bump, as
+  "Pruning" below says, and only deletes.
+
+Never delete an old version by name, or because no lockfile lists it any more: several versions
+of one library resolve at once (buildSrc's lockfile holds five `kotlin-stdlib` versions on
+different classpaths), the build tools resolve parent and platform POMs no lockfile lists, and only a
+cold resolution shows that nothing asks for one.
+
+#### Pruning
+
+The report `python3 -I scripts/verification-metadata-unlocked.py` tags what to look at; it
+decides nothing. Section (a) lists every component no tracked `gradle.lockfile` or
+`settings-gradle.lockfile` names, (b) the Kotlin 2.4.20-RC / RC3 components, (c) the part of (a)
+whose `group:name` is locked at another version. The sections overlap, and every one of them can
+hold an entry the build needs (an unlocked tool classpath, a profile driver, a parent or platform
+POM). It only reports and always exits 0; a `REPORT INCOMPLETE` line on stderr means there is
+no report, whatever the exit code.
+
+1. Start from a clean tree whose metadata and lockfiles are committed, and take the inventory:
+   ```bash
+   ./scripts/verification-metadata-cold.sh inventory; echo "exit=$?"
+   ```
+   It saves the committed file as `build/verification-prune/committed.xml`, that exact file (a
+   directory or anything else that is not a plain file at that name is refused with `2` before
+   anything is touched), and compares the copy byte for byte; then it empties `<components>` (keeping the lines above it and the two closing lines), runs the four
+   writer passes of "Updating the metadata" on an empty home, and saves their output as
+   `build/verification-prune/inventory.xml`. Once it starts replacing the working file, the
+   script tries to restore it before exit, including when it catches a signal. Two cases can
+   leave the working file different from the committed one:
+   - A kill that cannot be caught (`kill -9`) can leave the writer's output in place without a recovery message.
+   - A copy or a check against `HEAD` fails during restoration. The script prints
+     `verification-metadata-cold: RESTORE FAILED. Run: git restore --source=HEAD --worktree -- gradle/verification-metadata.xml`
+     once for each attempt that fails. The run tries at its end and again on exit if the file
+     still needs restoration or verification. An early signal can leave only the exit attempt.
+     If verification never succeeds, the working file may still be the emptied copy or the
+     writer's output. A copy can also succeed before its verification fails. The exit stays the
+     first failure's, the signal's or `3`. No `inventory.xml` or pending file is left.
+
+   In both cases type `git restore --source=HEAD --worktree -- gradle/verification-metadata.xml`
+   (safe when the file is already back), then check `git status --porcelain`. Review any other
+   paths it lists, including lockfiles after exit `3`. The next inventory returns `2` while
+   the tree is dirty. The inventory is published last, after the committed file is back and the
+   cold home is removed. Read the exit before the file:
+   - `0` is done: `inventory.xml` is this run's, and no `inventory.xml.part` is left.
+   - `75` (the lock refused) and `2` (the script refused: the tree is not clean, a file under
+     `build/verification-prune/` is in the way, or as in "Updating the metadata") mean nothing was
+     touched, so an inventory from an earlier run is still there, byte for byte, and is still
+     that run's.
+   - `3` means a pass changed a lockfile: the committed locks are not what this tree resolves, so
+     the inventory would describe another graph. Read the diff, restore the lockfiles with
+     `git restore`, and prune nothing.
+   - `129`, `130`, `131`, `141` and `143` mean a HUP, INT, QUIT, PIPE or TERM reached the script.
+   - Any other value is a failed step, named on the last lines, as in "Updating the metadata"
+     (`1` when the step's own exit was one of the values in this list).
+
+   Every exit but `0`, `75` and `2` leaves no inventory, an earlier one included, and no pending
+   file. If stderr reports `RESTORE FAILED`, follow the recovery steps above. A `kill -9` can
+   interrupt cleanup. Never commit the inventory.
+2. Compare the inventory with the committed file, artifact by artifact (component coordinate
+   and artifact file name). An inventory artifact the committed file lacks, or holds with another
+   sha256, is a **STOP**: a prune approves nothing, so that artifact belongs to a bump and its
+   review, never to this change.
+3. Delete from the committed file only the `<artifact>` blocks the inventory lacks, and each
+   `<component>` block left without an artifact, whole. Keep every artifact of the components in
+   the hand-verified table below. Nothing is added, reordered or rewritten.
+4. Review it mechanically: `git diff --numstat -- gradle/verification-metadata.xml` prints `0` as
+   its first field (no added line), and the diff touches no line above `<components>` (the XML
+   declaration, the namespaces and the two policy lines).
+5. Replay it strictly:
+   ```bash
+   ./scripts/verification-metadata-cold.sh replay; echo "exit=$?"
+   ```
+   It runs on a NEW empty home, `build/verification-cold/replay`, with cold TestKit caches (it
+   removes `buildSrc/build/tmp/test/work/.gradle-test-kit` and `build/703-probes/gradle-user-home`
+   first, under the same lock and daemon check) and no `--write-*` argument anywhere. `75` and `2`
+   mean what they mean in step 1: nothing was touched. Any other exit is a failed step: a red row
+   prints its own exit in its `replay row <n> exit=<e>` line, and the script exits with it, or
+   with `1` when it is one of the values in "Updating the metadata". Its seven rows,
+   in order, stopping at the first red one:
+   1. `help :modules:app:bootJar :modules:app:generateThirdPartyNotices --rerun resolveDependencyVerificationSurface`;
+   2. `-Pmysql :modules:app:bootJar :modules:app:generateThirdPartyNotices --rerun`;
+   3. `-Poracle :modules:app:bootJar :modules:app:generateThirdPartyNotices --rerun`;
+   4. `-Pmysql -Poracle :modules:app:generateThirdPartyNotices --rerun`;
+   5. `:buildSrc:resolveEveryConfiguration`, a task registered by the init script the script writes
+      to `build/verification-prune/resolve-all.init.gradle.kts` (buildSrc has no task that
+      resolves all of its configurations without `--write-locks`);
+   6. `:buildSrc:ktlintCheck :buildSrc:detekt --rerun-tasks`;
+   7. `:buildSrc:cleanTest :buildSrc:test`, then `./scripts/test-recount.sh buildSrc/build/test-results/test`.
+
+   The first row is CI's cold-verify surface with the notices walk forced; the next three are
+   the driver builds of the writer; the last three are buildSrc's whole graph, its lint tools and
+   its TestKit probes (each probe verifies against this file, so a probe-only artifact shows
+   here). A `Third-party notices:` line in each of the first four logs says the walk ran. Each
+   row's log is `build/verification-prune/replay-logs/row-<n>.log`, and the script prints
+   `replay row <n> exit=<e> log=<path>`. These are red: a row 1 to 4 that exits 0 without its
+   `Third-party notices:` line, a row 5 without its `> Task :buildSrc:resolveEveryConfiguration`
+   line, a recount with a failure or an error, and a replay that changes the file. The logs stay; the home
+   and both caches are removed as in "Updating the metadata".
+6. A red replay whose `Dependency verification failed` block names an artifact missing from the
+   file: copy that `<artifact>` block back from the committed history
+   (`git show HEAD:gradle/verification-metadata.xml`), never from a download, and name it in the
+   commit message with the replay line that needed it. A changed checksum, or an artifact the
+   committed file never had, is the STOP of step 2; any other red (a compile error, a lock
+   refusal, a test failure) is diagnosed, not restored. After ANY repair the whole replay runs
+   again (the script starts from a new empty home by itself): a replay repaired on the way proves
+   nothing about the final file.
+7. Run `./gradlew verifyVerificationMetadataDocs`, run the report again, and commit the deletion on
+   its own, listing the components it removes.
+
+After editing `scripts/verification-metadata-cold.sh` or `scripts/lib/gradle-home-daemons.py`, run
+`./scripts/verification-metadata-cold-test.sh` and
+`python3 -I scripts/lib/gradle-home-daemons.py --self-test`; no check runs them automatically yet.
 
 #### Hand-verified entries
 
@@ -1085,6 +1250,23 @@ FAIL after any failure. Skipped stages with no selected module, deferred tests a
 covered by stage 2 have separate dispositions. Deferred full-suite coverage still belongs to
 Gate A (integration) and CI's `browser` job on `next`; it is not a claim that pregate exercised those classes.
 
+**Lint first (#1147).** `./scripts/pregate.sh --lint-only [base]` runs stage 1 alone: the exact command
+the plan prints as `stage=1 command=` (one definition, `PG_1` plus `PG_COMMON`), over the whole tree as it
+is on disk, uncommitted edits included. `--lint-fix [base]` first runs ONE Gradle call,
+`<project>:ktlintFormat` for each Gradle project (`:modules:<m>`, `:tests:<t>`, `:buildSrc`) that owns a
+changed `.kt` or `.kts` file, prints every file whose content it changed (and, under a second heading that is
+normally empty, any of those outside the lane's changed files), then runs the same stage-1 command; the
+formatter's own exit never decides the outcome. Both take the same lock as a full run (exit 75 when busy) and
+run under its serial limits; neither runs stage 0, stages 2 to 4 or the temp-hygiene step. Neither creates a
+run directory, prunes, or touches `0-verdict.log` or `1-lint.log`: the Gradle output goes to
+`.pregate-logs/lint-only.log` (overwritten), and one line is appended to `.pregate-logs/lint-only-verdict.log`:
+`LINT-ONLY PASS|FAIL base= merge-base= head= dirty= at= lint= fix= formatted= elapsed_ms=`, where `dirty` counts
+the `git status --porcelain` lines when the check started and `formatted` the files the formatter changed. Each
+of the two names must be absent or a plain single-link file, or the run refuses before any Gradle call. On a
+failure it prints the distinct lines of the log that name a Kotlin source position (`<file>.kt:<line>:<col>`;
+at most 200), or the last 24 lines when there is none. A lint-only result describes a working tree, not a
+commit: it is never a lane verdict, and is never reported as one (§10.0).
+
 Each run retains `PLAN.txt` (intended commands and selections), `COMMANDS.txt` (actual commands
 and dispositions), the completed stage logs, and per-stage plus total monotonic milliseconds
 in `MANIFEST.txt`; the verdict includes total elapsed time. Stage timing includes evidence
@@ -1187,9 +1369,19 @@ failure-run snapshots are retained under the same policy.
 results` (two builds sharing one `build/`), a corrupted result store — re-run before drawing any
 conclusion. `scripts/gate.sh` classifies these for you and is the scripted form of all of the
 above. A word such as `EOFException` that a test prints is a test failure when a fresh failed
-JUnit XML of that step carries it; with no such XML the log is still classified as a crash. The
-gate decides this right after each Gradle invocation, because the next one rewrites the result
-files.
+JUnit XML of that step carries it; with no such XML the log is still classified as a crash. Known
+lines are left out of that read: a line that `GATE_CRASH_IGNORED_LINES` in
+`scripts/lib/gate-stages.sh` matches whole, from its first character to its last, counts as no
+crash word at all, with or without a result file. Today the list holds one line, the script
+sandbox's retained-size thread refusing at its bounded heap (`Exception in thread "Sandbox [n]
+Retained Size Computation Thread-n" java.lang.OutOfMemoryError: …`), which the breach suite
+prints in passing runs too; every other line that carries a crash word still counts. That read is
+whole or not at all: when any part of it fails, the step is classified on the raw log with nothing
+left out, and the gate stores, with each failed step's class, how many known lines that verdict
+left out, which is the number the summary prints. Under each failed step the summary shows the crash
+word from a counted line and says how many known lines it left out. A new entry needs the line read
+from a kept log and a case in `scripts/pregate-safety-test.sh`. The gate decides all this right
+after each Gradle invocation, because the next one rewrites the result files.
 
 ### 9.5 Sizing the build for your machine
 
@@ -1659,6 +1851,54 @@ CI runs all three. No code merges with violations.
 pre-gate's stage 1 and a CI step run that; `scripts/gate.sh`'s buildSrc stage combines
 those task paths with `:buildSrc:cleanTest :buildSrc:test --continue` (see §6.3).
 
+### 10.0 Lint first: what the lint enforces
+
+**The working agreement (#1147).** Before the lane check, run `./scripts/pregate.sh --lint-fix <base>`.
+When it passes, commit, then run the lane check (`./scripts/pregate.sh <base>`). A lint-only pass is never a
+lane verdict and is never reported as one: it judges the working tree, writes its own files and leaves
+`.pregate-logs/0-verdict.log` alone (§9.4, "Lint first").
+
+The limits below were read at detekt `1.23.8` and the ktlint engine `1.8.0` (Gradle plugin 14.2.0). A number
+sourced from `detekt.yml` is a deviation set in `config/detekt/detekt.yml`; one sourced from the default is
+detekt's own, read from `default-detekt-config.yml` inside the pinned `detekt-core` jar
+(`unzip -p "$(find ~/.gradle/caches/modules-2 -name 'detekt-core-<version>.jar' | head -1)" default-detekt-config.yml`).
+`LintLimitsDocTest` (buildSrc) fails when this table and `detekt.yml` disagree, and when either version above
+is no longer the pinned one: after an upgrade, re-read the defaults with that command. A limit in
+`config/detekt/detekt.yml` is written as `key: <integer>` under its rule; the test refuses a number written any
+other way (quoted, in braces, through an anchor), because it could not compare it with the table. Read from detekt
+1.23.8's bytecode: for `LongMethod`, `LargeClass`, `CyclomaticComplexMethod`, `ComplexCondition` and
+`NestedBlockDepth` reaching the number is already a finding; for `MaxLineLength`, `ReturnCount` and
+`ThrowsCount` the number itself is allowed and one more is a finding.
+
+| Rule | Setting | Limit | Source | What it counts |
+|---|---|---|---|---|
+| `MaxLineLength` | `maxLineLength` | 140 | `detekt.yml` (default 120) | characters on one line; ktlint's own line-length rule fires at the same width on a code line, not on a comment-only line |
+| `LongMethod` | `threshold` | 60 | default | lines of one function |
+| `NestedBlockDepth` | `threshold` | 4 | default | blocks nested inside one function |
+| `CyclomaticComplexMethod` | `threshold` | 15 | default | the cyclomatic complexity of one function: one, plus one for each branch point |
+| `ComplexCondition` | `threshold` | 4 | default | conditions joined in one `if`, `while` or `when` test |
+| `ThrowsCount` | `max` | 2 | default | `throw` statements in one function |
+| `ReturnCount` | `max` | 4 | `detekt.yml` (default 2) | `return` statements in one function |
+| `LoopWithTooManyJumpStatements` | `maxJumpCount` | 1 | default | `break` and `continue` in one loop |
+| `LongParameterList` | `functionThreshold` | 8 | `detekt.yml` (default 6) | parameters of a function; defaulted ones are not counted (`ignoreDefaultParameters`) |
+| `LongParameterList` | `constructorThreshold` | 10 | `detekt.yml` (default 7) | parameters of a constructor; defaulted ones are not counted |
+| `LargeClass` | `threshold` | 620 | `detekt.yml` (default 600) | lines of one class |
+| `TooManyFunctions` | `thresholdInClasses` | 20 | `detekt.yml` (default 11) | functions in a class; private ones are not counted (`ignorePrivate`) |
+| `TooManyFunctions` | `thresholdInObjects` | 20 | `detekt.yml` (default 11) | functions in an object; private ones are not counted |
+| `TooManyFunctions` | `thresholdInFiles`, `thresholdInInterfaces`, `thresholdInEnums` | 11 | default | functions in a file, an interface or an enum |
+
+Rules with no number that fail often:
+- `InjectDispatcher` — `Dispatchers.IO`, `Dispatchers.Default` or `Dispatchers.Unconfined` named in code; inject the dispatcher instead.
+- `SwallowedException` — a `catch` that drops the exception it caught (set active in `detekt.yml`); pass it on as the cause.
+- `UnreachableCode` — a statement after a `return`, `throw`, `break` or `continue`.
+- `VarCouldBeVal` — a `var` that is never reassigned.
+
+**What the formatter fixes.** `ktlintFormat`, and so `--lint-fix`, rewrites ktlint's layout findings: wrapping,
+indentation, trailing commas, chain continuations. It fixes no detekt finding, and it does not shorten a line
+longer than 140 characters. On a code line ktlint itself reports that as one it cannot auto-correct
+(`Exceeded max line length (140)`); a comment-only line is reported by detekt's `MaxLineLength` alone. Those are
+yours to fix.
+
 ### 10.1 Documentation audit
 
 Any change under `docs/` (or to this file) must pass the documentation audit:
@@ -1993,8 +2233,8 @@ stage; exit 200 warns and does NOT fail the gate (the scan is meaningless
 without osv.dev — the skip is printed with the script's own WARNING lines,
 never silent); exits 1 and 2 fail it.
 
-**Where the scanners live (#193).** All three scanner binaries (osv-scanner,
-gitleaks, trivy) install through `scan_tools_dir` in `scripts/lib/scan-tools.sh`:
+**Where the scanners live (#193).** All five tools (osv-scanner,
+gitleaks, trivy, helm, kubeconform) install through `scan_tools_dir` in `scripts/lib/scan-tools.sh`:
 
 - `SCAN_TOOLS_DIR` (env), when set — an absolute path, or a path relative to
   the repo root. `SCAN_TOOLS_DIR=./.tools` is the pre-#193 per-checkout layout
@@ -2004,6 +2244,50 @@ gitleaks, trivy) install through `scan_tools_dir` in `scripts/lib/scan-tools.sh`
   worktree no longer starts cold, so a GitHub outage cannot turn a green build
   into a red gate once the machine has downloaded the pinned version once.
   CI sets nothing and caches under the runner's `$HOME`.
+
+Installs are serialized and reader-safe (828b, corrected in #828 round 4):
+every install runs under a per-tool lock (`flock -w 120`: the wait for ONE
+acquisition is bounded, a timeout exits `2`, no verdict; nothing bounds how
+long a holder keeps the lock, and waiters are not served in order), so
+concurrent pre-gates on a cold cache cannot download over each other (#836).
+An installer that waited for the lock RE-CHECKS its cache predicate under it
+and skips the redundant reinstall when a concurrent installer already
+published the tool. A binary is runnable the moment it is published: the mode
+is set on the download's private part file before the rename that publishes
+it, and tar-extracted binaries are chmod 0755 and renamed into place by
+`scan_tools_publish_binary` together with a per-binary `.sha256` sidecar that
+names the PUBLISHED file (the versioned name the per-run check asks for, not
+the extracted `gitleaks`/`trivy`). Every `scan_tools_ready` call, warm or
+cold, verifies INSIDE the per-tool hold and the scan itself runs outside it:
+the ready call takes the lock, only then evaluates the cache predicate (a miss
+is cold; a predicate that errors exits `2`), and on a warm cache runs the
+per-run verification in that hold — osv-scanner: pin + manifest (below);
+gitleaks and trivy: the per-binary sidecar, a check they did not have before
+828b; helm/kubeconform: pin + tarball manifest. On a miss it releases the
+hold and calls the installer, which takes the lock itself, re-checks and
+verifies in its own hold. The cost of a warm run is one lock acquisition per
+ready call and, inside the hold, the predicate (two file tests) plus the
+tool's own hooks: OSV, Helm and kubeconform hash a manifest against its
+in-repo pin and then the payload against the manifest; gitleaks and trivy hash
+the binary against its sidecar. A cold call takes the lock twice (so it can
+wait twice), and `helm-check.sh` makes two ready calls in a run. Every hook
+runs in its own subshell through `scan_tools_run_hooks`, whose first failure
+exits `2`: a ready call returns 0 or the script exits, even when a caller
+tests the call. Two limits remain. A binary and its manifest or sidecar are
+published by two renames, so the pair is not atomic: only a reader that goes
+through `scan_tools_ready` is protected, and a process that executes a cached
+path without it is outside the guarantee. And between a ready call's return
+and the execution, an installer of ANOTHER version of the same tool may prune
+this one (`scan_tools_prune`). `scripts/lib/scan-tools.sh`'s self-test pins
+each behavior with seven named cases (concurrent-installs,
+reader-outside-lock, publish-is-runnable, verify-under-lock,
+publish-stops-at-rename, warm-ready-holds-lock,
+sidecar-names-published-file) and a final assertion that the run's fallback
+cache root is private and empty; they force their interleavings with
+fixture-server parks and handshakes observed on the lock, not timing races,
+and the mode is observed at the rename itself, not by sampling. They run
+under `./scripts/pregate.sh --self-test`, which `scripts/gate.sh` and CI
+call; a bare `./scripts/pregate.sh` does not run them.
 
 osv-scanner's release manifest is cached beside the binary
 (`osv-scanner-<version>-<os>-<arch>.SHA256SUMS`) and the binary is
@@ -2066,7 +2350,7 @@ the script. A schema that cannot be fetched exits `2` (tooling), never a chart
 verdict.
 
 The shared install helpers in `scripts/lib/scan-tools.sh` (download, SHA256
-verify) exit `2` on failure for **all three** scanner scripts —
+verify) exit `2` on failure for **all five** tools —
 secret-scan (`1` = leaks found) and container-scan (`1` = trivy finding)
 publish the same distinction between a findings verdict and a tooling
 failure, so an install-side breakage can never masquerade as a scan result

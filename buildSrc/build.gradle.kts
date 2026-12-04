@@ -103,6 +103,10 @@ tasks.test {
     )
         .withPathSensitivity(PathSensitivity.NAME_ONLY)
         .withPropertyName("repoFilesReadByBuildSrcTests")
+    // SampleDataToolLocksTest reads every family's lock; content changes must rerun it.
+    inputs.files(rootProject.fileTree("../scripts") { include("sample-data*/sources.lock") })
+        .withPathSensitivity(PathSensitivity.RELATIVE)
+        .withPropertyName("sampleDataToolLocks")
     // The module and integration test sources RepoTestInputsTest scans for absent-path assertions
     // (#728): a guard added there must re-run that witness, which sees them only as text. The same
     // tree feeds RawListAppenderGuardTest, which since #756 also scans the shared log-capture module's
@@ -123,6 +127,16 @@ tasks.test {
     )
         .withPathSensitivity(PathSensitivity.RELATIVE)
         .withPropertyName("testSourcesScannedByRepoTestInputsTest")
+    // #1147: LintLimitsDocTest compares the limits table (DEVELOPMENT.md §10.0) and AGENTS.md's lint section
+    // with the detekt configuration. Without these inputs an edit to one of the three alone left this task
+    // UP-TO-DATE and the guard unexecuted. NAME_ONLY: content changes invalidate, not the checkout's location.
+    inputs.files(
+        rootProject.file("../DEVELOPMENT.md"),
+        rootProject.file("../AGENTS.md"),
+        rootProject.file("../config/detekt/detekt.yml"),
+    )
+        .withPathSensitivity(PathSensitivity.NAME_ONLY)
+        .withPropertyName("docsReadByLintLimitsDocTest")
     // The probes apply the same JDK 21 toolchain the modules get; hand the
     // tests a RESOLVED installation (detection finds the daemon JDK /
     // ~/.gradle/jdks / any auto-provisioned install) so the probe builds need

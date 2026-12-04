@@ -20,6 +20,9 @@ const require = createRequire(import.meta.url);
 const here = path.dirname(fileURLToPath(import.meta.url));
 
 globalThis.window = {};
+// #1146: the real session.js — the script under test calls window.DpSession on every answer.
+const session = require(path.resolve(here, "../../main/resources/static/js/session.js"));
+globalThis.window.DpSession = session;
 require(path.resolve(here, "../../main/resources/static/js/pipeline-editor/result.js"));
 const { ResultPanel } = globalThis.window;
 

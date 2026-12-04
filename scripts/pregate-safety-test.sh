@@ -821,7 +821,8 @@ ok 'crash helper: equal mtime attributed (find -newer would not), tests/* search
 # A weak token (NoSuchFileException, EOFException, OutOfMemoryError) is a crash UNLESS a fresh
 # (not older than the step's marker), parseable JUnit XML of the step carries it in a
 # <failure>/<error>; a strong token (worker exit value, daemon disappeared) is always a crash.
-# Every case runs; the block fails at its end on any RED or when fewer than 23 cases ran.
+# A line GATE_CRASH_IGNORED_LINES matches whole is no signature at all (#1173, C24 to C49).
+# Every case runs; the block fails at its end on any RED or when fewer than 49 cases ran.
 G="$T/crash-word"; mkdir -p "$G"
 gc_ids=''; gc_red=0
 gc_check() { # gc_check <case> <expected> <actual>
@@ -973,10 +974,296 @@ d="$(gc_case c23)"; gc_log "$d/step.log" 'org.opentest4j.AssertionFailedError at
 gc_check C23a nocrash "$(gc_rc gate_crashed "$d/step.log")"
 gc_check C23b nocrash "$(gc_crashed "$d")"
 
+# ---- #1173: a known line that carries a weak token is not a crash signature ----
+# gc_breach_log builds the shape of the kept gate logs that were misread (1165 d1/d3, gate-bbf916132):
+# the script sandbox's retained-size thread prints its bounded-heap refusal at column 1 on stderr,
+# far from the one assertion that failed. A "fresh" log has no <log>.crashclass beside it, asserted
+# before the read: gate_crashed answers from a stored class without reading the log.
+GC_KNOWN_LINE='Exception in thread "Sandbox [1] Retained Size Computation Thread-3" java.lang.OutOfMemoryError: Garbage-collected heap size exceeded. Consider increasing the maximum Java heap size, for example with '"'-Xmx'."
+GC_HEAP_LINE='java.lang.OutOfMemoryError: Java heap space'
+GC_WORKER_EXIT="Process 'Gradle Test Executor 7' finished with non-zero exit value 137"
+GC_BREACH_MSG="case 'array-fill 1e9': expected:&lt;REFUSED&gt; but was:&lt;BOUNDED&gt;"
+gc_breach_log() { # gc_breach_log <file> [<known-line>] [<extra-line>...] — the failing breach-suite log; extra lines follow the known line
+  local f="$1" known="${2:-$GC_KNOWN_LINE}"; shift; [ $# -eq 0 ] || shift
+  {
+    printf '> Task :modules:scripting:breachSuite\n\n%s\n' "$known"
+    [ $# -eq 0 ] || printf '%s\n' "$@"
+    printf "\nJavaScriptBreachTest > every case's measured outcome and refusal match the prediction, and the report lands() FAILED\n"
+    printf "    org.opentest4j.AssertionFailedError: case 'array-fill 1e9': measured BreachRow(case=array-fill 1e9, outcome=BOUNDED, evidence=ScriptTimeoutException at 10000 ms; thread ended inside the grace, secondsLived=10, heapDeltaMb=0)\n    expected:<REFUSED> but was:<BOUNDED>\n"
+    printf '\n5 tests completed, 1 failed\n\n> Task :modules:scripting:breachSuite FAILED\n\nFAILURE: Build failed with an exception.\n\n'
+    printf "* What went wrong:\nExecution failed for task ':modules:scripting:breachSuite'.\n> There were failing tests. See the report at: file:///x/modules/scripting/build/reports/tests/breachSuite/index.html\n\nBUILD FAILED in 21m 14s\n"
+  } > "$f"
+}
+gc_breach_res() { echo "$1/modules/scripting/build/test-results/breachSuite/TEST-co.x.FooTest.xml"; }
+gc_breach_xml() { gc_xml "$(gc_breach_res "$1")" failure "$GC_BREACH_MSG" 'org.opentest4j.AssertionFailedError'; }
+gc_fresh() { # gc_fresh <case-dir> <case> [noxml] — fixture premises: no stored class; with noxml, no result file either
+  [ ! -e "$1/step.log.crashclass" ] || fail "#132 $2: a stored class sits beside the log (fixture premise)"
+  [ "${3:-}" != noxml ] || [ -z "$(find "$1" -name '*.xml' -print -quit)" ] || fail "#132 $2: a result file sits under the case (fixture premise)"
+}
+gc_stored() { local cls=none; [ ! -s "$1.crashclass" ] || IFS= read -r cls < "$1.crashclass" || :; echo "$cls"; }
+
+d="$(gc_case c24)"; gc_breach_log "$d/step.log"; gc_breach_xml "$d"; gc_fresh "$d" C24
+gc_check C24a nocrash "$(gc_rc gate_crashed "$d/step.log")"
+gc_check C24b nocrash "$(gc_crashed "$d")"
+gate_after_invocation 1 "$d/step.log" "$d/modules" "$d/tests" "$d/buildSrc" || true
+gc_check C24c reported "$(gc_stored "$d/step.log")"
+c24="$d"
+
+# C25 to C28: every other line that carries a crash word still counts.
+d="$(gc_case c25)"; gc_breach_log "$d/step.log" "$GC_KNOWN_LINE" "$GC_HEAP_LINE"; gc_breach_xml "$d"
+gc_check C25a crash "$(gc_rc gate_crashed "$d/step.log")"
+gc_check C25b crash "$(gc_crashed "$d")"
+d="$(gc_case c26)"; gc_breach_log "$d/step.log" "$GC_KNOWN_LINE" "$GC_WORKER_EXIT"; gc_breach_xml "$d"
+gc_check C26 crash "$(gc_crashed "$d")"
+d="$(gc_case c27)"; gc_breach_log "$d/step.log" "$GC_KNOWN_LINE" 'Exception in thread "Test worker" java.lang.OutOfMemoryError: Garbage-collected heap size exceeded.'
+gc_breach_xml "$d"
+gc_check C27 crash "$(gc_crashed "$d")"
+d="$(gc_case c28)"; gc_breach_log "$d/step.log" "$GC_KNOWN_LINE" "    $GC_KNOWN_LINE"; gc_breach_xml "$d"
+gc_check C28 crash "$(gc_crashed "$d")"
+
+d="$(gc_case c29)"; gc_breach_log "$d/step.log"; gc_fresh "$d" C29
+gc_check C29 1 "$(gate_crash_ignored "$d/step.log")"
+
+# C30: the read with only grep on the PATH (C10's directory), on fresh logs.
+d="$(gc_case c30a)"; gc_breach_log "$d/step.log"; gc_fresh "$d" C30a
+gc_check C30a nocrash "$( (PATH="$nopy"; gc_rc gate_crashed "$d/step.log") )"
+c30a="$d"
+d="$(gc_case c30b)"; gc_breach_log "$d/step.log" "$GC_KNOWN_LINE" "$GC_HEAP_LINE"; gc_fresh "$d" C30b
+gc_check C30b crash "$( (PATH="$nopy"; gc_rc gate_crashed "$d/step.log") )"
+c30b="$d"
+
+# C31, C32: the word the summary shows comes from a counted line. C31b's other weak word sits AFTER
+# the known line, so a helper that reads the raw log would show OutOfMemoryError.
+gc_check C31a 'OutOfMemoryError:' "$(gate_crash_word "$c30b/step.log" || true)"
+d="$(gc_case c31b)"; gc_breach_log "$d/step.log" "$GC_KNOWN_LINE" 'java.io.EOFException: unexpected end of stream'
+gc_check C31b 'EOFException:' "$(gate_crash_word "$d/step.log" || true)"
+gc_check C32 none "$(gate_crash_word "$c30a/step.log" || true; echo none)"
+
+# C34: the entry is the whole line, and only digits stand for its two numbers.
+d="$(gc_case c34a)"; gc_breach_log "$d/step.log" "$GC_KNOWN_LINE" "$GC_KNOWN_LINE Gradle build daemon disappeared unexpectedly"; gc_breach_xml "$d"
+gc_check C34a crash "$(gc_crashed "$d")"
+d="$(gc_case c34b)"; gc_breach_log "$d/step.log" "$GC_KNOWN_LINE" "${GC_KNOWN_LINE%% Consider increasing*}"; gc_breach_xml "$d"
+grep -q 'exceeded\.$' "$d/step.log" || fail '#132 C34b: the known line was not cut after "exceeded." (fixture premise)'
+gc_check C34b crash "$(gc_crashed "$d")"
+gc_other="${GC_KNOWN_LINE/Sandbox \[1\]/Sandbox [12]}"; gc_other="${gc_other/Thread-3\"/Thread-407\"}"
+d="$(gc_case c34c)"; gc_breach_log "$d/step.log" "$gc_other"; gc_breach_xml "$d"
+grep -qF 'Sandbox [12] Retained Size Computation Thread-407"' "$d/step.log" || fail '#132 C34c: the numbers did not change (fixture premise)'
+gc_check C34c nocrash "$(gc_crashed "$d")"
+gc_other="${GC_KNOWN_LINE/Sandbox \[1\]/Sandbox [N]}"; gc_other="${gc_other/Thread-3\"/Thread-N\"}"
+d="$(gc_case c34d)"; gc_breach_log "$d/step.log" "$gc_other"; gc_breach_xml "$d"
+grep -qF 'Sandbox [N] Retained Size Computation Thread-N"' "$d/step.log" || fail '#132 C34d: the numbers did not become letters (fixture premise)'
+gc_check C34d crash "$(gc_crashed "$d")"
+
+# C35, C36: issue #1173's second acceptance point, no result file. The known line alone is no
+# signature; any other OutOfMemoryError with no result file is a crash exactly as before.
+d="$(gc_case c35)"; gc_breach_log "$d/step.log"; gc_fresh "$d" C35 noxml
+gc_check C35a nocrash "$(gc_rc gate_crashed "$d/step.log")"
+gc_check C35b nocrash "$(gc_crashed "$d")"
+c35="$d"
+d="$(gc_case c36)"; gc_breach_log "$d/step.log" "$GC_KNOWN_LINE" "$GC_HEAP_LINE"; gc_fresh "$d" C36 noxml
+gc_check C36a crash "$(gc_rc gate_crashed "$d/step.log")"
+gc_check C36b crash "$(gc_crashed "$d")"
+
+# C37: the per-word read leaves the known line out too — a result file reports the EOFException,
+# and the log's only OutOfMemoryError is the known line.
+d="$(gc_case c37)"; gc_breach_log "$d/step.log" "$GC_KNOWN_LINE" '    java.io.EOFException at FooTest.kt:42'
+gc_xml "$(gc_breach_res "$d")" failure "$EOF_MSG" "$EOF_TEXT"; gc_fresh "$d" C37
+gc_check C37 nocrash "$(gc_crashed "$d")"
+
+# C38: fail-closed on the ignore scan. Its grep prints the match and then ends 2: nothing is left out.
+gc_failing_ignore_scan() { # gc_failing_ignore_scan <command>... — runs it where the scan for the known line fails after printing
+  ( grep() { local a; for a in "$@"; do case "$a" in *'Retained Size Computation Thread'*) command grep "$@"; return 2 ;; esac; done; command grep "$@"; }
+    "$@" )
+}
+d="$(gc_case c38)"; gc_breach_log "$d/step.log"; gc_fresh "$d" C38
+gc_check C38a crash "$(gc_failing_ignore_scan gc_rc gate_crashed "$d/step.log")"
+gc_check C38b 0 "$(gc_failing_ignore_scan gate_crash_ignored "$d/step.log")"
+gc_check C38c nocrash "$(gc_rc gate_crashed "$d/step.log")"
+gc_check C38d 1 "$(gate_crash_ignored "$d/step.log")"
+
+# C40: fail-closed on the whole-log count. It ends 2 with no output (every other grep is real): the
+# presence check of before answers, nothing is left out, and the summary follows that verdict.
+gc_failing_whole_count() { # gc_failing_whole_count <command>... — runs it where a grep -c over a FILE fails
+  ( grep() { if [ "${1:-}" = -c ] && [ -f "${!#}" ]; then return 2; fi; command grep "$@"; }
+    "$@" )
+}
+d="$(gc_case c40)"; gc_breach_log "$d/step.log" "$GC_KNOWN_LINE" "$GC_WORKER_EXIT"; gc_breach_xml "$d"; gc_fresh "$d" C40
+gc_check C40a crash "$(gc_failing_whole_count gc_rc gate_crashed "$d/step.log")"
+gc_check C40b crash "$(gc_failing_whole_count gc_crashed "$d")"
+gc_fresh "$c35" C40c
+gc_check C40c crash "$(gc_failing_whole_count gc_rc gate_crashed "$c35/step.log")"
+gc_check C40d 'OutOfMemoryError:' "$(gc_failing_whole_count gate_crash_word "$c35/step.log" || true)"
+gc_check C40e none "$(gate_crash_word "$c35/step.log" || true; echo none)"
+
+# C33: the summary's note under a failed step — with its count; nothing without a known line;
+# nothing when the read fell back to the raw log (C33a is C33c's control on the same log).
+GC_NOTE1='left out of the crash read: 1 known line(s) — DEVELOPMENT.md §9.4'
+gc_check C33a "$GC_NOTE1" "$(gate_crash_note "$c35/step.log")"
+gc_check C33b none "$(gate_crash_note "$c2/step.log"; echo none)"
+gc_check C33c none "$(gc_failing_whole_count gate_crash_note "$c35/step.log"; echo none)"
+
+# C41: the summary follows the STORED verdict. The step is classified while the whole-log count
+# fails (stored crash, because of the known line); the count works again when the summary reads
+# the same log and sidecar. Controls: a stored `reported`, and a stored crash another line explains.
+d="$(gc_case c41)"; gc_breach_log "$d/step.log"; gc_fresh "$d" C41 noxml
+gc_failing_whole_count gate_after_invocation 1 "$d/step.log" "$d/modules" "$d/tests" "$d/buildSrc" || true
+gc_check C41a crash "$(gc_stored "$d/step.log")"
+gc_check C41b 'OutOfMemoryError:' "$(gate_crash_word "$d/step.log" || true)"
+gc_check C41c none "$(gate_crash_note "$d/step.log"; echo none)"
+gc_check C41d "reported|$GC_NOTE1" "$(gc_stored "$c24/step.log")|$(gate_crash_note "$c24/step.log")"
+d="$(gc_case c41e)"; gc_breach_log "$d/step.log" "$GC_KNOWN_LINE" "$GC_WORKER_EXIT"; gc_fresh "$d" C41e
+gate_after_invocation 1 "$d/step.log" "$d/modules" "$d/tests" "$d/buildSrc" || true
+gc_check C41e "crash|$GC_NOTE1" "$(gc_stored "$d/step.log")|$(gate_crash_note "$d/step.log")"
+
+# C39: gate.sh shows the word and the note through the helpers, from places every failed step
+# reaches — pinned by position in the source, C18's style. A call counts only as an active
+# command line (its first word is the call, or the buildSrc pass guard), never inside a comment.
+gs="$ROOT/scripts/gate.sh"
+gc_check C39a 0:2 "$(grep -v -E '^[[:space:]]*#' "$gs" | grep -c -E 'NoSuchFileException|EOFException|OutOfMemoryError' || true):$(grep -c -E '^[[:space:]]*gate_crash_word "' "$gs" || true)"
+gc_check C39b 1:1 "$(grep -c -E '^[[:space:]]*gate_crash_note "\$logf"' "$gs" || true):$(grep -B1 -F 'echo "        log: $logf"' "$gs" | grep -c -E '^[[:space:]]*gate_crash_note "\$logf"' || true)"
+gc_bsrc_call='^[[:space:]]*\[ "\$bverdict" = pass \] \|\| gate_crash_note "\$LOGDIR/buildsrc-test\.log"'
+gc_esac="$(awk '/^case "\$bverdict" in/ { c = 1; next } c && /^esac$/ { print NR; exit }' "$gs")"
+gc_check C39c 1:1 "$(grep -c -E '^[[:space:]]*(\[ "\$bverdict" = pass \] \|\| )?gate_crash_note "\$LOGDIR/buildsrc-test\.log"' "$gs" || true):$(sed -n "$(( ${gc_esac:-0} + 1 ))p" "$gs" | grep -c -E "$gc_bsrc_call" || true)"
+
+# ---- #1173 r2: one read per verdict, and the read recorded with the verdict ----
+# C42: ANY one failed grep of the read that leaves the known lines out makes the WHOLE verdict the
+# raw log's. gc_fault_at fails the k-th grep call once, three ways: `fail` ends 2 printing nothing,
+# `late` prints the real answer and ends 2, `junk` prints a word that is not a number and ends 0
+# (a count only; any other call ends 2). gc_greps counts the calls of an unfaulted run, so the
+# sweep covers every one and cannot run empty.
+gc_fault_at() { # gc_fault_at <k> <fail|late|junk> <command>... — the k-th grep call fails once, every other is real
+  local k="$1" kind="$2" calls="$G/fault-calls"; shift 2; : > "$calls"
+  ( grep() {
+      printf x >> "$calls"
+      if [ "$(wc -c < "$calls" | tr -d ' ')" -eq "$k" ]; then
+        case "$kind" in
+          late) command grep "$@"; return 2 ;;
+          junk) if [ "${1:-}" = -c ]; then echo x; return 0; fi; return 2 ;;
+          *) return 2 ;;
+        esac
+      fi
+      command grep "$@"
+    }
+    "$@" )
+}
+gc_greps() { gc_fault_at 0 fail "$@" > /dev/null 2>&1 || true; wc -c < "$G/fault-calls" | tr -d ' '; }
+gc_leftout() { local n=none; [ ! -s "$1.crashleftout" ] || IFS= read -r n < "$1.crashleftout" || :; echo "$n"; }
+gc_store() { gate_after_invocation 1 "$1/step.log" "$1/modules" "$1/tests" "$1/buildSrc" || true; }
+gc_summary() { echo "$(gc_stored "$1")|$(gc_leftout "$1")|$(gate_crash_word "$1" || true)|$(gate_crash_note "$1")"; }
+
+d="$(gc_case c42)"; gc_breach_log "$d/step.log"; gc_fresh "$d" C42 noxml
+gc_k="$(gc_greps gc_crashed "$d")"
+[ "$gc_k" -ge 3 ] || fail "#132 C42: the read made only $gc_k grep calls — the sweep would prove nothing (fixture premise)"
+gc_check C42a nocrash "$(gc_crashed "$d")"
+gc_bad=''; gc_n=0
+for gc_kind in fail late junk; do
+  for gc_i in $(seq 1 "$gc_k"); do
+    gc_n=$((gc_n + 1))
+    [ "$(gc_fault_at "$gc_i" "$gc_kind" gc_crashed "$d")" = crash ] || gc_bad="$gc_bad $gc_kind@$gc_i"
+  done
+done
+gc_check C42b "$((3 * gc_k)) of $((3 * gc_k)) crash" "$((gc_n - $(printf '%s\n' $gc_bad | grep -c . || true))) of $gc_n crash${gc_bad:+ — not:$gc_bad}"
+gc_check C42c nocrash "$(gc_fault_at "$((gc_k + 1))" fail gc_crashed "$d")"
+# C42d: the same sweep through the stored verdict — class, number, word and note, read with the real grep afterwards.
+gc_bad=''; gc_n=0
+for gc_kind in fail late junk; do
+  for gc_i in $(seq 1 "$gc_k"); do
+    gc_n=$((gc_n + 1))
+    gc_fault_at "$gc_i" "$gc_kind" gc_store "$d"
+    [ "$(gc_summary "$d/step.log")" = 'crash|0|OutOfMemoryError:|' ] || gc_bad="$gc_bad $gc_kind@$gc_i"
+  done
+done
+gc_check C42d "$((3 * gc_k)) of $((3 * gc_k)) stored crash, 0 left out, the raw word, no note" "$((gc_n - $(printf '%s\n' $gc_bad | grep -c . || true))) of $gc_n stored crash, 0 left out, the raw word, no note${gc_bad:+ — not:$gc_bad}"
+gc_store "$d"
+gc_check C42e "reported|1||$GC_NOTE1" "$(gc_summary "$d/step.log")"
+# C42f: a raw-log verdict still lets a result file explain a word — one failed grep is no blanket crash.
+gc_check C42f nocrash "$(gc_fault_at 1 fail gc_crashed "$c2")"
+
+# C43: a count over the ignored lines that fails, or answers something that is not a number: the
+# verdict is the raw log's, and the word and the note follow it under the same fault.
+gc_failing_ignored_count() { # gc_failing_ignored_count <fail|junk> <command>... — every grep -c with no file to read fails
+  local kind="$1"; shift
+  ( grep() { if [ "${1:-}" = -c ] && [ ! -f "${!#}" ]; then [ "$kind" = junk ] || return 2; echo x; return 0; fi; command grep "$@"; }
+    "$@" )
+}
+d="$(gc_case c43)"; gc_breach_log "$d/step.log"; gc_fresh "$d" C43 noxml
+for gc_kind in fail junk; do
+  gc_check "C43${gc_kind:0:1}" 'crash|OutOfMemoryError:|none' "$(gc_failing_ignored_count "$gc_kind" gc_crashed "$d")|$(gc_failing_ignored_count "$gc_kind" gate_crash_word "$d/step.log" || true)|$(gc_failing_ignored_count "$gc_kind" gate_crash_note "$d/step.log"; echo none)"
+done
+
+# C44: the stored verdict carries its own read. The known line, then an EOFException a fresh result
+# file reports: `reported` on the normal read; `crash` when the whole-log count failed at that
+# moment (the raw log's OutOfMemoryError is reported by nobody). The summary reads the record —
+# not the log's remaining signature, not the result files of a later invocation.
+d="$(gc_case c44)"; gc_breach_log "$d/step.log" "$GC_KNOWN_LINE" '    java.io.EOFException: unexpected end of stream'
+gc_xml "$(gc_breach_res "$d")" failure "$EOF_MSG" "$EOF_TEXT"; gc_fresh "$d" C44
+gc_store "$d"
+gc_check C44a "reported|1|EOFException:|$GC_NOTE1" "$(gc_summary "$d/step.log")"
+gc_failing_whole_count gc_store "$d"
+gc_check C44b 'crash|0|OutOfMemoryError:|' "$(gc_summary "$d/step.log")"
+gc_check C44c crash "$(gc_crashed "$d")"
+rm -f "$(gc_breach_res "$d")"; gc_breach_xml "$d"
+gc_check C44d 'crash|0|OutOfMemoryError:|' "$(gc_summary "$d/step.log")"
+gc_xml "$(gc_breach_res "$d")" failure "$EOF_MSG" "$EOF_TEXT"; gc_store "$d"
+gc_check C44e "reported|1|EOFException:|$GC_NOTE1" "$(gc_summary "$d/step.log")"
+gate_after_invocation 0 "$d/step.log" "$d/modules" "$d/tests" "$d/buildSrc" || true
+gc_check C44f 'none|none' "$(gc_stored "$d/step.log")|$(gc_leftout "$d/step.log")"
+
+# C45: a record written before this number existed — a class and nothing else — left nothing out,
+# and so does a number that is not one. A number with no class beside it is read by nobody.
+d="$(gc_case c45)"; gc_breach_log "$d/step.log" "$GC_KNOWN_LINE" '    java.io.EOFException: unexpected end of stream'; gc_fresh "$d" C45 noxml
+echo crash > "$d/step.log.crashclass"
+gc_check C45a 'crash|crash|none|OutOfMemoryError:|' "$(gc_rc gate_crashed "$d/step.log")|$(gc_summary "$d/step.log")"
+echo reported > "$d/step.log.crashclass"
+gc_check C45b 'nocrash|reported|none|OutOfMemoryError:|' "$(gc_rc gate_crashed "$d/step.log")|$(gc_summary "$d/step.log")"
+echo crash > "$d/step.log.crashclass"
+gc_bad=''
+for gc_num in x -1 '1 2' 1x ''; do
+  printf '%s\n' "$gc_num" > "$d/step.log.crashleftout"
+  [ "$(gate_crash_word "$d/step.log" || true)|$(gate_crash_note "$d/step.log")" = 'OutOfMemoryError:|' ] || gc_bad="$gc_bad [$gc_num]"
+done
+gc_check C45c 'none wrong' "none wrong${gc_bad:+ — wrong:$gc_bad}"
+echo 1 > "$d/step.log.crashleftout"
+gc_check C45d "EOFException:|$GC_NOTE1" "$(gate_crash_word "$d/step.log" || true)|$(gate_crash_note "$d/step.log")"
+rm -f "$d/step.log.crashclass"; echo 0 > "$d/step.log.crashleftout"
+gc_check C45e "EOFException:|$GC_NOTE1" "$(gate_crash_word "$d/step.log" || true)|$(gate_crash_note "$d/step.log")"
+
+# C46: under a stored verdict the note needs no read of the log, and the word never comes from a
+# line that verdict left out — also when the other lines cannot be read now.
+d="$(gc_case c46)"; gc_breach_log "$d/step.log" "$GC_KNOWN_LINE" '    java.io.EOFException: unexpected end of stream'; gc_fresh "$d" C46 noxml
+gc_store "$d"
+gc_check C46a "crash|1|EOFException:|$GC_NOTE1" "$(gc_summary "$d/step.log")"
+gc_no_grep() { ( grep() { return 2; }; "$@" ); }
+gc_no_grep_v() { ( grep() { [ "${1:-}" != -v ] || return 2; command grep "$@"; }; "$@" ); }
+gc_check C46b "$GC_NOTE1" "$(gc_no_grep gate_crash_note "$d/step.log")"
+gc_check C46c none "$(gc_no_grep_v gate_crash_word "$d/step.log" || true; echo none)"
+
+# C47: a read that contradicts itself is no read — the whole-log count answers 0 while the known
+# line carries the word. Never a count below zero, never "no signature" from it.
+gc_lying_whole_count() { ( grep() { if [ "${1:-}" = -c ] && [ -f "${!#}" ]; then echo 0; return 1; fi; command grep "$@"; }; "$@" ); }
+gc_check C47 'crash|none' "$(gc_lying_whole_count gc_rc gate_crashed "$c35/step.log")|$(gc_lying_whole_count gate_crash_note "$c35/step.log"; echo none)"
+
+# C48: the buildSrc stage's "the log carries a signature" read falls back to the raw log as well —
+# a word a test reported, offline, with the count failing: `fail`, never the fail-soft skip.
+d="$(gc_case c48)"; gc_log "$d/step.log" 'Could not GET resource' 'java.io.EOFException'
+gc_xml "$d/buildSrc/build/test-results/test/TEST-co.x.FooTest.xml" failure "$GET_MSG" "$GET_MSG"
+gc_check C48 'fail|fail' "$(gate_classify_buildsrc 1 "$d/step.log" "$d/buildSrc/build/test-results/test" offline)|$(gc_failing_whole_count gate_classify_buildsrc 1 "$d/step.log" "$d/buildSrc/build/test-results/test" offline)"
+
+# C49: a directory at either record path blocks storage. It stays empty, and the summary
+# and classification read the log because there is no stored pair.
+d="$(gc_case c49a)"; gc_breach_log "$d/step.log" "$GC_KNOWN_LINE" 'java.io.EOFException: unexpected end of stream'
+mkdir "$d/step.log.crashleftout"
+gc_store "$d"
+gc_check C49a "|EOFException:|$GC_NOTE1" "$(find "$d" -type f -name '*crashclass*' -print)|$(gate_crash_word "$d/step.log")|$(gate_crash_note "$d/step.log")"
+d="$(gc_case c49b)"; gc_breach_log "$d/step.log"
+mkdir "$d/step.log.crashclass"
+gc_store "$d"
+gc_check C49b 'nocrash|' "$(gc_rc gate_crashed "$d/step.log")|$(find "$d" -type f -name '*crash*' -print)"
+
 gc_ran="$(printf '%s\n' $gc_ids | sort -u | wc -l | tr -d ' ')"
 [ "$gc_red" -eq 0 ] || fail "#132: $gc_red case(s) RED"
-[ "$gc_ran" -ge 23 ] || fail "#132: only $gc_ran of 23 cases ran"
-ok "#132: $gc_ran cases — a crash word a fresh failed JUnit XML carries is a test failure; anything else stays a crash"
+[ "$gc_ran" -ge 49 ] || fail "#132: only $gc_ran of 49 cases ran"
+ok "#132: $gc_ran cases — a crash word a fresh failed JUnit XML carries is a test failure; a known line is no signature; anything else stays a crash"
 echo '  crash-report self-test: PASS'
 
 # ---- #974: gate_e2e_fork_args: the exclusive gate's own integration fork count --------------
@@ -1163,3 +1450,333 @@ ok '#669: both artifact roots recounted, buildSrc and saved trees excluded, cros
 # #983: every temp-hygiene summary line this test captured names a fixture base.
 hygiene_lines="$(pgres::_check_hygiene_bases "$T")" || fail "#983: $hygiene_lines"
 ok "#983: $hygiene_lines temp-hygiene summary line(s) captured, every one names a fixture base"
+
+# #1147: the lint-first modes, --lint-only and --lint-fix, each case in a fixture of its own. The
+# stand-in's lint modes (pgres::_write_standin): a format call rewrites `// unformatted`; the check
+# prints findings in lint-print-1/2/3 and fmt-82-red; fmt-82 and fmt-82-red make the formatter exit 82.
+LINT_MODES=(--lint-only --lint-fix)
+LINT_AUTH=modules/auth/src/main/kotlin/co/x/Auth.kt
+lint_argv_n() { if [ -f "$1/pregate-argv.log" ]; then wc -l < "$1/pregate-argv.log"; else echo 0; fi; }
+lint_last() { tail -n 1 "$1/.pregate-logs/lint-only-verdict.log"; }
+lint_hash() { sha256sum < "$1"; }
+lint_evidence() { (cd "$1" && find .pregate-logs pregate-argv.log -type f -exec cksum {} + | LC_ALL=C sort); }
+lint_planned() { # fixture → stage 1's planned arguments, as the stand-in records them (no ./gradlew)
+  local line
+  line="$(cd "$1" && bash scripts/pregate.sh --plan HEAD | sed -n 's/^stage=1 command=//p')"
+  line="${line#./gradlew }"; printf '%s' "${line% }"
+}
+lint_fix_of() { [ "$1" = --lint-only ] && echo 0 || echo 1; }
+
+# T1 [M]: after a full run, a green lint run leaves the lane's evidence byte-identical and runs
+# exactly stage 1's planned command (after one format call under --lint-fix).
+for M in "${LINT_MODES[@]}"; do
+  X="$T/lint-t1$M"; pgres::_fixture "$X"
+  run_fixture "$X" || fail "T1 [$M]: the full fixture run failed: $(tail -3 "$X/pregate.out")"
+  grep -q '^PRE-GATE PASS ' "$X/.pregate-logs/0-verdict.log" || fail "T1 [$M]: the full run left no PASS verdict"
+  cp "$X/.pregate-logs/0-verdict.log" "$T/lint-t1-verdict"; cp "$X/.pregate-logs/1-lint.log" "$T/lint-t1-lint"
+  runs_before="$(cd "$X" && find .pregate-logs/runs -type f -exec cksum {} + | LC_ALL=C sort)"
+  planned="$(lint_planned "$X")"; n0="$(lint_argv_n "$X")"
+  rc=0; run_fixture "$X" "$M" || rc=$?
+  [ "$rc" -eq 0 ] || fail "T1 [$M]: exit $rc: $(tail -5 "$X/pregate.out")"
+  cmp -s "$T/lint-t1-verdict" "$X/.pregate-logs/0-verdict.log" || fail "T1 [$M]: 0-verdict.log changed"
+  cmp -s "$T/lint-t1-lint" "$X/.pregate-logs/1-lint.log" || fail "T1 [$M]: 1-lint.log changed"
+  [ "$runs_before" = "$(cd "$X" && find .pregate-logs/runs -type f -exec cksum {} + | LC_ALL=C sort)" ] || fail "T1 [$M]: .pregate-logs/runs changed"
+  lint_last "$X" | grep -qE "^LINT-ONLY PASS .* lint=0 fix=$(lint_fix_of "$M") formatted=0 " || fail "T1 [$M]: verdict line: $(lint_last "$X")"
+  calls=$(( $(lint_argv_n "$X") - n0 ))
+  [ "$calls" -eq "$(( 1 + $(lint_fix_of "$M") ))" ] || fail "T1 [$M]: $calls Gradle calls"
+  [ "$(tail -n 1 "$X/pregate-argv.log")" = "$planned" ] || fail "T1 [$M]: the check is not stage 1's planned command: $(tail -n 1 "$X/pregate-argv.log")"
+  if [ "$M" = --lint-fix ]; then
+    tail -n 2 "$X/pregate-argv.log" | head -n 1 | grep -q ':ktlintFormat ' || fail "T1 [$M]: the first call is not the format call"
+  fi
+  ok "#1147 T1 [$M]: green; 0-verdict.log, 1-lint.log and the run directories unchanged; stage 1's planned command, once"
+done
+
+# T2 [M]: a red check in a fixture with no earlier run: no lane verdict, the findings folded and relative.
+for M in "${LINT_MODES[@]}"; do
+  X="$T/lint-t2$M"; pgres::_fixture "$X" lint-print-1
+  planned="$(lint_planned "$X")"
+  rc=0; run_fixture "$X" "$M" || rc=$?
+  [ "$rc" -eq 1 ] || fail "T2 [$M]: exit $rc"
+  [ ! -e "$X/.pregate-logs/0-verdict.log" ] || fail "T2 [$M]: 0-verdict.log exists"
+  lint_last "$X" | grep -qE '^LINT-ONLY FAIL .* lint=81 ' || fail "T2 [$M]: verdict line: $(lint_last "$X")"
+  grep -qxF 'findings (2):' "$X/pregate.out" || fail "T2 [$M]: $(grep '^findings' "$X/pregate.out")"
+  grep -qxF "  $LINT_AUTH:3:1: Line too long [MaxLineLength]" "$X/pregate.out" || fail "T2 [$M]: the detekt-shaped finding"
+  grep -qxF '  modules/scripting/src/main/kotlin/co/x/Script.kt:2:5 Unexpected indentation (4) (should be 0)' "$X/pregate.out" \
+    || fail "T2 [$M]: the ktlint-shaped finding"
+  grep -qxF "full log: $X/.pregate-logs/lint-only.log" "$X/pregate.out" || fail "T2 [$M]: the log's path"
+  [ "$(tail -n 1 "$X/pregate-argv.log")" = "$planned" ] || fail "T2 [$M]: a call after the stage-1 call"
+  ok "#1147 T2 [$M]: red; no 0-verdict.log; findings (2) with relative paths, then the log's path; nothing after stage 1"
+done
+
+# T3: refused combinations, a second base, an unknown or hostile ref: exit 2, usage on stderr, no mutation.
+X3="$T/lint-t3"; pgres::_fixture "$X3"; git -C "$X3" branch -M main
+t3_sets=0
+t3_case() {
+  local rc=0
+  (cd "$X3" && XDG_CACHE_HOME="$X3/.fixture-cache" bash scripts/pregate.sh "$@" > "$T/lint-t3.out" 2> "$T/lint-t3.err") || rc=$?
+  [ "$rc" -eq 2 ] || fail "T3: exit $rc for [$*]"
+  grep -q '^Usage: pregate.sh ' "$T/lint-t3.err" || fail "T3: no usage text on stderr for [$*]"
+  t3_sets=$((t3_sets + 1))
+}
+for M in "${LINT_MODES[@]}"; do
+  t3_case "$M" --plan; t3_case "$M" --continue-on-failure; t3_case "$M" --self-test; t3_case "$M" HEAD HEAD
+  t3_case "$M" nonexistent-ref-1147; t3_case "$M" -- -x; t3_case "$M" 'a b;c'
+done
+t3_case --lint-only --lint-fix; t3_case --lint-fix --lint-only
+[ ! -e "$X3/.pregate-logs" ] && [ ! -e "$X3/.fixture-cache" ] && [ ! -e "$X3/pregate-argv.log" ] || fail 'T3: a refused run left state behind'
+[ "$t3_sets" -eq 16 ] || fail "T3: $t3_sets argument sets"
+ok "#1147 T3: $t3_sets refused argument sets exit 2 with the usage text on stderr and leave nothing behind"
+
+# T4 [M]: the lock is held for the fixture's checkout: exit 75, nothing written, no Gradle call.
+for M in "${LINT_MODES[@]}"; do
+  X="$T/lint-t4$M"; pgres::_fixture "$X"
+  run_fixture "$X" || fail "T4 [$M]: the full fixture run failed"
+  printf '// unformatted\n' >> "$X/$LINT_AUTH"
+  (
+    export XDG_CACHE_HOME="$X/.fixture-cache"
+    verification::lock fixture-1147 "$X" || fail "T4 [$M]: holder"
+    before="$(lint_evidence "$X")"; n0="$(lint_argv_n "$X")"; h0="$(lint_hash "$X/$LINT_AUTH")"
+    rc=0; (cd "$X" && bash scripts/pregate.sh "$M" HEAD 9>&- 10>&- 11>&- > "$T/lint-t4.out" 2>&1) || rc=$?
+    [ "$rc" -eq 75 ] || fail "T4 [$M]: exit $rc while the lock is held: $(tail -3 "$T/lint-t4.out")"
+    [ "$before" = "$(lint_evidence "$X")" ] || fail "T4 [$M]: evidence changed"
+    [ "$n0" = "$(lint_argv_n "$X")" ] || fail "T4 [$M]: a Gradle call"
+    [ "$h0" = "$(lint_hash "$X/$LINT_AUTH")" ] || fail "T4 [$M]: a source file changed"
+  )
+  ok "#1147 T4 [$M]: busy lock → exit 75, evidence and sources unchanged, no Gradle call"
+done
+
+# T5: --lint-fix formats exactly the projects that own a changed Kotlin file, and says what changed.
+X="$T/lint-t5"; pgres::_fixture "$X"
+mkdir -p "$X/modules/web/src/main/kotlin/co/x"
+printf 'package co.x\n// unformatted\n' > "$X/modules/auth/src/main/kotlin/co/x/Other.kt"
+printf 'package co.x\n// unformatted\n' > "$X/modules/web/src/main/kotlin/co/x/Sentinel.kt"
+(cd "$X" && git add modules/auth/src/main/kotlin/co/x/Other.kt modules/web/src/main/kotlin/co/x/Sentinel.kt && git commit -qm 'committed, unchanged')
+printf '// unformatted\n' >> "$X/$LINT_AUTH"
+OTHER=modules/auth/src/main/kotlin/co/x/Other.kt; SENTINEL=modules/web/src/main/kotlin/co/x/Sentinel.kt
+h_auth="$(lint_hash "$X/$LINT_AUTH")"; h_other="$(lint_hash "$X/$OTHER")"; h_sentinel="$(lint_hash "$X/$SENTINEL")"
+rc=0; run_fixture "$X" --lint-fix || rc=$?
+[ "$h_sentinel" = "$(lint_hash "$X/$SENTINEL")" ] || fail 'T5: Sentinel.kt changed: a project the plan does not select was formatted'
+! grep -q 'Sentinel.kt' "$X/pregate.out" || fail 'T5: a heading lists Sentinel.kt'
+fmt="$(grep ':ktlintFormat' "$X/pregate-argv.log")"
+[ "${fmt%% --continue*}" = ':modules:auth:ktlintFormat :modules:scripting:ktlintFormat :tests:integration-tests:ktlintFormat' ] \
+  || fail "T5: format tasks: ${fmt%% --continue*}"
+lint_heading() { # fixture first|second → the lines listed under that heading
+  awk -v want="$2" '/^formatted by ktlintFormat \(/ {h = "first"; next} /^formatted outside / {h = "second"; next}
+    /^  / && h == want {print; next} {h = ""}' "$1/pregate.out"
+}
+[ "$(lint_heading "$X" first)" = "  $LINT_AUTH"$'\n'"  $OTHER" ] || fail "T5: first heading: $(lint_heading "$X" first)"
+[ "$(lint_heading "$X" second)" = "  $OTHER" ] || fail "T5: second heading: $(lint_heading "$X" second)"
+[ "$h_auth" != "$(lint_hash "$X/$LINT_AUTH")" ] && [ "$h_other" != "$(lint_hash "$X/$OTHER")" ] || fail 'T5: a formatted file kept its hash'
+lint_last "$X" | grep -q ' fix=1 formatted=2 ' || fail "T5: verdict line: $(lint_last "$X")"
+[ "$rc" -eq 0 ] || fail "T5: exit $rc"
+ok '#1147 T5: --lint-fix formats the three selected projects only; Auth.kt and Other.kt listed, Other.kt as outside the diff'
+
+# T6: the formatter's exit never decides; the check does.
+X="$T/lint-t6"; pgres::_fixture "$X" fmt-82
+rc=0; run_fixture "$X" --lint-fix || rc=$?
+[ "$rc" -eq 0 ] || fail "T6: formatter exit 82, check green: exit $rc"
+lint_last "$X" | grep -q '^LINT-ONLY PASS ' || fail "T6: verdict line: $(lint_last "$X")"
+printf 'fmt-82-red\n' > "$X/.standin-mode"
+rc=0; run_fixture "$X" --lint-fix || rc=$?
+[ "$rc" -eq 1 ] || fail "T6: formatter exit 82, check red: exit $rc"
+lint_last "$X" | grep -qE '^LINT-ONLY FAIL .* lint=81 ' || fail "T6: verdict line: $(lint_last "$X")"
+ok '#1147 T6: formatter exit 82 → PASS on a green check, FAIL (lint=81) on a red one'
+
+# T7: no changed Kotlin file in a project → no format call.
+X="$T/lint-t7"; pgres::_fixture "$X"
+(cd "$X" && git add -A && git commit -qm 'the Kotlin changes, committed')
+mkdir -p "$X/docs"; printf '# notes\n' > "$X/docs/notes.md"
+rc=0; run_fixture "$X" --lint-fix || rc=$?
+[ "$rc" -eq 0 ] || fail "T7: exit $rc"
+[ "$(lint_argv_n "$X")" -eq 1 ] || fail "T7: $(lint_argv_n "$X") Gradle calls"
+! grep -q 'ktlintFormat' "$X/pregate-argv.log" || fail 'T7: a format call'
+lint_last "$X" | grep -q ' fix=1 formatted=0 ' || fail "T7: verdict line: $(lint_last "$X")"
+ok '#1147 T7: only a .md changed → no format call, exactly one Gradle call, fix=1 formatted=0'
+
+# T8: every Gradle call of T1, T2 and T5, the format calls included, carries the serial limits.
+fmt_calls=0
+for log in "$T"/lint-t1--lint-only/pregate-argv.log "$T"/lint-t1--lint-fix/pregate-argv.log \
+           "$T"/lint-t2--lint-only/pregate-argv.log "$T"/lint-t2--lint-fix/pregate-argv.log "$T"/lint-t5/pregate-argv.log; do
+  while IFS= read -r args; do
+    [[ "$args" == *'--no-parallel --max-workers=1 -Pdp.test.forks=1 -Pdp.test.forks.e2e=1'* ]] || fail "T8: unbounded Gradle call: $args"
+    [[ " $args " == *' --build-cache '* ]] || fail "T8: no --build-cache: $args"
+    [[ " $args " == *' -Pdp.test.heap=2g '* ]] || fail "T8: no -Pdp.test.heap=2g: $args"
+    [[ "$args" != *':ktlintFormat '* ]] || fmt_calls=$((fmt_calls + 1))
+  done < "$log"
+done
+[ "$fmt_calls" -ge 3 ] || fail "T8: only $fmt_calls format calls checked"
+ok "#1147 T8: every Gradle call of T1, T2 and T5 ($fmt_calls format calls among them) carries the serial limits and --build-cache"
+
+# T9 [M]: a symlinked .pregate-logs is refused as a full run refuses it.
+for M in "${LINT_MODES[@]}"; do
+  X="$T/lint-t9$M"; pgres::_fixture "$X"; mkdir "$T/lint-t9-outside$M"
+  ln -s "$T/lint-t9-outside$M" "$X/.pregate-logs"
+  rc_full=0; (cd "$X" && XDG_CACHE_HOME="$X/.fixture-cache" bash scripts/pregate.sh HEAD > "$T/lint-t9-full.out" 2>&1) || rc_full=$?
+  rc=0; (cd "$X" && XDG_CACHE_HOME="$X/.fixture-cache" bash scripts/pregate.sh "$M" HEAD > "$T/lint-t9.out" 2>&1) || rc=$?
+  [ -z "$(ls -A "$T/lint-t9-outside$M")" ] || fail "T9 [$M]: written behind the link: $(ls -A "$T/lint-t9-outside$M")"
+  [ "$rc" -eq "$rc_full" ] && [ "$rc" -eq 1 ] || fail "T9 [$M]: exit $rc, a full run exits $rc_full"
+  grep -qxF 'Refusing symlinked evidence root' "$T/lint-t9.out" || fail "T9 [$M]: not the full run's message: $(cat "$T/lint-t9.out")"
+  [ ! -e "$X/pregate-argv.log" ] || fail "T9 [$M]: a Gradle call"
+  ok "#1147 T9 [$M]: symlinked .pregate-logs refused with the full run's message and exit 1; nothing behind the link"
+done
+
+# T10: dirty= is the working tree's porcelain line count, and a lint run changes no line of it.
+X="$T/lint-t10"; pgres::_fixture "$X"
+mkdir -p "$X/.fixture-cache"; : > "$X/.fixture-cache/.present"
+lint_lines() { printf '%s\n' "$1" | sed '/^$/d' | wc -l; }
+s0="$(git -C "$X" status --porcelain)"
+rc=0; run_fixture "$X" --lint-only || rc=$?
+s1="$(git -C "$X" status --porcelain)"
+[ "$rc" -eq 0 ] && [ "$s0" = "$s1" ] || fail "T10: first run exit $rc or the porcelain changed"
+d1="$(lint_last "$X" | sed -nE 's/.* dirty=([0-9]+) .*/\1/p')"
+[ "$d1" = "$(lint_lines "$s0")" ] || fail "T10: dirty=$d1, porcelain has $(lint_lines "$s0") lines"
+printf '// one more\n' >> "$X/modules/auth/build.gradle.kts"
+s2="$(git -C "$X" status --porcelain)"
+rc=0; run_fixture "$X" --lint-only || rc=$?
+s3="$(git -C "$X" status --porcelain)"
+[ "$rc" -eq 0 ] && [ "$s2" = "$s3" ] || fail "T10: second run exit $rc or the porcelain changed"
+d2="$(lint_last "$X" | sed -nE 's/.* dirty=([0-9]+) .*/\1/p')"
+[ "$d2" = "$(lint_lines "$s2")" ] && [ "$d2" -eq "$((d1 + 1))" ] || fail "T10: dirty=$d2 after one more edit (first $d1)"
+ok "#1147 T10: dirty=$d1 then $d2, each the porcelain's line count, which the runs left unchanged"
+
+# T11: buildSrc maps to :buildSrc; a Kotlin file under no project is neither formatted nor listed.
+X="$T/lint-t11"; pgres::_fixture "$X"
+printf '// unformatted\n' >> "$X/buildSrc/src/main/kotlin/CommonConventionsPlugin.kt"
+printf '// unformatted\n' > "$X/scripts/tool.kts"
+rc=0; run_fixture "$X" --lint-fix || rc=$?
+fmt="$(grep ':ktlintFormat' "$X/pregate-argv.log")"; fmt="${fmt%% --continue*}"
+[[ " $fmt " == *' :buildSrc:ktlintFormat '* ]] || fail "T11: :buildSrc:ktlintFormat missing: $fmt"
+[[ " $fmt " == *' :tests:integration-tests:ktlintFormat '* ]] || fail "T11: :tests:integration-tests:ktlintFormat missing: $fmt"
+printf '%s\n' $fmt | LC_ALL=C sort -c || fail "T11: tasks not in byte order: $fmt"
+[ "$fmt" = ':buildSrc:ktlintFormat :modules:auth:ktlintFormat :modules:scripting:ktlintFormat :tests:integration-tests:ktlintFormat' ] \
+  || fail "T11: a task for a file under no project: $fmt"
+! grep -q 'scripts/tool.kts' "$X/pregate.out" || fail 'T11: scripts/tool.kts listed'
+grep -qx '// unformatted' "$X/scripts/tool.kts" || fail 'T11: scripts/tool.kts formatted'
+[ "$rc" -eq 0 ] || fail "T11: exit $rc"
+ok '#1147 T11: :buildSrc and :tests:integration-tests formatted, byte order, nothing for scripts/tool.kts'
+
+# T12: the lint verdict file is appended to, and never holds a PRE-GATE line.
+X="$T/lint-t12"; pgres::_fixture "$X"
+rc=0; run_fixture "$X" --lint-only || rc=$?; [ "$rc" -eq 0 ] || fail "T12: green run exit $rc"
+printf 'fail-1\n' > "$X/.standin-mode"
+rc=0; run_fixture "$X" --lint-only || rc=$?; [ "$rc" -eq 1 ] || fail "T12: red run exit $rc"
+[ "$(wc -l < "$X/.pregate-logs/lint-only-verdict.log")" -eq 2 ] || fail "T12: $(wc -l < "$X/.pregate-logs/lint-only-verdict.log") lines"
+head -n 1 "$X/.pregate-logs/lint-only-verdict.log" | grep -q '^LINT-ONLY PASS ' || fail 'T12: the first line is gone'
+[ "$(grep -c '^PRE-GATE ' "$X/.pregate-logs/lint-only-verdict.log" || true)" -eq 0 ] || fail 'T12: a PRE-GATE line'
+ok '#1147 T12: two runs, two appended LINT-ONLY lines, no PRE-GATE line'
+
+# T13: reaching this line means every earlier case of this file ran green (fail() exits at the first red).
+ok '#1147 T13: every existing case above ran green before the lint cases; T1 saw the full run PASS'
+
+# T14: a red check with no source position prints findings (0) and the log's last 24 lines.
+X="$T/lint-t14"; pgres::_fixture "$X" lint-print-3
+rc=0; run_fixture "$X" --lint-only || rc=$?
+[ "$rc" -eq 1 ] || fail "T14: exit $rc"
+grep -qxF 'findings (0):' "$X/pregate.out" || fail 'T14: findings (0) missing'
+for n in $(seq -w 7 30); do grep -qx "audit line $n" "$X/pregate.out" || fail "T14: audit line $n missing"; done
+! grep -qx 'audit line 06' "$X/pregate.out" || fail 'T14: more than 24 lines'
+grep -A1 -x 'audit line 30' "$X/pregate.out" | tail -n 1 | grep -qxF "full log: $X/.pregate-logs/lint-only.log" || fail 'T14: the log path does not follow'
+ok '#1147 T14: findings (0), then the log'"'"'s last 24 lines (07 to 30), then its path'
+
+# T15: at most 200 findings, then the count of the rest, then the log's path.
+X="$T/lint-t15"; pgres::_fixture "$X" lint-print-2
+rc=0; run_fixture "$X" --lint-only || rc=$?
+[ "$rc" -eq 1 ] || fail "T15: exit $rc"
+grep -qxF 'findings (205):' "$X/pregate.out" || fail "T15: $(grep '^findings' "$X/pregate.out")"
+[ "$(grep -cE '^  .*\.kt:[0-9]+:[0-9]+' "$X/pregate.out")" -eq 200 ] || fail "T15: $(grep -cE '^  .*\.kt:[0-9]+:[0-9]+' "$X/pregate.out") finding lines printed"
+grep -A2 -xF "  $LINT_AUTH:200:1: finding 200 [LongMethod]" "$X/pregate.out" | tail -n 2 > "$T/lint-t15.tail"
+[ "$(cat "$T/lint-t15.tail")" = "  … and 5 more"$'\n'"full log: $X/.pregate-logs/lint-only.log" ] || fail "T15: after the 200th: $(cat "$T/lint-t15.tail")"
+ok '#1147 T15: findings (205), 200 printed, "… and 5 more", then the log'"'"'s path'
+
+# T16: each lint file name must be absent or a plain single-link file, before any Gradle call.
+X="$T/lint-t16"; pgres::_fixture "$X"
+run_fixture "$X" || fail 'T16: the full fixture run failed'
+printf 'outside the fixture\n' > "$T/lint-t16-outside"
+t16_run() { # flag → rc; stdout in lint-t16.out, stderr in lint-t16.err
+  rc=0; (cd "$X" && XDG_CACHE_HOME="$X/.fixture-cache" bash scripts/pregate.sh "$1" HEAD > "$T/lint-t16.out" 2> "$T/lint-t16.err") || rc=$?
+}
+for name in lint-only.log lint-only-verdict.log; do
+  other=lint-only-verdict.log; [ "$name" = lint-only.log ] || other=lint-only.log
+  p="$X/.pregate-logs/$name"
+  for shape in symlink-to-verdict symlink-outside hardlink-to-verdict directory; do
+    cp "$X/.pregate-logs/0-verdict.log" "$T/lint-t16-verdict"; cp "$T/lint-t16-outside" "$T/lint-t16-outside.copy"
+    case "$shape" in
+      symlink-to-verdict) ln -s 0-verdict.log "$p" ;;
+      symlink-outside) ln -s "$T/lint-t16-outside" "$p" ;;
+      hardlink-to-verdict) ln "$X/.pregate-logs/0-verdict.log" "$p" ;;
+      directory) mkdir "$p" ;;
+    esac
+    n0="$(lint_argv_n "$X")"
+    t16_run --lint-only
+    cmp -s "$T/lint-t16-verdict" "$X/.pregate-logs/0-verdict.log" || fail "T16 [$name, $shape]: 0-verdict.log changed"
+    cmp -s "$T/lint-t16-outside.copy" "$T/lint-t16-outside" || fail "T16 [$name, $shape]: the outside file changed"
+    [ "$rc" -eq 1 ] || fail "T16 [$name, $shape]: exit $rc"
+    grep -qxF "Refusing lint output that is not a plain file: $p" "$T/lint-t16.err" || fail "T16 [$name, $shape]: stderr: $(cat "$T/lint-t16.err")"
+    [ "$n0" = "$(lint_argv_n "$X")" ] || fail "T16 [$name, $shape]: a Gradle call"
+    [ ! -e "$X/.pregate-logs/$other" ] && [ ! -L "$X/.pregate-logs/$other" ] || fail "T16 [$name, $shape]: $other created"
+    if [ "$shape" = directory ]; then rmdir "$p"; else rm "$p"; fi
+  done
+  ok "#1147 T16 [$name]: a symlink to 0-verdict.log, one outside, a hard link and a directory are refused before any Gradle call"
+done
+printf '// unformatted\n' >> "$X/$LINT_AUTH"; h0="$(lint_hash "$X/$LINT_AUTH")"
+for name in lint-only.log lint-only-verdict.log; do
+  p="$X/.pregate-logs/$name"; ln -s 0-verdict.log "$p"
+  cp "$X/.pregate-logs/0-verdict.log" "$T/lint-t16-verdict"; n0="$(lint_argv_n "$X")"
+  t16_run --lint-fix
+  [ "$n0" = "$(lint_argv_n "$X")" ] || fail "T16 [--lint-fix, $name]: a Gradle call before the refusal"
+  [ "$h0" = "$(lint_hash "$X/$LINT_AUTH")" ] || fail "T16 [--lint-fix, $name]: the formatter ran"
+  cmp -s "$T/lint-t16-verdict" "$X/.pregate-logs/0-verdict.log" || fail "T16 [--lint-fix, $name]: 0-verdict.log changed"
+  [ "$rc" -eq 1 ] && grep -qxF "Refusing lint output that is not a plain file: $p" "$T/lint-t16.err" || fail "T16 [--lint-fix, $name]: exit $rc"
+  rm "$p"
+done
+t16_run --lint-only; [ "$rc" -eq 0 ] || fail "T16: control, first run exit $rc"
+[ -f "$X/.pregate-logs/lint-only.log" ] && [ -f "$X/.pregate-logs/lint-only-verdict.log" ] || fail 'T16: control files missing'
+t16_run --lint-only; [ "$rc" -eq 0 ] || fail "T16: control, plain files left by an earlier run: exit $rc"
+ok '#1147 T16 [--lint-fix]: both symlinks refused before the formatter; control: plain files from an earlier run → exit 0'
+# T17: path identity under git's quoting. git prints a name that holds a non-ASCII byte (core.quotePath,
+# on by default), a quote or a backslash in a quoted, escaped display form; --lint-fix must select
+# the project and answer "one of the lane's changes" from the raw path. Three sources of a changed
+# path: untracked, modified in the working tree, committed since the base.
+X="$T/lint-t17"; pgres::_fixture "$X"
+(cd "$X" && git config core.quotePath true && git add -A && git commit -qm 'the standing changes, committed')
+T17_DIR=modules/auth/src/main/kotlin/co/x
+T17_CAFE="$T17_DIR/Café.kt"; T17_QUOTE="$T17_DIR/Quo\"te.kt"; T17_SLASH="$T17_DIR/Back\\slash.kt"; T17_OTHER="$T17_DIR/Other.kt"
+printf '// unformatted\n' > "$X/$T17_CAFE"
+# The floor: the plan really prints the display form here, so the case below is not vacuous.
+(cd "$X" && bash scripts/pregate.sh --plan HEAD) | grep -qxF '"modules/auth/src/main/kotlin/co/x/Caf\303\251.kt"' \
+  || fail 'T17: the plan does not print the quoted display form; the case would prove nothing'
+h_cafe="$(lint_hash "$X/$T17_CAFE")"
+rc=0; run_fixture "$X" --lint-fix || rc=$?
+fmt="$(grep ':ktlintFormat' "$X/pregate-argv.log" || true)"
+[ "${fmt%% --continue*}" = ':modules:auth:ktlintFormat' ] || fail "T17 [alone]: format tasks: ${fmt%% --continue*}"
+[ "$h_cafe" != "$(lint_hash "$X/$T17_CAFE")" ] || fail 'T17 [alone]: Café.kt was not formatted'
+[ "$(lint_heading "$X" first)" = "  $T17_CAFE" ] || fail "T17 [alone]: first heading: $(lint_heading "$X" first)"
+grep -qx "formatted outside the lane's changed files (0):" "$X/pregate.out" || fail 'T17 [alone]: Café.kt listed outside the changes'
+lint_last "$X" | grep -q ' fix=1 formatted=1 ' || fail "T17 [alone]: verdict line: $(lint_last "$X")"
+[ "$rc" -eq 0 ] || fail "T17 [alone]: exit $rc"
+ok '#1147 T17 [alone]: an untracked Café.kt selects :modules:auth, is formatted and is one of the changes'
+
+printf 'package co.x\n// unformatted\n' > "$X/$T17_OTHER"
+(cd "$X" && git add -A && git commit -qm 'Café.kt and an unchanged neighbour, committed')
+printf '// unformatted\n' >> "$X/$T17_CAFE"; printf '// unformatted\n' >> "$X/$LINT_AUTH"
+printf '// unformatted\n' > "$X/$T17_QUOTE"; printf '// unformatted\n' > "$X/$T17_SLASH"
+: > "$X/pregate-argv.log"
+rc=0; run_fixture "$X" --lint-fix || rc=$?
+[ "$(lint_heading "$X" first)" = "  $LINT_AUTH"$'\n'"  $T17_SLASH"$'\n'"  $T17_CAFE"$'\n'"  $T17_OTHER"$'\n'"  $T17_QUOTE" ] \
+  || fail "T17 [with other changes]: first heading (raw paths, byte order): $(lint_heading "$X" first)"
+[ "$(lint_heading "$X" second)" = "  $T17_OTHER" ] || fail "T17 [with other changes]: second heading: $(lint_heading "$X" second)"
+lint_last "$X" | grep -q ' fix=1 formatted=5 ' || fail "T17 [with other changes]: verdict line: $(lint_last "$X")"
+[ "$rc" -eq 0 ] || fail "T17 [with other changes]: exit $rc"
+ok '#1147 T17 [with other changes]: a modified Café.kt and untracked names with a quote and a backslash are listed raw, in byte order; only Other.kt is outside'
+
+(cd "$X" && git add -A && git commit -qm 'all of it, committed')
+printf '// unformatted\n' >> "$X/$T17_CAFE"
+(cd "$X" && git add -A && git commit -qm 'only Café.kt since the base')
+: > "$X/pregate-argv.log"
+rc=0; (cd "$X" && XDG_CACHE_HOME="$X/.fixture-cache" bash scripts/pregate.sh --lint-fix HEAD~1 > pregate.out 2>&1) || rc=$?
+fmt="$(grep ':ktlintFormat' "$X/pregate-argv.log" || true)"
+[ "${fmt%% --continue*}" = ':modules:auth:ktlintFormat' ] || fail "T17 [committed]: format tasks: ${fmt%% --continue*}"
+[ "$(lint_heading "$X" first)" = "  $T17_CAFE" ] || fail "T17 [committed]: first heading: $(lint_heading "$X" first)"
+grep -qx "formatted outside the lane's changed files (0):" "$X/pregate.out" || fail 'T17 [committed]: Café.kt listed outside the changes'
+[ "$rc" -eq 0 ] || fail "T17 [committed]: exit $rc"
+ok '#1147 T17 [committed]: a Café.kt changed in a commit since the base selects :modules:auth and is one of the changes'

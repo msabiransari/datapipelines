@@ -12,8 +12,10 @@
  *   fail → rejects with an ApiError  { status, code, message, userMessage, details,
  *                                      correlationId, network }
  *
- * A 401 is not an error to render: the session is gone, and the page goes to the login screen
- * exactly as an htmx partial's HX-Redirect would send it (ui-screens §5.1).
+ * A 401 is not an error to render: the session is gone. #1146: session.js's one helper
+ * (`DpSession.leaveIfSignedOut`) sends the page to `/login?error=expired`, the address an htmx
+ * partial's HX-Redirect names (ui-screens §5.1), and the promise never settles, so nothing
+ * downstream renders.
  */
 (function () {
   "use strict";
@@ -76,8 +78,7 @@
     if (o.idempotencyKey) headers["Idempotency-Key"] = o.idempotencyKey;
     return fetch(path, init).then(
       function (res) {
-        if (res.status === 401) {
-          window.location.assign("/login?expired=true");
+        if (window.DpSession.leaveIfSignedOut(res)) {
           return new Promise(function () {}); // the page is leaving; nothing downstream runs
         }
         var etag = res.headers.get("ETag");

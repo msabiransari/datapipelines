@@ -11,7 +11,11 @@ import co.datapipelines.pipeline.PipelineVersionRecord
 import co.datapipelines.pipeline.PipelineVersionStatus
 import co.datapipelines.pipeline.ReadLens
 import co.datapipelines.pipeline.TemplatePin
+import co.datapipelines.scheduler.MissedRunPolicy
+import co.datapipelines.scheduler.Schedule
+import co.datapipelines.scheduler.ScheduleService
 import co.datapipelines.web.pipelineBrowseModelOver
+import com.fasterxml.jackson.databind.ObjectMapper
 import io.kotest.matchers.shouldBe
 import io.mockk.every
 import io.mockk.mockk
@@ -25,6 +29,9 @@ import java.util.UUID
  * `PipelineService.refuseIfPinned` asks and once per version (as the parent half is), through the caller's dashboard
  * lens: a hidden dashboard must not leak through the reverse arrow. A dashboard is refusal evidence, so it counts in
  * [UsageView.total] — the badge is the number of things a discard would be refused over.
+ *
+ * #727 — the schedule half reads [Schedule.condition], the scheduler's own three-word vocabulary, instead of
+ * re-deriving it: blocked wins over paused, and a fourth word or a rename upstream lands here without a second `when`.
  */
 class PipelineBrowseModelUsageTest {
     private val repository = mockk<PipelineRepository>()
@@ -139,6 +146,67 @@ class PipelineBrowseModelUsageTest {
         lensed.parents shouldBe listOf(UsageView.ParentUse(PARENT, "acme/parent", 3, "n1", 1))
         lensed.total shouldBe 2 // the one released parent + the one admitted dashboard
         whole.parents.map { it.pipelineVersion } shouldBe listOf(3, 4)
+    }
+
+    @Test
+    fun `the tab lists each schedule's condition from the scheduler's own vocabulary - blocked wins over paused (#727)`() {
+        val mapper = ObjectMapper()
+
+        fun schedule(
+            name: String,
+            enabled: Boolean,
+            blockedAt: Instant?,
+        ): Schedule =
+            Schedule(
+                id = UUID.randomUUID(),
+                workspaceId = WS,
+                name = name,
+                revision = 1,
+                executorId = "pipeline",
+                payloadSchemaVersion = 1,
+                payload = mapper.readTree("""{"pipeline":"acme/p","version":"current"}"""),
+                parameters = mapper.createObjectNode(),
+                targetRef = "pipeline:acme/p",
+                cron = "0 6 * * *",
+                timezone = "UTC",
+                missedRunPolicy = MissedRunPolicy.SKIP,
+                enabled = enabled,
+                blockedReason = blockedAt?.let { "run failed" },
+                blockedAt = blockedAt,
+                blockedRunId = null,
+                nextDueAt = T0,
+                createdBy = OWNER,
+                updatedBy = OWNER,
+                createdAt = T0,
+                updatedAt = T0,
+                deletedAt = null,
+            )
+        val listing =
+            listOf(
+                schedule("blocked-and-paused", enabled = false, blockedAt = T0),
+                schedule("paused", enabled = false, blockedAt = null),
+                schedule("enabled", enabled = true, blockedAt = null),
+            )
+        val schedules = mockk<ScheduleService> { every { listByTarget(any(), any(), any()) } returns listing }
+        val model =
+            pipelineBrowseModelOver(
+                repository,
+                service = service,
+                endpoints = mockk { every { findByPipeline(PIPELINE) } returns emptyList() },
+                schedules = schedules,
+                dashboards = dashboards,
+            )
+        val page = ExtendedModelMap()
+        model.fillUsage(page, WS, LensedView.EVERYTHING, PIPELINE, mockk<AuthenticatedPrincipal>(relaxed = true))
+
+        val usage = page["usage"] as UsageView
+
+        usage.schedules.associate { it.name to it.state } shouldBe
+            mapOf(
+                "blocked-and-paused" to "blocked",
+                "paused" to "paused",
+                "enabled" to "enabled",
+            )
     }
 
     private companion object {
