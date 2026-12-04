@@ -1,5 +1,6 @@
 package co.datapipelines.visualization
 
+import co.datapipelines.pipeline.EndUserParameter
 import co.datapipelines.pipeline.PipelineVersionStatus
 import java.util.UUID
 
@@ -94,6 +95,7 @@ class DashboardValidator(
         val setParameters = set?.parameters?.map { it.name }?.toSet()
         body.sources.forEachIndexed { index, source ->
             val path = "sources[$index]"
+            endUserBound(source, path, failures)
             val fact = pipelines.releaseOf(workspaceId, source.pipeline)
             when {
                 fact == null || fact.status == PipelineVersionStatus.DISCARDED -> {
@@ -155,6 +157,7 @@ class DashboardValidator(
     ) {
         val declared = fact.parameters.associateBy { it.name }
         source.parameters.forEach { (name, binding) ->
+            if (name == EndUserParameter.NAME) return@forEach // refused as end_user_bound, whatever the release declares
             if (name !in declared) unknownObject("$path.parameters.$name", name, "pipeline_parameter", failures)
             val setParameter = binding.parameter
             if (setParameter != null && (setParameters == null || setParameter !in setParameters)) {
@@ -167,14 +170,17 @@ class DashboardValidator(
             }
         }
         val overridden = body.outgoingOverrides[source.name]?.keys.orEmpty()
-        fact.parameters.filter { it.required && it.name !in source.parameters && it.name !in overridden }.forEach {
-            failures.add(
-                DashboardErrorCodes.PARAMETER_UNBOUND,
-                "$path.parameters",
-                "Required pipeline parameter '${it.name.safeEcho()}' is bound neither to a set parameter nor to a literal.",
-                mapOf("reason" to "required", "parameter" to it.name.safeEcho(), "source" to source.name.safeEcho()),
-            )
-        }
+        // #1124 D4(c): a required end_user_id is filled from the relay's header, never by the document — not unbound.
+        fact.parameters
+            .filter { it.required && it.name != EndUserParameter.NAME && it.name !in source.parameters && it.name !in overridden }
+            .forEach {
+                failures.add(
+                    DashboardErrorCodes.PARAMETER_UNBOUND,
+                    "$path.parameters",
+                    "Required pipeline parameter '${it.name.safeEcho()}' is bound neither to a set parameter nor to a literal.",
+                    mapOf("reason" to "required", "parameter" to it.name.safeEcho(), "source" to source.name.safeEcho()),
+                )
+            }
     }
 
     private fun occurrences(
@@ -383,12 +389,62 @@ class DashboardValidator(
                 unknownObject("outgoing_overrides.$source", source, "source", failures)
                 return@forEach
             }
+            if (EndUserParameter.NAME in parameters) {
+                endUserRefused("outgoing_overrides.$source.${EndUserParameter.NAME}", REASON_END_USER_OVERRIDDEN, failures)
+            }
             val declared = sources[source]?.parameters?.map { it.name }?.toSet() ?: return@forEach
-            parameters.keys.filter { it !in declared }.forEach {
+            parameters.keys.filter { it !in declared && it != EndUserParameter.NAME }.forEach {
                 unknownObject("outgoing_overrides.$source.$it", it, "pipeline_parameter", failures)
             }
         }
     }
+
+    /**
+     * #1124 D4(a) (record U6) — a binding of the pipeline parameter `end_user_id`, whichever form (a set parameter or a
+     * literal), is refused: the end user's id comes from the relay's `DP-End-User-Id` header, so no selection and no
+     * literal may fill that name.
+     */
+    private fun endUserBound(
+        source: DashboardSource,
+        path: String,
+        failures: ArtifactFailures,
+    ) {
+        if (EndUserParameter.NAME in source.parameters) {
+            endUserRefused("$path.parameters.${EndUserParameter.NAME}", REASON_END_USER_BOUND, failures)
+        }
+    }
+
+    private fun endUserRefused(
+        path: String,
+        reason: String,
+        failures: ArtifactFailures,
+    ) = failures.add(
+        DashboardErrorCodes.BODY_INVALID,
+        path,
+        "'${EndUserParameter.NAME}' receives the end user's id from the relay's DP-End-User-Id header; a dashboard cannot " +
+            "bind or override it.",
+        mapOf("reason" to reason, "parameter" to EndUserParameter.NAME),
+    )
+
+    /**
+     * #1124 D4(d) — does [body] read the end user, judged from its pinned pipeline releases through the same port the
+     * rules read: [readsEndUser] over each source's declared parameter names (null for a pin that does not resolve or
+     * is DISCARDED). The validate answers of REST and MCP project it as `reads_end_user`.
+     */
+    fun readsEndUser(
+        workspaceId: UUID,
+        body: DashboardBody,
+    ): Boolean? =
+        readsEndUser(
+            body.sources.map { source ->
+                pipelines
+                    .releaseOf(workspaceId, source.pipeline)
+                    ?.takeUnless { it.status == PipelineVersionStatus.DISCARDED }
+                    ?.parameters
+                    ?.map { it.name }
+                    ?.toSet()
+            },
+        )
 
     private fun timeouts(
         body: DashboardBody,
@@ -453,6 +509,26 @@ class DashboardValidator(
 
         /** The shipped `max-executions-per-refresh` — the constructor's default for callers that wire no runtime config. */
         const val DEFAULT_MAX_EXECUTIONS_PER_REFRESH = 16
+
+        /** `body_invalid`'s `details.reason` for a source binding of `end_user_id` (#1124 D4a). */
+        const val REASON_END_USER_BOUND = "end_user_bound"
+
+        /** `body_invalid`'s `details.reason` for an outgoing override of `end_user_id` (#1124 D4b). */
+        const val REASON_END_USER_OVERRIDDEN = "end_user_overridden"
+
+        /**
+         * #1124 D4(d), record U7 — "does this dashboard version read the end user", ONE pure answer the validate surfaces
+         * and the runtime share. Each element is one pinned query's parameter names (a pipeline release today; #1135
+         * adds the pinned set's queries), null when that pin did not resolve. True as soon as any resolved pin declares
+         * `end_user_id`, even beside an unresolved one; false only when every pin resolved and none declares it; null
+         * (unknown) otherwise — a caller then omits the fact rather than guess.
+         */
+        fun readsEndUser(pins: List<Set<String>?>): Boolean? =
+            when {
+                pins.any { it != null && EndUserParameter.NAME in it } -> true
+                pins.all { it != null } -> false
+                else -> null
+            }
 
         /**
          * The dashboard's DISTINCT executions (spec §18 premise 11): the sources some occurrence reads, collapsed by the

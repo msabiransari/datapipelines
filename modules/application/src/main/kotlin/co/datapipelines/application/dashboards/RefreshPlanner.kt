@@ -1,13 +1,16 @@
 package co.datapipelines.application.dashboards
 
+import co.datapipelines.pipeline.EndUserParameter
 import co.datapipelines.typesystem.DatapipelinesException
 import co.datapipelines.visualization.ActionScope
 import co.datapipelines.visualization.ArtifactRef
 import co.datapipelines.visualization.DashboardBody
+import co.datapipelines.visualization.DashboardEndUserText
 import co.datapipelines.visualization.DashboardErrorCodes
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.fasterxml.jackson.databind.node.ObjectNode
+import com.fasterxml.jackson.databind.node.TextNode
 
 /**
  * What a refresh will run (the implementation spec's §9 steps 3–5), decided from the pinned dashboard body, the
@@ -20,6 +23,12 @@ import com.fasterxml.jackson.databind.node.ObjectNode
  * canonical text of (pipeline name, version, parameters with object keys sorted), so `{a:1,b:2}` and `{b:2,a:1}`
  * share and `1` and `"1"` do not. Sharing is within ONE refresh: a plan never aliases anything across refreshes.
  *
+ * ## The end user's id (#1124 D6)
+ * After a source's bindings and its outgoing overrides — which the validator keeps away from that name — every source
+ * whose pinned release declares `end_user_id` receives [EndUserArgument.id] as that parameter, and no other source
+ * carries the name at all. The id is part of the parameters, so the invocation identity differs per end user with no
+ * further rule: two refreshes for two end users never share a run.
+ *
  * ## The closure
  * Scope `all` targets every visualization occurrence; `targets` exactly the named ones. A source runs only if a
  * target reads it — the closure is over `inputs[*].source`. A visualization with no inputs needs no source.
@@ -31,14 +40,18 @@ class RefreshPlanner {
      * @param values every set parameter's evaluated value as the pipeline binder will read it (wire-encoded); a
      *   parameter with no value is absent or a JSON null, and a binding to it is OMITTED (the pipeline's default, or
      *   its own `required` refusal, applies).
+     * @param endUser the end user's id and the sources whose pinned release declares `end_user_id` (#1124).
      * @throws DatapipelinesException `dashboard.validation.empty_targets` / `target_not_visualization` for a
-     *   request naming no target or a name that is no visualization occurrence.
+     *   request naming no target or a name that is no visualization occurrence; `dashboard.end_user.missing` when a
+     *   needed source reads the end user and [endUser] carries no id (the runtime refuses that earlier; this holds
+     *   the rule where the value is produced).
      */
     fun plan(
         body: DashboardBody,
         scope: ActionScope,
         requestedTargets: List<String>,
         values: Map<String, JsonNode?>,
+        endUser: EndUserArgument = EndUserArgument.NONE,
     ): RefreshPlan {
         val occurrences = body.visualizations.associateBy { it.name }
         val targets = targetsOf(body, scope, requestedTargets, occurrences.keys)
@@ -51,7 +64,7 @@ class RefreshPlanner {
                     .distinct()
             }
         val neededSources = body.sources.filter { source -> sourcesOfTarget.values.any { source.name in it } }
-        val bySource = neededSources.associate { it.name to resolvedParameters(body, it.name, values) }
+        val bySource = neededSources.associate { it.name to resolvedParameters(body, it.name, values, endUser) }
         val invocations = LinkedHashMap<String, MutableList<String>>()
         neededSources.forEach { source ->
             invocations.getOrPut(identity(source.pipeline, bySource.getValue(source.name))) { mutableListOf() }.add(source.name)
@@ -101,11 +114,15 @@ class RefreshPlanner {
         return body.visualizations.map { it.name }.filter { it in wanted }
     }
 
-    /** The parameters [sourceName] launches with: its bindings, then the outgoing overrides (a literal wins, D23). */
+    /**
+     * The parameters [sourceName] launches with: its bindings, then the outgoing overrides (a literal wins, D23), then
+     * the end user's id for a source that reads it — last, so nothing a document or a browser supplies can fill it.
+     */
     private fun resolvedParameters(
         body: DashboardBody,
         sourceName: String,
         values: Map<String, JsonNode?>,
+        endUser: EndUserArgument,
     ): Map<String, JsonNode> {
         val source = body.sources.first { it.name == sourceName }
         val resolved = LinkedHashMap<String, JsonNode>()
@@ -114,6 +131,16 @@ class RefreshPlanner {
             if (value != null && !value.isNull && !value.isMissingNode) resolved[pipelineParameter] = value
         }
         body.outgoingOverrides[sourceName]?.forEach { (pipelineParameter, literal) -> resolved[pipelineParameter] = literal.value }
+        if (sourceName in endUser.readers) {
+            val id =
+                endUser.id ?: throw DatapipelinesException(
+                    code = DashboardErrorCodes.END_USER_MISSING,
+                    message = DashboardEndUserText.MISSING,
+                )
+            resolved[EndUserParameter.NAME] = TextNode.valueOf(id)
+        } else {
+            resolved.remove(EndUserParameter.NAME)
+        }
         return resolved
     }
 
@@ -150,6 +177,22 @@ class RefreshPlanner {
     private companion object {
         const val MAX_ECHO = 64
         val CANONICAL = ObjectMapper()
+    }
+}
+
+/**
+ * #1124 D6 — the end user's id for one refresh ([id], null when the request carried none) and the dashboard's sources
+ * whose pinned pipeline release declares `end_user_id` ([readers]). [toString] prints no id (D7).
+ */
+class EndUserArgument(
+    val id: String?,
+    val readers: Set<String>,
+) {
+    override fun toString(): String = "EndUserArgument(readers=$readers)"
+
+    companion object {
+        /** A refresh of a dashboard that reads no end user. */
+        val NONE = EndUserArgument(id = null, readers = emptySet())
     }
 }
 

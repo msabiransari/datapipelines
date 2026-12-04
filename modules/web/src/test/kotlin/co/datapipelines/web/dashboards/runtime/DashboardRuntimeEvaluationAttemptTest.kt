@@ -91,6 +91,7 @@ class DashboardRuntimeEvaluationAttemptTest {
         every { served.body } returns mockk<DashboardBody>()
         every { resolved.served } returns served
         every { resolved.configurationId } returns CONFIGURATION_ID
+        every { resolved.sources } returns emptyMap() // #1124: no pinned release reads the end user
         every { resolved.set } returns set
         every { resolver.resolve(workspaceId, any(), dashboardId, null) } returns resolved
         every { evaluator.evaluateBlocking(workspaceId, set, any(), capture(captured)) } throws IllegalStateException(CAPTURED)

@@ -200,12 +200,17 @@ class DashboardsController(
         val workspaceId = principal.requireWorkspace().id
         val loaded =
             dashboards.findWorking(workspaceId, lens.viewFor(principal).dashboards, id) ?: throw FAMILY.notFound(id.toString())
+        val document = DashboardDocument(loaded.record.name, loaded.body)
         val result =
-            when (val validation = dashboards.validate(workspaceId, DashboardDocument(loaded.record.name, loaded.body))) {
+            when (val validation = dashboards.validate(workspaceId, document)) {
                 is ArtifactValidation.Valid -> co.datapipelines.pipeline.ValidationResult.VALID
                 is ArtifactValidation.Invalid -> validation.result
             }
-        return ApiResponse.of(ArtifactResponses.validation(loaded, result))
+        // #1124 D4(d): the derived fact beside the verdict — omitted when a pin is unresolved and nothing says true.
+        val readsEndUser = dashboards.readsEndUser(workspaceId, document)
+        return ApiResponse.of(
+            ArtifactResponses.validation(loaded, result) + listOfNotNull(readsEndUser?.let { "reads_end_user" to it }),
+        )
     }
 
     /** §23 — purge the draft (versioning §5.4) at `If-Match`; the sole draft takes the dashboard. Session-only. */

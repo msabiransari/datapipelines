@@ -124,6 +124,16 @@ class DashboardService(
     ): ArtifactValidation<DashboardDocument> = validator.validate(workspaceId, document, requireReleasedSources = false)
 
     /**
+     * #1124 D4(d) — whether [document] reads the end user (any pinned pipeline release declares `end_user_id`), judged
+     * from the same pin reads as [validate]: true, false, or null when a pin did not resolve and nothing resolved
+     * declares it. The REST and MCP validate answers project it as `reads_end_user`, omitted when null.
+     */
+    fun readsEndUser(
+        workspaceId: UUID,
+        document: DashboardDocument,
+    ): Boolean? = validator.readsEndUser(workspaceId, document.body)
+
+    /**
      * Release the DRAFT at [expectedHash] (see the class KDoc for the order of the checks). Since #873 a wired
      * [coordination] owns the release after the authoring check: the alias consents to exactly the DRAFT pinned
      * visualizations; a DRAFT source pipeline is a plan-selectable dependency (`dependency_not_released`, kind

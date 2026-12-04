@@ -11,6 +11,7 @@ import co.datapipelines.web.api.PagedData
 import co.datapipelines.web.api.currentPrincipal
 import co.datapipelines.web.sse.StreamAnswerHeaders
 import com.fasterxml.jackson.databind.node.ObjectNode
+import jakarta.servlet.http.HttpServletRequest
 import jakarta.servlet.http.HttpServletResponse
 import org.springframework.http.HttpHeaders
 import org.springframework.http.HttpStatus
@@ -48,6 +49,10 @@ import java.util.UUID
  * `produces` lists `application/json` beside `text/event-stream` (gate C, B6) so a pre-stream refusal — the 429 with
  * its `Retry-After`, a 409, a 400 — renders the §4.2 envelope for a client that sent only `Accept: text/event-stream`.
  *
+ * ## The end user's id (#1124)
+ * The parameters and refresh handlers pass every occurrence of `DP-End-User-Id` to the runtime unread
+ * ([EndUserHeader]); the configuration and abort handlers ignore it, so a relay sends the same header on all four.
+ *
  * ## Roles (roles design §4.9)
  * viewer ✓ · author ✓ · promoter ✓ through the LENS · workspace admin ✓ · super admin ✓ · `api_caller` and
  * `promotion_receiver` ✗; no MCP placement — no tool executes a dashboard until the `dashboard` key kind (L5).
@@ -72,9 +77,10 @@ class DashboardRuntimeController(
         @PathVariable id: UUID,
         @RequestParam(required = false) version: Int?,
         @RequestBody body: String,
+        http: HttpServletRequest,
     ): ApiResponse<ObjectNode> {
         val request = RuntimeRequests.parameters(body)
-        return ApiResponse.of(runtime.parameters(currentPrincipal(), id, request, positiveVersion(version)))
+        return ApiResponse.of(runtime.parameters(currentPrincipal(), id, request, positiveVersion(version), endUserHeader(http)))
     }
 
     /** §8.3 — one refresh, streamed. Admission is decided BEFORE the stream opens: a full instance is a plain 429 with `Retry-After`. */
@@ -87,12 +93,13 @@ class DashboardRuntimeController(
         @PathVariable id: UUID,
         @RequestParam(required = false) version: Int?,
         @RequestBody body: String,
+        http: HttpServletRequest,
         response: HttpServletResponse,
     ): SseEmitter {
         val request = RuntimeRequests.refresh(body)
         val emitter =
             try {
-                runtime.startRefresh(currentPrincipal(), id, request, positiveVersion(version))
+                runtime.startRefresh(currentPrincipal(), id, request, positiveVersion(version), endUserHeader(http))
             } catch (e: DatapipelinesException) {
                 if (e.code ==
                     DashboardErrorCodes.REFRESH_SATURATED
@@ -135,6 +142,10 @@ class DashboardRuntimeController(
         @PathVariable id: UUID,
         @PathVariable("refresh_id") refreshId: UUID,
     ): ApiResponse<ObjectNode> = ApiResponse.of(runtime.getRefresh(currentPrincipal(), id, refreshId))
+
+    /** Every occurrence of `DP-End-User-Id`, in order, unread: the runtime judges sender, form and need (#1124). */
+    private fun endUserHeader(http: HttpServletRequest): List<String> =
+        http.getHeaders(EndUserHeader.NAME)?.toList().orEmpty()
 
     /**
      * The preview's optional `version` query parameter (#369 R2): absent = the current RELEASED version, exactly

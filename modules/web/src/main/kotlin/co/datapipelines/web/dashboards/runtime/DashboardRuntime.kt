@@ -2,6 +2,7 @@ package co.datapipelines.web.dashboards.runtime
 
 import co.datapipelines.application.dashboards.Admission
 import co.datapipelines.application.dashboards.AdmissionResult
+import co.datapipelines.application.dashboards.EndUserArgument
 import co.datapipelines.application.dashboards.InvocationSpec
 import co.datapipelines.application.dashboards.RefreshAdmission
 import co.datapipelines.application.dashboards.RefreshEngine
@@ -24,10 +25,12 @@ import co.datapipelines.parameters.EvaluateResponseJson
 import co.datapipelines.parameters.EvaluationAttempt
 import co.datapipelines.parameters.EvaluationCaller
 import co.datapipelines.parameters.ParameterEvaluator
+import co.datapipelines.pipeline.EndUserParameter
 import co.datapipelines.visualization.DashboardErrorCodes
 import co.datapipelines.visualization.DashboardRefreshRepository
 import co.datapipelines.visualization.DashboardRuntimeConfig
 import co.datapipelines.visualization.DashboardService
+import co.datapipelines.visualization.DashboardValidator
 import co.datapipelines.visualization.RefreshRecord
 import co.datapipelines.visualization.RefreshStatus
 import co.datapipelines.web.api.ApiErrors
@@ -59,6 +62,12 @@ import java.util.UUID
  * and check `configuration_id`; 3. evaluate the selections (an invalid selection is a 400 before anything is held);
  * 4. plan; 5. **admission** — the slots come first; 6. only then the `RUNNING` row; 7. the stream and the engine. A
  * refresh refused at 5 writes nothing, and a failure between 5 and 7 gives every place back.
+ *
+ * ## The end user's id (#1124)
+ * The parameters and refresh routes pass every occurrence of `DP-End-User-Id` the request carried; right after the
+ * served dashboard resolves through the caller's lens — the route's own visibility check — [EndUserHeader.decide]
+ * judges who sent it, its form, and whether this version needs one, before anything is evaluated, planned or started.
+ * The refresh hands the id to the planner, which gives it to every pinned release that declares `end_user_id`.
  *
  * ## The delegated act (D50)
  * The refresh's sources, its set evaluation and its transforms run WITHOUT consulting the principal's
@@ -109,8 +118,11 @@ class DashboardRuntime internal constructor(
         id: UUID,
         request: ParametersRequest,
         version: Int? = null,
+        endUserHeader: List<String> = emptyList(),
     ): ObjectNode {
         val resolved = resolve(principal, id, version)
+        // #1124: judged here, before the set is evaluated; the id itself reaches a picker's query with #1135.
+        EndUserHeader.decide(principal, endUserHeader, readsEndUser(resolved))
         requireCurrent(resolved, request.configurationId)
         val revision = revisions.next(request.instanceId)
         val set = resolved.set ?: return emptyEvaluation(revision)
@@ -139,6 +151,7 @@ class DashboardRuntime internal constructor(
         id: UUID,
         request: RefreshRequest,
         version: Int? = null,
+        endUserHeader: List<String> = emptyList(),
     ): SseEmitter {
         requireSessionForVersion(principal, version)
         if (streams.atStreamLimit(principal.userId)) {
@@ -148,13 +161,14 @@ class DashboardRuntime internal constructor(
         val workspaceId = principal.requireWorkspace().id
         if (refreshes.find(workspaceId, request.refreshId) != null) throw RuntimeRequests.bad("refresh_id", RuntimeRequests.REUSED)
         val resolved = resolve(principal, id, version)
+        val endUser = endUserArgument(resolved, EndUserHeader.decide(principal, endUserHeader, readsEndUser(resolved)))
         requireCurrent(resolved, request.configurationId)
         registerStartMarker(principal, workspaceId, resolved, request)
         var opened = false
         var admitted: Admission? = null
         try {
             val values = evaluatedValues(principal, resolved, request)
-            val plan = planner.plan(resolved.served.body, request.scope, request.targets, values)
+            val plan = planner.plan(resolved.served.body, request.scope, request.targets, values, endUser)
             val granted = admit(workspaceId, resolved, plan)
             admitted = granted
             val job = job(principal, resolved, request, plan, granted)
@@ -203,6 +217,27 @@ class DashboardRuntime internal constructor(
             StartMarkerRegistration.ALREADY_IN_FLIGHT -> throw RuntimeRequests.bad("refresh_id", RuntimeRequests.REUSED)
         }
     }
+
+    /**
+     * #1124 D4(d) at runtime — the served version reads the end user when any pinned source's executable release
+     * declares `end_user_id`: the validator's one pure answer over the resolved releases (every pin resolved here, so
+     * the answer is never unknown).
+     */
+    private fun readsEndUser(resolved: ResolvedDashboard): Boolean =
+        DashboardValidator.readsEndUser(resolved.sources.values.map { it.executable.pipeline.parameters.keys }) == true
+
+    /** The planner's view of the id: the value and the sources whose pinned release declares `end_user_id`. */
+    private fun endUserArgument(
+        resolved: ResolvedDashboard,
+        id: EndUserId?,
+    ): EndUserArgument =
+        EndUserArgument(
+            id = id?.value,
+            readers =
+                resolved.sources
+                    .filterValues { EndUserParameter.NAME in it.executable.pipeline.parameters }
+                    .keys,
+        )
 
     private fun evaluatedValues(
         principal: AuthenticatedPrincipal,

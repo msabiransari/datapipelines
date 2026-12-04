@@ -88,14 +88,16 @@ class ApiExceptionHandler {
 
     /**
      * Everything raised by a domain module or by this one: validation failures, staging failures,
-     * executor failures, [ApiException]. All carry a §13 code; the catalog supplies the status.
+     * executor failures, [ApiException]. All carry a §13 code; the catalog supplies the status — per `details.reason`
+     * for the one code whose §13 row documents two (`dashboard.end_user.refused`, #1124), from the safe reason the
+     * exception already holds.
      */
     @ExceptionHandler(DatapipelinesException::class)
     fun onDomain(
         error: DatapipelinesException,
         request: HttpServletRequest,
     ): ResponseEntity<ApiErrorResponse> {
-        val status = ApiErrorCatalog.statusFor(error.code)
+        val status = ApiErrorCatalog.statusFor(error.code, error.details)
         logAt(status, error.code, request, error)
         val response = ResponseEntity.status(status).contentType(JSON)
         // #464: a retryable refusal names its wait — a catalog constant, never derived from the request.

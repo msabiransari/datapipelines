@@ -161,6 +161,17 @@ object DashboardErrorCodes {
      */
     const val DISPOSED = "dashboard.disposed"
 
+    // ---- the end user's id (#1124) --------------------------------------------------------------------------
+
+    /**
+     * 400 / 403 — the `DP-End-User-Id` header is malformed (400, `details.reason`: `empty`, `too_long`, `bad_character`,
+     * `repeated`) or was sent by a caller that may not send it (403, `caller_may_not_send`). The value is never echoed.
+     */
+    const val END_USER_REFUSED = "dashboard.end_user.refused"
+
+    /** 400 — a dashboard version that reads the end user, asked to evaluate or refresh without `DP-End-User-Id`. */
+    const val END_USER_MISSING = "dashboard.end_user.missing"
+
     /** Every code above — the catalog tests' handle. */
     val ALL: Set<String> =
         DashboardErrorCodes::class.java.declaredFields
@@ -169,4 +180,14 @@ object DashboardErrorCodes {
                     .isStatic(it.modifiers) && it.type == String::class.java
             }.map { it.get(null) as String }
             .toSet()
+}
+
+/**
+ * #1124 D8 — the one sentence `dashboard.end_user.missing` carries as its technical message AND its text for a person:
+ * a dashboard that shows each person their own data, opened where no end user exists (the application's own page).
+ * Outside [DashboardErrorCodes] on purpose: that object's string constants ARE the code catalogue.
+ */
+object DashboardEndUserText {
+    const val MISSING =
+        "This dashboard shows each person their own data. It shows data when it is opened in the application that embeds it."
 }

@@ -126,6 +126,7 @@ class DashboardRuntimeAbortTest {
         every { served.body } returns mockk<DashboardBody>()
         every { resolved.served } returns served
         every { resolved.configurationId } returns CONFIGURATION_ID
+        every { resolved.sources } returns emptyMap() // #1124: no pinned release reads the end user
         every { resolved.set } returns null
         return resolved
     }
@@ -137,7 +138,7 @@ class DashboardRuntimeAbortTest {
         every { resolver.resolve(workspaceId, any(), dashboardId) } returns resolvedDashboard
         every { startMarkers.register(any(), ttlSeconds = any(), perPrincipalLimit = MARKER_BOUND) } returns
             StartMarkerRegistration.REGISTERED
-        every { planner.plan(any(), any(), any(), any()) } returns mockk<RefreshPlan> { every { invocations } returns emptyList() }
+        every { planner.plan(any(), any(), any(), any(), any()) } returns mockk<RefreshPlan> { every { invocations } returns emptyList() }
         coEvery { admission.admit(workspaceId, 0) } returns AdmissionResult.Admitted(mockk<Admission>())
     }
 
@@ -338,7 +339,7 @@ class DashboardRuntimeAbortTest {
 
         thrown.code shouldBe DashboardErrorCodes.BODY_INVALID
         verify(exactly = 0) { startMarkers.clear(any(), any(), any()) }
-        verify(exactly = 0) { planner.plan(any(), any(), any(), any()) }
+        verify(exactly = 0) { planner.plan(any(), any(), any(), any(), any()) }
     }
 
     @Test
