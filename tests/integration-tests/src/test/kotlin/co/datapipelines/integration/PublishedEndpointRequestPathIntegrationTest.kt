@@ -252,7 +252,13 @@ class PublishedEndpointRequestPathIntegrationTest {
         assertRefused(canonical, 403, CSRF_INVALID)
         assertRefused(raw("POST", "/api/v%31/pipelines", noToken, "{}"), 403, CSRF_INVALID)
         // Non-vacuity: with the token the session reaches the handler; on the published subtree it is refused 401 first.
-        val withToken = raw("POST", "/api/v1/pipelines", noToken + (E2eSession.CSRF_HEADER to E2eSession.CSRF_TOKEN), "{}")
+        val doubleSubmit =
+            listOf(
+                "Cookie" to E2eSession.cookieHeader(ADMIN_SESSION),
+                "Content-Type" to "application/json",
+                E2eSession.CSRF_HEADER to E2eSession.CSRF_TOKEN,
+            )
+        val withToken = raw("POST", "/api/v1/pipelines", doubleSubmit, "{}")
         withToken.code shouldNotBe CSRF_INVALID
         withToken.status shouldBe 400
         assertRefused(raw("POST", "/api/rp/v1/plain", noToken, "{}"), 401, SESSION_REQUIRED)
