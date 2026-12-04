@@ -2023,9 +2023,10 @@ class PromoterLensSweepTest {
                     "('${UUID.randomUUID()}', '$WS_ID', '$HIDDEN_ENDPOINT', '$PIPE_BEHIND', 30, 'hidden', '$owner'), " +
                     "('${UUID.randomUUID()}', '$WS_ID', '$VISIBLE_ENDPOINT', '$PIPE_NEWER', 30, 'visible', '$owner')",
             )
-            // #786: an API is visible to the promoter iff the pipeline its CURRENT VERSION pins is. These rows are
-            // seeded after boot, so the startup conversion never saw them: write the v1 the conversion would have
-            // written (RELEASED, pinning the pipeline's current version, the V58 hash expression) and point at it.
+            // #879: an API is visible to the promoter iff it is a promotion row (the API arm): the stub stores no
+            // row for VISIBLE and stores HIDDEN at its newest (stubEndpoints). These rows are seeded after boot, so
+            // the startup conversion never saw them: write the v1 the conversion would have written (RELEASED,
+            // pinning the pipeline's current version, the V58 hash expression) and point at it.
             statement.execute(
                 "INSERT INTO published_endpoint_versions (endpoint_id, version, status, pipeline_name, pipeline_version, " +
                     "timeout_seconds, description, body_hash, released_at, released_by, created_by) " +
