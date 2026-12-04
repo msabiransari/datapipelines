@@ -15,6 +15,7 @@ import io.kotest.matchers.string.shouldNotContain
 import io.restassured.RestAssured.given
 import io.restassured.http.ContentType
 import io.restassured.response.Response
+import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.MethodOrderer
 import org.junit.jupiter.api.Order
@@ -22,19 +23,30 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestMethodOrder
 import org.junit.jupiter.api.extension.ExtendWith
 import org.springframework.beans.factory.annotation.Autowired
+import org.springframework.boot.builder.SpringApplicationBuilder
 import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.test.web.server.LocalServerPort
 import org.springframework.context.ApplicationContext
+import org.springframework.context.ConfigurableApplicationContext
+import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.test.context.DynamicPropertyRegistry
 import org.springframework.test.context.DynamicPropertySource
 import org.springframework.test.context.junit.jupiter.SpringExtension
+import org.springframework.transaction.PlatformTransactionManager
+import org.springframework.transaction.support.TransactionTemplate
 import java.lang.reflect.InvocationTargetException
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
+import java.sql.Connection
+import java.sql.DriverManager
 import java.util.UUID
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import javax.sql.DataSource
 
 /**
  * promotion-tree-walk R7 with R8 inside it, layer I for the API family's RECEIVER — one server with authoring OFF over its
@@ -489,6 +501,234 @@ class PromotionApiStepReceiveIntegrationTest {
         }
     }
 
+    // ---- the bounds changed between two pushes, target_changed ---------------------------------------------------
+
+    @Test
+    @Order(60)
+    fun `the bounds changed between two pushes - the release at 60 is unchanged under a ceiling of 30, a new one at 31 is out of bounds`() {
+        val narrowPort = narrowPort()
+        val route = "/rcvb/v1/bounds"
+        val stored = apiStep(api(route, "GET", 1, timeout = WIDE_TIMEOUT))
+        val (first, landed) = push(stored)
+        withClue("the receiver with the default bounds stores the release at 60: $landed") { first shouldBe 200 }
+        outcomes(landed["data"]["objects"].single()) shouldBe listOf(1 to "added")
+        val before = contentTables()
+        val auditBefore = acceptedRows()
+        val (status, answer) = push(stored, narrowPort)
+        assertSoftly {
+            withClue("the SAME step to the receiver whose ceiling is 30: $answer") { status shouldBe 200 }
+            outcomes(answer["data"]["objects"].single()) shouldBe listOf(1 to "unchanged")
+            withClue("the route row, the version rows and the pointer byte-equal") { contentTables() shouldBe before }
+            withClue("exactly one more accepted audit row") { acceptedRows() shouldBe auditBefore + 1 }
+        }
+        val fresh = apiStep(api(route, "GET", 2, timeout = NARROW_MAX + 1))
+        val refused = assertRefused(fresh, TIMEOUT_OUT_OF_BOUNDS, 409, at = narrowPort)
+        val details = refused["error"]["details"]
+        listOf(details["timeout_seconds"].asInt(), details["minimum"].asInt(), details["maximum"].asInt()) shouldBe
+            listOf(NARROW_MAX + 1, 1, NARROW_MAX)
+        storedVersions(route, "GET").map { it.first } shouldBe listOf(1)
+    }
+
+    @Test
+    @Order(61)
+    fun `target_changed - a stored release purged while the step waits at the guard - the object and the release named, nothing saved`() {
+        val route = "/rcvc/v1/changed"
+        val (status, landed) = push(apiStep(api(route, "GET", 1)))
+        withClue("release 1 lands: $landed") { status shouldBe 200 }
+        val row = landed["data"]["objects"].single()
+        val auditBefore = acceptedRows()
+        val (refused, answer) =
+            withGuardHeld(apiStep(api(route, "GET", 1), api(route, "GET", 2, pipelineVersion = 2))) {
+                // REPOSITORY FIXTURE: the route and its versions deleted while the step waits at the writer guard.
+                jdbc.execute("DELETE FROM published_endpoints WHERE path_pattern = '$route' AND method = 'GET'")
+            }
+        assertSoftly {
+            withClue("the answer is target_changed: $answer") {
+                refused shouldBe 409
+                answer["error"]["code"].asText() shouldBe TARGET_CHANGED
+            }
+            withClue("it names the object as the first answer did, and the release that was gone: $answer") {
+                answer["error"]["details"]["object"]["family"].asText() shouldBe row["family"].asText()
+                answer["error"]["details"]["object"]["id"].asText() shouldBe row["id"].asText()
+                answer["error"]["details"]["version"].asInt() shouldBe 1
+            }
+            withClue("no row was written") { routeCount(route, "GET") shouldBe 0 }
+            acceptedRows() shouldBe auditBefore
+        }
+    }
+
+    // ---- the three held cases: a discard of the pinned pipeline release beside the step ----------------------------
+
+    @Test
+    @Order(62)
+    fun `held 1 GET - the discard's own transaction holds the guard - the step waits, then is refused pipeline_version not_found`() {
+        assertDiscardHeldFirst("GET")
+    }
+
+    @Test
+    @Order(63)
+    fun `held 1 POST - the discard's own transaction holds the guard - the step waits, then is refused pipeline_version not_found`() {
+        assertDiscardHeldFirst("POST")
+    }
+
+    @Test
+    @Order(64)
+    fun `held 2 GET - the step commits first - the discard of each release's pipeline is pinned, and the route refuses it by posture`() {
+        assertDiscardAfterCommit("GET")
+    }
+
+    @Test
+    @Order(65)
+    fun `held 2 POST - the step commits first - the discard of each release's pipeline is pinned, and the route refuses it by posture`() {
+        assertDiscardAfterCommit("POST")
+    }
+
+    @Test
+    @Order(66)
+    fun `held 3 GET - the step held after its saves - the discard waits on the step or is busy, then is pinned, and both stay`() {
+        assertDiscardDuringCommit("GET")
+    }
+
+    @Test
+    @Order(67)
+    fun `held 3 POST - the step held after its saves - the discard waits on the step or is busy, then is pinned, and both stay`() {
+        assertDiscardDuringCommit("POST")
+    }
+
+    /**
+     * Held case (1): HOLDER — the authoring server's `TransactionTemplate` over `metadataTransactionManager` calls
+     * `PipelineService.discardVersion` (it joins: the workspace row locked, DISCARDED written, nothing committed) and reads
+     * its backend pid on that transaction's own connection. BLOCKED — the step, sent from another thread, OBSERVED as a
+     * backend blocked by the holder's pid while its future is not done. Then the holder commits, inside the guard's wait.
+     */
+    private fun assertDiscardHeldFirst(method: String) {
+        author()
+        val tag = method.lowercase()
+        val name = "test/held_first_$tag"
+        val pipelineId = landPipeline(name)
+        val route = "/rcvh/v1/first_$tag"
+        val body = apiStep(apiOver(route, method, 1, name, pipelineId))
+        val before = contentTables()
+        val auditBefore = acceptedRows()
+        val release = CountDownLatch(1)
+        val holderPid = CompletableFuture<Int>()
+        val discarded = heldDiscard(pipelineId, release, holderPid)
+        val step =
+            try {
+                val holder = holderPid.get(HOLD_BOUND_SECONDS, TimeUnit.SECONDS)
+                val sent = CompletableFuture.supplyAsync { push(body) }
+                val blocked = awaitBlockedBy(holder) { sent.isDone }
+                withClue("the step waits behind the discard's transaction") { sent.isDone shouldBe false }
+                println("held case (1) $method: the discard's backend $holder blocks backend $blocked; the step is not done")
+                sent
+            } finally {
+                release.countDown()
+            }
+        withClue("the discard committed") { discarded.get(HOLD_BOUND_SECONDS, TimeUnit.SECONDS).code shouldBe null }
+        val (status, answer) = step.get(HOLD_BOUND_SECONDS, TimeUnit.SECONDS)
+        assertSoftly {
+            withClue("the step after the discard committed: $answer") {
+                (status in CLIENT_ERRORS) shouldBe true
+                answer["error"]?.get("code")?.asText() shouldBe PIPELINE_VERSION_NOT_FOUND
+            }
+            withClue("no route, no version row") { contentTables() shouldBe before }
+            withClue("no accepted audit row") { acceptedRows() shouldBe auditBefore }
+            pipelineStatus(pipelineId) shouldBe "DISCARDED"
+        }
+    }
+
+    /**
+     * Held case (2): the step commits first, its releases 1 and 2 pinning two DIFFERENT pipelines; then each pinned
+     * pipeline release is discarded by the authoring server's lifecycle service — `pipeline.version.pinned`, naming the
+     * promoted API version — and stays RELEASED. The receiver's own route answers the same discard with its posture.
+     */
+    private fun assertDiscardAfterCommit(method: String) {
+        author()
+        val tag = method.lowercase()
+        val first = "test/held_after_${tag}_one"
+        val second = "test/held_after_${tag}_two"
+        val firstId = landPipeline(first)
+        val secondId = landPipeline(second)
+        val route = "/rcvh/v1/after_$tag"
+        val (status, answer) = push(apiStep(apiOver(route, method, 1, first, firstId), apiOver(route, method, 2, second, secondId)))
+        withClue("the step lands: $answer") { status shouldBe 200 }
+        outcomes(answer["data"]["objects"].single()) shouldBe listOf(1 to "added", 2 to "added")
+        // The pinner's label: a GET route by its path, any other method before its path.
+        val label = if (method == "GET") route else "$method $route"
+        assertSoftly {
+            for ((pipelineId, apiVersion) in listOf(firstId to 1, secondId to 2)) {
+                val refusal = discard(pipelineId)
+                withClue("the discard of the pipeline API version $apiVersion pins: ${refusal.code} ${refusal.details}") {
+                    refusal.code shouldBe PIPELINE_PINNED
+                    val named = refusal.details["referencing_api_versions"] as? List<*>
+                    named?.map { (it as Map<*, *>)["path"] to it["version"] } shouldBe listOf(label to apiVersion)
+                }
+                pipelineStatus(pipelineId) shouldBe "RELEASED"
+            }
+            val posture =
+                given()
+                    .port(port)
+                    .contentType(ContentType.JSON)
+                    .asSession(adminSession())
+                    .`when`()
+                    .post("/api/v1/pipelines/$firstId/versions/1/discard")
+                    .thenReturn()
+            withClue("the receiver's own route: ${posture.body.asString()}") {
+                posture.jsonPath().getString("error.code") shouldBe AUTHORING_DISABLED
+            }
+            pipelineStatus(firstId) shouldBe "RELEASED"
+        }
+    }
+
+    /**
+     * Held case (3): HOLDER A — the test's connection holds `SELECT id FROM users WHERE id = <hold user> FOR UPDATE`; the
+     * step's accepted audit row is written LAST inside its transaction (`AuditLogger.log` inserts in the caller's
+     * transaction), and a trigger of the test's own on `audit_log` makes that insert take `FOR SHARE` on the same row, so
+     * the step waits there AFTER its saves, holding the workspace row. The step's backend is the one blocked by A. The
+     * discard is then started, and before A releases it is OBSERVED waiting on the step's pid, or answered busy.
+     */
+    private fun assertDiscardDuringCommit(method: String) {
+        author()
+        val tag = method.lowercase()
+        val name = "test/held_during_$tag"
+        val pipelineId = landPipeline(name)
+        val route = "/rcvh/v1/during_$tag"
+        val body = apiStep(apiOver(route, method, 1, name, pipelineId))
+        jdbc.execute(HOLD_USER_ROW)
+        jdbc.execute(AUDIT_HOLD_FUNCTION)
+        jdbc.execute("CREATE TRIGGER api_audit_hold BEFORE INSERT ON audit_log FOR EACH ROW EXECUTE FUNCTION api_hold_accepted()")
+        val holderA = DriverManager.getConnection(database.jdbcUrl, database.username, database.password)
+        val (step, discarding, seen) =
+            try {
+                holderA.autoCommit = false
+                holderA.createStatement().use { it.execute("SELECT id FROM users WHERE id = '$HOLD_USER_ID' FOR UPDATE") }
+                val pidA = backendPid(holderA)
+                val sent = CompletableFuture.supplyAsync { push(body) }
+                val stepPid = awaitBlockedBy(pidA) { sent.isDone }
+                val started = CompletableFuture.supplyAsync { discard(pipelineId) }
+                val observed = awaitDiscardAtGuard(stepPid, started)
+                println("held case (3) $method: holder A $pidA blocks the step's backend $stepPid; $observed")
+                Triple(sent, started, observed)
+            } finally {
+                holderA.rollback()
+                holderA.close()
+                jdbc.execute("DROP TRIGGER IF EXISTS api_audit_hold ON audit_log")
+            }
+        val (status, answer) = step.get(HOLD_BOUND_SECONDS, TimeUnit.SECONDS)
+        val firstAnswer = discarding.get(HOLD_BOUND_SECONDS, TimeUnit.SECONDS)
+        val final = if (firstAnswer.code == PIPELINE_BUSY) discard(pipelineId) else firstAnswer
+        assertSoftly {
+            withClue("the step lands: $answer") { status shouldBe 200 }
+            withClue("the API version is stored") {
+                storedVersions(route, method).map { it.first to it.second } shouldBe listOf(1 to "RELEASED")
+            }
+            withClue("the pipeline release stays RELEASED") { pipelineStatus(pipelineId) shouldBe "RELEASED" }
+            withClue("the discard (or its retry) answered pinned; observed: $seen; first answer ${firstAnswer.code}") {
+                final.code shouldBe PIPELINE_PINNED
+            }
+        }
+    }
+
     // ---- the step and its entries --------------------------------------------------------------------------------
 
     /**
@@ -579,10 +819,13 @@ class PromotionApiStepReceiveIntegrationTest {
 
     // ---- the request and its answer -----------------------------------------------------------------------------
 
-    private fun push(body: JsonNode): Pair<Int, JsonNode> {
+    private fun push(
+        body: JsonNode,
+        at: Int = port,
+    ): Pair<Int, JsonNode> {
         val request =
             HttpRequest
-                .newBuilder(URI.create("http://localhost:$port/api/v1/promotion/push"))
+                .newBuilder(URI.create("http://localhost:$at/api/v1/promotion/push"))
                 .header("Content-Type", "application/json")
                 .header(PROMOTION_HEADER, SERVER_KEY)
                 .POST(HttpRequest.BodyPublishers.ofString(mapper.writeValueAsString(body)))
@@ -602,9 +845,10 @@ class PromotionApiStepReceiveIntegrationTest {
         code: String,
         status: Int,
         exactStatus: Boolean = true,
+        at: Int = port,
     ): JsonNode {
         val before = fingerprint()
-        val (answered, answer) = push(body)
+        val (answered, answer) = push(body, at)
         withClue("$code: $answer") {
             if (exactStatus) answered shouldBe status else (answered in CLIENT_ERRORS) shouldBe true
             answer["error"]?.get("code")?.asText() shouldBe code
@@ -761,6 +1005,192 @@ class PromotionApiStepReceiveIntegrationTest {
             .let { check(it.statusCode() == 201) { "datasource create failed ${it.statusCode()}: ${it.body().asString()}" } }
     }
 
+    // ---- the held cases' fixtures ------------------------------------------------------------------------------
+
+    /**
+     * A pipeline [name] created and released at 1 by the authoring server's own routes (its one node reads the class's
+     * datasource through the literal template); its id is the one that server gave it.
+     */
+    private fun landPipeline(name: String): String {
+        val authorPort = checkNotNull(author().environment.getProperty("local.server.port")).toInt()
+        val node =
+            mapOf(
+                "id" to "read",
+                "description" to "held case read",
+                "type" to "DQL",
+                "source" to DATASOURCE,
+                "template" to mapOf("id" to TEMPLATE, "version" to 1),
+                "output" to mapOf("target" to "caller"),
+                "depends_on" to emptyList<String>(),
+            )
+        val body =
+            mapOf("schema_version" to 1, "name" to name, "display_name" to name, "description" to "held case", "nodes" to listOf(node))
+        val created =
+            given()
+                .port(authorPort)
+                .contentType(ContentType.JSON)
+                .asSession(adminSession())
+                .body(mapper.writeValueAsString(body))
+                .`when`()
+                .post("/api/v1/pipelines")
+                .thenReturn()
+        check(created.statusCode == 201) { "the pipeline $name was not created: ${created.body.asString()}" }
+        val id = created.jsonPath().getString("data.id")
+        val released =
+            given()
+                .port(authorPort)
+                .asSession(adminSession())
+                .header("If-Match", created.jsonPath().getString("data.body_hash"))
+                .`when`()
+                .post("/api/v1/pipelines/$id/release")
+                .thenReturn()
+        check(released.statusCode == 200) { "the pipeline $name was not released: ${released.body.asString()}" }
+        return id
+    }
+
+    /** An API release over [pipeline] (id [pipelineId]) at 1, its `pins` row and hash naming that stored release. */
+    private fun apiOver(
+        path: String,
+        method: String,
+        version: Int,
+        pipeline: String,
+        pipelineId: String,
+    ): ObjectNode =
+        api(path, method, version).also {
+            val hash = jdbc.scalar("SELECT body_hash FROM pipeline_versions WHERE pipeline_id = '$pipelineId' AND version = 1")
+            it.put("pipeline", pipeline)
+            pinRow(it).put("key", pipeline).put("id", pipelineId).put("body_hash", hash)
+            it.put("body_hash", apiHash(pipeline, 1, it["timeout_seconds"].asInt(), it["description"].asText()))
+        }
+
+    private fun pipelineStatus(pipelineId: String): String =
+        jdbc.scalar("SELECT status FROM pipeline_versions WHERE pipeline_id = '$pipelineId' AND version = 1")
+
+    private fun workspaceId(): String = jdbc.scalar("SELECT id::text FROM workspaces WHERE name = '$WORKSPACE'")
+
+    /** What the authoring server's `PipelineService.discardVersion` answered: no code when it discarded. */
+    private class DiscardAnswer(
+        val code: String?,
+        val details: Map<*, *>,
+    )
+
+    /** Release 1 of [pipelineId] discarded by the authoring server's own lifecycle service, as the administrator. */
+    @Suppress("SwallowedException") // a refusal IS the answer: its code and details are what the cases read
+    private fun discard(pipelineId: String): DiscardAnswer {
+        val serviceType = Class.forName("co.datapipelines.pipeline.PipelineService")
+        val service = author().getBean(serviceType)
+        val method =
+            serviceType.getMethod("discardVersion", UUID::class.java, UUID::class.java, Int::class.javaPrimitiveType, UUID::class.java)
+        return try {
+            method.invoke(service, UUID.fromString(workspaceId()), UUID.fromString(pipelineId), 1, UUID.fromString(ADMIN_ID))
+            DiscardAnswer(null, emptyMap<String, Any?>())
+        } catch (e: InvocationTargetException) {
+            val refusal = e.targetException
+            val refusalType = Class.forName("co.datapipelines.typesystem.DatapipelinesException")
+            if (!refusalType.isInstance(refusal)) throw refusal
+            val code = refusalType.getMethod("getCode").invoke(refusal) as String
+            DiscardAnswer(code, refusalType.getMethod("getDetails").invoke(refusal) as Map<*, *>)
+        }
+    }
+
+    /**
+     * Held case (1)'s HOLDER, on its own thread: one transaction of the authoring server's `metadataTransactionManager` in
+     * which the discard runs and the connection's backend pid is read; it commits when [release] is counted down.
+     */
+    private fun heldDiscard(
+        pipelineId: String,
+        release: CountDownLatch,
+        holderPid: CompletableFuture<Int>,
+    ): CompletableFuture<DiscardAnswer> =
+        CompletableFuture
+            .supplyAsync {
+                val transactions = author().getBean(METADATA_TRANSACTION_MANAGER, PlatformTransactionManager::class.java)
+                val connection = JdbcTemplate(author().getBean(DataSource::class.java))
+                checkNotNull(
+                    TransactionTemplate(transactions).execute {
+                        val answer = discard(pipelineId)
+                        holderPid.complete(checkNotNull(connection.queryForObject("SELECT pg_backend_pid()", Int::class.javaObjectType)))
+                        check(release.await(HOLD_BOUND_SECONDS, TimeUnit.SECONDS)) { "the held discard was never released" }
+                        answer
+                    },
+                )
+            }.whenComplete { _, failure -> failure?.let(holderPid::completeExceptionally) }
+
+    /** The one backend blocked BY [holder] (`pg_blocking_pids`, read on a fresh connection), polled for 30 s at most. */
+    private fun awaitBlockedBy(
+        holder: Int,
+        answered: () -> Boolean,
+    ): Int {
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(HOLD_BOUND_SECONDS)
+        while (true) {
+            val blocked = jdbc.rows("SELECT pid::text AS pid FROM pg_stat_activity WHERE $holder = ANY(pg_blocking_pids(pid))")
+            if (blocked.isNotEmpty()) return blocked.single().getValue("pid").toInt()
+            check(!answered()) { "the step answered without waiting on backend $holder" }
+            check(System.nanoTime() < deadline) { "no backend waited on backend $holder inside $HOLD_BOUND_SECONDS s" }
+            Thread.sleep(PROBE_INTERVAL_MS)
+        }
+    }
+
+    /**
+     * Held case (3): before holder A releases, a backend blocked BY the step's pid (the discard waiting at the guard) or
+     * the discard answered busy; a run that sees neither inside the bound fails — releasing A first would be case (2).
+     */
+    private fun awaitDiscardAtGuard(
+        stepPid: Int,
+        discarding: CompletableFuture<DiscardAnswer>,
+    ): String {
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(HOLD_BOUND_SECONDS)
+        while (true) {
+            val waiting = jdbc.rows("SELECT pid::text AS pid FROM pg_stat_activity WHERE $stepPid = ANY(pg_blocking_pids(pid))")
+            if (waiting.isNotEmpty()) {
+                return "the discard waited: backend ${waiting.joinToString(",") { it.getValue("pid") }} blocked by the step's $stepPid"
+            }
+            if (discarding.isDone) {
+                val answer = discarding.join()
+                check(answer.code == PIPELINE_BUSY) { "the discard answered while the step was held: ${answer.code} ${answer.details}" }
+                return "the discard answered ${answer.code} while the step was held"
+            }
+            check(System.nanoTime() < deadline) { "neither a backend waiting on the step's $stepPid nor a busy discard was seen" }
+            Thread.sleep(PROBE_INTERVAL_MS)
+        }
+    }
+
+    /**
+     * Sends [body] on its own thread while the test's OWN connection holds the workspace's writer-guard row (the guard's
+     * statement); when the step is seen waiting on the holder, [between] runs, and the hold is released in a `finally`.
+     */
+    private fun withGuardHeld(
+        body: ObjectNode,
+        between: () -> Unit,
+    ): Pair<Int, JsonNode> {
+        val holder = DriverManager.getConnection(database.jdbcUrl, database.username, database.password)
+        val sent =
+            try {
+                holder.autoCommit = false
+                holder.prepareStatement("SELECT id FROM workspaces WHERE id = ?::uuid FOR NO KEY UPDATE").use { ps ->
+                    ps.setString(1, workspaceId())
+                    ps.execute()
+                }
+                val pid = backendPid(holder)
+                CompletableFuture.supplyAsync { push(body) }.also { future ->
+                    awaitBlockedBy(pid) { future.isDone }
+                    between()
+                }
+            } finally {
+                holder.rollback()
+                holder.close()
+            }
+        return sent.get(HOLD_BOUND_SECONDS, TimeUnit.SECONDS)
+    }
+
+    private fun backendPid(connection: Connection): Int =
+        connection.createStatement().use { statement ->
+            statement.executeQuery("SELECT pg_backend_pid()").use { rs ->
+                rs.next()
+                rs.getInt(1)
+            }
+        }
+
     companion object {
         private const val PROMOTION_HEADER = "DP-Promotion-Key"
         private const val API_KEY_HEADER = "DP-API-Key"
@@ -771,6 +1201,7 @@ class PromotionApiStepReceiveIntegrationTest {
         private const val WORKSPACE = "default"
         private const val DATASOURCE = "promo_e2e_ds"
         private const val PIPELINE = "test/capture523_pipe"
+        private const val TEMPLATE = "test/capture523_tpl.sql"
         private const val TIMEOUT = 30
 
         private const val SENDER_OUTDATED = "pipeline.promotion.sender_outdated"
@@ -807,6 +1238,78 @@ class PromotionApiStepReceiveIntegrationTest {
         private const val ADMIN_EMAIL = "api-receiver@datapipelines.test"
         private val SERVER_KEY: String = "dpk-api-recv-server-${UUID.randomUUID()}"
         private val seeded = AtomicBoolean(false)
+
+        private const val TARGET_CHANGED = "pipeline.promotion.target_changed"
+        private const val PIPELINE_PINNED = "pipeline.version.pinned"
+        private const val PIPELINE_BUSY = "pipeline.release.busy"
+        private const val AUTHORING_DISABLED = "pipeline.authoring.disabled"
+        private const val METADATA_TRANSACTION_MANAGER = "metadataTransactionManager"
+
+        /** The bounds case: a release stored under the default ceiling, and the second receiver's ceiling. */
+        private const val WIDE_TIMEOUT = 60
+        private const val NARROW_MAX = 30
+
+        /** Every hold and every wait is bounded; the probe reads `pg_stat_activity` at this interval. */
+        private const val HOLD_BOUND_SECONDS = 30L
+        private const val PROBE_INTERVAL_MS = 50L
+
+        /** Held case (3): the row holder A locks and the accepted audit insert waits for (a trigger of the test's own). */
+        private val HOLD_USER_ID: String = UUID.randomUUID().toString()
+        private val HOLD_USER_ROW =
+            "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES " +
+                "('$HOLD_USER_ID', 'api-hold@datapipelines.test', 'API hold', 'test', 'api-hold', TRUE, FALSE) ON CONFLICT DO NOTHING"
+        private val AUDIT_HOLD_FUNCTION =
+            "CREATE OR REPLACE FUNCTION api_hold_accepted() RETURNS trigger LANGUAGE plpgsql AS " +
+                "\$\$ BEGIN IF NEW.event = '$ACCEPTED' THEN PERFORM 1 FROM users WHERE id = '$HOLD_USER_ID' FOR SHARE; END IF; " +
+                "RETURN NEW; END \$\$"
+
+        /** The authoring server (held cases) and the receiver whose ceiling is 30 (bounds), each booted on first use. */
+        private var authorServer: ConfigurableApplicationContext? = null
+        private var narrowServer: ConfigurableApplicationContext? = null
+
+        @Synchronized
+        private fun author(): ConfigurableApplicationContext =
+            authorServer ?: boot("--datapipelines.env=author-api", "--datapipelines.deployment.authoring-enabled=true")
+                .also { authorServer = it }
+
+        @Synchronized
+        private fun narrowPort(): Int {
+            val server =
+                narrowServer ?: boot(
+                    "--datapipelines.env=receiver-api-narrow",
+                    "--datapipelines.deployment.authoring-enabled=false",
+                    "--datapipelines.deployment.promotion.server-key=$SERVER_KEY",
+                    "--datapipelines.endpoints.timeout-max-seconds=$NARROW_MAX",
+                ).also { narrowServer = it }
+            return checkNotNull(server.environment.getProperty("local.server.port")).toInt()
+        }
+
+        /** A second server over the SAME database: command-line args, so `application.yml`'s placeholders lose to them. */
+        private fun boot(vararg own: String): ConfigurableApplicationContext =
+            SpringApplicationBuilder(DatapipelinesApplication::class.java).run(
+                "--server.port=0",
+                "--management.server.port=0",
+                "--spring.datasource.url=${database.jdbcUrl}",
+                "--spring.datasource.username=${database.username}",
+                "--spring.datasource.password=${database.password}",
+                "--datapipelines.redis.password=",
+                "--datapipelines.redis.host=${SharedE2e.redisHost}",
+                "--datapipelines.redis.port=${SharedE2e.redisPort}",
+                "--datapipelines.jwt.secret=$JWT_SECRET",
+                "--datapipelines.db.encryption-key=$ENCRYPTION_KEY",
+                "--datapipelines.auth.local.enabled=true",
+                "--datapipelines.auth.base-url=http://localhost:8080",
+                "--datapipelines.posture=development",
+                "--datapipelines.endpoints.mutations-enabled=true",
+                *own,
+            )
+
+        @AfterAll
+        @JvmStatic
+        fun closeServers() {
+            authorServer?.close()
+            narrowServer?.close()
+        }
 
         @DynamicPropertySource
         @JvmStatic
