@@ -290,7 +290,7 @@ class PromotionSetsRenderTest {
                 val rendered = render { promotionModel(result = apiResult(listOf(created(path, path, numbers)))) }
                 val elements = KEY_SENTENCE.findAll(rendered).map { it.groupValues[1] to it.groupValues[2] }.toList()
                 withClue("$path $numbers") { elements shouldBe listOf(expected) }
-                rendered shouldNotContain "binds a key first"
+                rendered shouldNotContain KEY_FIRST
             }
         }
     }
@@ -319,6 +319,7 @@ class PromotionSetsRenderTest {
                     listOf("callable" to "3 keys there can call this API now")
             }
             ROUTE.findAll(element).map { it.groupValues[1] to it.groupValues[2] }.toList() shouldBe listOf("GET" to path)
+            rendered shouldNotContain KEY_FIRST
         }
     }
 
@@ -330,6 +331,8 @@ class PromotionSetsRenderTest {
         val existing = render { promotionModel(result = apiResult(listOf(existed("/acme/v1/orders")))) }
         existing shouldNotContain "data-promotion-api-keys"
         existing shouldContain "still serves version 1; switch on the target when ready"
+        post shouldNotContain KEY_FIRST
+        existing shouldNotContain KEY_FIRST
     }
 
     @Test
@@ -341,6 +344,67 @@ class PromotionSetsRenderTest {
             }
         val shown = ROUTE.findAll(rendered).map { it.groupValues[1] to it.groupValues[2] }.toList()
         shown shouldBe listOf("GET" to "/b/v1/x", "POST" to "/a/v1/x")
+        rendered shouldNotContain KEY_FIRST
+    }
+
+    /**
+     * #523's group as its runner holds it — ONE pipeline step of two object rows, B and then A — then a created API: three
+     * object elements in that order, B's, A's, the API's; the first two exactly as the same group renders with no API step.
+     */
+    @Test
+    fun `#523's group of B then A, then a created API - three object elements in that order, the group's two as without the API`() {
+        val group =
+            mapOf(
+                "family" to "pipeline",
+                "objects" to
+                    listOf(
+                        mapOf(
+                            "id" to "11111111-1111-1111-1111-11111111111b",
+                            "name" to "acme/b",
+                            "versions" to listOf(1, 2),
+                            "outcomes" to listOf(mapOf("version" to 1, "outcome" to "added"), mapOf("version" to 2, "outcome" to "added")),
+                        ),
+                        mapOf(
+                            "id" to "11111111-1111-1111-1111-11111111111a",
+                            "name" to "acme/a",
+                            "versions" to listOf(1),
+                            "outcomes" to listOf(mapOf("version" to 1, "outcome" to "added")),
+                        ),
+                    ),
+            )
+        val api = mapOf("family" to "api_endpoint", "objects" to listOf(created("/acme/v1/orders", "/acme/v1/orders", 1 to 1)))
+
+        fun page(applied: List<Map<String, Any?>>) =
+            render {
+                val tree =
+                    linkedMapOf(
+                        "state" to "completed",
+                        "run_id" to "run-1",
+                        "planned_steps" to applied.size,
+                        "planned_releases" to 4,
+                        "applied" to applied,
+                        "stopped" to null,
+                        "not_attempted" to emptyList<Any>(),
+                        "remaining_steps" to 0,
+                    )
+                promotionModel(result = PromotionResultView.of(PromotionRunFlash.Content.Run(tree)))
+            }
+        val alone = OBJECT_ELEMENT.findAll(page(listOf(group))).map { it.groupValues[1] }.toList()
+        val rendered = page(listOf(group, api))
+        val elements = OBJECT_ELEMENT.findAll(rendered).map { it.groupValues[1] }.toList()
+        assertSoftly {
+            withClue("three object elements: $elements") { elements.size shouldBe 3 }
+            withClue("B's element first, A's second") {
+                elements.getOrNull(0).orEmpty() shouldContain "acme/b"
+                elements.getOrNull(1).orEmpty() shouldContain "acme/a"
+            }
+            withClue("the group's two exactly as without the API step") { elements.take(2) shouldBe alone }
+            withClue("the API's element last") {
+                ROUTE.findAll(elements.getOrNull(2).orEmpty()).map { it.groupValues[1] to it.groupValues[2] }.toList() shouldBe
+                    listOf("GET" to "/acme/v1/orders")
+            }
+            rendered shouldNotContain KEY_FIRST
+        }
     }
 
     @Test
@@ -366,6 +430,7 @@ class PromotionSetsRenderTest {
         ROUTE.findAll(rendered).map { it.groupValues[1] to it.groupValues[2] }.toList() shouldBe
             listOf("GET" to "/acme/v1/s", "PUT" to "/acme/v1/w")
         rendered shouldNotContain "data-promotion-api-keys"
+        rendered shouldNotContain KEY_FIRST
     }
 
     @Test
@@ -374,6 +439,7 @@ class PromotionSetsRenderTest {
         val rendered = render { promotionModel(result = apiResult(listOf(created(path, path, 1 to 1)))) }
         rendered shouldContain "/acme/v1/&lt;b&gt;&amp;&quot;q"
         rendered shouldNotContain "/acme/v1/<b>"
+        rendered shouldNotContain KEY_FIRST
     }
 
     /** A completed held run whose applied steps are the given API object rows, one step each, in the given order. */
@@ -524,6 +590,9 @@ class PromotionSetsRenderTest {
         val OBJECT_ELEMENT = Regex("<li data-promotion-object>(.*?)</li>", RegexOption.DOT_MATCHES_ALL)
 
         val TAG = Regex("<[^>]*>")
+
+        /** The sentence no promotion page shows: a key is never bound first, the target's own keys are counted. */
+        const val KEY_FIRST = "binds a key first"
         val SPACES = Regex("\\s+")
 
         /** A created GET route's answer, as a receiver writes it: one row, releases 1 and 2, 3 keys at 1 node. */
