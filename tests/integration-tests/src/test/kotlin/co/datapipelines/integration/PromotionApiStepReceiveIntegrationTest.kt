@@ -2,6 +2,7 @@ package co.datapipelines.integration
 
 import co.datapipelines.DatapipelinesApplication
 import co.datapipelines.integration.E2eSession.asSession
+import co.datapipelines.integration.PromotionSenderIntegrationTest.FrozenBase
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.fasterxml.jackson.databind.node.ArrayNode
@@ -626,7 +627,7 @@ class PromotionApiStepReceiveIntegrationTest {
             }
         val (status, bytes) = pushBytes(step)
         withClue("the group lands: $bytes") { status shouldBe 200 }
-        val answer = PromotionSenderIntegrationTest.FrozenBase.readApplied(bytes)
+        val answer = FrozenBase.readApplied(bytes)
         assertSoftly {
             withClue("the six counts") {
                 listOf(
