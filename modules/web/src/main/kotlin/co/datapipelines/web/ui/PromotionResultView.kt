@@ -37,12 +37,18 @@ data class PromotionResultView(
         val outcome: String?,
     )
 
-    /** One object of a step: its name, whether the target created it, its releases, and R6's serving sentence. */
+    /**
+     * One object of a step: its name, whether the target created it, its releases, and R6's serving sentence. An API
+     * object (level 2) also carries its decoded [route] — shown in place of the name — and, when the step created it,
+     * R9's [keySentence].
+     */
     data class StepObject(
         val name: String,
         val created: Boolean,
         val releases: List<Release>,
         val serving: String?,
+        val route: PromotionApiObject.Route? = null,
+        val keySentence: PromotionApiObject.KeySentence? = null,
     )
 
     /** One step: its family, its objects and #791's warning rows under it, with the "in all" note when cut. */
@@ -178,10 +184,12 @@ data class PromotionResultView(
             }
 
         private fun appliedStep(step: Map<String, Any?>): Step {
+            val family = step["family"] as String
             val objects =
                 maps(step["objects"]).map { obj ->
                     val created = obj["object_created"] == true
                     val serving = (obj["serving_version"] as? Number)?.toInt()
+                    val route = PromotionApiObject.route(family, obj["id"] as? String)
                     StepObject(
                         name = obj["name"] as String,
                         created = created,
@@ -192,13 +200,19 @@ data class PromotionResultView(
                                 serving == null -> "serves no version yet"
                                 else -> "still serves version $serving; switch on the target when ready"
                             },
+                        route = route,
+                        keySentence =
+                            route?.takeIf { created }?.let {
+                                val callable = (obj["callable_keys"] as? Number)?.toInt()
+                                PromotionApiObject.keySentence(it.path, callable, (obj["bound_nodes"] as? Number)?.toInt())
+                            },
                     )
                 }
             val lake = step["lake_warnings"].asMap()
             val rows = lake?.let { maps(it["rows"]) }.orEmpty()
             val total = (lake?.get("total") as? Number)?.toInt() ?: 0
             return Step(
-                family = step["family"] as String,
+                family = family,
                 objects = objects,
                 lakeRows = rows.map(::sample),
                 lakeNote = if (total > rows.size) "$total in all; ${rows.size} listed" else null,
@@ -215,6 +229,7 @@ data class PromotionResultView(
                             created = false,
                             releases = (obj["versions"] as List<*>).map { Release((it as Number).toInt(), null) },
                             serving = null,
+                            route = PromotionApiObject.route(step["family"] as String, obj["id"] as? String),
                         )
                     },
             )

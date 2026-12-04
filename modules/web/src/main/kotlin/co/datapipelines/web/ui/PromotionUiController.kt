@@ -104,7 +104,8 @@ class PromotionUiController(
     /**
      * The Promote action (#523 §F, in THIS order): the session principal (an API key gets today's
      * `session_required` answer, holds nothing and never reaches the service); nothing ticked → `nothing_selected`; the
-     * service's press with the five selections — [templateNames] the fifth — and the caller's authority from the
+     * service's press with the six selections — [templateNames] the fifth, [endpointKeys] (route keys, level 2) the
+     * sixth — and the caller's authority from the
      * SESSION principal only (`userId`, `isLensed`; no request member feeds either).
      *
      * The outcome is HELD ([PromotionRunFlash]) and the redirect carries its token: a refusal before the first push →
@@ -113,7 +114,7 @@ class PromotionUiController(
      */
     @PostMapping("/promotion/promote")
     @RequiredScope(Permission.PROMOTION_PROMOTE)
-    @Suppress("LongParameterList") // the form's five selections and the session
+    @Suppress("LongParameterList") // the form's six selections and the session
     fun promote(
         request: HttpServletRequest,
         @RequestParam(name = "name", required = false) names: List<String>?,
@@ -121,6 +122,7 @@ class PromotionUiController(
         @RequestParam(name = "visualization", required = false) visualizationNames: List<String>?,
         @RequestParam(name = "dashboard", required = false) dashboardNames: List<String>?,
         @RequestParam(name = "template", required = false) templateNames: List<String>?,
+        @RequestParam(name = "endpoint", required = false) endpointKeys: List<String>?,
     ): String {
         val principal =
             try {
@@ -134,7 +136,8 @@ class PromotionUiController(
         val pipelines = names.selection()
         val visualizations = visualizationNames.selection()
         val dashboards = dashboardNames.selection()
-        if (listOf(templates, sets, pipelines, visualizations, dashboards).all { it.isEmpty() }) {
+        val endpoints = endpointKeys.selection()
+        if (listOf(templates, sets, pipelines, visualizations, dashboards, endpoints).all { it.isEmpty() }) {
             return "redirect:/promotion?error=nothing_selected"
         }
         val workspace = principal.requireWorkspace()
@@ -151,6 +154,7 @@ class PromotionUiController(
                         pipelines = pipelines,
                         visualizations = visualizations,
                         dashboards = dashboards,
+                        endpoints = endpoints,
                     )
                 PromotionRunFlash.Content.Run(run.asTree())
             } catch (e: DatapipelinesException) {

@@ -78,7 +78,8 @@ class PromotionUiControllerTest {
         visualizations: List<String>? = null,
         dashboards: List<String>? = null,
         templates: List<String>? = null,
-    ): String = controller.promote(request(), names, sets, visualizations, dashboards, templates)
+        endpoints: List<String>? = null,
+    ): String = controller.promote(request(), names, sets, visualizations, dashboards, templates, endpoints)
 
     private fun held(): PromotionRunFlash.Entry? = session.getAttribute(PromotionRunFlash.SESSION_KEY) as? PromotionRunFlash.Entry
 
@@ -136,11 +137,12 @@ class PromotionUiControllerTest {
         pipelines: List<String> = emptyList(),
         visualizations: List<String> = emptyList(),
         dashboards: List<String> = emptyList(),
+        endpoints: List<String> = emptyList(),
         lensed: Boolean = false,
         answer: PromotionRun,
     ) {
         every {
-            promotionService.promote(workspaceId, "acme", userId, lensed, templates, sets, pipelines, visualizations, dashboards)
+            promotionService.promote(workspaceId, "acme", userId, lensed, templates, sets, pipelines, visualizations, dashboards, endpoints)
         } returns answer
     }
 
@@ -173,6 +175,24 @@ class PromotionUiControllerTest {
         model["plan"] shouldBe plan
         model["targetBaseUrl"] shouldBe "https://prod.example"
         model["result"].shouldBeNull()
+    }
+
+    @Test
+    fun `a page view reads the plan once, for a promoter too, and a lensed query parameter changes nothing`() {
+        authenticate(role = WorkspaceRole.PROMOTER)
+        every { themeResolver.resolve(any()) } returns "saas"
+        every { client.hasTarget } returns true
+        every { client.targetBaseUrl } returns "https://prod.example"
+        val plan = mockk<PromotionService.Plan>()
+        every { promotionService.plan(workspaceId, "acme") } returns plan
+
+        val crafted = request().also { it.setParameter("lensed", "false") }
+        val model = ExtendedModelMap()
+        controller.screen(model, crafted, null)
+
+        model["plan"] shouldBe plan
+        verify(exactly = 1) { promotionService.plan(any(), any()) }
+        verify(exactly = 1) { promotionService.plan(workspaceId, "acme") }
     }
 
     @Test
@@ -210,7 +230,7 @@ class PromotionUiControllerTest {
         press() shouldBe "redirect:/promotion?error=session_required"
 
         held().shouldBeNull()
-        verify(exactly = 0) { promotionService.promote(any(), any(), any(), any(), any(), any(), any(), any(), any()) }
+        verify(exactly = 0) { promotionService.promote(any(), any(), any(), any(), any(), any(), any(), any(), any(), any()) }
     }
 
     @Test
@@ -245,7 +265,7 @@ class PromotionUiControllerTest {
     @Test
     fun `a refusal before the first push is held as a refusal - its code's last segment and the token`() {
         authenticate()
-        every { promotionService.promote(any(), any(), any(), any(), any(), any(), any(), any(), any()) } throws
+        every { promotionService.promote(any(), any(), any(), any(), any(), any(), any(), any(), any(), any()) } throws
             DatapipelinesException("pipeline.promotion.name_held", "held", mapOf("total" to 1))
 
         val redirect = press(names = listOf("p1"))
@@ -260,7 +280,7 @@ class PromotionUiControllerTest {
         promotes(pipelines = listOf("p1"), answer = run(PromotionRun.STATE_COMPLETED))
         val completed = mutableListOf<String>()
         val first = capturedEverywhere { completed += press(names = listOf("p1")) }
-        every { promotionService.promote(any(), any(), any(), any(), any(), any(), any(), any(), any()) } throws
+        every { promotionService.promote(any(), any(), any(), any(), any(), any(), any(), any(), any(), any()) } throws
             DatapipelinesException("pipeline.promotion.name_held", "held", mapOf("total" to 1))
         val refused = mutableListOf<String>()
         val second = capturedEverywhere { refused += press(names = listOf("p1")) }
@@ -314,6 +334,7 @@ class PromotionUiControllerTest {
                 listOf("p1"),
                 emptyList(),
                 emptyList(),
+                emptyList(),
             )
         }
     }
@@ -323,12 +344,12 @@ class PromotionUiControllerTest {
         authenticate(role = WorkspaceRole.PROMOTER)
         promotes(pipelines = listOf("p1"), lensed = true, answer = run(PromotionRun.STATE_COMPLETED))
         press(names = listOf("p1"))
-        verify { promotionService.promote(workspaceId, "acme", userId, true, any(), any(), any(), any(), any()) }
+        verify { promotionService.promote(workspaceId, "acme", userId, true, any(), any(), any(), any(), any(), any()) }
 
         authenticate(role = WorkspaceRole.WORKSPACE_ADMIN)
         promotes(pipelines = listOf("p1"), lensed = false, answer = run(PromotionRun.STATE_COMPLETED))
         press(names = listOf("p1"))
-        verify { promotionService.promote(workspaceId, "acme", userId, false, any(), any(), any(), any(), any()) }
+        verify { promotionService.promote(workspaceId, "acme", userId, false, any(), any(), any(), any(), any(), any()) }
     }
 
     @Test
