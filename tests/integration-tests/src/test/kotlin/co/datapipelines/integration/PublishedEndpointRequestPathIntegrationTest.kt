@@ -222,6 +222,17 @@ class PublishedEndpointRequestPathIntegrationTest {
         refused.body shouldContain "\"path\":\"/rp/v1/plain\""
     }
 
+    // ------------------------------------------------------------------ readers before the controller (one path each)
+
+    @Test
+    fun `the key-kind rule reads the decoded path - an endpoint key stays off the product routes on every spelling`() {
+        assertRefused(get("/api/v1/executions", "K_near"), 403, KEY_KIND_REFUSED)
+        assertSameAnswers("/api/v1/executions", "/api/v%31/executions", listOf("K_near"))
+        assertSameAnswers("/api/v1/executions", "/api/%761/executions", listOf("K_near"))
+        // Non-vacuity: the same key is served on its own published route.
+        assertServed(get("/api/rp/v1/plain", "K_near"))
+    }
+
     // ------------------------------------------------------------------ assertions
 
     private fun assertSameAnswers(
@@ -538,6 +549,7 @@ class PublishedEndpointRequestPathIntegrationTest {
         private const val IDEMPOTENCY_HEADER = "Idempotency-Key"
         private const val KEY_NOT_BOUND = "endpoint.key_not_bound"
         private const val NOT_FOUND = "endpoint.not_found"
+        private const val KEY_KIND_REFUSED = "endpoint.key_kind_refused"
         private const val DATASOURCE = "request_path"
         private const val READ_TEMPLATE = "test/request_path_read.sql"
         private const val REGION_TEMPLATE = "test/request_path_region.sql"
