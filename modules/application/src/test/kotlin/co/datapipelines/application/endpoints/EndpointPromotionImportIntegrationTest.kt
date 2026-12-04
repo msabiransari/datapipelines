@@ -34,13 +34,12 @@ import org.springframework.transaction.support.TransactionTemplate
 import java.util.UUID
 
 /**
- * #786 §F.2 — the receiver-only import of a promoted API, against real PostgreSQL. A promotion receiver is
- * authoring-DISABLED, so the native creation refuses there ([EndpointPublishService.create] →
- * `endpoint.authoring_disabled`); [EndpointPromotionImport] is the one path that still writes the API, in the
- * RECEIVER's transaction: the entity, its v1 pinned to the TARGET pipeline's CURRENT (the import takes no version and no
- * hash — none travels on the wire, #879 owns the exact-pin promotion), `current_version = 1` and the shared hash; v1's
- * status follows E.1's rule. No CURRENT refuses with the receiver's existing `endpoint.pipeline_not_released` and writes
- * nothing; a failure later in the receiver's transaction rolls the entity and v1 back with it.
+ * #786 §F.2, level 2 (promotion-tree-walk D4, R7, R8) — the receiver-only import of a promoted API, against real
+ * PostgreSQL, called directly inside a transaction the test opens (the receiver's one transaction). A promotion receiver
+ * is authoring-DISABLED, so the native creation refuses there ([EndpointPublishService.create] →
+ * `endpoint.authoring_disabled`); [EndpointPromotionImport] is the one path that still writes the API: every release
+ * under the number the step SENT, with the hash it sent, the route created once from the HIGHEST release the step adds,
+ * the pointer set only when the route has none. Nothing here chooses a number.
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class EndpointPromotionImportIntegrationTest {
@@ -86,83 +85,162 @@ class EndpointPromotionImportIntegrationTest {
     }
 
     @Test
-    fun `on an authoring-disabled target the native create refuses while the import writes the API and its v1`() {
-        pipeline(
-            "acme/rides/daily",
-            current = 3,
-            PipelineVersionStatus.RELEASED,
-            PipelineVersionStatus.RELEASED,
-            PipelineVersionStatus.RELEASED,
-        )
+    fun `on an authoring-disabled target the native create refuses while the import stores the sent numbers exactly`() {
+        pipeline("acme/rides/daily", current = 3, RELEASED, RELEASED, RELEASED)
         withClue("the native creation path (REST and MCP share it) is an authoring operation: refused here") {
             shouldThrow<DatapipelinesException> {
-                publishing().create(principal(), "/acme/v1/rides", "acme/rides/daily", 3, 45, "Daily rides")
+                publishing().create(principal(), PATH, "acme/rides/daily", 3, 45, "Daily rides")
             }.code shouldBe PipelineErrorCodes.Endpoint.AUTHORING_DISABLED
             entityCount() shouldBe 0
         }
+        receiverTransaction.execute { receive(release(1, "acme/rides/daily", 1), release(2, "acme/rides/daily", 2)) }
 
-        val imported =
-            receiverTransaction
-                .execute {
-                    importer().importPromoted(workspaceId, userId, "/acme/v1/rides", "acme/rides/daily", 45, "Daily rides")
-                }.shouldNotBeNull()
+        receiverTransaction.execute { receive(release(3, "acme/rides/daily", 2), release(5, "acme/rides/daily", 3)) }
 
-        val v1 = versions.find(imported.id, 1).shouldNotBeNull()
-        withClue("the pin is the TARGET pipeline's CURRENT at receive time; nothing on the wire chose it") {
-            v1.body shouldBe EndpointVersionBody("acme/rides/daily", 3, 45, "Daily rides")
+        val route = endpoints.findByPath(PATH, EndpointMethod.GET).shouldNotBeNull()
+        withClue("a route holding 1 and 2 received 3 and 5: exactly 1, 2, 3, 5 - no hole repaired, no number chosen") {
+            storedNumbers(route.id) shouldBe listOf(1, 2, 3, 5)
         }
-        v1.status shouldBe PipelineVersionStatus.RELEASED
-        v1.bodyHash shouldBe sharedHash(v1.body)
-        pointer(imported.id) shouldBe 1
+        listOf(3 to 2, 5 to 3).forEach { (number, pinned) ->
+            val stored = versions.find(route.id, number).shouldNotBeNull()
+            stored.status shouldBe PipelineVersionStatus.RELEASED
+            withClue("the stored hash of release $number is the sent body_hash") {
+                stored.bodyHash shouldBe release(number, "acme/rides/daily", pinned).bodyHash
+            }
+        }
+        withClue("the first step set the pointer to its highest; the second found one and left it") { pointer(route.id) shouldBe 2 }
         withClue("E.2: no path leaves a version-less entity behind") { versionLess() shouldBe 0 }
     }
 
+    /**
+     * Point 2's hash of an UNSTORED body and the insert's stored hash are the ONE expression's two callers: for one fixed
+     * body they answer the same value (the expression's oracle is `EndpointVersionBodyHashIntegrationTest`).
+     */
     @Test
-    fun `a DRAFT current imports as v1 DRAFT - the API serves at the target iff it would have before`() {
-        pipeline("acme/rides/drafty", current = 2, PipelineVersionStatus.RELEASED, PipelineVersionStatus.DRAFT)
-        val imported =
-            receiverTransaction
-                .execute {
-                    importer().importPromoted(workspaceId, userId, "/acme/v1/drafty", "acme/rides/drafty", null, "")
-                }.shouldNotBeNull()
-        val v1 = versions.find(imported.id, 1).shouldNotBeNull()
-        v1.status shouldBe PipelineVersionStatus.DRAFT
-        v1.body.pipelineVersion shouldBe 2
-        pointer(imported.id) shouldBe 1
+    fun `the hash of an unstored body equals the hash the insert stored for the same four fields`() {
+        pipeline("acme/rides/daily", current = 1, RELEASED)
+        val body = EndpointVersionBody("acme/rides/daily", 1, 45, "Daily rides")
+        val unstored = versions.hashOf(body)
+
+        receiverTransaction.execute { receive(EndpointPromotionImport.Release(EndpointMethod.GET, PATH, 1, unstored, body)) }
+
+        val route = endpoints.findByPath(PATH, EndpointMethod.GET).shouldNotBeNull()
+        versions.find(route.id, 1).shouldNotBeNull().bodyHash shouldBe unstored
+        unstored shouldBe sharedHash(body)
     }
 
     @Test
-    fun `a target pipeline with no CURRENT refuses with the receiver's existing shape and writes nothing`() {
-        pipeline("acme/rides/none", current = null, PipelineVersionStatus.DRAFT)
-        val refused =
-            shouldThrow<DatapipelinesException> {
-                receiverTransaction.execute {
-                    importer().importPromoted(workspaceId, userId, "/acme/v1/none", "acme/rides/none", 30, "")
-                }
+    fun `a created route's three older columns are the highest added release's`() {
+        val first = pipeline("acme/rides/first", current = 1, RELEASED)
+        val second = pipeline("acme/rides/second", current = 1, RELEASED)
+        val one = EndpointVersionBody("acme/rides/first", 1, 20, "one")
+        val two = EndpointVersionBody("acme/rides/second", 1, 40, "two")
+
+        receiverTransaction.execute {
+            receive(
+                EndpointPromotionImport.Release(EndpointMethod.GET, PATH, 1, versions.hashOf(one), one),
+                EndpointPromotionImport.Release(EndpointMethod.GET, PATH, 2, versions.hashOf(two), two),
+            )
+        }
+
+        val columns =
+            jdbc.queryForMap(
+                "SELECT pipeline_id, timeout_seconds, description FROM published_endpoints WHERE workspace_id = :ws",
+                mapOf("ws" to workspaceId),
+            )
+        withClue("release 2 is the highest the step added: its pipeline, timeout and description, never release 1's") {
+            columns["pipeline_id"] shouldBe second
+            columns["timeout_seconds"] shouldBe 40
+            columns["description"] shouldBe "two"
+        }
+        withClue("non-vacuity: the two releases pin two pipelines") { (first == second) shouldBe false }
+    }
+
+    @Test
+    fun `the pointer is set only when the route has none`() {
+        pipeline("acme/rides/daily", current = 2, RELEASED, RELEASED)
+        val importer = importer()
+        val created =
+            receiverTransaction.execute {
+                val first = release(1, "acme/rides/daily", 1)
+                importer.createRoute(workspaceId, importer.parse(PATH), first, userId)
+                importer.land(workspaceId, importer.parse(PATH), first, userId)
+                importer.setPointerIfNone(workspaceId, first)
             }
-        refused.code shouldBe PipelineErrorCodes.Endpoint.PIPELINE_NOT_RELEASED
-        entityCount() shouldBe 0
-        versionCount() shouldBe 0
+        created shouldBe true
+        val again =
+            receiverTransaction.execute {
+                val second = release(2, "acme/rides/daily", 2)
+                importer.land(workspaceId, importer.parse(PATH), second, userId)
+                importer.setPointerIfNone(workspaceId, second)
+            }
+        again shouldBe false
+        val route = endpoints.findByPath(PATH, EndpointMethod.GET).shouldNotBeNull()
+        withClue("O13: an existing pointer is never moved by promotion") { pointer(route.id) shouldBe 1 }
+        importer.servingVersion(workspaceId, EndpointMethod.GET, PATH) shouldBe 1
     }
 
     @Test
-    fun `a failure later in the receiver's transaction rolls the entity and v1 back`() {
-        pipeline("acme/rides/rollback", current = 1, PipelineVersionStatus.RELEASED)
+    fun `a highest release whose pinned name resolves to no pipeline creates no route`() {
+        val importer = importer()
+
+        receiverTransaction.execute {
+            importer.createRoute(workspaceId, importer.parse(PATH), release(1, "acme/rides/absent", 1), userId)
+        }
+
+        entityCount() shouldBe 0
+        importer.storedRoute(workspaceId, EndpointMethod.GET, PATH) shouldBe null
+    }
+
+    @Test
+    fun `a failure later in the receiver's transaction rolls the route and its releases back`() {
+        pipeline("acme/rides/rollback", current = 1, RELEASED)
         val injected =
             shouldThrow<IllegalStateException> {
                 receiverTransaction.execute {
-                    importer().importPromoted(workspaceId, userId, "/acme/v1/rollback", "acme/rides/rollback", 30, "")
+                    receive(release(1, "acme/rides/rollback", 1), release(2, "acme/rides/rollback", 1))
                     withClue("non-vacuity: inside the transaction the rows exist") {
                         entityCount() shouldBe 1
-                        versionCount() shouldBe 1
+                        versionCount() shouldBe 2
                     }
-                    error("injected: the next entry of the promoted batch failed")
+                    error("injected: the next step entry failed")
                 }
             }
-        injected.message shouldBe "injected: the next entry of the promoted batch failed"
+        injected.message shouldBe "injected: the next step entry failed"
         entityCount() shouldBe 0
         versionCount() shouldBe 0
     }
+
+    /**
+     * What the receiver's save does with releases the target lacks, in its order: the route created from the HIGHEST
+     * release, each release landed at its sent number, then the pointer when the route has none.
+     */
+    private fun receive(vararg releases: EndpointPromotionImport.Release) {
+        val importer = importer()
+        val highest = releases.maxBy { it.version }
+        val parsed = importer.parse(highest.path)
+        if (importer.storedRoute(workspaceId, highest.method, highest.path) == null) {
+            importer.createRoute(workspaceId, parsed, highest, userId)
+        }
+        releases.forEach { importer.land(workspaceId, parsed, it, userId) }
+        importer.setPointerIfNone(workspaceId, highest)
+    }
+
+    private fun release(
+        number: Int,
+        pipeline: String,
+        pinned: Int,
+    ): EndpointPromotionImport.Release {
+        val body = EndpointVersionBody(pipeline, pinned, 30, "release $number")
+        return EndpointPromotionImport.Release(EndpointMethod.GET, PATH, number, sharedHash(body), body)
+    }
+
+    private fun storedNumbers(id: UUID): List<Int> =
+        jdbc.queryForList(
+            "SELECT version FROM published_endpoint_versions WHERE endpoint_id = :id ORDER BY version",
+            mapOf("id" to id),
+            Int::class.java,
+        )
 
     // ------------------------------------------------------------------------- helpers
 
@@ -278,6 +356,8 @@ class EndpointPromotionImportIntegrationTest {
 
     private companion object {
         const val MAX_DEPTH = 5
+        const val PATH = "/acme/v1/rides"
+        val RELEASED = PipelineVersionStatus.RELEASED
         val TIMEOUTS = EndpointPublishService.TimeoutBounds(defaultSeconds = 30, minSeconds = 1, maxSeconds = 300)
     }
 }

@@ -1,0 +1,817 @@
+package co.datapipelines.integration
+
+import co.datapipelines.DatapipelinesApplication
+import co.datapipelines.integration.E2eSession.asSession
+import com.fasterxml.jackson.databind.JsonNode
+import com.fasterxml.jackson.databind.ObjectMapper
+import com.fasterxml.jackson.databind.node.ArrayNode
+import com.fasterxml.jackson.databind.node.ObjectNode
+import io.kotest.assertions.assertSoftly
+import io.kotest.assertions.withClue
+import io.kotest.matchers.shouldBe
+import io.kotest.matchers.shouldNotBe
+import io.kotest.matchers.string.shouldContain
+import io.kotest.matchers.string.shouldNotContain
+import io.restassured.RestAssured.given
+import io.restassured.http.ContentType
+import io.restassured.response.Response
+import org.junit.jupiter.api.BeforeEach
+import org.junit.jupiter.api.MethodOrderer
+import org.junit.jupiter.api.Order
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.TestMethodOrder
+import org.junit.jupiter.api.extension.ExtendWith
+import org.springframework.beans.factory.annotation.Autowired
+import org.springframework.boot.test.context.SpringBootTest
+import org.springframework.boot.test.web.server.LocalServerPort
+import org.springframework.context.ApplicationContext
+import org.springframework.test.context.DynamicPropertyRegistry
+import org.springframework.test.context.DynamicPropertySource
+import org.springframework.test.context.junit.jupiter.SpringExtension
+import java.lang.reflect.InvocationTargetException
+import java.net.URI
+import java.net.http.HttpClient
+import java.net.http.HttpRequest
+import java.net.http.HttpResponse
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * promotion-tree-walk R7 with R8 inside it, layer I for the API family's RECEIVER — one server with authoring OFF over its
+ * own metadata database, every request through the real route `POST /api/v1/promotion/push` with the server key. Rows
+ * are compared as ordered full-table reads (byte order) of the route table, the API version table, the binding table and
+ * the audit table, before and after.
+ *
+ * A hand-made API step is valid by construction: every arm written, a canonical `run_id`, one `pins` row per entry; its
+ * `body_hash` is computed by the receiver's own repository function over the same four fields (the ONE hash expression,
+ * reached by reflection: integration-tests may name only `app`), and its pin's hash is READ from the pipeline version
+ * row the literal pipeline step stored. No hash is typed here.
+ *
+ * The routes' pipeline is the literal pipeline step's (`test/capture523_pipe`, releases 1 and 2), landed once by its own
+ * step with the literal template step before it. Its one node reads `SELECT 1 AS n` from the class's H2 datasource, so
+ * a served GET answers `200` with one row.
+ *
+ * The key counts are carried, not computed, in this class: an answer's member SET (`callable_keys` and `bound_nodes`
+ * present exactly when `object_created` is true) is asserted; their VALUES are the count's own class.
+ */
+@ExtendWith(SpringExtension::class)
+@TestMethodOrder(MethodOrderer.OrderAnnotation::class)
+@SpringBootTest(classes = [DatapipelinesApplication::class], webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@Suppress("LargeClass") // the receiver's API cases are ONE class over one booted receiver; a split re-boots it per part
+class PromotionApiStepReceiveIntegrationTest {
+    @LocalServerPort
+    private var port: Int = 0
+
+    @Autowired
+    private lateinit var context: ApplicationContext
+
+    private val mapper = ObjectMapper()
+    private val http: HttpClient = HttpClient.newHttpClient()
+
+    @BeforeEach
+    fun seedOnce() {
+        if (seeded.compareAndSet(false, true)) {
+            jdbc.execute(
+                "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) " +
+                    "VALUES ('$ADMIN_ID', '$ADMIN_EMAIL', 'API receiver', 'test', 'api-recv', TRUE, TRUE) ON CONFLICT DO NOTHING",
+            )
+            jdbc.execute(
+                "INSERT INTO workspace_members (workspace_id, user_id, role) SELECT id, '$ADMIN_ID', 'workspace_admin' " +
+                    "FROM workspaces WHERE name = '$WORKSPACE' ON CONFLICT DO NOTHING",
+            )
+            registerDatasource()
+            withClue("the literal template step lands") { push(literal(TEMPLATE_FILE)).first shouldBe 200 }
+            withClue("the literal pipeline step lands (the routes' pipeline at 1 and 2)") {
+                push(literal(PIPELINE_FILE)).first shouldBe 200
+            }
+        }
+    }
+
+    // ---- created, sent again, an existing route --------------------------------------------------------------
+
+    @Test
+    @Order(1)
+    fun `created GET - 200, both added, serving 2, rows under the sent numbers and hashes, and a WARM registry serves it at once`() {
+        val older = "/rcv/v1/older"
+        val route = "/rcv/v1/orders/{region}"
+        // The registry is made WARM first: an older route of the same folder arrives by its own step, a key is bound at
+        // the folder (a prefix below the root is bindable only under a published path), and a real GET of the older
+        // route is served — the matcher now holds a snapshot that nothing but the step can invalidate.
+        push(apiStep(api(older, "GET", 1))).first shouldBe 200
+        val (keyId, key) = mintKey("rcv-folder-key")
+        bind(keyId, "/rcv/v1")
+        withClue("the older route is served before the step") { call(key, "GET", older).statusCode shouldBe 200 }
+
+        val auditBefore = acceptedRows()
+        val sent = apiStep(api(route, "GET", 1), api(route, "GET", 2, pipelineVersion = 2))
+        val (status, answer) = push(sent)
+        assertSoftly {
+            withClue("the created step: $answer") { status shouldBe 200 }
+            val row = answer["data"]["objects"].single()
+            row["family"].asText() shouldBe "api_endpoint"
+            withClue("the object row's id is the route key of the SENT path") { row["id"].asText() shouldBe route }
+            row["object_created"].asBoolean() shouldBe true
+            row["serving_version"].asInt() shouldBe 2
+            outcomes(row) shouldBe listOf(1 to "added", 2 to "added")
+            withClue("the answer counts the entries sent") { answer["data"]["endpoints"].asInt() shouldBe 2 }
+            withClue("a CREATED route's answer carries both numbers, as integers") {
+                answer["data"]["callable_keys"]?.isInt shouldBe true
+                answer["data"]["bound_nodes"]?.isInt shouldBe true
+            }
+            withClue("rows 1 and 2 stored RELEASED under the sent numbers with the sent hashes") {
+                storedVersions(route, "GET") shouldBe
+                    listOf(
+                        Triple(1, "RELEASED", sent["endpoints"][0]["body_hash"].asText()),
+                        Triple(2, "RELEASED", sent["endpoints"][1]["body_hash"].asText()),
+                    )
+            }
+            routeRow(route, "GET").getValue("is_enabled") shouldBe "true"
+            routeRow(route, "GET").getValue("current_version") shouldBe "2"
+            withClue("one accepted audit row") { acceptedRows() shouldBe auditBefore + 1 }
+            withClue("the WARM registry serves a concrete path of the new route right after the answer") {
+                call(key, "GET", "/rcv/v1/orders/east").statusCode shouldBe 200
+            }
+        }
+    }
+
+    @Test
+    @Order(2)
+    fun `created POST - stored as the GET is, 0 and 0, and served only after its own grant`() {
+        val older = "/rcvw/v1/older"
+        val route = "/rcvw/v1/writes"
+        push(apiStep(api(older, "GET", 1))).first shouldBe 200
+        val (keyId, key) = mintKey("rcvw-folder-key")
+        bind(keyId, "/rcvw/v1")
+        withClue("the registry is warm: the older GET is served first") { call(key, "GET", older).statusCode shouldBe 200 }
+
+        val auditBefore = acceptedRows()
+        val sent = apiStep(api(route, "POST", 1), api(route, "POST", 2, pipelineVersion = 2))
+        val (status, answer) = push(sent)
+        assertSoftly {
+            withClue("the created POST step: $answer") { status shouldBe 200 }
+            val row = answer["data"]["objects"].single()
+            row["id"].asText() shouldBe "POST $route"
+            row["object_created"].asBoolean() shouldBe true
+            row["serving_version"].asInt() shouldBe 2
+            outcomes(row) shouldBe listOf(1 to "added", 2 to "added")
+            withClue("a mutation route's two numbers are 0 and 0 (R9)") {
+                answer["data"]["callable_keys"]?.asInt() shouldBe 0
+                answer["data"]["bound_nodes"]?.asInt() shouldBe 0
+            }
+            storedVersions(route, "POST").map { it.first to it.third } shouldBe
+                listOf(1 to sent["endpoints"][0]["body_hash"].asText(), 2 to sent["endpoints"][1]["body_hash"].asText())
+            routeRow(route, "POST").getValue("is_enabled") shouldBe "true"
+            acceptedRows() shouldBe auditBefore + 1
+        }
+        val grantsBefore = bindingRowsOf(keyId)
+        withClue("window 1 - after the step, before any grant: the folder's GET binding does not serve a POST") {
+            bindingRowsOf(keyId) shouldBe grantsBefore
+            call(key, "POST", route, idempotency = UUID.randomUUID().toString()).statusCode shouldBe 404
+        }
+        grant(keyId, route, "POST")
+        withClue("window 2 - the grant is read back") { bindingRowsOf(keyId) shouldContain route }
+        withClue("window 3 - a POST with a new Idempotency-Key is served") {
+            call(key, "POST", route, idempotency = UUID.randomUUID().toString()).statusCode shouldBe 200
+        }
+    }
+
+    @Test
+    @Order(3)
+    fun `sent again - every release unchanged, no key numbers, the content tables byte-equal, one more audit row`() {
+        val route = "/rcva/v1/again"
+        val sent = apiStep(api(route, "GET", 1), api(route, "GET", 2, pipelineVersion = 2))
+        push(sent).first shouldBe 200
+        val before = contentTables()
+        val auditBefore = acceptedRows()
+        val (status, answer) = push(sent.deepCopy().put("run_id", newId()))
+        assertSoftly {
+            withClue("the second send: $answer") { status shouldBe 200 }
+            val row = answer["data"]["objects"].single()
+            row["object_created"].asBoolean() shouldBe false
+            outcomes(row) shouldBe listOf(1 to "unchanged", 2 to "unchanged")
+            withClue("an existing route's answer has neither number") {
+                answer["data"].has("callable_keys") shouldBe false
+                answer["data"].has("bound_nodes") shouldBe false
+            }
+            withClue("the content tables are byte-equal") { contentTables() shouldBe before }
+            acceptedRows() shouldBe auditBefore + 1
+        }
+    }
+
+    @Test
+    @Order(4)
+    fun `an existing route - disabled, two bindings, serving 1 - receives 2, added, and keeps its switch, bindings and pointer`() {
+        val route = "/rcve/v1/existing"
+        push(apiStep(api(route, "GET", 1))).first shouldBe 200
+        val (first, _) = mintKey("rcve-one")
+        val (second, _) = mintKey("rcve-two")
+        bind(first, route)
+        bind(second, "/rcve/v1")
+        // REPOSITORY FIXTURE: the route switched off, as an administrator's disable leaves it.
+        jdbc.execute("UPDATE published_endpoints SET is_enabled = FALSE WHERE path_pattern = '$route' AND method = 'GET'")
+        val routeBefore = routeRow(route, "GET")
+        val bindingsBefore = tableDigest("endpoint_key_bindings")
+        val (status, answer) = push(apiStep(api(route, "GET", 2, pipelineVersion = 2)))
+        assertSoftly {
+            withClue("release 2 to an existing route: $answer") { status shouldBe 200 }
+            val row = answer["data"]["objects"].single()
+            row["object_created"].asBoolean() shouldBe false
+            row["serving_version"].asInt() shouldBe 1
+            outcomes(row) shouldBe listOf(2 to "added")
+            withClue("the route row (its switch, its pointer) is byte-equal") { routeRow(route, "GET") shouldBe routeBefore }
+            withClue("both binding rows are byte-equal") { tableDigest("endpoint_key_bindings") shouldBe bindingsBefore }
+        }
+    }
+
+    @Test
+    @Order(5)
+    fun `an existing route WITHOUT a pointer receives 2 - the pointer is 2`() {
+        val route = "/rcvn/v1/pointerless"
+        push(apiStep(api(route, "GET", 1))).first shouldBe 200
+        // REPOSITORY FIXTURE: a route stored without a pointer, a state no receiver route makes.
+        jdbc.execute("UPDATE published_endpoints SET current_version = NULL WHERE path_pattern = '$route' AND method = 'GET'")
+        val (status, answer) = push(apiStep(api(route, "GET", 2, pipelineVersion = 2)))
+        withClue("release 2 to a pointerless route: $answer") { status shouldBe 200 }
+        routeRow(route, "GET").getValue("current_version") shouldBe "2"
+        answer["data"]["objects"].single()["serving_version"].asInt() shouldBe 2
+    }
+
+    // ---- R7.3 / O11, R8 (a), R8 (c) ----------------------------------------------------------------------------
+
+    @Test
+    @Order(10)
+    fun `R7_3 O11 - the number stored with another body, and held by a DISCARDED row - version_taken, the two ways on, never delete`() {
+        val route = "/rcvc/v1/conflict"
+        push(apiStep(api(route, "GET", 1), api(route, "GET", 2, pipelineVersion = 2))).first shouldBe 200
+        assertSoftly {
+            val other = assertRefused(apiStep(api(route, "GET", 2, pipelineVersion = 2, description = "other content")), CONFLICT, 409)
+            assertVersionTaken(other)
+            // REPOSITORY FIXTURE: release 2's row discarded, a state no receiver route makes.
+            jdbc.execute(
+                "UPDATE published_endpoint_versions SET status = 'DISCARDED', discarded_at = NOW() WHERE version = 2 AND endpoint_id = " +
+                    "(SELECT id FROM published_endpoints WHERE path_pattern = '$route' AND method = 'GET')",
+            )
+            val discarded = assertRefused(apiStep(api(route, "GET", 2, pipelineVersion = 2)), CONFLICT, 409)
+            assertVersionTaken(discarded)
+            withClue("the conflict at the first look wins over a failing pin of another release of the step") {
+                val failingPin = api(route, "GET", 3, pipelineVersion = 2).also { pinRow(it).put("body_hash", NO_SUCH_HASH) }
+                assertRefused(apiStep(api(route, "GET", 2, pipelineVersion = 2, description = "other"), failingPin), CONFLICT, 409)
+            }
+        }
+    }
+
+    @Test
+    @Order(11)
+    fun `R8 a - one field changed after the hash was taken - hash_mismatch, for a release that would be added and one unchanged`() {
+        val route = "/rcvh/v1/hash"
+        push(apiStep(api(route, "GET", 1))).first shouldBe 200
+        assertSoftly {
+            val added = api(route, "GET", 2, pipelineVersion = 2).put("description", "changed after the hash")
+            val answer = assertRefused(apiStep(added), HASH_MISMATCH, 400)
+            answer["error"]["details"]["version"].asInt() shouldBe 2
+            val unchanged = api(route, "GET", 1).put("description", "changed after the hash")
+            assertRefused(apiStep(unchanged), HASH_MISMATCH, 400)
+        }
+    }
+
+    @Test
+    @Order(12)
+    fun `R8 c - a NEW release at 301 - timeout_out_of_bounds with 301, 1 and 300, nothing stored`() {
+        val route = "/rcvt/v1/timeout"
+        val answer = assertRefused(apiStep(api(route, "GET", 1, timeout = 301)), TIMEOUT_OUT_OF_BOUNDS, 409)
+        val details = answer["error"]["details"]
+        listOf(details["timeout_seconds"].asInt(), details["minimum"].asInt(), details["maximum"].asInt()) shouldBe listOf(301, 1, 300)
+        routeCount(route, "GET") shouldBe 0
+    }
+
+    // ---- the path ------------------------------------------------------------------------------------------------
+
+    @Test
+    @Order(20)
+    fun `the path, four spellings - the parser's three refusals, then one spelling - each writes nothing`() {
+        assertSoftly {
+            assertRefused(apiStep(api("/Acme/v1/orders", "GET", 1)), "endpoint.path_invalid", 400)
+            val reserved = assertRefused(apiStep(api("/v1/orders/daily", "GET", 1)), "endpoint.path_reserved", 400)
+            withClue("the reserved category names its segment: $reserved") { reserved["error"].toString() shouldContain "v1" }
+            val suffix = assertRefused(apiStep(api("/acme/v1/executions/{id}", "GET", 1)), "endpoint.path_reserved", 400)
+            withClue("the polling suffix is named: $suffix") { suffix["error"].toString() shouldContain "executions" }
+            val alias = assertRefused(apiStep(api("/api/acme/v1/orders", "GET", 1)), STEP_MALFORMED, 400)
+            alias["error"]["details"]["reason"].asText() shouldBe "entry_invalid"
+            alias["error"]["details"]["path"].asText() shouldBe "endpoints[0].path"
+        }
+    }
+
+    @Test
+    @Order(21)
+    fun `one spelling - against a target that holds the canonical route, the alias changes nothing, and two spellings are untied`() {
+        val canonical = "/rcvs/v1/spelling"
+        val (status, answer) = push(apiStep(api(canonical, "GET", 1)))
+        withClue("the floor: the canonical step lands, named by the SENT path: $answer") {
+            status shouldBe 200
+            answer["data"]["objects"].single()["id"].asText() shouldBe canonical
+        }
+        assertSoftly {
+            val alias = assertRefused(apiStep(api("/api$canonical", "GET", 2, pipelineVersion = 2)), STEP_MALFORMED, 400)
+            alias["error"]["details"]["reason"].asText() shouldBe "entry_invalid"
+            routeCount("/api$canonical", "GET") shouldBe 0
+            val untied = assertRefused(apiStep(api(canonical, "GET", 2), api("/api$canonical", "GET", 3)), STEP_MALFORMED, 400)
+            untied["error"]["details"]["reason"].asText() shouldBe "objects_not_tied"
+        }
+    }
+
+    // ---- R8 (b): the pin -----------------------------------------------------------------------------------------
+
+    @Test
+    @Order(30)
+    fun `R8 b - the pinned name unknown, the pinned number absent, DRAFT and DISCARDED - pipeline_version not_found, GET and POST`() {
+        assertSoftly {
+            for (method in listOf("GET", "POST")) {
+                val route = "/rcvp/v1/${method.lowercase()}"
+                val unknown =
+                    api(route, method, 1).also {
+                        it.put("pipeline", "test/no_such_pipe")
+                        pinRow(it).put("key", "test/no_such_pipe").put("id", newId())
+                        it.put("body_hash", apiHash("test/no_such_pipe", 1, TIMEOUT, it["description"].asText()))
+                    }
+                assertRefused(apiStep(unknown), PIPELINE_VERSION_NOT_FOUND, 404, exactStatus = false)
+                val absent = api(route, method, 1, pipelineVersion = 2).also { pinned(it, 9, NO_SUCH_HASH) }
+                assertRefused(apiStep(absent), PIPELINE_VERSION_NOT_FOUND, 404, exactStatus = false)
+                routeCount(route, method) shouldBe 0
+            }
+        }
+    }
+
+    @Test
+    @Order(31)
+    fun `R8 b - the servers agree on the pipeline at 2 but differ at the pinned 1 - pipeline import version_conflict, no route`() {
+        val route = "/rcvd/v1/differ"
+        val differing = api(route, "GET", 1).also { pinRow(it).put("body_hash", NO_SUCH_HASH) }
+        assertRefused(apiStep(differing), PIPELINE_CONFLICT, 409, exactStatus = false)
+        routeCount(route, "GET") shouldBe 0
+    }
+
+    @Test
+    @Order(32)
+    fun `R8 b - the pinned name held by another pipeline id - pin_identity_mismatch naming both ids, and its control lands`() {
+        val route = "/rcvi/v1/identity"
+        val foreign = newId()
+        val other = api(route, "GET", 1).also { pinRow(it).put("id", foreign) }
+        val answer = assertRefused(apiStep(other), PIN_IDENTITY_MISMATCH, 409, exactStatus = false)
+        withClue("the refusal names the expected and the found id: $answer") {
+            answer["error"].toString() shouldContain foreign
+            answer["error"].toString() shouldContain pipelineId()
+        }
+        withClue("the control: the same entry with the stored id lands") { push(apiStep(api(route, "GET", 1))).first shouldBe 200 }
+    }
+
+    @Test
+    @Order(33)
+    fun `two releases, two pipeline versions - each row names its own pin, a moved pins row is pins_mismatch, none is pins_missing`() {
+        val route = "/rcv2/v1/two"
+        assertSoftly {
+            val first = api(route, "GET", 1)
+            val second = api(route, "GET", 2, pipelineVersion = 2)
+            val swapped = second.deepCopy().also { (it["pins"] as ArrayNode).removeAll().add(pinRow(first).deepCopy()) }
+            assertRow(apiStep(first, swapped), STEP_MALFORMED, 400, "pins_mismatch")
+            val bare = second.deepCopy().also { it.remove("pins") }
+            assertRow(apiStep(first, bare), STEP_MALFORMED, 400, "pins_missing")
+            push(apiStep(first, second)).first shouldBe 200
+            jdbc
+                .rows(
+                    "SELECT v.version::text AS v, v.pipeline_name AS p, v.pipeline_version::text AS pv " +
+                        "FROM published_endpoint_versions v " +
+                        "JOIN published_endpoints e ON e.id = v.endpoint_id WHERE e.path_pattern = '$route' ORDER BY v.version",
+                ).map { listOf(it.getValue("v"), it.getValue("p"), it.getValue("pv")) } shouldBe
+                listOf(listOf("1", PIPELINE, "1"), listOf("2", PIPELINE, "2"))
+        }
+    }
+
+    @Test
+    @Order(34)
+    fun `late failure - releases 1 and 2 absent, 2's pin not stored - the refusal is 2's, neither 1 nor the route exists`() {
+        val route = "/rcvl/v1/late"
+        val late = api(route, "GET", 2, pipelineVersion = 2).also { pinned(it, 9, NO_SUCH_HASH) }
+        val answer = assertRefused(apiStep(api(route, "GET", 1), late), PIPELINE_VERSION_NOT_FOUND, 404, exactStatus = false)
+        withClue("the refusal is release 2's: $answer") { answer["error"]["details"]["version"].asInt() shouldBe 2 }
+        routeCount(route, "GET") shouldBe 0
+    }
+
+    // ---- A17 at level 2 ------------------------------------------------------------------------------------------
+
+    @Test
+    @Order(40)
+    fun `A17 at level 2 - a mixed-identity step is objects_not_tied, and rows 8, 9, 10, 10a and 12 each answer their own row`() {
+        assertSoftly {
+            val mixed = apiStep(api("/rcvx/v1/one", "GET", 1), api("/rcvx/v1/two", "GET", 2))
+            assertRow(mixed, STEP_MALFORMED, 400, "objects_not_tied")
+            routeCount("/rcvx/v1/one", "GET") shouldBe 0
+            val route = "/rcvx/v1/rows"
+            assertRow(apiStep(api(route, "GET", 1).also { it.remove("method") }), STEP_MALFORMED, 400, "identity_missing")
+            assertRow(apiStep(api(route, "GET", 1).also { it.remove("version") }), STEP_MALFORMED, 400, "version_missing")
+            assertRow(apiStep(api(route, "GET", 1).also { it.remove("pins") }), STEP_MALFORMED, 400, "pins_missing")
+            assertRow(apiStep(api(route, "GET", 1).also { it.put("timeout_seconds", "30") }), STEP_MALFORMED, 400, "entry_invalid")
+            assertRow(apiStep(api(route, "GET", 2), api(route, "GET", 1)), STEP_MALFORMED, 400, "versions_not_ascending")
+        }
+    }
+
+    @Test
+    @Order(41)
+    fun `the old sender - an old-shape endpoints body without run_id answers sender_outdated, nothing written`() {
+        val old =
+            literal(PIPELINE_FILE).apply {
+                remove("run_id")
+                putArray("pipelines")
+                putArray("endpoints")
+                    .addObject()
+                    .put("path", "/rcvo/v1/old")
+                    .put("pipeline", PIPELINE)
+                    .put("timeout_seconds", TIMEOUT)
+            }
+        assertRefused(old, SENDER_OUTDATED, 409)
+    }
+
+    // ---- the audit store, Security 3 -----------------------------------------------------------------------------
+
+    @Test
+    @Order(50)
+    fun `the audit insert fails for an API step - no route, no version row, then the same step commits once`() {
+        val route = "/rcvu/v1/audit"
+        val body = apiStep(api(route, "GET", 1))
+        val before = fingerprint()
+        val auditBefore = acceptedRows()
+        // REPOSITORY FIXTURE: the audit store made to refuse the accepted row — a trigger of the test's own, dropped in
+        // the finally.
+        jdbc.execute(AUDIT_REFUSAL_FUNCTION)
+        jdbc.execute("CREATE TRIGGER api_audit_refusal BEFORE INSERT ON audit_log FOR EACH ROW EXECUTE FUNCTION api_refuse_accepted()")
+        val (status, answer) =
+            try {
+                push(body)
+            } finally {
+                jdbc.execute("DROP TRIGGER IF EXISTS api_audit_refusal ON audit_log")
+            }
+        assertSoftly {
+            withClue("the server's error: $answer") { status shouldBe 500 }
+            withClue("no route, no version row, no accepted row") { fingerprint() shouldBe before }
+            val (again, saved) = push(body)
+            withClue("the same step with the audit store back: $saved") { again shouldBe 200 }
+            outcomes(saved["data"]["objects"].single()) shouldBe listOf(1 to "added")
+            acceptedRows() shouldBe auditBefore + 1
+        }
+    }
+
+    @Test
+    @Order(51)
+    fun `Security 3 - a body carrying callable_keys 99 - the member is not read, the answer is the receiver's own`() {
+        val route = "/rcvk/v1/numbers"
+        val body = apiStep(api(route, "GET", 1)).put("callable_keys", 99).put("bound_nodes", 99)
+        val (status, answer) = push(body)
+        withClue("the step lands: $answer") { status shouldBe 200 }
+        withClue("both numbers are the receiver's: present, integers, and not the sent 99") {
+            answer["data"]["callable_keys"]?.isInt shouldBe true
+            answer["data"]["bound_nodes"]?.isInt shouldBe true
+            answer["data"]["callable_keys"]?.asInt() shouldNotBe 99
+            answer["data"]["bound_nodes"]?.asInt() shouldNotBe 99
+        }
+    }
+
+    // ---- the step and its entries --------------------------------------------------------------------------------
+
+    /**
+     * One API release as a sender of this version writes it: §A's members in order, its `body_hash` the ONE expression's
+     * value for the four fields, and its one `pins` row naming the stored pipeline release [pipelineVersion].
+     */
+    @Suppress("LongParameterList") // the route, its release and the four hashed fields, each a case's own edit
+    private fun api(
+        path: String,
+        method: String,
+        version: Int,
+        pipelineVersion: Int = 1,
+        timeout: Int = TIMEOUT,
+        description: String = "API $path v$version",
+    ): ObjectNode =
+        mapper.createObjectNode().apply {
+            put("path", path)
+            put("method", method)
+            put("version", version)
+            put("body_hash", apiHash(PIPELINE, pipelineVersion, timeout, description))
+            put("pipeline", PIPELINE)
+            put("pipeline_version", pipelineVersion)
+            put("timeout_seconds", timeout)
+            put("description", description)
+            putArray("pins")
+                .addObject()
+                .put("family", "pipeline")
+                .put("key", PIPELINE)
+                .put("version", pipelineVersion)
+                .put("id", pipelineId())
+                .put("body_hash", pipelineHash(pipelineVersion))
+        }
+
+    /** The entry's pin moved to [version] with [hash]; the entry's own `pipeline_version` and hash follow it. */
+    private fun pinned(
+        entry: ObjectNode,
+        version: Int,
+        hash: String,
+    ) {
+        pinRow(entry).put("version", version).put("body_hash", hash)
+        entry.put("pipeline_version", version)
+        val hash = apiHash(entry["pipeline"].asText(), version, entry["timeout_seconds"].asInt(), entry["description"].asText())
+        entry.put("body_hash", hash)
+    }
+
+    private fun pinRow(entry: JsonNode): ObjectNode = entry["pins"][0] as ObjectNode
+
+    /** A step of the given API entries, in order, every other arm empty, with a fresh `run_id`. */
+    private fun apiStep(vararg entries: ObjectNode): ObjectNode =
+        literal(PIPELINE_FILE).apply {
+            put("run_id", newId())
+            putArray("pipelines")
+            putArray("endpoints").apply { entries.forEach { add(it.deepCopy()) } }
+        }
+
+    /** The receiver's own hash of an API body: `PublishedEndpointVersionRepository.hashOf`, the ONE expression. */
+    private fun apiHash(
+        pipeline: String,
+        pipelineVersion: Int,
+        timeout: Int,
+        description: String,
+    ): String {
+        val bodyType = Class.forName("co.datapipelines.application.endpoints.EndpointVersionBody")
+        val body =
+            bodyType
+                .getConstructor(String::class.java, Int::class.javaPrimitiveType, Int::class.javaPrimitiveType, String::class.java)
+                .newInstance(pipeline, pipelineVersion, timeout, description)
+        val repository = context.getBean(Class.forName("co.datapipelines.application.endpoints.PublishedEndpointVersionRepository"))
+        return try {
+            repository.javaClass.getMethod("hashOf", bodyType).invoke(repository, body) as String
+        } catch (e: InvocationTargetException) {
+            throw e.targetException
+        }
+    }
+
+    private fun pipelineId(): String = literal(PIPELINE_FILE)["pipelines"][0]["id"].asText()
+
+    /** The stored hash of the routes' pipeline at [version], read from its version row. */
+    private fun pipelineHash(version: Int): String =
+        jdbc.scalar("SELECT body_hash FROM pipeline_versions WHERE pipeline_id = '${pipelineId()}' AND version = $version")
+
+    private fun newId(): String = UUID.randomUUID().toString()
+
+    private fun literal(file: String): ObjectNode {
+        val stream = checkNotNull(javaClass.getResourceAsStream(file)) { "missing test resource $file" }
+        return stream.use { mapper.readTree(it) as ObjectNode }
+    }
+
+    // ---- the request and its answer -----------------------------------------------------------------------------
+
+    private fun push(body: JsonNode): Pair<Int, JsonNode> {
+        val request =
+            HttpRequest
+                .newBuilder(URI.create("http://localhost:$port/api/v1/promotion/push"))
+                .header("Content-Type", "application/json")
+                .header(PROMOTION_HEADER, SERVER_KEY)
+                .POST(HttpRequest.BodyPublishers.ofString(mapper.writeValueAsString(body)))
+                .build()
+        val response = http.send(request, HttpResponse.BodyHandlers.ofString())
+        return response.statusCode() to mapper.readTree(response.body())
+    }
+
+    private fun outcomes(row: JsonNode): List<Pair<Int, String>> = row["outcomes"].map { it["version"].asInt() to it["outcome"].asText() }
+
+    /**
+     * Sends [body], asserts the refusal's code, its status (any 4xx when not [exactStatus]: a pin refusal's status is
+     * its family's own) and that nothing was written, no accepted audit row included.
+     */
+    private fun assertRefused(
+        body: JsonNode,
+        code: String,
+        status: Int,
+        exactStatus: Boolean = true,
+    ): JsonNode {
+        val before = fingerprint()
+        val (answered, answer) = push(body)
+        withClue("$code: $answer") {
+            if (exactStatus) answered shouldBe status else (answered in CLIENT_ERRORS) shouldBe true
+            answer["error"]?.get("code")?.asText() shouldBe code
+        }
+        withClue("a refused step writes nothing: $code") { fingerprint() shouldBe before }
+        return answer
+    }
+
+    /** A §A row: the code, the status and the `reason`, nothing written. */
+    private fun assertRow(
+        body: JsonNode,
+        code: String,
+        status: Int,
+        reason: String,
+    ) {
+        val answer = assertRefused(body, code, status)
+        withClue("$reason: $answer") { answer["error"]["details"]["reason"].asText() shouldBe reason }
+    }
+
+    private fun assertVersionTaken(answer: JsonNode) {
+        withClue("version_taken: $answer") {
+            answer["error"]["details"]["reason"].asText() shouldBe "version_taken"
+            val message = answer["error"]["message"].asText()
+            message shouldContain "publish the API at a new path"
+            message shouldContain "rebuild the target empty"
+            message.lowercase() shouldNotContain "delete"
+        }
+    }
+
+    // ---- keys, bindings and real calls ----------------------------------------------------------------------------
+
+    private fun adminSession(): String = E2eSession.jwt(JWT_SECRET, ADMIN_ID, ADMIN_EMAIL, workspace = WORKSPACE)
+
+    /** Mints an `endpoint` key named [name]; its id and its plaintext (shown once, at issuance). */
+    private fun mintKey(name: String): Pair<String, String> =
+        given()
+            .port(port)
+            .contentType(ContentType.JSON)
+            .asSession(adminSession())
+            .body("""{"name": "$name", "kind": "endpoint", "bindings": []}""")
+            .`when`()
+            .post("/api/v1/auth/api-keys")
+            .then()
+            .statusCode(201)
+            .extract()
+            .jsonPath()
+            .let { it.getString("data.id") to it.getString("data.key") }
+
+    /** The administrator's ordinary GET node binding at [path]. */
+    private fun bind(
+        keyId: String,
+        path: String,
+    ) {
+        given()
+            .port(port)
+            .contentType(ContentType.JSON)
+            .asSession(adminSession())
+            .body("""{"api_key_id": "$keyId", "path_prefix": "$path"}""")
+            .`when`()
+            .post("/api/v1/endpoints/bindings")
+            .then()
+            .statusCode(201)
+    }
+
+    /** The administrator's grant of [method] on the exact route [path]. */
+    private fun grant(
+        keyId: String,
+        path: String,
+        method: String,
+    ) {
+        given()
+            .port(port)
+            .contentType(ContentType.JSON)
+            .asSession(adminSession())
+            .body("""{"api_key_id": "$keyId", "path_prefix": "$path", "method": "$method"}""")
+            .`when`()
+            .post("/api/v1/endpoints/bindings")
+            .then()
+            .statusCode(201)
+    }
+
+    /** A real call to the published API at [path] with [key]. */
+    private fun call(
+        key: String,
+        method: String,
+        path: String,
+        idempotency: String? = null,
+    ): Response {
+        val request = given().port(port).header(API_KEY_HEADER, key)
+        idempotency?.let { request.header("Idempotency-Key", it) }
+        if (method != "GET") request.contentType(ContentType.JSON).body("{}")
+        return request.`when`().request(method, "/api$path").thenReturn()
+    }
+
+    // ---- what the server stores -----------------------------------------------------------------------------
+
+    private fun storedVersions(
+        path: String,
+        method: String,
+    ): List<Triple<Int, String, String>> =
+        jdbc
+            .rows(
+                "SELECT v.version::text AS v, v.status AS s, v.body_hash AS h FROM published_endpoint_versions v " +
+                    "JOIN published_endpoints e ON e.id = v.endpoint_id WHERE e.path_pattern = '$path' AND e.method = '$method' " +
+                    "ORDER BY v.version",
+            ).map { Triple(it.getValue("v").toInt(), it.getValue("s"), it.getValue("h")) }
+
+    private fun routeRow(
+        path: String,
+        method: String,
+    ): Map<String, String> =
+        jdbc.row(
+            "SELECT is_enabled::text AS is_enabled, coalesce(current_version::text, '') AS current_version, " +
+                "pipeline_id::text AS pipeline_id, timeout_seconds::text AS timeout_seconds, description " +
+                "FROM published_endpoints WHERE path_pattern = '$path' AND method = '$method'",
+        )
+
+    private fun routeCount(
+        path: String,
+        method: String,
+    ): Int = jdbc.scalar("SELECT count(*)::text FROM published_endpoints WHERE path_pattern = '$path' AND method = '$method'").toInt()
+
+    private fun bindingRowsOf(keyId: String): String =
+        jdbc.scalar(
+            "SELECT coalesce(string_agg(path_prefix || ' ' || coalesce(method, ''), '|' ORDER BY path_prefix), '') " +
+                "FROM endpoint_key_bindings WHERE api_key_id = '$keyId'",
+        )
+
+    /** The route, version and binding tables, each read whole in byte order. */
+    private fun contentTables(): Map<String, String> = CONTENT_TABLES.associateWith(::tableDigest)
+
+    /** The content tables and the audit table. */
+    private fun fingerprint(): Map<String, String> = (CONTENT_TABLES + "audit_log").associateWith(::tableDigest)
+
+    private fun tableDigest(table: String): String =
+        jdbc.scalar("SELECT count(*) || ':' || coalesce(md5(string_agg(t::text, '|' ORDER BY t::text COLLATE \"C\")), '') FROM $table t")
+
+    private fun acceptedRows(): Int = jdbc.scalar("SELECT count(*)::text FROM audit_log WHERE event = 'auth.promotion.accepted'").toInt()
+
+    private fun registerDatasource() {
+        given()
+            .port(port)
+            .contentType(ContentType.JSON)
+            .asSession(adminSession())
+            .body(
+                """
+                {"name": "$DATASOURCE", "display_name": "API receiver", "dialect": "H2",
+                 "jdbc_url": "jdbc:h2:mem:promo_api_recv_$port;DB_CLOSE_DELAY=-1;MODE=PostgreSQL",
+                 "username": "sa", "password": "sa"}
+                """.trimIndent(),
+            ).`when`()
+            .post("/api/v1/datasources")
+            .then()
+            .extract()
+            .let { check(it.statusCode() == 201) { "datasource create failed ${it.statusCode()}: ${it.body().asString()}" } }
+    }
+
+    companion object {
+        private const val PROMOTION_HEADER = "DP-Promotion-Key"
+        private const val API_KEY_HEADER = "DP-API-Key"
+        private const val TEMPLATE_FILE = "/promotion-step/template-step.json"
+        private const val PIPELINE_FILE = "/promotion-step/pipeline-step.json"
+
+        /** The literal files' workspace (migration V4), the datasource their node reads, and their pipeline. */
+        private const val WORKSPACE = "default"
+        private const val DATASOURCE = "promo_e2e_ds"
+        private const val PIPELINE = "test/capture523_pipe"
+        private const val TIMEOUT = 30
+
+        private const val SENDER_OUTDATED = "pipeline.promotion.sender_outdated"
+        private const val STEP_MALFORMED = "pipeline.promotion.step_malformed"
+        private const val CONFLICT = "endpoint.version.conflict"
+        private const val HASH_MISMATCH = "endpoint.promotion.hash_mismatch"
+        private const val TIMEOUT_OUT_OF_BOUNDS = "endpoint.promotion.timeout_out_of_bounds"
+        private const val PIPELINE_VERSION_NOT_FOUND = "endpoint.pipeline_version.not_found"
+        private const val PIPELINE_CONFLICT = "pipeline.import.version_conflict"
+        private const val PIN_IDENTITY_MISMATCH = "pipeline.promotion.pin_identity_mismatch"
+        private const val ACCEPTED = "auth.promotion.accepted"
+
+        /** A hash no release carries. */
+        private val NO_SUCH_HASH = "0".repeat(64)
+
+        /** The statuses of a refusal the step's sender can act on. */
+        private val CLIENT_ERRORS = 400..499
+
+        /** The audit store that refuses: the accepted row only, so every other audit write still lands. */
+        private val AUDIT_REFUSAL_FUNCTION =
+            "CREATE OR REPLACE FUNCTION api_refuse_accepted() RETURNS trigger LANGUAGE plpgsql AS " +
+                "\$\$ BEGIN IF NEW.event = '$ACCEPTED' THEN RAISE EXCEPTION 'the audit store refuses'; END IF; " +
+                "RETURN NEW; END \$\$"
+
+        /** The API family's content tables: the route, its versions, and the key bindings. */
+        private val CONTENT_TABLES = listOf("published_endpoints", "published_endpoint_versions", "endpoint_key_bindings")
+
+        private val database = SharedE2e.scratchDatabase("promotion_api_step_receive")
+        private val jdbc = LakeReferenceIndexE2eTest.ScratchJdbc(database.jdbcUrl, database.username, database.password)
+
+        private val JWT_SECRET: String = E2eSession.newSecret()
+        private val ENCRYPTION_KEY: String = E2eSession.newSecret()
+        private val ADMIN_ID: String = UUID.randomUUID().toString()
+        private const val ADMIN_EMAIL = "api-receiver@datapipelines.test"
+        private val SERVER_KEY: String = "dpk-api-recv-server-${UUID.randomUUID()}"
+        private val seeded = AtomicBoolean(false)
+
+        @DynamicPropertySource
+        @JvmStatic
+        fun properties(registry: DynamicPropertyRegistry) {
+            registry.add("management.server.port") { "0" }
+            registry.add("spring.datasource.url") { database.jdbcUrl }
+            registry.add("spring.datasource.username") { database.username }
+            registry.add("spring.datasource.password") { database.password }
+            registry.add("datapipelines.redis.password") { "" }
+            registry.add("datapipelines.redis.host") { SharedE2e.redisHost }
+            registry.add("datapipelines.redis.port") { SharedE2e.redisPort }
+            registry.add("datapipelines.jwt.secret") { JWT_SECRET }
+            registry.add("datapipelines.db.encryption-key") { ENCRYPTION_KEY }
+            registry.add("datapipelines.auth.local.enabled") { "true" }
+            registry.add("datapipelines.auth.base-url") { "http://localhost:8080" }
+            registry.add("datapipelines.posture") { "development" }
+            registry.add("datapipelines.env") { "receiver-api" }
+            registry.add("datapipelines.deployment.authoring-enabled") { "false" }
+            registry.add("datapipelines.deployment.promotion.server-key") { SERVER_KEY }
+        }
+    }
+}

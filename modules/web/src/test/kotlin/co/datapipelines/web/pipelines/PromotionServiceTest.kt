@@ -2,6 +2,7 @@ package co.datapipelines.web.pipelines
 
 import co.datapipelines.application.dependencies.ReleasePlanningWalk
 import co.datapipelines.application.dependencies.StatementCeiling
+import co.datapipelines.application.endpoints.PublishedEndpointVersionRepository
 import co.datapipelines.auth.PromotionProperties
 import co.datapipelines.dependencies.FamilyKey
 import co.datapipelines.dependencies.GraphSnapshot
@@ -21,8 +22,10 @@ import co.datapipelines.visualization.VisualizationRepository
 import co.datapipelines.web.api.ApiException
 import com.fasterxml.jackson.databind.node.JsonNodeFactory
 import io.kotest.assertions.throwables.shouldThrow
+import io.kotest.assertions.withClue
 import io.kotest.matchers.collections.shouldContainExactly
 import io.kotest.matchers.shouldBe
+import io.mockk.clearMocks
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.slot
@@ -38,6 +41,7 @@ import java.util.UUID
  * projection reads stubbed, so a read beyond them fails the case; the press's order is inventory, R4.1, projection,
  * then any by-name read; the walk receives the caller as actor; a lensed caller learns nothing about a hidden name.
  */
+@Suppress("LargeClass") // one class per service entry pair, the level-2 API cases beside the five families they mirror
 class PromotionServiceTest {
     private val workspace = UUID.randomUUID()
     private val actor = UUID.randomUUID()
@@ -50,7 +54,9 @@ class PromotionServiceTest {
     private val client = mockk<PromotionTargetClient>()
     private val payloads = mockk<PromotionStepPayloads>()
     private val views = mockk<PromotableViews>()
-    private val stored = PromotionStoredReleases(pipelines, templates, sets, visualizations, dashboards)
+    private val endpointVersions =
+        mockk<PublishedEndpointVersionRepository> { every { findStoredReleases(any(), any()) } returns emptyList() }
+    private val stored = PromotionStoredReleases(pipelines, templates, sets, visualizations, dashboards, endpointVersions)
 
     private val service =
         PromotionService(
@@ -88,7 +94,7 @@ class PromotionServiceTest {
     private fun press(
         lensed: Boolean,
         vararg names: String,
-    ) = service.promote(workspace, "acme", actor, lensed, emptyList(), emptyList(), names.toList(), emptyList(), emptyList())
+    ) = service.promote(workspace, "acme", actor, lensed, emptyList(), emptyList(), names.toList(), emptyList(), emptyList(), emptyList())
 
     private fun refusal(
         lensed: Boolean,
@@ -244,7 +250,7 @@ class PromotionServiceTest {
         val run =
             serviceWith(clock) {
                 "run-1"
-            }.promote(workspace, "acme", actor, false, emptyList(), emptyList(), listOf("acme/p"), emptyList(), emptyList())
+            }.promote(workspace, "acme", actor, false, emptyList(), emptyList(), listOf("acme/p"), emptyList(), emptyList(), emptyList())
 
         run.state shouldBe PromotionRun.STATE_COMPLETED
         run.applied
@@ -262,8 +268,32 @@ class PromotionServiceTest {
         val sent = mutableListOf<PromotionWire.Batch>()
         every { client.push(capture(sent)) } answers { appliedFor(sent.last()) }
 
-        val first = ids.promote(workspace, "acme", actor, false, emptyList(), emptyList(), listOf("acme/p"), emptyList(), emptyList())
-        val second = ids.promote(workspace, "acme", actor, false, emptyList(), emptyList(), listOf("acme/p"), emptyList(), emptyList())
+        val first =
+            ids.promote(
+                workspace,
+                "acme",
+                actor,
+                false,
+                emptyList(),
+                emptyList(),
+                listOf("acme/p"),
+                emptyList(),
+                emptyList(),
+                emptyList(),
+            )
+        val second =
+            ids.promote(
+                workspace,
+                "acme",
+                actor,
+                false,
+                emptyList(),
+                emptyList(),
+                listOf("acme/p"),
+                emptyList(),
+                emptyList(),
+                emptyList(),
+            )
 
         first.runId shouldBe "run-1"
         second.runId shouldBe "run-2"
@@ -357,6 +387,7 @@ class PromotionServiceTest {
                 listOf("acme/p", "acme/q"),
                 emptyList(),
                 emptyList(),
+                emptyList(),
             )
 
         run.state shouldBe PromotionRun.STATE_COMPLETED
@@ -383,6 +414,94 @@ class PromotionServiceTest {
             timeTravel = false,
             statementIndex = 0,
         )
+
+    /**
+     * Level 2 — R4.1's API clause: an API in the selection against a level-1 target is refused before any source read,
+     * with the level it needs and the level reported. The source reads are STUBBED with valid rows, so a read that ran
+     * would answer, not throw: the absence of each read is its own assertion.
+     */
+    @Test
+    fun `R4-1's API clause - an API ticked against level 1 is steps_unsupported, required 2, reported 1, and none of the six reads runs`() {
+        inventory()
+        projection(StoredReleaseRow("id-p", "acme/p", "P", 1, "h", StoredReleaseRow.POINTER_RELEASE, 1))
+
+        val refused =
+            shouldThrow<ApiException> {
+                service.promote(
+                    workspace,
+                    "acme",
+                    actor,
+                    false,
+                    emptyList(),
+                    emptyList(),
+                    emptyList(),
+                    emptyList(),
+                    emptyList(),
+                    listOf("/acme/v1/x"),
+                )
+            }
+
+        refused.code shouldBe PipelineErrorCodes.Versioning.PROMOTION_STEPS_UNSUPPORTED
+        refused.details shouldBe mapOf("required" to 2, "reported" to 1)
+        verify(exactly = 0) { templates.findStoredReleases(any(), any()) }
+        verify(exactly = 0) { sets.findStoredReleases(any(), any()) }
+        verify(exactly = 0) { pipelines.findStoredReleases(any(), any()) }
+        verify(exactly = 0) { visualizations.findStoredReleases(any(), any()) }
+        verify(exactly = 0) { dashboards.findStoredReleases(any(), any()) }
+        verify(exactly = 0) { endpointVersions.findStoredReleases(any(), any()) }
+    }
+
+    @Test
+    fun `the same selection without the API against level 1 - the six reads run and the plan is #523's`() {
+        inventory()
+        projection()
+        every { pipelines.findByNameAnyStatus(workspace, "acme/nowhere") } returns null
+
+        val refused = refusal(lensed = false, name = "acme/nowhere")
+
+        refused.code shouldBe PromotionFamilies.notFound(FamilyKey.PIPELINE, "acme/nowhere").code
+        verify(exactly = 1) { templates.findStoredReleases(workspace, any()) }
+        verify(exactly = 1) { sets.findStoredReleases(workspace, any()) }
+        verify(exactly = 1) { pipelines.findStoredReleases(workspace, any()) }
+        verify(exactly = 1) { visualizations.findStoredReleases(workspace, any()) }
+        verify(exactly = 1) { dashboards.findStoredReleases(workspace, any()) }
+        verify(exactly = 1) { endpointVersions.findStoredReleases(workspace, any()) }
+    }
+
+    @Test
+    fun `plan's level - targetPromotionSteps is the snapshot's own, 1 and 2, with ONE view computation each`() {
+        every { client.targetBaseUrl } returns "https://uat.example"
+        listOf(1, 2).forEach { level ->
+            withClue("level $level") {
+                val inventory =
+                    PromotionWire.Inventory(
+                        "uat",
+                        false,
+                        "acme",
+                        promotionSteps = level,
+                        storedReleases =
+                            PromotionWire.StoredReleases(
+                                emptyList(),
+                                emptyList(),
+                                emptyList(),
+                                emptyList(),
+                                emptyList(),
+                                endpoints = if (level >= 2) emptyList() else null,
+                            ),
+                    )
+                val view =
+                    PromotableView.of(
+                        PromotionStoredReleases.Projection(emptyList(), emptyList(), emptyList(), emptyList(), emptyList()),
+                        inventory,
+                    )
+                clearMocks(views)
+                every { views.compute(workspace, "acme") } returns PromotableViews.Computed.Ready(view, inventory)
+
+                service.plan(workspace, "acme").targetPromotionSteps shouldBe level
+                verify(exactly = 1) { views.compute(workspace, "acme") }
+            }
+        }
+    }
 
     @Test
     fun `plan - an older target is R4-1's upgrade sentence, an unreadable one its own code`() {
@@ -511,7 +630,18 @@ class PromotionServiceTest {
         fun sentBy(promotion: PromotionService): com.fasterxml.jackson.databind.JsonNode {
             val sent = slot<PromotionWire.Batch>()
             every { client.push(capture(sent)) } answers { appliedFor(firstArg()) }
-            promotion.promote(workspace, "acme", actor, false, emptyList(), emptyList(), listOf("acme/p"), emptyList(), emptyList())
+            promotion.promote(
+                workspace,
+                "acme",
+                actor,
+                false,
+                emptyList(),
+                emptyList(),
+                listOf("acme/p"),
+                emptyList(),
+                emptyList(),
+                emptyList(),
+            )
             return mapper.readTree(mapper.writeValueAsString(sent.captured))
         }
 
@@ -648,7 +778,18 @@ class PromotionServiceTest {
             capturingLogEvents(logger) {
                 refused =
                     try {
-                        service.promote(workspace, "acme", actor, false, emptyList(), emptyList(), listOf(name), emptyList(), emptyList())
+                        service.promote(
+                            workspace,
+                            "acme",
+                            actor,
+                            false,
+                            emptyList(),
+                            emptyList(),
+                            listOf(name),
+                            emptyList(),
+                            emptyList(),
+                            emptyList(),
+                        )
                         null
                     } catch (e: ApiException) {
                         e

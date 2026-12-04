@@ -73,8 +73,9 @@ class PromotionConfiguration {
         )
 
     /**
-     * #523 (promotion-tree-walk R10, §A, §E) — the five grouped stored-release reads: the target's `stored_releases` and
-     * the source projection the listing, the lens and the planner read. ONE bean for both roles.
+     * #523 (promotion-tree-walk R10, §A, §E) — the five grouped stored-release reads (level 2: and the API's, the
+     * sixth): the target's `stored_releases` and the source projection the listing, the lens and the planner read. ONE
+     * bean for both roles.
      */
     @Bean
     fun promotionStoredReleases(
@@ -83,7 +84,8 @@ class PromotionConfiguration {
         parameterSets: co.datapipelines.parameters.ParameterSetRepository,
         visualizations: co.datapipelines.visualization.VisualizationRepository,
         dashboards: co.datapipelines.visualization.DashboardRepository,
-    ): PromotionStoredReleases = PromotionStoredReleases(pipelines, templates, parameterSets, visualizations, dashboards)
+        endpoints: co.datapipelines.application.endpoints.PublishedEndpointVersionRepository,
+    ): PromotionStoredReleases = PromotionStoredReleases(pipelines, templates, parameterSets, visualizations, dashboards, endpoints)
 
     /**
      * The receiver. Its `TransactionTemplate` is built over the injected
@@ -123,7 +125,8 @@ class PromotionConfiguration {
         )
 
     /**
-     * #523 (promotion-tree-walk R7) — one step port per level-1 family, each over that family's own import code. The
+     * #523 (promotion-tree-walk R7) — one step port per promotion family (level 2: the API's too, through
+     * [EndpointPromotion]), each over that family's own import code. The
      * pipeline port carries the 140 release-check gate (one shared runner); the set port the #302 validation.
      */
     @Bean
@@ -143,6 +146,8 @@ class PromotionConfiguration {
         dashboards: co.datapipelines.visualization.DashboardService,
         transfer: co.datapipelines.visualization.ArtifactTransferService,
         releaseRules: co.datapipelines.visualization.ArtifactImportReleaseRules,
+        // level 2 — the API family's port, over the receiver-only import.
+        endpointPromotion: EndpointPromotion,
     ): co.datapipelines.web.pipelines.PromotionStepFamilies =
         co.datapipelines.web.pipelines.PromotionStepFamilies(
             listOf(
@@ -156,6 +161,7 @@ class PromotionConfiguration {
                     .VisualizationStepPort(visualizationRepository, visualizations, transfer, releaseRules),
                 co.datapipelines.web.pipelines
                     .DashboardStepPort(dashboardRepository, dashboards, transfer, releaseRules),
+                endpointPromotion.stepPort(),
             ),
         )
 
@@ -221,7 +227,7 @@ class PromotionConfiguration {
             .DashboardPromotion(repository, dashboards, transfer, releaseRules)
 
     /**
-     * 074 — the endpoint half of a promotion batch, sender and receiver rules in one place.
+     * level 2 — the API as a promotion row: the sender's entry builder and the receiver's port, one collaborator.
      *
      * #786 F.2: the receiver-only import is constructed HERE, for this one collaborator — it is no bean, so no route, MCP
      * tool or other service can be handed it (the reachability test and the handback's caller grep pin that).
@@ -232,7 +238,6 @@ class PromotionConfiguration {
     @Bean
     @Suppress("LongParameterList") // a DI factory's arity is the container's business
     fun endpointPromotion(
-        publishing: co.datapipelines.application.endpoints.EndpointPublishService,
         endpoints: co.datapipelines.application.endpoints.PublishedEndpointRepository,
         pipelines: PipelineRepository,
         versions: co.datapipelines.application.endpoints.PublishedEndpointVersionRepository,
@@ -242,7 +247,7 @@ class PromotionConfiguration {
         writeGuard: co.datapipelines.typesystem.guard.MetadataWriterGuard,
     ): EndpointPromotion =
         EndpointPromotion(
-            publishing,
+            versions,
             co.datapipelines.application.endpoints.EndpointPromotionImport(
                 endpoints = endpoints,
                 versions = versions,
@@ -257,9 +262,6 @@ class PromotionConfiguration {
                     ),
                 writeGuard = writeGuard,
             ),
-            endpoints,
-            pipelines,
-            pins,
         )
 
     /** 178 — the lens's inventory counter rides the real registry; the cache's clock is the JVM's. */
@@ -329,8 +331,9 @@ class PromotionConfiguration {
         parameterSetPromotion: co.datapipelines.web.parameters.ParameterSetPromotion,
         visualizationPromotion: co.datapipelines.web.visualizations.VisualizationPromotion,
         dashboardPromotion: co.datapipelines.web.visualizations.DashboardPromotion,
+        endpointPromotion: EndpointPromotion,
     ): PromotionStepPayloads =
-        PromotionStepPayloads(pipelines, templates, parameterSetPromotion, visualizationPromotion, dashboardPromotion)
+        PromotionStepPayloads(pipelines, templates, parameterSetPromotion, visualizationPromotion, dashboardPromotion, endpointPromotion)
 
     @Bean
     @Suppress("LongParameterList")

@@ -12,6 +12,7 @@ import co.datapipelines.dependencies.Relationship
 import co.datapipelines.dependencies.ResolveContext
 import co.datapipelines.dependencies.WorkMeter
 import io.kotest.assertions.withClue
+import io.kotest.matchers.collections.shouldContain
 import io.kotest.matchers.collections.shouldContainExactlyInAnyOrder
 import io.kotest.matchers.collections.shouldNotContain
 import io.kotest.matchers.shouldNotBe
@@ -22,17 +23,18 @@ import org.junit.jupiter.api.Test
  * closed §6 relationship table, and that every one of them counts its work on the walk's meter.
  *
  * Every reference a provider builds carries a [Relationship] and requests that relationship's `to` family, so the
- * families a walk from the five promotable roots can reach are the closure of those roots over [Relationship.entries].
- * The API and schedule families are only ever a relationship's `from`: they are unreachable, and so their providers need
- * no meter. A new §6 row that made a family reachable turns this red until that family's provider is metered.
+ * families a walk from the six promotable roots can reach are the closure of those roots over [Relationship.entries].
+ * Since level 2 an API is a promotion ROOT, so its provider ([ReleaseSourceProvider]) counts its work like the five's;
+ * the schedule family is only ever a relationship's `from` and no root: it is unreachable, and so its provider needs no
+ * meter. A new §6 row that made a family reachable turns this red until that family's provider is metered.
  */
 class PlanningReachabilityTest {
     @Test
-    fun `from the five promotable roots the walk reaches only those five and datasources - never APIs or schedules`() {
+    fun `from the six promotable roots the walk reaches only those six and datasources - never schedules`() {
         val reachable = reachableFrom(ROOTS)
 
         reachable shouldContainExactlyInAnyOrder ROOTS + FamilyKey.DATASOURCE
-        reachable shouldNotContain FamilyKey.API_ENDPOINT
+        reachable shouldContain FamilyKey.API_ENDPOINT
         reachable shouldNotContain FamilyKey.SCHEDULE
     }
 
@@ -68,7 +70,14 @@ class PlanningReachabilityTest {
 
     private companion object {
         val ROOTS =
-            setOf(FamilyKey.PIPELINE, FamilyKey.TEMPLATE, FamilyKey.PARAMETER_SET, FamilyKey.VISUALIZATION, FamilyKey.DASHBOARD)
+            setOf(
+                FamilyKey.PIPELINE,
+                FamilyKey.TEMPLATE,
+                FamilyKey.PARAMETER_SET,
+                FamilyKey.VISUALIZATION,
+                FamilyKey.DASHBOARD,
+                FamilyKey.API_ENDPOINT,
+            )
 
         /** The provider class each reachable family is served by in release planning (`ReleaseConfiguration`). */
         val METERED: Map<FamilyKey, Class<*>> =
@@ -79,6 +88,8 @@ class PlanningReachabilityTest {
                 FamilyKey.VISUALIZATION to VisualizationReleaseProvider::class.java,
                 FamilyKey.DASHBOARD to DashboardReleaseProvider::class.java,
                 FamilyKey.DATASOURCE to DatasourceDependencyProvider::class.java,
+                // Level 2: the API family's provider in release planning (`EndpointsConfiguration`).
+                FamilyKey.API_ENDPOINT to ReleaseSourceProvider::class.java,
             )
     }
 }

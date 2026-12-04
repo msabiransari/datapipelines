@@ -1,5 +1,6 @@
 package co.datapipelines.web.pipelines
 
+import co.datapipelines.application.endpoints.ApiRoute
 import co.datapipelines.dependencies.FamilyKey
 import co.datapipelines.web.pipelines.PromotionPlanDeadline.Phase
 import java.util.PriorityQueue
@@ -28,8 +29,10 @@ object PromotionOrder {
         val id: String,
         val name: String,
         val releases: List<PlannedRelease>,
+        /** An API's typed route, the one its object key orders by; null for the five families. */
+        val route: ApiRoute? = null,
     ) {
-        val key: PromotionObjectKey get() = PromotionObjectKey(family, name, id)
+        val key: PromotionObjectKey get() = PromotionObjectKey(family, name, id, route)
     }
 
     /** What R3 refuses before any push (§A `cannot_be_ordered`): the case and its details, built by [describe]. */

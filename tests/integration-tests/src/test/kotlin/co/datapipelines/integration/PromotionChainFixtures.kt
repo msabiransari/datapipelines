@@ -565,11 +565,15 @@ internal class PromotionChainFixtures(
         val dashboards: List<Row>,
         /** #523: templates are rows of the listing too (R2a). */
         val templates: List<Row> = emptyList(),
+        /** Level 2: the API rows, each named by its route key. */
+        val endpoints: List<Row> = emptyList(),
+        /** The target's `promotion_steps`, as the plan read it. */
+        val targetPromotionSteps: Int = 0,
     ) {
         val isEmpty: Boolean
             get() =
                 templates.isEmpty() && pipelines.isEmpty() && parameterSets.isEmpty() && visualizations.isEmpty() &&
-                    dashboards.isEmpty()
+                    dashboards.isEmpty() && endpoints.isEmpty()
     }
 
     /** A refusal's catalogued code and details, unwrapped from the reflective call. */
@@ -600,6 +604,8 @@ internal class PromotionChainFixtures(
                 visualizations = rows(plan, "getPromotableVisualizations"),
                 dashboards = rows(plan, "getPromotableDashboards"),
                 templates = rows(plan, "getPromotableTemplates"),
+                endpoints = rows(plan, "getPromotableEndpoints"),
+                targetPromotionSteps = getter(plan, "getTargetPromotionSteps") as Int,
             )
         }
 
@@ -611,11 +617,12 @@ internal class PromotionChainFixtures(
                 parameterSets = plan.parameterSets.map { it.name },
                 visualizations = plan.visualizations.map { it.name },
                 dashboards = plan.dashboards.map { it.name },
+                endpoints = plan.endpoints.map { it.name },
             )
 
         /**
          * #523 §C's mutation entry `promote(workspaceId, workspaceName, actor, lensed, templates, parameterSets,
-         * pipelines, visualizations, dashboards)` as the administrator ([lensed] false unless asked), its run read as
+         * pipelines, visualizations, dashboards, endpoints)` as the administrator ([lensed] false unless asked), its run read as
          * `asTree()`; a refusal is thrown as [Refused].
          */
         fun promote(
@@ -624,6 +631,7 @@ internal class PromotionChainFixtures(
             parameterSets: List<String> = emptyList(),
             visualizations: List<String> = emptyList(),
             dashboards: List<String> = emptyList(),
+            endpoints: List<String> = emptyList(),
             lensed: Boolean = false,
         ): Map<String, Any?> {
             val method =
@@ -633,6 +641,7 @@ internal class PromotionChainFixtures(
                     String::class.java,
                     UUID::class.java,
                     java.lang.Boolean.TYPE,
+                    List::class.java,
                     List::class.java,
                     List::class.java,
                     List::class.java,
@@ -651,6 +660,7 @@ internal class PromotionChainFixtures(
                     pipelines,
                     visualizations,
                     dashboards,
+                    endpoints,
                 )
             @Suppress("UNCHECKED_CAST")
             return run.javaClass.getMethod("asTree").invoke(run) as Map<String, Any?>

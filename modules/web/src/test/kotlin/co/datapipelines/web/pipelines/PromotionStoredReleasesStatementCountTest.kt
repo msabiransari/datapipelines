@@ -21,7 +21,8 @@ import javax.sql.DataSource
 
 /**
  * §A's stored-release read (#523, R10) at the JDBC boundary: ONE grouped statement per family, whatever the number of
- * objects — 5 statements for the member at 3 objects per family and at 30. Each family holds objects with several
+ * objects — 5 statements for the member at 3 objects per family and at 30, and since level 2 ONE more for the API arm
+ * (6 at 3 APIs and at 30: the sixth family's grouped read, re-pinned by exactly that family). Each family holds objects with several
  * RELEASED versions, one whose pointer sits on a DRAFT and one with no pointer at all (written by SQL: no route leaves
  * one), so the three pointer words are read, not merely present. The older inventory lists are counted APART — printed
  * at both sizes and reported, never pinned (they read per object today).
@@ -53,21 +54,40 @@ class PromotionStoredReleasesStatementCountTest {
     @AfterEach
     fun cleanOwnRows() {
         val params = mapOf("ids" to listOf(small, large))
+        jdbc.update("UPDATE published_endpoints SET current_version = NULL WHERE workspace_id IN (:ids)", params)
+        jdbc.update(
+            "DELETE FROM published_endpoint_versions" +
+                " WHERE endpoint_id IN (SELECT id FROM published_endpoints WHERE workspace_id IN (:ids))",
+            params,
+        )
+        jdbc.update("DELETE FROM published_endpoints WHERE workspace_id IN (:ids)", params)
         NavigationFamily.entries.forEach { jdbc.update("DELETE FROM ${it.table} WHERE workspace_id IN (:ids)", params) }
         jdbc.update("DELETE FROM workspaces WHERE id IN (:ids)", params)
         jdbc.update("DELETE FROM users WHERE id = :id", mapOf("id" to actor))
     }
 
     @Test
-    fun `five statements at 3 objects per family and at 30 - with the three pointer words read`() {
+    fun `five statements at 3 objects per family and at 30, one more for the API arm - with the three pointer words read`() {
         seed(small, SMALL)
         seed(large, LARGE)
+        seedApis(small, SMALL)
+        seedApis(large, LARGE)
 
         listOf(small to SMALL, large to LARGE).forEach { (workspace, size) ->
             withClue("$size objects per family") {
                 counting.statements = 0
                 val projection = stored().projection(workspace)
-                counting.statements shouldBe FAMILIES
+                counting.statements shouldBe FAMILIES + API_ARM
+
+                withClue("the API arm") {
+                    projection.endpoints.size shouldBe size
+                    projection.endpoints.count { it.pointer == StoredReleaseRow.POINTER_OTHER } shouldBe 1
+                    projection.endpoints.count { it.pointer == StoredReleaseRow.POINTER_NONE } shouldBe 1
+                    projection.endpoints.filter { it.pointer == StoredReleaseRow.POINTER_RELEASE }.forEach {
+                        it.newestVersion shouldBe RELEASES
+                        it.currentVersion shouldBe RELEASES
+                    }
+                }
 
                 PromotionFamilies.RANKED.forEach { family ->
                     val rows = projection.of(family)
@@ -108,6 +128,8 @@ class PromotionStoredReleasesStatementCountTest {
                 ParameterSetRepository(it),
                 VisualizationRepository(it),
                 DashboardRepository(it),
+                co.datapipelines.application.endpoints
+                    .PublishedEndpointVersionRepository(it),
             )
         }
 
@@ -130,6 +152,55 @@ class PromotionStoredReleasesStatementCountTest {
                     }
                 insert(family, workspace, "counts/${family.name.lowercase()}_%03d".format(index), statuses, current)
             }
+        }
+    }
+
+    /**
+     * [size] GET routes over the workspace's first pipeline (paths carry the workspace: a route's path and method are unique
+     * across workspaces), [RELEASES] released versions each with the pointer on the
+     * newest; route 1's pointer then moves to a DRAFT above them; route 2 has no pointer.
+     */
+    private fun seedApis(
+        workspace: UUID,
+        size: Int,
+    ) {
+        val pipeline =
+            jdbc.queryForObject(
+                "SELECT id FROM pipelines WHERE workspace_id = :ws ORDER BY name LIMIT 1",
+                mapOf("ws" to workspace),
+                UUID::class.java,
+            )
+        (1..size).forEach { index ->
+            val id = UUID.randomUUID()
+            jdbc.update(
+                "INSERT INTO published_endpoints (id, workspace_id, path_pattern, method, pipeline_id, timeout_seconds, description," +
+                    " is_enabled, created_by) VALUES (:id, :ws, :path, 'GET', :pipeline, 30, '', TRUE, :actor)",
+                mapOf(
+                    "id" to id,
+                    "ws" to workspace,
+                    "path" to "/counts-${workspace.toString().take(8)}/v1/api_%03d".format(index),
+                    "pipeline" to pipeline,
+                    "actor" to actor,
+                ),
+            )
+            val statuses = List(RELEASES) { "RELEASED" } + if (index == 1) listOf("DRAFT") else emptyList()
+            statuses.forEachIndexed { at, status ->
+                jdbc.update(
+                    "INSERT INTO published_endpoint_versions (endpoint_id, version, status, pipeline_name, pipeline_version," +
+                        " timeout_seconds, description, body_hash, released_at, released_by, created_by)" +
+                        " VALUES (:id, :version, :status, 'counts/p', 1, 30, '', :hash," +
+                        " CASE WHEN :status = 'RELEASED' THEN NOW() END," +
+                        " CASE WHEN :status = 'RELEASED' THEN CAST(:actor AS UUID) END, :actor)",
+                    mapOf("id" to id, "version" to at + 1, "status" to status, "hash" to "%064d".format(at + 1), "actor" to actor),
+                )
+            }
+            val current =
+                when (index) {
+                    1 -> RELEASES + 1
+                    2 -> null
+                    else -> RELEASES
+                }
+            jdbc.update("UPDATE published_endpoints SET current_version = :current WHERE id = :id", mapOf("id" to id, "current" to current))
         }
     }
 
@@ -200,6 +271,9 @@ class PromotionStoredReleasesStatementCountTest {
         const val LARGE = 30
         const val RELEASES = 3
         const val FAMILIES = 5
+
+        /** Level 2: the API arm's ONE grouped statement. */
+        const val API_ARM = 1
         const val TEMPLATE_PAGE = 200
     }
 }

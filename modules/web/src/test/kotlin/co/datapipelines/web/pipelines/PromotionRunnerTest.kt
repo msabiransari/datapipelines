@@ -3,6 +3,8 @@ package co.datapipelines.web.pipelines
 import ch.qos.logback.classic.Logger
 import ch.qos.logback.classic.spi.ILoggingEvent
 import ch.qos.logback.core.read.ListAppender
+import co.datapipelines.application.endpoints.EndpointMethod
+import co.datapipelines.application.endpoints.EndpointRouteKey
 import co.datapipelines.auth.PromotionProperties
 import co.datapipelines.auth.PromotionServerKeyFilter
 import co.datapipelines.dependencies.Deadline
@@ -369,6 +371,100 @@ class PromotionRunnerTest {
         }
     }
 
+    // ---- level 2: an API step (the answer rule's API arm and where the two numbers stand) ---------------------
+
+    @Test
+    fun `the API answer rule - another route, a row named by path and method, a number on the wrong side - unknown each`() {
+        val edits: List<Pair<String, (ObjectNode) -> Unit>> =
+            listOf(
+                "the answer of another route" to { data -> (arr(data, "objects")[0] as ObjectNode).put("id", "/ord/v1/y") },
+                "path and method in place of id" to { data ->
+                    (arr(data, "objects")[0] as ObjectNode).apply {
+                        remove("id")
+                        put("path", API_PATH)
+                        put("method", "GET")
+                    }
+                },
+                "object_created true without bound_nodes" to { data -> data.remove("bound_nodes") },
+                "object_created false with callable_keys present" to { data ->
+                    (arr(data, "objects")[0] as ObjectNode).put("object_created", false)
+                    data.remove("bound_nodes")
+                },
+                "an endpoints count that differs" to { data -> data.put("endpoints", 1) },
+            )
+        edits.forEach { (name, edit) ->
+            withClue(name) {
+                answers += { body -> ok(rightData(body).also(edit)) }
+                stoppedKind(apiStep) shouldBe (PromotionRun.KIND_UNKNOWN to "unreadable_answer")
+            }
+        }
+    }
+
+    @Test
+    fun `the API answer of a CREATED route - applied, the held step equals the run tree literal with the two numbers`() {
+        answers += ::rightAnswer
+
+        val run = runner(PromotionPlan(listOf(apiStep)))
+
+        run.state shouldBe PromotionRun.STATE_COMPLETED
+        val held = PipelineJson.objectMapper().valueToTree<JsonNode>((run.asTree()["applied"] as List<*>).single())
+        held shouldBe PipelineJson.objectMapper().readTree(CREATED_API_STEP)
+        withClue("the step's row holds exactly family, objects and lake_warnings; its ONE object row #523's six plus the two") {
+            held.fieldNames().asSequence().toList() shouldBe listOf("family", "objects", "lake_warnings")
+            held
+                .path("objects")
+                .single()
+                .fieldNames()
+                .asSequence()
+                .toList() shouldBe
+                SIX_MEMBERS + listOf("callable_keys", "bound_nodes")
+        }
+    }
+
+    @Test
+    fun `the API answer of a route that EXISTED - the object row has #523's six, and neither number stands anywhere in the step`() {
+        answers += { body -> ok(rightData(body, created = false)) }
+
+        val run = runner(PromotionPlan(listOf(apiStep)))
+
+        run.state shouldBe PromotionRun.STATE_COMPLETED
+        val held = PipelineJson.objectMapper().valueToTree<JsonNode>((run.asTree()["applied"] as List<*>).single())
+        held
+            .path("objects")
+            .single()
+            .fieldNames()
+            .asSequence()
+            .toList() shouldBe SIX_MEMBERS
+        held.toString().contains("callable_keys") shouldBe false
+        held.toString().contains("bound_nodes") shouldBe false
+    }
+
+    @Test
+    fun `an API step refused is the stopped row of #523, and one never started the not_attempted row - id, name, versions`() {
+        answers += { _ -> REFUSAL }
+        val stopped = runner(PromotionPlan(listOf(apiStep))).asTree()["stopped"] as Map<*, *>
+        stopped["family"] shouldBe "api_endpoint"
+        stopped["objects"] shouldBe listOf(mapOf("id" to API_PATH, "name" to API_PATH, "versions" to listOf(1, 2)))
+
+        answers += { _ -> REFUSAL }
+        val notAttempted = runner(PromotionPlan(listOf(templateStep, apiStep))).asTree()["not_attempted"] as List<*>
+        notAttempted.single() shouldBe
+            mapOf("family" to "api_endpoint", "objects" to listOf(mapOf("id" to API_PATH, "name" to API_PATH, "versions" to listOf(1, 2))))
+    }
+
+    @Test
+    fun `an API step's ONE log event holds its route key whole, once - a mutation's key with its space`() {
+        answers += ::rightAnswer
+        val step =
+            PlannedStep(FamilyKey.API_ENDPOINT, listOf(PlannedObject(POST_KEY, POST_KEY)), listOf(release(POST_KEY, 1)))
+
+        val events = captured { runner(PromotionPlan(listOf(step))) }
+
+        val line = events.single { it.formattedMessage.startsWith("event=pipeline.promotion.step ") }.formattedMessage
+        line shouldBe "event=pipeline.promotion.step run_id=$RUN_ID family=api_endpoint objects=$POST_KEY outcome=applied"
+        line.windowed(POST_KEY.length).count { it == POST_KEY } shouldBe 1
+    }
+
     // ---- harness ------------------------------------------------------------------------------------------
 
     private val templateStep =
@@ -379,6 +475,10 @@ class PromotionRunnerTest {
 
     private val dashboardStep =
         PlannedStep(FamilyKey.DASHBOARD, listOf(PlannedObject(DASHBOARD, "acme/board")), listOf(release(DASHBOARD, 2)))
+
+    /** A created GET API's step: one object, its route key the id and the name, releases 1 and 2. */
+    private val apiStep =
+        PlannedStep(FamilyKey.API_ENDPOINT, listOf(PlannedObject(API_PATH, API_PATH)), listOf(release(API_PATH, 1), release(API_PATH, 2)))
 
     /** A group: objects A then B (object-key order), releases B1, A1, B2 (the version graph's order). */
     private val groupStep =
@@ -412,11 +512,15 @@ class PromotionRunnerTest {
     private fun batchOf(step: PlannedStep): PromotionWire.Batch {
         val entries =
             step.releases.map {
-                PipelineJson
-                    .objectMapper()
-                    .createObjectNode()
-                    .put("id", it.id)
-                    .put("version", it.version)
+                val entry = PipelineJson.objectMapper().createObjectNode()
+                if (step.family == FamilyKey.API_ENDPOINT) {
+                    // An API entry names its route by path and method, never by an id (level 2).
+                    val route = checkNotNull(EndpointRouteKey.parse(it.id)) { "an API release's id is its route key" }
+                    entry.put("path", route.path).put("method", route.method.name)
+                } else {
+                    entry.put("id", it.id)
+                }
+                entry.put("version", it.version)
             }
         return PromotionWire.Batch(
             sourceEnv = "dev",
@@ -427,30 +531,38 @@ class PromotionRunnerTest {
             parameterSets = if (step.family == FamilyKey.PARAMETER_SET) entries else emptyList(),
             visualizations = if (step.family == FamilyKey.VISUALIZATION) entries else emptyList(),
             dashboards = if (step.family == FamilyKey.DASHBOARD) entries else emptyList(),
+            endpoints = if (step.family == FamilyKey.API_ENDPOINT) entries else emptyList(),
             runId = RUN_ID,
         )
     }
 
-    /** The right answer to the step [body] carries: one row per object in the order of its first entry. */
-    private fun rightData(body: JsonNode): ObjectNode {
+    /**
+     * The right answer to the step [body] carries: one row per object in the order of its first entry; an API entry's id
+     * is its route key, and a created API's answer carries [CALLABLE_KEYS] and [BOUND_NODES] beside `objects`.
+     */
+    private fun rightData(
+        body: JsonNode,
+        created: Boolean = true,
+    ): ObjectNode {
         val mapper = PipelineJson.objectMapper()
         val data = mapper.createObjectNode().put("workspace", "acme").put("source_env", "dev")
         val arms = listOf("templates", "pipelines", "endpoints", "parameter_sets", "visualizations", "dashboards")
         arms.forEach { data.put(it, body.path(it).size()) }
         val arm = arms.single { body.path(it).size() > 0 }
-        val family = PromotionFamilies.RANKED.single { PromotionFamilies.arm(it) == arm }.wire
+        val family = PromotionFamilies.ALL.single { PromotionFamilies.arm(it) == arm }
         val objects = data.putArray("objects")
-        body.path(arm).groupBy { it.path("id").asText() }.forEach { (id, entries) ->
+        body.path(arm).groupBy { idOf(family, it) }.forEach { (id, entries) ->
             val row =
                 objects
                     .addObject()
-                    .put("family", family)
+                    .put("family", family.wire)
                     .put("id", id)
-                    .put("object_created", true)
+                    .put("object_created", created)
             row.put("serving_version", entries.last().path("version").asInt())
             val outcomes = row.putArray("outcomes")
             entries.forEach { outcomes.addObject().put("version", it.path("version").asInt()).put("outcome", "added") }
         }
+        if (family == FamilyKey.API_ENDPOINT && created) data.put("callable_keys", CALLABLE_KEYS).put("bound_nodes", BOUND_NODES)
         data
             .putObject("lake_warnings")
             .put("compared", true)
@@ -458,6 +570,16 @@ class PromotionRunnerTest {
             .putArray("rows")
         return data
     }
+
+    private fun idOf(
+        family: FamilyKey,
+        entry: JsonNode,
+    ): String =
+        if (family == FamilyKey.API_ENDPOINT) {
+            EndpointRouteKey.of(EndpointMethod.valueOf(entry.path("method").asText()), entry.path("path").asText())
+        } else {
+            entry.path("id").asText()
+        }
 
     private fun arr(
         node: JsonNode,
@@ -543,6 +665,24 @@ class PromotionRunnerTest {
         const val SLOW_STEP_SECONDS = 30L
         const val HTTP_OK = 200
         const val HTTP_CONFLICT = 409
+        const val API_PATH = "/ord/v1/x"
+        const val POST_KEY = "POST /ord/v1/x"
+        const val CALLABLE_KEYS = 3
+        const val BOUND_NODES = 1
+
+        /** #523's six members of an applied object row, in the tree's order. */
+        val SIX_MEMBERS = listOf("id", "name", "versions", "object_created", "serving_version", "outcomes")
+
+        /** The run tree's literal of a created GET API's applied step (the brief's §C, "The run tree"). */
+        val CREATED_API_STEP =
+            """
+            { "family": "api_endpoint",
+              "objects": [ { "id": "/ord/v1/x", "name": "/ord/v1/x", "versions": [1, 2], "object_created": true,
+                             "serving_version": 2,
+                             "outcomes": [ { "version": 1, "outcome": "added" }, { "version": 2, "outcome": "added" } ],
+                             "callable_keys": 3, "bound_nodes": 1 } ],
+              "lake_warnings": { "compared": true, "total": 0, "rows": [] } }
+            """.trimIndent()
 
         val REFUSAL =
             HTTP_CONFLICT to

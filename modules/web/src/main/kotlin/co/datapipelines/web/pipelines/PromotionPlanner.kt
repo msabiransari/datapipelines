@@ -1,5 +1,7 @@
 package co.datapipelines.web.pipelines
 
+import co.datapipelines.application.endpoints.ApiRoute
+import co.datapipelines.application.endpoints.EndpointRouteKey
 import co.datapipelines.dependencies.Deadline
 import co.datapipelines.dependencies.DeadlineExceeded
 import co.datapipelines.dependencies.DiagnosticKind
@@ -70,15 +72,21 @@ data class PlannedPin(
     val bodyHash: String,
 )
 
-/** The five level-1 families in their rank (§A): template 1, parameter set 2, pipeline 3, visualization 4, dashboard 5. */
+/**
+ * The five level-1 families in their rank (§A): template 1, parameter set 2, pipeline 3, visualization 4, dashboard 5; and
+ * level 2's sixth, the API (`api_endpoint`, rank 6, level 2), which [ALL] adds after them.
+ */
 object PromotionFamilies {
     val RANKED: List<FamilyKey> =
         listOf(FamilyKey.TEMPLATE, FamilyKey.PARAMETER_SET, FamilyKey.PIPELINE, FamilyKey.VISUALIZATION, FamilyKey.DASHBOARD)
 
-    /** The family's rank; a family outside the five is not a promotion family. */
+    /** level 2 — the six promotion families in rank: the five of level 1, then the API (level 2). */
+    val ALL: List<FamilyKey> = RANKED + FamilyKey.API_ENDPOINT
+
+    /** The family's rank; a family outside the six is not a promotion family. */
     fun rank(family: FamilyKey): Int {
-        val index = RANKED.indexOf(family)
-        require(index >= 0) { "not a level-1 promotion family: $family" }
+        val index = ALL.indexOf(family)
+        require(index >= 0) { "not a promotion family: $family" }
         return index + 1
     }
 
@@ -92,7 +100,8 @@ object PromotionFamilies {
             FamilyKey.PIPELINE -> "pipelines"
             FamilyKey.VISUALIZATION -> "visualizations"
             FamilyKey.DASHBOARD -> "dashboards"
-            else -> throw IllegalArgumentException("not a level-1 promotion family: $family")
+            FamilyKey.API_ENDPOINT -> "endpoints"
+            else -> throw IllegalArgumentException("not a promotion family: $family")
         }
 
     /** The family's import conflict code (R4.4 rank 8, R7.4's pinned-release conflict). */
@@ -103,7 +112,8 @@ object PromotionFamilies {
             FamilyKey.PIPELINE -> PipelineErrorCodes.Import.VERSION_CONFLICT
             FamilyKey.VISUALIZATION -> co.datapipelines.visualization.VisualizationErrorCodes.VERSION_CONFLICT
             FamilyKey.DASHBOARD -> co.datapipelines.visualization.DashboardErrorCodes.VERSION_CONFLICT
-            else -> throw IllegalArgumentException("not a level-1 promotion family: $family")
+            FamilyKey.API_ENDPOINT -> PipelineErrorCodes.Endpoint.VERSION_CONFLICT
+            else -> throw IllegalArgumentException("not a promotion family: $family")
         }
 
     /** The family's catalogued not-found (R4.2's `absent`), through the [ApiErrors] factory the family already uses. */
@@ -117,24 +127,31 @@ object PromotionFamilies {
             FamilyKey.PIPELINE -> ApiErrors.pipelineNotFound(name)
             FamilyKey.VISUALIZATION -> ApiErrors.visualizationNotFound(name)
             FamilyKey.DASHBOARD -> ApiErrors.dashboardNotFound(name)
-            else -> throw IllegalArgumentException("not a level-1 promotion family: $family")
+            FamilyKey.API_ENDPOINT -> ApiErrors.endpointNotFound(name)
+            else -> throw IllegalArgumentException("not a promotion family: $family")
         }
 
     /** Text as UTF-8 bytes, unsigned, byte by byte: the one string order of promotion (§A), never a collator. */
     val BYTES: Comparator<String> = Utf8Bytes
 }
 
-/** The object key (§A): family rank, the current source name as UTF-8 bytes, then the identity. */
+/**
+ * The object key (§A): family rank, the current source name as UTF-8 bytes, then the identity. An API's key also holds its
+ * typed [route] (rank 6): two APIs compare by the route's path and then its method, as UTF-8 bytes ([ApiRoute.ORDER]),
+ * never by the route key's bytes. The five families pass no route and compare exactly as before.
+ */
 data class PromotionObjectKey(
     val family: FamilyKey,
     val name: String,
     val id: String,
+    val route: ApiRoute? = null,
 ) : Comparable<PromotionObjectKey> {
     override fun compareTo(other: PromotionObjectKey): Int = ORDER.compare(this, other)
 
     companion object {
         val ORDER: Comparator<PromotionObjectKey> =
             compareBy<PromotionObjectKey> { PromotionFamilies.rank(it.family) }
+                .then { a, b -> if (a.route != null && b.route != null) ApiRoute.ORDER.compare(a.route, b.route) else 0 }
                 .thenComparing({ it.name }, PromotionFamilies.BYTES)
                 .thenComparing({ it.id }, PromotionFamilies.BYTES)
     }
@@ -150,6 +167,8 @@ data class PromotionRow(
     val newest: Int,
     /** T: the highest RELEASED number the target stores, 0 when it stores none. */
     val target: Int,
+    /** An API row's typed route, as the source stores it; null for the five families. */
+    val route: ApiRoute? = null,
 )
 
 /** One RELEASED version of a source object: its number, its stored hash and the name that release bears. */
@@ -220,11 +239,22 @@ class PromotionPlanner(
         val deadline: Deadline,
     )
 
-    /** R4.1 — the target's posture, from the inventory alone, each reported alone. */
-    fun checkPosture(inventory: PromotionWire.Inventory) {
+    /**
+     * R4.1 — the target's posture, from the inventory alone, each reported alone. An API in the SUBMITTED [selection]
+     * needs level 2: decided from the selection and the inventory only, before any read about an object, so it says
+     * nothing about whether the ticked API exists.
+     */
+    @Suppress("ThrowsCount") // the authoring posture, an older target and a level below the selection's are three refusals
+    fun checkPosture(
+        inventory: PromotionWire.Inventory,
+        selection: Map<FamilyKey, List<String>> = emptyMap(),
+    ) {
         if (inventory.authoringEnabled) throw PromotionRefusals.targetIsAuthoring()
         val steps = inventory.promotionSteps
         if (steps == null || steps < 1) throw PromotionRefusals.stepsUnsupported(required = 1, reported = steps)
+        if (selection[FamilyKey.API_ENDPOINT].orEmpty().isNotEmpty() && steps < PromotionWire.API_PROMOTION_STEPS) {
+            throw PromotionRefusals.stepsUnsupported(required = PromotionWire.API_PROMOTION_STEPS, reported = steps)
+        }
     }
 
     /**
@@ -334,9 +364,23 @@ class PromotionPlanner(
             return if (exists) NameOffender.notReleased(family, name) else NameOffender.absent(family, name)
         }
         if (stored.pointer != StoredReleaseRow.POINTER_RELEASE) return NameOffender.notReleased(family, name)
-        val target = targetVersion(input.inventory, family, stored.id, clock, Phase.SELECTION)
+        val target = targetVersion(input.inventory, family, stored.id, clock, Phase.SELECTION, submittedRoute(family, name))
         return NameOffender.notNewer(family, name, target)
     }
+
+    /**
+     * An API's route as the SUBMITTED string names it: the one decoding of a form value ([EndpointRouteKey.parse]). Only
+     * reached for a string the source's canonical rows hold, so it reads back; null for the five families.
+     */
+    private fun submittedRoute(
+        family: FamilyKey,
+        name: String,
+    ): ApiRoute? =
+        if (family == FamilyKey.API_ENDPOINT) {
+            EndpointRouteKey.parse(name)?.let { ApiRoute(it.path, it.method.name) }
+        } else {
+            null
+        }
 
     companion object {
         /**
@@ -349,14 +393,35 @@ class PromotionPlanner(
             id: String,
             clock: PromotionPlanDeadline = PromotionPlanDeadline.UNBOUNDED,
             phase: Phase = Phase.ROWS,
-        ): Int =
-            PromotionStoredReleases
+            route: ApiRoute? = null,
+        ): Int {
+            if (family == FamilyKey.API_ENDPOINT) {
+                val apiRoute = requireNotNull(route) { "an API's T is found by its route" }
+                return targetEndpoint(inventory, apiRoute, clock, phase)?.newestVersion ?: 0
+            }
+            return PromotionStoredReleases
                 .targetRows(inventory, family)
                 .orEmpty()
                 .firstOrNull {
                     clock.tick(phase)
                     it.id == id
                 }?.newestVersion ?: 0
+        }
+
+        /**
+         * The target's row of the API [route], found by an EQUALITY of the two strings — the row's stored `path` and
+         * `method` against the route's (R10); null when the target has none. No path is parsed.
+         */
+        fun targetEndpoint(
+            inventory: PromotionWire.Inventory,
+            route: ApiRoute,
+            clock: PromotionPlanDeadline = PromotionPlanDeadline.UNBOUNDED,
+            phase: Phase = Phase.ROWS,
+        ): PromotionWire.StoredEndpointRelease? =
+            PromotionStoredReleases.targetEndpointRows(inventory).orEmpty().firstOrNull {
+                clock.tick(phase)
+                it.path == route.path && it.method == route.method
+            }
     }
 }
 

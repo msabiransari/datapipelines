@@ -1851,6 +1851,7 @@ class PromotionTwoDeploymentE2eTest {
         pipelines: List<String> = emptyList(),
         visualizations: List<String> = emptyList(),
         dashboards: List<String> = emptyList(),
+        endpoints: List<String> = emptyList(),
     ): Map<String, Any?> {
         val service = devPromotionService()
         val method =
@@ -1860,6 +1861,7 @@ class PromotionTwoDeploymentE2eTest {
                 String::class.java,
                 UUID::class.java,
                 java.lang.Boolean.TYPE,
+                List::class.java,
                 List::class.java,
                 List::class.java,
                 List::class.java,
@@ -1879,6 +1881,7 @@ class PromotionTwoDeploymentE2eTest {
                     pipelines,
                     visualizations,
                     dashboards,
+                    endpoints,
                 )
             } catch (e: java.lang.reflect.InvocationTargetException) {
                 throw e.targetException

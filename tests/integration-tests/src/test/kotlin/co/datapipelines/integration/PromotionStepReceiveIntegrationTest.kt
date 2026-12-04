@@ -132,15 +132,16 @@ class PromotionStepReceiveIntegrationTest {
             400,
             mapOf("reason" to "two_arms", "arms" to listOf("templates", "pipelines")),
         )
-        // Row 7 — the edit: the `pipelines` arm emptied and one API entry put in `endpoints`.
+        // Row 7 — the edit: the `pipelines` arm emptied and one API entry put in `endpoints`. This server reports level 2,
+        // so the arm is read and the entry, which names no method, is row 8 of the API arm.
         assertRow(
             edit {
                 it.putArray("pipelines")
                 (it["endpoints"] as ArrayNode).add(apiEntry())
             },
-            STEPS_UNSUPPORTED,
-            409,
-            mapOf("required" to 2, "reported" to 1),
+            STEP_MALFORMED,
+            400,
+            mapOf("reason" to "identity_missing", "arm" to "endpoints", "path" to "endpoints[0].method"),
         )
         // Row 8 — the edit: `pipelines[1].id` removed.
         assertRow(
@@ -2151,7 +2152,6 @@ class PromotionStepReceiveIntegrationTest {
 
         private const val SENDER_OUTDATED = "pipeline.promotion.sender_outdated"
         private const val STEP_MALFORMED = "pipeline.promotion.step_malformed"
-        private const val STEPS_UNSUPPORTED = "pipeline.promotion.steps_unsupported"
         private const val PIPELINE_CONFLICT = "pipeline.import.version_conflict"
         private const val DEPENDENCY_NOT_RELEASED = "pipeline.release.dependency_not_released"
         private const val ACCEPTED = "auth.promotion.accepted"

@@ -1,5 +1,7 @@
 package co.datapipelines.web.pipelines
 
+import co.datapipelines.application.endpoints.EndpointMethod
+import co.datapipelines.application.endpoints.EndpointRouteKey
 import co.datapipelines.dependencies.FamilyKey
 import co.datapipelines.pipeline.PipelineErrorCodes
 import co.datapipelines.web.api.ApiException
@@ -14,6 +16,13 @@ import java.util.UUID
  * workspace are the receiver's, around it.
  *
  * Rows 8 to 10 are checked entry by entry in the arm's order, the first failure answering; then row 11, then row 12.
+ *
+ * level 2 — the `endpoints` arm is read the same way: an API entry is a node, named by `path` and `method` and
+ * carrying no `id`, so its rows are 8 (the route), 9 (`version`), 10 (exactly ONE `pins` row, of family `pipeline`) and
+ * 10a (the five members of the release, [REASON_ENTRY_INVALID]), entry by entry; then row 11 (more than one route is
+ * refused whole: an API pins no API, so two are never tied) and row 12. The entry's [Entry.id] is the route key
+ * ([EndpointRouteKey.of]). Nothing here parses a path: a path that is a string but not the canonical spelling is the
+ * receiver's refusal, after the workspace.
  */
 object PromotionStepShape {
     /** One step entry as the receiver reads it: its identity, number and pins, and the entry WITHOUT `pins`. */
@@ -50,6 +59,9 @@ object PromotionStepShape {
     const val REASON_VERSIONS_NOT_ASCENDING = "versions_not_ascending"
     const val REASON_PINS_MISMATCH = "pins_mismatch"
 
+    /** level 2 — row 10a: a member of an API entry is absent, a JSON `null`, or of another type or range than §A gives. */
+    const val REASON_ENTRY_INVALID = "entry_invalid"
+
     /** The five members of a `pins` row. */
     private val PIN_MEMBERS = listOf("family", "key", "version", "id", "body_hash")
 
@@ -63,10 +75,12 @@ object PromotionStepShape {
         if (filled.isEmpty()) throw malformed(REASON_NO_ENTRY)
         if (filled.size > 1) throw malformed(REASON_TWO_ARMS, "arms" to filled.map { it.first })
         val arm = filled.single().first
-        if (arm == ENDPOINTS) throw PromotionRefusals.stepsUnsupported(required = 2, reported = PromotionWire.PROMOTION_STEPS)
-        val family = PromotionFamilies.RANKED.single { PromotionFamilies.arm(it) == arm }
-        val entries = filled.single().second.mapIndexed { index, node -> entryOf(arm, index, node) }
-        checkTied(family, arm, entries)
+        val family = PromotionFamilies.ALL.single { PromotionFamilies.arm(it) == arm }
+        val entries =
+            filled.single().second.mapIndexed { index, node ->
+                if (arm == ENDPOINTS) endpointEntryOf(index, node) else entryOf(arm, index, node)
+            }
+        if (arm == ENDPOINTS) checkOneRoute(entries) else checkTied(family, arm, entries)
         checkAscending(arm, entries)
         return Step(family, arm, runId, entries)
     }
@@ -125,6 +139,64 @@ object PromotionStepShape {
         val body = node.deepCopy().apply { remove("pins") }
         return Entry(index, id, version, pins, body)
     }
+
+    /**
+     * level 2 — rows 8, 9, 10 and 10a for one API entry, in that order. The integers are read on the JSON node, BEFORE any
+     * narrowing: an integral number in the member's range, so 4294967297 is never read as 1.
+     */
+    @Suppress("ThrowsCount", "CyclomaticComplexMethod") // each row of §A's table is its own refusal, in the table's order
+    private fun endpointEntryOf(
+        index: Int,
+        raw: Any,
+    ): Entry {
+        val path = "$ENDPOINTS[$index]"
+        val node = raw as? ObjectNode
+        val routePath = node?.get("path")?.takeIf { it.isTextual && it.asText().isNotEmpty() }?.asText()
+        if (node == null || routePath == null) throw malformed(REASON_IDENTITY_MISSING, "arm" to ENDPOINTS, "path" to "$path.path")
+        val method =
+            node.get("method")?.takeIf { it.isTextual }?.let { EndpointMethod.of(it.asText()) }
+                ?: throw malformed(REASON_IDENTITY_MISSING, "arm" to ENDPOINTS, "path" to "$path.method")
+        val version =
+            node.get("version")?.takeIf { positiveInt(it) }?.intValue()
+                ?: throw malformed(REASON_VERSION_MISSING, "arm" to ENDPOINTS, "path" to "$path.version")
+        val pinsNode = node.get("pins") ?: throw malformed(REASON_PINS_MISSING, "arm" to ENDPOINTS, "path" to "$path.pins")
+        if (!pinsNode.isArray || pinsNode.size() != 1) {
+            throw malformed(REASON_PINS_INVALID, "arm" to ENDPOINTS, "path" to "$path.pins")
+        }
+        val pin = pinOf(ENDPOINTS, "$path.pins[0]", pinsNode.get(0), emptyList())
+        if (pin.family != FamilyKey.PIPELINE) {
+            throw malformed(REASON_PINS_INVALID, "arm" to ENDPOINTS, "path" to "$path.pins[0].family")
+        }
+        ENDPOINT_MEMBERS.firstOrNull { (member, valid) -> node.get(member)?.let(valid) != true }?.let { (member, _) ->
+            throw malformed(REASON_ENTRY_INVALID, "arm" to ENDPOINTS, "path" to "$path.$member")
+        }
+        val body = node.deepCopy().apply { remove("pins") }
+        return Entry(index, EndpointRouteKey.of(method, routePath), version, listOf(pin), body)
+    }
+
+    /**
+     * level 2 — row 11 for the `endpoints` arm: the entries name ONE route, their (`path`, `method`) pairs equal byte for
+     * byte. Two routes in one step are refused whole (R10): an API pins no API, so two are never tied.
+     */
+    private fun checkOneRoute(entries: List<Entry>) {
+        if (entries.map { it.id }.distinct().size > 1) throw malformed(REASON_OBJECTS_NOT_TIED, "arm" to ENDPOINTS)
+    }
+
+    /** An integral JSON number in [min] to [Int.MAX_VALUE], tested before any conversion to an `Int`. */
+    private fun intFrom(
+        node: JsonNode,
+        min: Int,
+    ): Boolean = node.isIntegralNumber && node.canConvertToInt() && node.intValue() >= min
+
+    /** Row 10a's five members, in §A's table order, each with its test on the node. */
+    private val ENDPOINT_MEMBERS: List<Pair<String, (JsonNode) -> Boolean>> =
+        listOf(
+            "body_hash" to { it.isTextual },
+            "pipeline" to { it.isTextual && it.asText().isNotBlank() },
+            "pipeline_version" to { intFrom(it, 1) },
+            "timeout_seconds" to { intFrom(it, Int.MIN_VALUE) },
+            "description" to { it.isTextual },
+        )
 
     /** An integer of 1 or more that fits an `Int`. */
     private fun positiveInt(node: JsonNode): Boolean = node.isIntegralNumber && node.canConvertToInt() && node.intValue() >= 1

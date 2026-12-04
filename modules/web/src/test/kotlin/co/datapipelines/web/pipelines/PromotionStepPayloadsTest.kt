@@ -38,6 +38,7 @@ class PromotionStepPayloadsTest {
             mockk<ParameterSetPromotion>(),
             mockk<VisualizationPromotion>(),
             mockk<DashboardPromotion>(),
+            mockk<EndpointPromotion>(),
         )
 
     /**

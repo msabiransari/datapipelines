@@ -147,16 +147,46 @@ interface PromotionStepPort {
         workspaceId: UUID,
         item: StepItem,
     ): LakePromotionCheck.Landed? = null
+
+    /**
+     * level 2 — the rows the family locks under the guard BEFORE the second classification (R7.4 (ii)), so an insert never
+     * meets a stored number. Nothing for a family whose import locks its own rows.
+     */
+    fun lockForSave(
+        workspaceId: UUID,
+        ids: Collection<String>,
+    ) = Unit
+
+    /**
+     * level 2 — the family's OWN missing-dependency refusal for [item]'s [pin] (R7.4 (iii) (b)); null: the receiver's shared
+     * one, the pinning family's `dependency_not_released`.
+     */
+    fun missingDependency(
+        item: StepItem,
+        pin: PlannedPin,
+    ): RuntimeException? = null
+
+    /** level 2 (R9) — the two numbers of an object this step CREATED; null for a family that answers none. */
+    fun keyCount(
+        workspaceId: UUID,
+        item: StepItem,
+    ): KeyCount? = null
 }
 
-/** The five ports, by family. */
+/** level 2 (R9) — how many keys can call a created API now, and at how many deciding folders they are bound. */
+data class KeyCount(
+    val callableKeys: Int,
+    val boundNodes: Int,
+)
+
+/** The six ports, by family: the five of level 1 and level 2's API. */
 class PromotionStepFamilies(
     ports: List<PromotionStepPort>,
 ) {
     private val byFamily: Map<FamilyKey, PromotionStepPort> = ports.associateBy { it.family }
 
     init {
-        require(byFamily.keys == PromotionFamilies.RANKED.toSet()) { "one port per level-1 family: ${byFamily.keys}" }
+        require(byFamily.keys == PromotionFamilies.ALL.toSet()) { "one port per promotion family: ${byFamily.keys}" }
     }
 
     fun of(family: FamilyKey): PromotionStepPort = byFamily.getValue(family)

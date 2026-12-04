@@ -19,6 +19,8 @@ import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.assertions.withClue
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldContain
+import io.kotest.matchers.string.shouldNotContain
 import io.mockk.every
 import io.mockk.mockk
 import org.junit.jupiter.api.BeforeAll
@@ -31,10 +33,11 @@ import org.springframework.transaction.support.TransactionTemplate
 import java.util.UUID
 
 /**
- * #1040 (published-mutation-apis §7) — the receiver's EXACT-pin import of a method-bearing route, against real
- * PostgreSQL. The pin is the SENDER's (never this deployment's current), the version must be here, RELEASED and carry
- * the sender's content hash; the route's version numbers are this deployment's own. Anything that cannot be honoured
- * exactly refuses and writes nothing, and the receiver's one transaction rolls every write back on a later refusal.
+ * #1040, level 2 (promotion-tree-walk R8 (c), (d), R7.3) — the step import's checks of a release the target lacks, called
+ * directly against real PostgreSQL inside a transaction the test opens: the timeout taken as sent and refused outside
+ * this target's two bounds (never clamped, O16), the pin validated as a native save validates it (RELEASED only, for the
+ * route's method), the hash recomputed from the four fields, and the version-taken refusal's words. Anything refused
+ * stores nothing, and the receiver's one transaction rolls every write back on a later refusal.
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class EndpointPromotionImportExactIntegrationTest {
@@ -85,18 +88,20 @@ class EndpointPromotionImportExactIntegrationTest {
     }
 
     @Test
-    fun `an absent POST route is created on the SENDER's pin - not this deployment's current - beside its GET sibling`() {
-        val get = receiverTransaction.execute { importer().importPromoted(workspaceId, userId, PATH, PIPELINE, 30, "") }.shouldNotBeNull()
+    fun `a POST route is stored at the sent number on the sent pin - not this deployment's current - beside its GET sibling`() {
+        receiverTransaction.execute { receive(release(EndpointMethod.GET, 1, pinned = 3)) }
 
-        val outcome = receiverTransaction.execute { importer().importExact(workspaceId, userId, PATH, EndpointMethod.POST, pin(2)) }
+        receiverTransaction.execute { receive(release(EndpointMethod.POST, 4, pinned = 2)) }
 
-        outcome shouldBe EndpointPromotionImport.ExactOutcome.CREATED
         val post = endpoints.findByPath(PATH, EndpointMethod.POST).shouldNotBeNull()
-        val v1 = versions.find(post.id, 1).shouldNotBeNull()
-        withClue("pinned exactly to v2 although this deployment's current is v3") { v1.body.pipelineVersion shouldBe 2 }
-        v1.status shouldBe PipelineVersionStatus.RELEASED
-        pointer(post.id) shouldBe 1
+        val stored = versions.find(post.id, 4).shouldNotBeNull()
+        withClue("pinned exactly to v2 although this deployment's current is v3, at the SENT number 4") {
+            stored.body.pipelineVersion shouldBe 2
+        }
+        stored.status shouldBe PipelineVersionStatus.RELEASED
+        pointer(post.id) shouldBe 4
         withClue("the GET sibling at the same path is its own route, untouched") {
+            val get = endpoints.findByPath(PATH, EndpointMethod.GET).shouldNotBeNull()
             versions
                 .find(get.id, 1)
                 .shouldNotBeNull()
@@ -105,60 +110,110 @@ class EndpointPromotionImportExactIntegrationTest {
         }
     }
 
+    /**
+     * The bounds are read for a release the target LACKS only: a release stored at 60 under 1..300 is, under 1..30, the
+     * same stored row (the receiver's `unchanged`) and is never landed again.
+     */
     @Test
-    fun `the same exact pin again is UNCHANGED, and a moved pin appends a new RELEASED current version`() {
-        receiverTransaction.execute { importer().importExact(workspaceId, userId, PATH, EndpointMethod.PUT, pin(2)) }
+    fun `a release stored at 60 under bounds 1 to 300 is unchanged under bounds 1 to 30 and its row untouched`() {
+        val sixty = release(EndpointMethod.GET, 1, pinned = 2, timeout = 60)
+        receiverTransaction.execute { receive(sixty, bounds = 300) }
+        val before = rows()
 
-        receiverTransaction.execute { importer().importExact(workspaceId, userId, PATH, EndpointMethod.PUT, pin(2)) } shouldBe
-            EndpointPromotionImport.ExactOutcome.UNCHANGED
-        versionCount() shouldBe 1
+        val narrow = importer(maxSeconds = 30)
+        narrow.refuseHashMismatch(sixty)
+        val stored = narrow.storedAt(workspaceId, EndpointMethod.GET, PATH, 1).shouldNotBeNull()
 
-        receiverTransaction.execute { importer().importExact(workspaceId, userId, PATH, EndpointMethod.PUT, pin(3)) } shouldBe
-            EndpointPromotionImport.ExactOutcome.NEW_VERSION
-        val put = endpoints.findByPath(PATH, EndpointMethod.PUT).shouldNotBeNull()
-        pointer(put.id) shouldBe 2
-        versions.find(put.id, 2).shouldNotBeNull().let {
-            it.body.pipelineVersion shouldBe 3
-            it.status shouldBe PipelineVersionStatus.RELEASED
+        withClue("the receiver classifies by the stored row: RELEASED with the sent hash is unchanged, nothing is landed") {
+            stored shouldBe EndpointPromotionImport.StoredAt(released = true, bodyHash = sixty.bodyHash)
         }
-        withClue("the earlier version stays as history") {
-            versions
-                .find(put.id, 1)
-                .shouldNotBeNull()
-                .body.pipelineVersion shouldBe 2
-        }
+        rows() shouldBe before
     }
 
     @Test
-    fun `a pin that cannot be honoured exactly refuses and writes nothing`() {
+    fun `a new release outside this target's bounds is refused with its value and both bounds and stores nothing`() {
         val cases =
-            listOf(
-                "same number, other content" to pin(2).copy(pipelineBodyHash = "sender-other") to
-                    PipelineErrorCodes.Import.VERSION_CONFLICT,
-                "the version is absent here" to pin(9).copy(pipelineBodyHash = "seed-8") to
-                    PipelineErrorCodes.Endpoint.PIPELINE_VERSION_NOT_FOUND,
-                "the version is a DRAFT here" to pin(4) to PipelineErrorCodes.Endpoint.PIPELINE_VERSION_NOT_ELIGIBLE,
-                "the pipeline is absent here" to pin(2).copy(pipelineName = "acme/rides/absent") to PipelineErrorCodes.Execution.NOT_FOUND,
-            )
-        cases.forEach { (labelled, code) ->
-            val (label, pin) = labelled
+            listOf(Triple(31, 30, "above a narrow maximum"), Triple(301, 300, "above the maximum"), Triple(0, 300, "below the minimum"))
+        cases.forEach { (timeout, maximum, label) ->
             withClue(label) {
-                shouldThrow<DatapipelinesException> {
-                    receiverTransaction.execute { importer().importExact(workspaceId, userId, PATH, EndpointMethod.DELETE, pin) }
-                }.code shouldBe code
+                val refused =
+                    shouldThrow<DatapipelinesException> {
+                        receiverTransaction.execute {
+                            receive(
+                                release(EndpointMethod.GET, 1, pinned = 2, timeout = timeout),
+                                bounds = maximum,
+                            )
+                        }
+                    }
+                refused.code shouldBe PipelineErrorCodes.Endpoint.PROMOTION_TIMEOUT_OUT_OF_BOUNDS
+                refused.details["timeout_seconds"] shouldBe timeout
+                refused.details["minimum"] shouldBe 1
+                refused.details["maximum"] shouldBe maximum
+                refused.details["path"] shouldBe PATH
+                refused.details["method"] shouldBe "GET"
+                refused.details["version"] shouldBe 1
                 entityCount() shouldBe 0
+                versionCount() shouldBe 0
             }
         }
     }
 
     @Test
-    fun `a moved pin is rolled back with the receiver's transaction when a later entry fails`() {
-        receiverTransaction.execute { importer().importExact(workspaceId, userId, PATH, EndpointMethod.POST, pin(2)) }
+    fun `a pin the native save would refuse is refused and stores nothing`() {
+        val cases =
+            listOf(
+                "the version is a DRAFT here" to 4 to PipelineErrorCodes.Endpoint.PIPELINE_VERSION_NOT_ELIGIBLE,
+                "the version is absent here" to 9 to PipelineErrorCodes.Endpoint.PIPELINE_VERSION_NOT_FOUND,
+            )
+        cases.forEach { (labelled, code) ->
+            val (label, pinned) = labelled
+            listOf(EndpointMethod.GET, EndpointMethod.DELETE).forEach { method ->
+                withClue("$label, $method") {
+                    shouldThrow<DatapipelinesException> {
+                        receiverTransaction.execute { receive(release(method, 1, pinned = pinned)) }
+                    }.code shouldBe code
+                    entityCount() shouldBe 0
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `a release whose content changed after its hash was taken is refused before anything is read`() {
+        val sent = release(EndpointMethod.POST, 1, pinned = 2)
+        val changed = sent.copy(body = sent.body.copy(description = "changed after the hash"))
+
+        importer().refuseHashMismatch(sent)
+        val refused = shouldThrow<DatapipelinesException> { importer().refuseHashMismatch(changed) }
+
+        refused.code shouldBe PipelineErrorCodes.Endpoint.PROMOTION_HASH_MISMATCH
+        refused.details shouldBe mapOf("path" to PATH, "method" to "POST", "version" to 1)
+        entityCount() shouldBe 0
+    }
+
+    /** O11 — the version-taken refusal: its reason, the route, the two ways on, and never "delete". */
+    @Test
+    fun `the version-taken refusal names the route and the two ways on and never says delete`() {
+        val refused = importer().conflict(release(EndpointMethod.PUT, 7, pinned = 2))
+
+        refused.code shouldBe PipelineErrorCodes.Endpoint.VERSION_CONFLICT
+        refused.details shouldBe mapOf("reason" to "version_taken", "path" to PATH, "method" to "PUT", "version" to 7)
+        refused.message.shouldNotBeNull().let {
+            it shouldContain "Version 7 of the API PUT $PATH"
+            it shouldContain "publish the API at a new path on the source"
+            it shouldContain "rebuild the target empty"
+            it.lowercase() shouldNotContain "delete"
+        }
+    }
+
+    @Test
+    fun `a landed release is rolled back with the receiver's transaction when a later entry fails`() {
+        receiverTransaction.execute { receive(release(EndpointMethod.POST, 1, pinned = 2)) }
         shouldThrow<IllegalStateException> {
             receiverTransaction.execute {
-                importer().importExact(workspaceId, userId, PATH, EndpointMethod.POST, pin(3))
+                receive(release(EndpointMethod.POST, 2, pinned = 3))
                 withClue("non-vacuity: inside the transaction the new version exists") { versionCount() shouldBe 2 }
-                error("injected: the next entry of the promoted batch failed")
+                error("injected: the next step entry failed")
             }
         }
         val post = endpoints.findByPath(PATH, EndpointMethod.POST).shouldNotBeNull()
@@ -166,11 +221,40 @@ class EndpointPromotionImportExactIntegrationTest {
         versionCount() shouldBe 1
     }
 
+    /** The receiver's save of releases the target lacks, in its order (see `EndpointPromotionImportIntegrationTest`). */
+    private fun receive(
+        release: EndpointPromotionImport.Release,
+        bounds: Int = 300,
+    ) {
+        val importer = importer(maxSeconds = bounds)
+        val parsed = importer.parse(release.path)
+        if (importer.storedRoute(workspaceId, release.method, release.path) == null) {
+            importer.createRoute(workspaceId, parsed, release, userId)
+        }
+        importer.land(workspaceId, parsed, release, userId)
+        importer.setPointerIfNone(workspaceId, release)
+    }
+
+    private fun release(
+        method: EndpointMethod,
+        number: Int,
+        pinned: Int,
+        timeout: Int = 30,
+    ): EndpointPromotionImport.Release {
+        val body = EndpointVersionBody(PIPELINE, pinned, timeout, "")
+        return EndpointPromotionImport.Release(method, PATH, number, versions.hashOf(body), body)
+    }
+
+    private fun rows(): List<Map<String, Any?>> =
+        jdbc.queryForList(
+            "SELECT v.* FROM published_endpoint_versions v JOIN published_endpoints e ON e.id = v.endpoint_id " +
+                "WHERE e.workspace_id = :ws ORDER BY v.endpoint_id, v.version",
+            mapOf("ws" to workspaceId),
+        )
+
     // ------------------------------------------------------------------------- helpers
 
-    private fun pin(version: Int) = EndpointPromotionImport.ExactPin(PIPELINE, version, "seed-${version - 1}", 30, "")
-
-    private fun importer() =
+    private fun importer(maxSeconds: Int = 300) =
         EndpointPromotionImport(
             endpoints = endpoints,
             versions = versions,
@@ -183,7 +267,7 @@ class EndpointPromotionImportExactIntegrationTest {
                     authoring = AuthoringGuard(false),
                 ),
             registry = EndpointRegistry(endpoints),
-            timeouts = EndpointPublishService.TimeoutBounds(defaultSeconds = 30, minSeconds = 1, maxSeconds = 300),
+            timeouts = EndpointPublishService.TimeoutBounds(defaultSeconds = 30, minSeconds = 1, maxSeconds = maxSeconds),
         )
 
     private fun pipeline(

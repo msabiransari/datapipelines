@@ -509,12 +509,14 @@ object ApiErrorCatalog {
             PipelineErrorCodes.Endpoint.KEY_KIND_REFUSED to HttpStatus.FORBIDDEN,
             // #1037 §13.14 — the method era. A publish naming a method the surface does not
             // publish is the caller's request (400, the family default, stated here because §13
-            // states it); the mutations gate is a withhold, not the caller's fault (503); a
-            // promotion covering a non-GET route that cannot travel exactly is a batch state
-            // conflict (409).
+            // states it); the mutations gate is a withhold, not the caller's fault (503).
             PipelineErrorCodes.Endpoint.METHOD_INVALID to HttpStatus.BAD_REQUEST,
             PipelineErrorCodes.Endpoint.MUTATIONS_DISABLED to HttpStatus.SERVICE_UNAVAILABLE,
-            PipelineErrorCodes.Endpoint.PROMOTION_METHOD_UNSUPPORTED to HttpStatus.CONFLICT,
+            // level 2 §13.14 — an API promoted as its own row: a release whose hash is not the receiver's recomputation is
+            // the sender's malformed request (400); a release the target's timeout bounds refuse is a state conflict of
+            // the target (409).
+            PipelineErrorCodes.Endpoint.PROMOTION_HASH_MISMATCH to HttpStatus.BAD_REQUEST,
+            PipelineErrorCodes.Endpoint.PROMOTION_TIMEOUT_OUT_OF_BOUNDS to HttpStatus.CONFLICT,
             // #1038 §13.14 — the structured request body. A GET pin of a body-requiring pipeline is a state conflict
             // like its read-only sibling (409); the transport refusals carry their own HTTP meanings (413, 415); the
             // per-defect body code takes the request family's 400.
@@ -852,6 +854,10 @@ object ApiErrorCatalog {
                 "This API key isn't bound to this part of the endpoint tree.",
             PipelineErrorCodes.Endpoint.KEY_KIND_REFUSED to
                 "This kind of API key can't be used here.",
+            PipelineErrorCodes.Endpoint.PROMOTION_HASH_MISMATCH to
+                "An API release arrived with content that does not match its hash. Promote it again from the source.",
+            PipelineErrorCodes.Endpoint.PROMOTION_TIMEOUT_OUT_OF_BOUNDS to
+                "This API's timeout is outside the limits this server allows, so the release was not stored.",
             PipelineErrorCodes.Validation.CYCLE_DETECTED to
                 "Your pipeline has a circular dependency. Remove one of the arrows.",
             PipelineErrorCodes.Execution.NOT_FOUND to

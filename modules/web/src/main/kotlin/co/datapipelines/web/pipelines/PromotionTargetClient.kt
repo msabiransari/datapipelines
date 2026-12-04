@@ -2,6 +2,7 @@ package co.datapipelines.web.pipelines
 
 import co.datapipelines.auth.PromotionProperties
 import co.datapipelines.auth.PromotionServerKeyFilter
+import co.datapipelines.dependencies.FamilyKey
 import co.datapipelines.pipeline.PipelineErrorCodes
 import co.datapipelines.pipeline.PipelineJson
 import co.datapipelines.web.api.ApiException
@@ -68,7 +69,8 @@ class PromotionTargetClient(
      * §18.1 — the target's inventory for [workspace], FRESH: the push path's read (§10.3 guards against a fresh inventory).
      *
      * #523 r9 (§A, R10) — an answer that advertises `promotion_steps` 1 or more is returned only when it carries
-     * `stored_releases` with all five families' lists (an empty list is a valid one): T is read from those lists by
+     * `stored_releases` with all five families' lists, and level 2 at 2 or more the `endpoints` list too (an empty list is a
+     * valid one): T is read from those lists by
      * identity, so an absent list would read as "the target stores none" and plan a release the target may hold. Such an
      * answer is `malformed_response`, here, before posture, the page, the lens or the planner can read it. An answer with
      * no level, a null one or one below 1 is an older target's and passes unchanged (R4.1's upgrade sentence).
@@ -90,7 +92,14 @@ class PromotionTargetClient(
         if (inventory.storedReleases == null) {
             throw malformed(response, "reports promotion_steps $level with no 'stored_releases'")
         }
-        val absent = PromotionFamilies.RANKED.filter { PromotionStoredReleases.targetRows(inventory, it) == null }
+        val absent =
+            PromotionFamilies.RANKED.filter { PromotionStoredReleases.targetRows(inventory, it) == null } +
+                // level 2 — at level 2 or more the API list is one of them: a missing list is never read as an empty one.
+                listOfNotNull(
+                    FamilyKey.API_ENDPOINT.takeIf {
+                        level >= PromotionWire.API_PROMOTION_STEPS && PromotionStoredReleases.targetEndpointRows(inventory) == null
+                    },
+                )
         if (absent.isNotEmpty()) {
             throw malformed(
                 response,

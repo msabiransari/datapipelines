@@ -1,5 +1,6 @@
 package co.datapipelines.web.pipelines
 
+import co.datapipelines.application.endpoints.ApiRoute
 import co.datapipelines.dependencies.Diagnostic
 import co.datapipelines.dependencies.FamilyKey
 import co.datapipelines.dependencies.Node
@@ -27,6 +28,8 @@ internal data class PromotionOffender(
     val last: PromotionObjectKey? = null,
     /** The planned release that reached the finding; the survivor of a de-duplication is the smallest (§A). */
     val reach: Reach? = null,
+    /** An API offender's typed route, the one its object key orders by; null for the five families. */
+    val route: ApiRoute? = null,
 ) {
     /** What two findings must share to be ONE offender (§A): rank 7 the name alone; rank 10 pinning release and pinned object. */
     private val identity: List<Any?>
@@ -37,7 +40,14 @@ internal data class PromotionOffender(
                 else -> listOf(rank, category, family, id ?: key, version)
             }
 
-    private val objectKey: PromotionObjectKey get() = PromotionObjectKey(family, if (id != null) name else key ?: name, id ?: key ?: name)
+    private val objectKey: PromotionObjectKey
+        get() =
+            PromotionObjectKey(
+                family,
+                if (id != null) name else key ?: name,
+                id ?: key ?: name,
+                route ?: reach?.key?.takeIf { it.family == family && it.id == id }?.route,
+            )
 
     fun toWire(): Map<String, Any?> =
         buildMap {
@@ -276,24 +286,43 @@ internal data class PromotionOffender(
             reach = reach,
         )
 
-        /** Rank 8: the target stores T with other content than the source's release of that number. */
+        /**
+         * Rank 8: the target stores T with other content than the source's release of that number. For an API: the
+         * receiver's code, reason `version_taken` and sentence (R7.3, O11): the two ways on, never "delete".
+         */
         fun contentDiffers(
             key: PromotionObjectKey,
             version: Int,
-        ) = PromotionOffender(
-            rank = RANK_CONTENT,
-            category = "content_differs",
-            code = PromotionFamilies.conflictCode(key.family),
-            message =
-                "The two servers hold different content at ${key.family.wire} '${key.name}' version $version; " +
-                    "a release of it above that number cannot be promoted here.",
-            family = key.family,
-            id = key.id,
-            key = null,
-            name = key.name,
-            version = version,
-            details = linkedMapOf("version" to version),
-        )
+        ) = if (key.family == FamilyKey.API_ENDPOINT) {
+            PromotionOffender(
+                rank = RANK_CONTENT,
+                category = "content_differs",
+                code = PromotionFamilies.conflictCode(key.family),
+                message = EndpointPromotion.versionTakenMessage(key.name, version),
+                family = key.family,
+                id = key.id,
+                key = null,
+                name = key.name,
+                version = version,
+                details = linkedMapOf("reason" to EndpointPromotion.REASON_VERSION_TAKEN, "version" to version),
+                route = key.route,
+            )
+        } else {
+            PromotionOffender(
+                rank = RANK_CONTENT,
+                category = "content_differs",
+                code = PromotionFamilies.conflictCode(key.family),
+                message =
+                    "The two servers hold different content at ${key.family.wire} '${key.name}' version $version; " +
+                        "a release of it above that number cannot be promoted here.",
+                family = key.family,
+                id = key.id,
+                key = null,
+                name = key.name,
+                version = version,
+                details = linkedMapOf("version" to version),
+            )
+        }
 
         /** Rank 9: the name a step would put ON SHOW is held on the target by another identity. */
         fun nameHeld(
