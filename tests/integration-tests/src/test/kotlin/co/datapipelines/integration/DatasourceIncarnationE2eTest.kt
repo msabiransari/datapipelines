@@ -327,7 +327,11 @@ class DatasourceIncarnationE2eTest {
                     )
                 val cycles = ProductionInternals.enumOf("dependencies.CycleHandling", "DIAGNOSE")
                 val walker = ProductionInternals.construct("dependencies.DependencyWalker", families, limits, Clock.systemUTC(), cycles)
-                val snapshot = checkNotNull(ProductionInternals.call(walker, "walk", listOf(datasourceRequest(name)), resolveContext()))
+                // #523 r16: `walk` takes the walk's meter since r11 (`work`, default WorkMeter.NONE); reflection resolves by
+                // arity, so the default is passed explicitly.
+                val unmetered = ProductionInternals.call(checkNotNull(ProductionInternals.companion("dependencies.WorkMeter")), "getNONE")
+                val snapshot =
+                    checkNotNull(ProductionInternals.call(walker, "walk", listOf(datasourceRequest(name)), resolveContext(), unmetered))
                 Walked(
                     fingerprint = ProductionInternals.call(snapshot, "getInternalFingerprint") as String,
                     resolvedIds =
