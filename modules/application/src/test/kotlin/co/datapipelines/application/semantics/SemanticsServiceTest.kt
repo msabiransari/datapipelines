@@ -2,6 +2,7 @@ package co.datapipelines.application.semantics
 
 import co.datapipelines.auth.AuthErrorCodes
 import co.datapipelines.auth.WorkspaceRole
+import co.datapipelines.datasources.Datasource
 import co.datapipelines.datasources.DatasourceRegistry
 import co.datapipelines.datasources.semantics.FactRef
 import co.datapipelines.datasources.semantics.LearnedFact
@@ -173,6 +174,7 @@ class SemanticsServiceTest {
     fun `retire audits the retirement, and a DATASOURCE fact recorded from another workspace needs ws_admin`() {
         val theirs = SemanticsFixtures.fact(recordedIn = SemanticsFixtures.GLOBEX)
         every { datasources.getVisible("warehouse", SemanticsFixtures.ACME) } returns SemanticsFixtures.warehouse
+        every { datasources.getVisibleLive("warehouse", SemanticsFixtures.ACME) } returns SemanticsFixtures.warehouse
         every { repository.findVisible(theirs.id, SemanticsFixtures.ACME) } returns theirs andThen
             theirs.copy(trust = LearnedFactTrust.RETIRED, retiredAt = Instant.now(), retiredReason = "wrong")
         every { repository.retire(theirs.id, "wrong") } returns true
@@ -198,6 +200,7 @@ class SemanticsServiceTest {
     fun `retire of an invisible fact is not-found, and a WORKSPACE fact of one's own workspace needs only author`() {
         val gone = UUID.randomUUID()
         every { datasources.getVisible("warehouse", SemanticsFixtures.ACME) } returns SemanticsFixtures.warehouse
+        every { datasources.getVisibleLive("warehouse", SemanticsFixtures.ACME) } returns SemanticsFixtures.warehouse
         every { repository.findVisible(gone, SemanticsFixtures.ACME) } returns null
         val mine =
             SemanticsFixtures.fact(
@@ -214,13 +217,16 @@ class SemanticsServiceTest {
 
     // D-S1: a DATASOURCE fact is visible where its datasource is. Retiring one on a datasource the
     // caller's workspace cannot see answers exactly what an id that exists nowhere answers — before
-    // the cross-workspace role rule, for every role — and retires nothing, audits nothing.
+    // the cross-workspace role rule, for every role — and retires nothing, audits nothing. The
+    // question is asked as of the call: the registry's live read decides, whatever the cached read
+    // last answered.
 
     @Test
     fun `retire of a DATASOURCE fact recorded elsewhere, on a datasource not visible here, is the absent-id answer for an admin`() {
         retireIsTheAbsentIdAnswer(
             SemanticsFixtures.fact(scope = LearnedFactScope.DATASOURCE, recordedIn = SemanticsFixtures.GLOBEX),
             WorkspaceRole.WORKSPACE_ADMIN,
+            cached = null,
         )
     }
 
@@ -229,6 +235,7 @@ class SemanticsServiceTest {
         retireIsTheAbsentIdAnswer(
             SemanticsFixtures.fact(scope = LearnedFactScope.DATASOURCE, recordedIn = SemanticsFixtures.GLOBEX),
             WorkspaceRole.AUTHOR,
+            cached = null,
         )
     }
 
@@ -237,6 +244,25 @@ class SemanticsServiceTest {
         retireIsTheAbsentIdAnswer(
             SemanticsFixtures.fact(scope = LearnedFactScope.DATASOURCE, recordedIn = SemanticsFixtures.ACME),
             WorkspaceRole.AUTHOR,
+            cached = null,
+        )
+    }
+
+    @Test
+    fun `retire of a DATASOURCE fact recorded here is the absent-id answer when the live read says not visible, whatever the cache says`() {
+        retireIsTheAbsentIdAnswer(
+            SemanticsFixtures.fact(scope = LearnedFactScope.DATASOURCE, recordedIn = SemanticsFixtures.ACME),
+            WorkspaceRole.AUTHOR,
+            cached = SemanticsFixtures.warehouse,
+        )
+    }
+
+    @Test
+    fun `retire of a DATASOURCE fact recorded elsewhere is the absent-id answer for an admin when the live read says not visible`() {
+        retireIsTheAbsentIdAnswer(
+            SemanticsFixtures.fact(scope = LearnedFactScope.DATASOURCE, recordedIn = SemanticsFixtures.GLOBEX),
+            WorkspaceRole.WORKSPACE_ADMIN,
+            cached = SemanticsFixtures.warehouse,
         )
     }
 
@@ -249,6 +275,7 @@ class SemanticsServiceTest {
                 recordedIn = SemanticsFixtures.ACME,
             )
         every { datasources.getVisible("warehouse", SemanticsFixtures.ACME) } returns null
+        every { datasources.getVisibleLive("warehouse", SemanticsFixtures.ACME) } returns null
         every { repository.findVisible(mine.id, SemanticsFixtures.ACME) } returns mine andThen
             mine.copy(trust = LearnedFactTrust.RETIRED, retiredAt = Instant.now(), retiredReason = "obsolete")
         every { repository.retire(mine.id, "obsolete") } returns true
@@ -265,17 +292,20 @@ class SemanticsServiceTest {
     }
 
     /**
-     * [fact] lives on `warehouse`, which the registry answers as not visible to ACME; [role] of
-     * ACME retires it. Every path a wrong implementation would take is stubbed (the retire, the
-     * read-back), so a missing or misplaced check fails on one of the three assertions below and
-     * never on a missing stub. The three are collected, not short-circuited.
+     * [fact] lives on `warehouse`, which the registry's live read answers as not visible to ACME,
+     * while its cached read answers [cached]; [role] of ACME retires it. Every path a wrong
+     * implementation would take is stubbed (both reads, the retire, the read-back), so a missing,
+     * misplaced or stale check fails on one of the three assertions below and never on a missing
+     * stub. The three are collected, not short-circuited.
      */
     private fun retireIsTheAbsentIdAnswer(
         fact: LearnedFact,
         role: WorkspaceRole,
+        cached: Datasource?,
     ) {
         val expected = absentIdAnswerEchoing(fact.id)
-        every { datasources.getVisible("warehouse", SemanticsFixtures.ACME) } returns null
+        every { datasources.getVisible("warehouse", SemanticsFixtures.ACME) } returns cached
+        every { datasources.getVisibleLive("warehouse", SemanticsFixtures.ACME) } returns null
         every { repository.findVisible(fact.id, SemanticsFixtures.ACME) } returns fact andThen
             fact.copy(trust = LearnedFactTrust.RETIRED, retiredAt = Instant.now(), retiredReason = "wrong")
         every { repository.retire(fact.id, any()) } returns true
