@@ -57,6 +57,7 @@ import java.util.Base64
  */
 @Testcontainers
 @TestMethodOrder(MethodOrderer.OrderAnnotation::class)
+@Suppress("LargeClass") // one chain of three booted deployments, its Orders in sequence; a split re-boots all three per part
 class PromotionChainE2eTest {
     private val mapper = ObjectMapper()
 
@@ -97,8 +98,11 @@ class PromotionChainE2eTest {
         assertEquals(listOf(SET), plan.parameterSets.map { it.name }, "dev lists the set")
         assertEquals(listOf(VIZ), plan.visualizations.map { it.name }, "dev lists the visualization")
         assertEquals(listOf(DASH), plan.dashboards.map { it.name }, "dev lists the dashboard")
+        assertEquals(listOf(Row(API_PATH, 1, 0)), plan.endpoints, "dev lists the API, absent on uat (level 2)")
 
-        val (tree, pushes) = pressRecorded(relayToUat, uatJdbc) { promoteOrExplain(dev(), plan) }
+        // The pipeline hop selects every row but the API: an API never travels with its pipeline (O10); it is pressed by
+        // itself once every pipeline hop of this class is done (Orders 60 and 61).
+        val (tree, pushes) = pressRecorded(relayToUat, uatJdbc) { promoteOrExplain(dev(), plan.copy(endpoints = emptyList())) }
 
         assertAll(
             { assertEquals(WHOLE_TREE, releasesByFamily(tree), "dev → uat: every release of the tree, in its steps") },
@@ -389,12 +393,120 @@ class PromotionChainE2eTest {
         }
     }
 
+    // ------------------------------------------------------------------ the API, by its own presses (level 2)
+
+    /**
+     * #879 (§H) — after every pipeline hop of this class kept the omission, dev lists the API and promotes it to uat by
+     * itself: ONE step, of family `api_endpoint`, at the dev → uat relay. uat stores dev's numbers and dev's hashes, and
+     * the row of the version uat SERVES names the pipeline and the pipeline number of dev's row of that version.
+     */
+    @Test
+    @Order(60)
+    fun `the API travels to uat by its own step - dev's numbers and hashes, and the served row pins what dev's pins`() {
+        val listed = dev().plan().endpoints
+        val mark = relayToUat.mark()
+        val tree = explained { dev().promote(endpoints = listOf(API_PATH)) }
+        val pushes = relayToUat.pushes(mark)
+        assertAll(
+            { assertEquals(listOf(Row(API_PATH, 1, 0)), listed, "dev lists the API, absent on uat") },
+            { assertEquals("completed", tree["state"], "the run completed: $tree") },
+            { assertEquals(listOf("api_endpoint"), familiesOf(tree), "ONE step, the API's") },
+            { assertEquals(1, pushes.size, "ONE push at the dev → uat relay") },
+            { assertEquals(listOf(1), pushes.map { mapper.readTree(it.body).path("endpoints").size() }, "the push carries the API") },
+            { assertEquals(apiVersionRows(devJdbc), apiVersionRows(uatJdbc), "uat stores dev's numbers and hashes") },
+            { assertEquals(devPinOf(servedVersion(uatJdbc)), servedPin(uatJdbc), "uat's served row pins what dev's row pins") },
+        )
+    }
+
+    /**
+     * #879 (§H) — uat lists the API (N above prod's T) and promotes it onward by itself: ONE step at the uat → prod relay.
+     * The assertion #523 displaced, back on the stored rows: prod's version rows carry dev's numbers and hashes, the row
+     * prod SERVES names dev's pipeline and pipeline number, and prod's accepted audit row of the step names `uat` and the
+     * family `api_endpoint`.
+     */
+    @Test
+    @Order(61)
+    fun `uat promotes the API onward by its own step - prod stores dev's numbers and hashes, its audit names uat`() {
+        val listed = uat().plan().endpoints
+        val mark = relayToProd.mark()
+        val tree = explained { uat().promote(endpoints = listOf(API_PATH)) }
+        val pushes = relayToProd.pushes(mark)
+        val audit =
+            prodJdbc.row(
+                "SELECT count(*)::text AS rows, string_agg(details_json->>'source_env', ',') AS source," +
+                    " string_agg(details_json->'objects'->0->>'family', ',') AS family FROM audit_log" +
+                    " WHERE event = 'auth.promotion.accepted' AND details_json->>'run_id' = '${tree["run_id"]}'",
+            )
+        assertAll(
+            { assertEquals(listOf(Row(API_PATH, 1, 0)), listed, "uat lists the API, absent on prod") },
+            { assertEquals("completed", tree["state"], "the run completed: $tree") },
+            { assertEquals(listOf("api_endpoint"), familiesOf(tree), "ONE step, the API's") },
+            { assertEquals(1, pushes.size, "ONE push at the uat → prod relay") },
+            { assertEquals(apiVersionRows(devJdbc), apiVersionRows(prodJdbc), "prod stores dev's numbers and hashes") },
+            { assertEquals(devPinOf(servedVersion(prodJdbc)), servedPin(prodJdbc), "prod's served row pins what dev's row pins") },
+            { assertEquals(devPinOf(servedVersion(uatJdbc)), servedPin(uatJdbc), "and uat's still does") },
+            { assertEquals("1", audit["rows"], "one accepted audit row on prod for the step") },
+            { assertEquals("uat", audit["source"], "it names uat") },
+            { assertEquals("api_endpoint", audit["family"], "and the family api_endpoint") },
+        )
+    }
+
+    /** #879 (§H) — a key bound ON PROD by prod's own service, after the route arrived, is served a real call. */
+    @Test
+    @Order(62)
+    fun `a key prod binds to the arrived API is served a real call on prod`() {
+        val key = fixtures.mintEndpointKeyOn(portProd, "promo-chain-prod-caller", bindings = listOf(API_PATH))
+        val answer =
+            httpClient.send(
+                HttpRequest
+                    .newBuilder(URI.create("http://localhost:$portProd/api$API_PATH"))
+                    .header(API_KEY_HEADER, key)
+                    .GET()
+                    .build(),
+                HttpResponse.BodyHandlers.ofString(),
+            )
+        assertEquals(HTTP_OK, answer.statusCode(), "the API on prod, called with prod's own bound key: ${answer.body()}")
+    }
+
+    /** The families of a run's applied steps, in order. */
+    private fun familiesOf(tree: Map<String, Any?>): List<Any?> = (tree["applied"] as List<*>).map { (it as Map<*, *>)["family"] }
+
+    /** The API's RELEASED version rows on [jdbc] as `version:hash`, by version. */
+    private fun apiVersionRows(jdbc: Jdbc): String =
+        jdbc.scalar(
+            "SELECT coalesce(string_agg(v.version || ':' || v.body_hash, ',' ORDER BY v.version), '') " +
+                "FROM published_endpoint_versions v JOIN published_endpoints e ON e.id = v.endpoint_id " +
+                "WHERE e.path_pattern = '$API_PATH' AND e.method = 'GET' AND v.status = 'RELEASED'",
+        )
+
+    /** The version the API's route row on [jdbc] serves. */
+    private fun servedVersion(jdbc: Jdbc): Int =
+        jdbc.scalar("SELECT current_version::text FROM published_endpoints WHERE path_pattern = '$API_PATH' AND method = 'GET'").toInt()
+
+    /** The pin of the version [jdbc] serves: the pipeline's name and number, as `name@number`. */
+    private fun servedPin(jdbc: Jdbc): String =
+        jdbc.scalar(
+            "SELECT v.pipeline_name || '@' || v.pipeline_version FROM published_endpoint_versions v " +
+                "JOIN published_endpoints e ON e.id = v.endpoint_id AND v.version = e.current_version " +
+                "WHERE e.path_pattern = '$API_PATH' AND e.method = 'GET'",
+        )
+
+    /** The pin of dev's row [version] of the API, as `name@number`. */
+    private fun devPinOf(version: Int): String =
+        devJdbc.scalar(
+            "SELECT v.pipeline_name || '@' || v.pipeline_version FROM published_endpoint_versions v " +
+                "JOIN published_endpoints e ON e.id = v.endpoint_id " +
+                "WHERE e.path_pattern = '$API_PATH' AND e.method = 'GET' AND v.version = $version",
+        )
+
     // ------------------------------------------------------------------ assertions
 
     /**
      * One press through [relay] with the API omission asserted around it (O10, §H): no recorded push has an entry in
      * `endpoints`, the receiver's endpoint and binding tables are byte-equal to before, and [API_PATH] does not answer
      * on uat or prod (an unpublished path's answer: 404 `endpoint.not_found`). Answers the run tree and the pushes.
+     * Every pipeline hop of this class runs before the API's own presses (Orders 60 and 61), so the path is unpublished
+     * on both receivers in every window this reads.
      */
     private fun pressRecorded(
         relay: PromotionRecordingRelay,

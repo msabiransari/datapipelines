@@ -363,16 +363,17 @@ internal class PromotionChainFixtures(
             }
     }
 
-    /** #523 — an endpoint key named [name] minted on [port] (keys are environment-local); its plaintext. */
+    /** #523 — an endpoint key named [name] minted on [port] (keys are environment-local), bound at [bindings]; its plaintext. */
     fun mintEndpointKeyOn(
         port: Int,
         name: String,
+        bindings: List<String> = emptyList(),
     ): String =
         given()
             .port(port)
             .contentType(ContentType.JSON)
             .asSession(session())
-            .body("""{"name": "$name", "kind": "endpoint", "bindings": []}""")
+            .body("""{"name": "$name", "kind": "endpoint", "bindings": ${bindings.joinToString(",", "[", "]") { "\"$it\"" }}}""")
             .`when`()
             .post("/api/v1/auth/api-keys")
             .then()
