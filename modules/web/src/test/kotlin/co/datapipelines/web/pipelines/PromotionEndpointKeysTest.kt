@@ -1,5 +1,6 @@
 package co.datapipelines.web.pipelines
 
+import co.datapipelines.application.endpoints.EndpointKeyCount
 import co.datapipelines.application.endpoints.EndpointMethod
 import co.datapipelines.application.endpoints.EndpointPath
 import co.datapipelines.application.endpoints.EndpointPromotionImport
@@ -24,8 +25,8 @@ import java.util.UUID
  *
  * Sender: an API release's entry, written by [EndpointPromotion.entryOf], carries the route (path and method, `GET`
  * included), the release's number and stored hash and its four hashed fields, and no member that names a key — neither
- * `bindings` nor `grants`. The collaborator is constructed over the version repository and the import only, so it has no
- * key or binding repository to read one from.
+ * `bindings` nor `grants`. The entry is built from the version repository alone; the receiver's key count, the
+ * collaborator's third part, is never asked by the sender (it is a strict mock here, so a read would throw).
  *
  * Receiver: the API's step port reads the level-2 members and nothing else; an older sender's key members in an entry
  * reach no write. Who may call a promoted API is the receiver's own bindings (the two-server cases).
@@ -33,7 +34,7 @@ import java.util.UUID
 class PromotionEndpointKeysTest {
     private val versions = mockk<PublishedEndpointVersionRepository>()
     private val importer = mockk<EndpointPromotionImport>(relaxed = true)
-    private val promotion = EndpointPromotion(versions, importer)
+    private val promotion = EndpointPromotion(versions, importer, mockk<EndpointKeyCount>())
 
     @Test
     fun `the sender's entries for a GET API and a POST route carry the route and the release and no key member`() {
@@ -79,7 +80,7 @@ class PromotionEndpointKeysTest {
                 """.trimIndent(),
             ) as ObjectNode
         every { importer.parse("/lending/v1/home") } returns EndpointPath.parse("/lending/v1/home").getOrThrow()
-        val port = EndpointStepPort(importer)
+        val port = EndpointStepPort(importer, mockk<EndpointKeyCount>())
         val entry = PromotionStepShape.Entry(0, "/lending/v1/home", 1, emptyList(), body)
 
         val item = port.read(WORKSPACE_ID, entry)

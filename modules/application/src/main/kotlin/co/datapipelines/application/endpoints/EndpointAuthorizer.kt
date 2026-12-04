@@ -74,18 +74,34 @@ class EndpointAuthorizer {
         endpointWorkspaceId: UUID,
         bindings: Collection<EndpointKeyBinding>,
     ): Decision {
-        val byPrefix =
-            bindings
-                .asSequence()
-                .filter { it.workspaceId == endpointWorkspaceId }
-                .groupBy { it.pathPrefix }
-        val deciding = EndpointPath.ancestors(requestPath).firstOrNull { byPrefix[it]?.isNotEmpty() == true }
-
+        val deciding = decidingNode(requestPath, endpointWorkspaceId, bindings)
         return if (deciding == null) {
             unbound(principal)
         } else {
-            bound(principal, deciding, byPrefix.getValue(deciding))
+            bound(principal, deciding, bindings.filter { it.workspaceId == endpointWorkspaceId && it.pathPrefix == deciding })
         }
+    }
+
+    /**
+     * The node that decides a call of [requestPath]: the nearest ancestor carrying any binding of [endpointWorkspaceId], or
+     * null when none does. [authorize] asks it before it looks at the presenting key, and the key count of a created route
+     * (`EndpointDecidingNodes`) asks the same function, so a call and the count can never pick different nodes.
+     *
+     * Rows of another workspace are skipped as if their node carried nothing (#191, the fail-closed backstop of
+     * [authorize]'s KDoc); the rows' keys are never read, so a node whose keys are all dead still decides.
+     */
+    fun decidingNode(
+        requestPath: String,
+        endpointWorkspaceId: UUID,
+        bindings: Collection<EndpointKeyBinding>,
+    ): String? {
+        val boundPrefixes =
+            bindings
+                .asSequence()
+                .filter { it.workspaceId == endpointWorkspaceId }
+                .map { it.pathPrefix }
+                .toSet()
+        return EndpointPath.ancestors(requestPath).firstOrNull { it in boundPrefixes }
     }
 
     /**

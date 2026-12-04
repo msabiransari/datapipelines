@@ -1,6 +1,8 @@
 package co.datapipelines.web.config
 
+import co.datapipelines.auth.ApiKeyService
 import co.datapipelines.auth.AuditLogger
+import co.datapipelines.auth.Permission
 import co.datapipelines.auth.PromotionProperties
 import co.datapipelines.auth.WorkspaceRepository
 import co.datapipelines.datasources.DatasourceRegistry
@@ -232,8 +234,9 @@ class PromotionConfiguration {
      * #786 F.2: the receiver-only import is constructed HERE, for this one collaborator — it is no bean, so no route, MCP
      * tool or other service can be handed it (the reachability test and the handback's caller grep pin that).
      *
-     * #1153 — it takes no key service, binding repository or key repository: a promotion binds no key on this
-     * deployment, so the collaborator has no path to a binding at all.
+     * #1153 — a promotion binds no key on this deployment: the collaborator holds no key service and no write of a
+     * binding. R9 — it answers the two numbers of a created GET route by [co.datapipelines.application.endpoints.EndpointKeyCount],
+     * which READS the workspace's GET bindings and asks [ApiKeyService.wouldBeServed] with the endpoint-serve permission.
      */
     @Bean
     @Suppress("LongParameterList") // a DI factory's arity is the container's business
@@ -245,6 +248,8 @@ class PromotionConfiguration {
         registry: co.datapipelines.application.endpoints.EndpointRegistry,
         endpointsProperties: EndpointsProperties,
         writeGuard: co.datapipelines.typesystem.guard.MetadataWriterGuard,
+        bindings: co.datapipelines.application.endpoints.EndpointKeyBindingRepository,
+        apiKeys: ApiKeyService,
     ): EndpointPromotion =
         EndpointPromotion(
             versions,
@@ -261,6 +266,10 @@ class PromotionConfiguration {
                         maxSeconds = endpointsProperties.timeoutMaxSeconds,
                     ),
                 writeGuard = writeGuard,
+            ),
+            co.datapipelines.application.endpoints.EndpointKeyCount(
+                bindings = bindings,
+                served = { keyId, uri, at -> apiKeys.wouldBeServed(keyId, Permission.ENDPOINT_SERVE, uri, at) },
             ),
         )
 

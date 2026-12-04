@@ -268,8 +268,46 @@ open class ApiKeyService(
      * whoever minted it. An `mcp` key additionally requires its CREATOR's liveness (A20):
      * a deactivated person's `mcp` keys are refused here, before any surface logic runs.
      */
-    open fun validate(presentedKey: String): AuthenticatedPrincipal {
-        val record = verifiedRecord(presentedKey)
+    open fun validate(presentedKey: String): AuthenticatedPrincipal = principalOf(verifiedRecord(presentedKey))
+
+    /**
+     * Would a request for [uri] presented with the stored key [keyId] reach the endpoint authorizer at [at]? The two
+     * stages of a real call, minus the two steps that need the secret (its shape and [verifySecret]):
+     * - STAGE 1, authentication: [usableRecord] at [at] — through the cache a call reads —, then the principal [validate]
+     *   builds, by the one function both call ([principalOf]). An [AuthException] here is false;
+     * - STAGE 2, the gate, by its own functions: [ScopeInterceptor.reachableBy] with the principal's key kind, then
+     *   [ScopeMatrix.allowed] for [permission] in the principal's workspace. Either refusal is false.
+     *
+     * Any other exception propagates. Reads no clock (the caller reads [at] once for a whole count), hands out no
+     * principal, writes nothing, audits nothing and logs nothing: it is a question, not a request. Its one production
+     * caller is the key count of a route a promotion step created.
+     */
+    @Suppress("SwallowedException") // an authentication refusal IS the answer false; nothing else is caught
+    open fun wouldBeServed(
+        keyId: String,
+        permission: Permission,
+        uri: String,
+        at: Instant,
+    ): Boolean {
+        val principal =
+            try {
+                principalOf(usableRecord(keyId, at))
+            } catch (refused: AuthException) {
+                return false
+            }
+        val kind = principal.keyKind ?: return false
+        return ScopeInterceptor.reachableBy(kind, uri) &&
+            ScopeMatrix.allowed(principal, permission, principal.workspace) == ScopeMatrix.Decision.Allowed
+    }
+
+    /**
+     * The principal of a usable key record (§7.3 step 8 onward) — [validate]'s and [wouldBeServed]'s ONE construction, so
+     * a call's principal and the count's cannot drift.
+     *
+     * The principal is the key's OWN identity ([ApiKey.userId]), for every kind (keys v2 A13); its authority is the KEY's
+     * role ([ApiKey.role]).
+     */
+    private fun principalOf(record: ApiKey): AuthenticatedPrincipal {
         val actor = liveActor(record)
         // The database CHECK makes a live key without a role impossible; refusing here keeps a
         // defect from becoming a principal that authorises by an empty column.
@@ -342,15 +380,25 @@ open class ApiKeyService(
     }
 
     /** Loads the key record and applies the D13 revocation + expiry re-checks (§7.3 steps 3-5). */
-    private fun usableRecord(keyId: String): ApiKey {
+    private fun usableRecord(
+        keyId: String,
+        at: Instant? = null,
+    ): ApiKey {
         val record = authCache.keyRecord(keyId) { apiKeyRepository.findById(it) } ?: throw ApiKeyInvalidException()
         if (record.isRevoked) throw ApiKeyInvalidException()
-        ensureNotExpired(record)
+        ensureNotExpired(record, at)
         return record
     }
 
-    private fun ensureNotExpired(record: ApiKey) {
-        if (record.expiresAt != null && record.expiresAt.isBefore(Instant.now())) throw ApiKeyExpiredException()
+    /**
+     * Expired means strictly before the instant: [at] when a caller asks about a moment ([wouldBeServed]), otherwise the
+     * clock, read here and nowhere earlier ([validate], [validateServerKey]).
+     */
+    private fun ensureNotExpired(
+        record: ApiKey,
+        at: Instant? = null,
+    ) {
+        if (record.expiresAt != null && record.expiresAt.isBefore(at ?: Instant.now())) throw ApiKeyExpiredException()
     }
 
     /**

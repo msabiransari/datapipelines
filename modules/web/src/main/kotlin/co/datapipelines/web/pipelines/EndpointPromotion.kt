@@ -1,6 +1,7 @@
 package co.datapipelines.web.pipelines
 
 import co.datapipelines.application.endpoints.EndpointBodyContract
+import co.datapipelines.application.endpoints.EndpointKeyCount
 import co.datapipelines.application.endpoints.EndpointMethod
 import co.datapipelines.application.endpoints.EndpointPath
 import co.datapipelines.application.endpoints.EndpointPromotionImport
@@ -28,6 +29,8 @@ class EndpointPromotion(
     private val versions: PublishedEndpointVersionRepository,
     /** #786 F.2 — the receiver-only import; constructed for this one collaborator, never a bean. */
     private val importer: EndpointPromotionImport,
+    /** R9 — the receiver's two numbers of a created route; it reads bindings and writes none. */
+    private val keyCounter: EndpointKeyCount,
 ) {
     // ---------------------------------------------------------------------------------------
     // Sender
@@ -68,7 +71,7 @@ class EndpointPromotion(
     // ---------------------------------------------------------------------------------------
 
     /** The API family's step port: every read, check and write is [EndpointPromotionImport]'s. */
-    fun stepPort(): PromotionStepPort = EndpointStepPort(importer)
+    fun stepPort(): PromotionStepPort = EndpointStepPort(importer, keyCounter)
 
     companion object {
         private val MAPPER = ObjectMapper()
@@ -102,6 +105,7 @@ class EndpointPromotion(
  */
 class EndpointStepPort(
     private val importer: EndpointPromotionImport,
+    private val keyCounter: EndpointKeyCount,
 ) : PromotionStepPort {
     override val family = FamilyKey.API_ENDPOINT
 
@@ -215,13 +219,15 @@ class EndpointStepPort(
     ) = importer.setPointerIfNone(workspaceId, highest.api().release)
 
     /**
-     * R9 — the two numbers of a route this step CREATED. For a method other than GET both are 0 and nothing is read: an
-     * exact grant names the route's own id, which did not exist before this step.
-     *
-     * KEY_COUNT_PENDING: a GET answers 0 and 0 and reads nothing until the count is built (lane 879 r3.4).
+     * R9 — the two numbers of a route this step CREATED, by [EndpointKeyCount]: for a method other than GET both are 0 and
+     * nothing is read; for a GET, the deciding nodes of the route's pattern among the workspace's own bindings and the keys
+     * bound there that would be served now.
      */
     override fun keyCount(
         workspaceId: UUID,
         item: StepItem,
-    ): KeyCount = KeyCount(callableKeys = 0, boundNodes = 0)
+    ): KeyCount =
+        keyCounter.of(workspaceId, item.api().release.method, item.api().parsed).let {
+            KeyCount(callableKeys = it.callableKeys, boundNodes = it.boundNodes)
+        }
 }
