@@ -486,6 +486,24 @@ class DatasourceRegistryIntegrationTest {
     }
 
     /**
+     * D-S1 leans on this: a DATASOURCE learned fact is reachable only where its datasource is visible, and a datasource
+     * deleted through the registry is visible nowhere — the warmed visibility entry goes with the delete.
+     */
+    @Test
+    fun `a datasource deleted through the registry is visible to no workspace afterwards`() {
+        val registry = registry()
+        val workspace = insertWorkspace("deleted_ws")
+        registry.save(Fixtures.h2(name = "seen_then_gone", secret = "pw").copy(ownerWorkspaceId = workspace), owner)
+        // D-R7: visibility is the grant; this suite drives the registry directly, so it writes its own.
+        grant("seen_then_gone", workspace)
+        registry.getVisible("seen_then_gone", workspace).shouldNotBeNull()
+
+        registry.delete("seen_then_gone").deleted shouldBe true
+
+        registry.getVisible("seen_then_gone", workspace) shouldBe null
+    }
+
+    /**
      * #874 G3 (record §15.1) — which registry writer advances the V59 generation: a create mints 1, an update and a
      * delete advance it by one, a refused delete and a connection test (an observation) leave it.
      */

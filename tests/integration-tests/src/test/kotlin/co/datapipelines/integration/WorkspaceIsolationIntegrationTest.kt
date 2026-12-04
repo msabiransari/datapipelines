@@ -417,6 +417,12 @@ class WorkspaceIsolationIntegrationTest {
         const val FACT_GLOBEX = "fac00000-0000-0000-0000-000000000002"
 
         /**
+         * A DATASOURCE-scope learned fact on globex's own datasource, recorded in globex — visible only where
+         * `globex-only-db` is (D-S1), so `semantics_retire` from acme must answer it as an id that exists nowhere.
+         */
+        const val FACT_GLOBEX_DATASOURCE = "fac00000-0000-0000-0000-000000000003"
+
+        /**
          * #10 L2: a RELEASED dashboard of globex and one COMPLETED refresh of it — the foreign ids the sweep substitutes
          * into every dashboard runtime, refresh and abort route under `/api/v1/dashboards/{id}`. Before L2 the sweep's
          * `{id}` there was a PIPELINE id, so the whole family read "no such dashboard" in every workspace and the
@@ -684,6 +690,17 @@ class WorkspaceIsolationIntegrationTest {
                                                schema_fingerprint, recorded_by, recorded_via, recorded_in)
                     VALUES ('$FACT_GLOBEX', 'WORKSPACE', '$WS_GLOBEX', 'globex-only-db', 'definition',
                             'revenue = SUM(amount); tips excluded', '[{"schema": null, "table": "orders", "column": null}]',
+                            'asserted', 'orders=seed', '$BOB', 'session', '$WS_GLOBEX')
+                    ON CONFLICT (id) DO NOTHING
+                    """.trimIndent(),
+                )
+                // D-S1: a DATASOURCE fact is visible where its datasource is — this one on globex's datasource alone.
+                statement.execute(
+                    """
+                    INSERT INTO learned_facts (id, scope, workspace_id, datasource_name, kind, fact, refs_json, trust,
+                                               schema_fingerprint, recorded_by, recorded_via, recorded_in)
+                    VALUES ('$FACT_GLOBEX_DATASOURCE', 'DATASOURCE', NULL, 'globex-only-db', 'unit',
+                            'amount is in cents', '[{"schema": null, "table": "orders", "column": "amount"}]',
                             'asserted', 'orders=seed', '$BOB', 'session', '$WS_GLOBEX')
                     ON CONFLICT (id) DO NOTHING
                     """.trimIndent(),
