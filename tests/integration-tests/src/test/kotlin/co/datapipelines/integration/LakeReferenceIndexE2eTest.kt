@@ -9,6 +9,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode
 import io.kotest.assertions.withClue
 import io.kotest.matchers.collections.shouldContain
 import io.kotest.matchers.ints.shouldBeGreaterThanOrEqual
+import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.restassured.RestAssured.given
 import io.restassured.http.ContentType
@@ -557,7 +558,7 @@ class LakeReferenceIndexE2eTest {
      */
     private fun assertRefusedBeforeAnyPush(case: BareCase) {
         val refusal = runCatching { promoteThroughSender(pipelines = listOf(case.pipeline)) }.exceptionOrNull()
-        val thrown = checkNotNull(refusal) { "the press was not refused" }
+        val thrown = withClue("the press is refused before any push") { refusal.shouldNotBeNull() }
         val code = thrown.javaClass.getMethod("getCode").invoke(thrown) as String
         val details = mapper.valueToTree<JsonNode>(thrown.javaClass.getMethod("getDetails").invoke(thrown))
         withClue("the refusal: $code $details") {

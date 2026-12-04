@@ -10,6 +10,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode
 import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
 import io.kotest.assertions.withClue
+import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.shouldNotBe
 import io.restassured.RestAssured.given
@@ -482,7 +483,7 @@ class PromotionLakeTableStatesE2eTest {
 
     /** The code and the `details` of the refusal [press] threw (read by reflection: this module sees only `app`). */
     private fun refusalOf(press: () -> Unit): Pair<String, JsonNode> {
-        val thrown = checkNotNull(runCatching(press).exceptionOrNull()) { "the press was not refused" }
+        val thrown = withClue("the press is refused before any push") { runCatching(press).exceptionOrNull().shouldNotBeNull() }
         val code = thrown.javaClass.getMethod("getCode").invoke(thrown) as String
         return code to mapper.valueToTree(thrown.javaClass.getMethod("getDetails").invoke(thrown))
     }
