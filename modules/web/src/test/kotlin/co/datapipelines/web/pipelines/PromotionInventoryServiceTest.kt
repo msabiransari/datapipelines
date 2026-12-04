@@ -13,6 +13,7 @@ import co.datapipelines.pipeline.release.StoredReleaseRow
 import co.datapipelines.templates.Template
 import co.datapipelines.templates.TemplateRepository
 import co.datapipelines.typesystem.Dialect
+import io.kotest.assertions.assertSoftly
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.assertions.withClue
 import io.kotest.matchers.shouldBe
@@ -207,23 +208,26 @@ class PromotionInventoryServiceTest {
                     )
 
             val rows = json.at("/stored_releases/endpoints").toList()
-            rows.map { it.path("path").asText() to it.path("method").asText() } shouldBe
-                listOf("a b" to "GET", "x" to "DELETE", "x" to "GET", "y" to "GET").map { (last, method) ->
-                    "${db.root}/v1/$last" to method
+            // Each assertion reports by itself: a plant that moves the route list leaves the row's own assertions readable.
+            assertSoftly {
+                rows.map { it.path("path").asText() to it.path("method").asText() } shouldBe
+                    listOf("a b" to "GET", "x" to "DELETE", "x" to "GET", "y" to "GET").map { (last, method) ->
+                        "${db.root}/v1/$last" to method
+                    }
+                val x = rows[2]
+                x.fieldNames().asSequence().toList() shouldBe
+                    listOf("path", "method", "newest_version", "newest_hash", "pointer", "current_version")
+                x.path("newest_version").asInt() shouldBe 2
+                x.path("newest_hash").asText() shouldBe db.hashOf(db.xRelease2)
+                x.path("current_version").asInt() shouldBe 1
+                x.path("pointer").asText() shouldBe "release"
+                withClue("Z holds a draft only: no row") { rows.none { it.path("path").asText() == "${db.root}/v1/z" } shouldBe true }
+                withClue("the legacy row's path is the stored string byte for byte, the space included") {
+                    rows[0].path("path").asText() shouldBe "${db.root}/v1/a b"
                 }
-            val x = rows[2]
-            x.fieldNames().asSequence().toList() shouldBe
-                listOf("path", "method", "newest_version", "newest_hash", "pointer", "current_version")
-            x.path("newest_version").asInt() shouldBe 2
-            x.path("newest_hash").asText() shouldBe db.hashOf(db.xRelease2)
-            x.path("current_version").asInt() shouldBe 1
-            x.path("pointer").asText() shouldBe "release"
-            withClue("Z holds a draft only: no row") { rows.none { it.path("path").asText() == "${db.root}/v1/z" } shouldBe true }
-            withClue("the legacy row's path is the stored string byte for byte, the space included") {
-                rows[0].path("path").asText() shouldBe "${db.root}/v1/a b"
-            }
-            withClue("the pipelines arm still names X's pipeline: that arm's own row") {
-                json.at("/stored_releases/pipelines").map { it.path("name").asText() } shouldBe listOf(InventoryDatabase.PIPELINE)
+                withClue("the pipelines arm still names X's pipeline: that arm's own row") {
+                    json.at("/stored_releases/pipelines").map { it.path("name").asText() } shouldBe listOf(InventoryDatabase.PIPELINE)
+                }
             }
         } finally {
             db.clean()
