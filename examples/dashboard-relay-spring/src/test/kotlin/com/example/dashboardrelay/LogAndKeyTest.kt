@@ -95,6 +95,18 @@ class LogAndKeyTest {
     }
 
     @Test
+    fun `1124 the end user's id reaches the upstream and no log line of any logger`() {
+        val person = "person-END-USER-MARKER-5c1e"
+        Browser.get(relay.port, config(), listOf("x-example-user" to person))
+        Browser.post(relay.port, visualizations(), "{}", listOf("x-example-user" to person, "content-type" to "application/json"))
+        Thread.sleep(100)
+        assertThat(standIn.drain(100).map { it.header("dp-end-user-id") }).containsExactly(person, person)
+        val text = everything.list.joinToString("\n") { it.formattedMessage + (it.throwableProxy?.message ?: "") }
+        assertThat(lines()).hasSize(2)
+        assertThat(text).isNotEmpty().doesNotContain(person)
+    }
+
+    @Test
     fun `R6 D9 the settings never print the key`() {
         val settings = relay.bean(RelaySettings::class.java)
         assertThat(settings.toString()).doesNotContain(KEY)

@@ -61,6 +61,8 @@ class CountedBufferTest {
             ),
             object : CallerResolver {
                 override suspend fun caller(exchange: ServerWebExchange): String = "fixture-caller"
+
+                override fun endUserIdFor(caller: String): String = caller
             },
             object : DashboardAccess {
                 override suspend fun mayOpen(

@@ -48,13 +48,16 @@ class UpstreamRequestTest {
         )
 
     @Test
-    fun `R7 a POST carries exactly the key, Accept, Content-Type, identity encoding and a fresh correlation id`() {
+    fun `R7 a POST carries exactly the key, Accept, Content-Type, identity encoding, a fresh correlation id and the end user's id`() {
         standIn.drain(0)
         val headers = Browser.SIGNED_IN + noise + ("accept" to "text/event-stream") + ("content-type" to "application/json")
         Browser.post(relay.port, visualizations(), "{}", headers)
         val seen = requireNotNull(standIn.next())
         val contract = seen.headerNames.filterNot { it in FRAMING }
-        assertThat(contract).containsExactlyInAnyOrder("dp-api-key", "accept", "content-type", "accept-encoding", "dp-correlation-id")
+        assertThat(contract)
+            .containsExactlyInAnyOrder("dp-api-key", "accept", "content-type", "accept-encoding", "dp-correlation-id", "dp-end-user-id")
+        // #1124: the sign-in's person, never the forged `dp-end-user-id` the browser sent.
+        assertThat(seen.header("dp-end-user-id")).isEqualTo("person-1")
         assertThat(seen.header("dp-api-key")).isEqualTo(KEY)
         assertThat(seen.header("accept")).isEqualTo("text/event-stream")
         assertThat(seen.header("content-type")).isEqualTo("application/json")
@@ -68,7 +71,32 @@ class UpstreamRequestTest {
         Browser.get(relay.port, config(), Browser.SIGNED_IN + ("content-type" to "application/json"))
         val seen = requireNotNull(standIn.next())
         assertThat(seen.headerNames.filterNot { it in FRAMING })
-            .containsExactlyInAnyOrder("dp-api-key", "accept-encoding", "dp-correlation-id")
+            .containsExactlyInAnyOrder("dp-api-key", "accept-encoding", "dp-correlation-id", "dp-end-user-id")
+    }
+
+    @Test
+    fun `1124 all four routes carry the end user's id from the sign-in only - never the browser's header or body`() {
+        standIn.drain(0)
+        val forged = listOf("x-example-user" to "person-7", "dp-end-user-id" to "attacker")
+        val json = forged + ("content-type" to "application/json")
+        val body = "{\"selections\":{\"end_user_id\":\"attacker\"},\"end_user_id\":\"attacker\"}"
+        Browser.get(relay.port, config(), forged)
+        Browser.post(relay.port, parameters(), body, json)
+        Browser.post(relay.port, visualizations(), body, json)
+        Browser.post(relay.port, RelayUnderTest.abort(), body, json)
+        val seen = standIn.drain(100)
+        assertThat(seen).hasSize(4)
+        assertThat(seen.map { it.header("dp-end-user-id") }).containsOnly("person-7")
+    }
+
+    @Test
+    fun `1124 with no sign-in (the none mode) no end user's id is sent`() {
+        RelayUnderTest("http://127.0.0.1:${standIn.port}", mapOf("relay.sign-in" to "none")).use { open ->
+            standIn.drain(0)
+            Browser.get(open.port, config(), listOf("dp-end-user-id" to "attacker"))
+            val seen = requireNotNull(standIn.next())
+            assertThat(seen.header("dp-end-user-id")).isNull()
+        }
     }
 
     @Test

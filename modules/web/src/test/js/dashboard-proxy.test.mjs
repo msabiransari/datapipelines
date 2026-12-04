@@ -1096,6 +1096,46 @@ test("R10,R17: idle silence and a downstream stall each cut the stream at the si
   }
 });
 
+test("#1124 D10: the end user's id comes from the sign-in on all four routes - never the browser's header or body - and is in no log line", async () => {
+  reset();
+  const person = `person-${MARKER}`;
+  const inst = await startProxy({ RELAY_SIGN_IN: "header" });
+  const base = `http://127.0.0.1:${inst.port}`;
+  const forged = { "x-example-user": person, "dp-end-user-id": "attacker", accept: "application/json" };
+  const json = { ...forged, "content-type": "application/json" };
+  const body = JSON.stringify({ selections: { end_user_id: "attacker" }, end_user_id: "attacker" });
+  try {
+    const answers = [
+      await fetch(base + `/api/v1/dashboards/${DASHBOARD}/runtime/config`, { headers: forged }),
+      await fetch(base + `/api/v1/dashboards/${DASHBOARD}/runtime/parameters`, { method: "POST", headers: json, body }),
+      await fetch(base + `/api/v1/dashboards/${DASHBOARD}/runtime/visualizations`, { method: "POST", headers: json, body }),
+      await fetch(base + `/api/v1/dashboards/${DASHBOARD}/runtime/refreshes/${REFRESH}/abort`, { method: "POST", headers: json, body }),
+    ];
+    for (const answer of answers) await answer.arrayBuffer();
+    assert.equal(seen.length, 4, "the four routes reached the stand-in");
+    for (const entry of seen) {
+      assert.equal(entry.headers["dp-end-user-id"], person, `${entry.method} ${entry.url}: the sign-in's id, not the browser's`);
+    }
+    assert.equal(inst.output.text.includes(MARKER), false, "the end user's id is in no line of the relay's output");
+  } finally {
+    await stopProxy(inst);
+  }
+});
+
+test("#1124 D10: with no sign-in (the none mode) no end user's id is sent at all", async () => {
+  reset();
+  const inst = await startProxy({});
+  const base = `http://127.0.0.1:${inst.port}`;
+  try {
+    const res = await fetch(base + `/api/v1/dashboards/${DASHBOARD}/runtime/config`, { headers: { "dp-end-user-id": "attacker" } });
+    await res.arrayBuffer();
+    assert.equal(seen.length, 1);
+    assert.equal(seen[0].headers["dp-end-user-id"], undefined, "anonymous is not a person: no header");
+  } finally {
+    await stopProxy(inst);
+  }
+});
+
 test("R3,R4: without sign-in the relay answers 401; a dashboard outside the allow-list is a 404 not_allowed", async () => {
   reset();
   const inst = await startProxy({

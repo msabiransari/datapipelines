@@ -23,6 +23,13 @@ The two places a host replaces are interfaces in `CallerAndAccess.kt`, wired in 
   `X-Example-User` request header; `none` admits every caller. **This is not security**: anyone can send that header.
   A real host replaces it with its own sign-in and returns null when nobody is signed in. The example adds no Spring
   Security of its own, so that nothing here looks like a real sign-in.
+- **`CallerResolver.endUserIdFor(caller)`**: the end user's id the relay sends upstream as `DP-End-User-Id` on all
+  four runtime routes, for dashboards whose pipelines filter rows by the person (`end_user_id`, #1124;
+  `docs/dashboard-relay.md` §3.10). It is given only the result of `caller`, never the request, so it cannot read a
+  body, query or header; the browser cannot set it either, because the relay drops every `DP-` header the browser
+  sends (R7). The example returns the caller for `header` and null for `none` (`anonymous` is not a person, so a
+  dashboard that reads the end user answers `missing`). A real host returns the id it agreed with the dashboard's
+  author (an id, never a name or an email address), or null when there is no person.
 - **`DashboardAccess.mayOpen(caller, dashboardId)`**: whether this person may open this dashboard. The example's
   `AllowListDashboardAccess` checks the `RELAY_ALLOWED_DASHBOARDS` list. A real host replaces it with its own lookup.
   A refusal is the same 404 as an unknown id (R4).

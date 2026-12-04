@@ -11,6 +11,16 @@ import org.springframework.web.server.ServerWebExchange
  */
 interface CallerResolver {
     suspend fun caller(exchange: ServerWebExchange): String?
+
+    /**
+     * THE END USER'S ID (#1124). The string Datapipelines receives as `DP-End-User-Id` for [caller] — the id a
+     * dashboard's queries filter by — built ONLY from what this relay itself knows about the signed-in person (the
+     * result of [caller], the host's own sign-in record), never from the request's body, query or any header other
+     * than the sign-in: this function is not even given the request. Null when there is no person, and no header is
+     * sent. The browser cannot set it: R7 drops every `DP-` header the browser sent. Send an id, never a name: the
+     * value is stored with each execution like any parameter.
+     */
+    fun endUserIdFor(caller: String): String?
 }
 
 /**
@@ -33,6 +43,13 @@ class ExampleHeaderCallerResolver(
         when (mode) {
             SignIn.NONE -> "anonymous"
             SignIn.HEADER -> exchange.request.headers.getFirst(HEADER)?.takeIf { it.isNotEmpty() }
+        }
+
+    /** `none`'s `anonymous` is not a person: no end user's id, so a dashboard that reads one answers `missing`. */
+    override fun endUserIdFor(caller: String): String? =
+        when (mode) {
+            SignIn.NONE -> null
+            SignIn.HEADER -> caller
         }
 
     companion object {

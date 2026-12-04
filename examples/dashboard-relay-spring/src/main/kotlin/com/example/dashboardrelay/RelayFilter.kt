@@ -105,7 +105,8 @@ class RelayFilter(
             CallPlan(
                 method = HttpMethod.valueOf(method),
                 relPath = rel,
-                upstreamHeaders = runtimeHeaders(exchange, method, entry.correlation),
+                // #1124: the end user's id from the relay's own sign-in result only, never the browser's word.
+                upstreamHeaders = runtimeHeaders(exchange, method, entry.correlation, callers.endUserIdFor(caller)),
                 body = body.takeIf { method == "POST" },
                 stream = match.route.stream,
                 file = false,
@@ -149,6 +150,7 @@ class RelayFilter(
         exchange: ServerWebExchange,
         method: String,
         correlation: String,
+        endUser: String?,
     ): Map<String, String> {
         val browser = exchange.request.headers
         val out = linkedMapOf<String, String>()
@@ -157,6 +159,7 @@ class RelayFilter(
                 when (name) {
                     "dp-api-key" -> settings.key.value
                     "dp-correlation-id" -> correlation
+                    "dp-end-user-id" -> endUser
                     "content-type" -> if (method == "POST") browser.getFirst(name) else null
                     "accept" -> browser.getFirst(name)
                     else -> fixed

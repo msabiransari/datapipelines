@@ -89,6 +89,8 @@ class HostSignInOrderTest {
             object : CallerResolver {
                 override suspend fun caller(exchange: ServerWebExchange): String? =
                     exchange.getPrincipal<Principal>().awaitSingleOrNull()?.name?.also { callersSeen += it }
+
+                override fun endUserIdFor(caller: String): String = caller
             }
 
         private fun checkForgery(
