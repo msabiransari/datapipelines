@@ -28,6 +28,7 @@ import java.util.UUID
  * §6.2 in-use delete guard.
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
+@Suppress("LargeClass") // one registry contract over one Postgres metadata store and one H2 user datasource
 class DatasourceRegistryIntegrationTest {
     private lateinit var jdbc: NamedParameterJdbcTemplate
     private lateinit var owner: UUID
@@ -483,6 +484,24 @@ class DatasourceRegistryIntegrationTest {
 
         registry.delete("free").deleted shouldBe true
         registry.exists("free") shouldBe false
+    }
+
+    /**
+     * D-S1 leans on this: a DATASOURCE learned fact is reachable only where its datasource is visible, and a datasource
+     * deleted through the registry is visible nowhere — the warmed visibility entry goes with the delete.
+     */
+    @Test
+    fun `a datasource deleted through the registry is visible to no workspace afterwards`() {
+        val registry = registry()
+        val workspace = insertWorkspace("deleted_ws")
+        registry.save(Fixtures.h2(name = "seen_then_gone", secret = "pw").copy(ownerWorkspaceId = workspace), owner)
+        // D-R7: visibility is the grant; this suite drives the registry directly, so it writes its own.
+        grant("seen_then_gone", workspace)
+        registry.getVisible("seen_then_gone", workspace).shouldNotBeNull()
+
+        registry.delete("seen_then_gone").deleted shouldBe true
+
+        registry.getVisible("seen_then_gone", workspace) shouldBe null
     }
 
     /**

@@ -1732,7 +1732,7 @@ Retire one fact with a reason — the D-S11 verb: a state, never a delete.
 }
 ```
 
-Returns: the retired fact in the full shape (`trust: "retired"`, `retired_at`, `retired_reason`). A fact this workspace cannot see is `semantics.not_found` (D-R5, identical for an id that exists nowhere); a DATASOURCE fact recorded from ANOTHER workspace needs `ws_admin` — `auth.role_required` otherwise (you do not silently retire what someone else established). Audited as `semantics.retired`. Prefer `semantics_record` with `supersedes` when the correct fact is known: one call retires the old and records the new.
+Returns: the retired fact in the full shape (`trust: "retired"`, `retired_at`, `retired_reason`). A fact this workspace cannot see — a WORKSPACE fact of another workspace, or a DATASOURCE fact on a datasource this workspace cannot see (D-S1) — is `semantics.not_found` (D-R5, identical for an id that exists nowhere); a DATASOURCE fact recorded from ANOTHER workspace needs `ws_admin` — `auth.role_required` otherwise (you do not silently retire what someone else established). Audited as `semantics.retired`. Prefer `semantics_record` with `supersedes` when the correct fact is known: one call retires the old and records the new.
 
 **Permission:** `semantic.retire`. **Mutating.**
 

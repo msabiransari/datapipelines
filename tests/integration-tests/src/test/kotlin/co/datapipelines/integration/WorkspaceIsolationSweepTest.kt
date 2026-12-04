@@ -1,6 +1,9 @@
 package co.datapipelines.integration
 
 import co.datapipelines.DatapipelinesApplication
+import com.fasterxml.jackson.databind.JsonNode
+import com.fasterxml.jackson.databind.ObjectMapper
+import com.fasterxml.jackson.databind.node.ObjectNode
 import io.kotest.assertions.withClue
 import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.ints.shouldBeGreaterThanOrEqual
@@ -11,10 +14,12 @@ import io.restassured.http.ContentType
 import io.restassured.specification.RequestSpecification
 import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.assertAll
 import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.test.web.server.LocalServerPort
 import org.springframework.test.context.DynamicPropertyRegistry
 import org.springframework.test.context.DynamicPropertySource
+import java.sql.DriverManager
 import java.util.UUID
 
 /**
@@ -169,6 +174,46 @@ class WorkspaceIsolationSweepTest {
         leaks.joinToString("\n") shouldBe ""
     }
 
+    /**
+     * D-S1 and D-R5 together: a DATASOURCE fact is visible where its datasource is, and what is not visible answers as
+     * an id that exists nowhere. The acme key is a workspace admin's — it holds every permission the retire asks, and
+     * only the datasource is not its to see. Three retires: globex's WORKSPACE fact (a), globex's DATASOURCE fact on
+     * `globex-only-db` (b), and an id that exists nowhere (c), the control. (a) and (b) must each be (c)'s answer, whole,
+     * with only the echoed id replaced, and must leave the row and the audit trail untouched.
+     */
+    @Test
+    fun `semantics_retire reaches a DATASOURCE fact only where its datasource is visible - foreign answers exactly as absent`() {
+        WorkspaceIsolationIntegrationTest.ensureSeeded()
+        val workspaceFact = WorkspaceIsolationIntegrationTest.FACT_GLOBEX
+        val datasourceFact = WorkspaceIsolationIntegrationTest.FACT_GLOBEX_DATASOURCE
+
+        val control = retireOverMcp(ABSENT_FACT)
+        val answers = mapOf(workspaceFact to retireOverMcp(workspaceFact), datasourceFact to retireOverMcp(datasourceFact))
+
+        val controlError = control.errorObject()
+        // Control first; then every case's checks COLLECTED, so a red names each failing case and a green one stays visible.
+        assertAll(
+            { controlError?.path("code")?.asText() shouldBe "semantics.not_found" },
+            { controlError?.path("message")?.asText().orEmpty() shouldContain ABSENT_FACT },
+            { controlError?.path("details")?.path("fact_id")?.asText() shouldBe ABSENT_FACT },
+        )
+        val checks = mutableListOf<() -> Unit>()
+        (answers + (ABSENT_FACT to control)).forEach { (id, answer) -> checks.add { answer.assertSingleErrorBlock(id) } }
+        answers.forEach { (id, answer) ->
+            checks.add {
+                withClue("semantics_retire $id must answer exactly as an id that exists nowhere") {
+                    answer.decodedText() shouldBe control.decodedText()?.withEchoedId(ABSENT_FACT, id)
+                }
+            }
+            checks.add {
+                withClue("semantics_retire $id must leave the fact and the audit trail as they were") {
+                    factStateAndRetireAudits(id) shouldBe Triple("asserted", null, 0)
+                }
+            }
+        }
+        assertAll(*checks.toTypedArray())
+    }
+
     @Test
     fun `the sweep actually walks the surface - a vacuous walk cannot pass`() {
         // Non-vacuity. Without this, a scan that stopped matching would sweep zero routes and
@@ -212,6 +257,63 @@ class WorkspaceIsolationSweepTest {
         /** The same route with identifiers that exist NOWHERE — the differential's control. */
         val controlPath: String = path,
     )
+
+    /** One `semantics_retire` of [factId] as the acme MCP key; a 429 is the limiter, waited out once as [call] does. */
+    private fun retireOverMcp(factId: String): McpToolAnswer {
+        val body =
+            """{"jsonrpc":"2.0","id":1,"method":"tools/call",""" +
+                """"params":{"name":"semantics_retire","arguments":{"id":"$factId","reason":"isolation"}}}"""
+        val post = {
+            given()
+                .port(port)
+                .header(API_KEY_HEADER, WorkspaceIsolationIntegrationTest.acmeKey())
+                .contentType(ContentType.JSON)
+                .accept("application/json, text/event-stream")
+                .body(body)
+                .`when`()
+                .post("/mcp")
+                .then()
+                .extract()
+        }
+        val first = post()
+        val response =
+            if (first.statusCode() == RATE_LIMITED) {
+                Thread.sleep(RATE_LIMIT_WINDOW_MS)
+                post()
+            } else {
+                first
+            }
+        return McpToolAnswer(MAPPER.readTree(response.asString()).path("result"))
+    }
+
+    /** The fact's `trust` and `retired_at`, and how many `semantics.retired` audit rows name it — read from the database. */
+    private fun factStateAndRetireAudits(factId: String): Triple<String?, java.sql.Timestamp?, Int> {
+        val postgres = SharedE2e.postgres
+        return DriverManager.getConnection(postgres.jdbcUrl, postgres.username, postgres.password).use { connection ->
+            val (trust, retiredAt) = factState(connection, factId)
+            Triple(trust, retiredAt, retireAudits(connection, factId))
+        }
+    }
+
+    private fun factState(
+        connection: java.sql.Connection,
+        factId: String,
+    ): Pair<String?, java.sql.Timestamp?> =
+        connection.prepareStatement("SELECT trust, retired_at FROM learned_facts WHERE id = ?::uuid").use { ps ->
+            ps.setString(1, factId)
+            ps.executeQuery().use { rs -> if (rs.next()) rs.getString(1) to rs.getTimestamp(2) else null to null }
+        }
+
+    private fun retireAudits(
+        connection: java.sql.Connection,
+        factId: String,
+    ): Int =
+        connection
+            .prepareStatement("SELECT count(*) FROM audit_log WHERE event = 'semantics.retired' AND details_json->>'fact_id' = ?")
+            .use { ps ->
+                ps.setString(1, factId)
+                ps.executeQuery().use { rs -> if (rs.next()) rs.getInt(1) else -1 }
+            }
 
     /**
      * Every route this sweep can drive, with foreign identifiers substituted.
@@ -596,7 +698,59 @@ class WorkspaceIsolationSweepTest {
             .sortedBy { it.name }
     }
 
+    /** One MCP `tools/call` result: the `result` member of the JSON-RPC envelope. */
+    private class McpToolAnswer(
+        val result: JsonNode,
+    ) {
+        /** The JSON the single text block carries, or null when there is not exactly one text block. */
+        fun decodedText(): JsonNode? {
+            val content = result.path("content")
+            if (content.size() != 1 || content[0].path("type").asText() != "text") return null
+            return MAPPER.readTree(content[0].path("text").asText())
+        }
+
+        fun errorObject(): JsonNode? = decodedText()?.path("error")?.takeIf { it.isObject }
+
+        /** An error result: `isError`, exactly one text block whose WHOLE JSON is `{"error": {…}}`, a correlation id in the meta. */
+        fun assertSingleErrorBlock(id: String) {
+            val decoded = decodedText()
+            withClue("semantics_retire $id -> $result") {
+                assertAll(
+                    { result.path("isError").asBoolean() shouldBe true },
+                    { result.path("content").size() shouldBe 1 },
+                    { decoded?.isObject shouldBe true },
+                    { decoded?.fieldNames()?.asSequence()?.toList() shouldBe listOf("error") },
+                    // Differs per request by design: present, never compared.
+                    {
+                        result
+                            .path("_meta")
+                            .path("correlation_id")
+                            .asText()
+                            .isNotBlank() shouldBe true
+                    },
+                )
+            }
+        }
+    }
+
+    /** [this] with [from] replaced by [to] in the two places a fact's not-found echoes its id: the message and `details.fact_id`. */
+    private fun JsonNode.withEchoedId(
+        from: String,
+        to: String,
+    ): JsonNode {
+        val copy = deepCopy<JsonNode>()
+        val error = copy.path("error") as? ObjectNode ?: return copy
+        error.put("message", error.path("message").asText().replace(from, to))
+        (error.path("details") as? ObjectNode)?.put("fact_id", to)
+        return copy
+    }
+
     companion object {
+        private val MAPPER = ObjectMapper()
+
+        /** A well-formed fact id that exists in no workspace — `semantics_retire`'s control. */
+        private const val ABSENT_FACT = "fac00000-0000-4000-8000-0000000000ff"
+
         /**
          * This suite's OWN discovery stub. It cannot borrow the sibling's: that one is closed
          * by the sibling's `@AfterAll`, and whichever suite runs second then boots against a
