@@ -301,7 +301,7 @@ class SemanticsServiceTest {
         val control = shouldThrow<DatapipelinesException> { service.retire(SemanticsFixtures.principal(), absent, "x") }
         assertAll(
             { control.code shouldBe PipelineErrorCodes.Semantics.NOT_FOUND },
-            { control.message!!.contains(absent.toString()) shouldBe true },
+            { control.message.orEmpty().contains(absent.toString()) shouldBe true },
             { control.details["fact_id"] shouldBe absent.toString() },
         )
         return wholeAnswer(control).let { whole ->

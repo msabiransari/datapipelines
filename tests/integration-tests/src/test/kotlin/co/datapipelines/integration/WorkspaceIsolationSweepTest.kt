@@ -191,20 +191,27 @@ class WorkspaceIsolationSweepTest {
         val answers = mapOf(workspaceFact to retireOverMcp(workspaceFact), datasourceFact to retireOverMcp(datasourceFact))
 
         val controlError = control.errorObject()
+        // Control first; then every case's checks COLLECTED, so a red names each failing case and a green one stays visible.
         assertAll(
             { controlError?.path("code")?.asText() shouldBe "semantics.not_found" },
             { controlError?.path("message")?.asText().orEmpty() shouldContain ABSENT_FACT },
             { controlError?.path("details")?.path("fact_id")?.asText() shouldBe ABSENT_FACT },
         )
-        (answers + (ABSENT_FACT to control)).forEach { (id, answer) -> answer.assertSingleErrorBlock(id) }
+        val checks = mutableListOf<() -> Unit>()
+        (answers + (ABSENT_FACT to control)).forEach { (id, answer) -> checks.add { answer.assertSingleErrorBlock(id) } }
         answers.forEach { (id, answer) ->
-            withClue("semantics_retire $id must answer exactly as an id that exists nowhere") {
-                answer.decodedText() shouldBe control.decodedText()?.withEchoedId(ABSENT_FACT, id)
+            checks.add {
+                withClue("semantics_retire $id must answer exactly as an id that exists nowhere") {
+                    answer.decodedText() shouldBe control.decodedText()?.withEchoedId(ABSENT_FACT, id)
+                }
             }
-            withClue("semantics_retire $id must leave the fact and the audit trail as they were") {
-                factStateAndRetireAudits(id) shouldBe Triple("asserted", null, 0)
+            checks.add {
+                withClue("semantics_retire $id must leave the fact and the audit trail as they were") {
+                    factStateAndRetireAudits(id) shouldBe Triple("asserted", null, 0)
+                }
             }
         }
+        assertAll(*checks.toTypedArray())
     }
 
     @Test
