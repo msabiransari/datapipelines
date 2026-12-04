@@ -2498,16 +2498,17 @@ class PromotionSenderIntegrationTest {
 
     /**
      * #792 case 11 (d) — R4.4: a draft dependency. REPOSITORY FIXTURE (as #523's own case): the lake template the
-     * pipeline pins has its stored imports rewritten to name a DRAFT-only library. Zero questions, zero pushes.
+     * pipeline pins has its stored imports rewritten, after the pipeline's release (which refuses a draft dependency),
+     * to name a DRAFT-only library. Zero questions, zero pushes.
      */
     @Test
     @Order(52)
     fun `792 case 11 (d) - R4_4 a draft dependency under a lake reader - refused before the question`() {
         val template = lakeTemplate("test/s792/c11d/read.sql", "lk.c11d_events")
         val library = "test/s792/c11d/library.sql"
+        val name = "test/s792/c11d/pipe".also { releasePipeline(createPipeline(it, listOf(dqlNode(template, 1, LAKE_DS)))) }
         createTemplate(library)
         plantImports(template, library)
-        val name = "test/s792/c11d/pipe".also { releasePipeline(createPipeline(it, listOf(dqlNode(template, 1, LAKE_DS)))) }
         stub.answer(lakeInventory())
 
         val press = refusedBefore(ADMIN, "name" to name, state = "case 11 (d)")
