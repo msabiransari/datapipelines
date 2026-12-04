@@ -174,6 +174,12 @@ object PublicPaths {
                 "Site v2 intent page: GET-only constant content, no datastore and no principal on the request.",
                 "119",
             ),
+            // 855: the services page — the owner's professional help, same constant-content shape.
+            PublicPath(
+                "/services",
+                "Site v2 intent page: GET-only constant content, no datastore and no principal on the request.",
+                "855",
+            ),
             // 119: the learned semantic layer page — the category term, answered honestly.
             PublicPath(
                 "/semantic-layer",

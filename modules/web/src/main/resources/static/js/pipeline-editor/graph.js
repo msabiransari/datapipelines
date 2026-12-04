@@ -1200,6 +1200,7 @@
     if (typeof fetch !== "function" || !this.cy) return;
     fetch("/api/v1/datasources?limit=200", { credentials: "same-origin" })
       .then(function (res) {
+        if (window.DpSession.leaveIfSignedOut(res)) return new Promise(function () {}); // #1146: the page is leaving
         return res.ok ? res.json() : null;
       })
       .then(function (json) {
@@ -1242,6 +1243,7 @@
           "/api/v1/templates/versions?name=" + encodeURIComponent(t.id) + "&version=" + encodeURIComponent(t.version);
         return fetch(url, { credentials: "same-origin" })
           .then(function (res) {
+            if (window.DpSession.leaveIfSignedOut(res)) return new Promise(function () {}); // #1146: the page is leaving
             return res.ok ? res.json() : null;
           })
           .then(function (json) {

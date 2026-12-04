@@ -6,7 +6,7 @@ import io.kotest.matchers.shouldBe
 import org.junit.jupiter.api.Test
 import java.io.File
 
-/** Keeps the applicability evidence for the final #461 renewal true until #834 removes the exemptions. */
+/** Keeps the applicability evidence for the three Spring advisory exemptions of `osv-scanner.toml` true until #834 removes them (#461). */
 class SpringAdvisoryExemptionsTest {
     private val mainSources by lazy { trackedFiles().filter { "/src/main/" in it.path } }
     private val lockfiles by lazy { trackedFiles().filter { it.path.endsWith(".lockfile") } }
@@ -17,6 +17,15 @@ class SpringAdvisoryExemptionsTest {
         withClue("#461 XSLT exemption no longer applies") {
             SpringAdvisoryPolicy.xsltViolations(mainSources).shouldBeEmpty()
         }
+    }
+
+    @Test
+    fun `main sources and resources name no field-error accessor, escaped Errors type or form-binding tag`() {
+        val audit = SpringAdvisoryPolicy.fieldErrorAudit(mainSources)
+        println("#834 GHSA-549f-4rpc-3rw9 main=${mainSources.size} code=${audit.code} templates=${audit.templates}")
+        withClue("the inventory must include the product's code") { (audit.code >= FIELD_ERROR_CODE_FLOOR) shouldBe true }
+        withClue("the inventory must include the product's templates") { (audit.templates >= FIELD_ERROR_TEMPLATE_FLOOR) shouldBe true }
+        withClue("GHSA-549f-4rpc-3rw9 exemption no longer applies") { audit.violations.shouldBeEmpty() }
     }
 
     @Test
@@ -42,6 +51,79 @@ class SpringAdvisoryExemptionsTest {
         }
         SpringAdvisoryPolicy.xsltViolations(listOf(AdvisorySource("view.xsl", ""))).size shouldBe 1
         SpringAdvisoryPolicy.xsltViolations(listOf(AdvisorySource("view.xslt", ""))).size shouldBe 1
+    }
+
+    @Test
+    fun `field-error detection covers calls, Kotlin properties, references, escaped Errors types and tags`() {
+        listOf(
+            "val all = errors.getFieldErrors()",
+            "val first = errors.getFieldError()",
+            "val named = errors.getFieldErrors(\"name\")",
+            "val all = bindingResult.fieldErrors",
+            "val first = bindingResult?.fieldError",
+            "val read = Errors::getFieldErrors",
+            "import org.springframework.validation.FieldError",
+            "val failures = errors.allErrors.filterIsInstance<FieldError>()",
+            "import org.springframework.web.bind.EscapedErrors",
+            "import org.springframework.web.servlet.support.BindStatus",
+            "import org.springframework.web.servlet.support.RequestContext",
+            "import org.springframework.web.servlet.support.*",
+            "import org.springframework.web.reactive.result.view.*",
+            "import org.springframework.web . servlet.support . RequestContext as SpringContext",
+            "import org.springframework.web.reactive.result.view . /* Spring view types */ *",
+            "import org.springframework.web.`servlet`.support.`RequestContext`",
+            "val context = org.springframework.web.servlet.support.RequestContext(request)",
+            "val context = org.springframework.web.reactive.result.view.RequestContext(exchange, model, context)",
+        ).forEach { code ->
+            val found = SpringAdvisoryPolicy.fieldErrorAudit(listOf(AdvisorySource("new/Form.kt", code))).violations
+            withClue(code) { found.size shouldBe 1 }
+        }
+        listOf(
+            "<p th:errors=\"*{name}\"></p>",
+            "<input th:errorclass=\"bad\"/>",
+            "<input th:field=\"*{name}\"/>",
+            "<form th:object=\"\${form}\"></form>",
+            "<p data-th-errors=\"*{name}\"></p>",
+            "<input data-th-field=\"*{name}\"/>",
+            "<p th:if=\"\${#fields.hasErrors('name')}\"></p>",
+            "<spring:bind path=\"form.name\"></spring:bind>",
+            "<spring:hasBindErrors name=\"form\"></spring:hasBindErrors>",
+            "<spring:nestedPath path=\"form\"></spring:nestedPath>",
+            "<form:errors path=\"name\"/>",
+            "<@spring.bind \"form.name\"/>",
+        ).forEach { markup ->
+            val found = SpringAdvisoryPolicy.fieldErrorAudit(listOf(AdvisorySource("new/form.html", markup))).violations
+            withClue(markup) { found.size shouldBe 1 }
+        }
+        val inKotlin = AdvisorySource("new/Page.kt", "val page = \"<input th:field='*{name}'/>\"")
+        SpringAdvisoryPolicy.fieldErrorAudit(listOf(inKotlin)).violations.size shouldBe 1
+        val inJava = AdvisorySource("new/Form.java", "import org.springframework.web.servlet.support . RequestContext;")
+        SpringAdvisoryPolicy.fieldErrorAudit(listOf(inJava)).violations.size shouldBe 1
+    }
+
+    @Test
+    fun `field-error detection ignores comments, literals, other identifiers and ordinary template attributes`() {
+        val code =
+            """
+            // errors.getFieldErrors() is what GHSA-549f-4rpc-3rw9 needs
+            /* bindingResult.fieldErrors */
+            val text = "errors.getFieldError()"
+            val fieldErrorCount = failures.size
+            val status = FIELD_ERROR_STATUS
+            val requestContext = RequestContext(request)
+            fun onUnbindableRequest(error: BindException) = error.message
+            """.trimIndent()
+        val audit =
+            SpringAdvisoryPolicy.fieldErrorAudit(
+                listOf(
+                    AdvisorySource("Handler.kt", code),
+                    AdvisorySource("page.html", "<p data-th-text = \"\${name}\" class=\"field-error\" id=\"fields\">x</p>"),
+                    AdvisorySource("page.css", "#fields .row { width: 1px; } .month-field { color: inherit; }"),
+                ),
+            )
+        audit.code shouldBe 1
+        audit.templates shouldBe 1
+        audit.violations.shouldBeEmpty()
     }
 
     @Test
@@ -121,5 +203,7 @@ class SpringAdvisoryExemptionsTest {
         const val LOCKFILE_FLOOR = 23
         const val SSE_SEND_FLOOR = 12
         const val SSE_DATA_FLOOR = 4
+        const val FIELD_ERROR_CODE_FLOOR = 1_000
+        const val FIELD_ERROR_TEMPLATE_FLOOR = 150
     }
 }

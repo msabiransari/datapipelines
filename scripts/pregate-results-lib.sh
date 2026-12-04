@@ -500,6 +500,43 @@ if [ "$bs_state" != none ]; then
   if [ "$mode" = buildsrc-cached ]; then echo '> Task :buildSrc:test FROM-CACHE'; else echo '> Task :buildSrc:test'; fi
   if [ "$mode" = buildsrc-fail ] && [ "$bs_unfiltered" -eq 1 ]; then exit 1; fi
 fi
+# #1147, the lint-first modes. A format call rewrites the line `// unformatted` to `// formatted` in
+# every .kt and .kts file under each project it names (`<project>:ktlintFormat`; a bare ktlintFormat:
+# the whole fixture), so a file changes exactly when its project is named; modes fmt-82 and
+# fmt-82-red then exit 82. The check answers lint-print-1 (a detekt-shaped and a ktlint-shaped
+# finding, then a repeat of the first), lint-print-2 (205 distinct findings), lint-print-3 (thirty
+# lines, no source position) and fmt-82-red (as lint-print-1), each exiting 81. Every other mode
+# answers as before.
+if [[ " $args " == *ktlintFormat\ * ]]; then
+  for a in "$@"; do
+    case "$a" in
+      ktlintFormat) dir="$ROOT" ;;
+      *:ktlintFormat) p="${a%:ktlintFormat}"; p="${p#:}"; dir="$ROOT/${p//://}" ;;
+      *) continue ;;
+    esac
+    [ -d "$dir" ] || continue
+    find "$dir" -path "$ROOT/.git" -prune -o -type f \( -name '*.kt' -o -name '*.kts' \) \
+      -exec sed -i 's|^// unformatted$|// formatted|' {} +
+  done
+  case "$mode" in fmt-82|fmt-82-red) exit 82 ;; esac
+  exit 0
+fi
+if [[ "$args" == *ktlintCheck* ]]; then
+  case "$mode" in
+    lint-print-1|fmt-82-red)
+      echo '> Task :detekt FAILED'
+      echo "$ROOT/modules/auth/src/main/kotlin/co/x/Auth.kt:3:1: Line too long [MaxLineLength]"
+      echo "$ROOT/modules/scripting/src/main/kotlin/co/x/Script.kt:2:5 Unexpected indentation (4) (should be 0)"
+      echo "$ROOT/modules/auth/src/main/kotlin/co/x/Auth.kt:3:1: Line too long [MaxLineLength]"
+      exit 81 ;;
+    lint-print-2)
+      for n in $(seq 1 205); do echo "$ROOT/modules/auth/src/main/kotlin/co/x/Auth.kt:$n:1: finding $n [LongMethod]"; done
+      exit 81 ;;
+    lint-print-3)
+      for n in $(seq -w 1 30); do echo "audit line $n"; done
+      exit 81 ;;
+  esac
+fi
 case "$args" in
   *ktlintCheck*) [ "$mode" != fail-1 ] || exit 81; exit 0 ;;
   *compileTestKotlin*) [ "$mode" != fail-4 ] || exit 84; exit 0 ;;

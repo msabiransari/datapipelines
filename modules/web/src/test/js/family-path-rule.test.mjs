@@ -17,6 +17,8 @@ const families = ["pipelines", "templates", "dashboards", "visualizations", "par
 const body = new EventTarget();
 const main = { querySelector: () => null, querySelectorAll: () => [] };
 globalThis.window = globalThis;
+// #1146: the real session.js — the module calls window.DpSession on the preparation's answer.
+window.DpSession = require("../../main/resources/static/js/session.js");
 globalThis.location = new URL("http://app.test/pipelines");
 globalThis.document = {
   body,
