@@ -21,6 +21,19 @@ enum class LakeTableState(
 ) {
     AVAILABLE("available", available = true),
     ABSENT("absent", available = false),
+    ;
+
+    companion object {
+        /**
+         * #792 §B — "row present" over a registry ALREADY READ: [AVAILABLE] when some identity of [registered]
+         * [LakeTableIdentity.sameAs] [table], else [ABSENT]. Pure, so a caller that resolved a name against that same
+         * read judges it against the same snapshot.
+         */
+        fun inRegistry(
+            registered: List<LakeTableIdentity>,
+            table: LakeTableIdentity,
+        ): LakeTableState = if (registered.any { it.sameAs(table) }) AVAILABLE else ABSENT
+    }
 }
 
 /**
@@ -34,9 +47,5 @@ class RegisteredLakeTableAvailability(
         datasourceName: String,
         table: LakeTableIdentity,
     ): LakeTableState =
-        if (catalog.registeredTables(datasourceName).any { LakeTableIdentity(it.namespace, it.name).sameAs(table) }) {
-            LakeTableState.AVAILABLE
-        } else {
-            LakeTableState.ABSENT
-        }
+        LakeTableState.inRegistry(catalog.registeredTables(datasourceName).map { LakeTableIdentity(it.namespace, it.name) }, table)
 }

@@ -27,7 +27,8 @@ import java.util.UUID
  * row of its own; a level-1 server said 1), and
  * `stored_releases` gives, per object that stores a RELEASED version, T (the highest stored RELEASED number), its hash and
  * the pointer word — the only member a sender on this version plans against (R10). The older lists above stay as they
- * were for an older sender; this version's sender does not read them.
+ * were for an older sender; this version's sender does not read them. `lake_table_states` (#792) says this server answers
+ * the lake question, always `true`.
  *
  * ## Workspace by NAME
  * Workspace names are a global namespace (§13.12 `duplicate_name`), so a name is the one
@@ -71,6 +72,8 @@ class PromotionInventoryService(
             // #523 (R10), level 2: one object, or one group, per step; an API is a row and a step of its own.
             promotionSteps = PromotionWire.PROMOTION_STEPS,
             storedReleases = storedReleases.projection(workspaceId).toWire(),
+            // #792: this build answers the lake question (rest-api §18.3).
+            lakeTableStates = true,
         )
     }
 

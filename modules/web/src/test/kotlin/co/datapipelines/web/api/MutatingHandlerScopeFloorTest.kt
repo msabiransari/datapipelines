@@ -223,6 +223,13 @@ class MutatingHandlerScopeFloorTest {
                             "the promotion receiver's push (versioning §10.4): the server key's whole purpose, " +
                                 "held by promotion_receiver",
                     ),
+                "server PromotionController#lakeTableStates" to
+                    SurfaceEntry(
+                        heldByKeyRole = true,
+                        reason =
+                            "the receiver's answer to the lake question (#792, rest-api §18.3): read-only, it writes nothing; " +
+                                "a POST only because it carries a body; promotion_receiver holds promotion.inventory.read",
+                    ),
                 // Keys v2 A16: the endpoint key's reach no longer includes the framework's
                 // execution routes at all, so ExecutionsController#cancel is off its surface and
                 // the map carries the one entry left (the promotion receiver's push).

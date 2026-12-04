@@ -17,6 +17,7 @@ import co.datapipelines.web.dashboards.DashboardKeyBindingsController
 import co.datapipelines.web.endpoints.EndpointsController
 import co.datapipelines.web.pipelines.PromotionController
 import co.datapipelines.web.pipelines.PromotionInventoryService
+import co.datapipelines.web.pipelines.PromotionLakeTableStatesService
 import co.datapipelines.web.pipelines.PromotionReceiveService
 import co.datapipelines.web.pipelines.PromotionWire
 import com.fasterxml.jackson.databind.JsonNode
@@ -24,6 +25,7 @@ import com.fasterxml.jackson.databind.ObjectMapper
 import io.kotest.assertions.withClue
 import io.kotest.matchers.collections.shouldContainExactlyInAnyOrder
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldNotContain
 import io.mockk.confirmVerified
 import io.mockk.every
@@ -66,12 +68,15 @@ class StrictBodyReadersTest {
     private val receiveService = mockk<PromotionReceiveService>()
     private val dashboardKeys = mockk<DashboardKeyService>()
 
+    /** #792 — the lake question's service: strict, nothing stubbed but the one admitted case's answer. */
+    private val lakeTableStates = mockk<PromotionLakeTableStatesService>()
+
     private val mvc: MockMvc =
         MockMvcBuilders
             .standaloneSetup(
                 AuthController(apiKeyService, apiKeyRepository, userService, endpointKeyService),
                 EndpointsController(publishing, endpointKeyService, bindings, apiKeyRepository),
-                PromotionController(inventoryService, receiveService),
+                PromotionController(inventoryService, receiveService, lakeTableStates),
                 DashboardKeyBindingsController(dashboardKeys, apiKeyRepository),
             ).setControllerAdvice(ApiExceptionHandler())
             .build()
@@ -319,6 +324,51 @@ class StrictBodyReadersTest {
         verify(exactly = 1) { receiveService.apply(any(), any()) }
     }
 
+    /**
+     * #792 — what the lake question's 400 repeats: the PATH, never the value. A wrong-typed member holding the number
+     * 7920792, and 501 rows whose datasource is `zz-value-792`: neither value is anywhere in the serialized body.
+     */
+    @Test
+    fun `the lake question's refusals name the path and never echo the value`() {
+        listOf(
+            """{"workspace":"acme","rows":[{"datasource":7920792,"written":{"table":"t"}}]}""",
+            """{"workspace":"acme","rows":[{"datasource":"d","written":{"schema":7920792,"table":"t"}}]}""",
+            """{"workspace":"acme","rows":[${List(501) { ZZ_ROW }.joinToString(",")}]}""",
+        ).forEach { body ->
+            val reply = refused(LAKE_TABLE_STATES, body)
+
+            reply.at("/error/code").asText() shouldBe PipelineErrorCodes.Execution.INVALID_PARAMETER_TYPE
+            reply.toString() shouldNotContain "7920792"
+            reply.toString() shouldNotContain "zz-value-792"
+        }
+    }
+
+    /**
+     * #792 route 4 — an unknown workspace is the inventory's own 404: its message and `details.workspace` carry the asked
+     * name, and nothing else of the request.
+     */
+    @Test
+    fun `the lake question's unknown workspace carries the asked name and nothing else of the request`() {
+        every { lakeTableStates.answer("zz-missing-792", any()) } throws
+            co.datapipelines.auth.WorkspaceNotFoundException("zz-missing-792")
+
+        val result =
+            mvc
+                .perform(
+                    post(LAKE_TABLE_STATES)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""{"workspace":" zz-missing-792 ","rows":[{"datasource":"zz-ds-792","written":{"table":"zz-t-792"}}]}"""),
+                ).andReturn()
+        val reply = JSON.readTree(result.response.contentAsString)
+
+        result.response.status shouldBe 404
+        reply.at("/error/code").asText() shouldBe "workspace.not_found"
+        reply.at("/error/message").asText() shouldContain "zz-missing-792"
+        reply.at("/error/details/workspace").asText() shouldBe "zz-missing-792"
+        reply.toString() shouldNotContain "zz-ds-792"
+        reply.toString() shouldNotContain "zz-t-792"
+    }
+
     private fun lakeRow(extraFields: String) =
         """{"family":"pipeline","name":"acme/p",$extraFields"node_id":"read","datasource":"lake_main",""" +
             """"written":{"catalog":null,"schema":null,"table":"events"},"resolved":{"namespace":["north"],"table":"events"}}"""
@@ -339,6 +389,7 @@ class StrictBodyReadersTest {
             bindings,
             receiveService,
             dashboardKeys,
+            lakeTableStates,
         )
         return JSON.readTree(result.response.contentAsString)
     }
@@ -369,13 +420,15 @@ class StrictBodyReadersTest {
         const val BINDINGS = "/api/v1/endpoints/bindings"
         const val PUSH = "/api/v1/promotion/push"
         const val DASHBOARD_BINDINGS = "/api/v1/dashboards/bindings"
+        const val LAKE_TABLE_STATES = "/api/v1/promotion/lake-table-states"
+        const val ZZ_ROW = """{"datasource":"zz-value-792","written":{"table":"t"}}"""
 
         /** The two scalar shapes a String field must refuse: a number (the sentinel) and a boolean. */
         val SCALARS = listOf(SENTINEL.toString(), "true")
 
         val GARBAGE = "k".repeat(GARBAGE_LENGTH)
 
-        val ROOT_ROUTES = listOf(AUTH_KEYS, ENDPOINTS, BINDINGS, PUSH, DASHBOARD_BINDINGS)
+        val ROOT_ROUTES = listOf(AUTH_KEYS, ENDPOINTS, BINDINGS, PUSH, DASHBOARD_BINDINGS, LAKE_TABLE_STATES)
 
         val UNKNOWN_KEY_CASES =
             listOf(
@@ -401,6 +454,9 @@ class StrictBodyReadersTest {
 
         val JSON = ObjectMapper()
 
+        /** #792 — a lake question of workspace `w` with ONE row whose members are [row] (without the braces). */
+        fun lakeRows(row: String) = """{"workspace":"w","rows":[{$row}]}"""
+
         val STRING_CASES =
             listOf(
                 StringCase(AUTH_KEYS, "name", """{"name":%s,"kind":"mcp"}"""),
@@ -422,6 +478,12 @@ class StrictBodyReadersTest {
                 // Level 2: an `endpoints` entry is one JSON node, as an entry of the five arms is; a number at its `path`
                 // is the step check's row 8 (`PromotionReceiveStepShapeTest`), not the binder's.
                 StringCase(PUSH, "run_id", """{"source_env":"s","key_fingerprint":"f","workspace":"w","run_id":%s}"""),
+                // #792 — the lake question: a cross-version wire (no unknown-key case), every declared string strict.
+                StringCase(LAKE_TABLE_STATES, "workspace", """{"workspace":%s,"rows":[]}"""),
+                StringCase(LAKE_TABLE_STATES, "rows[0].datasource", lakeRows(""""datasource":%s,"written":{"table":"t"}""")),
+                StringCase(LAKE_TABLE_STATES, "rows[0].written.catalog", lakeRows(""""datasource":"d","written":{"catalog":%s}""")),
+                StringCase(LAKE_TABLE_STATES, "rows[0].written.schema", lakeRows(""""datasource":"d","written":{"schema":%s}""")),
+                StringCase(LAKE_TABLE_STATES, "rows[0].written.table", lakeRows(""""datasource":"d","written":{"table":%s}""")),
             )
     }
 }

@@ -2,6 +2,8 @@ package co.datapipelines.web.pipelines
 
 import co.datapipelines.auth.Permission
 import co.datapipelines.auth.RequiredScope
+import co.datapipelines.pipeline.PipelineErrorCodes
+import co.datapipelines.web.api.ApiException
 import co.datapipelines.web.api.ApiResponse
 import co.datapipelines.web.api.currentPrincipal
 import co.datapipelines.web.requestlimits.StrictRequestBodies
@@ -16,7 +18,7 @@ import org.springframework.web.bind.annotation.RestController
 /**
  * The RECEIVER half of promotion (rest-api.md §18, versioning §10).
  *
- * Two endpoints, and they are the ONLY routes under `/api/v1/promotion/`:
+ * Three endpoints, and they are the ONLY routes under `/api/v1/promotion/`:
  * `PromotionServerKeyFilter` refuses every request on that prefix without a valid pre-shared
  * server key, and reads the key on no other prefix. So the credential's scope (§10.6: "the
  * promotion/import endpoint ONLY … it grants no read access") is a property of the URL space
@@ -36,6 +38,8 @@ import org.springframework.web.bind.annotation.RestController
 class PromotionController(
     private val inventoryService: PromotionInventoryService,
     private val receiveService: PromotionReceiveService,
+    /** #792 — the lake question's service (§18.3). */
+    private val lakeTableStatesService: PromotionLakeTableStatesService,
 ) {
     /**
      * §18.1 — what this deployment already holds in [workspace], plus its datasource names and
@@ -69,4 +73,38 @@ class PromotionController(
         // #333: the strict read. The batch keeps `ignoreUnknown` (a cross-version wire), so only the
         // coercion half applies to it - a number where a string is declared is refused.
         ApiResponse.of(receiveService.apply(StrictRequestBodies.bind<PromotionWire.Batch>(tree), currentPrincipal()))
+
+    /**
+     * §18.3 (#792, promotion-tree-walk R4.5) — the lake question: for the workspace named in the body, the state of each
+     * asked lake table name on THIS deployment (`available`, `absent`, `unresolved`, `not_checked`), in the order asked.
+     * Read-only: a POST because it carries a body. It declares the inventory's permission — the receiver's role holds it
+     * and no other role does — and answers nothing the inventory's key could not learn from a push's 409.
+     *
+     * In this order, before any read: the strict bind (a cross-version wire, `ignoreUnknown`); more than
+     * [PromotionWire.LakeTableStatesRequest.MAX_ROWS] rows; a `null` row (by its index, never its value). Then the
+     * service, with the workspace name TRIMMED here as the inventory route trims its parameter.
+     */
+    @PostMapping("/lake-table-states")
+    @RequiredScope(Permission.PROMOTION_INVENTORY_READ)
+    fun lakeTableStates(
+        @RequestBody tree: JsonNode,
+    ): ApiResponse<PromotionWire.LakeTableStatesAnswer> {
+        val request = StrictRequestBodies.bind<PromotionWire.LakeTableStatesRequest>(tree)
+        if (request.rows.size > PromotionWire.LakeTableStatesRequest.MAX_ROWS) {
+            throw shapeRefusal("rows", "an array of at most ${PromotionWire.LakeTableStatesRequest.MAX_ROWS} rows")
+        }
+        val rows =
+            request.rows.mapIndexed { index, row -> row ?: throw shapeRefusal("rows[$index]", "an object") }
+        return ApiResponse.of(lakeTableStatesService.answer(request.workspace.trim(), rows))
+    }
+
+    /** The strict bind's shape (`wrong_type`, the path, what was expected) for a refusal the binder cannot make. */
+    private fun shapeRefusal(
+        path: String,
+        expected: String,
+    ) = ApiException(
+        PipelineErrorCodes.Execution.INVALID_PARAMETER_TYPE,
+        "'$path' must be $expected.",
+        mapOf("reason" to StrictRequestBodies.REASON_WRONG_TYPE, "path" to path, "expected" to expected),
+    )
 }

@@ -26,8 +26,8 @@ import java.util.UUID
  *
  * ## One press
  * [promote] reads ONE fresh inventory, opens the planning deadline, checks the target's posture (R4.1), computes the
- * rows from the source projection against THAT inventory, plans (R4.2 to R4.4, the pure [PromotionPlanner]), mints the
- * run id, opens the budget and runs the plan one step per push ([PromotionRunner]). A refusal before the run is thrown;
+ * rows from the source projection against THAT inventory, plans (R4.2 to R4.4, the pure [PromotionPlanner]), asks the
+ * target which lake tables of the whole plan it cannot serve (#792, [PromotionLakeTablesQuestion]), mints the run id, opens the budget and runs the plan one step per push ([PromotionRunner]). A refusal before the run is thrown;
  * everything after is a [PromotionRun]. The inventory cache is cleared on every exit.
  *
  * #523 r9: the planning deadline bounds the projection and everything after it up to the complete plan (R11); a step
@@ -51,6 +51,12 @@ class PromotionService(
      * passes it; the `null` default omits the member and exists only for tests that build the service by hand.
      */
     private val lakeReferences: PromotionLakeReferences? = null,
+    /**
+     * #792 §C — the lake question, asked once per press after the plan and before the run id. The bean always passes
+     * it; the `null` default asks nothing and exists only for tests that build the service by hand. Declared before
+     * [runIds], which stays the last parameter (a function type takes a trailing lambda).
+     */
+    private val lakeTablesQuestion: PromotionLakeTablesQuestion? = null,
     private val clock: Clock = Clock.systemUTC(),
     private val runner: PromotionRunner = PromotionRunner(),
     /**
@@ -151,7 +157,7 @@ class PromotionService(
 
     /**
      * One press (§C, in THIS order): the fresh inventory; the planning deadline; R4.1; the projection and the rows; R4.2,
-     * then the plan; the run id, the budget and the run. [actor] and [lensed] are the caller's authority, from the
+     * then the plan; the lake question (#792); the run id, the budget and the run. [actor] and [lensed] are the caller's authority, from the
      * session principal and nowhere else. A refusal before the run is thrown; the run itself is the answer.
      */
     fun promote(
@@ -205,6 +211,7 @@ class PromotionService(
                         deadline = deadline,
                     ),
                 )
+            lakeTablesQuestion?.refuseUnavailable(workspaceId, workspaceName, inventory, plan)
             val runId = runIds()
             log.info(
                 "event=pipeline.promotion.plan_ready run_id={} target={} workspace={} steps={} releases={}",

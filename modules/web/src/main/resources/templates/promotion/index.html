@@ -103,7 +103,7 @@
         <span th:text="${result.refusal.message}"></span></p>
       <th:block th:if="${!#lists.isEmpty(result.refusal.offenders)}">
         <ul data-promotion-offenders>
-          <li th:each="offender : ${result.refusal.offenders}" th:text="${offender}">pipelines acme/daily: not_newer</li>
+          <li th:each="offender, row : ${result.refusal.offenders}" th:with="lakeLine=${result.refusal.lakeLines[row.index]}">[[${offender}]]<th:block th:if="${lakeLine != null}"> <span data-promotion-lake-table th:text="${lakeLine}">lake_main: north.trips (absent)</span></th:block></li>
         </ul>
         <p th:if="${result.refusal.total != null}" class="u-secondary u-text-sm"><span th:text="${result.refusal.total}">2</span> in all.</p>
       </th:block>

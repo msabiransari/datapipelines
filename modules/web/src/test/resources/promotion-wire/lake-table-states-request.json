@@ -1,0 +1,11 @@
+{ "workspace": "acme",
+  "rows": [
+    { "datasource": "lake_main", "written": { "catalog": null,      "schema": "NORTH", "table": "Events" } },
+    { "datasource": "lake_main", "written": { "catalog": "lakecat", "schema": "north", "table": "trips" } },
+    { "datasource": "lake_main", "written": { "catalog": null,      "schema": null,    "table": "orders" } },
+    { "datasource": "lake_file", "written": { "catalog": null,      "schema": null,    "table": "trips" } },
+    { "datasource": "lake_file", "written": { "catalog": "x",       "schema": "north", "table": "events" } },
+    { "datasource": "lake_main", "written": { "catalog": null,      "schema": "information_schema", "table": "tables" } },
+    { "datasource": "pg_ops",    "written": { "catalog": null,      "schema": "public", "table": "users" } },
+    { "datasource": "lake_none", "written": { "catalog": null,      "schema": "north", "table": "events" } },
+    { "datasource": "lake_file", "written": { "catalog": "x",       "schema": null,    "table": "events" } } ] }

@@ -1,6 +1,7 @@
 package co.datapipelines.web.lake
 
 import co.datapipelines.application.lake.LakeDefaultCatalogs
+import co.datapipelines.application.lake.LakeNameStates
 import co.datapipelines.application.lake.LakePromotionCheck
 import co.datapipelines.application.lake.LakeReferenceIndexRepository
 import co.datapipelines.application.lake.LakeReferenceScanService
@@ -47,8 +48,7 @@ class LakeReferenceConfiguration {
      * as that controller does, over the workspace engines); a selector's from the [SelectorProbe] the receive
      * validation renders through. Both render only — no customer datasource is opened.
      *
-     * A site's default catalog (#790) is its datasource's: the registry of record's live, workspace-scoped row — the same
-     * read the admitting lookup makes — and the catalog its URL text names ([DuckDbDefaultCatalog]); no connection.
+     * A site's default catalog (#790) is its datasource's, through the ONE [lakeDefaultCatalogs] provider.
      */
     @Bean
     @Suppress("LongParameterList") // one collaborator per seam the scan reads
@@ -59,7 +59,7 @@ class LakeReferenceConfiguration {
         parameterSets: ParameterSetRepository,
         selectors: SelectorProbe,
         datasources: DatasourceRegistry,
-        datasourcesOfRecord: co.datapipelines.datasources.DatasourceRegistry,
+        defaultCatalogs: LakeDefaultCatalogs,
         registry: LakeTableCatalog,
         extractor: SqlTableReferenceExtractor,
         index: LakeReferenceIndexRepository,
@@ -72,15 +72,35 @@ class LakeReferenceConfiguration {
             parameterSets = parameterSets,
             selectors = selectors,
             datasources = datasources,
-            defaultCatalogs =
-                LakeDefaultCatalogs { name, workspaceId ->
-                    datasourcesOfRecord.getVisibleLive(name, workspaceId)?.jdbcUrl?.let(DuckDbDefaultCatalog::of)
-                },
+            defaultCatalogs = defaultCatalogs,
             registry = registry,
             extractor = extractor,
             index = index,
             org = org,
         )
+
+    /**
+     * A LAKE datasource's default catalog (#790), the ONE provider the scan and the lake question (#792) share: the
+     * registry of record's live, workspace-scoped row — the same read the admitting lookup makes — and the catalog its
+     * URL text names ([DuckDbDefaultCatalog]); no connection.
+     */
+    @Bean
+    fun lakeDefaultCatalogs(datasourcesOfRecord: co.datapipelines.datasources.DatasourceRegistry): LakeDefaultCatalogs =
+        LakeDefaultCatalogs { name, workspaceId ->
+            datasourcesOfRecord.getVisibleLive(name, workspaceId)?.jdbcUrl?.let(DuckDbDefaultCatalog::of)
+        }
+
+    /**
+     * #792 §B — the receiver's answer to the lake question, over the SAME beans the scan resolves with: the contract's
+     * workspace-scoped lookup, the lake registry, the default-catalog provider and the one parse-only extractor.
+     */
+    @Bean
+    fun lakeNameStates(
+        datasources: DatasourceRegistry,
+        registry: LakeTableCatalog,
+        defaultCatalogs: LakeDefaultCatalogs,
+        extractor: SqlTableReferenceExtractor,
+    ): LakeNameStates = LakeNameStates(datasources, registry, defaultCatalogs, extractor)
 
     /** "Row present" today; dp-lake P3 swaps in the lifecycle-aware predicate behind the same port. */
     @Bean

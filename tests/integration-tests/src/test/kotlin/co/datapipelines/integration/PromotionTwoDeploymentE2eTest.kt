@@ -736,6 +736,143 @@ class PromotionTwoDeploymentE2eTest {
     }
 
     /**
+     * #792 (Roles) — the lake question's route admits exactly the inventory's credentials. Each credential goes to BOTH
+     * receiver routes with one fixed `DP-Correlation-Id`: the status and `error.code` are equal, and for a refusal the two
+     * bodies are equal byte for byte. Only the promotion key (the configured secret, or a stored `server` key) answers
+     * 200 — with no cookie and no CSRF token: the prefix is CSRF-exempt because its credential is a header. Every key is
+     * presented for the FIRST time here (Order 51's note on the key cache). The endpoint and dashboard keys carry their
+     * kinds' own roles (`api_caller`, `dashboard_viewer`), seeded as `WorkspaceIsolationIntegrationTest` and
+     * `DashboardKeyE2eTest` seed them; the promoter and the viewer are members of the suite's workspace.
+     */
+    @Test
+    @Order(56)
+    fun `the lake question admits exactly the inventory's credentials - every other credential is the same refusal`() {
+        val stored = seedServerKeyOnUat("lake question receiver")
+        val storedOrdinary = seedServerKeyOnUat("lake question receiver, ordinary header")
+        val mcp = seedKindKeyOnUat("lake question mcp", kind = "mcp", role = "workspace_admin")
+        val endpoint = seedKindKeyOnUat("lake question endpoint", kind = "endpoint", role = "api_caller")
+        val dashboard = seedKindKeyOnUat("lake question dashboard", kind = "dashboard", role = "dashboard_viewer")
+        val revoked = seedServerKeyOnUat("lake question revoked", revoked = true)
+        val expired = seedServerKeyOnUat("lake question expired", expiresAt = "2020-01-01T00:00:00Z")
+        val promoter = seedMemberOnUat(LAKE_PROMOTER_ID, "promoter")
+        val viewer = seedMemberOnUat(LAKE_VIEWER_ID, "viewer")
+        val refusals =
+            listOf(
+                "none" to emptyMap(),
+                "a wrong value" to mapOf(PROMOTION_HEADER to "not-the-key"),
+                "an mcp key" to mapOf(PROMOTION_HEADER to mcp.plaintext),
+                "an endpoint key" to mapOf(PROMOTION_HEADER to endpoint.plaintext),
+                "a dashboard key" to mapOf(PROMOTION_HEADER to dashboard.plaintext),
+                "a revoked server key" to mapOf(PROMOTION_HEADER to revoked.plaintext),
+                "an expired server key" to mapOf(PROMOTION_HEADER to expired.plaintext),
+                "a super admin's session" to mapOf("Cookie" to "${E2eSession.COOKIE}=${adminSession()}"),
+                "a promoter's session" to mapOf("Cookie" to "${E2eSession.COOKIE}=$promoter"),
+                "a viewer's session" to mapOf("Cookie" to "${E2eSession.COOKIE}=$viewer"),
+            )
+
+        val admitted =
+            listOf("the configured secret" to SERVER_KEY, "a stored server key" to stored.plaintext).map { (label, key) ->
+                Triple(label, inventoryAs(mapOf(PROMOTION_HEADER to key)), lakeQuestionAs(mapOf(PROMOTION_HEADER to key)))
+            }
+        val refused = refusals.map { (label, headers) -> Triple(label, inventoryAs(headers), lakeQuestionAs(headers)) }
+        val ordinary = mapOf(API_KEY_HEADER to storedOrdinary.plaintext)
+        val ordinaryInventory = inventoryAs(ordinary)
+        val ordinaryQuestion = lakeQuestionAs(ordinary)
+        println(
+            "event=792.credential_case ordinary_header inventory=${ordinaryInventory.statusCode()} ${ordinaryInventory.body()} " +
+                "question=${ordinaryQuestion.statusCode()} ${ordinaryQuestion.body()}",
+        )
+
+        val checks = mutableListOf<() -> Unit>()
+        admitted.forEach { (label, inventory, question) ->
+            checks += { assertEquals(200, inventory.statusCode(), "$label: the inventory ${inventory.body().take(300)}") }
+            checks += { assertEquals(200, question.statusCode(), "$label: the question ${question.body().take(300)}") }
+            checks += {
+                val rows = mapper.readTree(question.body()).at("/data/rows")
+                assertTrue(rows.size() == 1 && rows[0].path("state").isTextual, "$label: one answered row, $rows")
+            }
+        }
+        val ordinaryCase = Triple("the stored key in the ordinary header", ordinaryInventory, ordinaryQuestion)
+        (refused + ordinaryCase).forEach { (label, inventory, question) ->
+            if (label in refusals.map { it.first }) {
+                checks += { assertEquals(401, inventory.statusCode(), "$label: the inventory") }
+                checks += { assertEquals("auth.promotion.key_invalid", errorCodeOf(inventory), "$label: the inventory's code") }
+            } else {
+                checks += { assertTrue(inventory.statusCode() != 200, "$label opened the inventory") }
+                checks += { assertTrue(question.statusCode() != 200, "$label opened the question") }
+            }
+            checks += { assertEquals(inventory.statusCode(), question.statusCode(), "$label: the two statuses") }
+            checks += { assertEquals(errorCodeOf(inventory), errorCodeOf(question), "$label: the two codes") }
+            checks += { assertEquals(inventory.body(), question.body(), "$label: the two bodies, byte for byte") }
+        }
+        assertAll(*checks.toTypedArray())
+    }
+
+    /** #792 — the inventory with exactly [headers] and the fixed correlation id; nothing else (no cookie jar). */
+    private fun inventoryAs(headers: Map<String, String>): HttpResponse<String> =
+        sendAs(
+            HttpRequest
+                .newBuilder(URI.create("http://localhost:$portUat/api/v1/promotion/inventory?workspace=$WORKSPACE"))
+                .GET(),
+            headers,
+        )
+
+    /** #792 — the lake question, one valid row, with exactly [headers] and the fixed correlation id. */
+    private fun lakeQuestionAs(headers: Map<String, String>): HttpResponse<String> =
+        sendAs(
+            HttpRequest
+                .newBuilder(URI.create("http://localhost:$portUat/api/v1/promotion/lake-table-states"))
+                .header("Content-Type", "application/json")
+                .POST(
+                    HttpRequest.BodyPublishers.ofString(
+                        """{"workspace":"$WORKSPACE","rows":[{"datasource":"$DATASOURCE","written":{"table":"events"}}]}""",
+                    ),
+                ),
+            headers,
+        )
+
+    private fun sendAs(
+        builder: HttpRequest.Builder,
+        headers: Map<String, String>,
+    ): HttpResponse<String> {
+        builder.header("DP-Correlation-Id", LAKE_CORRELATION_ID)
+        headers.forEach { (name, value) -> builder.header(name, value) }
+        return httpClient.send(builder.build(), HttpResponse.BodyHandlers.ofString())
+    }
+
+    /** #792 — a key of [kind] with its own [role] in uat's `api_keys`, its `service` identity first (keys v2 A13). */
+    private fun seedKindKeyOnUat(
+        name: String,
+        kind: String,
+        role: String,
+    ): E2eAuth.SeededKey {
+        val key = E2eAuth.generateKey(name)
+        val identity = UUID.randomUUID().toString()
+        uatJdbc.execute(
+            "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin, kind)" +
+                " VALUES ('$identity', '${key.id}@keys.invalid', '$name', 'key', '${key.id}', TRUE, FALSE, 'service')",
+        )
+        uatJdbc.execute(
+            "INSERT INTO api_keys (id, user_id, created_by, name, key_hash, workspace_id, kind, role)" +
+                " VALUES ('${key.id}', '$identity', '$ADMIN_USER_ID', '$name', '${key.hash}', '$WORKSPACE_ID_TEXT', '$kind', '$role')",
+        )
+        return key
+    }
+
+    /** #792 — a person who is a [role] member of the suite's workspace on uat; their session JWT. */
+    private fun seedMemberOnUat(
+        id: String,
+        role: String,
+    ): String {
+        uatJdbc.execute(
+            "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin)" +
+                " VALUES ('$id', 'e2e-$role-792@datapipelines.test', 'E2E $role', 'test', 'e2e-$role-792', TRUE, FALSE)",
+        )
+        uatJdbc.execute("INSERT INTO workspace_members (workspace_id, user_id, role) VALUES ('$WORKSPACE_ID_TEXT', '$id', '$role')")
+        return E2eSession.jwt(SECRET, id, "e2e-$role-792@datapipelines.test", WORKSPACE)
+    }
+
+    /**
      * #300 — the sender's parameter-set slot, end to end. Since 194d the promotion beans were
      * built WITHOUT the set collaborators (a `= null` default nobody wired), so `promote()`
      * silently sent no sets and the promoter lens's set arm admitted nothing; no test drove a set
@@ -3431,6 +3568,11 @@ class PromotionTwoDeploymentE2eTest {
         private val WORKSPACE_ID: UUID = UUID.fromString(WORKSPACE_ID_TEXT)
         private const val ADMIN_USER_ID = "aaaa0000-0000-0000-0000-0000000000e2"
         private const val WRONG_KIND_USER_ID = "aaaa0000-0000-0000-0000-0000000000e3"
+
+        /** #792's credential case: one fixed correlation id for every request, and its two members. */
+        private const val LAKE_CORRELATION_ID = "7920a1b2-c3d4-4e5f-8a6b-7c8d9e0f1a2b"
+        private const val LAKE_PROMOTER_ID = "aaaa0000-0000-0000-0000-0000000007a1"
+        private const val LAKE_VIEWER_ID = "aaaa0000-0000-0000-0000-0000000007a2"
 
         /** A second workspace on uat — B6's cross-workspace batch target. */
         private const val OTHER_WORKSPACE = "promo-other"

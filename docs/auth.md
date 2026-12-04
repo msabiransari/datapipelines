@@ -1,6 +1,6 @@
 # Auth & Security Specification
 
-**Status:** v3.91 (revised — see Change Log)
+**Status:** v3.92 (revised — see Change Log)
 **Owner:** datapipelines.co core
 **Depends on:** [Type System](type-system.md)
 **Last updated:** 2026-12-04
@@ -1002,7 +1002,7 @@ Since slice (b) there is **one** axis, the ROLE ([§7.5](#75-key-roles), [§11A]
 | `docs.read` | The shipped skill docs — a property of the build. MCP: `docs_list`, `docs_get` | ✓ | ✓ | ✓ | ✓ | ✓ | ✗ | ✗ | ✓ | ✓ | ✓ | ✗ |
 | `promotion.read` | The promotion page (owner rule 13); the promote verb on it renders by `promotion.promote`. REST/UI: `GET /promotion` | ✗ | ✓ | ✓ | ✓ | ✓ | ✗ | ✗ | ✓ | ✓ | ✓ | ✗ |
 | `promotion.promote` | Promote to the higher environment — the sending side (D5). REST/UI: `POST /promotion/promote` | ✗ | ✗ | ✓ | ✓ | ✓ | ✗ | ✗ | ✗ | ✓ | ✓ | ✗ |
-| `promotion.inventory.read` | The RECEIVING side's inventory — the promotion server-key route family only (§7.7). REST/UI: `GET /api/v1/promotion/inventory` | fenced | fenced | fenced | fenced | fenced | ✗ | ✓ | ✗ | ✗ | ✗ | ✗ |
+| `promotion.inventory.read` | The RECEIVING side's inventory, and its answer to the sender's lake question (#792, rest-api §18.3; read-only, a POST because it carries a body) — the promotion server-key route family only (§7.7). REST/UI: `GET /api/v1/promotion/inventory`, `POST /api/v1/promotion/lake-table-states` | fenced | fenced | fenced | fenced | fenced | ✗ | ✓ | ✗ | ✗ | ✗ | ✗ |
 | `promotion.push` | The RECEIVING side's push — the promotion server-key route family only (§7.7). REST/UI: `POST /api/v1/promotion/push` | fenced | fenced | fenced | fenced | fenced | ✗ | ✓ | ✗ | ✗ | ✗ | ✗ |
 | `mcp_key.own` | See the keys YOU created and read one's sealed copy (once, #213 — the V37-migrated login keys); the Keys page and the key settings page (keys v2 A15: the login mint is retired, creation is `mcp_key.create`). REST/UI: `GET /api/v1/auth/api-keys`, `GET /api-keys`, `GET /partials/mcp-key/secret`, `GET /settings/api-keys` | ✓ | ✓ | ✓ | ✓ | ✓ | ✗ | ✗ | ✓ | ✓ | ✓ | ✗ |
 | `mcp_key.create` | Create an `mcp` key — a robot member with the role the SUBSET RULE allows the creator (keys v2 A13/A14); the Keys page dialog and REST, one creation path for every kind (A15). REST/UI: `POST /api/v1/auth/api-keys`, `POST /partials/api-keys` | ✗ | ✓ | ✓ | ✓ | ✓ | ✗ | ✗ | ✓ | ✓ | ✓ | ✗ |
@@ -1996,6 +1996,7 @@ All auth tables accessed via `JdbcTemplate` + `RowMapper`. No JPA. See [Metadata
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-04 | v3.92 | 792 (#792, the lake question inside Promote) | **§7.6, the `promotion.inventory.read` row:** its Surfaces cell names a second route, `POST /api/v1/promotion/lake-table-states` (rest-api §18.3) — the receiver's answer to which lake table names it can serve for a workspace. The same permission, the same server-key-only credential and the same role cells as the inventory: no role, permission or member surface is added. |
 | 2026-12-04 | v3.91 | promotion-tree-walk, APIs as rows | **§11A.1, the lens clause:** an API is visible to a promoter by its own row (R2a at level 2: matched by route, whatever it pins; its RELEASED versions only; a legacy row never), no longer iff its pipeline is. **§7.6:** the `endpoint.read` row's description gains the same promoter sentence. No cell, route or tool of §7.6 or §7.7 changes. |
 | 2026-12-02 | v3.90 | 523 (#523, promotion walks the tree) | **§11A.1** the lens clause is R2a for the five families — current version released AND a released version newer than the newest one the target stores, matched by identity, each family by its own row; a pinned release hidden by the lens travels as a step of its own. **§7.6** the `visualization.read` and `dashboard.read` rows' lens sentences say the same (no cell changes). |
 | 2026-12-02 | v3.89 | 1153 (#1153, promotion keys leave the wire) | **§7.7:** a promotion carries no key name, binding or grant (promotion-tree-walk D5): who may call an API is decided on each server. A promoted GET API is callable on arrival by the keys the receiver's own tree bindings give its path; a promoted method route by nobody until the receiver grants it. No row of §7.6 or of §7.7's tables changes. |
