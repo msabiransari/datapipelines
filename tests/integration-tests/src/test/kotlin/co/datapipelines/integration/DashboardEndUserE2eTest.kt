@@ -88,17 +88,20 @@ class DashboardEndUserE2eTest {
     @Order(2)
     fun `who may send it - every caller of both routes, with the header and without it`() {
         var compared = 0
+        val wrong = mutableListOf<String>()
         callers().forEach { caller ->
             ROUTES.forEach { route ->
                 val withHeader = answer(caller, route, listOf("alice"))
                 val without = answer(caller, route, emptyList())
-                withClue("${caller.name} $route with the header") { withHeader shouldBe caller.withHeader }
-                withClue("${caller.name} $route without the header") { without shouldBe caller.withoutHeader }
+                if (withHeader != caller.withHeader) wrong += "${caller.name} $route with the header: <${caller.withHeader}> but was <$withHeader>"
+                if (without != caller.withoutHeader) wrong += "${caller.name} $route without the header: <${caller.withoutHeader}> but was <$without>"
                 compared += 2
             }
         }
         // Non-vacuity: nine callers × two routes × with and without.
         compared shouldBe 36
+        // Every disagreement at once, so a regression names each caller it reaches.
+        withClue(wrong.joinToString("\n")) { wrong shouldBe emptyList<String>() }
     }
 
     @Test
@@ -133,15 +136,16 @@ class DashboardEndUserE2eTest {
     fun `missing - a dashboard that reads the end user refuses both routes before anything is evaluated or started`() {
         val executions = count("SELECT COUNT(*) FROM pipeline_executions")
         val refreshes = count("SELECT COUNT(*) FROM dashboard_refreshes WHERE dashboard_id = '$MINE_BOARD'")
-        ROUTES.forEach { route ->
-            val refused = send(route, MINE_BOARD, keyed(), emptyList())
-            withClue("$route: ${refused.asString().take(EXCERPT)}") {
-                refused.statusCode shouldBe 400
-                refused.jsonPath().getString("error.code") shouldBe MISSING
-                refused.jsonPath().getString("error.message") shouldBe MISSING_SENTENCE
-                refused.jsonPath().getString("error.user_message") shouldBe MISSING_SENTENCE
+        // Both routes are judged before either is asserted, so a regression names every route it reaches.
+        val expected = "400 $MISSING | $MISSING_SENTENCE | $MISSING_SENTENCE"
+        val wrong =
+            ROUTES.mapNotNull { route ->
+                val refused = send(route, MINE_BOARD, keyed(), emptyList())
+                val field = { path: String -> runCatching { refused.jsonPath().getString(path) }.getOrNull() }
+                val seen = "${refused.statusCode} ${field("error.code")} | ${field("error.message")} | ${field("error.user_message")}"
+                if (seen == expected) null else "$route: <$expected> but was <$seen> ${refused.asString().take(EXCERPT)}"
             }
-        }
+        withClue(wrong.joinToString("\n")) { wrong shouldBe emptyList<String>() }
         count("SELECT COUNT(*) FROM pipeline_executions") shouldBe executions
         count("SELECT COUNT(*) FROM dashboard_refreshes WHERE dashboard_id = '$MINE_BOARD'") shouldBe refreshes
     }
