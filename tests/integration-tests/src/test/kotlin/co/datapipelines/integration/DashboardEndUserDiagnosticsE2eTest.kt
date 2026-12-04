@@ -224,12 +224,13 @@ class DashboardEndUserDiagnosticsE2eTest {
         cache: CacheSweep,
         allowed: Set<String>,
     ): List<String> =
-        cache.hits.filterNot { hit ->
-            val key = hit.substringBefore(" ")
-            val replayLog = key.removePrefix(REPLAY_PREFIX).takeIf { key.startsWith(REPLAY_PREFIX) && hit.endsWith("(list)") }
-            replayLog in allowed &&
-                redisList(key).none { element -> withoutStartedInputs(mapper.readTree(element)).toString().contains(marker) }
-        }.map { "cache key $it" }
+        cache.hits
+            .filterNot { hit ->
+                val key = hit.substringBefore(" ")
+                val replayLog = key.removePrefix(REPLAY_PREFIX).takeIf { key.startsWith(REPLAY_PREFIX) && hit.endsWith("(list)") }
+                replayLog in allowed &&
+                    redisList(key).none { element -> withoutStartedInputs(mapper.readTree(element)).toString().contains(marker) }
+            }.map { "cache key $it" }
 
     /** §10.2's read beside its `parameters`, and §10.3A's durable events beside the start event's inputs, as a member. */
     private fun readLeaks(
@@ -256,10 +257,15 @@ class DashboardEndUserDiagnosticsE2eTest {
      */
     private fun withoutStartedInputs(node: JsonNode): JsonNode {
         val copy = node.deepCopy<JsonNode>()
+
         fun strip(current: JsonNode) {
             if (current is ObjectNode && current.properties().any { it.value.isTextual && it.value.asText() == STARTED }) {
                 current.remove("parameters")
-                current.properties().map { it.value }.filterIsInstance<ObjectNode>().forEach { it.remove("parameters") }
+                current
+                    .properties()
+                    .map { it.value }
+                    .filterIsInstance<ObjectNode>()
+                    .forEach { it.remove("parameters") }
             }
             current.forEach(::strip)
         }
@@ -293,25 +299,31 @@ class DashboardEndUserDiagnosticsE2eTest {
         val hits = mutableMapOf<String, Long>()
         var rowsRead = 0L
         columns.forEach { (table, names) ->
-            val counts =
-                names.joinToString(", ") { name ->
-                    "COUNT(*) FILTER (WHERE strpos(CAST(${quote(name)} AS text), '$marker') > 0)"
-                }
-            val counted =
-                DriverManager.getConnection(postgres.jdbcUrl, postgres.username, postgres.password).use { connection ->
-                    connection.createStatement().use { statement ->
-                        statement.executeQuery("SELECT COUNT(*), $counts FROM ${quote(table.first)}.${quote(table.second)}").use { rs ->
-                            rs.next()
-                            (1..names.size + 1).map { rs.getLong(it) }
-                        }
-                    }
-                }
+            val counted = countMarker(marker, table, names)
             rowsRead += counted.first()
             names.forEachIndexed { i, name ->
                 if (counted[i + 1] > 0) hits["${table.first}.${table.second}.$name"] = counted[i + 1]
             }
         }
         return DatabaseSweep(columns.size, columns.values.sumOf { it.size }, rowsRead, hits)
+    }
+
+    /** One table's row count, then, per column in [names] order, the rows whose text holds [marker]. */
+    private fun countMarker(
+        marker: String,
+        table: Pair<String, String>,
+        names: List<String>,
+    ): List<Long> {
+        val counts = names.joinToString(", ") { name -> "COUNT(*) FILTER (WHERE strpos(CAST(${quote(name)} AS text), '$marker') > 0)" }
+        val sql = "SELECT COUNT(*), $counts FROM ${quote(table.first)}.${quote(table.second)}"
+        return DriverManager.getConnection(postgres.jdbcUrl, postgres.username, postgres.password).use { connection ->
+            connection.createStatement().use { statement ->
+                statement.executeQuery(sql).use { rs ->
+                    rs.next()
+                    (1..names.size + 1).map { rs.getLong(it) }
+                }
+            }
+        }
     }
 
     private data class CacheSweep(
@@ -339,7 +351,11 @@ class DashboardEndUserDiagnosticsE2eTest {
     ) {
         fun whoCells(): List<String> =
             frames.filter { it.first == "visualization_data" }.flatMap { (_, raw) ->
-                ObjectMapper().readTree(raw).path("bindings").path("cells.who").map(JsonNode::asText)
+                ObjectMapper()
+                    .readTree(raw)
+                    .path("bindings")
+                    .path("cells.who")
+                    .map(JsonNode::asText)
             }
     }
 
@@ -494,7 +510,7 @@ class DashboardEndUserDiagnosticsE2eTest {
     ) {
         val node =
             when (shape) {
-                is Shape.Query ->
+                is Shape.Query -> {
                     mapOf(
                         "id" to "read",
                         "description" to "one row",
@@ -504,7 +520,9 @@ class DashboardEndUserDiagnosticsE2eTest {
                         "output" to mapOf("target" to "caller"),
                         "depends_on" to emptyList<String>(),
                     )
-                is Shape.Parent ->
+                }
+
+                is Shape.Parent -> {
                     mapOf(
                         "id" to "child",
                         "description" to "the child's rows",
@@ -514,6 +532,7 @@ class DashboardEndUserDiagnosticsE2eTest {
                         "output" to mapOf("target" to "caller"),
                         "depends_on" to emptyList<String>(),
                     )
+                }
             }
         val body =
             mapOf(
