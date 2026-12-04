@@ -1,6 +1,6 @@
 # REST API + SSE Specification
 
-**Status:** v2.136 (frozen contract — additive-only changes after this point; see the 2026-09-20, 2026-09-24, 2026-09-26 (v2.36, v2.37), 2026-11-11 (v2.112, v2.116), 2026-11-12 (v2.120) and 2026-11-15 (v2.122, v2.123) rows for the deliberate breaks)
+**Status:** v2.137 (frozen contract — additive-only changes after this point; see the 2026-09-20, 2026-09-24, 2026-09-26 (v2.36, v2.37), 2026-11-11 (v2.112, v2.116), 2026-11-12 (v2.120) and 2026-11-15 (v2.122, v2.123) rows for the deliberate breaks)
 **Owner:** datapipelines.co core
 **Depends on:** [Type System spec](type-system.md), [Pipeline Contract spec](pipeline-contract.md), [Auth spec](auth.md)
 **Last updated:** 2026-11-23
@@ -2644,8 +2644,9 @@ The same operations exist as MCP tools ([MCP Server §6.2](mcp-server.md#62-tool
 
 **Allow namespace writes (#1111).** On the GET node shape (`method` omitted or `GET`) the binding body takes an
 optional **`allow`** — a strict JSON boolean, the "allow namespace writes" opt-in of
-[Auth §7.7](auth.md#77-key-kinds-and-published-endpoint-bindings). It is a REST-only, one-time setup step for
-a development deployment; no MCP tool and no Keys-page control writes it.
+[Auth §7.7](auth.md#77-key-kinds-and-published-endpoint-bindings). It is a one-time setup step for a
+development deployment, made here or with the Keys page's **Allow namespace writes** box (#1137), which sets and
+clears the same marker through the same service, refusals and audit event; no MCP tool writes it.
 
 | `allow` | Effect | Refusals (nothing written) |
 |---|---|---|
@@ -2694,7 +2695,11 @@ checkbox per published mutation ROUTE (`POST /lending/v1/applications`): ticking
 method on exactly that route; un-ticking it unbinds exactly that method. A save changes only the routes the
 form showed (a route published after the page was drawn is never unbound by a save that did not offer it), a
 `GET` node never grants a mutation route, and a hand-crafted grant value naming `GET`, an unknown method or no
-path is `400 endpoint.method_invalid` with nothing written. A write-only key holds grants and no node.
+path is `400 endpoint.method_invalid` with nothing written. A write-only key holds grants and no node. Since #1137
+each `GET` node also carries an **Allow namespace writes** box — §19.5's `allow` on that node, written only when the
+box was offered and changed; a save is one transaction, so a refusal (`409 endpoint.authoring_disabled`,
+`403 endpoint.key_kind_refused`, `400 endpoint.path_invalid`) leaves every binding, grant and marker as it was
+([Auth §7.7](auth.md#77-key-kinds-and-published-endpoint-bindings)).
 
 **Rollout, in order.** (1) Upgrade every deployment that will hold the route — a receiver must advertise
 `endpoint_capabilities` before a sender will promote a method route to it (§18.1); (2) set
@@ -3484,6 +3489,7 @@ A workspace administrator's temporary, private capture of what a published `POST
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-04 | v2.137 | 1137 (#1137, namespace writes on the Keys page) | **Additive.** §19.5: the "allow namespace writes" marker is no longer REST-only — the Keys page's box sets and clears it through the same service, refusals and audit event. §19.5a "Grants on the Keys page": the box per `GET` node, written only when offered and changed, the save one transaction. No route, permission, body field or status added. |
 | 2026-11-23 | v2.136 | 1111 (#1111, authoring namespace key) | **Additive.** §19.5: the binding body's optional strict boolean `allow` ("allow namespace writes") on the GET node shape — `true` creates or marks the key's GET binding (authoring deployments only; `409 endpoint.authoring_disabled`, `403 endpoint.key_kind_refused` `managed_key`, `400 endpoint.path_invalid`), `false` clears it and creates nothing at an absent node, omitted keeps the ordinary bind; explicit null, a non-boolean or `allow` beside a mutation method is `400 pipeline.execution.invalid_parameter_type` (`wrong_type` / `allow_with_method`); the explicit forms answer `allow` and `bound`. By-name binding resolves the caller's keys of the ACTIVE workspace only. §19.3 / §19.3a / §19.6: a mutation is visible, replayable and pollable under the union of the exact grant and a namespace opt-in that decides the path while authoring is on. No route, permission or status added. |
 | 2026-11-22 | v2.135 | 1043 (#1043) | **Additive.** New **§26 Runtime capture of published mutations**: `GET`/`POST /api/v1/endpoints/{id}/captures`, `POST …/captures/{captureId}/stop` and `GET /api/v1/executions/{id}/capture`, session-only (`execution.capture.manage` / `execution.capture.read`; every key refused), `Cache-Control: no-store`, the admission-time decision and its retry/replay reuse, the byte budget and omission markers, `capture_status` (`recording` / `complete` / `incomplete`) and the four `execution.capture.*` refusals. A published mutation's ordinary history keeps no node value (§19.3a's run) — status, codes, timing, counts and keys only. |
 | 2026-11-22 | v2.134 | 1040 (#1040) | **Additive.** §18.1's inventory gains `endpoint_capabilities` (methods, `exact_pin`, `request_body_modes`, `method_grants`); a receiver that predates it answers none and the sender refuses a method route before building the batch. §18.2's `endpoints` arm documents the method entry (`method`, `pipeline_version`, `pipeline_body_hash`, `request_body`, `grants`; `bindings` empty) imported on the EXACT pipeline version — absent route → v1 RELEASED, same pin → unchanged, another pin → a new RELEASED current version — and its refusals (`pipeline.import.version_conflict`, `endpoint.pipeline_version.not_found` / `.not_eligible`, `endpoint.promotion.key_missing`, `endpoint.promotion.method_unsupported`). §19.5's promotion paragraph replaces #1037's "only GET routes travel". New §19.5a: the authoring surface (`request_body` on every management read, REST and MCP; the version page and draft dialog; the Keys page's exact method grants), rollout, recovery, limits, repeat semantics and `DELETE` content under RFC 9110 §9.3.5 (supported: the application's own listener; no proxy promised). No route, permission or status added. |

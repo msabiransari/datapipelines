@@ -86,6 +86,8 @@ class ApiKeysPageRenderTest {
         expiresAbsolute: String? = null,
         isRevoked: Boolean = false,
         isExpired: Boolean = false,
+        associationNodes: List<ApiKeyForm.AssociationNode> = emptyList(),
+        namespaceWritePaths: List<String> = emptyList(),
     ) = ApiKeyRows.Row(
         id = "dpk_A7QxKF2MPLQR",
         name = name,
@@ -103,6 +105,8 @@ class ApiKeysPageRenderTest {
         expiresAbsolute = expiresAbsolute,
         isRevoked = isRevoked,
         isExpired = isExpired,
+        associationNodes = associationNodes,
+        namespaceWritePaths = namespaceWritePaths,
     )
 
     @Test
@@ -138,6 +142,72 @@ class ApiKeysPageRenderTest {
         html shouldContain "data-verb=\"key-revoke\""
         html shouldContain "hx-post=\"/partials/api-keys/dpk_A7QxKF2MPLQR/bindings\""
     }
+
+    /**
+     * #1137 — the editor shows each GET node's direct namespace-writes marker as stored, and a parent whose last child
+     * was unpublished (the picker no longer offers it) stays visible with its marker, so it can be cleared or removed.
+     */
+    @Test
+    fun `the editor draws the stored marker, keeps a parent visible after its last child is unpublished, and explains once`() {
+        // The workspace publishes nothing any more: the picker is the root alone, and /school/v1 is the key's own.
+        val nodes =
+            ApiKeyForm.associationNodes(
+                ApiKeyForm.bindingNodes(emptyList()),
+                listOf(binding("/school/v1", marked = true)),
+                // The service's answer: the root may always be enabled; the emptied parent may not (but its marker clears).
+                mapOf("/school/v1" to co.datapipelines.application.endpoints.EndpointKeyService.NamespaceWritesBlock.NO_PUBLISHED_ROUTE),
+            )
+        val html =
+            render {
+                setVariable(
+                    "keys",
+                    listOf(row(boundPaths = listOf("/school/v1"), associationNodes = nodes, namespaceWritePaths = listOf("/school/v1"))),
+                )
+            }
+        val doc = org.jsoup.Jsoup.parse(html)
+
+        doc.select("form.app-assoc-form input[name=bindingsOffered]").eachAttr("value") shouldBe listOf("/", "/school/v1")
+        doc.select("form.app-assoc-form input[name=bindings][checked]").eachAttr("value") shouldBe listOf("/school/v1")
+        doc.select("input[name=namespaceWrites][checked]").eachAttr("value") shouldBe listOf("/school/v1")
+        doc.select("input[name=namespaceWritesOffered]").eachAttr("value") shouldBe listOf("/", "/school/v1")
+        doc.select("input[name=namespaceWrites][disabled]").size shouldBe 0
+        doc.select("form.app-assoc-form").text() shouldContain "No published route lies under this path"
+        doc.select("form.app-assoc-form").text() shouldContain "(no published route)"
+        doc.select("form.app-assoc-form").text() shouldContain "including routes published later"
+        html.split("including routes published later").size shouldBe 2
+        doc.select("[data-namespace-writes]").eachText() shouldBe listOf("writes /school/v1/**")
+        // The boxes are keyboard controls with a visible name, described by the path they act on.
+        val box = doc.selectFirst("input[name=namespaceWrites][value=/school/v1]")!!
+        box.attr("type") shouldBe "checkbox"
+        box.parent()!!.tagName() shouldBe "label"
+        box.parent()!!.text() shouldBe "Allow namespace writes"
+        box
+            .attr("aria-describedby")
+            .split(' ')
+            .map { doc.getElementById(it)!!.text() }
+            .first() shouldBe "/school/v1/**"
+        box.attr("aria-describedby").split(' ').size shouldBe 2
+    }
+
+    @Test
+    fun `a key whose editor the page did not build draws no namespace-writes box`() {
+        val html = render { setVariable("keys", listOf(row(boundPaths = listOf("/nyc")))) }
+
+        html shouldNotContain "name=\"namespaceWrites\""
+        html shouldNotContain "name=\"namespaceWritesOffered\""
+    }
+
+    private fun binding(
+        path: String,
+        marked: Boolean,
+    ) = co.datapipelines.application.endpoints.EndpointKeyBinding(
+        pathPrefix = path,
+        apiKeyId = "dpk_A7QxKF2MPLQR",
+        workspaceId = java.util.UUID.randomUUID(),
+        createdBy = java.util.UUID.randomUUID(),
+        createdAt = java.time.Instant.parse("2026-09-05T09:00:00Z"),
+        allowNamespaceWrites = marked,
+    )
 
     @Test
     fun `the root association reads star-star, never double-slash-star-star`() {

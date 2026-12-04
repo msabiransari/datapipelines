@@ -1,5 +1,8 @@
 package co.datapipelines.web.ui
 
+import co.datapipelines.application.endpoints.EndpointKeyBinding
+import co.datapipelines.application.endpoints.EndpointKeyService.AssociationChanges
+import co.datapipelines.application.endpoints.EndpointKeyService.NamespaceWritesBlock
 import co.datapipelines.application.endpoints.EndpointMethod
 import co.datapipelines.auth.ApiKeyExpiryInvalidException
 import co.datapipelines.auth.ApiKeyKind
@@ -146,6 +149,146 @@ object ApiKeyForm {
         }
         return listOf(ROOT) + nodes
     }
+
+    /**
+     * One GET node of a key's association editor (#1137): the union of the picker's [bindingNodes] and the key's own
+     * GET bindings, so a node the key is bound at stays editable after its last route is gone (the retained parent,
+     * owner ruling). [block] is why the namespace-writes box may not be ticked here (null: it may); a stored marker is
+     * always clearable, so its box stays editable whatever [block] says.
+     */
+    data class AssociationNode(
+        val path: String,
+        val bound: Boolean,
+        val marked: Boolean,
+        /** Bound, but no published route lies at or below it any more — the picker alone would not offer it. */
+        val retained: Boolean,
+        val block: NamespaceWritesBlock?,
+    ) {
+        /** The picker's spelling: the root reads as the whole-tree wildcard. */
+        val label: String get() = if (path == ROOT) "/** (everything)" else "$path/**"
+
+        /** The box posts (`namespaceWritesOffered`) only when the save may change it: a stored marker, or an allowed one. */
+        val markerEditable: Boolean get() = marked || block == null
+
+        /** The node's own explanation; the key-wide ones (authoring off, managed key) are [editorNote]'s, said once. */
+        val markerNote: String?
+            get() =
+                when {
+                    block == null -> null
+                    marked && block == NamespaceWritesBlock.AUTHORING_DISABLED -> "Suspended while authoring is off. You can clear it."
+                    marked -> "No published route lies under this path, so it admits nothing now. You can clear it."
+                    block == NamespaceWritesBlock.NO_PUBLISHED_ROUTE -> "Publish a route at or below this path to allow this."
+                    else -> null
+                }
+    }
+
+    /**
+     * The key's editor nodes (#1137): [pickerNodes] (root first, then sorted) plus every GET path the key is bound at
+     * that the picker no longer offers, each with its stored marker and [blocks]' answer. Mutation grants are not
+     * nodes — they keep their own route checkboxes ([methodRoutes]).
+     */
+    fun associationNodes(
+        pickerNodes: List<String>,
+        current: List<EndpointKeyBinding>,
+        blocks: Map<String, NamespaceWritesBlock>,
+    ): List<AssociationNode> {
+        val get = current.filter { it.method == EndpointMethod.GET }.associateBy { it.pathPrefix }
+        val offered = pickerNodes.toSet()
+        val paths = (listOf(ROOT) + (offered + get.keys - ROOT).sorted()).filter { it in offered || it in get }
+        return paths.map { path ->
+            AssociationNode(
+                path = path,
+                bound = path in get,
+                marked = get[path]?.allowNamespaceWrites ?: false,
+                retained = path !in offered,
+                block = blocks[path],
+            )
+        }
+    }
+
+    /** Why no box of this key's editor may be ticked — said once per key; null when the nodes decide one by one. */
+    fun editorNote(nodes: List<AssociationNode>): String? =
+        when {
+            nodes.any { it.block == NamespaceWritesBlock.AUTHORING_DISABLED } -> {
+                "Namespace writes cannot be allowed on this deployment: authoring is disabled here. A stored one is " +
+                    "suspended and can still be cleared."
+            }
+
+            nodes.any { it.block == NamespaceWritesBlock.MANAGED_KEY } -> {
+                "This key is managed by the deployment (the demo's public read key) and is never allowed namespace writes."
+            }
+
+            else -> {
+                null
+            }
+        }
+
+    /**
+     * What one association form posted (#1137), as parsed values. [offered] is every GET node the form rendered
+     * (`bindingsOffered`) — null for a form drawn before #1137, which offered no such field; [markersOffered] the nodes
+     * whose namespace-writes box was editable, [markers] the ticked ones; [grantsOffered] and [grants] #1040's routes.
+     */
+    data class AssociationForm(
+        val selected: Set<String>,
+        val offered: Set<String>?,
+        val markersOffered: Set<String> = emptySet(),
+        val markers: Set<String> = emptySet(),
+        val grants: Set<Pair<EndpointMethod, String>> = emptySet(),
+        val grantsOffered: Set<Pair<EndpointMethod, String>> = emptySet(),
+    )
+
+    /**
+     * One save of [form] against the key's [current] rows, as the writes it needs (#1137; the form table of the brief):
+     *
+     * - GET changes are made only within the OFFERED nodes — the posted `bindingsOffered` cut to what this server would
+     *   render (the picker's [pickerNodes] plus the key's own GET paths), or, for a form drawn before #1137, the picker
+     *   alone. A node bound but not offered — a retained parent an older form never showed — is never unbound.
+     * - An offered, bound, unticked node is REMOVED, whatever its marker box says; its marker goes with its row.
+     * - A marker is set or cleared only where the form offered an editable box and the stored state differs: an
+     *   unchanged marker writes nothing, and a node with no editable box keeps what is stored.
+     * - A ticked marker outside the editable set, or on a node neither bound nor ticked, is refused
+     *   `400 endpoint.path_invalid` before anything is written. Whether a marker may be SET is the service's check.
+     * - Exact grants follow #1040: the delta over the OFFERED routes only.
+     */
+    fun planAssociations(
+        form: AssociationForm,
+        pickerNodes: Collection<String>,
+        current: List<EndpointKeyBinding>,
+    ): AssociationChanges {
+        val get = current.filter { it.method == EndpointMethod.GET }
+        val bound = get.map { it.pathPrefix }.toSet()
+        val marked = get.filter { it.allowNamespaceWrites }.map { it.pathPrefix }.toSet()
+        val offered = form.offered?.let { it intersect (pickerNodes.toSet() + bound) } ?: pickerNodes.toSet()
+        val selected = form.selected intersect offered
+        val removed = (bound intersect offered) - selected
+        val markersOffered = (form.markersOffered intersect offered) - removed
+        val markers = form.markers - removed
+        markers.firstOrNull { it !in markersOffered || it !in selected }?.let { throw markerOutsideForm(it) }
+        val wantedGrants = form.grants intersect form.grantsOffered
+        val currentGrants =
+            current
+                .filter { it.method.isMutation }
+                .map { it.method to it.pathPrefix }
+                .filter { it in form.grantsOffered }
+                .toSet()
+        return AssociationChanges(
+            bindGet = selected - bound,
+            markOn = markers - marked,
+            markOff = (markersOffered - markers) intersect marked,
+            unbindGet = removed,
+            grantAdd = wantedGrants - currentGrants,
+            grantRemove = currentGrants - wantedGrants,
+        )
+    }
+
+    private fun markerOutsideForm(path: String) =
+        DatapipelinesException(
+            code = PipelineErrorCodes.Endpoint.PATH_INVALID,
+            message =
+                "Namespace writes can be allowed only on an association this form offered and keeps: tick the path " +
+                    "itself as well, or reload the page.",
+            details = mapOf("path_prefix" to path.take(MAX_ECHOED_GRANT_CHARS)),
+        )
 
     /**
      * #1040 — the method-grant picker's routes: every published POST, PUT or DELETE route of the workspace as

@@ -112,6 +112,22 @@
       if (!t) return;
       if (t.name === "kind" && t.closest && t.closest("#createKeyForm")) keyKindChanged();
       else if (t.id === "key-expiry") keyExpiryChanged();
+      else if (t.name === "namespaceWrites" && t.checked && t.closest) {
+        // #1137: namespace writes ride the node's GET association — ticking the box ticks the node
+        // too, so the save binds and marks it together (the server refuses a marker on a node that
+        // is neither bound nor ticked).
+        var node = t.closest(".app-assoc-node");
+        var get = node && node.querySelector("input[name=bindings]");
+        if (get) get.checked = true;
+      }
+    });
+    // #1137: a refused save is a toast (UiExceptionHandler), and htmx swaps nothing into the
+    // table — so the form would keep showing the unsaved ticks as if they were stored. Reset it to
+    // the state the server rendered (each box's `checked` attribute is the persisted state).
+    document.body.addEventListener("htmx:responseError", function (evt) {
+      var elt = evt.detail && evt.detail.elt;
+      var form = elt && elt.closest && elt.closest(".app-assoc-form");
+      if (form) form.reset();
     });
   }
 })();

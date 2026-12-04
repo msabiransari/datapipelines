@@ -1,5 +1,6 @@
 package co.datapipelines.web.ui
 
+import co.datapipelines.application.endpoints.EndpointKeyService.NamespaceWritesBlock
 import co.datapipelines.auth.ApiKeyExpiryInvalidException
 import co.datapipelines.auth.ApiKeyKind
 import co.datapipelines.auth.KeyRole
@@ -9,6 +10,7 @@ import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.assertions.withClue
 import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldContain
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertAll
 import java.time.Instant
@@ -171,6 +173,107 @@ class ApiKeyFormTest {
         // legal as a binding though never as an endpoint.
         ApiKeyForm.bindingNodes(emptyList()) shouldBe listOf("/")
     }
+
+    // ------------------------------------------------------------------ #1137 namespace writes
+
+    @Test
+    fun `editor nodes are the picker's plus the key's retained GET paths, root first, each with its stored marker`() {
+        val nodes =
+            ApiKeyForm.associationNodes(
+                listOf("/", "/nyc", "/nyc/v1"),
+                listOf(
+                    getBinding("/school/v1", marked = true),
+                    getBinding("/nyc"),
+                    co.datapipelines.application.endpoints.EndpointKeyBinding(
+                        "/nyc/v1/pay",
+                        "dpk_1",
+                        workspace,
+                        workspace,
+                        now,
+                        co.datapipelines.application.endpoints.EndpointMethod.POST,
+                        workspace,
+                    ),
+                ),
+                mapOf("/school/v1" to NamespaceWritesBlock.NO_PUBLISHED_ROUTE),
+            )
+
+        nodes.map { listOf(it.path, it.bound, it.marked, it.retained, it.markerEditable) } shouldBe
+            listOf(
+                listOf("/", false, false, false, true),
+                listOf("/nyc", true, false, false, true),
+                listOf("/nyc/v1", false, false, false, true),
+                // A mutation grant is never a node; the retained parent is, its marker editable because it is stored.
+                listOf("/school/v1", true, true, true, true),
+            )
+        nodes.last().markerNote shouldBe "No published route lies under this path, so it admits nothing now. You can clear it."
+    }
+
+    @Test
+    fun `each block explains itself - per node for an empty parent, once per key for authoring off or a managed key`() {
+        fun node(
+            block: NamespaceWritesBlock?,
+            marked: Boolean = false,
+        ) = ApiKeyForm.AssociationNode("/x", bound = true, marked = marked, retained = false, block = block)
+
+        assertAll(
+            { node(null).markerEditable shouldBe true },
+            { node(NamespaceWritesBlock.NO_PUBLISHED_ROUTE).markerEditable shouldBe false },
+            { node(NamespaceWritesBlock.NO_PUBLISHED_ROUTE).markerNote shouldBe "Publish a route at or below this path to allow this." },
+            { node(NamespaceWritesBlock.AUTHORING_DISABLED).markerNote shouldBe null },
+            { node(NamespaceWritesBlock.AUTHORING_DISABLED, marked = true).markerEditable shouldBe true },
+            {
+                node(NamespaceWritesBlock.AUTHORING_DISABLED, marked = true).markerNote shouldBe
+                    "Suspended while authoring is off. You can clear it."
+            },
+            { ApiKeyForm.editorNote(listOf(node(null))) shouldBe null },
+            { ApiKeyForm.editorNote(listOf(node(NamespaceWritesBlock.AUTHORING_DISABLED)))!! shouldContain "authoring is disabled" },
+            { ApiKeyForm.editorNote(listOf(node(NamespaceWritesBlock.MANAGED_KEY)))!! shouldContain "managed by the deployment" },
+        )
+    }
+
+    @Test
+    fun `a pre-1137 form changes GET nodes only within the picker and writes no marker`() {
+        val changes =
+            ApiKeyForm.planAssociations(
+                ApiKeyForm.AssociationForm(selected = setOf("/nyc", "/lending", "/forged"), offered = null),
+                listOf("/", "/nyc", "/lending"),
+                listOf(getBinding("/old", marked = true), getBinding("/")),
+            )
+
+        changes shouldBe
+            co.datapipelines.application.endpoints.EndpointKeyService.AssociationChanges(
+                bindGet = setOf("/nyc", "/lending"),
+                unbindGet = setOf("/"),
+            )
+    }
+
+    @Test
+    fun `a posted bindingsOffered is cut to what this server would render`() {
+        // "/elsewhere" is neither a picker node nor bound: a forged offer, so neither added nor a reason to refuse.
+        val changes =
+            ApiKeyForm.planAssociations(
+                ApiKeyForm.AssociationForm(selected = setOf("/elsewhere"), offered = setOf("/", "/old", "/elsewhere")),
+                listOf("/"),
+                listOf(getBinding("/old")),
+            )
+
+        changes.bindGet shouldBe emptySet()
+        changes.unbindGet shouldBe setOf("/old")
+    }
+
+    private fun getBinding(
+        path: String,
+        marked: Boolean = false,
+    ) = co.datapipelines.application.endpoints.EndpointKeyBinding(
+        pathPrefix = path,
+        apiKeyId = "dpk_1",
+        workspaceId = workspace,
+        createdBy = workspace,
+        createdAt = now,
+        allowNamespaceWrites = marked,
+    )
+
+    private val workspace = java.util.UUID.fromString("00000000-0000-0000-0000-000000001137")
 
     private fun reasonFor(block: () -> Unit): Any? =
         shouldThrow<ApiKeyExpiryInvalidException> { block() }

@@ -84,6 +84,9 @@
             <span class="app-chips" th:if="${not #lists.isEmpty(k.boundPaths)}">
               <span class="app-chip app-chip-mono" th:each="p : ${k.boundPaths}"
                     th:text="${p == '/'} ? '/**' : ${p} + '/**'">/nyc/**</span>
+              <!-- #1137 — a GET node whose stored namespace-writes marker is set, readable without opening the editor. -->
+              <span class="app-chip app-chip-warn" th:each="p : ${k.namespaceWritePaths}" data-namespace-writes="true"
+                    th:text="'writes ' + (${p == '/'} ? '/**' : ${p} + '/**')">writes /nyc/**</span>
             </span>
             <span class="app-card-note" th:if="${#lists.isEmpty(k.boundPaths) and k.kind == 'endpoint'}">none — authorises nothing</span>
             <span class="app-card-note" th:if="${#lists.isEmpty(k.boundPaths) and k.kind == 'dashboard'}">none — serves nothing</span>
@@ -110,12 +113,38 @@
               <form class="app-assoc-form" th:if="${canAdminWorkspace == true or isSuperAdmin == true}"
                     th:attr="hx-post=@{/partials/api-keys/{id}/bindings(id=${k.id})}"
                     hx-target="#keys-table-body" hx-swap="innerHTML">
-                <label class="app-picker-row" th:each="node : ${bindingNodes}">
-                  <input type="checkbox" name="bindings" th:value="${node}"
-                         th:checked="${#lists.contains(k.boundPaths, node)}"
-                         data-verb="key-bind">
-                  <span class="ds-mono" th:text="${node == '/'} ? '/** (everything)' : ${node} + '/**'">/nyc/**</span>
-                </label>
+                <!-- #1137 — the GET nodes: the picker's plus every path this key is bound at that the picker no longer
+                     offers (a retained parent whose last route is gone stays visible, clearable and removable).
+                     bindingsOffered names every node drawn, so a save changes only these. Each node carries its
+                     "Allow namespace writes" box (auth §7.7): editable when the stored marker can be cleared or the
+                     server would accept a tick; otherwise disabled, never posted, and its stored state is kept. -->
+                <p class="u-text-sm u-secondary u-m0 u-mb-xs">
+                  Allow namespace writes lets this key call every published POST, PUT and DELETE route under that path,
+                  including routes published later, unless a nearer association decides. It works only while this
+                  deployment allows authoring, and only when mutation calls are switched on.
+                </p>
+                <p class="u-text-sm u-m0 u-mb-xs" th:if="${k.namespaceWritesNote != null}"
+                   th:text="${k.namespaceWritesNote}">Namespace writes cannot be allowed on this deployment.</p>
+                <div class="app-picker-row app-assoc-node" th:each="node, nodeStat : ${k.associationNodes}">
+                  <input type="hidden" name="bindingsOffered" th:value="${node.path}">
+                  <label class="app-assoc-get">
+                    <input type="checkbox" name="bindings" th:value="${node.path}"
+                           th:checked="${node.bound}"
+                           data-verb="key-bind">
+                    <span class="ds-mono" th:id="|${k.id}-node-${nodeStat.index}|" th:text="${node.label}">/nyc/**</span>
+                    <span class="u-text-sm u-secondary" th:if="${node.retained}">(no published route)</span>
+                  </label>
+                  <input type="hidden" name="namespaceWritesOffered" th:if="${node.markerEditable}" th:value="${node.path}">
+                  <label class="app-assoc-writes">
+                    <input type="checkbox" name="namespaceWrites" th:value="${node.path}"
+                           th:checked="${node.marked}" th:disabled="${not node.markerEditable}"
+                           th:aria-describedby="${node.markerNote != null} ? |${k.id}-node-${nodeStat.index} ${k.id}-note-${nodeStat.index}| : |${k.id}-node-${nodeStat.index}|"
+                           data-verb="key-namespace-writes">
+                    <span>Allow namespace writes</span>
+                  </label>
+                  <span class="u-text-sm u-secondary app-assoc-note" th:if="${node.markerNote != null}"
+                        th:id="|${k.id}-note-${nodeStat.index}|" th:text="${node.markerNote}">Publish a route at or below this path to allow this.</span>
+                </div>
                 <!-- #1040 — method grants: one checkbox per published POST/PUT/DELETE ROUTE. A grant names exactly
                      that route and method (never a tree node, never a sibling method at the path); a GET node above
                      never grants it. grantsOffered names every route this form rendered, so a save only changes the

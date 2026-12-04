@@ -1,6 +1,6 @@
 # UI Screens Inventory
 
-**Status:** v1.247
+**Status:** v1.248
 **Owner:** datapipelines.co core
 **Depends on:** [Pipeline Editor](pipeline-editor.md), [Design System](pipeline-editor.md#34-design-system-acmedesign-tokens), [REST API](rest-api.md), [Auth & Security](auth.md), [Templates](templates.md), [Configuration Reference](configuration.md)
 **Last updated:** 2026-12-02
@@ -1172,7 +1172,7 @@ Each boolean narrows for an API-key principal by the key's SCOPE as well as its 
 | Datasources (§4.5) | Register, Edit, Delete | `canAdminWorkspace` | `datasource.manage` |
 | Datasources | **Test** | `canExecute` — the connection test **follows execute** (ratified 2026-09-20) | `datasource.test` |
 | Datasource grants (§4.5a) | Grants, Grant, Revoke | `isSuperAdmin` | `datasource.grant` |
-| API keys (§4.19) | New API key / Delete / Edit associations / Edit dashboard folders (L5) — a `server` key's Delete: `isSuperAdmin` only (#215) | `canAdminWorkspace` or `isSuperAdmin` | `api_key.create` / `api_key.revoke` (+ `server_key.revoke` for a server key) / `api_key.bind` (179, D17) / `dashboard.key.bind` (L5) |
+| API keys (§4.19) | New API key / Delete / Edit associations (with each GET node's **Allow namespace writes** box, #1137) / Edit dashboard folders (L5) — a `server` key's Delete: `isSuperAdmin` only (#215) | `canAdminWorkspace` or `isSuperAdmin` | `api_key.create` / `api_key.revoke` (+ `server_key.revoke` for a server key) / `api_key.bind` (179, D17) / `dashboard.key.bind` (L5) |
 | Top bar (§4.3e) | MCP key copy / delete-to-rotate | every role, own key (`mcpKey != null`) | `mcp_key.own` (179, D16) |
 | Promotion (§4.17) | the page itself | `canReadPromotion` — author, promoter, admins (owner rule 13) | `promotion.read` |
 | Promotion (§4.17) | Promote — and, since 143, the whole submission form (Send column, selection boxes) | `canPromote` in the SOURCE workspace; an author gets the plan as a plain table | `promotion.promote` |
@@ -2288,7 +2288,7 @@ Below the controls, the recent windows (newest first, ten at most) list their st
 | Auth required | Yes — any authenticated principal; the page lists keys the caller CREATED (`mcp_key.own`), and its verbs are `mcp_key.create` (create), `mcp_key.revoke_own` (a creator's delete — the service checks `created_by`) / `api_key.revoke` + `server_key.revoke` (any key of the workspace), `api_key.bind` (associations) |
 | Purpose | Create, delete and associate keys of every kind — the `mcp` key an agent presents at `/mcp`, the `endpoint` keys programs call published endpoints with, the promotion peer's `server` key, and (L5, #367) the `dashboard` keys an external application's backend presents at the runtime routes |
 | Design primitives | `.ds-card`, the data table (§3.7), `.app-chip`, `.app-picker`, `.app-modal` |
-| JS | The create modal, the kind-conditional role/associations fields, and the select-the-secret reveal |
+| JS | The create modal, the kind-conditional role/associations fields, the select-the-secret reveal, and (#1137) the namespace-writes tick that ticks its node plus the association form's reset on a refused save |
 | htmx | `hx-post="/partials/api-keys"` (create, into `#keyCreated`); `hx-delete="/partials/api-keys/{id}"` (delete, into `#keys-table-body`); `hx-post="/partials/api-keys/{id}/bindings"` (save an association SET); `hx-post="/partials/api-keys/{id}/dashboard-bindings"` (L5 — save a dashboard key's FOLDER set) — each with a §5.1 Shape A out-of-band piece |
 
 The table lists the keys the signed-in person CREATED in this workspace: name + `dpk_…` prefix
@@ -2346,6 +2346,25 @@ hover, like every table here. Deleted and expired keys keep their row and lose t
   naming `GET`, an unknown method or no path is `400 endpoint.method_invalid`, and one naming
   no published route of that method is `endpoint.path_invalid`. Unticking a grant answers that
   route `405` with an `Allow` naming what the key still holds; deleting the key answers `401`.
+- **Allow namespace writes (#1137)** — the endpoint editor's GET nodes are the picker's nodes
+  PLUS every node the key is bound at, so a parent whose last route was unpublished stays
+  visible ("(no published route)"), with its marker, clearable and removable. Each node row has
+  its association checkbox and a second keyboard checkbox labelled **Allow namespace writes**,
+  described by the node's path (and by its note, when it has one), checked when the stored
+  marker is set; one sentence above the list says what it allows (every published POST, PUT and
+  DELETE route under the node, routes published later included, unless a nearer association
+  decides) and the row's chips add `writes /node/**` for a marked node. The box is editable — and
+  posted as `namespaceWritesOffered` — when the stored marker can be cleared or the server would
+  accept a tick ([Auth §7.7](auth.md#77-key-kinds-and-published-endpoint-bindings)); otherwise it
+  is disabled with the reason: once per key for the managed demo key or a deployment with
+  authoring off (a stored marker there reads "Suspended while authoring is off" and stays
+  clearable), per node for a non-root node with no published route at or below it. Ticking it
+  also ticks the node's association (the save binds and marks together); unticking a node's
+  association removes the binding and its marker. Every rendered node travels as
+  `bindingsOffered`, so a save changes only the nodes it showed; a form drawn before #1137 (no
+  `bindingsOffered`) changes only the picker's nodes and never a marker. Same `api_key.bind`
+  route; the save is one transaction, and on a refusal the toast names it and the form resets
+  to the stored state rather than showing an unsaved tick as saved.
 
 **One fragment, three renders.** The page, the post-create refresh and the rows a delete or
 association save swaps in all render `api/keys :: keysTable` / `:: keyRows` from one row model
@@ -3247,6 +3266,7 @@ reachability gap this round left open and the one-line fix it needs.
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-04 | v1.248 | 1137 (#1137, namespace writes on the Keys page) | **§4.19:** the endpoint key's association editor gains the **Allow namespace writes** box on each GET node (stored state shown and kept on reload; enablement explained where unavailable — managed demo key, authoring off, a node with no published route), renders the key's retained parent nodes beside the picker's, posts `bindingsOffered` / `namespaceWritesOffered` / `namespaceWrites`, and resets on a refused save. **§4.3e:** the API keys row names the box under Edit associations (`api_key.bind`, admins only). No route or permission added. |
 | 2026-12-02 | v1.247 | 1146 (#1146, session-ended click) | **§5.1** the `401` bullet and **§6** the bridge sentence and the 401 row: the session-ended landing is `/login?error=expired` (the address the login page reads; `?expired=true` showed no notice); the same landing serves the editor's and the Schedules page's script calls, a family link's prepared navigation and the API console's Unpublish through `session.js`; the deactivated-account exception stated. No route, permission or template change beyond the layout's one script line. |
 | 2026-12-01 | v1.246 | #855 the services page | **§4.15:** the marketing-site register gains `/services` (`site/services.html`), a new public route: the owner's fixed-price help beside the software's $0 price, with `SiteFaqs.SERVICES`; the header, phone menu and footer gain the Services link. The home page keeps its URL: its hero intro is reworded to say what the product is, its workflow grows from four steps to eight, and §4.15 gains the Since-855 paragraph on what the fold may say. |
 | 2026-11-22 | v1.245 | 1043 (#1043, runtime capture) | New **§4.18c** the API versions page's Runtime capture card (administrators, mutation routes only: disabled/active, remaining time, optional exact correlation UUID, start, stop by window id, the personal-data warning, recent windows with their captured executions) and **§4.18d** the captured execution diagnostic view (escaped text values, omission chips, capture status, no-store, audited). |
