@@ -11,11 +11,14 @@ import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldNotContain
 import io.restassured.RestAssured.given
 import io.restassured.http.ContentType
+import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
+import org.springframework.boot.builder.SpringApplicationBuilder
 import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.test.web.server.LocalServerPort
+import org.springframework.context.ConfigurableApplicationContext
 import org.springframework.test.context.DynamicPropertyRegistry
 import org.springframework.test.context.DynamicPropertySource
 import java.io.ByteArrayOutputStream
@@ -56,6 +59,10 @@ class PublishedEndpointRequestPathIntegrationTest {
 
     private val mapper = ObjectMapper()
     private val keys = mutableMapOf<String, Key>()
+    private val contexts = mutableListOf<ConfigurableApplicationContext>()
+
+    /** The second deployment ([limitedPosture]): started once, by the first case that needs it. */
+    private val limitedPort: Int by lazy { boot(*limitedPosture().toTypedArray()) }
 
     @BeforeAll
     fun seed() {
@@ -85,6 +92,11 @@ class PublishedEndpointRequestPathIntegrationTest {
         mint("K_plain", """["/rm/v1/thing"]""")
         mint("K_x", "[]")
         bind("""{"api_key_id": "${id("K_x")}", "path_prefix": "/rx/v1/thing", "method": "POST"}""")
+    }
+
+    @AfterAll
+    fun closeContexts() {
+        contexts.forEach { it.close() }
     }
 
     // ------------------------------------------------------------------ T1 to T5: a literal route, five spellings
@@ -245,6 +257,14 @@ class PublishedEndpointRequestPathIntegrationTest {
         withToken.status shouldBe 400
         assertRefused(raw("POST", "/api/rp/v1/plain", noToken, "{}"), 401, SESSION_REQUIRED)
         assertRefused(raw("POST", "/api/r%70/v1/plain", noToken, "{}"), 401, SESSION_REQUIRED)
+    }
+
+    @Test
+    fun `the per-key request budget counts every spelling of a published path`() {
+        val limited = limitedPort
+        repeat(BUDGET) { withClue("request ${it + 1}") { assertServed(get("/api/r%70/v1/plain", "K_near", limited)) } }
+        assertRefused(get("/api/r%70/v1/plain", "K_near", limited), 429, RATE_LIMIT_EXCEEDED)
+        assertRefused(get("/api/rp/v1/plain", "K_near", limited), 429, RATE_LIMIT_EXCEEDED)
     }
 
     // ------------------------------------------------------------------ assertions
@@ -558,6 +578,41 @@ class PublishedEndpointRequestPathIntegrationTest {
         }
     }
 
+    /**
+     * The posture of the second deployment the limiter cases share: the same metadata database and Redis, small limits,
+     * each case on its own key, client or user. A per-key budget of [BUDGET] requests in an hour.
+     */
+    private fun limitedPosture(): List<String> =
+        listOf(
+            "--datapipelines.endpoints.mutations-enabled=true",
+            "--datapipelines.endpoints.key-request-budget.max-requests=$BUDGET",
+            "--datapipelines.endpoints.key-request-budget.window-seconds=$BUDGET_WINDOW_SECONDS",
+        )
+
+    /**
+     * A second deployment on the same metadata database and Redis, with the limits a case under test needs; its port.
+     * [overrides] are that case's posture.
+     */
+    private fun boot(vararg overrides: String): Int {
+        val context =
+            SpringApplicationBuilder(DatapipelinesApplication::class.java).run(
+                "--server.port=0",
+                "--management.server.port=0",
+                "--spring.datasource.url=${SharedE2e.postgres.jdbcUrl}",
+                "--spring.datasource.username=${SharedE2e.postgres.username}",
+                "--spring.datasource.password=${SharedE2e.postgres.password}",
+                "--datapipelines.redis.password=",
+                "--datapipelines.redis.host=${SharedE2e.redisHost}",
+                "--datapipelines.redis.port=${SharedE2e.redisPort}",
+                "--datapipelines.jwt.secret=$JWT_SECRET",
+                "--datapipelines.db.encryption-key=$ENCRYPTION_KEY",
+                "--datapipelines.auth.local.enabled=true",
+                *overrides,
+            )
+        contexts += context
+        return Integer.parseInt(checkNotNull(context.environment.getProperty("local.server.port")))
+    }
+
     companion object {
         private const val API_KEY_HEADER = "DP-API-Key"
         private const val IDEMPOTENCY_HEADER = "Idempotency-Key"
@@ -566,6 +621,9 @@ class PublishedEndpointRequestPathIntegrationTest {
         private const val KEY_KIND_REFUSED = "endpoint.key_kind_refused"
         private const val CSRF_INVALID = "auth.csrf.invalid"
         private const val SESSION_REQUIRED = "auth.session.required"
+        private const val RATE_LIMIT_EXCEEDED = "rate_limit.exceeded"
+        private const val BUDGET = 3
+        private const val BUDGET_WINDOW_SECONDS = 3600
         private const val DATASOURCE = "request_path"
         private const val READ_TEMPLATE = "test/request_path_read.sql"
         private const val REGION_TEMPLATE = "test/request_path_region.sql"
