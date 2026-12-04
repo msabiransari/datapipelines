@@ -80,9 +80,10 @@ class ScopeInterceptor(
         // a way around the confinement for a credential that authorises none of them. Every kind
         // is confined since #215 B2: the MCP (`user`) key reaches no MVC route at all — its one
         // surface is the `/mcp` servlet — and `ApiKeyFilter` has already refused it;
-        // this is the second line, so a handler reached some other way still refuses it.
+        // this is the second line, so a handler reached some other way still refuses it. The rule reads the request
+        // path as routing reads it, decoded once (`decodedAppPath()`); a path that cannot be read is off every surface.
         val kind = principal?.keyKind
-        if (principal != null && kind != null && !reachableBy(kind, request.appPath())) {
+        if (principal != null && kind != null && request.decodedAppPath()?.let { reachableBy(kind, it) } != true) {
             return denyKind(request, response, principal, kind)
         }
 
