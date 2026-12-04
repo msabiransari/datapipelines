@@ -18,7 +18,9 @@ import com.sun.net.httpserver.HttpServer
 import io.kotest.assertions.assertSoftly
 import io.kotest.assertions.withClue
 import io.kotest.matchers.collections.shouldBeEmpty
+import io.kotest.matchers.collections.shouldContain
 import io.kotest.matchers.collections.shouldContainExactly
+import io.kotest.matchers.collections.shouldNotContain
 import io.kotest.matchers.longs.shouldBeLessThanOrEqual
 import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.nulls.shouldNotBeNull
@@ -490,6 +492,8 @@ class PromotionSenderIntegrationTest {
         val pipeline = releasedCalculator("test/s879/bytes/pipe")
         val path = "/s879/v1/bytes"
         publishApi(path, "GET", pipeline, 1)
+        val keyId = mintEndpointKey("s879-bytes-key")
+        bindOnSource(keyId, path, method = null)
         stub.answer(inventory(rows = listOf(row("pipeline", pipeline)), level = API_LEVEL))
         val pushesBefore = stub.pushes.size
         val press = press(ADMIN, listOf("endpoint" to path))
@@ -514,12 +518,92 @@ class PromotionSenderIntegrationTest {
                 listOf(pin.path("family").asText(), pin.path("key").asText(), pin.path("version").asInt()) shouldBe
                     listOf("pipeline", pipeline, 1)
             }
+            withClue("the pins row carries the pinned pipeline's real id and the stored hash of that release") {
+                val pin = entry.path("pins").single()
+                pin.path("id").asText() shouldBe pipelineIdOf(pipeline)
+                pin.path("body_hash").asText() shouldBe storedPipelineHash(pipeline, 1)
+            }
             withClue("the floor: the bytes hold the run id and the path") {
                 bodies.single() shouldContain "\"run_id\""
                 bodies.single() shouldContain path
             }
             bodies.single() shouldNotContain "\"bindings\""
             bodies.single() shouldNotContain "\"grants\""
+            withClue("the key bound at the route on the source travels nowhere: no key id in the bytes") {
+                bodies.single() shouldNotContain keyId
+            }
+        }
+    }
+
+    /**
+     * The bytes of an API step for a POST route: the same nine members as a GET's, `method` POST, the stored number and
+     * hash, the one `pins` row with the pinned pipeline's id and stored hash; the key granted the POST on the source
+     * travels nowhere (a floor first: the bytes hold the path).
+     */
+    @Test
+    @Order(47)
+    fun `level 2 - the bytes of a POST API step - the nine members, the stored hash, the pin's id and hash, no key id`() {
+        val pipeline = releasedCalculator("test/s879/bytes_post/pipe")
+        val path = "/s879/v1/bytes_post"
+        publishApi(path, "POST", pipeline, 1)
+        val keyId = mintEndpointKey("s879-bytes-post-key")
+        bindOnSource(keyId, path, method = "POST")
+        stub.answer(inventory(rows = listOf(row("pipeline", pipeline)), level = API_LEVEL))
+        val pushesBefore = stub.pushes.size
+        val press = press(ADMIN, listOf("endpoint" to "POST $path"))
+        val bodies = stub.pushes.drop(pushesBefore)
+        val step = mapper.readTree(bodies.single())
+        val entry = step.path("endpoints").single()
+        assertSoftly {
+            withClue("the press completed: ${press.block}") { press.block shouldContain "data-state=\"completed\"" }
+            withClue("one push") { press.pushes shouldBe 1 }
+            entry.fieldNames().asSequence().toList() shouldBe API_ENTRY_MEMBERS
+            entry.path("path").asText() shouldBe path
+            entry.path("method").asText() shouldBe "POST"
+            entry.path("version").asInt() shouldBe 1
+            withClue("the stored hash travels") { entry.path("body_hash").asText() shouldBe storedApiHash(path, "POST", 1) }
+            withClue("the pins row carries the pinned pipeline's real id and the stored hash of that release") {
+                val pin = entry.path("pins").single()
+                listOf(pin.path("family").asText(), pin.path("key").asText(), pin.path("version").asInt()) shouldBe
+                    listOf("pipeline", pipeline, 1)
+                pin.path("id").asText() shouldBe pipelineIdOf(pipeline)
+                pin.path("body_hash").asText() shouldBe storedPipelineHash(pipeline, 1)
+            }
+            withClue("the floor: the bytes hold the path") { bodies.single() shouldContain path }
+            withClue("the key granted the POST on the source travels nowhere") { bodies.single() shouldNotContain keyId }
+        }
+    }
+
+    /**
+     * Only newer travel, the brief's fixture: the stub stores the route at 2; the source holds releases 1 to 4 with 3
+     * discarded, and a draft 5 → ONE entry, 4 (a discarded release and a draft never travel).
+     */
+    @Test
+    @Order(48)
+    fun `level 2 - only newer - the target stores 2, the source 1 to 4 with 3 discarded and a draft 5 - one entry, 4`() {
+        val pipeline = releasedCalculator("test/s879/newer4/pipe")
+        val path = "/s879/v1/newer4"
+        val id = publishApi(path, "GET", pipeline, 1)
+        (2..4).forEach { releaseApiDraft(id, pipeline, 1, "release $it") }
+        discardApiVersion(id, 3)
+        saveApiDraft(id, pipeline, 1, "the draft 5")
+        withClue("the source's versions: 1, 2, 4 released, 3 discarded, 5 a draft") {
+            jdbc
+                .rows(
+                    "SELECT v.version::text AS v, v.status AS s FROM published_endpoint_versions v JOIN published_endpoints e " +
+                        "ON e.id = v.endpoint_id WHERE e.path_pattern = '$path' ORDER BY v.version",
+                ).map { it.getValue("v") + " " + it.getValue("s") } shouldBe
+                listOf("1 RELEASED", "2 RELEASED", "3 DISCARDED", "4 RELEASED", "5 DRAFT")
+        }
+        val stored = PromotionStubInventory.EndpointRow(path, "GET", 2, storedApiHash(path, "GET", 2))
+        stub.answer(inventory(rows = listOf(row("pipeline", pipeline)), level = API_LEVEL, endpoints = listOf(stored)))
+        val pushesBefore = stub.pushes.size
+        val press = press(ADMIN, listOf("endpoint" to path))
+        val entries = stub.pushes.drop(pushesBefore).flatMap { mapper.readTree(it).path("endpoints").toList() }
+        assertSoftly {
+            withClue("the press completed: ${press.block}") { press.block shouldContain "data-state=\"completed\"" }
+            withClue("ONE entry, release 4") { entries.map { it.path("version").asInt() } shouldBe listOf(4) }
+            entries.singleOrNull()?.path("body_hash")?.asText() shouldBe storedApiHash(path, "GET", 4)
         }
     }
 
@@ -557,6 +641,9 @@ class PromotionSenderIntegrationTest {
             withClue("the press completed: ${press.block}") { press.block shouldContain "data-state=\"completed\"" }
             withClue("the pipeline's step only") { steps.map { step -> step.path("pipelines").size() } shouldBe listOf(1) }
             withClue("no API entry in any step") { steps.sumOf { it.path("endpoints").size() } shouldBe 0 }
+            withClue("the API is still a row afterwards: the page lists its route key") {
+                endpointCandidates(ADMIN) shouldContain "/s879/v1/o10"
+            }
         }
     }
 
@@ -588,7 +675,16 @@ class PromotionSenderIntegrationTest {
         publishApi("/s879/v1/legacy", "GET", pipeline, 1)
         val legacy = "/S879/v1/Legacy"
         jdbc.execute("UPDATE published_endpoints SET path_pattern = '$legacy' WHERE path_pattern = '/s879/v1/legacy'")
+        val sibling = "/s879/v1/legacy_sibling"
+        publishApi(sibling, "GET", pipeline, 1)
         stub.answer(inventory(rows = listOf(row("pipeline", pipeline)), level = API_LEVEL))
+        // The page lists from the CACHED inventory; an earlier case left a level-1 answer there, so it is dropped first.
+        dropCachedInventory()
+        val candidates = endpointCandidates(ADMIN)
+        assertSoftly {
+            withClue("the floor: a valid route of the same pipeline IS a candidate: $candidates") { candidates shouldContain sibling }
+            withClue("the legacy route is no candidate: $candidates") { candidates shouldNotContain legacy }
+        }
         val press = refusedBefore(ADMIN, "endpoint" to legacy, state = "legacy route")
         codeOf(press.block) shouldBe ENDPOINT_NOT_FOUND
     }
@@ -1216,6 +1312,61 @@ class PromotionSenderIntegrationTest {
             .then()
             .extract()
             .also { withClue("release API $id: ${it.body().asString()}") { it.statusCode() shouldBe HTTP_OK } }
+    }
+
+    /** The source's stored hash of [pipeline] at [version], read from its version row. */
+    private fun storedPipelineHash(
+        pipeline: String,
+        version: Int,
+    ): String = jdbc.scalar("SELECT body_hash FROM pipeline_versions WHERE pipeline_id = '${pipelineIdOf(pipeline)}' AND version = $version")
+
+    /** An `endpoint` key minted on the source by the workspace administrator; its id. */
+    private fun mintEndpointKey(name: String): String =
+        given()
+            .port(portSource)
+            .contentType(ContentType.JSON)
+            .asSession(E2eSession.jwt(JWT_SECRET, ADMIN.id, ADMIN.email, workspace = WORKSPACE))
+            .body("""{"name": "$name", "kind": "endpoint", "bindings": []}""")
+            .`when`()
+            .post("/api/v1/auth/api-keys")
+            .then()
+            .extract()
+            .also { withClue("mint $name: ${it.body().asString()}") { it.statusCode() shouldBe HTTP_CREATED } }
+            .jsonPath()
+            .getString("data.id")
+
+    /** The source's binding of [keyId] at [path]: a GET node binding, or the exact grant of [method]. */
+    private fun bindOnSource(
+        keyId: String,
+        path: String,
+        method: String?,
+    ) {
+        val body =
+            method?.let { """{"api_key_id": "$keyId", "path_prefix": "$path", "method": "$it"}""" }
+                ?: """{"api_key_id": "$keyId", "path_prefix": "$path"}"""
+        given()
+            .port(portSource)
+            .contentType(ContentType.JSON)
+            .asSession(E2eSession.jwt(JWT_SECRET, ADMIN.id, ADMIN.email, workspace = WORKSPACE))
+            .body(body)
+            .`when`()
+            .post("/api/v1/endpoints/bindings")
+            .then()
+            .extract()
+            .also { withClue("bind $keyId at $path: ${it.body().asString()}") { it.statusCode() shouldBe HTTP_CREATED } }
+    }
+
+    /** The route keys the promotion page offers [user] as API candidates (`plan.promotableEndpoints`, one checkbox each). */
+    /** Drops the source's cached target inventory, by the client's own `invalidate` (this module reaches web types by name). */
+    private fun dropCachedInventory() {
+        val client = Class.forName("co.datapipelines.web.pipelines.PromotionTargetClient")
+        val bean = requireNotNull(source) { "the source server is booted" }.getBean(client)
+        client.getMethod("invalidate", String::class.java).invoke(bean, WORKSPACE)
+    }
+
+    private fun endpointCandidates(user: User): List<String> {
+        val html = page(portSource, E2eSession.jwt(JWT_SECRET, user.id, user.email, workspace = WORKSPACE), "/promotion", emptyList())
+        return ENDPOINT_CHECKBOX.findAll(html).map { it.groupValues[1] }.toList()
     }
 
     /** The source's stored hash of the API's [version], read from its version row. */
@@ -2335,6 +2486,9 @@ class PromotionSenderIntegrationTest {
             listOf("path", "method", "version", "body_hash", "pipeline", "pipeline_version", "timeout_seconds", "description", "pins")
         private const val API_LEVEL = 2
         private const val ENDPOINT_NOT_FOUND = "endpoint.not_found"
+
+        /** One API candidate's checkbox on the promotion page, its value the route key. */
+        private val ENDPOINT_CHECKBOX = Regex("""<input type="checkbox" name="endpoint" value="([^"]*)"""")
         private const val PIN_NAME_UNKNOWN = "pipeline.promotion.pin_name_unknown"
         private const val ENDPOINT_DEPENDENCY_NOT_RELEASED = "endpoint.release.dependency_not_released"
 

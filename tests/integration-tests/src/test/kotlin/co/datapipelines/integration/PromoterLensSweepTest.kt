@@ -14,6 +14,7 @@ import io.kotest.matchers.collections.shouldContainExactly
 import io.kotest.matchers.collections.shouldContainExactlyInAnyOrder
 import io.kotest.matchers.ints.shouldBeGreaterThanOrEqual
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldContain
 import io.restassured.RestAssured.given
 import io.restassured.http.ContentType
 import io.restassured.response.ExtractableResponse
@@ -944,6 +945,9 @@ class PromoterLensSweepTest {
                 names(getJson("/api/v1/endpoints/$id/versions", promoter).path("data"), "version") shouldContainExactly listOf("1")
                 call("/api/v1/endpoints/$id/versions/1", promoter).status shouldBe HTTP_OK
             }
+            withClue("the exempted read's positive assertion: the released version's body DOES name the pipeline it pins") {
+                call("/api/v1/endpoints/$id/versions/1", promoter).body shouldContain "$P/behind"
+            }
             withClue("the author lists it too - the pair is not vacuous") {
                 names(getJson("/api/v1/endpoints", sessionFor(AUTHOR)).path("data"), "path") shouldContain ISO_ADMITTED
             }
@@ -976,6 +980,12 @@ class PromoterLensSweepTest {
             withClue("every version answers 404") {
                 call("/api/v1/endpoints/$id/versions", promoter).status shouldBe HTTP_NOT_FOUND
                 call("/api/v1/endpoints/$id/versions/1", promoter).status shouldBe HTTP_NOT_FOUND
+            }
+            withClue("its tree answers as the absent API root does, byte for byte") {
+                val hiddenTree = call(DependencyTreeQueries.path("api_endpoint", "/api$ISO_STORED", 1), promoter)
+                val absentTree = call(DependencyTreeQueries.path("api_endpoint", "/api/lens/v1/nobody_owns_this", 1), promoter)
+                hiddenTree.status shouldBe HTTP_NOT_FOUND
+                hiddenTree.body.replace(CORRELATION_ID, "") shouldBe absentTree.body.replace(CORRELATION_ID, "")
             }
             withClue("the author lists it - the pair is not vacuous") {
                 names(getJson("/api/v1/endpoints", sessionFor(AUTHOR)).path("data"), "path") shouldContain ISO_STORED
