@@ -321,17 +321,11 @@ tasks.register("editorJsTest") {
  * BUILD SUCCESSFUL), and a dashboard file that legitimately runs to the 600 s fence plus the
  * other files' ~180 s must still leave every file its turn — 900 s covers that worst
  * legitimate case (780 s) with ~15% margin.
- *
- * Raised to 840 s (#1124): the same file measured 538 s standalone at the lane's base (32/32,
- * 2026-12-04) — 62 s from the 600 s fence already — and 569 s once the end user's three R7
- * subchecks joined the mandatory matrix (42 rounds) and every round signs in two test people
- * (33/33). 840 s keeps the round-5 headroom (~1.45x of 569 s). The whole-task bound rises to
- * 20 min with it: this file at its fence plus the other files' ~180 s is 1,020 s, under 1,200 s.
  */
-val EDITOR_JS_FILE_BOUND_SECONDS = 840L
+val EDITOR_JS_FILE_BOUND_SECONDS = 600L
 
 /** How long the whole editorJsTest task runs before every remaining file is reported NOT RUN. */
-val EDITOR_JS_TEST_BOUND_MINUTES = 20L
+val EDITOR_JS_TEST_BOUND_MINUTES = 15L
 
 /** One test file's outcome; the counts are null when the file left them unknown (hung, no summary). */
 private data class EditorJsFileResult(
