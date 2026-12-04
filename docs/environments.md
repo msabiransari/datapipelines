@@ -3,7 +3,7 @@
 **Status:** v1.8 (normative)
 **Owner:** datapipelines.co core
 **Depends on:** [Configuration](configuration.md) · [Deployment](deployment.md) · [Auth](auth.md)
-**Last updated:** 2026-12-02
+**Last updated:** 2026-12-04
 
 ---
 

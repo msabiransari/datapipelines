@@ -3,7 +3,7 @@
 **Status:** v1.248
 **Owner:** datapipelines.co core
 **Depends on:** [Pipeline Editor](pipeline-editor.md), [Design System](pipeline-editor.md#34-design-system-acmedesign-tokens), [REST API](rest-api.md), [Auth & Security](auth.md), [Templates](templates.md), [Configuration Reference](configuration.md)
-**Last updated:** 2026-12-02
+**Last updated:** 2026-12-04
 ---
 
 ## 1. Purpose

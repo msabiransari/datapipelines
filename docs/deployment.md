@@ -3,7 +3,7 @@
 **Status:** v1.84
 **Owner:** datapipelines.co core
 **Depends on:** all other specs
-**Last updated:** 2026-12-02
+**Last updated:** 2026-12-04
 
 ---
 

@@ -3,7 +3,7 @@
 **Status:** v3.91 (revised — see Change Log)
 **Owner:** datapipelines.co core
 **Depends on:** [Type System](type-system.md)
-**Last updated:** 2026-12-02
+**Last updated:** 2026-12-04
 
 ---
 
