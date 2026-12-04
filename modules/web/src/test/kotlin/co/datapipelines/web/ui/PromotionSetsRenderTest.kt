@@ -1,7 +1,17 @@
 package co.datapipelines.web.ui
 
 import co.datapipelines.application.endpoints.ApiRoute
+import co.datapipelines.dependencies.Deadline
+import co.datapipelines.dependencies.FamilyKey
+import co.datapipelines.pipeline.PipelineJson
+import co.datapipelines.web.pipelines.PlannedObject
+import co.datapipelines.web.pipelines.PlannedRelease
+import co.datapipelines.web.pipelines.PlannedStep
+import co.datapipelines.web.pipelines.PromotionPlan
+import co.datapipelines.web.pipelines.PromotionRunner
 import co.datapipelines.web.pipelines.PromotionService
+import co.datapipelines.web.pipelines.PromotionTargetClient
+import co.datapipelines.web.pipelines.PromotionWire
 import io.kotest.assertions.assertSoftly
 import io.kotest.assertions.withClue
 import io.kotest.matchers.shouldBe
@@ -15,6 +25,7 @@ import org.thymeleaf.context.WebContext
 import org.thymeleaf.spring6.SpringTemplateEngine
 import org.thymeleaf.templateresolver.ClassLoaderTemplateResolver
 import org.thymeleaf.web.servlet.JakartaServletWebApplication
+import java.time.Duration
 
 /**
  * The promotion page's parameter-set rows (#313, ui-screens §4.17) — Thymeleaf, no Spring
@@ -284,6 +295,33 @@ class PromotionSetsRenderTest {
         }
     }
 
+    /**
+     * THE RUNNER'S OWN TREE, not typed by hand: [PromotionRunner] over a one-API plan whose push answers a created GET
+     * route with 3 and 1, its `asTree()` handed to the page's builder as a press hands it.
+     */
+    @Test
+    fun `the runner's own tree of a created GET route - GET, the path, each version added, created and the sentence in its element`() {
+        val path = "/acme/v1/orders"
+        val releases = listOf(1, 2).map { PlannedRelease(path, it, "h-$it", path, emptyList()) }
+        val plan = PromotionPlan(listOf(PlannedStep(FamilyKey.API_ENDPOINT, listOf(PlannedObject(path, path)), releases)))
+        val answer = PipelineJson.objectMapper().readValue(RUNNER_ANSWER, PromotionWire.Applied::class.java)
+        val run =
+            PromotionRunner().run(plan, "run-1", Deadline.after(Duration.ofSeconds(45))) { PromotionTargetClient.Pushed.Applied(answer) }
+        val rendered = render { promotionModel(result = PromotionResultView.of(PromotionRunFlash.Content.Run(run.asTree()))) }
+        val element = OBJECT_ELEMENT.findAll(rendered).single().groupValues[1]
+        val text = SPACES.replace(TAG.replace(element, " "), " ").trim()
+        assertSoftly {
+            withClue("the element's text, each tag a space: $element") {
+                text shouldBe "GET $path created v 1 added v 2 added 3 keys there can call this API now"
+            }
+            withClue("the sentence, whole, in that element") {
+                KEY_SENTENCE.findAll(element).map { it.groupValues[1] to it.groupValues[2] }.toList() shouldBe
+                    listOf("callable" to "3 keys there can call this API now")
+            }
+            ROUTE.findAll(element).map { it.groupValues[1] to it.groupValues[2] }.toList() shouldBe listOf("GET" to path)
+        }
+    }
+
     @Test
     fun `a created POST route at 0 and 0 shows the unbound sentence, an existing API shows R6 and no key element`() {
         val post = render { promotionModel(result = apiResult(listOf(created("POST /acme/v1/writes", "POST /acme/v1/writes", 0 to 0)))) }
@@ -481,6 +519,20 @@ class PromotionSetsRenderTest {
 
         /** One key sentence element: its case and its WHOLE text. */
         val KEY_SENTENCE = Regex("data-promotion-api-keys\\s+data-case=\"([^\"]*)\">([^<]*)</span>")
+
+        /** One object element of a step, its inner markup. */
+        val OBJECT_ELEMENT = Regex("<li data-promotion-object>(.*?)</li>", RegexOption.DOT_MATCHES_ALL)
+
+        val TAG = Regex("<[^>]*>")
+        val SPACES = Regex("\\s+")
+
+        /** A created GET route's answer, as a receiver writes it: one row, releases 1 and 2, 3 keys at 1 node. */
+        const val RUNNER_ANSWER =
+            """{"workspace":"acme","source_env":"dev","templates":0,"pipelines":0,"endpoints":2,"parameter_sets":0,""" +
+                """"visualizations":0,"dashboards":0,"lake_warnings":{"compared":true,"total":0,"rows":[]},""" +
+                """"objects":[{"family":"api_endpoint","id":"/acme/v1/orders","object_created":true,"serving_version":2,""" +
+                """"outcomes":[{"version":1,"outcome":"added"},{"version":2,"outcome":"added"}]}],""" +
+                """"callable_keys":3,"bound_nodes":1}"""
 
         /** One shown route: the method element and the path element that follows it. */
         val ROUTE =
