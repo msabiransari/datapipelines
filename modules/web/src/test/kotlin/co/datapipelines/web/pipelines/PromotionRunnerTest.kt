@@ -261,7 +261,9 @@ class PromotionRunnerTest {
      * The six counts are compared as exact integers: a count beyond the range of a long, which narrows to the number of
      * entries sent (2^64 + n to n, 2^64 to 0), is not this step's answer on any arm; nor is a long beyond the int range.
      * Each count is written as a BigInteger and read back from the answer's bytes by the client's own mapper, so the case
-     * cannot pass because the count is not a number.
+     * cannot pass because the count is not a number. Through the client the typed read of an accepted answer refuses a
+     * count beyond the int range as well, so the step's outcome alone cannot show the rule's comparison: the rule's own
+     * verdict on the same bytes is asserted beside it, with this step's right answer accepted as its control.
      */
     @Test
     fun `the answer rule - a count beyond the integer range is unknown on every arm, never narrowed to the entries sent`() {
@@ -281,15 +283,17 @@ class PromotionRunnerTest {
                     sendsOversized(arm, count)
                     stoppedKind(step) shouldBe (PromotionRun.KIND_UNKNOWN to "unreadable_answer")
                     val (answeredArm, bytes) = wire.last()
-                    val read =
-                        PipelineJson
-                            .objectMapper()
-                            .readTree(bytes)
-                            .path("data")
-                            .path(answeredArm)
+                    val data = PipelineJson.objectMapper().readTree(bytes).path("data")
+                    val read = data.path(answeredArm)
                     withClue("the count reached the rule as an integral number: $read") {
                         read.isIntegralNumber shouldBe true
                         read.bigIntegerValue() shouldBe count
+                    }
+                    withClue("the answer rule's own verdict on the same bytes: not this step's answer") {
+                        PromotionAnswerRule.accepts(batchOf(step), data) shouldBe false
+                    }
+                    withClue("the control: the rule accepts this step's right answer") {
+                        PromotionAnswerRule.accepts(batchOf(step), rightData(sent.last())) shouldBe true
                     }
                 }
             }

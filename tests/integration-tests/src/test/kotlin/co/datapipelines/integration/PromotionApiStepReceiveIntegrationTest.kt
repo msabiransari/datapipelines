@@ -424,10 +424,10 @@ class PromotionApiStepReceiveIntegrationTest {
                 val tablesBefore = contentTables()
                 val answer = assertRefused(apiStep(entry), PIPELINE_CONFLICT, 409)
                 withClue("$method - the refusal names the pipeline and the pinned release by member: $answer") {
-                    val details = answer["error"]["details"]
-                    details["object"]["name"].asText() shouldBe name
-                    details["object"]["id"].asText() shouldBe pipelineId
-                    details["version"].asInt() shouldBe PINNED
+                    val details = answer["error"]?.get("details")
+                    details?.get("object")?.get("name")?.asText() shouldBe name
+                    details?.get("object")?.get("id")?.asText() shouldBe pipelineId
+                    details?.get("version")?.asInt() shouldBe PINNED
                 }
                 withClue("$method - no route") { routeCount(route, method) shouldBe 0 }
                 withClue("$method - the route, version and binding tables, read whole, are byte-equal") {
@@ -580,8 +580,9 @@ class PromotionApiStepReceiveIntegrationTest {
                 val auditBefore = acceptedRows()
                 val answer = assertRefused(apiStep(api(route, method, 1)), PATH_VARIABLE_UNKNOWN, 400)
                 withClue("$method - the details name the sent path and the undeclared variable: $answer") {
-                    answer["error"]["details"]["path_pattern"].asText() shouldBe route
-                    answer["error"]["details"]["undeclared"].map { it.asText() } shouldBe listOf("any")
+                    val details = answer["error"]?.get("details")
+                    details?.get("path_pattern")?.asText() shouldBe route
+                    details?.get("undeclared")?.map { it.asText() } shouldBe listOf("any")
                 }
                 withClue("$method - no route") { routeCount(route, method) shouldBe 0 }
                 withClue("$method - the route, version and binding tables, read whole, are byte-equal") {
