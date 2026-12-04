@@ -27,6 +27,7 @@ import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.shouldNotBe
 import io.kotest.matchers.string.shouldContain
+import io.kotest.matchers.string.shouldNotBeEmpty
 import io.kotest.matchers.string.shouldNotContain
 import io.restassured.RestAssured.given
 import io.restassured.http.ContentType
@@ -61,6 +62,7 @@ import java.time.Duration
 import java.util.UUID
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
@@ -1720,6 +1722,15 @@ class PromotionSenderIntegrationTest {
         val heldMessage: String? = null,
         /** level 2 — the run's tree the session HELD (§C), read before the redirect took it; null for a refusal. */
         val heldTree: Map<*, *>? = null,
+        /** #792 — the lake questions the POST made (read before the redirect's GET). */
+        val questions: Int = 0,
+        /** #792 — the stub's ordered record of the POST's requests: `inventory`, `question <rows>`, `push`. */
+        val log: List<String> = emptyList(),
+        /** #792 — the `pipeline.promotion.plan_ready` events the POST wrote. */
+        val planReady: Int = 0,
+        /** #792 — the inventory GETs and the questions the redirect's page made (after the POST's window). */
+        val reloadGets: Int = 0,
+        val reloadQuestions: Int = 0,
     )
 
     /**
@@ -1741,6 +1752,9 @@ class PromotionSenderIntegrationTest {
         beforePost()
         val gets = stub.gets.get()
         val pushes = stub.pushes.size
+        val questions = stub.questions.size
+        val logStart = stub.log.size
+        val planReadyBefore = planReadyEvents()
         val body = form.joinToString("&") { (k, v) -> "$k=" + URLEncoder.encode(v, StandardCharsets.UTF_8) }
         val request =
             HttpRequest
@@ -1766,10 +1780,22 @@ class PromotionSenderIntegrationTest {
         val inventoryAt = stub.answeredAt.get()
         val pressGets = stub.gets.get() - gets
         val pressPushes = stub.pushes.size - pushes
+        val pressQuestions = stub.questions.size - questions
+        val pressLog = stub.log.subList(logStart, stub.log.size).toList()
+        val pressPlanReady = planReadyEvents() - planReadyBefore
+        val getsAtReturn = stub.gets.get()
+        val questionsAtReturn = stub.questions.size
         withClue("the press answers a redirect: ${response.body()}") { response.statusCode() shouldBe HTTP_FOUND }
         val location = response.headers().firstValue("Location").orElse("")
         val servlet = response.headers().allValues("Set-Cookie").map { it.substringBefore(';') }
-        val context = checkNotNull(if (port == portLate) late else source)
+        val context =
+            checkNotNull(
+                when (port) {
+                    portLate -> late
+                    portShort -> short
+                    else -> source
+                },
+            )
         val held = heldRefusal(context, servlet)
         val heldContent = heldContent(context, servlet)
         val html = page(port, jwt, location, servlet)
@@ -1789,8 +1815,16 @@ class PromotionSenderIntegrationTest {
             held?.second,
             heldMessage = heldContent?.let { member(it, "getMessage") as String? },
             heldTree = heldContent?.let { member(it, "getTree") as Map<*, *>? },
+            questions = pressQuestions,
+            log = pressLog,
+            planReady = pressPlanReady,
+            reloadGets = stub.gets.get() - getsAtReturn,
+            reloadQuestions = stub.questions.size - questionsAtReturn,
         )
     }
+
+    /** #792 — the `pipeline.promotion.plan_ready` events the capture stamped so far. */
+    private fun planReadyEvents(): Int = events.count { it.kind == Kind.LOG && it.text.startsWith(PLAN_READY_EVENT) }
 
     /**
      * r9 — the refusal `PromotionRunFlash` held in the servlet session named by [cookies] (Tomcat's in-memory session),
@@ -2121,12 +2155,13 @@ class PromotionSenderIntegrationTest {
     private fun dqlNode(
         template: String,
         version: Int,
+        source: String = DATASOURCE,
     ): Map<String, Any?> =
         mapOf(
             "id" to "read",
             "description" to "sender fixture read",
             "type" to "DQL",
-            "source" to DATASOURCE,
+            "source" to source,
             "template" to mapOf("id" to template, "version" to version),
             "output" to mapOf("target" to "caller"),
             "depends_on" to emptyList<String>(),
@@ -2141,10 +2176,14 @@ class PromotionSenderIntegrationTest {
         authoring: Boolean = false,
         level: Int = 1,
         endpoints: List<PromotionStubInventory.EndpointRow> = emptyList(),
+        /** #792 — the JSON of `lake_table_states` (`true`, `false`, `null`), or null for no member. */
+        lakeMember: String? = null,
     ): String =
         PromotionStubInventory.document(
             workspace = WORKSPACE,
-            olderLists = "\"pipelines\":[],\"templates\":[],\"datasources\":${mapper.writeValueAsString(datasources)}",
+            olderLists =
+                "\"pipelines\":[],\"templates\":[],\"datasources\":${mapper.writeValueAsString(datasources)}" +
+                    lakeMember?.let { ",\"lake_table_states\":$it" }.orEmpty(),
             rows = rows,
             authoringEnabled = authoring,
             promotionSteps = level,
@@ -2196,6 +2235,685 @@ class PromotionSenderIntegrationTest {
     private fun names(entry: JsonNode): Set<String> = entry.fieldNames().asSequence().toSet()
 
     private fun ownerSession(): String = E2eSession.jwt(JWT_SECRET, OWNER.id, OWNER.email, workspace = WORKSPACE)
+
+    // ------------------------------------------------------------------ #792, the lake question inside Promote
+
+    /**
+     * #792 case 1 — a capable target answers `absent` for the one table the ticked pipeline reads: the press is refused
+     * before any push with the code, `total` 1, `listed` 1 and ONE offender naming the pipeline, its version and its
+     * node; the stub received ONE question and ZERO pushes, and the question's body holds the workspace and one row of
+     * exactly `datasource` and `written`'s three members.
+     */
+    @Test
+    @Order(20)
+    fun `792 case 1 - a capable target answers absent - refused before any push, one question, the offender names the reader`() {
+        val name = lakeReader("test/s792/c1/pipe", "lk.c1_events")
+        stub.answer(lakeInventory())
+        stub.lake.set { _, asked -> answerRows(asked) { "absent" } }
+
+        val press = lakeRefused(name, "case 1")
+
+        press.questions shouldBe 1
+        val offender = onlyOffender(press)
+        offender["family"] shouldBe "pipeline"
+        offender["id"] shouldBe pipelineIdOf(name)
+        offender["name"] shouldBe name
+        offender["version"] shouldBe 1
+        (offender["details"] as Map<*, *>) shouldBe
+            mapOf("datasource" to LAKE_DS, "table" to "lk.c1_events", "state" to "absent", "node_id" to "read")
+        val question = mapper.readTree(stub.questions.last())
+        names(question) shouldBe setOf("workspace", "rows")
+        question.path("workspace").asText() shouldBe WORKSPACE
+        question.path("rows").size() shouldBe 1
+        val row = question.path("rows").path(0)
+        names(row) shouldBe setOf("datasource", "written")
+        names(row.path("written")) shouldBe setOf("catalog", "schema", "table")
+        row.path("datasource").asText() shouldBe LAKE_DS
+        row.path("written").path("catalog").isNull shouldBe true
+        row.path("written").path("schema").asText() shouldBe "lk"
+        row.path("written").path("table").asText() shouldBe "c1_events"
+    }
+
+    /** #792 case 2 — the ONLY reader is the CHILD of the ticked pipeline (both planned; the parent reads no lake table). */
+    @Test
+    @Order(21)
+    fun `792 case 2 - the only reader is the planned child - the same refusal, naming the child`() {
+        val child = lakeReader("test/s792/c2/child", "lk.c2_events")
+        val parent = "test/s792/c2/parent"
+        releasePipeline(createPipeline(parent, calculatorNodes() + runChild(child)))
+        stub.answer(lakeInventory())
+        stub.lake.set { _, asked -> answerRows(asked) { "absent" } }
+
+        val press = lakeRefused(parent, "case 2")
+
+        val offender = onlyOffender(press)
+        offender["name"] shouldBe child
+        offender["id"] shouldBe pipelineIdOf(child)
+        (offender["details"] as Map<*, *>)["table"] shouldBe "lk.c2_events"
+    }
+
+    /** #792 case 3 — the inventory has no `lake_table_states`: ZERO questions, and the pushes are made as on the base. */
+    @Test
+    @Order(22)
+    fun `792 case 3 - a target without the member is not asked - the press runs and pushes`() {
+        val name = lakeReader("test/s792/c3/pipe", "lk.c3_events")
+        stub.answer(lakeInventory(member = null))
+        stub.lake.set { _, asked -> answerRows(asked) { "absent" } }
+
+        val press = press(ADMIN, listOf("name" to name))
+
+        withClue("case 3: ${press.location} ${press.block}") {
+            press.location shouldContain "ok="
+            press.questions shouldBe 0
+            press.pushes shouldBe 2
+        }
+    }
+
+    /** #792 case 4 — the question is answered 404 `workspace.not_found`: that code relayed, its status, the target's message. */
+    @Test
+    @Order(23)
+    fun `792 case 4 - the question answered 404 with a coded envelope - that code relayed, zero pushes`() {
+        val name = lakeReader("test/s792/c4/pipe", "lk.c4_events")
+        stub.answer(lakeInventory())
+        stub.lake.set { _, _ ->
+            LakeReply(
+                status = HTTP_NOT_FOUND,
+                body =
+                    """{"schema_version":1,"correlation_id":"stub","error":{"code":"workspace.not_found",""" +
+                        """"message":"Workspace 'default' not found.","details":{"workspace":"default"}}}""",
+            )
+        }
+
+        val press = lakeRefused(name, "case 4", code = "workspace.not_found")
+
+        press.heldDetails?.get("target_status") shouldBe HTTP_NOT_FOUND
+        press.heldMessage shouldBe "The promotion target refused: Workspace 'default' not found."
+    }
+
+    /** #792 case 5 — the question is answered 500 with an EMPTY body: unreachable, `malformed_response`, status 500. */
+    @Test
+    @Order(24)
+    fun `792 case 5 - the question answered 500 with an empty body - unreachable, malformed_response, zero pushes`() {
+        val name = lakeReader("test/s792/c5/pipe", "lk.c5_events")
+        stub.answer(lakeInventory())
+        stub.lake.set { _, _ -> LakeReply(status = HTTP_SERVER_ERROR, body = "") }
+
+        val press = lakeRefused(name, "case 5", code = TARGET_UNREACHABLE)
+
+        press.heldDetails?.get("reason") shouldBe "malformed_response"
+        press.heldDetails?.get("target_status") shouldBe HTTP_SERVER_ERROR
+    }
+
+    /** #792 case 6 — the answer leaves the asked row out: unreachable, `malformed_response`. */
+    @Test
+    @Order(25)
+    fun `792 case 6 - the answer leaves the asked row out - unreachable, malformed_response, zero pushes`() {
+        val name = lakeReader("test/s792/c6/pipe", "lk.c6_events")
+        stub.answer(lakeInventory())
+        stub.lake.set { _, _ -> LakeReply(body = LAKE_NO_ROWS) }
+
+        val press = lakeRefused(name, "case 6", code = TARGET_UNREACHABLE)
+
+        press.heldDetails?.get("reason") shouldBe "malformed_response"
+    }
+
+    /** #792 case 7 — the stub closes the connection on the question without answering: the exception's simple class name. */
+    @Test
+    @Order(26)
+    fun `792 case 7 - the stub closes the connection on the question - unreachable, the exception's class, zero pushes`() {
+        val name = lakeReader("test/s792/c7/pipe", "lk.c7_events")
+        stub.answer(lakeInventory())
+        stub.lake.set { _, _ -> LakeReply(close = true) }
+
+        val press = lakeRefused(name, "case 7", code = TARGET_UNREACHABLE)
+
+        println("event=792.sender_case7 reason=${press.heldDetails?.get("reason")}")
+        press.heldDetails?.keys shouldBe setOf("target", "reason")
+        (press.heldDetails?.get("reason") as String).shouldNotBeEmpty()
+    }
+
+    /**
+     * #792 case 8 — the reader is a TICKED parameter set whose selector reads the table. REPOSITORY FIXTURE: a set
+     * release probes its selector on the source's own datasource (SelectorProbe), and this source has no lake table to
+     * probe, so the set is a released constants-only set and its one index row — selector `region` reading `lk.c8_events`
+     * through the lake datasource — is written by SQL beside the scan row its release wrote. The gather reads the index
+     * either way (§M.3). The offender is the set's, with `selector` and no `node_id`.
+     */
+    @Test
+    @Order(27)
+    fun `792 case 8 - a ticked parameter set whose selector is the reader - refused, the offender carries selector`() {
+        val set = releasedConstantsSet("test/s792/c8/filters")
+        seedSelectorRow(set, "region", "lk", "c8_events")
+        stub.answer(lakeInventory())
+        stub.lake.set { _, asked -> answerRows(asked) { "absent" } }
+
+        val press = lakeRefused(set.second, "case 8", field = "parameter_set")
+
+        val offender = onlyOffender(press)
+        offender["family"] shouldBe "parameter_set"
+        offender["id"] shouldBe set.first
+        offender["name"] shouldBe set.second
+        (offender["details"] as Map<*, *>) shouldBe
+            mapOf("datasource" to LAKE_DS, "table" to "lk.c8_events", "state" to "absent", "selector" to "region")
+    }
+
+    /**
+     * #792 case 9 — a pipeline with TWO planned releases: version 1 reads `lk.c9_events` (answered `available`), version
+     * 2 reads `lk.c9_trips` (`absent`) → both rows asked, in that order; the offender names version 2. Then the stub
+     * stores version 1, so the plan holds version 2 alone → the question holds ONE row: a released version outside the
+     * plan is not asked about.
+     */
+    @Test
+    @Order(28)
+    fun `792 case 9 - two planned releases are both asked in order - a version outside the plan is not`() {
+        val name = "test/s792/c9/pipe"
+        val first = lakeTemplate("test/s792/c9/events.sql", "lk.c9_events")
+        val second = lakeTemplate("test/s792/c9/trips.sql", "lk.c9_trips")
+        val id = createPipeline(name, listOf(dqlNode(first, 1, LAKE_DS)))
+        releasePipeline(id)
+        updatePipelineNodes(id, name, listOf(dqlNode(second, 1, LAKE_DS)))
+        releasePipeline(id)
+        stub.lake.set { _, asked -> answerRows(asked) { if (it.path("table").asText() == "c9_trips") "absent" else "available" } }
+        stub.answer(lakeInventory())
+
+        val both = lakeRefused(name, "case 9, both releases")
+
+        writtenTables(stub.questions.last()) shouldBe listOf("c9_events", "c9_trips")
+        onlyOffender(both)["version"] shouldBe 2
+
+        stub.answer(lakeInventory(rows = listOf(row("template", first), row("template", second), versionOne(name))))
+        lakeRefused(name, "case 9, version 2 alone")
+
+        writtenTables(stub.questions.last()) shouldBe listOf("c9_trips")
+    }
+
+    /**
+     * #792 case 10 — THE PER-STEP REFUSAL STILL STOPS A PRESS: no member, and the stub answers the pipeline's step with
+     * #791's 409 (one `unresolved` row) → ZERO questions; the run is `stopped` at that step with that code, nothing applied
+     * beyond the template step the plan sends first.
+     */
+    @Test
+    @Order(29)
+    fun `792 case 10 - an older target - not asked, and the receiver's own 409 stops the run at the pipeline's step`() {
+        val name = lakeReader("test/s792/c10/pipe", "c10_events", schema = null)
+        stub.answer(lakeInventory(member = null))
+        stub.pushReply.set { sent -> if (sent.path("pipelines").size() > 0) HTTP_CONFLICT to stepLakeRefusal(name) else null }
+        try {
+            val press = press(ADMIN, listOf("name" to name))
+
+            val tree = mapper.valueToTree<JsonNode>(press.heldTree)
+            withClue("case 10: ${press.location} $tree") {
+                press.questions shouldBe 0
+                tree.path("state").asText() shouldBe "stopped"
+                tree.path("applied").map { it.path("family").asText() } shouldBe listOf("template")
+                val stopped = tree.path("stopped")
+                stopped.path("family").asText() shouldBe "pipeline"
+                stopped.path("refusal").path("code").asText() shouldBe LAKE_UNAVAILABLE
+                stopped.path("refusal").path("details").path("unavailable").path(0).path("state").asText() shouldBe "unresolved"
+            }
+        } finally {
+            stub.pushReply.set(null)
+        }
+    }
+
+    /** #792 case 11 (a) — R4.1 on a capable target: authoring on at the target is refused alone; zero questions, zero pushes. */
+    @Test
+    @Order(50)
+    fun `792 case 11 (a) - R4_1 authoring on at a capable target - refused before the question`() {
+        val name = lakeReader("test/s792/c11a/pipe", "lk.c11a_events")
+        stub.answer(lakeInventory(authoring = true))
+
+        val press = refusedBefore(ADMIN, "name" to name, state = "case 11 (a)")
+
+        codeOf(press.block) shouldBe "pipeline.promotion.target_is_authoring"
+        press.questions shouldBe 0
+    }
+
+    /**
+     * #792 case 11 (b) — R4.2: the suite's PROMOTER ticks a lake pipeline that has a draft and NO released version → #523's
+     * answer for a lensed caller, one offender `absent` / `pipeline.execution.not_found` with the submitted name and no id
+     * or version; zero questions, zero pushes.
+     */
+    @Test
+    @Order(51)
+    fun `792 case 11 (b) - R4_2 a promoter ticks a pipeline with no release - the absent offender, no question`() {
+        val name = "test/s792/c11b/pipe"
+        createPipeline(name, listOf(dqlNode(lakeTemplate("test/s792/c11b/read.sql", "lk.c11b_events"), 1, LAKE_DS)))
+        stub.answer(lakeInventory())
+
+        val press = refusedBefore(PROMOTER, "name" to name, state = "case 11 (b)")
+
+        press.questions shouldBe 0
+        press.heldCode shouldBe ABSENT_PIPELINE
+        @Suppress("UNCHECKED_CAST")
+        val offenders = press.heldDetails?.get("offenders") as List<Map<String, Any?>>
+        offenders.size shouldBe 1
+        offenders.single()["category"] shouldBe "absent"
+        offenders.single()["code"] shouldBe ABSENT_PIPELINE
+        offenders.single()["family"] shouldBe "pipeline"
+        offenders.single()["name"] shouldBe name
+        offenders.single().keys.contains("id") shouldBe false
+        offenders.single().keys.contains("version") shouldBe false
+    }
+
+    /**
+     * #792 case 11 (d) — R4.4: a draft dependency. REPOSITORY FIXTURE (as #523's own case): the lake template the
+     * pipeline pins has its stored imports rewritten to name a DRAFT-only library. Zero questions, zero pushes.
+     */
+    @Test
+    @Order(52)
+    fun `792 case 11 (d) - R4_4 a draft dependency under a lake reader - refused before the question`() {
+        val template = lakeTemplate("test/s792/c11d/read.sql", "lk.c11d_events")
+        val library = "test/s792/c11d/library.sql"
+        createTemplate(library)
+        plantImports(template, library)
+        val name = "test/s792/c11d/pipe".also { releasePipeline(createPipeline(it, listOf(dqlNode(template, 1, LAKE_DS)))) }
+        stub.answer(lakeInventory())
+
+        val press = refusedBefore(ADMIN, "name" to name, state = "case 11 (d)")
+
+        codeOf(press.block) shouldBe "template.release.dependency_not_released"
+        press.questions shouldBe 0
+    }
+
+    /**
+     * #792 case 12 — THE LARGE PLAN: two steps whose index rows hold 501 distinct written names, 500 under the child A and
+     * the 501st under its parent B (REPOSITORY FIXTURE for the bulk: A's release indexes its one real row and 499 more
+     * are written by SQL; §M.3). First press, all `available` but the 501st: TWO questions (500, then 1), ZERO pushes, one
+     * offender naming B and `lk.t500`. Second press, all `available`: both questions come before the first push, and the
+     * press completes with A and B applied.
+     */
+    @Test
+    @Order(53)
+    fun `792 case 12 - 501 names over two steps - two questions in plan order before any push, then the completed press`() {
+        val large = largePlan()
+        stub.answer(lakeInventory())
+        stub.lake.set { _, asked -> answerRows(asked) { if (it.path("table").asText() == "t500") "absent" else "available" } }
+
+        val refused = lakeRefused(large.parent, "case 12, first press")
+
+        refused.questions shouldBe 2
+        refused.log.filter { it.startsWith("question") } shouldBe listOf("question 500", "question 1")
+        val offender = onlyOffender(refused)
+        offender["name"] shouldBe large.parent
+        (offender["details"] as Map<*, *>)["table"] shouldBe "lk.t500"
+
+        stub.lake.set { _, asked -> answerRows(asked) { "available" } }
+        val completed = press(ADMIN, listOf("name" to large.parent))
+
+        val tree = mapper.valueToTree<JsonNode>(completed.heldTree)
+        withClue("case 12, second press: ${completed.log} $tree") {
+            completed.log.filter { it != "inventory" }.take(2) shouldBe listOf("question 500", "question 1")
+            completed.log.indexOfFirst { it == "push" } shouldBe completed.log.indexOf("question 1") + 1
+            tree.path("state").asText() shouldBe "completed"
+            val pipelines = tree.path("applied").filter { it.path("family").asText() == "pipeline" }
+            pipelines.map { it.path("objects").path(0).path("name").asText() } shouldBe listOf(large.child, large.parent)
+        }
+    }
+
+    /** #792 case 13 — the fixture of case 12, every name `absent` with its own `resolved`: 501 offenders, nothing cut. */
+    @Test
+    @Order(54)
+    fun `792 case 13 - every missing table past the request cap - total 501, listed 501, the last offender is the 501st`() {
+        val large = largePlan()
+        stub.answer(lakeInventory())
+        stub.lake.set { _, asked -> answerRows(asked) { "absent" } }
+
+        val press = lakeRefused(large.parent, "case 13")
+
+        press.questions shouldBe 2
+        press.heldDetails?.get("total") shouldBe LARGE_NAMES
+        press.heldDetails?.get("listed") shouldBe LARGE_NAMES
+        @Suppress("UNCHECKED_CAST")
+        val offenders = press.heldDetails?.get("offenders") as List<Map<String, Any?>>
+        offenders.size shouldBe LARGE_NAMES
+        offenders.last()["name"] shouldBe large.parent
+        (offenders.last()["details"] as Map<*, *>)["table"] shouldBe "lk.t500"
+    }
+
+    /** #792 case 14 — the second question is held past the client's wait (a 2 s client, its own boot). */
+    @Test
+    @Order(55)
+    fun `792 case 14 - the second question outlives the client's wait after a finding - the unreachable refusal, no run`() {
+        val hold = CountDownLatch(1)
+        try {
+            secondRequestFails("case 14", port = shortPort(), release = { hold.countDown() }) { LakeReply(hold = hold) }
+        } finally {
+            hold.countDown()
+        }
+    }
+
+    /** #792 case 15 — the second question's connection is closed without an answer. */
+    @Test
+    @Order(56)
+    fun `792 case 15 - the second question's connection is closed after a finding - the unreachable refusal, no run`() {
+        secondRequestFails("case 15") { LakeReply(close = true) }
+    }
+
+    /** #792 case 16 — the second answer holds NO row: the asked row is missing. */
+    @Test
+    @Order(57)
+    fun `792 case 16 - the second answer misses the asked row after a finding - malformed, no run`() {
+        secondRequestFails("case 16") { LakeReply(body = LAKE_NO_ROWS) }
+    }
+
+    /** #792 case 17 — the second answer holds the asked row and one that was not asked. */
+    @Test
+    @Order(58)
+    fun `792 case 17 - the second answer holds an extra row after a finding - malformed, no run`() {
+        secondRequestFails("case 17") { asked ->
+            val extra = mapper.readTree("""{"rows":[{"datasource":"$LAKE_DS","written":{"catalog":null,"schema":"lk","table":"zz"}}]}""")
+            answerRows(asked, extra = extra) { "available" }
+        }
+    }
+
+    /** #792 case 18 — the second answer holds the asked row twice. */
+    @Test
+    @Order(59)
+    fun `792 case 18 - the second answer holds the asked row twice after a finding - malformed, no run`() {
+        secondRequestFails("case 18") { asked -> answerRows(asked, extra = asked) { "available" } }
+    }
+
+    /**
+     * Cases 14 to 18: the fixture of case 12; the FIRST question answers 499 rows `available` and ONE (`lk.t0`) `absent`,
+     * so a finding is in hand when the SECOND question is answered by [second]. Three observations kept apart. THE POST:
+     * the refusal redirect of `target_unreachable`, never `ok=` and never the lake code; inside its window ONE inventory
+     * GET, exactly two questions (500, then 1), ZERO pushes and no plan-ready event. THE PAGE: the refused block with
+     * that code and nothing of the first answer's missing table. THE RELOAD: one more inventory GET and no question.
+     */
+    private fun secondRequestFails(
+        case: String,
+        port: Int = portSource,
+        release: () -> Unit = {},
+        second: (JsonNode) -> LakeReply,
+    ) {
+        val large = largePlan()
+        stub.answer(lakeInventory())
+        val first = stub.questions.size
+        stub.lake.set { index, asked ->
+            if (index == first) answerRows(asked) { if (it.path("table").asText() == "t0") "absent" else "available" } else second(asked)
+        }
+
+        val press = press(ADMIN, listOf("name" to large.parent), port = port, release = release)
+
+        withClue("$case, the POST: ${press.location} ${press.log}") {
+            press.location shouldContain "error=target_unreachable"
+            press.location shouldContain "result="
+            press.location shouldNotContain "ok="
+            press.location shouldNotContain "lake_table_unavailable"
+            press.gets shouldBe 1
+            press.log.filter { it.startsWith("question") } shouldBe listOf("question 500", "question 1")
+            press.pushes shouldBe 0
+            press.planReady shouldBe 0
+        }
+        withClue("$case, the page: ${press.block}") {
+            press.block shouldContain "data-state=\"refused\""
+            codeOf(press.block) shouldBe TARGET_UNREACHABLE
+            press.block shouldNotContain "data-promotion-lake-table"
+            press.block shouldNotContain "lk.t0"
+            press.block shouldNotContain "in all."
+        }
+        withClue("$case, the reload") {
+            press.reloadGets shouldBe 1
+            press.reloadQuestions shouldBe 0
+        }
+    }
+
+    // ---- #792 fixtures
+
+    /** The level-1 inventory with the lake datasource reported and, unless [member] is null, `lake_table_states`. */
+    private fun lakeInventory(
+        rows: List<PromotionStubInventory.Row> = emptyList(),
+        member: String? = "true",
+        authoring: Boolean = false,
+    ): String {
+        ensureLakeDatasource()
+        return inventory(rows = rows, datasources = listOf(DATASOURCE, LAKE_DS), authoring = authoring, lakeMember = member)
+    }
+
+    /**
+     * A press of [name] (under the form field [field]) refused before any push with [code]: the redirect's `error=`, one
+     * inventory GET, zero pushes, zero plan-ready events, and after it ONE reload GET (the refused press cleared the cache).
+     */
+    private fun lakeRefused(
+        name: String,
+        case: String,
+        code: String = LAKE_UNAVAILABLE,
+        field: String = "name",
+    ): Press {
+        val press = refusedBefore(ADMIN, field to name, state = case)
+        withClue("$case: ${press.heldCode} ${press.heldDetails}") {
+            press.heldCode shouldBe code
+            press.planReady shouldBe 0
+            press.reloadGets shouldBe 1
+        }
+        return press
+    }
+
+    /** The one offender of a lake refusal with `total` and `listed` 1. */
+    private fun onlyOffender(press: Press): Map<*, *> {
+        press.heldDetails?.get("total") shouldBe 1
+        press.heldDetails?.get("listed") shouldBe 1
+        val offenders = press.heldDetails?.get("offenders") as List<*>
+        offenders.size shouldBe 1
+        val offender = offenders.single() as Map<*, *>
+        offender["category"] shouldBe "lake_table_unavailable"
+        offender["code"] shouldBe LAKE_UNAVAILABLE
+        return offender
+    }
+
+    /** The written table of every row of the question [body], in order. */
+    private fun writtenTables(body: String): List<String> =
+        mapper.readTree(body).path("rows").map { it.path("written").path("table").asText() }
+
+    /** [LAKE_DS] on the source, ONCE: a LAKE datasource through the real route, in-memory DuckDB, no table registered. */
+    private fun ensureLakeDatasource() {
+        if (lakeDatasourceReady) return
+        given()
+            .port(portSource)
+            .contentType(ContentType.JSON)
+            .asSession(ownerSession())
+            .body(
+                """{"name": "$LAKE_DS", "display_name": "Sender 792 lake", "dialect": "LAKE",
+                   "jdbc_url": "jdbc:duckdb::memory:", "credential": {"kind": "none"}}""",
+            ).`when`()
+            .post("/api/v1/datasources")
+            .then()
+            .statusCode(HTTP_CREATED)
+        lakeDatasourceReady = true
+    }
+
+    /** A released LAKE template [name] whose body reads [table]; answers its name. */
+    private fun lakeTemplate(
+        name: String,
+        table: String,
+    ): String {
+        val hash =
+            given()
+                .port(portSource)
+                .contentType(ContentType.JSON)
+                .asSession(ownerSession())
+                .body(
+                    mapper.writeValueAsString(
+                        mapOf(
+                            "id" to name,
+                            "dialect" to "LAKE",
+                            "display_name" to "Sender $name",
+                            "description" to "Sender 792 lake fixture",
+                            "is_library" to false,
+                            "imports" to emptyList<Any>(),
+                            "body" to "SELECT id FROM $table",
+                        ),
+                    ),
+                ).`when`()
+                .post("/api/v1/templates")
+                .then()
+                .extract()
+                .also { withClue("lake template $name: ${it.body().asString()}") { it.statusCode() shouldBe HTTP_CREATED } }
+                .jsonPath()
+                .getString("data.body_hash")
+        releaseTemplate(name, hash)
+        return name
+    }
+
+    /** A released pipeline of one DQL node `read` reading `[schema.]table` through [LAKE_DS]; answers its name. */
+    private fun lakeReader(
+        name: String,
+        table: String,
+        schema: String? = null,
+    ): String {
+        ensureLakeDatasource()
+        val template = lakeTemplate("$name.sql".replace("/pipe.sql", "/read.sql"), listOfNotNull(schema, table).joinToString("."))
+        return name.also { releasePipeline(createPipeline(it, listOf(dqlNode(template, 1, LAKE_DS)))) }
+    }
+
+    /** A PIPELINE node that runs [child] at version 1. */
+    private fun runChild(child: String): Map<String, Any?> =
+        mapOf(
+            "id" to "run_child",
+            "description" to "run the child",
+            "type" to "PIPELINE",
+            "pipeline" to mapOf("name" to child, "version" to 1),
+            "depends_on" to emptyList<String>(),
+        )
+
+    /** A draft of the released pipeline [id] with [nodes], through the route. */
+    private fun updatePipelineNodes(
+        id: String,
+        name: String,
+        nodes: List<Map<String, Any?>>,
+    ) {
+        val hash = pipelineDocument(id).path("body_hash").asText()
+        given()
+            .port(portSource)
+            .contentType(ContentType.JSON)
+            .asSession(ownerSession())
+            .header("If-Match", hash)
+            .body(mapper.writeValueAsString(pipelineBody(name, nodes)))
+            .`when`()
+            .put("/api/v1/pipelines/$id")
+            .then()
+            .extract()
+            .also { withClue("draft of $id: ${it.body().asString()}") { it.statusCode() shouldBe HTTP_OK } }
+    }
+
+    /** The stub's row for release 1 of the source pipeline [name], read from the source's rows. */
+    private fun versionOne(name: String): PromotionStubInventory.Row {
+        val id = pipelineIdOf(name)
+        val hash = jdbc.scalar("SELECT body_hash FROM pipeline_versions WHERE pipeline_id = '$id' AND version = 1")
+        return row("pipeline", name).copy(version = 1, hash = hash)
+    }
+
+    /** A released parameter set of one constants parameter `region`; answers its id and name. */
+    private fun releasedConstantsSet(name: String): Pair<String, String> {
+        val parameters =
+            listOf(
+                mapOf(
+                    "name" to "region",
+                    "label" to "Region",
+                    "type" to "STRING",
+                    "kind" to "SELECT",
+                    "cardinality" to "SINGLE",
+                    "source" to mapOf("constants" to listOf(mapOf("value" to "north", "display_value" to "North", "is_default" to true))),
+                ),
+            )
+        val created =
+            given()
+                .port(portSource)
+                .contentType(ContentType.JSON)
+                .asSession(ownerSession())
+                .body(
+                    mapper.writeValueAsString(
+                        mapOf("name" to name, "display_name" to name, "description" to "", "parameters" to parameters),
+                    ),
+                )
+                .post("/api/v1/parameter-sets")
+        withClue("set $name: ${created.asString()}") { created.statusCode shouldBe HTTP_CREATED }
+        val data = mapper.readTree(created.asString()).path("data")
+        val id = data.path("id").asText()
+        val released =
+            given()
+                .port(portSource)
+                .asSession(ownerSession())
+                .contentType(ContentType.JSON)
+                .header("If-Match", data.path("body_hash").asText())
+                .post("/api/v1/parameter-sets/$id/release")
+        withClue("release $name: ${released.asString()}") { released.statusCode shouldBe HTTP_OK }
+        return id to name
+    }
+
+    /** REPOSITORY FIXTURE — one index row of [set]'s version 1: its [selector] reads `[schema].[table]` through [LAKE_DS]. */
+    private fun seedSelectorRow(
+        set: Pair<String, String>,
+        selector: String,
+        schema: String,
+        table: String,
+    ) {
+        val workspace = jdbc.scalar("SELECT id::text FROM workspaces WHERE name = '$WORKSPACE'")
+        jdbc.execute(
+            "INSERT INTO lake_reference_scans (workspace_id, family, entity_id, version, name, status, scanner_version) " +
+                "VALUES ('$workspace', 'parameter_set', '${set.first}', 1, '${set.second}', 'exact', 2) ON CONFLICT DO NOTHING",
+        )
+        jdbc.execute(
+            "INSERT INTO lake_table_references (workspace_id, family, entity_id, version, ordinal, selector, template_id, " +
+                "template_version, datasource_name, written_schema, written_table, resolved, namespace, table_name, statement_index) " +
+                "VALUES ('$workspace', 'parameter_set', '${set.first}', 1, 0, '$selector', 'test/s792/c8/selector.sql', 1, " +
+                "'$LAKE_DS', '$schema', '$table', TRUE, ARRAY['$schema'], '$table', 0)",
+        )
+    }
+
+    /** Case 12's fixture: the child and its parent. */
+    private class LargePlan(
+        val child: String,
+        val parent: String,
+    )
+
+    /**
+     * Case 12's fixture, ONCE per run: the child A reads `lk.t0` through its release's real scan and 499 more names
+     * `lk.t1` to `lk.t499` written by SQL as further rows of the same version; the parent B runs A at version 1 and reads
+     * `lk.t500`. 501 distinct written names, 500 under A's step and the 501st under B's.
+     */
+    private fun largePlan(): LargePlan {
+        largeFixture?.let { return it }
+        val child = lakeReader("test/s792/large/child", "t0", schema = "lk")
+        val childId = pipelineIdOf(child)
+        val workspace = jdbc.scalar("SELECT id::text FROM workspaces WHERE name = '$WORKSPACE'")
+        val first =
+            jdbc.row(
+                "SELECT ordinal::text AS o, template_id AS t FROM lake_table_references WHERE entity_id = '$childId' AND version = 1",
+            )
+        val start = first.getValue("o").toInt() + 1
+        val values =
+            (1 until LARGE_NAMES - 1).joinToString(", ") { n ->
+                "('$workspace', 'pipeline', '$childId', 1, ${start + n - 1}, 'read', '${first.getValue("t")}', 1, '$LAKE_DS', " +
+                    "'lk', 't$n', TRUE, ARRAY['lk'], 't$n', 0)"
+            }
+        jdbc.execute(
+            "INSERT INTO lake_table_references (workspace_id, family, entity_id, version, ordinal, node_id, template_id, " +
+                "template_version, datasource_name, written_schema, written_table, resolved, namespace, table_name, " +
+                "statement_index) VALUES $values",
+        )
+        val parentTemplate = lakeTemplate("test/s792/large/parent.sql", "lk.t500")
+        val parent = "test/s792/large/parent"
+        releasePipeline(createPipeline(parent, listOf(dqlNode(parentTemplate, 1, LAKE_DS)) + runChild(child)))
+        return LargePlan(child, parent).also { largeFixture = it }
+    }
+
+    /** #791's step refusal for [name]'s pipeline: one `unresolved` row, the receiver's own 409 envelope. */
+    private fun stepLakeRefusal(name: String): String =
+        """{"schema_version":1,"correlation_id":"stub","error":{"code":"$LAKE_UNAVAILABLE","message":"The step reads a lake """ +
+            """table this deployment cannot serve.","details":{"unavailable":[{"family":"pipeline","name":"$name","version":1,""" +
+            """"node_id":"read","datasource":"$LAKE_DS","table":"c10_events","state":"unresolved","via":[]}],""" +
+            """"unavailable_truncated":false}}}"""
+
+    /** The 2 s client's boot (case 14), ONCE: the same database, [ShortWait] rebuilding the client. */
+    private fun shortPort(): Int {
+        if (short == null) {
+            short = start(planDeadlineSeconds = null, extra = listOf(ShortWait))
+            portShort = portOf(short)
+        }
+        return portShort
+    }
 
     // ------------------------------------------------------------------ the recorder, the capture and the stub
 
@@ -2350,10 +3068,23 @@ class PromotionSenderIntegrationTest {
         /** level 2, pair (c) — when set, the push answer: the predecessor's reader and writer stand in for [reply]. */
         val handler = AtomicReference<((String) -> String)?>(null)
 
+        /** #792 — the lake questions' bodies, in arrival order. */
+        val questions = CopyOnWriteArrayList<String>()
+
+        /** #792 — every request in arrival order: `inventory`, `question <rows>`, `push`. */
+        val log = CopyOnWriteArrayList<String>()
+
+        /** #792 — the answer to the question at index (0-based, over the run) with its body; every row `available` by default. */
+        val lake = AtomicReference<(Int, JsonNode) -> LakeReply> { _, asked -> answerRows(asked) { "available" } }
+
+        /** #792 — when set and answering non-null, the push's status and body (case 10: the receiver's own 409). */
+        val pushReply = AtomicReference<((JsonNode) -> Pair<Int, String>?)?>(null)
+
         val server: HttpServer =
             HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
                 createContext("/api/v1/promotion/inventory") { exchange ->
                     gets.incrementAndGet()
+                    log += "inventory"
                     stamp(Kind.INVENTORY, 0, exchange.requestURI.toString())
                     answeredAt.set(System.nanoTime())
                     respond(exchange, document.get())
@@ -2361,7 +3092,33 @@ class PromotionSenderIntegrationTest {
                 createContext("/api/v1/promotion/push") { exchange ->
                     val body = exchange.requestBody.use { String(it.readAllBytes(), StandardCharsets.UTF_8) }
                     pushes += body
-                    respond(exchange, handler.get()?.invoke(body) ?: reply(mapper.readTree(body)))
+                    log += "push"
+                    val custom = pushReply.get()?.invoke(mapper.readTree(body))
+                    if (custom != null) {
+                        respond(exchange, custom.second, custom.first)
+                    } else {
+                        respond(exchange, handler.get()?.invoke(body) ?: reply(mapper.readTree(body)))
+                    }
+                }
+                createContext("/api/v1/promotion/lake-table-states") { exchange ->
+                    val body = exchange.requestBody.use { String(it.readAllBytes(), StandardCharsets.UTF_8) }
+                    val index = questions.size
+                    questions += body
+                    val asked = mapper.readTree(body)
+                    log += "question ${asked.path("rows").size()}"
+                    val answer = lake.get()(index, asked)
+                    val held = answer.hold
+                    when {
+                        held != null -> {
+                            held.await(HOLD_BOUND_SECONDS, TimeUnit.SECONDS)
+                            // The client gave up while the answer was held: its connection is gone, nothing to write.
+                            runCatching { exchange.close() }
+                        }
+
+                        answer.close -> exchange.close()
+
+                        else -> respond(exchange, answer.body, answer.status)
+                    }
                 }
                 start()
             }
@@ -2371,10 +3128,11 @@ class PromotionSenderIntegrationTest {
         private fun respond(
             exchange: HttpExchange,
             body: String,
+            status: Int = HTTP_OK,
         ) {
             val bytes = body.toByteArray(StandardCharsets.UTF_8)
             exchange.responseHeaders.add("Content-Type", "application/json")
-            exchange.sendResponseHeaders(HTTP_OK, bytes.size.toLong())
+            exchange.sendResponseHeaders(status, if (bytes.isEmpty()) -1 else bytes.size.toLong())
             exchange.responseBody.use { it.write(bytes) }
         }
 
@@ -2535,6 +3293,97 @@ class PromotionSenderIntegrationTest {
         private var portSource = 0
         private var portLate = 0
 
+        /** #792 — case 14's boot with the 2 s client, made on first use. */
+        private var short: ConfigurableApplicationContext? = null
+        private var portShort = -1
+        private var lakeDatasourceReady = false
+        private var largeFixture: LargePlan? = null
+
+        private const val HTTP_NOT_FOUND = 404
+        private const val HTTP_CONFLICT = 409
+        private const val HTTP_SERVER_ERROR = 500
+        private const val LAKE_DS = "promo792_lake"
+        private const val LAKE_UNAVAILABLE = "pipeline.promotion.lake_table_unavailable"
+        private const val LAKE_NO_ROWS = """{"schema_version":1,"correlation_id":"stub","data":{"rows":[]}}"""
+
+        /** Case 12: 500 names under the child's step and the 501st under the parent's. */
+        private const val LARGE_NAMES = 501
+        private const val CLIENT_CLASS = "co.datapipelines.web.pipelines.PromotionTargetClient"
+
+        /** `PromotionTargetClient`'s constructor: [ShortWait] finds it by this count, so a new parameter must change it. */
+        private const val CLIENT_PARAMETERS = 6
+        private const val CONNECT_WAIT_SECONDS = 10L
+        private const val SHORT_WAIT_SECONDS = 2L
+
+        /** #792 — how the stub answers one question: a status and body, a closed connection, or an answer held on a latch. */
+        class LakeReply(
+            val status: Int = HTTP_OK,
+            val body: String = "",
+            val close: Boolean = false,
+            val hold: CountDownLatch? = null,
+        )
+
+        /**
+         * #792 — one answer row per row of [asked] and then of [extra], each with its `written` three members and the
+         * state [state] gives its `written`; `available` and `absent` rows carry a `resolved` (the written schema, or `lk`,
+         * and the table).
+         */
+        fun answerRows(
+            asked: JsonNode,
+            extra: JsonNode? = null,
+            state: (JsonNode) -> String,
+        ): LakeReply {
+            val rows = mapper.createArrayNode()
+            (asked.path("rows").toList() + extra?.path("rows")?.toList().orEmpty()).forEach { row ->
+                val written = row.path("written")
+                val out = rows.addObject()
+                out.put("datasource", row.path("datasource").asText())
+                val echoed = out.putObject("written")
+                listOf("catalog", "schema").forEach { member ->
+                    if (written.path(member).isTextual) echoed.put(member, written.path(member).asText()) else echoed.putNull(member)
+                }
+                echoed.put("table", written.path("table").asText())
+                val word = state(written)
+                out.put("state", word)
+                if (word == "available" || word == "absent") {
+                    val resolved = out.putObject("resolved")
+                    resolved.putArray("namespace").add(if (written.path("schema").isTextual) written.path("schema").asText() else "lk")
+                    resolved.put("table", written.path("table").asText())
+                }
+            }
+            return LakeReply(body = """{"schema_version":1,"correlation_id":"stub","data":{"rows":${mapper.writeValueAsString(rows)}}}""")
+        }
+
+        /**
+         * #792 case 14 — rebuilds the `PromotionTargetClient` bean with a 2 s wait for an answer, on the mould of
+         * `PromotionTreeWalkE2eTest`'s private `ShortWait` (test code only; ONE bean replaced, owned and closed by its
+         * context). It finds the client's constructor by its parameter COUNT ([CLIENT_PARAMETERS]): a later lane that adds
+         * a parameter to the client must change it here too.
+         */
+        private object ShortWait : BeanPostProcessor {
+            override fun postProcessAfterInitialization(
+                bean: Any,
+                beanName: String,
+            ): Any {
+                if (bean.javaClass.name != CLIENT_CLASS) return bean
+
+                fun field(name: String): Any? =
+                    bean.javaClass
+                        .getDeclaredField(name)
+                        .apply { isAccessible = true }
+                        .get(bean)
+                val clock: () -> Long = System::nanoTime
+                return bean.javaClass.constructors.single { it.parameterCount == CLIENT_PARAMETERS }.newInstance(
+                    field("promotionProperties"),
+                    null,
+                    field("meterRegistry"),
+                    clock,
+                    Duration.ofSeconds(CONNECT_WAIT_SECONDS),
+                    Duration.ofSeconds(SHORT_WAIT_SECONDS),
+                )
+            }
+        }
+
         fun stamp(
             kind: Kind,
             connection: Int,
@@ -2635,6 +3484,7 @@ class PromotionSenderIntegrationTest {
         @AfterAll
         @JvmStatic
         fun close() {
+            short?.close()
             late?.close()
             source?.close()
             runCatching { stub.server.stop(0) }
@@ -2644,7 +3494,10 @@ class PromotionSenderIntegrationTest {
          * One boot with the recorder and the capture installed by an initializer, before any bean exists. The reader's
          * statement limit is 20 s (A13: in run 2 nothing but the PRESS deadline may end B inside the allowance).
          */
-        private fun start(planDeadlineSeconds: Long?): ConfigurableApplicationContext {
+        private fun start(
+            planDeadlineSeconds: Long?,
+            extra: List<BeanPostProcessor> = emptyList(),
+        ): ConfigurableApplicationContext {
             val args =
                 listOfNotNull(
                     "--server.port=0",
@@ -2672,6 +3525,7 @@ class PromotionSenderIntegrationTest {
                     ApplicationContextInitializer<ConfigurableApplicationContext> { context ->
                         context.beanFactory.addBeanPostProcessor(recorder)
                         context.beanFactory.addBeanPostProcessor(UnsupportedOne)
+                        extra.forEach(context.beanFactory::addBeanPostProcessor)
                         if (!capture.isStarted) capture.start()
                         LOGGERS.forEach { (LoggerFactory.getLogger(it) as Logger).addAppender(capture) }
                     },
