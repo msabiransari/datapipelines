@@ -15,6 +15,7 @@ import io.kotest.assertions.withClue
 import io.kotest.matchers.collections.shouldContain
 import io.kotest.matchers.collections.shouldContainExactlyInAnyOrder
 import io.kotest.matchers.collections.shouldNotContain
+import io.kotest.matchers.shouldBe
 import io.kotest.matchers.shouldNotBe
 import org.junit.jupiter.api.Test
 
@@ -45,17 +46,27 @@ class PlanningReachabilityTest {
             withClue("$family: ${provider.simpleName}.resolveMany(requests, context, work)") {
                 provider
                     .getMethod("resolveMany", List::class.java, ResolveContext::class.java, WorkMeter::class.java)
-                    .declaringClass shouldNotBe DependencyProvider::class.java
+                    .shouldBeOwnOverride()
             }
             // A family that is no relationship's `from` (datasources) has no extraction: its outgoing is a constant leaf.
             if (Relationship.entries.any { it.from == family }) {
                 withClue("$family: ${provider.simpleName}.outgoing(resolved, work)") {
                     provider
                         .getMethod("outgoing", Outcome.Resolved::class.java, WorkMeter::class.java)
-                        .declaringClass shouldNotBe DependencyProvider::class.java
+                        .shouldBeOwnOverride()
                 }
             }
         }
+    }
+
+    /**
+     * The provider's OWN override: declared by a class, and not the bridge Kotlin compiles into a class that inherits an
+     * interface default (that bridge is declared by the class too, so the declaring class alone cannot tell the two
+     * apart; a real override has the interface's erased signature and needs no bridge).
+     */
+    private fun java.lang.reflect.Method.shouldBeOwnOverride() {
+        declaringClass shouldNotBe DependencyProvider::class.java
+        withClue("a compiled bridge to the interface default, not an override") { isBridge shouldBe false }
     }
 
     private fun reachableFrom(roots: Set<FamilyKey>): Set<FamilyKey> {
