@@ -51,8 +51,9 @@ import java.util.concurrent.atomic.AtomicBoolean
  * step with the literal template step before it. Its one node reads `SELECT 1 AS n` from the class's H2 datasource, so
  * a served GET answers `200` with one row.
  *
- * The key counts are carried, not computed, in this class: an answer's member SET (`callable_keys` and `bound_nodes`
- * present exactly when `object_created` is true) is asserted; their VALUES are the count's own class.
+ * The key counts: an answer's member SET (`callable_keys` and `bound_nodes` present exactly when `object_created` is
+ * true) is asserted in every case, their VALUES where a case binds a key first (the created GET, Security 3); every shape
+ * of the count beside real calls is `PromotionApiKeyCountIntegrationTest`'s.
  */
 @ExtendWith(SpringExtension::class)
 @TestMethodOrder(MethodOrderer.OrderAnnotation::class)
@@ -93,7 +94,7 @@ class PromotionApiStepReceiveIntegrationTest {
     @Order(1)
     fun `created GET - 200, both added, serving 2, rows under the sent numbers and hashes, and a WARM registry serves it at once`() {
         val older = "/rcv/v1/older"
-        val route = "/rcv/v1/orders/{region}"
+        val route = "/rcv/v1/orders/east"
         // The registry is made WARM first: an older route of the same folder arrives by its own step, a key is bound at
         // the folder (a prefix below the root is bindable only under a published path), and a real GET of the older
         // route is served — the matcher now holds a snapshot that nothing but the step can invalidate.
@@ -118,6 +119,10 @@ class PromotionApiStepReceiveIntegrationTest {
                 answer["data"]["callable_keys"]?.isInt shouldBe true
                 answer["data"]["bound_nodes"]?.isInt shouldBe true
             }
+            withClue("the receiver's own count: one live key bound at the one deciding node, the folder") {
+                answer["data"]["callable_keys"].asInt() shouldBe 1
+                answer["data"]["bound_nodes"].asInt() shouldBe 1
+            }
             withClue("rows 1 and 2 stored RELEASED under the sent numbers with the sent hashes") {
                 storedVersions(route, "GET") shouldBe
                     listOf(
@@ -128,8 +133,8 @@ class PromotionApiStepReceiveIntegrationTest {
             routeRow(route, "GET").getValue("is_enabled") shouldBe "true"
             routeRow(route, "GET").getValue("current_version") shouldBe "2"
             withClue("one accepted audit row") { acceptedRows() shouldBe auditBefore + 1 }
-            withClue("the WARM registry serves a concrete path of the new route right after the answer") {
-                call(key, "GET", "/rcv/v1/orders/east").statusCode shouldBe 200
+            withClue("the WARM registry serves the new route right after the answer") {
+                call(key, "GET", route).statusCode shouldBe 200
             }
         }
     }
@@ -171,7 +176,8 @@ class PromotionApiStepReceiveIntegrationTest {
         grant(keyId, route, "POST")
         withClue("window 2 - the grant is read back") { bindingRowsOf(keyId) shouldContain route }
         withClue("window 3 - a POST with a new Idempotency-Key is served") {
-            call(key, "POST", route, idempotency = UUID.randomUUID().toString()).statusCode shouldBe 200
+            val served = call(key, "POST", route, idempotency = UUID.randomUUID().toString())
+            withClue(served.body.asString()) { served.statusCode shouldBe 200 }
         }
     }
 
@@ -463,6 +469,10 @@ class PromotionApiStepReceiveIntegrationTest {
     @Order(51)
     fun `Security 3 - a body carrying callable_keys 99 - the member is not read, the answer is the receiver's own`() {
         val route = "/rcvk/v1/numbers"
+        // The receiver's own numbers are made non-zero first: an older sibling arrives, and a key is bound at its folder.
+        push(apiStep(api("/rcvk/v1/older", "GET", 1))).first shouldBe 200
+        val (keyId, key) = mintKey("rcvk-folder-key")
+        bind(keyId, "/rcvk/v1")
         val body = apiStep(api(route, "GET", 1)).put("callable_keys", 99).put("bound_nodes", 99)
         val (status, answer) = push(body)
         withClue("the step lands: $answer") { status shouldBe 200 }
@@ -471,6 +481,11 @@ class PromotionApiStepReceiveIntegrationTest {
             answer["data"]["bound_nodes"]?.isInt shouldBe true
             answer["data"]["callable_keys"]?.asInt() shouldNotBe 99
             answer["data"]["bound_nodes"]?.asInt() shouldNotBe 99
+        }
+        withClue("the receiver's own values: the folder's one live key, at one deciding node, and the real call serves it") {
+            answer["data"]["callable_keys"].asInt() shouldBe 1
+            answer["data"]["bound_nodes"].asInt() shouldBe 1
+            call(key, "GET", route).statusCode shouldBe 200
         }
     }
 
@@ -680,7 +695,6 @@ class PromotionApiStepReceiveIntegrationTest {
     ): Response {
         val request = given().port(port).header(API_KEY_HEADER, key)
         idempotency?.let { request.header("Idempotency-Key", it) }
-        if (method != "GET") request.contentType(ContentType.JSON).body("{}")
         return request.`when`().request(method, "/api$path").thenReturn()
     }
 
@@ -812,6 +826,7 @@ class PromotionApiStepReceiveIntegrationTest {
             registry.add("datapipelines.env") { "receiver-api" }
             registry.add("datapipelines.deployment.authoring-enabled") { "false" }
             registry.add("datapipelines.deployment.promotion.server-key") { SERVER_KEY }
+            registry.add("datapipelines.endpoints.mutations-enabled") { "true" }
         }
     }
 }
