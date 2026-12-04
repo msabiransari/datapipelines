@@ -8,6 +8,7 @@ import co.datapipelines.templates.TemplateRepository
 import co.datapipelines.visualization.DashboardRepository
 import co.datapipelines.visualization.VisualizationRepository
 import co.datapipelines.web.SharedPostgres
+import io.kotest.assertions.assertSoftly
 import io.kotest.assertions.withClue
 import io.kotest.matchers.shouldBe
 import org.junit.jupiter.api.AfterEach
@@ -73,36 +74,39 @@ class PromotionStoredReleasesStatementCountTest {
         seedApis(small, SMALL)
         seedApis(large, LARGE)
 
-        listOf(small to SMALL, large to LARGE).forEach { (workspace, size) ->
-            withClue("$size objects per family") {
-                counting.statements = 0
-                val projection = stored().projection(workspace)
-                counting.statements shouldBe FAMILIES + API_ARM
+        // Each size reports by itself, and the content assertions are read whatever the count says.
+        assertSoftly {
+            listOf(small to SMALL, large to LARGE).forEach { (workspace, size) ->
+                withClue("$size objects per family") {
+                    counting.statements = 0
+                    val projection = stored().projection(workspace)
+                    counting.statements shouldBe FAMILIES + API_ARM
 
-                withClue("the API arm") {
-                    projection.endpoints.size shouldBe size
-                    projection.endpoints.count { it.pointer == StoredReleaseRow.POINTER_OTHER } shouldBe 1
-                    projection.endpoints.count { it.pointer == StoredReleaseRow.POINTER_NONE } shouldBe 1
-                    projection.endpoints.filter { it.pointer == StoredReleaseRow.POINTER_RELEASE }.forEach {
-                        it.newestVersion shouldBe RELEASES
-                        it.currentVersion shouldBe RELEASES
-                    }
-                }
-
-                PromotionFamilies.RANKED.forEach { family ->
-                    val rows = projection.of(family)
-                    withClue(family.wire) {
-                        rows.size shouldBe size
-                        rows.count { it.pointer == StoredReleaseRow.POINTER_OTHER } shouldBe 1
-                        rows.count { it.pointer == StoredReleaseRow.POINTER_NONE } shouldBe 1
-                        rows.filter { it.pointer == StoredReleaseRow.POINTER_RELEASE }.forEach {
+                    withClue("the API arm") {
+                        projection.endpoints.size shouldBe size
+                        projection.endpoints.count { it.pointer == StoredReleaseRow.POINTER_OTHER } shouldBe 1
+                        projection.endpoints.count { it.pointer == StoredReleaseRow.POINTER_NONE } shouldBe 1
+                        projection.endpoints.filter { it.pointer == StoredReleaseRow.POINTER_RELEASE }.forEach {
                             it.newestVersion shouldBe RELEASES
                             it.currentVersion shouldBe RELEASES
                         }
                     }
+
+                    PromotionFamilies.RANKED.forEach { family ->
+                        val rows = projection.of(family)
+                        withClue(family.wire) {
+                            rows.size shouldBe size
+                            rows.count { it.pointer == StoredReleaseRow.POINTER_OTHER } shouldBe 1
+                            rows.count { it.pointer == StoredReleaseRow.POINTER_NONE } shouldBe 1
+                            rows.filter { it.pointer == StoredReleaseRow.POINTER_RELEASE }.forEach {
+                                it.newestVersion shouldBe RELEASES
+                                it.currentVersion shouldBe RELEASES
+                            }
+                        }
+                    }
+                    println("event=promotion.stored_releases.statements objects_per_family=$size statements=${counting.statements}")
+                    println("event=promotion.inventory.older_lists objects_per_family=$size statements=${olderLists(workspace)}")
                 }
-                println("event=promotion.stored_releases.statements objects_per_family=$size statements=${counting.statements}")
-                println("event=promotion.inventory.older_lists objects_per_family=$size statements=${olderLists(workspace)}")
             }
         }
     }
