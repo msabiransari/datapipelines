@@ -52,7 +52,10 @@ class PromotionControllerTest {
     private val lookups = mutableListOf<String>()
     private val lakeTableStatesService =
         PromotionLakeTableStatesService(
-            { name -> lookups += name; LakeA2Deployment.workspaceIdOf(name) },
+            { name ->
+                lookups += name
+                LakeA2Deployment.workspaceIdOf(name)
+            },
             LakeA2Deployment.states(registryReads),
         )
     private val controller = PromotionController(inventoryService, receiveService, lakeTableStatesService)
@@ -202,7 +205,9 @@ class PromotionControllerTest {
         val twice = controller.lakeTableStates(lakeBody(" acme ", listOf(ROW, ROW))).data
 
         five.rows.size shouldBe 500
-        unknown.data.rows.single().state shouldBe "not_checked"
+        unknown.data.rows
+            .single()
+            .state shouldBe "not_checked"
         StrictRequestBodies.MAPPER.valueToTree<JsonNode>(unknown).at("/data/rows/0/written") shouldBe
             StrictRequestBodies.MAPPER.readTree("""{"catalog":null,"schema":null,"table":"t"}""")
         twice.rows.size shouldBe 2
@@ -223,7 +228,9 @@ class PromotionControllerTest {
 
         val answer = controller.lakeTableStates(lakeBody("acme", rows))
 
-        answer.data.rows.map { it.state }.distinct() shouldBe listOf("absent")
+        answer.data.rows
+            .map { it.state }
+            .distinct() shouldBe listOf("absent")
         val bytes = StrictRequestBodies.MAPPER.writeValueAsBytes(answer).size
         println("event=792.b2 side=receiver rows=500 name_chars=$NAME_LENGTH answer_bytes=$bytes")
     }

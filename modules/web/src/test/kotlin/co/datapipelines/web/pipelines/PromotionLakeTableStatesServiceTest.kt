@@ -66,7 +66,11 @@ class PromotionLakeTableStatesServiceTest {
         val tree = StrictRequestBodies.MAPPER.valueToTree<JsonNode>(answer)
         tree.at("/rows/0/resolved/namespace").map { it.asText() } shouldBe listOf("north", "east")
         tree.at("/rows/1").has("resolved") shouldBe false
-        tree.at("/rows/1/written").fieldNames().asSequence().toList() shouldBe listOf("catalog", "schema", "table")
+        tree
+            .at("/rows/1/written")
+            .fieldNames()
+            .asSequence()
+            .toList() shouldBe listOf("catalog", "schema", "table")
         tree.at("/rows/1/written/catalog").isNull shouldBe true
     }
 

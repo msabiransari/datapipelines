@@ -166,7 +166,11 @@ class PromotionLakeGatherMeasurementTest {
 
     /** The engine and its version, read once on the uncounted pool (the container's image is `SharedPostgres`'s). */
     private fun database(): String =
-        plain.jdbcTemplate.queryForObject("SELECT version()", String::class.java).orEmpty().substringBefore(" on ").replace(' ', '_')
+        plain.jdbcTemplate
+            .queryForObject("SELECT version()", String::class.java)
+            .orEmpty()
+            .substringBefore(" on ")
+            .replace(' ', '_')
 
     /** The statement counter at the JDBC boundary — the house `CountingDataSource` shape, no library. */
     private class CountingDataSource(

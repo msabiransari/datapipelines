@@ -148,7 +148,12 @@ class PromotionInventoryServiceTest {
         val mapper =
             co.datapipelines.pipeline.PipelineJson
                 .objectMapper()
-        val base = mapper.readTree(InventoryBefore792.frozenFile()).fieldNames().asSequence().toSet()
+        val base =
+            mapper
+                .readTree(InventoryBefore792.frozenFile())
+                .fieldNames()
+                .asSequence()
+                .toSet()
 
         val current = mapper.readTree(InventoryBefore792.bytes())
 

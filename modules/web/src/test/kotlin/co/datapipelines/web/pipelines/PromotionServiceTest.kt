@@ -792,7 +792,10 @@ class PromotionServiceTest {
     }
 
     /** Two released pipelines `acme/p` and `acme/q`, a plan of two steps; each push recorded and answered applied. */
-    private fun twoPipelines(pushAdvance: (Int) -> Duration = { Duration.ZERO }, clock: MutableClock? = null) {
+    private fun twoPipelines(
+        pushAdvance: (Int) -> Duration = { Duration.ZERO },
+        clock: MutableClock? = null,
+    ) {
         projection(
             StoredReleaseRow(pipelineId.toString(), "acme/p", "P", 1, "h1", StoredReleaseRow.POINTER_RELEASE, 1),
             StoredReleaseRow(otherId.toString(), "acme/q", "Q", 1, "h2", StoredReleaseRow.POINTER_RELEASE, 1),
@@ -815,7 +818,11 @@ class PromotionServiceTest {
             clock?.advance(pushAdvance(pushes++))
             pushEnds += clock?.instant()
             // One object per step; a step may carry several of its releases (the slow gather's plan carries two).
-            val id = batch.pipelines.first().path("id").asText()
+            val id =
+                batch.pipelines
+                    .first()
+                    .path("id")
+                    .asText()
             val outcomes = batch.pipelines.map { PromotionWire.AppliedOutcome(it.path("version").asInt(), "added") }
             PromotionTargetClient.Pushed.Applied(
                 PromotionWire.Applied(
@@ -994,6 +1001,7 @@ class PromotionServiceTest {
 
     /** Record A27 — a selection R4.1 to R4.4 refuse is that refusal, unchanged, and the question is never asked. */
     @Test
+    @Suppress("LongMethod") // the four refusal points side by side, each with its own posture and its own zero counts
     fun `792 - R4-1 to R4-4 refuse before the question - zero questions and zero run ids`() {
         val question = fakeQuestion()
         val posture = { inventory: PromotionWire.Inventory ->

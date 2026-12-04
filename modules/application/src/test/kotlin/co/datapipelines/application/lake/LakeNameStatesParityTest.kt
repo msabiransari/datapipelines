@@ -107,7 +107,7 @@ class LakeNameStatesParityTest {
                 answers.getValue(y).state shouldBe "absent"
                 answers.getValue(y).identity shouldBe LakeTableIdentity(listOf("a.b"), "c")
 
-                val rows = order.mapIndexed { i, it -> checkNotNull(indexRow(it.datasource, it.catalog, it.schema, it.table, i)) }
+                val rows = order.mapIndexed { i, name -> checkNotNull(indexRow(name.datasource, name.catalog, name.schema, name.table, i)) }
                 val refusal = checkNotNull(check(rows)) { "the per-step check admitted the pair" }
                 println("event=792.parity_pair order=${order.map { it.schema }} unavailable=${rows(refusal)}")
                 rows(refusal).map { it["table"] to it["state"] } shouldBe listOf("a.b.c" to "absent")

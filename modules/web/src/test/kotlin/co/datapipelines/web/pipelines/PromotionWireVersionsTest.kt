@@ -679,9 +679,11 @@ class PromotionWireVersionsTest {
                 }
             }
         }
-        mapper.treeToValue(current.deepCopy().put("lake_table_states", false), PromotionWire.Inventory::class.java)
+        mapper
+            .treeToValue(current.deepCopy().put("lake_table_states", false), PromotionWire.Inventory::class.java)
             .canAnswerLakeTableStates() shouldBe false
-        mapper.treeToValue(current.deepCopy().putNull("lake_table_states"), PromotionWire.Inventory::class.java)
+        mapper
+            .treeToValue(current.deepCopy().putNull("lake_table_states"), PromotionWire.Inventory::class.java)
             .canAnswerLakeTableStates() shouldBe false
     }
 
@@ -1020,6 +1022,7 @@ internal object InventoryBefore792 {
     private const val RELEASE = PromotionWire.Pointer.RELEASE
 
     /** The real service over collaborators that answer this fixture and nothing else. */
+    @Suppress("LongMethod") // one stub per collaborator the real service reads, each answering only this fixture
     fun service(): PromotionInventoryService {
         val workspaces =
             mockk<co.datapipelines.auth.WorkspaceRepository> {
@@ -1094,7 +1097,13 @@ internal object InventoryBefore792 {
                 every { currentVersions(WORKSPACE_ID) } returns
                     listOf(co.datapipelines.visualization.CurrentArtifactVersion(DASHBOARD_ID, "acme/d", "D", 6, "h-d6", released))
             }
-        val row = { id: UUID, name: String, version: Int -> StoredReleaseRow(id.toString(), name, name, version, "h-$version", RELEASE, version) }
+        val row = {
+            id: UUID,
+            name: String,
+            version: Int,
+            ->
+            StoredReleaseRow(id.toString(), name, name, version, "h-$version", RELEASE, version)
+        }
         val storedReleases =
             mockk<PromotionStoredReleases> {
                 every { projection(WORKSPACE_ID) } returns
@@ -1136,8 +1145,7 @@ internal object InventoryBefore792 {
     fun bytes(): String = PipelineJson.objectMapper().writeValueAsString(service().inventoryOf("acme"))
 
     /** The base's output, as the first commit froze it. */
-    fun frozenFile(): String =
-        requireNotNull(InventoryBefore792::class.java.getResource(RESOURCE)) { "missing $RESOURCE" }.readText()
+    fun frozenFile(): String = requireNotNull(InventoryBefore792::class.java.getResource(RESOURCE)) { "missing $RESOURCE" }.readText()
 
     /** The expected value of the frozen reader, every member at every depth written out from the constants above. */
     val EXPECTED =

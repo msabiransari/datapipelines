@@ -452,8 +452,8 @@ private object LakeTableStatesAnswerRule {
         data: JsonNode?,
         asked: List<PromotionWire.LakeTableStatesRow>,
     ): String? {
-        val rows = data?.get("rows")
-        if (data == null || !data.isObject || rows == null || !rows.isArray) return "the lake answer's 'rows' is not an array"
+        val rows = data?.takeIf { it.isObject }?.get("rows")
+        if (rows == null || !rows.isArray) return "the lake answer's 'rows' is not an array"
         val owed = HashMap<List<String?>, Int>()
         asked.forEach { owed.merge(identity(it), 1, Int::plus) }
         rows.forEachIndexed { index, row ->
@@ -480,10 +480,17 @@ private object LakeTableStatesAnswerRule {
         val resolved = row.get("resolved")?.takeUnless { it.isNull }
         if (resolved != null && !identityShape(resolved)) return "has a 'resolved' that is not a namespace and a table"
         return when (state.asText()) {
-            PromotionWire.LakeTableStateWord.AVAILABLE -> if (resolved == null) "is available with no 'resolved'" else null
-            PromotionWire.LakeTableStateWord.UNRESOLVED, PromotionWire.LakeTableStateWord.NOT_CHECKED ->
+            PromotionWire.LakeTableStateWord.AVAILABLE -> {
+                if (resolved == null) "is available with no 'resolved'" else null
+            }
+
+            PromotionWire.LakeTableStateWord.UNRESOLVED, PromotionWire.LakeTableStateWord.NOT_CHECKED -> {
                 if (resolved != null) "is ${state.asText()} with a 'resolved'" else null
-            else -> null
+            }
+
+            else -> {
+                null
+            }
         }
     }
 
@@ -504,7 +511,12 @@ private object LakeTableStatesAnswerRule {
 
     private fun identity(row: JsonNode): List<String?> {
         val written = row.get("written")
-        return listOf(row.get("datasource").asText(), text(written.get("catalog")), text(written.get("schema")), written.get("table").asText())
+        return listOf(
+            row.get("datasource").asText(),
+            text(written.get("catalog")),
+            text(written.get("schema")),
+            written.get("table").asText(),
+        )
     }
 
     private fun text(node: JsonNode?): String? = node?.takeUnless { it.isNull }?.asText()

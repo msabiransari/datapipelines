@@ -292,11 +292,10 @@ data class PromotionResultView(
 
         /** #792 §D — a `lake_table_unavailable` offender's line from its `details`, each value read as a string; else null. */
         private fun lakeLine(row: Map<String, Any?>): String? {
-            if (row["category"] != LAKE_TABLE_UNAVAILABLE) return null
-            val details = row["details"].asMap() ?: return null
-            val datasource = details["datasource"] as? String ?: return null
-            val table = details["table"] as? String ?: return null
-            val state = details["state"] as? String ?: return null
+            val details = row["details"].asMap().takeIf { row["category"] == LAKE_TABLE_UNAVAILABLE }.orEmpty()
+            val parts = listOf("datasource", "table", "state").map { details[it] as? String }
+            if (parts.any { it == null }) return null
+            val (datasource, table, state) = parts
             return "$datasource: $table ($state)"
         }
 

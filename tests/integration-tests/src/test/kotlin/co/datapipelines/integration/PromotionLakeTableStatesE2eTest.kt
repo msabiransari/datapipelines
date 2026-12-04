@@ -111,9 +111,20 @@ class PromotionLakeTableStatesE2eTest {
             }
         }
         listOf("C5", "C6", "C7").forEach { id ->
-            outcomes.single { it.id == id }.answer.second.path("error").path("details").path("reason").asText() shouldBe "malformed_json"
+            outcomes
+                .single { it.id == id }
+                .answer.second
+                .path("error")
+                .path("details")
+                .path("reason")
+                .asText() shouldBe "malformed_json"
         }
-        outcomes.single { it.id == "C8" }.answer.second.path("data").path("rows").size() shouldBe NINE
+        outcomes
+            .single { it.id == "C8" }
+            .answer.second
+            .path("data")
+            .path("rows")
+            .size() shouldBe NINE
         val pushPlain = ask(literal, type = "text/plain", path = PUSH_PATH)
         println("event=792.e2e_push_text_plain status=${pushPlain.first} body=${pushPlain.second}")
         withClue("outer 4 is what the push route answers to the same request") {
@@ -147,7 +158,11 @@ class PromotionLakeTableStatesE2eTest {
             val rows = first.second.path("data").path("rows")
             rows.map { it.path("state").asText() } shouldBe listOf("available", "absent", "unresolved", "not_checked")
             rows.path(0).path("resolved") shouldBe mapper.readTree("""{"namespace":["north"],"table":"events"}""")
-            first.second.path("data").path("rows").path(2).has("resolved") shouldBe false
+            first.second
+                .path("data")
+                .path("rows")
+                .path(2)
+                .has("resolved") shouldBe false
         }
         val secondStart = System.nanoTime()
         ask(asked.toByteArray()).second shouldBe first.second
@@ -196,7 +211,12 @@ class PromotionLakeTableStatesE2eTest {
             it.has("resolved") shouldBe false
         }
         withClue("the control: the other workspace really holds the table: ${control.second}") {
-            control.second.path("data").path("rows").path(0).path("state").asText() shouldBe "available"
+            control.second
+                .path("data")
+                .path("rows")
+                .path(0)
+                .path("state")
+                .asText() shouldBe "available"
         }
     }
 
@@ -276,11 +296,26 @@ class PromotionLakeTableStatesE2eTest {
                 withClue("the run: $tree") {
                     forwarder.count(QUESTION_PATH) shouldBe questions
                     tree.path("planned_steps").asInt() shouldBe 2
-                    tree.path("applied").map { it.path("objects").path(0).path("name").asText() } shouldBe listOf(child)
+                    tree.path("applied").map {
+                        it
+                            .path("objects")
+                            .path(0)
+                            .path("name")
+                            .asText()
+                    } shouldBe listOf(child)
                     val stopped = tree.path("stopped")
-                    stopped.path("objects").path(0).path("name").asText() shouldBe parent
+                    stopped
+                        .path("objects")
+                        .path(0)
+                        .path("name")
+                        .asText() shouldBe parent
                     stopped.path("refusal").path("code").asText() shouldBe LAKE_UNAVAILABLE
-                    val row = stopped.path("refusal").path("details").path("unavailable").path(0)
+                    val row =
+                        stopped
+                            .path("refusal")
+                            .path("details")
+                            .path("unavailable")
+                            .path(0)
                     row.path("table").asText() shouldBe "north.gone_$variant"
                     row.path("state").asText() shouldBe "absent"
                 }
@@ -351,7 +386,12 @@ class PromotionLakeTableStatesE2eTest {
         return response.statusCode() to response.body()
     }
 
-    private fun codeOf(body: JsonNode): String? = body.path("error").path("code").takeIf { it.isTextual }?.asText()
+    private fun codeOf(body: JsonNode): String? =
+        body
+            .path("error")
+            .path("code")
+            .takeIf { it.isTextual }
+            ?.asText()
 
     /** A question body for [workspace] with [rows]. */
     private fun rowsBody(
@@ -498,7 +538,11 @@ class PromotionLakeTableStatesE2eTest {
 
     /** The accepted count once it reaches [expected] (audit rows may land after the reply), or as it is after the wait. */
     private fun awaitAccepted(expected: Long): Long {
-        val deadline = System.nanoTime() + java.time.Duration.ofSeconds(AUDIT_WAIT_SECONDS).toNanos()
+        val deadline =
+            System.nanoTime() +
+                java.time.Duration
+                    .ofSeconds(AUDIT_WAIT_SECONDS)
+                    .toNanos()
         while (true) {
             val count = acceptedCount()
             if (count >= expected || System.nanoTime() >= deadline) return count

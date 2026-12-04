@@ -1739,6 +1739,7 @@ class PromotionSenderIntegrationTest {
      * a redirect by itself and waits [CLIENT_WAIT_SECONDS]; [release] runs [HOLD_BOUND_SECONDS] after the send at the
      * latest, or as soon as the POST returned.
      */
+    @Suppress("LongMethod") // the POST, the counters read in its window, the redirect and the reload counts, in one order
     private fun press(
         user: User,
         form: List<Pair<String, String>>,
@@ -2449,7 +2450,13 @@ class PromotionSenderIntegrationTest {
                 val stopped = tree.path("stopped")
                 stopped.path("family").asText() shouldBe "pipeline"
                 stopped.path("refusal").path("code").asText() shouldBe LAKE_UNAVAILABLE
-                stopped.path("refusal").path("details").path("unavailable").path(0).path("state").asText() shouldBe "unresolved"
+                stopped
+                    .path("refusal")
+                    .path("details")
+                    .path("unavailable")
+                    .path(0)
+                    .path("state")
+                    .asText() shouldBe "unresolved"
             }
         } finally {
             stub.pushReply.set(null)
@@ -2548,7 +2555,13 @@ class PromotionSenderIntegrationTest {
             completed.log.indexOfFirst { it == "push" } shouldBe completed.log.indexOf("question 1") + 1
             tree.path("state").asText() shouldBe "completed"
             val pipelines = tree.path("applied").filter { it.path("family").asText() == "pipeline" }
-            pipelines.map { it.path("objects").path(0).path("name").asText() } shouldBe listOf(large.child, large.parent)
+            pipelines.map {
+                it
+                    .path("objects")
+                    .path(0)
+                    .path("name")
+                    .asText()
+            } shouldBe listOf(large.child, large.parent)
         }
     }
 
@@ -2757,7 +2770,7 @@ class PromotionSenderIntegrationTest {
         return name
     }
 
-    /** A released pipeline of one DQL node `read` reading `[schema.]table` through [LAKE_DS]; answers its name. */
+    /** A released pipeline of one DQL node `read` reading [table], schema-qualified or not, through [LAKE_DS]; answers its name. */
     private fun lakeReader(
         name: String,
         table: String,
@@ -2827,8 +2840,7 @@ class PromotionSenderIntegrationTest {
                     mapper.writeValueAsString(
                         mapOf("name" to name, "display_name" to name, "description" to "", "parameters" to parameters),
                     ),
-                )
-                .post("/api/v1/parameter-sets")
+                ).post("/api/v1/parameter-sets")
         withClue("set $name: ${created.asString()}") { created.statusCode shouldBe HTTP_CREATED }
         val data = mapper.readTree(created.asString()).path("data")
         val id = data.path("id").asText()
@@ -3116,9 +3128,13 @@ class PromotionSenderIntegrationTest {
                             runCatching { exchange.close() }
                         }
 
-                        answer.close -> exchange.close()
+                        answer.close -> {
+                            exchange.close()
+                        }
 
-                        else -> respond(exchange, answer.body, answer.status)
+                        else -> {
+                            respond(exchange, answer.body, answer.status)
+                        }
                     }
                 }
                 start()

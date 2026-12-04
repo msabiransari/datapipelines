@@ -923,6 +923,7 @@ class LakeReferenceIndexE2eTest {
         private val PIPELINE = "lk$RUN/lake/events_read"
         private val FAILING_PIPELINE = "lk$RUN/lake/events_read_failing"
         private val FILE_DATASOURCE = "lk790_$RUN"
+
         /** #792 — #791's cases 9 and 10, each set up once per run (by tag). */
         private val bareCases = HashMap<String, BareCase>()
 
