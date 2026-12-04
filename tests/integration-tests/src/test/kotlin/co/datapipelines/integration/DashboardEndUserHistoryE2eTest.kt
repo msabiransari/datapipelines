@@ -42,8 +42,10 @@ import java.sql.DriverManager
  *   exactly the planted positions.
  * - **P1–P7** through the real routes over real stored versions: a discarded pipeline version of each other shape is
  *   refused at restore and each shape at import; a discarded dashboard version that binds and overrides the name, over
- *   a REAL stored release declaring it, is refused at restore and at import; the controls succeed. Every refusal leaves
- *   the lifecycle as it was: the versions' statuses, the current pointer and the four version tables' row counts.
+ *   a REAL stored release declaring it, is refused at restore and at import; the controls succeed. Every refusal names
+ *   the field's path, is compared whole, and leaves the lifecycle as it was: the versions' statuses, the current
+ *   pointer and the four version tables' row counts. The imports (P4, P6, P7) export objects of their own, which no
+ *   restore case names, so a restore that is wrongly accepted cannot change what an import sends (#1124 r3).
  */
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 @SpringBootTest(classes = [DatapipelinesApplication::class], webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
@@ -109,7 +111,7 @@ class DashboardEndUserHistoryE2eTest {
             val refused = admin().body("").post("/api/v1/pipelines/$id/versions/$version/restore")
             withClue("v$version ${refused.asString().take(EXCERPT)}") {
                 refused.statusCode shouldBe BAD_REQUEST
-                failures(refused) shouldBe listOf("$SHAPE_CODE $reason pipeline=$P_RESTORE version=$version")
+                failures(refused) shouldBe listOf("$SHAPE_CODE $reason pipeline=$P_RESTORE version=$version path=$FIELD")
             }
             lifecycle("pipeline_versions", "pipelines", "pipeline_id", id) shouldBe before
         }
@@ -118,7 +120,8 @@ class DashboardEndUserHistoryE2eTest {
     @Test
     @Order(5)
     fun `P4 - a pipeline import of each other shape is refused with the same reason and nothing lands`() {
-        val document = exportedPipeline(P_RESTORE)
+        val id = idOf("pipelines", P_IMPORT)
+        val document = exportedPipeline(P_IMPORT)
         val shapes =
             mapOf<String, (ObjectNode) -> Unit>(
                 "type" to { it.put("type", "INTEGER") },
@@ -128,16 +131,18 @@ class DashboardEndUserHistoryE2eTest {
         shapes.forEach { (reason, bend) ->
             val bent = document.deepCopy()
             bend(bent.path("parameters").path(NAME) as ObjectNode)
-            val before = counts()
+            val before = lifecycle("pipeline_versions", "pipelines", "pipeline_id", id)
             val refused = admin().contentType(ContentType.JSON).body(mapper.writeValueAsString(bent)).post("/api/v1/pipelines/import")
+            // The caller sent the document, so the refusal names no object: the evidence names where it came from.
+            val source = "source=$P_IMPORT exported-version=${currentVersion("pipelines", P_IMPORT)}"
+            println("C3-P4 $reason $source failures=${failures(refused)}")
             withClue("$reason ${refused.asString().take(EXCERPT)}") {
                 refused.statusCode shouldBe BAD_REQUEST
                 // A multi-valued declaration also meets the existing `cardinality_unsupported` rule; the end user's
                 // refusal is there beside it, and nothing else is.
-                failures(refused).map { it.substringBefore(" pipeline=") }.filterNot { it.startsWith(CARDINALITY_UNSUPPORTED) } shouldBe
-                    listOf("$SHAPE_CODE $reason")
+                failures(refused).filterNot { it.startsWith(CARDINALITY_UNSUPPORTED) } shouldBe listOf("$SHAPE_CODE $reason path=$FIELD")
             }
-            counts() shouldBe before
+            lifecycle("pipeline_versions", "pipelines", "pipeline_id", id) shouldBe before
         }
     }
 
@@ -160,35 +165,42 @@ class DashboardEndUserHistoryE2eTest {
     @Test
     @Order(7)
     fun `P6 - importing the same dashboard document is refused on both paths and nothing lands`() {
-        val envelope = exportedDashboard(boardReads)
+        val board = idOf("dashboards", BOARD_IMPORT_NAME)
+        val envelope = exportedDashboard(board)
         val bent = envelope.deepCopy()
         val dashboard = bent.path("dashboard") as ObjectNode
         (dashboard.path("sources").path(0).path("parameters") as ObjectNode).set<JsonNode>(NAME, mapper.readTree("""{"value":"x"}"""))
         dashboard.set<JsonNode>("outgoing_overrides", mapper.readTree("""{"s1":{"$NAME":{"value":"y"}}}"""))
-        val before = counts()
+        val before = lifecycle("dashboard_versions", "dashboards", "dashboard_id", board)
         val refused = admin().contentType(ContentType.JSON).body(mapper.writeValueAsString(bent)).post("/api/v1/dashboards/import")
+        val source = "source=$BOARD_IMPORT_NAME exported-version=${currentVersion("dashboards", BOARD_IMPORT_NAME)}"
+        println("C3-P6 $source failures=${failures(refused)}")
         withClue(refused.asString().take(EXCERPT * 2)) {
             refused.statusCode shouldBe BAD_REQUEST
-            failures(refused).map { it.substringBefore(" dashboard=") } shouldContainExactlyInAnyOrder
-                listOf("$BODY_INVALID end_user_bound", "$BODY_INVALID end_user_overridden")
+            failures(refused) shouldContainExactlyInAnyOrder
+                listOf(
+                    "$BODY_INVALID end_user_bound path=sources[0].parameters.$NAME",
+                    "$BODY_INVALID end_user_overridden path=outgoing_overrides.s1.$NAME",
+                )
         }
-        counts() shouldBe before
+        lifecycle("dashboard_versions", "dashboards", "dashboard_id", board) shouldBe before
     }
 
     @Test
     @Order(8)
     fun `P7 - the controls succeed - clean imports of each, a compatible pipeline and a clean dashboard restore`() {
-        // The round trips first, over the releases saved through REST (a planted version's stored hash is a stand-in).
+        // The round trips first, over releases saved through REST (a planted version's stored hash is a stand-in), each
+        // its own object: no restore case names them.
         val pipelineImport =
             admin()
                 .contentType(ContentType.JSON)
-                .body(mapper.writeValueAsString(exportedPipeline(P_READS)))
+                .body(mapper.writeValueAsString(exportedPipeline(P_CLEAN)))
                 .post("/api/v1/pipelines/import")
         withClue(pipelineImport.asString().take(EXCERPT)) { pipelineImport.statusCode shouldBe OK }
         val boardImport =
             admin()
                 .contentType(ContentType.JSON)
-                .body(mapper.writeValueAsString(exportedDashboard(boardReads)))
+                .body(mapper.writeValueAsString(exportedDashboard(idOf("dashboards", BOARD_CLEAN_NAME))))
                 .post("/api/v1/dashboards/import")
         withClue(boardImport.asString().take(EXCERPT)) { boardImport.statusCode shouldBe OK }
 
@@ -210,7 +222,7 @@ class DashboardEndUserHistoryE2eTest {
 
     // ------------------------------------------------------------------------- reading the answers
 
-    /** Each failure as `code reason [pipeline=… version=…|dashboard=… version=… path=…]`. */
+    /** Each failure as `code reason [pipeline=…|dashboard=…] [version=…] path=…`: the field's path for every failure. */
     private fun failures(response: Response): List<String> =
         mapper.readTree(response.asString()).path("error").path("details").path("failures").map { failure ->
             val details = failure.path("details")
@@ -218,7 +230,7 @@ class DashboardEndUserHistoryE2eTest {
                 listOf("pipeline", "dashboard", "version")
                     .filter { details.has(it) }
                     .joinToString(" ") { "$it=${details.path(it).asText()}" }
-            val path = if (details.has("dashboard")) " path=${failure.path("path").asText()}" else ""
+            val path = " path=${failure.path("path").asText()}"
             "${failure.path("code").asText()} ${details.path("reason").asText()}${if (named.isEmpty()) "" else " $named"}$path"
         }
 
@@ -240,6 +252,14 @@ class DashboardEndUserHistoryE2eTest {
                 "pipelines" to rows("SELECT COUNT(*) AS n FROM pipelines").single().getValue("n").toInt(),
                 "dashboards" to rows("SELECT COUNT(*) AS n FROM dashboards").single().getValue("n").toInt(),
             )
+
+    private fun currentVersion(
+        table: String,
+        name: String,
+    ): String =
+        rows("SELECT current_version FROM $table WHERE name = '$name' AND workspace_id = '$WORKSPACE_ID'")
+            .single()
+            .getValue("current_version")
 
     private fun status(
         table: String,
@@ -496,20 +516,26 @@ class DashboardEndUserHistoryE2eTest {
      * clean (both planted). `older`: an older release with a binding, the current one with an override (planted).
      */
     private fun seedBoards() {
-        val document = mapper.readTree(board()) as ObjectNode
-        document.put("name", BOARD_READS_NAME)
-        val created = admin().contentType(ContentType.JSON).body(document.toString()).post("/api/v1/dashboards")
-        withClue(created.asString().take(EXCERPT)) { created.statusCode shouldBe CREATED }
+        listOf(BOARD_READS_NAME, BOARD_IMPORT_NAME, BOARD_CLEAN_NAME).forEach(::saveBoardReleased)
         val reads = objectId("dashboards", BOARD_READS_NAME)
-        sql(
-            "UPDATE dashboard_versions SET status = 'RELEASED', released_at = NOW(), released_by = '$SETUP_ID' " +
-                "WHERE version = 1 AND dashboard_id = $reads",
-        )
-        sql("UPDATE dashboards SET current_version = 1 WHERE id = $reads")
         plantVersion("dashboard_versions", "dashboard_id", reads, 2, board(BOUND, OVERRIDDEN), DISCARDED)
         plantVersion("dashboard_versions", "dashboard_id", reads, 3, board(), DISCARDED)
         seedBoard(BOARD_OLDER, BOARD_OLDER_NAME, listOf(board(BOUND, null), board(null, OVERRIDDEN)), listOf(RELEASED, RELEASED))
         sql("UPDATE dashboards SET current_version = 2 WHERE id = '$BOARD_OLDER'")
+    }
+
+    /** A clean board saved through REST (so its stored hash is the product's own), its version 1 released by SQL. */
+    private fun saveBoardReleased(name: String) {
+        val document = mapper.readTree(board()) as ObjectNode
+        document.put("name", name)
+        val created = admin().contentType(ContentType.JSON).body(document.toString()).post("/api/v1/dashboards")
+        withClue(created.asString().take(EXCERPT)) { created.statusCode shouldBe CREATED }
+        val id = objectId("dashboards", name)
+        sql(
+            "UPDATE dashboard_versions SET status = 'RELEASED', released_at = NOW(), released_by = '$SETUP_ID' " +
+                "WHERE version = 1 AND dashboard_id = $id",
+        )
+        sql("UPDATE dashboards SET current_version = 1 WHERE id = $id")
     }
 
     private fun board(
@@ -581,6 +607,7 @@ class DashboardEndUserHistoryE2eTest {
         private const val CREATED = 201
         private const val BAD_REQUEST = 400
         private const val NAME = "end_user_id"
+        private const val FIELD = "parameters.$NAME"
         private const val SHAPE_CODE = "pipeline.validation.end_user_parameter_shape"
         private const val BODY_INVALID = "dashboard.validation.body_invalid"
         private const val CARDINALITY_UNSUPPORTED = "pipeline.validation.cardinality_unsupported"
@@ -604,6 +631,8 @@ class DashboardEndUserHistoryE2eTest {
         private const val P_RESTORE = "dphist/pipelines/restore"
         private const val P_HISTORY = "dphist/pipelines/history"
         private const val P_QUIET = "dphist/pipelines/quiet"
+        private const val P_IMPORT = "dphist/pipelines/import"
+        private const val P_CLEAN = "dphist/pipelines/clean"
 
         private const val SET_PEOPLE = "dphist/parameters/people"
         private const val SET_OPTIONS = "dphist/parameters/options"
@@ -612,6 +641,8 @@ class DashboardEndUserHistoryE2eTest {
         private const val BOARD_OLDER = "e0f20000-0000-0000-0000-000000000002"
         private const val BOARD_READS_NAME = "dphist/boards/reads"
         private const val BOARD_OLDER_NAME = "dphist/boards/older"
+        private const val BOARD_IMPORT_NAME = "dphist/boards/import"
+        private const val BOARD_CLEAN_NAME = "dphist/boards/clean"
         private const val BOUND = """"end_user_id":{"value":"x"}"""
         private const val OVERRIDDEN = """"end_user_id":{"value":"y"}"""
 
@@ -635,6 +666,8 @@ class DashboardEndUserHistoryE2eTest {
                 P_RESTORE to Saved(T_PLAIN, END_USER),
                 P_HISTORY to Saved(T_PLAIN, END_USER),
                 P_QUIET to Saved(T_PLAIN, emptyMap(), "One row for everybody; it never reads end_user_id."),
+                P_IMPORT to Saved(T_PLAIN, END_USER),
+                P_CLEAN to Saved(T_PLAIN, END_USER),
             )
 
         private val SETS = listOf(SET_PEOPLE, SET_OPTIONS, SET_PLAIN)
