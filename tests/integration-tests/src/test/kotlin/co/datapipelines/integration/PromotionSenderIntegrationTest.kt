@@ -492,7 +492,8 @@ class PromotionSenderIntegrationTest {
         val pipeline = releasedCalculator("test/s879/bytes/pipe")
         val path = "/s879/v1/bytes"
         publishApi(path, "GET", pipeline, 1)
-        val keyId = mintEndpointKey("s879-bytes-key")
+        val keyName = "s879-bytes-key"
+        val keyId = mintEndpointKey(keyName)
         bindOnSource(keyId, path, method = null)
         stub.answer(inventory(rows = listOf(row("pipeline", pipeline)), level = API_LEVEL))
         val pushesBefore = stub.pushes.size
@@ -532,6 +533,7 @@ class PromotionSenderIntegrationTest {
             withClue("the key bound at the route on the source travels nowhere: no key id in the bytes") {
                 bodies.single() shouldNotContain keyId
             }
+            withClue("nor its name") { bodies.single() shouldNotContain keyName }
         }
     }
 
@@ -546,7 +548,8 @@ class PromotionSenderIntegrationTest {
         val pipeline = releasedCalculator("test/s879/bytes_post/pipe")
         val path = "/s879/v1/bytes_post"
         publishApi(path, "POST", pipeline, 1)
-        val keyId = mintEndpointKey("s879-bytes-post-key")
+        val keyName = "s879-bytes-post-key"
+        val keyId = mintEndpointKey(keyName)
         bindOnSource(keyId, path, method = "POST")
         stub.answer(inventory(rows = listOf(row("pipeline", pipeline)), level = API_LEVEL))
         val pushesBefore = stub.pushes.size
@@ -571,6 +574,7 @@ class PromotionSenderIntegrationTest {
             }
             withClue("the floor: the bytes hold the path") { bodies.single() shouldContain path }
             withClue("the key granted the POST on the source travels nowhere") { bodies.single() shouldNotContain keyId }
+            withClue("nor its name") { bodies.single() shouldNotContain keyName }
         }
     }
 
