@@ -17,17 +17,23 @@ internal object SpringAdvisoryPolicy {
     private val JSON = Regex("""(?:org\.springframework\.http\.)?MediaType\.APPLICATION_JSON""")
     private val SERIALIZE = Regex("""[\w.]+\.writeValueAsString\s*\(""")
     private val FIELD_ERROR_ACCESSOR = Regex("""(?i)\b(?:getFieldErrors?|fieldErrors?)\b""")
+
+    // codeOnly masks comments to whitespace. Kotlin name components can also be backtick-quoted.
+    private const val QUALIFIED_NAME_SEPARATOR = """`?\s*\.\s*`?"""
     private val ESCAPED_ERRORS_TYPE =
         Regex(
             """\b(?:EscapedErrors|BindStatus)\b|""" +
-                """\borg\.springframework\.web\.(?:servlet\.support|reactive\.result\.view)\.(?:RequestContext\b|\*)""",
+                """\borg${QUALIFIED_NAME_SEPARATOR}springframework${QUALIFIED_NAME_SEPARATOR}web$QUALIFIED_NAME_SEPARATOR""" +
+                """(?:servlet${QUALIFIED_NAME_SEPARATOR}support|""" +
+                """reactive${QUALIFIED_NAME_SEPARATOR}result${QUALIFIED_NAME_SEPARATOR}view)$QUALIFIED_NAME_SEPARATOR""" +
+                """(?:RequestContext\b|\*)""",
         )
     private val FIELD_ERROR_TAG =
         Regex(
             """(?i)\b(?:data-)?th[:-](?:errors|errorclass|field|object)\b|#fields\.|""" +
                 """\bspring:(?:bind|hasBindErrors|nestedPath)\b|\bform:errors\b|<@spring\.""",
         )
-    private val TEMPLATE_ATTRIBUTE = Regex("""\bth:[a-z-]+=""")
+    private val TEMPLATE_ATTRIBUTE = Regex("""(?i)(?<![\w:-])(?:th:|data-th-)[a-z-]+\s*=""")
     private const val FIELD_ERROR_INVALIDATES = "invalidates the GHSA-549f-4rpc-3rw9 exemption (#834)"
 
     /**

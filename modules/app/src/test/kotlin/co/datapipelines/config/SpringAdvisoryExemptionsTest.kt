@@ -69,6 +69,9 @@ class SpringAdvisoryExemptionsTest {
             "import org.springframework.web.servlet.support.RequestContext",
             "import org.springframework.web.servlet.support.*",
             "import org.springframework.web.reactive.result.view.*",
+            "import org.springframework.web . servlet.support . RequestContext as SpringContext",
+            "import org.springframework.web.reactive.result.view . /* Spring view types */ *",
+            "import org.springframework.web.`servlet`.support.`RequestContext`",
             "val context = org.springframework.web.servlet.support.RequestContext(request)",
             "val context = org.springframework.web.reactive.result.view.RequestContext(exchange, model, context)",
         ).forEach { code ->
@@ -94,6 +97,8 @@ class SpringAdvisoryExemptionsTest {
         }
         val inKotlin = AdvisorySource("new/Page.kt", "val page = \"<input th:field='*{name}'/>\"")
         SpringAdvisoryPolicy.fieldErrorAudit(listOf(inKotlin)).violations.size shouldBe 1
+        val inJava = AdvisorySource("new/Form.java", "import org.springframework.web.servlet.support . RequestContext;")
+        SpringAdvisoryPolicy.fieldErrorAudit(listOf(inJava)).violations.size shouldBe 1
     }
 
     @Test
@@ -112,7 +117,7 @@ class SpringAdvisoryExemptionsTest {
             SpringAdvisoryPolicy.fieldErrorAudit(
                 listOf(
                     AdvisorySource("Handler.kt", code),
-                    AdvisorySource("page.html", "<p th:text=\"\${name}\" class=\"field-error\" id=\"fields\">x</p>"),
+                    AdvisorySource("page.html", "<p data-th-text = \"\${name}\" class=\"field-error\" id=\"fields\">x</p>"),
                     AdvisorySource("page.css", "#fields .row { width: 1px; } .month-field { color: inherit; }"),
                 ),
             )
