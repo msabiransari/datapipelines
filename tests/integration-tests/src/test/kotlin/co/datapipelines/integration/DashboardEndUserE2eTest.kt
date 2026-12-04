@@ -269,6 +269,33 @@ class DashboardEndUserE2eTest {
         }
     }
 
+    // ------------------------------------------------------------------------- import (preactivation)
+
+    @Test
+    @Order(12)
+    fun `import - an envelope declaring end_user_id as INTEGER is refused with reason type, the clean one round-trips`() {
+        val pipelineId = rows("SELECT id::text AS i FROM pipelines WHERE name = '$MINE' AND workspace_id = '$WORKSPACE_ID'").single()
+        val exported = admin().get("/api/v1/pipelines/${pipelineId.getValue("i")}/export")
+        withClue(exported.asString().take(EXCERPT)) { exported.statusCode shouldBe 200 }
+        // The import takes the portable pipeline document — the export bundle's `pipeline` member (rest-api §5.8).
+        val document = mapper.readTree(exported.asString())["data"]["pipeline"] as com.fasterxml.jackson.databind.node.ObjectNode
+        val versionsBefore = count("SELECT COUNT(*) FROM pipeline_versions WHERE pipeline_id = '${pipelineId.getValue("i")}'")
+
+        val bent = document.deepCopy()
+        (bent["parameters"][END_USER_ID] as com.fasterxml.jackson.databind.node.ObjectNode).put("type", "INTEGER")
+        val refused = admin().contentType(ContentType.JSON).body(mapper.writeValueAsString(bent)).post("/api/v1/pipelines/import")
+        withClue(refused.asString().take(EXCERPT * 2)) {
+            refused.statusCode shouldBe 400
+            val failures = mapper.readTree(refused.asString()).path("error").path("details").path("failures")
+            failures.map { it.path("code").asText() to it.path("details").path("reason").asText() } shouldBe
+                listOf("pipeline.validation.end_user_parameter_shape" to "type")
+        }
+        count("SELECT COUNT(*) FROM pipeline_versions WHERE pipeline_id = '${pipelineId.getValue("i")}'") shouldBe versionsBefore
+
+        val clean = admin().contentType(ContentType.JSON).body(mapper.writeValueAsString(document)).post("/api/v1/pipelines/import")
+        withClue(clean.asString().take(EXCERPT)) { clean.statusCode shouldBe 200 }
+    }
+
     // ------------------------------------------------------------------------- harness
 
     /** One caller of the two routes and what it must meet, as `status code reason` with `-` for an absent part. */
