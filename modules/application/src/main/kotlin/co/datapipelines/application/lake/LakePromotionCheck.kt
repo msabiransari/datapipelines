@@ -87,15 +87,13 @@ class LakePromotionCheck(
         val unavailable =
             landed.flatMap { entry ->
                 val seen = HashSet<Pair<String, Any>>()
+                val kept = HashMap<Pair<String, String>, MutableList<LakeTableIdentity>>()
                 // One pass in the index's order, so absent and unresolved rows share that one order.
                 index.references(entry.version).mapNotNull { reference ->
                     val resolved = reference.resolved
                     when {
                         resolved != null -> {
-                            if (!seen.add(
-                                    reference.site to Triple(reference.datasourceName, STATE_RESOLVED_KEY, resolved.dotted.lowercase()),
-                                )
-                            ) {
+                            if (!firstOfItsTable(kept, reference, resolved)) {
                                 null
                             } else {
                                 val state = availability.stateOf(reference.datasourceName, resolved)
@@ -223,6 +221,22 @@ class LakePromotionCheck(
         reference.writtenTable,
     )
 
+    /**
+     * Whether [resolved] is the first of its table among one landed version's resolved rows (#1163): false when an earlier
+     * kept row of the same site and datasource holds an identity that [LakeTableIdentity.sameAs] answers true for;
+     * otherwise the identity joins [kept] and the answer is true.
+     */
+    private fun firstOfItsTable(
+        kept: MutableMap<Pair<String, String>, MutableList<LakeTableIdentity>>,
+        reference: LakeTableReference,
+        resolved: LakeTableIdentity,
+    ): Boolean {
+        val group = kept.getOrPut(reference.site to reference.datasourceName) { ArrayList() }
+        if (group.any { it.sameAs(resolved) }) return false
+        group += resolved
+        return true
+    }
+
     private fun row(
         entry: Landed,
         reference: LakeTableReference,
@@ -251,7 +265,6 @@ class LakePromotionCheck(
          * check's own word: [LakeTableAvailability] is asked about resolved tables only and never answers it.
          */
         const val STATE_UNRESOLVED = "unresolved"
-        private const val STATE_RESOLVED_KEY = "resolved"
         private const val MAX_NAMED_IN_MESSAGE = 5
 
         /** The families the index scans, by wire word; a sender row of another family is a position this receiver does not know. */
