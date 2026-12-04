@@ -5,7 +5,7 @@ import co.datapipelines.application.endpoints.EndpointPath
 import co.datapipelines.application.endpoints.EndpointRequestValidator
 import co.datapipelines.auth.Permission
 import co.datapipelines.auth.RequiredScope
-import co.datapipelines.auth.appPath
+import co.datapipelines.auth.decodedAppPath
 import co.datapipelines.pipeline.PipelineErrorCodes
 import co.datapipelines.web.api.ApiErrorResponse
 import co.datapipelines.web.api.currentPrincipal
@@ -72,7 +72,7 @@ class PublishedEndpointController(
             // Keys v2 A16/B3: the paging suffix is the key's own-run read under the business path.
             // Delegation happens after the serve path's session refusal — the shared rule order of
             // §5 — so a session on a paging route is refused exactly as on a serve route.
-            parse(path)?.let { paged ->
+            path?.let(::parse)?.let { paged ->
                 val principal = currentPrincipal()
                 return if (paged.isResult) {
                     pagingService.executionResult(
@@ -126,14 +126,17 @@ class PublishedEndpointController(
     }
 
     /**
-     * The request path beneath `/api`, with its leading `/`.
+     * The request path beneath `/api`, with its leading `/` — the ONE path text of this request.
      *
-     * Read from the servlet path rather than a `@PathVariable`: the mapping is a wildcard, and
-     * the container hands the URI back already decoded and normalised — which is what the matcher
-     * wants, and what keeps `%2F` from smuggling an extra segment past the grammar.
+     * Read from the servlet path rather than a `@PathVariable`: the mapping is a wildcard. The servlet's request URI is
+     * the raw, percent-encoded text, so it is decoded HERE, once (`decodedAppPath()`): `/api/rp/v1/pl%61in` and
+     * `/api/rp/v1/plain` are one path. The paging split, the route match, the grants, the replay scope, the fingerprint,
+     * the stored business path and every URL an answer carries read the text this returns, and nothing after this
+     * point decodes it again. Null when the request path cannot be read as one path — a decoded segment holding `/`, or
+     * a malformed escape — which the service answers as an unmatched path, after its session refusal.
      */
-    private fun pathOf(request: HttpServletRequest): String {
-        val beneath = request.appPath().removePrefix(ROOT)
+    private fun pathOf(request: HttpServletRequest): String? {
+        val beneath = request.decodedAppPath()?.removePrefix(ROOT) ?: return null
         return beneath.ifEmpty { "/" }
     }
 

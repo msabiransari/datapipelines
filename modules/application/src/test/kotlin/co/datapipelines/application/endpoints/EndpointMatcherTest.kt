@@ -1,5 +1,6 @@
 package co.datapipelines.application.endpoints
 
+import co.datapipelines.auth.decodedPathOf
 import co.datapipelines.pipeline.PipelineVersionStatus
 import io.kotest.assertions.withClue
 import io.kotest.matchers.collections.shouldBeEmpty
@@ -7,6 +8,9 @@ import io.kotest.matchers.ints.shouldBeGreaterThan
 import io.kotest.matchers.shouldBe
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertAll
+import org.springframework.http.server.PathContainer
+import org.springframework.web.util.pattern.PathPattern
+import org.springframework.web.util.pattern.PathPatternParser
 import java.time.Instant
 import java.util.UUID
 import kotlin.random.Random
@@ -172,6 +176,169 @@ class EndpointMatcherTest {
         )
     }
 
+    // ------------------------------------------------- the matcher reads its text as it is (one decoding, upstream)
+
+    @Test
+    fun `a text that still holds an encoded letter is compared as it is - it is not decoded a second time`() {
+        val matcher = matcher(*CONFLICT_FREE.toTypedArray())
+        assertAll(
+            { matcher.match("/nyc/v1/rev%65nue", EndpointMethod.GET) shouldBe null },
+            { matcher.match("/nyc/v1/revenue/Man%68attan", EndpointMethod.GET)?.pathVariables shouldBe mapOf("borough" to "Man%68attan") },
+        )
+    }
+
+    @Test
+    fun `an encoded separator and a semicolon in a variable are bound byte for byte`() {
+        val matcher = matcher("/nyc/v1/revenue/{borough}")
+        assertAll(
+            { matcher.match("/nyc/v1/revenue/a%2Fb", EndpointMethod.GET)?.pathVariables shouldBe mapOf("borough" to "a%2Fb") },
+            { matcher.match("/nyc/v1/revenue/a%2fb", EndpointMethod.GET)?.pathVariables shouldBe mapOf("borough" to "a%2fb") },
+            { matcher.match("/nyc/v1/revenue/a;b=1", EndpointMethod.GET)?.pathVariables shouldBe mapOf("borough" to "a;b=1") },
+            { matcher.match("/nyc/v1/revenue/100%", EndpointMethod.GET)?.pathVariables shouldBe mapOf("borough" to "100%") },
+            { matcher.matchAll("/nyc/v1/rev%65nue/x", EndpointMethod.GET).shouldBeEmpty() },
+        )
+    }
+
+    /**
+     * The invariant of one request path, generated: for a raw request path, `c` is the text the producer
+     * (`decodedPathOf`) hands on. When `c` is readable, (i) the match of `c` is the route and the variables that
+     * matching the RAW path with Spring's decoding parse answers (that parse is this test's oracle); (ii) at every
+     * literal position of the matched pattern, `c`'s segment is byte-equal to the literal; (iii) at every variable
+     * position the bound value is byte-equal to `c`'s segment; (iv) `EndpointPath.ancestors(c)` has exactly one node
+     * per segment of the match, plus the root, each a prefix of `c`. So the segments the matcher compares are exactly
+     * the segments the binding walk takes.
+     */
+    @Test
+    fun `the match of the decoded path agrees with the walk segment for segment - generated`() {
+        val patterns = CONFLICT_FREE
+        val matcher = matcher(*patterns.toTypedArray())
+        val compiled = patterns.map { PathPatternParser().parse(it) }
+        val random = Random(SEED)
+        var matched = 0
+        var matchedWithEncodedLiteral = 0
+        var matchedWithDoubleEncodedLetter = 0
+        var unreadable = 0
+        repeat(GENERATED_PATHS) {
+            val drawn = rawPathOf(patterns[random.nextInt(patterns.size)], random)
+            val c = decodedPathOf(drawn.raw)
+            if (c == null) {
+                unreadable++
+                return@repeat
+            }
+            val expected = oracle(compiled, drawn.raw)
+            val actual = matcher.match(c, EndpointMethod.GET)
+            withClue("raw=${drawn.raw} c=$c") {
+                (actual?.endpoint?.pathPattern) shouldBe expected?.first
+                (actual?.pathVariables ?: emptyMap()) shouldBe (expected?.second ?: emptyMap())
+                if (actual != null) {
+                    matched++
+                    if (drawn.encodedLiteral) matchedWithEncodedLiteral++
+                    if (drawn.doubleEncodedLetter) matchedWithDoubleEncodedLetter++
+                    val segments = c.removePrefix("/").split('/')
+                    val patternSegments =
+                        actual.endpoint.pathPattern
+                            .removePrefix("/")
+                            .split('/')
+                    segments.size shouldBe patternSegments.size
+                    patternSegments.zip(segments).forEach { (pattern, segment) ->
+                        val variable = VARIABLE_IN_PATTERN.matchEntire(pattern)
+                        if (variable == null) {
+                            segment shouldBe pattern
+                        } else {
+                            actual.pathVariables[pattern.removeSurrounding("{", "}")] shouldBe segment
+                        }
+                    }
+                    EndpointPath.ancestors(c) shouldBe
+                        (segments.size downTo 1).map { "/" + segments.take(it).joinToString("/") } + "/"
+                }
+            }
+        }
+        println(
+            "generated=$GENERATED_PATHS matched=$matched encodedLiteral=$matchedWithEncodedLiteral " +
+                "doubleEncodedLetter=$matchedWithDoubleEncodedLetter unreadable=$unreadable",
+        )
+        assertAll(
+            { matched shouldBeGreaterThan 199 },
+            { matchedWithEncodedLiteral shouldBeGreaterThan 49 },
+            { matchedWithDoubleEncodedLetter shouldBeGreaterThan 19 },
+        )
+    }
+
+    /** The route and variables of matching [raw] with Spring's decoding parse — the oracle of one decoding. */
+    private fun oracle(
+        compiled: List<PathPattern>,
+        raw: String,
+    ): Pair<String, Map<String, String>>? {
+        val parsed =
+            try {
+                PathContainer.parsePath(raw)
+            } catch (_: IllegalArgumentException) {
+                return null
+            }
+        val hit = compiled.firstOrNull { it.matches(parsed) } ?: return null
+        return hit.patternString to hit.matchAndExtract(parsed)?.uriVariables.orEmpty()
+    }
+
+    private class Drawn(
+        val raw: String,
+        val encodedLiteral: Boolean,
+        val doubleEncodedLetter: Boolean,
+    )
+
+    /**
+     * A raw request path instantiating [pattern]: each literal character encoded once (either hex case) or twice now and
+     * then, and each variable filled from the alphabet — letters and digits, `%XX` for every byte 0x20 to 0x7E in both
+     * hex cases, `%25XX`, and `;p=1`.
+     */
+    private fun rawPathOf(
+        pattern: String,
+        random: Random,
+    ): Drawn {
+        var encodedLiteral = false
+        var doubleEncodedLetter = false
+        val segments =
+            pattern.removePrefix("/").split('/').map { segment ->
+                if (VARIABLE_IN_PATTERN.matches(segment)) {
+                    (1..random.nextInt(1, 5)).joinToString("") {
+                        when (random.nextInt(10)) {
+                            in 0..3 -> {
+                                LETTERS_AND_DIGITS[random.nextInt(LETTERS_AND_DIGITS.length)].toString()
+                            }
+
+                            in 4..6 -> {
+                                hex(random.nextInt(PRINTABLE_FIRST, PRINTABLE_LAST + 1), random)
+                            }
+
+                            in 7..8 -> {
+                                doubleEncodedLetter = true
+                                "%25" + hex(LETTERS_AND_DIGITS[random.nextInt(LETTERS_AND_DIGITS.length)].code, random).drop(1)
+                            }
+
+                            else -> {
+                                ";p=1"
+                            }
+                        }
+                    }
+                } else {
+                    segment
+                        .map { ch ->
+                            if (random.nextInt(4) == 0) {
+                                encodedLiteral = true
+                                hex(ch.code, random)
+                            } else {
+                                ch.toString()
+                            }
+                        }.joinToString("")
+                }
+            }
+        return Drawn("/" + segments.joinToString("/"), encodedLiteral, doubleEncodedLetter)
+    }
+
+    private fun hex(
+        byte: Int,
+        random: Random,
+    ): String = "%02x".format(byte).let { if (random.nextBoolean()) "%" + it.uppercase() else "%$it" }
+
     private fun matcher(vararg patterns: String) = EndpointMatcher(patterns.map { endpoint(it) })
 
     private fun endpoint(
@@ -210,6 +377,10 @@ class EndpointMatcherTest {
         /** Fixed so a failure is reproducible; the point is coverage of shapes, not randomness. */
         const val SEED = 74L
         const val FUZZ_PATHS = 200
+        const val GENERATED_PATHS = 4000
+        const val PRINTABLE_FIRST = 0x20
+        const val PRINTABLE_LAST = 0x7E
+        const val LETTERS_AND_DIGITS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
 
         /**
          * Conflict-free by construction and deliberately adversarial: a literal and a variable at

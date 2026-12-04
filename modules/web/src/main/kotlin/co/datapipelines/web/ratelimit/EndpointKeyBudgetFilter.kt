@@ -5,6 +5,7 @@ import co.datapipelines.auth.AuthenticatedPrincipal
 import co.datapipelines.auth.KeyRole
 import co.datapipelines.auth.RateLimitExceededException
 import co.datapipelines.auth.appPath
+import co.datapipelines.auth.decodedAppPath
 import co.datapipelines.web.api.ApiErrorCatalog
 import co.datapipelines.web.config.EndpointsProperties
 import com.fasterxml.jackson.databind.ObjectMapper
@@ -90,11 +91,12 @@ class EndpointKeyBudgetFilter(
      * Only the published subtree, and only when the budget is active. The subtree test repeats
      * the serve controller's category constraint (the reserved `v<n>` and `api` categories are
      * the product's own routes and are §12's business), so a `api_caller` key probing
-     * `/api/v1/...` is refused 403 by the scope layer unmetered, exactly as before.
+     * `/api/v1/...` is refused 403 by the scope layer unmetered, exactly as before. The subtree test reads the request
+     * path decoded once (`decodedAppPath()`), as routing does; a path that cannot be read is metered.
      */
     override fun shouldNotFilter(request: HttpServletRequest): Boolean {
         if (endpointsProperties.keyRequestBudget.maxRequests <= 0) return true
-        if (!isServePath(request.appPath())) return true
+        if (request.decodedAppPath()?.let(::isServePath) == false) return true
         val principal = currentPrincipal() ?: return true
         return principal.keyRole != KeyRole.API_CALLER
     }
