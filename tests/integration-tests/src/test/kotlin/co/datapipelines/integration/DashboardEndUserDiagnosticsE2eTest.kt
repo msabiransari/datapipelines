@@ -12,6 +12,8 @@ import io.kotest.matchers.ints.shouldBeGreaterThan
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import io.restassured.RestAssured
+import io.restassured.config.HttpClientConfig
+import io.restassured.config.RestAssuredConfig
 import io.restassured.http.ContentType
 import io.restassured.specification.RequestSpecification
 import org.junit.jupiter.api.MethodOrderer
@@ -37,8 +39,11 @@ import java.util.UUID
  * failure (`CAST(:end_user_id AS INTEGER)` sent a non-numeric marker). After each failed refresh the search is
  * mechanical, never a list of names: every column of every table of the metadata database (one query per table,
  * from the catalogue), every key of the cache store (every value type read), every frame of the stream, every REST
- * answer of the exchange including the executions read as a member, and the whole captured process output. The only
- * place the marker may remain is the input-parameter column of the executions concerned (D9).
+ * answer of the exchange including the executions read as a member (the row, the events as JSON and as a stream), and
+ * the whole captured process output. The marker may remain only in the parameter record of the executions concerned
+ * (#1124 r3, D-r3.1): their `parameters_json`, and the top-level `parameters` member of each one's own
+ * `execution_started` event, as stored, as held in the replay cache and as replayed to a member. One function,
+ * [markerOutsideAllowance], judges every event element of every store; the self-check case pins its six rows.
  *
  * - **The floor** (non-vacuity): the same query through the pipeline's own execute route, the marker an ordinary
  *   parameter, stores the marker in its failure — so the failure really quotes the value.
@@ -94,6 +99,17 @@ class DashboardEndUserDiagnosticsE2eTest {
         println("C2-FLOOR hits=$hits")
         // The execution's stored failure quotes the bound value: the driver's text names it.
         withClue("hits: $hits") { hits.keys shouldContain "public.pipeline_executions.error_json" }
+        // The floor run is not a dashboard's: with NO execution concerned, nothing of it is allowed — its start event
+        // and its parameters_json are hits outside the allowance (#1124 r3).
+        val floor = parameterHolders(FLOOR_MARKER).single()
+        awaitTerminal(listOf(floor))
+        awaitStartEvent(floor)
+        val outside = databaseLeaks(FLOOR_MARKER, databaseSweep(FLOOR_MARKER), emptySet())
+        println("C2-FLOOR-EMPTY-SET $outside")
+        withClue("outside the allowance: $outside") {
+            outside shouldContain "database execution_events $STARTED of $floor"
+            outside shouldContain "parameters_json of executions outside the family: [$floor]"
+        }
     }
 
     @Test
@@ -108,6 +124,9 @@ class DashboardEndUserDiagnosticsE2eTest {
         family.size shouldBe 1
         // The id really reached the execution: its own stored parameters hold it (D9).
         parametersOf(family.single())[END_USER_ID] shouldBe ROOT_MARKER
+        awaitTerminal(family)
+        // ... and so does its own start event's parameter list, which the documents name (D-r3.1).
+        startedEndUserOf(family.single()) shouldBe ROOT_MARKER
         assertKeptOnlyInParameters(ROOT_MARKER, run, family, family.toSet(), output.substring(start))
     }
 
@@ -122,6 +141,8 @@ class DashboardEndUserDiagnosticsE2eTest {
         val family = familyOf(run.refreshId)
         family.size shouldBe 2
         family.forEach { id -> parametersOf(id)[END_USER_ID] shouldBe CHILD_MARKER }
+        awaitTerminal(family)
+        family.forEach { id -> startedEndUserOf(id) shouldBe CHILD_MARKER }
         assertKeptOnlyInParameters(CHILD_MARKER, run, family, family.toSet(), output.substring(start))
     }
 
@@ -155,14 +176,62 @@ class DashboardEndUserDiagnosticsE2eTest {
         echoed.whoCells() shouldBe listOf(ECHO_MARKER)
     }
 
+    @Test
+    @Order(7)
+    fun `the allowance - one function judges every event element, exactly one member of one event of the runs concerned`() {
+        val marker = "MARKER-SELF-71c0-END-USER"
+        val mine = "e0e90000-0000-0000-0000-000000000001"
+        val other = "e0e90000-0000-0000-0000-000000000002"
+        val concerned = setOf(mine)
+
+        fun element(
+            type: String,
+            payload: Map<String, Any>,
+            beside: Map<String, Any> = emptyMap(),
+        ): JsonNode = mapper.valueToTree(mapOf("eventId" to 1, "eventName" to type, "payload" to payload) + beside)
+        val holds = mapOf(END_USER_ID to marker)
+        val rows =
+            listOf(
+                Triple("S1 the start event, the marker only in parameters", element(STARTED, mapOf("parameters" to holds)) to mine, false),
+                Triple(
+                    "S2 the start event, the marker also in another top-level member",
+                    element(STARTED, mapOf("parameters" to holds, "inputs" to holds)) to mine,
+                    true,
+                ),
+                Triple("S3 another type with a parameters member", element("node_failed", mapOf("parameters" to holds)) to mine, true),
+                Triple("S4 the start event of an execution not concerned", element(STARTED, mapOf("parameters" to holds)) to other, true),
+                Triple(
+                    "S5 a parameters member one level deeper in the payload",
+                    element(STARTED, mapOf("parameters" to mapOf("x" to 1), "node" to mapOf("parameters" to holds))) to mine,
+                    true,
+                ),
+                Triple(
+                    "S6 a member beside the payload",
+                    element(STARTED, mapOf("parameters" to holds), beside = mapOf("parameters" to holds)) to mine,
+                    true,
+                ),
+            )
+        val judged =
+            rows.map { (name, event, leak) ->
+                val (node, execution) = event
+                val type = node.path("eventName").asText()
+                "$name: leak=${markerOutsideAllowance(type, execution, node, "payload", marker, concerned)} (required leak=$leak)"
+            }
+        println("C2-SELF ${judged.joinToString(" | ")}")
+        withClue(judged.joinToString("\n")) {
+            judged.filterNot { it.endsWith("leak=true (required leak=true)") || it.endsWith("leak=false (required leak=false)") } shouldBe
+                emptyList<String>()
+        }
+    }
+
     // ------------------------------------------------------------------------- the sweep
 
     /**
      * Every place the marker is searched, every disagreement collected before one assertion, so a regression names
-     * every place it reaches. The [allowed] executions may hold the marker in their input parameters and nowhere else:
-     * `parameters_json`, and the same record as every run's own history publishes it under `execution.read` — the
-     * `parameters` member of §10.2's read and of its `execution_started` event (rest-api §6.4.1), whose persisted row
-     * and replay-log copy are that event. Any other member of any event, any other column or key, is a leak.
+     * every place it reaches. The [allowed] executions may hold the marker in their parameter record and nowhere else:
+     * `parameters_json` and §10.2's read `data.parameters`; and, judged by [markerOutsideAllowance] in every store, the
+     * top-level `parameters` of each one's own `execution_started` event (rest-api §6.4.1). Any other member of any
+     * event, any other column or key, any frame of the dashboard's own stream, is a leak.
      */
     private fun assertKeptOnlyInParameters(
         marker: String,
@@ -177,8 +246,12 @@ class DashboardEndUserDiagnosticsE2eTest {
         wrong += databaseLeaks(marker, database, allowed)
         val cache = cacheSweep(marker)
         wrong += cacheLeaks(marker, cache, allowed)
-        run.frames.forEach { (event, raw) -> if (raw.contains(marker)) wrong += "stream frame $event" }
-        family.forEach { id -> wrong += readLeaks(marker, id) }
+        run.frames.forEach { (event, raw) ->
+            // The dashboard's own stream belongs to no execution: nothing in it is allowed.
+            val frame = mapper.createObjectNode().put("event", event).put("data", raw)
+            if (markerOutsideAllowance(event, null, frame, "data", marker, allowed)) wrong += "stream frame $event"
+        }
+        family.forEach { id -> wrong += readLeaks(marker, id, allowed) }
         if (log.isEmpty()) wrong += "no process output was captured for the exchange"
         if (log.contains(marker)) wrong += "process output: ${log.lines().filter { it.contains(marker) }.map { it.take(EXCERPT) }}"
         println(
@@ -193,7 +266,11 @@ class DashboardEndUserDiagnosticsE2eTest {
         }
     }
 
-    /** A hit outside `parameters_json` and the start events' inputs, or an input record of an execution not concerned. */
+    /**
+     * A hit outside `parameters_json` and `execution_events`, a `parameters_json` of an execution not concerned, or an
+     * `execution_events` row the one function refuses: the row whole (every column), its type and execution from its
+     * own `event_type` and `execution_id` columns, its payload `payload_json`.
+     */
     private fun databaseLeaks(
         marker: String,
         database: DatabaseSweep,
@@ -206,19 +283,21 @@ class DashboardEndUserDiagnosticsE2eTest {
         val holders = parameterHolders(marker)
         if (!allowed.containsAll(holders)) wrong += "parameters_json of executions outside the family: ${holders - allowed}"
         rows(
-            "SELECT execution_id::text AS e, event_type AS t, payload_json::text AS p FROM execution_events " +
-                "WHERE strpos(payload_json::text, '$marker') > 0",
+            "SELECT execution_id::text AS e, event_type AS t, to_jsonb(ev)::text AS j FROM execution_events ev " +
+                "WHERE strpos(to_jsonb(ev)::text, '$marker') > 0",
         ).forEach { row ->
-            val event = mapper.createObjectNode().put("event", row.getValue("t"))
-            event.set<JsonNode>("data", mapper.readTree(row.getValue("p")))
-            if (row.getValue("e") !in allowed || withoutStartedInputs(event).toString().contains(marker)) {
+            val stored = mapper.readTree(row.getValue("j"))
+            if (markerOutsideAllowance(row.getValue("t"), row.getValue("e"), stored, "payload_json", marker, allowed)) {
                 wrong += "database execution_events ${row.getValue("t")} of ${row.getValue("e")}"
             }
         }
         return wrong
     }
 
-    /** A cache key holding the marker, unless it is an allowed execution's replay log and only its start event's inputs. */
+    /**
+     * A cache key holding the marker, unless it is a replay log (`dp:events:<execution id>`, a list) every element of
+     * which the one function allows: the element's type from its own `eventName`, its execution from the key.
+     */
     private fun cacheLeaks(
         marker: String,
         cache: CacheSweep,
@@ -228,14 +307,21 @@ class DashboardEndUserDiagnosticsE2eTest {
             .filterNot { hit ->
                 val key = hit.substringBefore(" ")
                 val replayLog = key.removePrefix(REPLAY_PREFIX).takeIf { key.startsWith(REPLAY_PREFIX) && hit.endsWith("(list)") }
-                replayLog in allowed &&
-                    redisList(key).none { element -> withoutStartedInputs(mapper.readTree(element)).toString().contains(marker) }
+                replayLog != null &&
+                    redisList(key).none { raw ->
+                        val element = mapper.readTree(raw)
+                        markerOutsideAllowance(element.path("eventName").asText(), replayLog, element, "payload", marker, allowed)
+                    }
             }.map { "cache key $it" }
 
-    /** §10.2's read beside its `parameters`, and §10.3A's durable events beside the start event's inputs, as a member. */
+    /**
+     * As a member: §10.2's read beside its `data.parameters` (its delivered allowance); §10.3A's durable events as JSON,
+     * the envelope beside its events whole and each event judged by the one function; §10.3's replay as a stream.
+     */
     private fun readLeaks(
         marker: String,
         id: String,
+        allowed: Set<String>,
     ): List<String> {
         val wrong = mutableListOf<String>()
         val read = admin().get("/api/v1/executions/$id")
@@ -244,34 +330,65 @@ class DashboardEndUserDiagnosticsE2eTest {
         if (withoutInputs.toString().contains(marker)) wrong += "GET /executions/$id beside its parameters"
         val events = admin().get("/api/v1/executions/$id/events?format=json")
         if (events.statusCode != OK) wrong += "events read $id: ${events.statusCode}"
-        if (withoutStartedInputs(mapper.readTree(events.asString())).toString().contains(marker)) {
-            wrong += "GET /executions/$id/events beside the start event's parameters"
+        val page = mapper.readTree(events.asString())
+        if (page.path("data").path("has_more").asBoolean()) wrong += "events read $id: more than one page"
+        val owner = page.path("data").path("execution_id").asText()
+        println("C2-JSON execution=$id events=${page.path("data").path("events").map { it.path("event").asText() }}")
+        page.path("data").path("events").forEach { event ->
+            if (markerOutsideAllowance(event.path("event").asText(), owner, event, "data", marker, allowed)) {
+                wrong += "GET /executions/$id/events ${event.path("event").asText()}"
+            }
         }
+        val envelope = page.deepCopy<JsonNode>().also { (it.path("data") as? ObjectNode)?.remove("events") }
+        if (envelope.toString().contains(marker)) wrong += "GET /executions/$id/events beside its events"
+        wrong += streamLeaks(marker, id, allowed)
         return wrong
     }
 
     /**
-     * A copy of [node] with the `parameters` member removed from every `execution_started` event in it: an object that
-     * names that event in one of its own text members loses `parameters` from itself and from its direct objects (the
-     * persisted `data`, the replay log's `payload`). Nothing else is removed.
+     * §10.3's replay as a stream, as a member reads it (`Accept: text/event-stream`), bounded by a socket timeout: each
+     * frame is one element (`id`, `event`, `data`, and any other line under `other`), its execution the one read.
      */
-    private fun withoutStartedInputs(node: JsonNode): JsonNode {
-        val copy = node.deepCopy<JsonNode>()
-
-        fun strip(current: JsonNode) {
-            if (current is ObjectNode && current.properties().any { it.value.isTextual && it.value.asText() == STARTED }) {
-                current.remove("parameters")
-                current
-                    .properties()
-                    .map { it.value }
-                    .filterIsInstance<ObjectNode>()
-                    .forEach { it.remove("parameters") }
-            }
-            current.forEach(::strip)
-        }
-        strip(copy)
-        return copy
+    private fun streamLeaks(
+        marker: String,
+        id: String,
+        allowed: Set<String>,
+    ): List<String> {
+        val bounded =
+            RestAssuredConfig.config().httpClient(
+                HttpClientConfig
+                    .httpClientConfig()
+                    .setParam("http.connection.timeout", STREAM_TIMEOUT_MS)
+                    .setParam("http.socket.timeout", STREAM_TIMEOUT_MS),
+            )
+        val response = admin().config(bounded).accept("text/event-stream").get("/api/v1/executions/$id/events")
+        if (response.statusCode != OK) return listOf("events stream $id: ${response.statusCode}")
+        val frames = sseFrames(response.asString())
+        println("C2-STREAM execution=$id frames=${frames.size} events=${frames.map { it.path("event").asText() }}")
+        if (frames.none { it.path("event").asText() == STARTED }) return listOf("events stream $id: no $STARTED frame")
+        return frames
+            .filter { markerOutsideAllowance(it.path("event").asText(), id, it, "data", marker, allowed) }
+            .map { "GET /executions/$id/events (stream) ${it.path("event").asText()}" }
     }
+
+    /** The frames of an event stream, each as one object: `id`, `event`, `data` (parsed when it is JSON), `other`. */
+    private fun sseFrames(raw: String): List<ObjectNode> =
+        raw.split(Regex("\r?\n\r?\n")).filter { it.isNotBlank() }.map { block ->
+            val frame = mapper.createObjectNode()
+            val other = frame.putArray("other")
+            val data = StringBuilder()
+            block.lines().forEach { line ->
+                when {
+                    line.startsWith("id:") -> frame.put("id", line.removePrefix("id:").trim())
+                    line.startsWith("event:") -> frame.put("event", line.removePrefix("event:").trim())
+                    line.startsWith("data:") -> data.append(line.removePrefix("data:").trim())
+                    else -> other.add(line)
+                }
+            }
+            val text = data.toString()
+            frame.set<JsonNode>("data", runCatching { mapper.readTree(text) }.getOrElse { mapper.nodeFactory.textNode(text) })
+            frame
+        }
 
     private fun redisList(key: String): List<String> {
         val result = SharedE2e.redis.execInContainer("redis-cli", "LRANGE", key, "0", "-1")
@@ -424,6 +541,27 @@ class DashboardEndUserDiagnosticsE2eTest {
             rows("SELECT parameters_json::text AS p FROM pipeline_executions WHERE execution_id = '$executionId'").single().getValue("p"),
             Map::class.java,
         )
+
+    /** The `end_user_id` of the execution's own stored `execution_started` event's `parameters`; "NULL" when absent. */
+    private fun startedEndUserOf(executionId: String): String =
+        rows(
+            "SELECT payload_json->'parameters'->>'$END_USER_ID' AS v FROM execution_events " +
+                "WHERE execution_id = '$executionId' AND event_type = '$STARTED'",
+        ).single().getValue("v")
+
+    /** The durable start event is written by the batching writer; wait (bounded) until its row is there. */
+    private fun awaitStartEvent(executionId: String) {
+        val deadline = System.nanoTime() + TERMINAL_WAIT_NANOS
+        while (System.nanoTime() < deadline) {
+            val n =
+                rows("SELECT COUNT(*) AS n FROM execution_events WHERE execution_id = '$executionId' AND event_type = '$STARTED'")
+                    .single()
+                    .getValue("n")
+            if (n != "0") return
+            Thread.sleep(POLL_MILLIS)
+        }
+        error("execution $executionId stored no $STARTED event")
+    }
 
     private fun errorOf(executionId: String): String =
         rows("SELECT COALESCE(error_json::text, '') AS e FROM pipeline_executions WHERE execution_id = '$executionId'")
@@ -648,6 +786,7 @@ class DashboardEndUserDiagnosticsE2eTest {
         private const val STARTED = "execution_started"
         private const val REPLAY_PREFIX = "dp:events:"
         private const val OK = 200
+        private const val STREAM_TIMEOUT_MS = 30_000
 
         // Non-numeric markers: the cast refuses each, and the database's error text quotes it.
         private const val FLOOR_MARKER = "MARKER-FLOOR-9c41-END-USER"
@@ -755,4 +894,28 @@ class DashboardEndUserDiagnosticsE2eTest {
             registry.add("datapipelines.auth.local.enabled") { "true" }
         }
     }
+}
+
+/**
+ * **The one rule (#1124 r3, D-r3.1): does this event element hold the marker where it may not?** Every store's
+ * element passes here: the `execution_events` row whole, a replay-cache element, an item of the events read as JSON, a
+ * frame of the events read as a stream, a frame of the dashboard's own stream. [type] and [executionId] come from the
+ * fields that store really has (a column, the element's own event name, the cache key, the read's own execution),
+ * never from a search inside [element]. Exactly one thing is disregarded: the top-level `parameters` member of the
+ * payload ([payloadMember] of [element]) when [type] is `execution_started` and [executionId] is one of [concerned].
+ * Everything else of the element, the members beside the payload included, is searched whole.
+ */
+internal fun markerOutsideAllowance(
+    type: String,
+    executionId: String?,
+    element: JsonNode,
+    payloadMember: String,
+    marker: String,
+    concerned: Set<String>,
+): Boolean {
+    val copy = element.deepCopy<JsonNode>()
+    if (type == "execution_started" && executionId != null && executionId in concerned) {
+        (copy.path(payloadMember) as? ObjectNode)?.remove("parameters")
+    }
+    return copy.toString().contains(marker)
 }
