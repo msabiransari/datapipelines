@@ -1245,7 +1245,8 @@ class PromotionTwoDeploymentE2eTest {
             } finally {
                 relay.close()
             }
-        val error = checkNotNull(refused) { "the press must be refused" }
+        // A press that was NOT refused is reported by the caller's code assertion, beside every other assertion of its case.
+        val error = refused ?: return RelayedRefusal(NOT_REFUSED, emptyMap<String, Any?>(), relay.inventoryReads(), relay.pushes().size)
         return RelayedRefusal(codeOf(error), detailsOf(error) as Map<*, *>, relay.inventoryReads(), relay.pushes().size)
     }
 
@@ -3493,6 +3494,9 @@ class PromotionTwoDeploymentE2eTest {
         /** #879 A4 for an API: the Order pair's ONE pipeline (one release) and its GET route. */
         private const val A4_PIPELINE = "test/promo_e2e_a4"
         private const val A4_PATH = "/promo/v1/a4"
+
+        /** The code a [RelayedRefusal] carries when the press was not refused. */
+        private const val NOT_REFUSED = "(not refused)"
 
         /** #879 A26's real calls: the template whose release k answers the constant k, made once. */
         private const val VALUE_TEMPLATE = "test/promo_e2e_a26_value.sql"
