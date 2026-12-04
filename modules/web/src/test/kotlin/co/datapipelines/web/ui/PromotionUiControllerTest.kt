@@ -79,7 +79,8 @@ class PromotionUiControllerTest {
         dashboards: List<String>? = null,
         templates: List<String>? = null,
         endpoints: List<String>? = null,
-    ): String = controller.promote(request(), names, sets, visualizations, dashboards, templates, endpoints)
+        request: MockHttpServletRequest = request(),
+    ): String = controller.promote(request, names, sets, visualizations, dashboards, templates, endpoints)
 
     private fun held(): PromotionRunFlash.Entry? = session.getAttribute(PromotionRunFlash.SESSION_KEY) as? PromotionRunFlash.Entry
 
@@ -337,6 +338,42 @@ class PromotionUiControllerTest {
                 emptyList(),
             )
         }
+    }
+
+    @Test
+    fun `the sixth field reaches the service as its last list, in the submitted order, each route key trimmed`() {
+        authenticate()
+        val routes = listOf("POST /acme/v1/b", "/acme/v1/a", "DELETE /acme/v1/c")
+        promotes(endpoints = routes, answer = run(PromotionRun.STATE_COMPLETED))
+        press(endpoints = listOf(" POST /acme/v1/b", "/acme/v1/a ", "DELETE /acme/v1/c")) shouldStartWith
+            "redirect:/promotion?ok=promoted&result="
+        verify(exactly = 1) {
+            promotionService.promote(
+                workspaceId,
+                "acme",
+                userId,
+                false,
+                emptyList(),
+                emptyList(),
+                emptyList(),
+                emptyList(),
+                emptyList(),
+                routes,
+            )
+        }
+    }
+
+    @Test
+    fun `a lensed request parameter on the press changes nothing - the promoter stays lensed, the admin unlensed`() {
+        authenticate(role = WorkspaceRole.PROMOTER)
+        promotes(pipelines = listOf("p1"), lensed = true, answer = run(PromotionRun.STATE_COMPLETED))
+        press(names = listOf("p1"), request = request().also { it.setParameter("lensed", "false") })
+        verify(exactly = 1) { promotionService.promote(workspaceId, "acme", userId, true, any(), any(), any(), any(), any(), any()) }
+
+        authenticate(role = WorkspaceRole.WORKSPACE_ADMIN)
+        promotes(pipelines = listOf("p1"), lensed = false, answer = run(PromotionRun.STATE_COMPLETED))
+        press(names = listOf("p1"), request = request().also { it.setParameter("lensed", "true") })
+        verify(exactly = 1) { promotionService.promote(workspaceId, "acme", userId, false, any(), any(), any(), any(), any(), any()) }
     }
 
     @Test
