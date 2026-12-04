@@ -29,6 +29,8 @@ import org.springframework.boot.test.web.server.LocalServerPort
 import org.springframework.context.ApplicationContext
 import org.springframework.context.ConfigurableApplicationContext
 import org.springframework.jdbc.core.JdbcTemplate
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
+import org.springframework.jdbc.datasource.DriverManagerDataSource
 import org.springframework.test.context.DynamicPropertyRegistry
 import org.springframework.test.context.DynamicPropertySource
 import org.springframework.test.context.junit.jupiter.SpringExtension
@@ -597,6 +599,131 @@ class PromotionApiStepReceiveIntegrationTest {
     @Order(67)
     fun `held 3 POST - the step held after its saves - the discard waits on the step or is busy, then is pinned, and both stay`() {
         assertDiscardDuringCommit("POST")
+    }
+
+    // ---- pair (b) at this receiver: a level-1 group, read by the base's Applied ---------------------------------
+
+    /**
+     * Pair (b) of §A at this receiver: #523's group — B release 1 (no call), A release 1 calling B at 1, B release 2
+     * calling A at 1 — hand-made as #523's group case makes it, in one `pipelines` arm as a level-1 sender sends it, and
+     * sent through the real route. The answer's BYTES are read with the FROZEN copy of the base's `Applied` that pair (c)
+     * made in this module ([FrozenBaseApplied]): it binds; `pipelines` 3 and the five other counts 0; TWO `objects` rows
+     * in first-entry order, B's first with `serving_version` 2 and its outcomes for 1 and 2, then A's with its one; and
+     * the bytes hold neither `callable_keys` nor `bound_nodes`.
+     */
+    @Test
+    @Order(70)
+    fun `pair b - a level-1 group B1, A1, B2 at this receiver - the base's Applied reads two rows, B then A, and no key number`() {
+        val a = newId()
+        val b = newId()
+        val b1 = groupEntry(b, "test/r879g_b", 1)
+        val a1 = groupEntry(a, "test/r879g_a", 1, calls = listOf(b1))
+        val b2 = groupEntry(b, "test/r879g_b", 2, calls = listOf(a1))
+        val step =
+            literal(PIPELINE_FILE).apply {
+                put("run_id", newId())
+                putArray("pipelines").apply { listOf(b1, a1, b2).forEach { add(it.deepCopy()) } }
+            }
+        val (status, bytes) = pushBytes(step)
+        withClue("the group lands: $bytes") { status shouldBe 200 }
+        val answer = FrozenBase.readApplied(bytes)
+        assertSoftly {
+            withClue("the six counts") {
+                listOf(
+                    answer.templates,
+                    answer.pipelines,
+                    answer.endpoints,
+                    answer.parameterSets,
+                    answer.visualizations,
+                    answer.dashboards,
+                ) shouldBe
+                    listOf(0, 3, 0, 0, 0, 0)
+            }
+            withClue("two rows in first-entry order, B then A") { answer.objects?.map { it.id } shouldBe listOf(b, a) }
+            withClue("each row's outcomes") {
+                answer.objects?.map { row -> row.outcomes.map { it.version to it.outcome } } shouldBe
+                    listOf(listOf(1 to ADDED, 2 to ADDED), listOf(1 to ADDED))
+            }
+            withClue("B serves 2") { answer.objects?.first()?.servingVersion shouldBe 2 }
+            bytes shouldNotContain "callable_keys"
+            bytes shouldNotContain "bound_nodes"
+        }
+    }
+
+    /** [body] pushed; the status and the answer's bytes as they arrived. */
+    private fun pushBytes(body: JsonNode): Pair<Int, String> {
+        val request =
+            HttpRequest
+                .newBuilder(URI.create("http://localhost:$port/api/v1/promotion/push"))
+                .header("Content-Type", "application/json")
+                .header(PROMOTION_HEADER, SERVER_KEY)
+                .POST(HttpRequest.BodyPublishers.ofString(mapper.writeValueAsString(body)))
+                .build()
+        val response = http.send(request, HttpResponse.BodyHandlers.ofString())
+        return response.statusCode() to response.body()
+    }
+
+    /**
+     * A pipeline entry of #523's group (its `rel`): the literal file's pipeline entry with [id], [name] and [version], one
+     * call node and one `pins` row per entry of [calls], and its hash recomputed by the family's own code ([groupHash]).
+     */
+    private fun groupEntry(
+        id: String,
+        name: String,
+        version: Int,
+        calls: List<ObjectNode> = emptyList(),
+    ): ObjectNode {
+        val entry = (literal(PIPELINE_FILE)["pipelines"][0] as ObjectNode).deepCopy()
+        entry
+            .put("id", id)
+            .put("name", name)
+            .put("display_name", name)
+            .put("version", version)
+        entry.put("description", "879 group $name v$version")
+        val nodes = entry["nodes"] as ArrayNode
+        val pins = entry["pins"] as ArrayNode
+        calls.forEachIndexed { index, call ->
+            nodes.addObject().apply {
+                put("id", "call_$index")
+                put("type", "PIPELINE")
+                putObject("pipeline").put("name", call["name"].asText()).put("version", call["version"].asInt())
+                putArray("depends_on")
+            }
+            pins
+                .addObject()
+                .put("family", "pipeline")
+                .put("key", call["name"].asText())
+                .put("version", call["version"].asInt())
+                .put("id", call["id"].asText())
+                .put("body_hash", call["body_hash"].asText())
+        }
+        entry.put("body_hash", groupHash(entry))
+        return entry
+    }
+
+    /**
+     * The hash of a hand-made pipeline entry by the family's OWN code (#523's `hashOf`): the members the step reader strips
+     * removed, the body read by `PipelineDeserializer`, written by `PipelineSerializer`, hashed by
+     * `PipelineRepository.computeBodyHash`, reached by reflection (this module may name only `app`).
+     */
+    private fun groupHash(entry: ObjectNode): String {
+        val body = entry.deepCopy().apply { (listOf("id", "pins") + PIPELINE_SERVER_FIELDS).forEach { remove(it) } }
+        val deserializer = Class.forName("co.datapipelines.pipeline.PipelineDeserializer").getConstructor().newInstance()
+        val pipeline =
+            deserializer.javaClass
+                .getMethod("readOrThrow", String::class.java)
+                .invoke(deserializer, mapper.writeValueAsString(body))
+        val serializer = Class.forName("co.datapipelines.pipeline.PipelineSerializer").getConstructor().newInstance()
+        val canonical =
+            serializer.javaClass
+                .getMethod("write", Class.forName("co.datapipelines.pipeline.Pipeline"))
+                .invoke(serializer, pipeline) as String
+        val repository =
+            Class
+                .forName("co.datapipelines.pipeline.PipelineRepository")
+                .getConstructor(NamedParameterJdbcTemplate::class.java)
+                .newInstance(NamedParameterJdbcTemplate(DriverManagerDataSource(database.jdbcUrl, database.username, database.password)))
+        return repository.javaClass.getMethod("computeBodyHash", String::class.java).invoke(repository, canonical) as String
     }
 
     /**
@@ -1248,6 +1375,22 @@ class PromotionApiStepReceiveIntegrationTest {
         private const val TIMEOUT = 30
 
         private const val SENDER_OUTDATED = "pipeline.promotion.sender_outdated"
+        private const val ADDED = "added"
+
+        /** The members #523's step reader strips from a pipeline entry before the body is read (its `PIPELINE_SERVER_FIELDS`). */
+        private val PIPELINE_SERVER_FIELDS =
+            listOf(
+                "version",
+                "owner",
+                "created_at",
+                "updated_at",
+                "status",
+                "body_hash",
+                "released_at",
+                "current_version",
+                "draft",
+                "caller_output",
+            )
         private const val STEP_MALFORMED = "pipeline.promotion.step_malformed"
         private const val CONFLICT = "endpoint.version.conflict"
         private const val HASH_MISMATCH = "endpoint.promotion.hash_mismatch"
