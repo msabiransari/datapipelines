@@ -266,6 +266,9 @@ class DashboardErrorReferenceCoverageTest {
                 "resolveForSession and contextFor return null; its other throws are membership administration",
             "VisualizationTestSessionService" to "RequestBodyCapFilter reads it for the screenshot upload route's cap only",
             "DashboardService" to "read for the served version; its throwing verbs author (save, release, import)",
+            "DashboardValidator" to
+                "DashboardRuntime calls only its pure companion readsEndUser (#1124): a verdict over the pinned releases' " +
+                "parameter names that throws nothing; the validator's refusals are save-time (DashboardService authors)",
             "VisualizationService" to "the resolver reads pinned versions; its throwing verbs author",
             "ParameterSetRepository" to "the resolver reads the pinned set; its throwing verbs author",
             "TemplateEvaluateService" to

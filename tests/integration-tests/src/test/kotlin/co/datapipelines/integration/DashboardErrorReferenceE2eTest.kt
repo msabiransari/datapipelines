@@ -472,11 +472,13 @@ class DashboardErrorReferenceE2eTest {
         body: String,
         session: String? = null,
         key: String? = null,
+        endUser: List<String> = emptyList(),
     ): Response =
         given()
             .port(port)
             .let { if (session != null) it.asSession(session) else it }
             .let { if (key != null) it.header("DP-API-Key", key) else it }
+            .let { endUser.fold(it) { request, value -> request.header("DP-End-User-Id", value) } }
             .contentType(ContentType.JSON)
             .body(body)
             .`when`()
@@ -1609,6 +1611,54 @@ class DashboardErrorReferenceE2eTest {
 
     @Test
     @Order(8)
+    fun `the end user rows - who may send it, its form, and missing, on both routes (#1124)`() {
+        val user =
+            "The application showing this dashboard sent who is viewing it in a way this server refuses. " +
+                "Ask that application's team to check how it sends the viewer's id."
+        val missing = "This dashboard shows each person their own data. It shows data when it is opened in the application that embeds it."
+        val cid = configurationId(READER, VIEWER)
+        mapOf(
+            "parameters" to { parametersBody(configurationId = cid) },
+            "refresh" to { refreshBody(cid, uuid()) },
+        ).forEach { (route, body) ->
+            val path = "/api/v1/dashboards/$READER/runtime/" + if (route == "parameters") "parameters" else "visualizations"
+            refuse(
+                "$route end_user caller_may_not_send (a session sends it)",
+                post(path, body(), session = VIEWER, endUser = listOf("u-1")),
+                "route",
+                route,
+                403,
+                "dashboard.end_user.refused",
+                "This caller may not send DP-End-User-Id; only a dashboard key (the host's relay) may name an end user.",
+                user,
+                details = mapOf("reason" to "caller_may_not_send"),
+            )
+            refuse(
+                "$route end_user bad_character (the relay's key, a malformed id)",
+                post(path, body(), key = KEY.plaintext, endUser = listOf("has space")),
+                "route",
+                route,
+                400,
+                "dashboard.end_user.refused",
+                "The DP-End-User-Id header must be sent once, 1 to 256 visible ASCII characters (! to ~).",
+                user,
+                details = mapOf("reason" to "bad_character"),
+            )
+            refuse(
+                "$route end_user missing (the relay's key sends none)",
+                post(path, body(), key = KEY.plaintext),
+                "route",
+                route,
+                400,
+                "dashboard.end_user.missing",
+                missing,
+                missing,
+            )
+        }
+    }
+
+    @Test
+    @Order(8)
     fun `the abort rows - shape, refresh_not_found, the version 404`() {
         refuse(
             "abort shape",
@@ -2033,6 +2083,8 @@ class DashboardErrorReferenceE2eTest {
             parameters = mapOf("country" to mapOf("type" to "STRING", "required" to true)),
         )
         createPipeline(PIPELINE_EMPTY, "dberr/templates/empty.sql")
+        // #1124: a release that declares the end user's id — the board over it reads the end user
+        createPipeline(PIPELINE_READER, TEMPLATE_READER, parameters = mapOf("end_user_id" to mapOf("type" to "STRING", "required" to true)))
         createPipeline(
             PIPELINE_MARKED,
             "dberr/templates/marked.sql",
@@ -2052,6 +2104,7 @@ class DashboardErrorReferenceE2eTest {
             PIPELINE_BY_COUNTRY,
             PIPELINE_EMPTY,
             PIPELINE_MARKED,
+            PIPELINE_READER,
         ).forEach { name ->
             sql(
                 "UPDATE pipeline_versions SET status = 'RELEASED', released_at = NOW(), released_by = '$ADMIN_ID' " +
@@ -2129,6 +2182,8 @@ class DashboardErrorReferenceE2eTest {
         board(BIGOPTS, listOf(src("s1", PIPELINE_OK)), listOf(occ("v1", VIZ_X, "s1")), set = PARAMETER_SET_MANY)
         // NODATA's source answers no rows; LATE's refresh deadline (3 s) passes before its occurrence's (20 s)
         board(NODATA, listOf(src("s1", PIPELINE_EMPTY)), listOf(occ("vn", VIZ_X, "s1")))
+        // READER's one source declares end_user_id: it is served only with the relay's DP-End-User-Id (#1124)
+        board(READER, listOf(src("s1", PIPELINE_READER)), listOf(occ("v1", VIZ_X, "s1")))
         board(PINNED, listOf(src("s1", PIPELINE_OK)), listOf(occ("vt", VIZ_T, "s1")))
         board(LATE, listOf(src("s1", PIPELINE_HANG)), listOf(occ("vl", VIZ_X, "s1", timeout = 20)), refreshSeconds = 3)
         // MARKED pins the set whose options carry the selection marker: one card reads the selection, one fails
@@ -2402,6 +2457,8 @@ class DashboardErrorReferenceE2eTest {
         private const val PIPELINE_BY_COUNTRY = "dberr/pipelines/by_country"
         private const val PIPELINE_EMPTY = "dberr/pipelines/empty"
         private const val TEMPLATE_OK = "dberr/templates/ok.sql"
+        private const val PIPELINE_READER = "dberr/pipelines/reader"
+        private const val TEMPLATE_READER = "dberr/templates/reader.sql"
         private const val VIZ_T = "dberr/charts/t"
         private const val PIPELINE_MARKED = "dberr/pipelines/marked"
         private const val PARAMETER_SET_MARKED = "dberr/sets/marked"
@@ -2436,6 +2493,7 @@ class DashboardErrorReferenceE2eTest {
         private val HOLD = UUID.randomUUID().toString()
         private val WIDE = UUID.randomUUID().toString()
         private val BIGOPTS = UUID.randomUUID().toString()
+        private val READER = UUID.randomUUID().toString()
         private val NODATA = UUID.randomUUID().toString()
         private val PINNED = UUID.randomUUID().toString()
         private val LATE = UUID.randomUUID().toString()
@@ -2470,6 +2528,7 @@ class DashboardErrorReferenceE2eTest {
                 "dberr/templates/writer.sql" to "SELECT 1 AS x",
                 "dberr/templates/by_country.sql" to "SELECT CAST(:country AS TEXT) AS c",
                 "dberr/templates/empty.sql" to "SELECT 1 AS x WHERE 1 = 0",
+                TEMPLATE_READER to "SELECT 1 AS x WHERE CAST(:end_user_id AS TEXT) <> ''",
                 "dberr/templates/marked.sql" to "SELECT CAST(:country AS TEXT) || ' $ROW_MARKER' AS c",
                 TEMPLATE_MANY_OPTIONS to
                     "SELECT repeat('o', 300) || g AS value, repeat('d', 200) || g AS display_value, (g = 1) AS is_default " +
