@@ -267,6 +267,18 @@ class PublishedEndpointRequestPathIntegrationTest {
         assertRefused(get("/api/rp/v1/plain", "K_near", limited), 429, RATE_LIMIT_EXCEEDED)
     }
 
+    @Test
+    fun `the sign-in limiter counts every spelling of the sign-in path`() {
+        val client = listOf("X-Forwarded-For" to "10.90.0.1", "Content-Type" to "application/x-www-form-urlencoded") + csrfOnly()
+        val form = "email=nobody%40datapipelines.test&password=wrong"
+        repeat(LOGIN_PER_MINUTE) {
+            val attempt = raw("POST", "/l%6fgin", client, form, limitedPort)
+            withClue("attempt ${it + 1}: ${attempt.status}") { attempt.status shouldBe 302 }
+        }
+        assertRefused(raw("POST", "/l%6fgin", client, form, limitedPort), 429, RATE_LIMIT_EXCEEDED)
+        assertRefused(raw("POST", "/login", client, form, limitedPort), 429, RATE_LIMIT_EXCEEDED)
+    }
+
     // ------------------------------------------------------------------ assertions
 
     private fun assertSameAnswers(
@@ -321,6 +333,9 @@ class PublishedEndpointRequestPathIntegrationTest {
     )
 
     private fun id(name: String) = keys.getValue(name).id
+
+    private fun csrfOnly() =
+        listOf("Cookie" to "${E2eSession.CSRF_COOKIE}=${E2eSession.CSRF_TOKEN}", E2eSession.CSRF_HEADER to E2eSession.CSRF_TOKEN)
 
     private fun get(
         target: String,
@@ -580,13 +595,17 @@ class PublishedEndpointRequestPathIntegrationTest {
 
     /**
      * The posture of the second deployment the limiter cases share: the same metadata database and Redis, small limits,
-     * each case on its own key, client or user. A per-key budget of [BUDGET] requests in an hour.
+     * each case on its own key, client or user. A per-key budget of [BUDGET] requests in an hour; [LOGIN_PER_MINUTE]
+     * sign-in attempts per client and minute.
      */
     private fun limitedPosture(): List<String> =
         listOf(
             "--datapipelines.endpoints.mutations-enabled=true",
             "--datapipelines.endpoints.key-request-budget.max-requests=$BUDGET",
             "--datapipelines.endpoints.key-request-budget.window-seconds=$BUDGET_WINDOW_SECONDS",
+            "--datapipelines.auth.rate-limit.login-per-minute=$LOGIN_PER_MINUTE",
+            // The sign-in case names its own client in X-Forwarded-For, so it owns its per-minute window.
+            "--datapipelines.auth.trusted-proxies=127.0.0.1/32",
         )
 
     /**
@@ -624,6 +643,7 @@ class PublishedEndpointRequestPathIntegrationTest {
         private const val RATE_LIMIT_EXCEEDED = "rate_limit.exceeded"
         private const val BUDGET = 3
         private const val BUDGET_WINDOW_SECONDS = 3600
+        private const val LOGIN_PER_MINUTE = 3
         private const val DATASOURCE = "request_path"
         private const val READ_TEMPLATE = "test/request_path_read.sql"
         private const val REGION_TEMPLATE = "test/request_path_region.sql"
