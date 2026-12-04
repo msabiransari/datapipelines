@@ -22,6 +22,12 @@ import org.junit.jupiter.api.TestMethodOrder
  */
 @TestMethodOrder(MethodOrderer.OrderAnnotation::class)
 class DashboardPagesBrowserTest : DashboardBrowserSuite() {
+    private companion object {
+        /** #1124 D8 — the one sentence, the server's `message` and `user_message` alike. */
+        const val END_USER_MISSING =
+            "This dashboard shows each person their own data. It shows data when it is opened in the application that embeds it."
+    }
+
     private fun openCatalog() {
         page.navigate("$baseUrl/dashboards")
         page.waitForSelector("#dash-list-wrapper")
@@ -307,6 +313,31 @@ class DashboardPagesBrowserTest : DashboardBrowserSuite() {
                         .get("build", "reports", "dashboards-board-dark.png"),
                 ),
         )
+    }
+
+    @Test
+    @Order(8)
+    fun `a dashboard that reads the end user, opened on the application's page, says why it shows no data (#1124 D8)`() {
+        startTrace()
+        val root = ready("dpenduser")
+        val board = seedParameterisedBoard(root)
+        // The source's stored release gains the reserved declaration (#1124 D3's exact shape), so the board reads the end
+        // user; a session has none to send, and the page's first parameters request is the server's missing answer.
+        sql(
+            "UPDATE pipeline_versions v SET body_json = jsonb_set(v.body_json, '{parameters,end_user_id}', " +
+                "'{\"type\":\"STRING\",\"required\":true}'::jsonb) FROM pipelines p, workspaces w " +
+                "WHERE v.pipeline_id = p.id AND p.workspace_id = w.id AND w.name = '${currentWorkspaceName()}' " +
+                "AND p.name = '$root/pipelines/by_country'",
+        )
+
+        val answer = page.waitForResponse({ it.url().contains("/runtime/parameters") }) { page.navigate("$baseUrl/dashboards/$board") }
+        answer.status() shouldBe 400
+        answer.text() shouldContain "\"code\":\"dashboard.end_user.missing\""
+
+        page.waitForFunction("() => window.__dpPage && window.__dpPage.code === 'dashboard.end_user.missing'")
+        page.locator("#dp-board-refusal").isVisible shouldBe true
+        page.locator("#dp-board-refusal-message").innerText().trim() shouldBe END_USER_MISSING
+        page.locator("#dp-board-refusal-code").innerText().trim() shouldBe "dashboard.end_user.missing"
     }
 
     // ------------------------------------------------------------------ fixtures
