@@ -41,7 +41,10 @@ Declare the parameter exactly like this; any other shape is refused at save with
 ```
 
 `constraints` are allowed and recommended: a value that breaks the pattern fails before any SQL runs, and the
-failure names the parameter and the rule, never the value. The query joins the person's selection to what that end
+failure names the parameter and the rule, never the value. Write the pattern for the string you agreed: `^[0-9]{1,18}$`
+for a decimal account id, `^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$` for a UUID in lower case.
+Every other parameter keeps its own type: a picked id from a `BIGINT` column is `BIGINTEGER` (`INTEGER` holds only
+32-bit values); `pipelines-schema` lists the types. The query joins the person's selection to what that end
 user may see, and returns no rows otherwise:
 
 ```sql
@@ -73,7 +76,8 @@ On the runtime routes, two refusals belong to it:
   none, or the dashboard was opened on Datapipelines' own page, where no end user exists. Nothing runs with an empty
   value. The application's page shows: "This dashboard shows each person their own data. It shows data when it is
   opened in the application that embeds it."
-- `dashboard.end_user.refused`: 403 `caller_may_not_send` when anything but a `dashboard` key sends the header; 400
+- `dashboard.end_user.refused`: 403 `caller_may_not_send` when a signed-in session sends the header (an `mcp`,
+  `endpoint` or `server` key never gets this far: its kind is refused first, 403 `endpoint.key_kind_refused`); 400
   `empty`, `too_long`, `bad_character` or `repeated` for a malformed value.
 
 The full rows are in `dashboards-errors`; how the relay builds the header is `dashboards-relay` (rule R7).
@@ -99,6 +103,11 @@ The third is the one that proves the check. A query that answers it with rows is
   parameter, readable by members who may read executions. The refresh record gains nothing. The platform never echoes
   the value in an error, a stream frame's diagnostics or a log line — but a column your query projects carries
   whatever you select. Do not select `end_user_id` into a result unless the dashboard must show it.
+- **A failed run.** A run that received the end user's id, and every run it starts, keeps its error code and no
+  database or engine text, which could quote the id. To see why it failed, run the pipeline yourself with
+  `pipelines_execute` and an `end_user_id` value of your own (§6): that run's error carries the full text.
+- **What you compute from it is yours.** A result column that projects the id, or a node output that copies it, is
+  recorded as your pipeline wrote it, readable by the members who may read that execution's parameters.
 
 ## 8. Coming with later versions
 
