@@ -292,6 +292,7 @@ waived-for-cost co.datapipelines.visualization.ArtifactInventoryIntegrationTest 
 waived-for-cost co.datapipelines.visualization.ArtifactLifecycleFilterIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.visualization.ArtifactLifecycleIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.visualization.ArtifactTransferImportAtomicityTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.visualization.ArtifactTransferImportEndUserTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.visualization.ArtifactTransferImportReleaseRulesTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.visualization.ArtifactTransferReaderBoundsTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.visualization.DashboardRefreshRepositoryIntegrationTest  starts a container or context: PostgreSQLContainer
