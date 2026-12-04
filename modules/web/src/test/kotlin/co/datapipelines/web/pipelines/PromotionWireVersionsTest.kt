@@ -1,9 +1,14 @@
 package co.datapipelines.web.pipelines
 
-import co.datapipelines.application.endpoints.EndpointMethod
-import co.datapipelines.application.endpoints.EndpointRouteKey
+import co.datapipelines.auth.ApiKeyKind
+import co.datapipelines.auth.AuthMethod
+import co.datapipelines.auth.AuthenticatedPrincipal
+import co.datapipelines.auth.KeyRole
+import co.datapipelines.auth.WorkspaceContext
 import co.datapipelines.dependencies.FamilyKey
+import co.datapipelines.pipeline.PipelineErrorCodes
 import co.datapipelines.pipeline.PipelineJson
+import co.datapipelines.web.api.ApiException
 import co.datapipelines.web.requestlimits.StrictRequestBodies
 import com.fasterxml.jackson.annotation.JsonIgnore
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties
@@ -17,7 +22,11 @@ import io.kotest.assertions.withClue
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldNotContain
+import io.mockk.every
+import io.mockk.mockk
 import org.junit.jupiter.api.Test
+import org.springframework.transaction.support.TransactionTemplate
+import java.util.UUID
 
 /**
  * A24 (#523 §A; §A at level 2) — the wire across versions. A FROZEN copy of the base's (`e5fe755fd`) `Inventory`,
@@ -350,19 +359,19 @@ class PromotionWireVersionsTest {
         }
     }
 
-    /** Pair (d): A-CHANGED — the `details` of `target_changed` for release 3 of the route, the object named by its route key. */
+    /**
+     * Pair (d): A-CHANGED — the `details` of `target_changed` for release 3 of the route, the object named by its route key,
+     * as THE RECEIVER writes them: fixture S applied by the real `PromotionReceiveService` over an API port whose release 3
+     * is stored (the same hash) at the first look and gone at the second, the one way that refusal is raised.
+     */
     @Test
     fun `pair d - fixture A-CHANGED equals the details the receiver writes for an API object`() {
-        val details =
-            linkedMapOf(
-                "object" to
-                    linkedMapOf(
-                        "family" to FamilyKey.API_ENDPOINT.wire,
-                        "id" to EndpointRouteKey.of(EndpointMethod.GET, "/acme/orders/{region}"),
-                    ),
-                "version" to 3,
-            )
-        val written = mapper.readTree(mapper.writeValueAsString(details))
+        val step = StrictRequestBodies.bind(mapper.readTree(FIXTURE_S), PromotionWire.Batch::class.java)
+        val refused = runCatching { changedReceiver().apply(step, PEER) }.exceptionOrNull()
+        withClue("the receiver refused with target_changed: $refused") {
+            (refused as? ApiException)?.code shouldBe PipelineErrorCodes.Versioning.PROMOTION_TARGET_CHANGED
+        }
+        val written = mapper.readTree(mapper.writeValueAsString((refused as ApiException).details))
 
         written shouldBe mapper.readTree(FIXTURE_A_CHANGED)
         withClue("RED twin: A-CHANGED without version") {
@@ -370,7 +379,84 @@ class PromotionWireVersionsTest {
         }
     }
 
-    /** The observation, reported without a consequence: what the FROZEN base `Batch` holds after reading fixture S. */
+    /**
+     * The receiver for A-CHANGED: an API port whose every release reads as stored with the sent hash at the FIRST look and
+     * absent at every later one (the target changed between the two), the five other ports never reached.
+     */
+    private fun changedReceiver(): PromotionReceiveService {
+        val looks = HashMap<Pair<String, Int>, Int>()
+        val hashes = HashMap<Pair<String, Int>, String>()
+        val api =
+            object : PromotionStepPort {
+                override val family = FamilyKey.API_ENDPOINT
+
+                override fun read(
+                    workspaceId: UUID,
+                    entry: PromotionStepShape.Entry,
+                ): StepItem {
+                    val hash = entry.body.path("body_hash").asText()
+                    hashes[entry.id to entry.version] = hash
+                    return StepItem(entry, hash, entry.id, entry.pins.map { StepPinKey(it.family, it.key, it.version) }.toSet(), entry.body)
+                }
+
+                override fun storedVersion(
+                    workspaceId: UUID,
+                    id: String,
+                    version: Int,
+                ): StepStoredVersion? {
+                    val seen = looks.merge(id to version, 1, Int::plus)
+                    return if (seen == 1 && version == CHANGED_VERSION) StepStoredVersion(true, hashes.getValue(id to version)) else null
+                }
+
+                override fun storedObject(
+                    workspaceId: UUID,
+                    id: String,
+                ) = null
+
+                override fun identityOf(
+                    workspaceId: UUID,
+                    key: String,
+                ) = null
+
+                override fun prepareRow(
+                    workspaceId: UUID,
+                    highest: StepItem,
+                    stored: Boolean,
+                    actor: UUID,
+                ) = error("A-CHANGED is refused before a row is prepared")
+
+                override fun land(
+                    workspaceId: UUID,
+                    item: StepItem,
+                    actor: UUID,
+                ) = error("A-CHANGED is refused before a release lands")
+
+                override fun conflict(
+                    workspaceId: UUID,
+                    item: StepItem,
+                ) = IllegalStateException("A-CHANGED has no conflict")
+
+                override fun setPointer(
+                    workspaceId: UUID,
+                    highest: StepItem,
+                ) = error("A-CHANGED is refused before a pointer is set")
+            }
+        val others =
+            listOf(FamilyKey.TEMPLATE, FamilyKey.PARAMETER_SET, FamilyKey.PIPELINE, FamilyKey.VISUALIZATION, FamilyKey.DASHBOARD)
+                .map { key -> mockk<PromotionStepPort> { every { family } returns key } }
+        val inventory =
+            mockk<PromotionInventoryService> {
+                every { contextFor("acme") } returns WorkspaceContext(WORKSPACE_ID, "acme")
+            }
+        return PromotionReceiveService(
+            inventory,
+            PromotionStepFamilies(listOf(api) + others),
+            mockk(relaxed = true),
+            TransactionTemplate(mockk(relaxed = true)),
+            authoringEnabled = false,
+        )
+    }
+
     @Test
     fun `observation - the base's Batch reads fixture S`() {
         val old = StrictRequestBodies.bind(mapper.readTree(FIXTURE_S), BaseBatch::class.java)
@@ -805,6 +891,23 @@ class PromotionWireVersionsTest {
                              "object_created": false, "serving_version": 3,
                              "outcomes": [ { "version": 3, "outcome": "unchanged" }, { "version": 4, "outcome": "added" } ] } ] }
             """.trimIndent()
+
+        /** A-CHANGED's release: the first of fixture S's two, stored at the first look and gone at the second. */
+        const val CHANGED_VERSION = 3
+
+        val WORKSPACE_ID: UUID = UUID.fromString("11111111-2222-3333-4444-555555555555")
+
+        /** The peer the receiver attributes a step to: a promotion receiver's server key. */
+        val PEER =
+            AuthenticatedPrincipal(
+                userId = UUID.fromString("00000000-0000-0000-0000-0000000000aa"),
+                email = "peer@keys.invalid",
+                displayName = "peer",
+                authMethod = AuthMethod.PROMOTION,
+                keyId = "PEER00000001",
+                keyKind = ApiKeyKind.SERVER,
+                keyRole = KeyRole.PROMOTION_RECEIVER,
+            )
 
         /** level 2 §A's FIXTURE A-CHANGED, verbatim. */
         const val FIXTURE_A_CHANGED = """{ "object": { "family": "api_endpoint", "id": "/acme/orders/{region}" }, "version": 3 }"""
