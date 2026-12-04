@@ -302,10 +302,13 @@ class PromotionReceiveStepShapeTest {
                     "endpoints[0].pins[0].version",
                 ),
                 Triple(apiEntry().having("version", WRAPS_TO_ONE), "version_missing", "endpoints[0].version"),
+                Triple(apiEntry().having("timeout_seconds", WRAPS_TO_NEGATIVE), "entry_invalid", "endpoints[0].timeout_seconds"),
             )
-        witnesses.forEach { (entry, reason, path) ->
-            withClue("4294967297 narrows to 1: $path") {
-                refused(api(entry)).shouldAnswer(STEP_MALFORMED, 400, malformed(reason, "arm" to "endpoints", "path" to path))
+        assertSoftly {
+            witnesses.forEach { (entry, reason, path) ->
+                withClue("a value that narrows to an allowed one: $path") {
+                    refused(api(entry)).shouldAnswer(STEP_MALFORMED, 400, malformed(reason, "arm" to "endpoints", "path" to path))
+                }
             }
         }
     }
@@ -550,6 +553,9 @@ class PromotionReceiveStepShapeTest {
         const val STEP_MALFORMED = PipelineErrorCodes.Versioning.PROMOTION_STEP_MALFORMED
         const val MAX_INT = Int.MAX_VALUE
         const val WRAPS_TO_ONE = 4_294_967_297L
+
+        /** One past `Int.MAX_VALUE`: narrowed to an `Int` it is `Int.MIN_VALUE`, a value row 10a would admit for a timeout. */
+        const val WRAPS_TO_NEGATIVE = 2_147_483_648L
 
         /** A member removed by [with]. */
         val ABSENT = Any()
