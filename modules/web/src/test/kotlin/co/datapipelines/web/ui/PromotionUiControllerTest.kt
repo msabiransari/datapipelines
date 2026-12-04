@@ -365,13 +365,28 @@ class PromotionUiControllerTest {
 
     @Test
     fun `a lensed request parameter on the press changes nothing - the promoter stays lensed, the admin unlensed`() {
+        // The service answers either value of the lens argument, so a press that reached it with the wrong one is told
+        // apart by the two verify lines below, never by a strict stub's missing answer.
+        every {
+            promotionService.promote(
+                workspaceId,
+                "acme",
+                userId,
+                any(),
+                emptyList(),
+                emptyList(),
+                listOf("p1"),
+                emptyList(),
+                emptyList(),
+                emptyList(),
+            )
+        } returns run(PromotionRun.STATE_COMPLETED)
+
         authenticate(role = WorkspaceRole.PROMOTER)
-        promotes(pipelines = listOf("p1"), lensed = true, answer = run(PromotionRun.STATE_COMPLETED))
         press(names = listOf("p1"), request = request().also { it.setParameter("lensed", "false") })
         verify(exactly = 1) { promotionService.promote(workspaceId, "acme", userId, true, any(), any(), any(), any(), any(), any()) }
 
         authenticate(role = WorkspaceRole.WORKSPACE_ADMIN)
-        promotes(pipelines = listOf("p1"), lensed = false, answer = run(PromotionRun.STATE_COMPLETED))
         press(names = listOf("p1"), request = request().also { it.setParameter("lensed", "true") })
         verify(exactly = 1) { promotionService.promote(workspaceId, "acme", userId, false, any(), any(), any(), any(), any(), any()) }
     }
