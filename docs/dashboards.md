@@ -1026,6 +1026,13 @@ execution's parameters like any parameter value, so a member who may read execut
 refreshes of one dashboard share nothing: an execution is shared only within one refresh (§5.5). Send an id, never a
 name or an email address.
 
+**A failed run that received the id (#1124).** An execution that received the end user's id, and every execution it
+starts, reports a failure in the bounded form: the member reading it sees the error's code, and no database or engine
+text, which could quote the id. The author reproduces such a failure by running the pipeline's own test run with a
+value of their own. A source that did not receive the id keeps its full diagnostics. What the pipeline computes from
+the id is the author's: a result column that projects it, or a node output that copies it, is recorded as the pipeline
+wrote it, readable by the members who may read that execution's parameters.
+
 **What it does not hide (#1124).** The end user's id protects end users from each other through a relay; it does not
 hide a workspace's data from its own members. A workspace member whose role may execute a pipeline (the viewer's role
 already may) can run a released pipeline that declares `end_user_id` directly, with any value of it, and read the
