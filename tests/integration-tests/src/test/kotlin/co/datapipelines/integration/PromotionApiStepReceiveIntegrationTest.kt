@@ -354,10 +354,32 @@ class PromotionApiStepReceiveIntegrationTest {
                         pinRow(it).put("key", "test/no_such_pipe").put("id", newId())
                         it.put("body_hash", apiHash("test/no_such_pipe", 1, TIMEOUT, it["description"].asText()))
                     }
-                assertRefused(apiStep(unknown), PIPELINE_VERSION_NOT_FOUND, 404, exactStatus = false)
+                assertRefused(apiStep(unknown), PIPELINE_VERSION_NOT_FOUND, 400)
                 val absent = api(route, method, 1, pipelineVersion = 2).also { pinned(it, 9, NO_SUCH_HASH) }
-                assertRefused(apiStep(absent), PIPELINE_VERSION_NOT_FOUND, 404, exactStatus = false)
-                routeCount(route, method) shouldBe 0
+                assertRefused(apiStep(absent), PIPELINE_VERSION_NOT_FOUND, 400)
+                // The pinned pipeline of the two cases below: released at 1 and 2 by the authoring server, then its release
+                // 1 discarded (the pointer stays on 2) and a third revision left as a DRAFT. Each pin names the stored hash
+                // of the number it pins, so the status is the only property that fails.
+                val name = "test/rcvp_status_${method.lowercase()}"
+                val pipelineId = landPipeline(name, draftAfter = true)
+                withClue("the discard of release 1 lands") { discard(pipelineId).code shouldBe null }
+                withClue("the preconditions: 1 DISCARDED, 2 RELEASED, 3 DRAFT") {
+                    pipelineStatuses(pipelineId) shouldBe listOf(1 to "DISCARDED", 2 to "RELEASED", 3 to "DRAFT")
+                }
+                val draft = apiOver(route, method, 1, name, pipelineId, pipelineVersion = 3)
+                val draftAnswer = assertRefused(apiStep(draft), PIPELINE_VERSION_NOT_FOUND, 400)
+                withClue("the DRAFT pin is named: $draftAnswer") {
+                    draftAnswer["error"]["details"]["pipeline_version"].asInt() shouldBe 3
+                }
+                val discarded = apiOver(route, method, 1, name, pipelineId, pipelineVersion = 1)
+                val discardedAnswer = assertRefused(apiStep(discarded), PIPELINE_VERSION_NOT_FOUND, 400)
+                withClue("the DISCARDED pin is named: $discardedAnswer") {
+                    discardedAnswer["error"]["details"]["pipeline_version"].asInt() shouldBe 1
+                }
+                // A receiver refuses to boot over a stored draft, and Order 60 boots one over this database: the draft is
+                // purged by the authoring server's own route once its case has run.
+                purgeDraft(pipelineId)
+                withClue("no $method route") { routeCount(route, method) shouldBe 0 }
             }
         }
     }
@@ -369,7 +391,7 @@ class PromotionApiStepReceiveIntegrationTest {
             for (method in listOf("GET", "POST")) {
                 val route = "/rcvd/v1/differ_${method.lowercase()}"
                 val differing = api(route, method, 1).also { pinRow(it).put("body_hash", NO_SUCH_HASH) }
-                assertRefused(apiStep(differing), PIPELINE_CONFLICT, 409, exactStatus = false)
+                assertRefused(apiStep(differing), PIPELINE_CONFLICT, 409)
                 withClue("no $method route") { routeCount(route, method) shouldBe 0 }
             }
         }
@@ -381,10 +403,10 @@ class PromotionApiStepReceiveIntegrationTest {
         val route = "/rcvi/v1/identity"
         val foreign = newId()
         val other = api(route, "GET", 1).also { pinRow(it).put("id", foreign) }
-        val answer = assertRefused(apiStep(other), PIN_IDENTITY_MISMATCH, 409, exactStatus = false)
-        withClue("the refusal names the expected and the found id: $answer") {
-            answer["error"].toString() shouldContain foreign
-            answer["error"].toString() shouldContain pipelineId()
+        val answer = assertRefused(apiStep(other), PIN_IDENTITY_MISMATCH, 409)
+        withClue("the refusal names the expected id, the one the step sent, and the found id, the target's: $answer") {
+            answer["error"]["details"]["expected_id"]?.asText() shouldBe foreign
+            answer["error"]["details"]["found_id"]?.asText() shouldBe pipelineId()
         }
         withClue("the control: the same entry with the stored id lands") { push(apiStep(api(route, "GET", 1))).first shouldBe 200 }
     }
@@ -416,9 +438,104 @@ class PromotionApiStepReceiveIntegrationTest {
     fun `late failure - releases 1 and 2 absent, 2's pin not stored - the refusal is 2's, neither 1 nor the route exists`() {
         val route = "/rcvl/v1/late"
         val late = api(route, "GET", 2, pipelineVersion = 2).also { pinned(it, 9, NO_SUCH_HASH) }
-        val answer = assertRefused(apiStep(api(route, "GET", 1), late), PIPELINE_VERSION_NOT_FOUND, 404, exactStatus = false)
+        val answer = assertRefused(apiStep(api(route, "GET", 1), late), PIPELINE_VERSION_NOT_FOUND, 400)
         withClue("the refusal is release 2's: $answer") { answer["error"]["details"]["version"].asInt() shouldBe 2 }
         routeCount(route, "GET") shouldBe 0
+    }
+
+    /**
+     * A26's THE PIN, hand-made at this receiver: the target holds the pipeline [landPipeline] made under the name `old`
+     * ONLY, and the step pins `new` at 2 with THAT pipeline's id and its stored hash of 2. The pin resolves by name, never
+     * by id, so the step is refused with the pointer on 2 and again with the pointer moved to 1 by the receiver's own
+     * switch, and nothing is written either time.
+     */
+    @Test
+    @Order(35)
+    fun `R8 b - THE PIN - the target holds the pipeline only as old, the step pins new at 2 with its id - not_found at either pointer, GET and POST`() {
+        author()
+        assertSoftly {
+            for (method in listOf("GET", "POST")) {
+                val tag = method.lowercase()
+                val old = "test/rcvn_old_$tag"
+                val pipelineId = landPipeline(old)
+                val route = "/rcvn/v1/pin_$tag"
+                val step = apiStep(apiOver(route, method, 1, "test/rcvn_new_$tag", pipelineId, pipelineVersion = 2))
+                withClue("the step's pin carries the id of the pipeline the target names old") {
+                    step["endpoints"][0]["pins"][0]["id"].asText() shouldBe pipelineId
+                }
+                for (pointer in listOf("2", "1")) {
+                    if (pointer == "1") switchPointer(pipelineId, 1)
+                    withClue("$method, the precondition: the target's pointer of old is on $pointer") {
+                        pipelinePointer(pipelineId) shouldBe pointer
+                    }
+                    val answer = assertRefused(step, PIPELINE_VERSION_NOT_FOUND, 400)
+                    withClue("$method, pointer $pointer - the pinned name and number are named: $answer") {
+                        answer["error"]["details"]["pipeline"].asText() shouldBe "test/rcvn_new_$tag"
+                        answer["error"]["details"]["pipeline_version"].asInt() shouldBe 2
+                    }
+                    withClue("$method, pointer $pointer - no route") { routeCount(route, method) shouldBe 0 }
+                }
+            }
+        }
+    }
+
+    /**
+     * Security 6 at the step: a route another workspace V holds on this target. Three steps of the step's own workspace,
+     * each its own send — (i) the same path and method at release 2, (ii) the same path with POST, (iii) a variable path
+     * that overlaps it without being equal — are each answered as a creation there is: `409 endpoint.path_conflict`, its
+     * details the one member `path_pattern` equal to the sent path, and nothing of V in the answer. V's rows are read
+     * whole before and after; the step's workspace gains no route. The control: the same step at a path nobody holds lands.
+     */
+    @Test
+    @Order(36)
+    fun `Security 6 - a route another workspace holds - each step is the redacted path_conflict, V's rows unchanged, and the control lands`() {
+        val other = seedOtherWorkspaceRoute(OTHER_PATH)
+        val cases =
+            listOf(
+                "(i) the same path and method, release 2" to api(OTHER_PATH, "GET", 2, pipelineVersion = 2),
+                "(ii) the same path, POST, release 1" to api(OTHER_PATH, "POST", 1),
+                "(iii) an overlapping variable path" to api(OTHER_OVERLAP, "GET", 1),
+            )
+        assertSoftly {
+            for ((label, entry) in cases) {
+                val method = entry["method"].asText()
+                val path = entry["path"].asText()
+                val otherBefore = otherWorkspaceRows(other)
+                val tablesBefore = contentTables()
+                val auditBefore = acceptedRows()
+                val sent = apiStep(entry)
+                val (status, answer) = push(sent)
+                withClue("$label - the status and code: $answer") {
+                    status shouldBe 409
+                    answer["error"]?.get("code")?.asText() shouldBe PATH_CONFLICT
+                }
+                withClue("$label - the details are exactly the sent path: $answer") {
+                    answer["error"]?.get("details")?.fieldNames()?.asSequence()?.toList() shouldBe listOf("path_pattern")
+                    answer["error"]?.get("details")?.get("path_pattern")?.asText() shouldBe path
+                }
+                val text = answer.toString()
+                withClue("$label - the answer names nothing of V: $text") {
+                    text shouldNotContain other.name
+                    text shouldNotContain other.workspaceId
+                    text shouldNotContain other.routeId
+                    if (path != OTHER_PATH) text shouldNotContain OTHER_PATH
+                }
+                withClue("$label - V's route and version rows are byte-equal") { otherWorkspaceRows(other) shouldBe otherBefore }
+                withClue("$label - the step's workspace holds no route at the path") {
+                    jdbc.scalar(
+                        "SELECT count(*)::text FROM published_endpoints WHERE path_pattern = '$path' AND method = '$method' " +
+                            "AND workspace_id = '${workspaceId()}'",
+                    ) shouldBe "0"
+                }
+                withClue("$label - the route, version and binding tables, read whole, are byte-equal") {
+                    contentTables() shouldBe tablesBefore
+                }
+                withClue("$label - no accepted audit row") { acceptedRows() shouldBe auditBefore }
+            }
+        }
+        withClue("the control: the same step at a path nobody holds lands") {
+            push(apiStep(api("/rcvy/v1/free", "GET", 1))).first shouldBe 200
+        }
     }
 
     // ---- A17 at level 2 ------------------------------------------------------------------------------------------
@@ -760,7 +877,7 @@ class PromotionApiStepReceiveIntegrationTest {
         val (status, answer) = step.get(HOLD_BOUND_SECONDS, TimeUnit.SECONDS)
         assertSoftly {
             withClue("the step after the discard committed: $answer") {
-                (status in CLIENT_ERRORS) shouldBe true
+                status shouldBe 400
                 answer["error"]?.get("code")?.asText() shouldBe PIPELINE_VERSION_NOT_FOUND
             }
             withClue("no route, no version row") { contentTables() shouldBe before }
@@ -983,20 +1100,19 @@ class PromotionApiStepReceiveIntegrationTest {
     private fun outcomes(row: JsonNode): List<Pair<Int, String>> = row["outcomes"].map { it["version"].asInt() to it["outcome"].asText() }
 
     /**
-     * Sends [body], asserts the refusal's code, its status (any 4xx when not [exactStatus]: a pin refusal's status is
-     * its family's own) and that nothing was written, no accepted audit row included.
+     * Sends [body], asserts the refusal's code, its exact status and that nothing was written, no accepted audit row
+     * included.
      */
     private fun assertRefused(
         body: JsonNode,
         code: String,
         status: Int,
-        exactStatus: Boolean = true,
         at: Int = port,
     ): JsonNode {
         val before = fingerprint()
         val (answered, answer) = push(body, at)
         withClue("$code: $answer") {
-            if (exactStatus) answered shouldBe status else (answered in CLIENT_ERRORS) shouldBe true
+            answered shouldBe status
             answer["error"]?.get("code")?.asText() shouldBe code
         }
         withClue("a refused step writes nothing: $code") { fingerprint() shouldBe before }
@@ -1157,9 +1273,13 @@ class PromotionApiStepReceiveIntegrationTest {
      * A pipeline [name] created and released at 1, then revised and released at 2, by the authoring server's own routes
      * (its one node reads the class's datasource through the literal template); its id is the one that server gave it.
      * The cases pin release 1: discarding it leaves the pipeline live at 2, so a release saved over the discarded pin
-     * would be stored rather than stopped by the route's own lookup of the pipeline.
+     * would be stored rather than stopped by the route's own lookup of the pipeline. With [draftAfter] a third revision
+     * is saved and left a DRAFT at 3.
      */
-    private fun landPipeline(name: String): String {
+    private fun landPipeline(
+        name: String,
+        draftAfter: Boolean = false,
+    ): String {
         val authorPort = checkNotNull(author().environment.getProperty("local.server.port")).toInt()
         val node =
             mapOf(
@@ -1200,6 +1320,19 @@ class PromotionApiStepReceiveIntegrationTest {
                 .thenReturn()
         check(revised.statusCode == 200) { "the pipeline $name was not revised: ${revised.body.asString()}" }
         releaseDraft(authorPort, id, revised.jsonPath().getString("data.body_hash"))
+        if (draftAfter) {
+            val draft =
+                given()
+                    .port(authorPort)
+                    .contentType(ContentType.JSON)
+                    .asSession(adminSession())
+                    .header("If-Match", revised.jsonPath().getString("data.body_hash"))
+                    .body(body("held case, a draft"))
+                    .`when`()
+                    .put("/api/v1/pipelines/$id")
+                    .thenReturn()
+            check(draft.statusCode == 200) { "the pipeline $name's draft was not saved: ${draft.body.asString()}" }
+        }
         return id
     }
 
@@ -1219,20 +1352,112 @@ class PromotionApiStepReceiveIntegrationTest {
         check(released.statusCode == 200) { "the pipeline $id was not released: ${released.body.asString()}" }
     }
 
-    /** An API release over [pipeline] (id [pipelineId]) at 1, its `pins` row and hash naming that stored release. */
+    /**
+     * An API release pinning [pipeline] at [pipelineVersion] with the id [pipelineId], its `pins` row's hash the one stored
+     * for [pipelineId] at that number, and its own hash recomputed.
+     */
+    @Suppress("LongParameterList") // the route, its release and the pin's three properties
     private fun apiOver(
         path: String,
         method: String,
         version: Int,
         pipeline: String,
         pipelineId: String,
+        pipelineVersion: Int = 1,
     ): ObjectNode =
         api(path, method, version).also {
-            val hash = jdbc.scalar("SELECT body_hash FROM pipeline_versions WHERE pipeline_id = '$pipelineId' AND version = 1")
+            val hash =
+                jdbc.scalar("SELECT body_hash FROM pipeline_versions WHERE pipeline_id = '$pipelineId' AND version = $pipelineVersion")
             it.put("pipeline", pipeline)
-            pinRow(it).put("key", pipeline).put("id", pipelineId).put("body_hash", hash)
-            it.put("body_hash", apiHash(pipeline, 1, it["timeout_seconds"].asInt(), it["description"].asText()))
+            it.put("pipeline_version", pipelineVersion)
+            pinRow(it).put("key", pipeline).put("version", pipelineVersion).put("id", pipelineId).put("body_hash", hash)
+            it.put("body_hash", apiHash(pipeline, pipelineVersion, it["timeout_seconds"].asInt(), it["description"].asText()))
         }
+
+    /** Every version of [pipelineId] with its status, in number order. */
+    private fun pipelineStatuses(pipelineId: String): List<Pair<Int, String>> =
+        jdbc
+            .rows("SELECT version::text AS v, status AS s FROM pipeline_versions WHERE pipeline_id = '$pipelineId' ORDER BY version")
+            .map { it.getValue("v").toInt() to it.getValue("s") }
+
+    /** The DRAFT of [pipelineId] purged by the authoring server's own route, guarded by the draft's stored hash. */
+    private fun purgeDraft(pipelineId: String) {
+        val authorPort = checkNotNull(author().environment.getProperty("local.server.port")).toInt()
+        val hash = jdbc.scalar("SELECT body_hash FROM pipeline_versions WHERE pipeline_id = '$pipelineId' AND status = 'DRAFT'")
+        val purged =
+            given()
+                .port(authorPort)
+                .asSession(adminSession())
+                .header("If-Match", hash)
+                .`when`()
+                .post("/api/v1/pipelines/$pipelineId/draft/discard")
+                .thenReturn()
+        check(purged.statusCode == 204) { "the draft of $pipelineId was not purged: ${purged.body.asString()}" }
+    }
+
+    /** The pointer of [pipelineId] on this server. */
+    private fun pipelinePointer(pipelineId: String): String =
+        jdbc.scalar("SELECT coalesce(current_version::text, '') FROM pipelines WHERE id = '$pipelineId'")
+
+    /** The receiver's own switch of [pipelineId]'s pointer to [version] (§7, the rollout lever), as the administrator. */
+    private fun switchPointer(
+        pipelineId: String,
+        version: Int,
+    ) {
+        val switched =
+            given()
+                .port(port)
+                .contentType(ContentType.JSON)
+                .asSession(adminSession())
+                .body("""{"version": $version}""")
+                .`when`()
+                .post("/api/v1/pipelines/$pipelineId/current")
+                .thenReturn()
+        check(switched.statusCode == 200) { "the pointer of $pipelineId was not switched: ${switched.body.asString()}" }
+    }
+
+    /** Workspace V and the one route it holds, as Security 6's case reads them. */
+    private class OtherWorkspace(
+        val workspaceId: String,
+        val name: String,
+        val routeId: String,
+    )
+
+    /**
+     * REPOSITORY FIXTURE: another workspace V on this target holding GET [path] with release 1 RELEASED and its pointer on
+     * it. The route's legacy `pipeline_id` names the class's pipeline (the column's foreign key needs one); no case reads it.
+     */
+    private fun seedOtherWorkspaceRoute(path: String): OtherWorkspace {
+        val other = OtherWorkspace(newId(), "rcv_other_ws", newId())
+        jdbc.execute("INSERT INTO workspaces (id, name, display_name) VALUES ('${other.workspaceId}', '${other.name}', 'Receiver other')")
+        jdbc.execute(
+            "INSERT INTO published_endpoints (id, workspace_id, path_pattern, method, pipeline_id, timeout_seconds, description, " +
+                "created_by) VALUES ('${other.routeId}', '${other.workspaceId}', '$path', 'GET', '${pipelineId()}', $TIMEOUT, " +
+                "'held by V', '$ADMIN_ID')",
+        )
+        jdbc.execute(
+            "INSERT INTO published_endpoint_versions (endpoint_id, version, status, pipeline_name, pipeline_version, " +
+                "timeout_seconds, description, body_hash, released_at, released_by, created_by) VALUES ('${other.routeId}', 1, " +
+                "'RELEASED', '$PIPELINE', 1, $TIMEOUT, 'held by V', '${apiHash(PIPELINE, 1, TIMEOUT, "held by V")}', NOW(), " +
+                "'$ADMIN_ID', '$ADMIN_ID')",
+        )
+        jdbc.execute("UPDATE published_endpoints SET current_version = 1 WHERE id = '${other.routeId}'")
+        return other
+    }
+
+    /** V's rows of the route table and of the API version table, each read whole in byte order. */
+    private fun otherWorkspaceRows(other: OtherWorkspace): List<String> =
+        listOf(
+            jdbc.scalar(
+                "SELECT count(*) || ':' || coalesce(md5(string_agg(t::text, '|' ORDER BY t::text COLLATE \"C\")), '') " +
+                    "FROM published_endpoints t WHERE t.workspace_id = '${other.workspaceId}'",
+            ),
+            jdbc.scalar(
+                "SELECT count(*) || ':' || coalesce(md5(string_agg(t::text, '|' ORDER BY t::text COLLATE \"C\")), '') " +
+                    "FROM published_endpoint_versions t JOIN published_endpoints e ON e.id = t.endpoint_id " +
+                    "WHERE e.workspace_id = '${other.workspaceId}'",
+            ),
+        )
 
     private fun pipelineStatus(pipelineId: String): String =
         jdbc.scalar("SELECT status FROM pipeline_versions WHERE pipeline_id = '$pipelineId' AND version = 1")
@@ -1399,13 +1624,15 @@ class PromotionApiStepReceiveIntegrationTest {
         private const val PIPELINE_VERSION_NOT_FOUND = "endpoint.pipeline_version.not_found"
         private const val PIPELINE_CONFLICT = "pipeline.import.version_conflict"
         private const val PIN_IDENTITY_MISMATCH = "pipeline.promotion.pin_identity_mismatch"
+        private const val PATH_CONFLICT = "endpoint.path_conflict"
+
+        /** Security 6: the route workspace V holds, and a variable path that overlaps it without being equal. */
+        private const val OTHER_PATH = "/rcvv/v1/held"
+        private const val OTHER_OVERLAP = "/rcvv/v1/{any}"
         private const val ACCEPTED = "auth.promotion.accepted"
 
         /** A hash no release carries. */
         private val NO_SUCH_HASH = "0".repeat(64)
-
-        /** The statuses of a refusal the step's sender can act on. */
-        private val CLIENT_ERRORS = 400..499
 
         /** The audit store that refuses: the accepted row only, so every other audit write still lands. */
         private val AUDIT_REFUSAL_FUNCTION =
