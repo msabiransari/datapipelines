@@ -644,7 +644,7 @@ class PromotionApiKeyCountIntegrationTest {
                 putObject("parameters").apply { PATH_VARIABLES.forEach { putObject(it).put("type", "STRING") } }
             }
         val body = entry.deepCopy().apply { BODY_EXCLUDED.forEach { remove(it) } }
-        entry.put("body_hash", pipelineBodyHash(mapper.writeValueAsString(body)))
+        entry.put("body_hash", hashOfPipelineBody(mapper.writeValueAsString(body)))
         return step.apply {
             put("run_id", UUID.randomUUID().toString())
             putArray("pipelines").add(entry)
@@ -652,7 +652,7 @@ class PromotionApiKeyCountIntegrationTest {
     }
 
     /** `PipelineRepository.computeBodyHash` over the contract's canonical form, as the receiver computes it. */
-    private fun pipelineBodyHash(json: String): String {
+    private fun hashOfPipelineBody(json: String): String {
         val deserializer = Class.forName("co.datapipelines.pipeline.PipelineDeserializer").getConstructor().newInstance()
         val serializer = Class.forName("co.datapipelines.pipeline.PipelineSerializer").getConstructor().newInstance()
         val repository = context.getBean(Class.forName("co.datapipelines.pipeline.PipelineRepository"))
