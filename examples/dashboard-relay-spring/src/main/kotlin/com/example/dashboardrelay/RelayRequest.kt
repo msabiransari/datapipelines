@@ -8,9 +8,11 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.job
+import kotlinx.coroutines.reactor.ReactorContext
 import kotlinx.coroutines.withContext
 import org.slf4j.LoggerFactory
 import org.springframework.http.server.reactive.ServerHttpResponse
+import reactor.util.context.Context
 
 /**
  * One request under the base path, from its arrival to its one ending (docs/dashboard-relay.md section 5, "One
@@ -74,6 +76,14 @@ class RelayRequest(
     private var place: StreamPlaces? = null
     private var answer: StartedAnswer? = null
     private var claimCloseFailed: Exception? = null
+
+    /**
+     * The request's Reactor context, read once as [run] begins: the relay's own answers are started with it, so a
+     * response hook of a host filter ordered before the relay reads what that filter put there.
+     */
+    @Volatile
+    private var responseContext: Context = Context.empty()
+
     private val warnings = LoggerFactory.getLogger(WARNINGS)
 
     /** R25's headers once a route matched: the relay's own answers after that carry them. */
@@ -99,9 +109,9 @@ class RelayRequest(
             if (this.ending != null) return false
             val decided = if (ending is Ending.Refuse && committed) Ending.Cut else ending
             this.ending = decided
-            // R16 at once: the work (every clock) and the upstream call are stopped before the browser is answered, so
-            // the upstream sees its request closed no later than the browser sees the answer's end. Both are synchronous
-            // calls that wait for nothing.
+            // R16 at once: the relay starts stopping the work (every clock) and closing the upstream call before it
+            // starts the browser's answer. These are local calls that return at once and wait for nothing; the order is
+            // of the relay's own actions, not of what the upstream or the browser observes.
             work?.cancel()
             try {
                 answering?.closeUpstream()
@@ -127,6 +137,7 @@ class RelayRequest(
 
     /** Runs [steps] as this request's work, then settles the one ending, on every exit. */
     suspend fun run(steps: suspend CoroutineScope.() -> Unit) {
+        responseContext = currentCoroutineContext()[ReactorContext]?.context ?: Context.empty()
         try {
             coroutineScope {
                 work = coroutineContext.job
@@ -160,11 +171,11 @@ class RelayRequest(
                 Ending.Cut -> answering?.cut()
                 is Ending.Refuse -> {
                     entry.status = decided.code.status
-                    answer = Answers.envelope(response, decided.code, decided.extra).startedNow()
+                    answer = Answers.envelope(response, decided.code, decided.extra).startedNow(responseContext)
                 }
                 is Ending.Preflight -> {
                     entry.status = NO_CONTENT
-                    answer = Answers.preflight(response, decided.origin).startedNow()
+                    answer = Answers.preflight(response, decided.origin).startedNow(responseContext)
                 }
             }
         } catch (failed: Exception) {

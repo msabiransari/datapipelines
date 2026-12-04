@@ -21,6 +21,7 @@ import reactor.core.publisher.BaseSubscriber
 import reactor.core.publisher.Flux
 import reactor.core.publisher.Mono
 import reactor.netty.http.server.HttpServerResponse
+import reactor.util.context.Context
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
@@ -114,13 +115,15 @@ suspend fun ChannelFuture.awaitDone() {
 }
 
 /**
- * Starts this publisher now (it is subscribed here, so its effects begin before this returns) and hands back its end,
- * for a bounded wait elsewhere. The relay's own answers use it: the claim starts the envelope or the preflight's 204, and
- * the request's settlement waits for it (docs/dashboard-relay.md "One ending").
+ * Starts this publisher now (subscribed here, with the request's [context]; a response hook that finishes later
+ * completes the commitment after this returns) and hands back its end, for a bounded wait elsewhere. The relay's own
+ * answers use it: the claim starts the envelope or the preflight's 204, and the request's settlement waits for it
+ * (docs/dashboard-relay.md "One ending").
  */
-fun Mono<Void>.startedNow(): StartedAnswer {
+fun Mono<Void>.startedNow(context: Context): StartedAnswer {
     val done = CompletableDeferred<Unit>()
-    val subscription = subscribe({}, { error -> done.completeExceptionally(error) }, { done.complete(Unit) })
+    val subscription =
+        contextWrite(context).subscribe({}, { error -> done.completeExceptionally(error) }, { done.complete(Unit) })
     return StartedAnswer(done, subscription)
 }
 
