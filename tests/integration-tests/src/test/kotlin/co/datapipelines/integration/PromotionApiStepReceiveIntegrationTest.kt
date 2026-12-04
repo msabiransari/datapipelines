@@ -457,7 +457,7 @@ class PromotionApiStepReceiveIntegrationTest {
      */
     @Test
     @Order(37)
-    fun `R8 b - OTHER OWNER - another pipeline holds the pinned name and an equal release - pin_identity_mismatch with both ids, and the control lands, GET and POST`() {
+    fun `R8 b - OTHER OWNER - another pipeline holds the pinned name and an equal release - pin_identity_mismatch, both ids, GET, POST`() {
         author()
         assertSoftly {
             for (method in listOf("GET", "POST")) {
@@ -498,7 +498,7 @@ class PromotionApiStepReceiveIntegrationTest {
      */
     @Test
     @Order(35)
-    fun `R8 b - THE PIN - the target holds the pipeline only as old, the step pins new at 2 with its id - not_found at either pointer, GET and POST`() {
+    fun `R8 b - THE PIN - the target holds the pipeline only as old, the step pins new at 2 - not_found at either pointer, GET and POST`() {
         author()
         assertSoftly {
             for (method in listOf("GET", "POST")) {
@@ -535,7 +535,7 @@ class PromotionApiStepReceiveIntegrationTest {
      */
     @Test
     @Order(36)
-    fun `Security 6 - a route another workspace holds - each step is the redacted path_conflict, V's rows unchanged, and the control lands`() {
+    fun `Security 6 - a route another workspace holds - each step is the redacted path_conflict, V's rows unchanged, the control lands`() {
         val other = seedOtherWorkspaceRoute(OTHER_PATH)
         val cases =
             listOf(
@@ -557,8 +557,9 @@ class PromotionApiStepReceiveIntegrationTest {
                     answer["error"]?.get("code")?.asText() shouldBe PATH_CONFLICT
                 }
                 withClue("$label - the details are exactly the sent path: $answer") {
-                    answer["error"]?.get("details")?.fieldNames()?.asSequence()?.toList() shouldBe listOf("path_pattern")
-                    answer["error"]?.get("details")?.get("path_pattern")?.asText() shouldBe path
+                    val details = answer["error"]?.get("details")
+                    details?.fieldNames()?.asSequence()?.toList() shouldBe listOf("path_pattern")
+                    details?.get("path_pattern")?.asText() shouldBe path
                 }
                 val text = answer.toString()
                 withClue("$label - the answer names nothing of V: $text") {
@@ -1421,7 +1422,11 @@ class PromotionApiStepReceiveIntegrationTest {
                 jdbc.scalar("SELECT body_hash FROM pipeline_versions WHERE pipeline_id = '$pipelineId' AND version = $pipelineVersion")
             it.put("pipeline", pipeline)
             it.put("pipeline_version", pipelineVersion)
-            pinRow(it).put("key", pipeline).put("version", pipelineVersion).put("id", pipelineId).put("body_hash", hash)
+            pinRow(it)
+                .put("key", pipeline)
+                .put("version", pipelineVersion)
+                .put("id", pipelineId)
+                .put("body_hash", hash)
             it.put("body_hash", apiHash(pipeline, pipelineVersion, it["timeout_seconds"].asInt(), it["description"].asText()))
         }
 

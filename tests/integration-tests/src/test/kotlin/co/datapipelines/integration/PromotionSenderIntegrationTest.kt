@@ -1318,7 +1318,10 @@ class PromotionSenderIntegrationTest {
     private fun storedPipelineHash(
         pipeline: String,
         version: Int,
-    ): String = jdbc.scalar("SELECT body_hash FROM pipeline_versions WHERE pipeline_id = '${pipelineIdOf(pipeline)}' AND version = $version")
+    ): String {
+        val id = pipelineIdOf(pipeline)
+        return jdbc.scalar("SELECT body_hash FROM pipeline_versions WHERE pipeline_id = '$id' AND version = $version")
+    }
 
     /** An `endpoint` key minted on the source by the workspace administrator; its id. */
     private fun mintEndpointKey(name: String): String =
@@ -1356,7 +1359,6 @@ class PromotionSenderIntegrationTest {
             .also { withClue("bind $keyId at $path: ${it.body().asString()}") { it.statusCode() shouldBe HTTP_CREATED } }
     }
 
-    /** The route keys the promotion page offers [user] as API candidates (`plan.promotableEndpoints`, one checkbox each). */
     /** Drops the source's cached target inventory, by the client's own `invalidate` (this module reaches web types by name). */
     private fun dropCachedInventory() {
         val client = Class.forName("co.datapipelines.web.pipelines.PromotionTargetClient")
@@ -1364,6 +1366,7 @@ class PromotionSenderIntegrationTest {
         client.getMethod("invalidate", String::class.java).invoke(bean, WORKSPACE)
     }
 
+    /** The route keys the promotion page offers [user] as API candidates (`plan.promotableEndpoints`, one checkbox each). */
     private fun endpointCandidates(user: User): List<String> {
         val html = page(portSource, E2eSession.jwt(JWT_SECRET, user.id, user.email, workspace = WORKSPACE), "/promotion", emptyList())
         return ENDPOINT_CHECKBOX.findAll(html).map { it.groupValues[1] }.toList()
