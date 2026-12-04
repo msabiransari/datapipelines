@@ -233,6 +233,20 @@ class PublishedEndpointRequestPathIntegrationTest {
         assertServed(get("/api/rp/v1/plain", "K_near"))
     }
 
+    @Test
+    fun `the published-subtree exemption from the double-submit reads the decoded path - product routes keep it`() {
+        val noToken = listOf("Cookie" to "${E2eSession.COOKIE}=$ADMIN_SESSION", "Content-Type" to "application/json")
+        val canonical = raw("POST", "/api/v1/pipelines", noToken, "{}")
+        assertRefused(canonical, 403, CSRF_INVALID)
+        assertRefused(raw("POST", "/api/v%31/pipelines", noToken, "{}"), 403, CSRF_INVALID)
+        // Non-vacuity: with the token the session reaches the handler; on the published subtree it is refused 401 first.
+        val withToken = raw("POST", "/api/v1/pipelines", noToken + (E2eSession.CSRF_HEADER to E2eSession.CSRF_TOKEN), "{}")
+        withToken.code shouldNotBe CSRF_INVALID
+        withToken.status shouldBe 400
+        assertRefused(raw("POST", "/api/rp/v1/plain", noToken, "{}"), 401, SESSION_REQUIRED)
+        assertRefused(raw("POST", "/api/r%70/v1/plain", noToken, "{}"), 401, SESSION_REQUIRED)
+    }
+
     // ------------------------------------------------------------------ assertions
 
     private fun assertSameAnswers(
@@ -550,6 +564,8 @@ class PublishedEndpointRequestPathIntegrationTest {
         private const val KEY_NOT_BOUND = "endpoint.key_not_bound"
         private const val NOT_FOUND = "endpoint.not_found"
         private const val KEY_KIND_REFUSED = "endpoint.key_kind_refused"
+        private const val CSRF_INVALID = "auth.csrf.invalid"
+        private const val SESSION_REQUIRED = "auth.session.required"
         private const val DATASOURCE = "request_path"
         private const val READ_TEMPLATE = "test/request_path_read.sql"
         private const val REGION_TEMPLATE = "test/request_path_region.sql"

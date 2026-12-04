@@ -26,5 +26,7 @@ import org.springframework.security.web.util.matcher.RequestMatcher
  * was never in scope to begin with.
  */
 class PublishedEndpointRouteMatcher : RequestMatcher {
-    override fun matches(request: HttpServletRequest): Boolean = ScopeInterceptor.isPublishedEndpointPath(request.appPath())
+    /** Reads the request path decoded once (`decodedAppPath()`), as routing does; a path that cannot be read is not exempt. */
+    override fun matches(request: HttpServletRequest): Boolean =
+        request.decodedAppPath()?.let(ScopeInterceptor::isPublishedEndpointPath) == true
 }
