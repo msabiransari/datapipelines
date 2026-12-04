@@ -51,6 +51,18 @@ WHERE a.account_id = CAST(:end_user_id AS BIGINT)
 ORDER BY o.order_date
 ```
 
+This join returns each order once only when `region_access` holds each pair (the account, the region) once. If the
+same pair is stored twice, every order comes back twice. When you do not know that each pair is stored once, check
+that the pair exists instead: an existence check returns each order once, however many times the pair is stored.
+
+```sql
+SELECT o.region, o.order_date, o.amount
+FROM orders o
+WHERE o.region = :region
+  AND EXISTS (SELECT 1 FROM region_access a WHERE a.region = o.region AND a.account_id = CAST(:end_user_id AS BIGINT))
+ORDER BY o.order_date
+```
+
 The id always arrives as text: convert it to the column's type in the query (`CAST(:end_user_id AS BIGINT)` above;
 the pattern guarantees the conversion succeeds), or compare a text column directly. Bind it with `:end_user_id`,
 never by building a string.
@@ -95,9 +107,11 @@ The third is the one that proves the check. A query that answers it with rows is
 - **An API endpoint.** An endpoint over a pipeline that declares `end_user_id` takes it as an ordinary parameter from
   the host's backend. There is no header on that surface; the host's backend is the one that must set it.
 - **What is recorded.** The id travels to each execution as the pipeline's parameter and is stored there like any
-  parameter, readable by members who may read executions. The refresh record gains nothing. The platform never echoes
-  the value in an error, a stream frame's diagnostics or a log line — but a column your query projects carries
-  whatever you select. Do not select `end_user_id` into a result unless the dashboard must show it.
+  parameter. That includes the parameter list of the execution's own `execution_started` event, kept with its event
+  history and replayed to whoever reads that execution's events. A member who may read that execution can read
+  both; nobody else can. The refresh record gains nothing. The platform puts the id in no other event, no error and no log
+  line, and nothing it adds to the dashboard's stream carries it — but a column your query projects carries whatever
+  you select. Do not select `end_user_id` into a result unless the dashboard must show it.
 - **A failed run.** A run that received the end user's id, and every run it starts, keeps its error code and no
   database or engine text, which could quote the id. To see why it failed, run the pipeline yourself with
   `pipelines_execute` and an `end_user_id` value of your own (§6): that run's error carries the full text.

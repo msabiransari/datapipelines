@@ -281,8 +281,12 @@ is not theirs to see.
   `dashboard.end_user.missing` on the parameters and refresh routes, before anything runs. A dashboard that does not
   read it ignores the header; the configuration and abort routes ignore it always.
 - **What is recorded.** The id travels to each execution as the pipeline's parameter and is stored there like any
-  parameter, readable by the workspace's members who may read executions. Send an id, never a name, an email address
-  or anything a member should not read in an execution's record.
+  parameter, with that execution's parameters. That includes the parameter list of the execution's own
+  `execution_started` event, kept with its event history and replayed to whoever reads that execution's events
+  (`docs/rest-api.md` §6.4.1). A workspace member who may read that execution can read both; nobody else can. The
+  platform puts the id in no other event, no failure and no log line, and nothing it adds to the dashboard's own stream
+  or sends to a browser carries it; a result column the pipeline selects carries what it selects. Send an id, never a
+  name, an email address or anything a member should not read in an execution's record.
 - **What it does not hide.** A workspace member may still run a released pipeline directly with any value of
   `end_user_id`; the header protects the embedded dashboard from the browser, not the pipeline from the members.
 
@@ -1088,4 +1092,4 @@ given. In those two it is R7's only row, so R7 reads `MANUAL R7`; their exit cod
 | Date | Version | Change |
 |---|---|---|
 | 2026-11-30 | v1.0 | First version: the relay rules R1 to R25, the client's files S1 to S6, the hops H1 to H7, the timers, the reference algorithm, the ten steps, the stack and hop tables, sizing, the troubleshooting table, the security checklist, the examples and the tool. |
-| 2026-12-04 | v1.1 | The end user's id: R7 and section 3.6 add `DP-End-User-Id`, built from the relay's own sign-in; the reference algorithm sets it; section 3.10 "The end user's id" (where it comes from, who may send it and who is refused first, what the relay's own tests assert, form, missing, what is recorded, adoption over the pipeline, parameter-set, dashboard and template versions, and rollback); the checking tool sends no end user's id and prints `MANUAL R7.end-user` (R7's row, section 13); section 14 no longer says per-person values are unavailable. |
+| 2026-12-04 | v1.1 | The end user's id: R7 and section 3.6 add `DP-End-User-Id`, built from the relay's own sign-in; the reference algorithm sets it; section 3.10 "The end user's id" (where it comes from, who may send it and who is refused first, what the relay's own tests assert, form, missing, what is recorded (each execution's parameters and its own `execution_started` event's parameter list, nothing else), adoption over the pipeline, parameter-set, dashboard and template versions, and rollback); the checking tool sends no end user's id and prints `MANUAL R7.end-user` in every report, the connect-limit probe and the early stop at a 401 with no sign-in included (R7's row, section 13); section 14 no longer says per-person values are unavailable. |
