@@ -388,15 +388,51 @@ class PromotionApiStepReceiveIntegrationTest {
         }
     }
 
+    /**
+     * R8 (b)'s "agree at the newest, differ at the pinned": a pipeline of the case's own, released on this target at P = 1
+     * and N = 2 by the authoring server ([landPipeline]). The source's body at N is the body the target stores at N; its
+     * body at P is the target's body at P with one member changed. Both source hashes are computed by the family's own
+     * code ([groupHash]) over those bodies, and read back before the step: the source's hash at N EQUALS the stored one,
+     * its hash at P DIFFERS from the stored one, and the pins row's id is the target's pipeline with P RELEASED, so the
+     * hash is the only property that fails. The step pins P with the source's hash at P.
+     */
     @Test
     @Order(31)
-    fun `R8 b - the servers agree at 2 and differ at the pinned 1 - pipeline import version_conflict, no route, GET and POST`() {
+    fun `R8 b - the servers agree at the newest release N, differ at the pinned P below it - version_conflict naming P, GET, POST`() {
+        author()
         assertSoftly {
             for (method in listOf("GET", "POST")) {
-                val route = "/rcvd/v1/differ_${method.lowercase()}"
-                val differing = api(route, method, 1).also { pinRow(it).put("body_hash", NO_SUCH_HASH) }
-                assertRefused(apiStep(differing), PIPELINE_CONFLICT, 409)
-                withClue("no $method route") { routeCount(route, method) shouldBe 0 }
+                val tag = method.lowercase()
+                val name = "test/rcvd_differ_$tag"
+                val pipelineId = landPipeline(name)
+                val storedAtNewest = storedPipelineHash(pipelineId, NEWEST)
+                val storedAtPinned = storedPipelineHash(pipelineId, PINNED)
+                val sourceAtNewest = groupHash(storedPipelineBody(pipelineId, NEWEST))
+                val sourceAtPinned =
+                    groupHash(storedPipelineBody(pipelineId, PINNED).put("description", "held case, as the source holds it"))
+                val route = "/rcvd/v1/differ_$tag"
+                val entry =
+                    apiOver(route, method, 1, name, pipelineId, pipelineVersion = PINNED).also { pinned(it, PINNED, sourceAtPinned) }
+                withClue("$method - the preconditions, read back before the step") {
+                    withClue("(a) the servers agree at the newest release") { sourceAtNewest shouldBe storedAtNewest }
+                    withClue("(b) the servers differ at the pinned release") { sourceAtPinned shouldNotBe storedAtPinned }
+                    withClue("(c) the pins row names the target's pipeline, its pinned release RELEASED") {
+                        pinRow(entry)["id"].asText() shouldBe pipelineId
+                        pipelineStatuses(pipelineId) shouldBe listOf(PINNED to "RELEASED", NEWEST to "RELEASED")
+                    }
+                }
+                val tablesBefore = contentTables()
+                val answer = assertRefused(apiStep(entry), PIPELINE_CONFLICT, 409)
+                withClue("$method - the refusal names the pipeline and the pinned release by member: $answer") {
+                    val details = answer["error"]["details"]
+                    details["object"]["name"].asText() shouldBe name
+                    details["object"]["id"].asText() shouldBe pipelineId
+                    details["version"].asInt() shouldBe PINNED
+                }
+                withClue("$method - no route") { routeCount(route, method) shouldBe 0 }
+                withClue("$method - the route, version and binding tables, read whole, are byte-equal") {
+                    contentTables() shouldBe tablesBefore
+                }
             }
         }
     }
@@ -527,11 +563,46 @@ class PromotionApiStepReceiveIntegrationTest {
     }
 
     /**
+     * R8 (d) through the receiver's route: a step whose release passes (b) — the shared pipeline at release 1, its stored
+     * id and hash — and (c), at a path that binds a variable the pinned pipeline does not declare. The native validation
+     * the import runs under the guard answers it, as a native save would: `400 endpoint.path_variable_unknown` naming the
+     * sent path and the undeclared name; no route, the content tables byte-equal, no accepted audit row. The control: the
+     * same step at a path without the variable lands.
+     */
+    @Test
+    @Order(38)
+    fun `R8 d - a path variable the pinned pipeline does not declare - the native path_variable_unknown, nothing stored, GET and POST`() {
+        assertSoftly {
+            for (method in listOf("GET", "POST")) {
+                val tag = method.lowercase()
+                val route = "/rcvq/v1/$tag/{any}"
+                val tablesBefore = contentTables()
+                val auditBefore = acceptedRows()
+                val answer = assertRefused(apiStep(api(route, method, 1)), PATH_VARIABLE_UNKNOWN, 400)
+                withClue("$method - the details name the sent path and the undeclared variable: $answer") {
+                    answer["error"]["details"]["path_pattern"].asText() shouldBe route
+                    answer["error"]["details"]["undeclared"].map { it.asText() } shouldBe listOf("any")
+                }
+                withClue("$method - no route") { routeCount(route, method) shouldBe 0 }
+                withClue("$method - the route, version and binding tables, read whole, are byte-equal") {
+                    contentTables() shouldBe tablesBefore
+                }
+                withClue("$method - no accepted audit row") { acceptedRows() shouldBe auditBefore }
+                val control = "/rcvq/v1/$tag/fixed"
+                withClue("$method - the control: the same step at a path without the variable lands") {
+                    push(apiStep(api(control, method, 1))).first shouldBe 200
+                }
+            }
+        }
+    }
+
+    /**
      * Security 6 at the step: a route another workspace V holds on this target. Three steps of the step's own workspace,
      * each its own send — (i) the same path and method at release 2, (ii) the same path with POST, (iii) a variable path
      * that overlaps it without being equal — are each answered as a creation there is: `409 endpoint.path_conflict`, its
      * details the one member `path_pattern` equal to the sent path, and nothing of V in the answer. V's rows are read
-     * whole before and after; the step's workspace gains no route. The control: the same step at a path nobody holds lands.
+     * whole before and after; the step's workspace gains no route. The control: (i)'s entry with only its path changed, to a
+     * path nobody holds, lands with release 2 added.
      */
     @Test
     @Order(36)
@@ -581,8 +652,11 @@ class PromotionApiStepReceiveIntegrationTest {
                 withClue("$label - no accepted audit row") { acceptedRows() shouldBe auditBefore }
             }
         }
-        withClue("the control: the same step at a path nobody holds lands") {
-            push(apiStep(api("/rcvy/v1/free", "GET", 1))).first shouldBe 200
+        // The control: (i)'s entry with its path alone changed — the same method, release 2 and pin at pipeline release 2.
+        val (controlStatus, controlAnswer) = push(apiStep(api(CONTROL_PATH, "GET", 2, pipelineVersion = 2)))
+        withClue("the control: (i)'s entry at a path nobody holds lands, release 2 added: $controlAnswer") {
+            controlStatus shouldBe 200
+            outcomes(controlAnswer["data"]["objects"].single()) shouldBe listOf(2 to ADDED)
         }
     }
 
@@ -1430,6 +1504,21 @@ class PromotionApiStepReceiveIntegrationTest {
             it.put("body_hash", apiHash(pipeline, pipelineVersion, it["timeout_seconds"].asInt(), it["description"].asText()))
         }
 
+    /** The hash this target stores for [pipelineId] at [version], read from its version row. */
+    private fun storedPipelineHash(
+        pipelineId: String,
+        version: Int,
+    ): String = jdbc.scalar("SELECT body_hash FROM pipeline_versions WHERE pipeline_id = '$pipelineId' AND version = $version")
+
+    /** The body this target stores for [pipelineId] at [version], as a pipeline entry [groupHash] reads. */
+    private fun storedPipelineBody(
+        pipelineId: String,
+        version: Int,
+    ): ObjectNode =
+        mapper.readTree(
+            jdbc.scalar("SELECT body_json::text FROM pipeline_versions WHERE pipeline_id = '$pipelineId' AND version = $version"),
+        ) as ObjectNode
+
     /** Every version of [pipelineId] with its status, in number order. */
     private fun pipelineStatuses(pipelineId: String): List<Pair<Int, String>> =
         jdbc
@@ -1729,11 +1818,17 @@ class PromotionApiStepReceiveIntegrationTest {
         private const val PIPELINE_CONFLICT = "pipeline.import.version_conflict"
         private const val PIN_IDENTITY_MISMATCH = "pipeline.promotion.pin_identity_mismatch"
         private const val PATH_CONFLICT = "endpoint.path_conflict"
+        private const val PATH_VARIABLE_UNKNOWN = "endpoint.path_variable_unknown"
 
         /** Security 6: the route workspace V holds, and a variable path that overlaps it without being equal. */
         private const val OTHER_PATH = "/rcvv/v1/held"
         private const val OTHER_OVERLAP = "/rcvv/v1/{any}"
+        private const val CONTROL_PATH = "/rcvy/v1/free"
         private const val ACCEPTED = "auth.promotion.accepted"
+
+        /** Order 31: the lower release P the step pins and the newest release N, as [landPipeline] releases them. */
+        private const val PINNED = 1
+        private const val NEWEST = 2
 
         /** A hash no release carries. */
         private val NO_SUCH_HASH = "0".repeat(64)
