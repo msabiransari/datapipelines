@@ -107,7 +107,7 @@ of their own. "You:" means a person checks it.
 
 | Rule | What the relay does | Why | How to check |
 |---|---|---|---|
-| R7 | The upstream request carries exactly these headers: `DP-API-Key` (the key); `Accept` and, on a POST, `Content-Type`, both as the browser sent them; `Accept-Encoding: identity`; `DP-Correlation-Id`, a fresh version-4 UUID (or the host's own request id when that is one). Nothing else the browser sent travels: no `Cookie`, no `Authorization`, no anti-forgery header, no `Origin`, no `Referer`, no forwarding header, no `Last-Event-ID`, and never a `DP-` header from the browser. | Datapipelines trusts only the key. A header from the browser could carry your users' cookies to another server, or pretend to be something only your relay may say. `identity` keeps the stream uncompressed. | Tool: `PASS R7` (`R7.closed-set`). The full list is the table in section 3.6. |
+| R7 | The upstream request carries exactly these headers: `DP-API-Key` (the key); `Accept` and, on a POST, `Content-Type`, both as the browser sent them; `Accept-Encoding: identity`; `DP-Correlation-Id`, a fresh version-4 UUID (or the host's own request id when that is one); and, whenever a person is signed in, `DP-End-User-Id`, the end user's id, which the relay builds only from its own sign-in record (section 3.10). Nothing else the browser sent travels: no `Cookie`, no `Authorization`, no anti-forgery header, no `Origin`, no `Referer`, no forwarding header, no `Last-Event-ID`, and never a `DP-` header from the browser. | Datapipelines trusts only the key. A header from the browser could carry your users' cookies to another server, or pretend to be something only your relay may say. `identity` keeps the stream uncompressed. | Tool: `PASS R7` (`R7.closed-set`). The full list is the table in section 3.6. |
 | R8 | A POST body is passed byte for byte: not parsed, not rewritten. A body above 262,144 bytes is refused with 413 `proxy.body_too_large` before any upstream call. | Parsing and writing again changes bytes (numbers, key order) that Datapipelines checks. The bound stops one request from filling the relay's memory. | Tool: `PASS R8` (`R8.at-limit-declared`, `R8.at-limit-chunked`); its `MANUAL R8.over-limit` line: send 262,145 bytes, with `Content-Length` and without it, and see 413 and no upstream call. |
 | R9 | The upstream call verifies the certificate, never follows a redirect (a 3xx answer becomes 502 `proxy.upstream_invalid`; the one exception is a 304 on a client-file route, S4), waits 5 s at most to connect and 60 s at most for the answer's headers. Cannot connect: 502 `proxy.upstream_unreachable`. Headers too late: 504 `proxy.upstream_timeout`. The relay keeps serving after either. | A redirect could send the key to another address. Without the two limits, a dead Datapipelines would hold the browser's request open forever. | Tool: `R9.redirect`, `R9.no-headers` and `R9.port-closed` from outside. `R9.tls` and `R9.connect-timer` need the setups in section 13; while either is `UNVERIFIED` the rule line reads `SKIP R9`, even with the other three passed, and the run is incomplete. |
 | R10 | On the three routes that are not the stream, the whole answer has 60 s. On the stream there is **no** limit on the whole answer; the only limit is silence: 60 s without one byte from upstream (four missed heartbeats) is a broken upstream, R17. | A refresh may run for many minutes (section 10) and sends a heartbeat every 15 s, so silence, not length, shows that it is broken. | Tool: `PASS R10` (`R10.non-stream-total`, `R10.stream-idle`, `R10.idle-reset`). Section 4 has the exact timers. |
@@ -159,6 +159,7 @@ data that every person allowed to open it may see (section 14).
 | Sent upstream | `Content-Type` | as the browser sent it, on a POST only | The body is passed byte for byte (R8). |
 | Sent upstream | `Accept-Encoding` | `identity` | A compressed stream cannot be flushed frame by frame. |
 | Sent upstream | `DP-Correlation-Id` | a fresh version-4 UUID for each request | It joins your log line to Datapipelines' log for one request. |
+| Sent upstream | `DP-End-User-Id` | the signed-in person's id, from your own sign-in record; not sent when nobody is signed in | A dashboard whose rows depend on the person filters by it (section 3.10). |
 | Passed back | `Content-Type` | as Datapipelines sent it | It tells the client JSON from the event stream. |
 | Passed back | `Retry-After` | as Datapipelines sent it | It tells the client how long to wait after 429 or 503. |
 | Passed back | `DP-Correlation-Id` | as Datapipelines sent it | A person quotes it when they report a problem. |
@@ -238,6 +239,48 @@ then load the files from the Datapipelines address.
 | Silence on the stream | 60 s | R10 |
 | Close upstream after the browser leaves | 1,000 ms after the stack is told; at the latest the second write (30 s) on a stack told only by a failed write | R16 |
 | Memory one stream may hold | 1 MiB | R18 |
+
+### 3.10 The end user's id
+
+The *end user* is the person signed in to your application, the one looking at the embedded dashboard. They are never
+a Datapipelines member. When a dashboard's rows depend on that person, the relay tells Datapipelines who they are with
+one header, `DP-End-User-Id`, on all four routes, and Datapipelines passes it to every pipeline of the dashboard that
+declares the parameter `end_user_id`. The query then returns only that person's rows, and no rows for a selection that
+is not theirs to see.
+
+- **Where the value comes from.** One function beside your sign-in check, `endUserIdFor(caller)` in both examples,
+  returns the string for the person your sign-in established, and null when nobody is signed in (then no header is
+  sent). It reads only your own sign-in record: never the request's body, its query, or any header other than your
+  sign-in. Agree with the dashboard's author on the exact string (an account id, for example) before the first
+  dashboard depends on it.
+- **Why Datapipelines trusts it.** Only a `dashboard` key may send the header (any other caller is refused 403
+  `dashboard.end_user.refused`, reason `caller_may_not_send`), and R7 keeps a browser from sending it through your
+  relay. A relay that forwards the browser's headers has no protection at all: the checking tool's `R7` check sends
+  `DP-End-User-Id` as a browser would and fails when the stand-in receives it.
+- **Its form.** 1 to 256 visible ASCII characters (`!` to `~`), sent once. Anything else is 400
+  `dashboard.end_user.refused` with `details.reason` `empty`, `too_long`, `bad_character` or `repeated`; the value is
+  never echoed back, in a message, in `details` or in a log line.
+- **When it is missing.** A dashboard that reads the end user, called without the header, answers 400
+  `dashboard.end_user.missing` on the parameters and refresh routes, before anything runs. A dashboard that does not
+  read it ignores the header; the configuration and abort routes ignore it always.
+- **What is recorded.** The id travels to each execution as the pipeline's parameter and is stored there like any
+  parameter, readable by the workspace's members who may read executions. Send an id, never a name, an email address
+  or anything a member should not read in an execution's record.
+- **What it does not hide.** A workspace member may still run a released pipeline directly with any value of
+  `end_user_id`; the header protects the embedded dashboard from the browser, not the pipeline from the members.
+
+**Adoption.** Before the first dashboard depends on the header: the operator lists every stored pipeline and
+parameter-set version (current or not, and the SQL templates they pin) that already mentions `end_user_id`, read-only,
+for example `BEGIN READ ONLY; SET LOCAL statement_timeout = '30s'; SELECT p.name, v.version FROM pipeline_versions v
+JOIN pipelines p ON p.id = v.pipeline_id WHERE v.body_json::text LIKE '%end_user_id%'; ROLLBACK;`, and the same over
+`parameter_set_versions` (`body_json`) and `template_versions` (whose text column is `body`). Each hit is read with its own parser; a declaration that is not a
+required, single `STRING`, or a dashboard that binds or overrides the name, is refused from this version on at save,
+import and restore. Then update the relay to send the header, run the checking tool with two test sign-ins, and only
+then release a pipeline that declares `end_user_id`.
+
+**Rollback.** An older Datapipelines does not know the header: it would run an identity-dependent dashboard without
+the person, with whatever the pipeline's declaration allows. Take every dashboard that reads the end user out of
+service (unbind its folder from the key, or discard its release) before rolling the server back to an older version.
 
 ## 4. The stream in detail
 
@@ -321,6 +364,8 @@ on request(method, path, headers, body):                          # R24: from ar
   up = { DP-API-Key: KEY, Accept-Encoding: identity,              # R6, R7
          DP-Correlation-Id: new_uuid_v4() }                       # R7
   copy Accept; on POST copy Content-Type                          # R7: nothing else
+  if your_end_user_id(person) is an id:                           # R7: from your sign-in, never the request
+      up.DP-End-User-Id = your_end_user_id(person)                # R7
   if route is not visualizations:                                 # R10: the whole-answer clock
       start it: 60 s from here, the start of the upstream request # R10: the dial included
       when it ends: refuse(504, "proxy.upstream_timeout", xo)     # R10: 504 before your headers, a cut after
@@ -1002,12 +1047,11 @@ hop rule is judged only in a `--through-hops` run (section 8).
 
 - **Resume of a cut stream.** A cut stream is lost; the client offers a retry, which starts a new refresh. Nothing
   reads `Last-Event-ID`.
-- **Per-person values.** An embedded dashboard shows only data that every person allowed to open it may see. A
-  dashboard whose rows must differ per person is not embedded until the dashboard can take the person's id from the
-  host's backend (planned; not available in this version). For pipelines called through a published endpoint the
-  rule already works today: your backend calls the endpoint with the signed-in person's id as a parameter (for
-  example a parent's id), and the query joins the requested student to that parent's own children, so a changed
-  student id returns no rows.
+- **Who the person is.** Datapipelines does not sign your users in and does not know them. The relay names the
+  person with `DP-End-User-Id` (section 3.10); what that person may see is the query's own join, written by the
+  dashboard's author. For pipelines called through a published endpoint the same rule works without the header: your
+  backend calls the endpoint with the signed-in person's id as a parameter, and the query joins the request to that
+  person's own rows.
 - **The language of the chart text.** `host.locale` sets numbers and dates in tables, KPI cards and parameter
   controls; the chart engine's own text does not follow the hooks in this version.
 
@@ -1016,3 +1060,4 @@ hop rule is judged only in a `--through-hops` run (section 8).
 | Date | Version | Change |
 |---|---|---|
 | 2026-11-30 | v1.0 | First version: the relay rules R1 to R25, the client's files S1 to S6, the hops H1 to H7, the timers, the reference algorithm, the ten steps, the stack and hop tables, sizing, the troubleshooting table, the security checklist, the examples and the tool. |
+| 2026-12-04 | v1.1 | #1124: R7 and section 3.6 add `DP-End-User-Id`, built from the relay's own sign-in; the reference algorithm sets it; section 3.10 "The end user's id" (where it comes from, trust, form, missing, what is recorded, adoption and rollback); section 14 no longer says per-person values are unavailable. |

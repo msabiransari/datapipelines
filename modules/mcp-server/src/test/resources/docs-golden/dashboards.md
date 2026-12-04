@@ -386,6 +386,6 @@ renderer before you hand the work over:
 - The server stores `config` verbatim and never executes it; `presentation.tokens` (table and KPI)
   names theme tokens, never colours.
 - Validation is exhaustive: fix every failure the list names, then write once.
-- A value chosen in a browser is a request, never proof. An embedded dashboard shows only data that every person
-  allowed to open it may see; a dashboard whose rows must differ per person is not embedded until the dashboard
-  can take the person's id from the host's backend (planned; not available in this version).
+- A value chosen in a browser is a request, never proof. When a dashboard's rows depend on the person viewing it,
+  read the `dashboards-end-user` reference before you design it: the person's id reaches the pipelines as
+  `end_user_id` from the host's relay, never from a binding or a selection.

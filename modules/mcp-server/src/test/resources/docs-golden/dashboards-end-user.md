@@ -1,0 +1,102 @@
+
+# A dashboard that shows each person their own data
+
+## 1. What the end user's id is
+
+The *end user* is the person signed in to the application that embeds a dashboard. An end user is never a
+Datapipelines member, and "user id" here always means a member or a key, so this page never calls the end user's id
+a user id. The embedding application's backend relay takes the person from its own sign-in record and sends their id
+with every request as the header `DP-End-User-Id`; Datapipelines gives it to every pipeline of the dashboard that
+declares the parameter `end_user_id`. The browser cannot set it, a dashboard cannot bind it, and a selection cannot
+fill it. Datapipelines never fills it from its own sign-in.
+
+## 2. Decide first: do this dashboard's rows depend on the person?
+
+Ask before you design. If every person allowed to open the dashboard may see the same rows, declare nothing: the
+relay's choice of who may open the dashboard is enough. If the rows must differ per person — a parent sees their own
+children, a manager their own regions — every pipeline whose rows depend on the person declares `end_user_id` and
+checks access in its own query. One pipeline that forgets to is a leak.
+
+## 3. Agree on the exact string
+
+The id is opaque text, 1 to 256 visible ASCII characters. Agree with the embedding application's team on exactly what
+their backend sends (for example "the account's numeric id, as decimal text"), and write that sentence into the
+dashboard's `description` so the next author reads it. Send an id, never a name or an email address (section 7).
+
+## 4. The pipeline
+
+Declare the parameter exactly like this; any other shape is refused at save with
+`pipeline.validation.end_user_parameter_shape` (`details.reason` `type`, `not_required` or `cardinality`):
+
+```json
+"parameters": {
+  "end_user_id": { "type": "STRING", "required": true, "constraints": { "pattern": "^[0-9]{1,18}$" } },
+  "region": { "type": "STRING", "required": true }
+}
+```
+
+`constraints` are allowed and recommended: a value that breaks the pattern fails before any SQL runs, and the
+failure names the parameter and the rule, never the value. The query joins the person's selection to what that end
+user may see, and returns no rows otherwise:
+
+```sql
+SELECT o.region, o.order_date, o.amount
+FROM orders o
+JOIN region_access a ON a.region = o.region
+WHERE a.account_id = CAST(:end_user_id AS BIGINT)
+  AND o.region = :region
+ORDER BY o.order_date
+```
+
+The id always arrives as text: convert it to the column's type in the query (`CAST(:end_user_id AS BIGINT)` above;
+the pattern guarantees the conversion succeeds), or compare a text column directly. Bind it with `:end_user_id`,
+never by building a string.
+
+The standing rule: A value chosen in a browser is a request, never proof. When rows depend on the person, the query checks the request against a value the host's backend sets and returns no rows otherwise.
+
+## 5. What the dashboard does with it
+
+Nothing: there is no binding to write. Every source whose pinned pipeline release declares `end_user_id` receives the
+id, after every binding and override. A dashboard that binds `end_user_id` in a source's `parameters`, or overrides
+it in `outgoing_overrides`, is refused at save (`dashboard.validation.body_invalid`, reason `end_user_bound` or
+`end_user_overridden`); a required `end_user_id` is never reported unbound. `dashboards_validate` answers
+`reads_end_user: true` for such a dashboard.
+
+On the runtime routes, two refusals belong to it:
+
+- `dashboard.end_user.missing` (400): the dashboard reads the end user and no `DP-End-User-Id` came — the relay sends
+  none, or the dashboard was opened on Datapipelines' own page, where no end user exists. Nothing runs with an empty
+  value. The application's page shows: "This dashboard shows each person their own data. It shows data when it is
+  opened in the application that embeds it."
+- `dashboard.end_user.refused`: 403 `caller_may_not_send` when anything but a `dashboard` key sends the header; 400
+  `empty`, `too_long`, `bad_character` or `repeated` for a malformed value.
+
+The full rows are in `dashboards-errors`; how the relay builds the header is `dashboards-relay` (rule R7).
+
+## 6. Testing the pipeline
+
+Run the draft with `pipelines_execute` before you release it, with at least these three calls:
+
+1. `{"end_user_id": "1001", "region": "north"}` — an id that may see `north`: its rows.
+2. `{"end_user_id": "1002", "region": "south"}` — another id with its own region: only its rows.
+3. `{"end_user_id": "1002", "region": "north"}` — an id asking for another's selection: zero rows.
+
+The third is the one that proves the check. A query that answers it with rows is not ready, whatever the first two say.
+
+## 7. What it does not hide
+
+- **Members.** A workspace member who may execute a pipeline may run a released pipeline directly with any value of
+  `end_user_id`. The end user's id protects end users from each other through a relay; it does not hide a
+  workspace's data from its own members.
+- **An API endpoint.** An endpoint over a pipeline that declares `end_user_id` takes it as an ordinary parameter from
+  the host's backend. There is no header on that surface; the host's backend is the one that must set it.
+- **What is recorded.** The id travels to each execution as the pipeline's parameter and is stored there like any
+  parameter, readable by members who may read executions. The refresh record gains nothing. The platform never echoes
+  the value in an error, a stream frame's diagnostics or a log line — but a column your query projects carries
+  whatever you select. Do not select `end_user_id` into a result unless the dashboard must show it.
+
+## 8. Coming with later versions
+
+- Pickers whose options depend on the end user: not in this version.
+- "View as": a member reviewing such a dashboard as one end user: not in this version; review it through a relay.
+- Running a dashboard as an end user from an agent: not in this version.

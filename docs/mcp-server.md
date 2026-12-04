@@ -2537,7 +2537,7 @@ Hard-delete a dashboard's DRAFT by id (versioning §5.4); the sole draft takes t
 }
 ```
 
-**Permission:** `dashboard.update` — an AUTHOR verb (owner ruling 2026-09-29; the implementation spec's §7 said `dashboard.read`): the validator reads the pinned pipelines', set's and visualizations' statuses unlensed (the L1a security pass's O5), so a promoter's key is refused by the dispatcher. **Not mutating** (nothing is written). **Returns:** `{id, name, version, body_hash, valid, failures: [{code, path, message, details}]}`. **Errors:** `dashboard.not_found`.
+**Permission:** `dashboard.update` — an AUTHOR verb (owner ruling 2026-09-29; the implementation spec's §7 said `dashboard.read`): the validator reads the pinned pipelines', set's and visualizations' statuses unlensed (the L1a security pass's O5), so a promoter's key is refused by the dispatcher. **Not mutating** (nothing is written). **Returns:** `{id, name, version, body_hash, valid, failures: [{code, path, message, details}], reads_end_user?}` — since #1124 `reads_end_user` is `true` when any pinned pipeline release declares `end_user_id` (the dashboard needs the relay's `DP-End-User-Id`), `false` when every pin is known and none does, and omitted while a pin is unresolved and none says true; the same member, same rule, as REST's validate answer (rest-api §23.2). **Errors:** `dashboard.not_found`.
 
 #### 6.2.61 `visualizations_test_start`
 
@@ -3177,6 +3177,7 @@ the audit green over the exported set.
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-04 | v1.101 | 1124 (#1124, the end user's id) | **§6.2.60** `dashboards_validate`'s answer gains `reads_end_user` (omitted when unknown). The served manual gains the `dashboards-end-user` reference (a dashboard that shows each person their own data: the reserved `end_user_id` parameter, the query that checks access, the two refusals, testing, what it does not hide); `dashboards-relay`'s R7 and algorithm set `DP-End-User-Id`; `dashboards-errors` gains the end user's rows; `dashboards`, `dashboards-embedding`, `dashboards-relay` and `pipelines` point to the new reference. No tool, input or permission. |
 | 2026-11-30 | v1.100 | 1120 (#1120, the relay document) — renumbered at the spec sync after #1077's v1.99 | **§5.1, §15 Delivery 1 (additive):** the handshake gains the standing rule on who is asking (`WHO IS ASKING: a value chosen in a browser is a request, never proof …`) after the datasources rule; the other blocks are tightened without dropping a fact or a required phrase, so the trimmed text is 1,831 characters and 1,831 UTF-8 bytes, inside the 1,843 budget (`McpClientCapTest`). The served manual gains the `dashboards-relay` reference (the relay a host builds in its own backend), the core's who-is-asking rule, and `dashboards-embedding` narrowed to the page side. No tool, input, permission or refusal code. |
 | 2026-11-27 | v1.99 | 1077 (#1077) | Chart configuration and mark counts include radar points. |
 | 2026-11-27 | v1.98 | 1076 (#1076) | Chart configuration includes sparkline without a title; mark counts include its non-null data points. |
