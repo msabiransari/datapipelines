@@ -2077,8 +2077,6 @@ async function main() {
   sub("R4", "R4", "MANUAL", "who may open which dashboard: the relay decides by the host's own rules (a refusal is the same 404 as an unknown id, no upstream call) — the host's wiring is a person's check");
   sub("R5", "R5", "MANUAL", "when sign-in rides a cookie, every POST carries the host's usual protection against forged cross-site requests — the host's own behavior");
   sub("R22", "R22", "MANUAL", "a sign-in that ends while a stream is open does not cut the stream (it ends by itself within the refresh limit); the next request is answered by R3 — the fixture holds this");
-  // #1124: the end user's id is fixture-owned too — the tool sends none and judges none (the owner's amendment to #1121).
-  sub("R7", "R7.end-user", "MANUAL", "on every one of the four routes the relay sends the signed-in person's own id, taken from its own sign-in record — never anything the browser sent, and none when nobody is signed in; this tool sends no end user's id and did not check this — each relay's own tests do: for the Node example modules/web/src/test/js/dashboard-proxy.test.mjs, for the Spring example examples/dashboard-relay-spring/src/test/kotlin/com/example/dashboardrelay/EndUserIdentityTest.kt; for another relay, that relay's own tests or a person");
 
   // The manifest's schedule is a contract: every case it declares was exercised this run. A
   // scoped or interrupted run leaves a case unfulfilled, and the report says so instead of
@@ -2843,6 +2841,10 @@ function mandatoryIds() {
 function report(opts) {
   const complete = !!(opts && opts.complete);
   const probeUniverse = !!(opts && opts.probeUniverse);
+  // #1124: the end user's id is fixture-owned too — the tool sends none and judges none (the owner's
+  // amendment to #1121). The row is recorded HERE, the one point every report passes (the 401 early
+  // stop, the connect-deadline probe and the complete walk), so no exit prints a report without it.
+  sub("R7", "R7.end-user", "MANUAL", "on every one of the four routes the relay sends the signed-in person's own id, taken from its own sign-in record — never anything the browser sent, and none when nobody is signed in; this tool sends no end user's id and did not check this — each relay's own tests do: for the Node example modules/web/src/test/js/dashboard-proxy.test.mjs, for the Spring example examples/dashboard-relay-spring/src/test/kotlin/com/example/dashboardrelay/EndUserIdentityTest.kt; for another relay, that relay's own tests or a person");
   const wanted = ONLY_WANTED;
   if (wanted) incompleteReason(`partial run (--only ${wanted.join(",")})`);
   if (OPT.throughHops) incompleteReason("partial run (--through-hops: only the hop-relevant exchanges ran)");

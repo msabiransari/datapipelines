@@ -30,7 +30,12 @@
   },
   {
    "rule": "R7",
-   "subchecks": []
+   "subchecks": [
+    {
+     "id": "R7.end-user",
+     "status": "MANUAL"
+    }
+   ]
   },
   {
    "rule": "R8",

@@ -495,10 +495,12 @@ Exit `0`.
 A relay sends Datapipelines the signed-in person's id as `DP-End-User-Id`, taken from its own
 sign-in record (rule R7; `docs/dashboard-relay.md` section 3.10). This tool neither sends nor
 judges it: it sends no `DP-End-User-Id` as a browser would and no `end_user_id` in a body, to any
-relay, in any profile. Every report prints one row for the obligation, `MANUAL R7.end-user`, beside
-the transport row `R7.closed-set`; it never changes the exit code and is never an incomplete
-reason. The closed-set check lets `DP-End-User-Id` travel and says nothing about where its value
-comes from.
+relay, in any profile. Every report prints one row for the obligation, `MANUAL R7.end-user`: the
+complete run, beside the transport row `R7.closed-set`; the connect-limit probe
+(`--expect-pending-connect`); and the run that stops at its first request because the relay answers
+401 and no sign-in was given. In those two short reports it is R7's only row, so their R7 line reads
+`MANUAL R7`. It never changes the exit code and is never an incomplete reason. The closed-set
+check lets `DP-End-User-Id` travel and says nothing about where its value comes from.
 
 That obligation belongs to each relay's own tests, run against its own stand-in, where the test
 knows who is signed in and so knows the id each request must carry:

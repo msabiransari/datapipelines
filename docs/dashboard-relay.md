@@ -1067,7 +1067,9 @@ That run predates the end user's id (section 3.10). From 2026-12-04 the same run
 `MANUAL R7.end-user`, whose text says the obligation, that the tool sent no end user's id and did not check it, and
 which tests do; and the clause of the `R7.closed-set` line shown as `…` reads "a relay may also send DP-End-User-Id,
 and this tool does not check where its value comes from (R7.end-user)". Neither changes a status, a reason or the exit
-code.
+code. The row is in every report the tool prints, in both forms: this complete run, the connect-limit probe
+(`--expect-pending-connect`) and the run that stops at its first request when the relay answers 401 and no sign-in was
+given. In those two it is R7's only row, so R7 reads `MANUAL R7`; their exit codes and reasons are unchanged.
 
 ## 14. What this contract does not cover
 
