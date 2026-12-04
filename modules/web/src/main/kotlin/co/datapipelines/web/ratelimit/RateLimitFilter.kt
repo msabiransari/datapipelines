@@ -4,6 +4,7 @@ import co.datapipelines.auth.ApiKeyCredential
 import co.datapipelines.auth.AuthErrorWriter
 import co.datapipelines.auth.AuthenticatedPrincipal
 import co.datapipelines.auth.RateLimitExceededException
+import co.datapipelines.auth.decodedAppPath
 import co.datapipelines.pipeline.PipelineErrorCodes
 import co.datapipelines.web.api.ApiErrorCatalog
 import jakarta.servlet.FilterChain
@@ -138,9 +139,12 @@ class RateLimitFilter(
         )
     }
 
-    /** Only the two metered surfaces (rest-api §12.1). Probes and static assets are not metered. */
+    /**
+     * Only the two metered surfaces (rest-api §12.1). Probes and static assets are not metered. The surface test reads
+     * the request path decoded once (`decodedAppPath()`), as routing does; a path that cannot be read is metered.
+     */
     override fun shouldNotFilter(request: HttpServletRequest): Boolean {
-        val uri = request.requestURI
+        val uri = request.decodedAppPath() ?: return false
         return !(uri.startsWith(API_PREFIX) || uri == ApiKeyCredential.MCP_PATH)
     }
 

@@ -285,6 +285,17 @@ class PublishedEndpointRequestPathIntegrationTest {
         assertRefused(raw("POST", "/login", client, form, limitedPort), 429, RATE_LIMIT_EXCEEDED)
     }
 
+    @Test
+    fun `the per-user API limiter counts every spelling of an API path`() {
+        val session = listOf("Cookie" to E2eSession.cookieHeader(LIMITED_SESSION), E2eSession.CSRF_HEADER to E2eSession.CSRF_TOKEN)
+        repeat(REQUESTS_PER_MINUTE) {
+            val read = raw("GET", "/api/v%31/pipelines", session, onPort = limitedPort)
+            withClue("request ${it + 1}") { read.status shouldBe 200 }
+        }
+        assertRefused(raw("GET", "/api/v%31/pipelines", session, onPort = limitedPort), 429, RATE_LIMIT_EXCEEDED)
+        assertRefused(raw("GET", "/api/v1/pipelines", session, onPort = limitedPort), 429, RATE_LIMIT_EXCEEDED)
+    }
+
     // ------------------------------------------------------------------ assertions
 
     private fun assertSameAnswers(
@@ -389,7 +400,8 @@ class PublishedEndpointRequestPathIntegrationTest {
     private fun seedRows() {
         sql(
             "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES " +
-                "('$ADMIN_USER', '$ADMIN_EMAIL', 'Request Path Admin', 'test', 'request-path-admin', TRUE, TRUE)",
+                "('$ADMIN_USER', '$ADMIN_EMAIL', 'Request Path Admin', 'test', 'request-path-admin', TRUE, TRUE), " +
+                "('$LIMITED_USER', '$LIMITED_EMAIL', 'Request Path Limited', 'test', 'request-path-limited', TRUE, TRUE)",
         )
     }
 
@@ -602,7 +614,7 @@ class PublishedEndpointRequestPathIntegrationTest {
     /**
      * The posture of the second deployment the limiter cases share: the same metadata database and Redis, small limits,
      * each case on its own key, client or user. A per-key budget of [BUDGET] requests in an hour; [LOGIN_PER_MINUTE]
-     * sign-in attempts per client and minute.
+     * sign-in attempts per client and minute; [REQUESTS_PER_MINUTE] API requests per user and minute.
      */
     private fun limitedPosture(): List<String> =
         listOf(
@@ -612,6 +624,7 @@ class PublishedEndpointRequestPathIntegrationTest {
             "--datapipelines.auth.rate-limit.login-per-minute=$LOGIN_PER_MINUTE",
             // The sign-in case names its own client in X-Forwarded-For, so it owns its per-minute window.
             "--datapipelines.auth.trusted-proxies=127.0.0.1/32",
+            "--datapipelines.rate-limit.requests-per-minute=$REQUESTS_PER_MINUTE",
         )
 
     /**
@@ -650,6 +663,7 @@ class PublishedEndpointRequestPathIntegrationTest {
         private const val BUDGET = 3
         private const val BUDGET_WINDOW_SECONDS = 3600
         private const val LOGIN_PER_MINUTE = 3
+        private const val REQUESTS_PER_MINUTE = 5
         private const val DATASOURCE = "request_path"
         private const val READ_TEMPLATE = "test/request_path_read.sql"
         private const val REGION_TEMPLATE = "test/request_path_region.sql"
@@ -686,6 +700,11 @@ class PublishedEndpointRequestPathIntegrationTest {
         private const val ADMIN_EMAIL = "request-path-admin@datapipelines.test"
         private val JWT_SECRET = E2eSession.newSecret()
         private val ADMIN_SESSION get() = E2eSession.jwt(JWT_SECRET, ADMIN_USER, ADMIN_EMAIL)
+        private val LIMITED_USER: String = UUID.randomUUID().toString()
+        private const val LIMITED_EMAIL = "request-path-limited@datapipelines.test"
+
+        /** The API limiter case's own user: its per-minute count is shared by every deployment on this Redis. */
+        private val LIMITED_SESSION get() = E2eSession.jwt(JWT_SECRET, LIMITED_USER, LIMITED_EMAIL)
         private val target = SharedE2e.scratchDatabase("request_path_target")
 
         /** One key for every context: a datasource password one context encrypted must decrypt on the others. */
