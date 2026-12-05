@@ -17,10 +17,12 @@ import java.util.UUID
  *
  * ## The three checks, in order
  *
- * 1. **§3.5's draft-write-time name check** — a rename to a taken name must fail NOW, not
- *    at release: uniqueness is checked AGAINST the index row without being enforced FROM
- *    it (`pipeline.validation.duplicate_name`, the existing code; the release-time
- *    constraint stays the authority and the backstop).
+ * 1. **The name never changes (#1158)** — a body whose `name` is not, byte for byte, the
+ *    stored pipeline's is refused before anything else is read: `pipeline.validation.name_invalid`
+ *    with `details.reason` `immutable` ([PipelineNameGrammar.renameRefused]). A pipeline is
+ *    pinned by name by its parents, charts and APIs, so a name is fixed at creation; display
+ *    name and description stay editable. (This replaced §3.5's early taken-name check: once
+ *    the body's name equals the stored one, no OTHER pipeline can hold it.)
  * 2. **The branch** — draft exists ⇒ [PipelineRepository.writeDraft] (in-place); no draft
  *    ⇒ [PipelineRepository.createDraft] (copy-on-write). The branch decision is itself
  *    guarded: the partial unique index makes two simultaneous first-writers race-safe,
@@ -59,7 +61,8 @@ class PipelineDraftService(
      *
      * @throws DatapipelinesException `pipeline.execution.not_found` (unknown pipeline),
      *   `pipeline.authoring.disabled` (receiver write path, versioning §5.5),
-     *   `pipeline.validation.duplicate_name` (§3.5 rename check), or
+     *   `pipeline.validation.name_invalid` with reason `immutable` (a body naming another name, #1158 —
+     *   judged before the hash), or
      *   `pipeline.version.conflict` (stale [expectedHash], with the current hash/author in details).
      */
     @Suppress("ThrowsCount") // four throws, four catalogued refusals a caller must distinguish
@@ -80,15 +83,12 @@ class PipelineDraftService(
             pipelines.findById(workspaceId, pipelineId)
                 ?: throw notFound(pipelineId)
 
-        // §3.5: the index row keeps the released values until lock, so a rename would only
-        // collide at release — after the work is done. The early check costs nothing
-        // structurally; the UNIQUE constraint remains the authority.
-        if (pipelines.nameTakenByAnother(workspaceId, pipeline.name, pipelineId)) {
-            throw DatapipelinesException(
-                code = PipelineErrorCodes.Validation.DUPLICATE_NAME,
-                message = "A pipeline named '${pipeline.name.truncateForError()}' already exists.",
-                details = mapOf("name" to pipeline.name.truncateForError()),
-            )
+        // #1158: a pipeline is never renamed. Judged before the hash and before any other read,
+        // as the parameter set's write judges it: nothing is read or written after a refusal.
+        if (pipeline.name != record.name) {
+            throw PipelineNameGrammar.renameRefused(record.name, pipeline.name) { stored, asked ->
+                "A pipeline is never renamed: this one is '$stored', the document names '$asked'."
+            }
         }
 
         val existingDraft = pipelines.findDraftDetail(workspaceId, pipelineId)

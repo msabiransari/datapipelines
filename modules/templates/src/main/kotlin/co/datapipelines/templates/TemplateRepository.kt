@@ -107,8 +107,8 @@ data class TemplateVersionSummary(
  * only and are NOT part of the versioned artifact, so they keep updating at save time —
  * there is no draft row that could stage them (versioning v1.3 documents the asymmetry;
  * §3.5's metadata-rides-the-release is a pipeline rule, where the metadata is part of the
- * portable body). Templates have no rename: `name` is the identity, so §3.5's
- * draft-write-time name-uniqueness check is a pipeline-only concern.
+ * portable body). Templates have no rename: `name` is the identity — and since #1158
+ * neither have pipelines, whose draft write and release refuse a body naming another name.
  *
  * ## `body_hash` — one expression everywhere
  *

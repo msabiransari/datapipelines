@@ -170,6 +170,12 @@ open class PipelineReleaseService(
      * characters; a body with no checks skips the gate. With
      * [allowDraftChildren] a DRAFT child pipeline pin passes validation — the coordinator flips that child first and
      * re-validates strictly in its transaction ([revalidateStrict]).
+     *
+     * #1158 (a): a pipeline is never renamed, and a draft written before that rule, or seeded, may carry another name. So
+     * right after the body is read — before it is validated and before any check runs — the registry record is read and a
+     * body whose `name` is not the stored one refuses with `pipeline.validation.name_invalid`, reason `immutable`: nothing
+     * validated, no check run, nothing written. (c): no record → `pipeline.version.not_draft`, as for a missing draft — a
+     * pipeline's versions go with its row, so a pipeline without one has no draft to release.
      */
     open fun prepare(
         workspaceId: UUID,
@@ -188,6 +194,7 @@ open class PipelineReleaseService(
         val snapshot = pipelines.findDraftBodySnapshot(workspaceId, pipelineId, draft.version) ?: throw notDraft(pipelineId)
         val bodyJson = snapshot.bodyJson
         val pipeline = deserializer.readOrThrow(bodyJson)
+        requireStoredName(workspaceId, pipelineId, pipeline.name)
         validator.validateOrThrow(pipeline, workspaceId, allowDraftPipelineReferences = allowDraftChildren)
 
         val overridden = runCheckGate(workspaceId, pipelineId, draft.version, pipeline, actor, overrideChecksReason)
@@ -210,6 +217,13 @@ open class PipelineReleaseService(
     /**
      * The one-statement flip of a prepared draft at exactly [expectedHash], in the release coordinator's transaction
      * (#517). A stale hash or a vanished draft refuses with `pipeline.version.conflict` / `pipeline.version.not_draft`.
+     *
+     * #1158 (b): [prepare] ran outside the transaction and before the writer guard, so another guarded writer — an import
+     * for the same id, a promotion step — may have named the row since. After the hash comparison, which stays first and
+     * keeps its answer, the record is read again under the guard: a prepared name that is not the stored name NOW refuses
+     * with `pipeline.validation.name_invalid`, reason `immutable`, and the caller's transaction rolls back — no version
+     * flipped, no pointer moved, no audit row. (c): no record → `pipeline.version.not_draft`. This read cannot undo a
+     * check [prepare] already ran.
      */
     open fun flip(
         prepared: Prepared,
@@ -217,6 +231,7 @@ open class PipelineReleaseService(
         actor: UUID,
     ): PipelineRepository.Released {
         if (prepared.draft.bodyHash != expectedHash) throw conflictAfterGuardFailure(prepared.workspaceId, prepared.pipelineId)
+        requireStoredName(prepared.workspaceId, prepared.pipelineId, prepared.pipeline.name)
         return pipelines.releaseDraft(
             workspaceId = prepared.workspaceId,
             pipelineId = prepared.pipelineId,
@@ -459,6 +474,24 @@ open class PipelineReleaseService(
                     "updated_at" to (current.updatedAt?.toString() ?: ""),
                 ),
         )
+    }
+
+    /**
+     * #1158 — the release's name comparison, for [prepare] and [flip]: the record read by id; absent → `not_draft`; a
+     * draft name [asked] that is not the stored one → the one name-change refusal ([PipelineNameGrammar.renameRefused]).
+     */
+    private fun requireStoredName(
+        workspaceId: UUID,
+        pipelineId: UUID,
+        asked: String,
+    ) {
+        val record = pipelines.findById(workspaceId, pipelineId) ?: throw notDraft(pipelineId)
+        if (asked != record.name) {
+            throw PipelineNameGrammar.renameRefused(record.name, asked) { stored, draftName ->
+                "A pipeline is never renamed: this one is '$stored', its draft names '$draftName'. " +
+                    "Save the draft under the name '$stored', then release."
+            }
+        }
     }
 
     private fun notDraft(pipelineId: UUID): DatapipelinesException =
