@@ -924,7 +924,12 @@ class DashboardEndUserDiagnosticsE2eTest {
     private fun strictTree(text: String): JsonNode? = runCatching { strict.readTree(text) }.getOrNull()
 
     /** The execution an answer names in its `data.execution_id`, or null when it names none. */
-    private fun namedExecution(answer: JsonNode): String? = answer.path("data").path("execution_id").takeIf { it.isTextual }?.asText()
+    private fun namedExecution(answer: JsonNode): String? =
+        answer
+            .path("data")
+            .path("execution_id")
+            .takeIf { it.isTextual }
+            ?.asText()
 
     /** Whether the answer names the requested execution [id] (#1124 r5, D-r5.8). */
     private fun namesRequested(
@@ -997,7 +1002,6 @@ class DashboardEndUserDiagnosticsE2eTest {
             .filter { (_, names) -> STARTED !in names || names.size < 2 }
             .map { (place, names) -> "presence: $place of $id holds $names" }
     }
-
 
     /**
      * §10.2's read of [id], whole: its status and headers ([memberAnswerLeaks]); its body read by [strictTree] (refused:
