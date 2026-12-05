@@ -328,6 +328,9 @@ datapipelines:
       max-plan-versions: ${DATAPIPELINES_DEPLOYMENT_PROMOTION_MAX_PLAN_VERSIONS:1000}
       plan-deadline-seconds: ${DATAPIPELINES_DEPLOYMENT_PROMOTION_PLAN_DEADLINE_SECONDS:20}
       run-budget-seconds: ${DATAPIPELINES_DEPLOYMENT_PROMOTION_RUN_BUDGET_SECONDS:45}
+      # #1168 (§3.19) — the most bytes the sender reads of ONE answer from its target, any exchange (1048576..268435456);
+      # past it the answer is refused `answer_too_large`. No environment needs to set it.
+      max-target-response-bytes: ${DATAPIPELINES_DEPLOYMENT_PROMOTION_MAX_TARGET_RESPONSE_BYTES:16777216}
 
   # §3.17 — workspaces. `provisioning-mode` and `open-join` were REMOVED in RBAC round 1
   # (D-R11): workspaces are created by super admins, and the workspace that ships is `demo`,

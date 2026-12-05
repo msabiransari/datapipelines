@@ -273,12 +273,22 @@ class PromotionConfiguration {
             ),
         )
 
-    /** 178 — the lens's inventory counter rides the real registry; the cache's clock is the JVM's. */
+    /**
+     * 178 — the lens's inventory counter rides the real registry; the cache's clock is the JVM's. #1168 — the answer
+     * ceiling is `max-target-response-bytes`. #1169 — the client owns a deadline timer: Spring infers its `close()` as
+     * the bean's destroy method (`AvatarImageFetcher`'s way), so the context's close stops the timer and refuses new
+     * exchanges, while a deadline already armed still fires.
+     */
     @Bean
     fun promotionTargetClient(
         promotionProperties: PromotionProperties,
         meterRegistry: MeterRegistry,
-    ): PromotionTargetClient = PromotionTargetClient(promotionProperties, meterRegistry = meterRegistry)
+    ): PromotionTargetClient =
+        PromotionTargetClient(
+            promotionProperties,
+            meterRegistry = meterRegistry,
+            maxResponseBytes = promotionProperties.maxTargetResponseBytes,
+        )
 
     /**
      * 178 — §10.2 computed once for the promotion page AND the promoter lens. ONE bean: it is
