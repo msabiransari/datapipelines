@@ -104,50 +104,42 @@ class DashboardEndUserHistoryE2eTest {
 
     @Test
     @Order(4)
-    fun `P1 P2 P3 - a discarded pipeline version of each other shape is refused at restore, the lifecycle unchanged`() {
-        val id = idOf("pipelines", P_RESTORE)
-        mapOf(2 to "type", 3 to "not_required", 4 to "cardinality").forEach { (version, reason) ->
-            val before = lifecycle("pipeline_versions", "pipelines", "pipeline_id", id)
-            val refused = admin().body("").post("/api/v1/pipelines/$id/versions/$version/restore")
-            withClue("v$version ${refused.asString().take(EXCERPT)}") {
-                refused.statusCode shouldBe BAD_REQUEST
-                failures(refused) shouldBe listOf("$SHAPE_CODE $reason pipeline=$P_RESTORE version=$version path=$FIELD")
-            }
-            lifecycle("pipeline_versions", "pipelines", "pipeline_id", id) shouldBe before
-        }
+    fun `P1 - a discarded pipeline version of another type is refused at restore, the lifecycle unchanged`() {
+        refusedAtRestore(version = 2, reason = "type")
     }
 
     @Test
     @Order(5)
-    fun `P4 - a pipeline import of each other shape is refused with the same reason and nothing lands`() {
-        val id = idOf("pipelines", P_IMPORT)
-        val document = exportedPipeline(P_IMPORT)
-        val shapes =
-            mapOf<String, (ObjectNode) -> Unit>(
-                "type" to { it.put("type", "INTEGER") },
-                "not_required" to { it.put("required", false).put("default", "nobody") },
-                "cardinality" to { it.put("cardinality", "MULTI") },
-            )
-        shapes.forEach { (reason, bend) ->
-            val bent = document.deepCopy()
-            bend(bent.path("parameters").path(NAME) as ObjectNode)
-            val before = lifecycle("pipeline_versions", "pipelines", "pipeline_id", id)
-            val refused = admin().contentType(ContentType.JSON).body(mapper.writeValueAsString(bent)).post("/api/v1/pipelines/import")
-            // The caller sent the document, so the refusal names no object: the evidence names where it came from.
-            val source = "source=$P_IMPORT exported-version=${currentVersion("pipelines", P_IMPORT)}"
-            println("C3-P4 $reason $source failures=${failures(refused)}")
-            withClue("$reason ${refused.asString().take(EXCERPT)}") {
-                refused.statusCode shouldBe BAD_REQUEST
-                // A multi-valued declaration also meets the existing `cardinality_unsupported` rule; the end user's
-                // refusal is there beside it, and nothing else is.
-                failures(refused).filterNot { it.startsWith(CARDINALITY_UNSUPPORTED) } shouldBe listOf("$SHAPE_CODE $reason path=$FIELD")
-            }
-            lifecycle("pipeline_versions", "pipelines", "pipeline_id", id) shouldBe before
-        }
+    fun `P2 - a discarded pipeline version whose declaration is not required is refused at restore, the lifecycle unchanged`() {
+        refusedAtRestore(version = 3, reason = "not_required")
     }
 
     @Test
     @Order(6)
+    fun `P3 - a discarded multi-valued pipeline version is refused at restore, the lifecycle unchanged`() {
+        refusedAtRestore(version = 4, reason = "cardinality")
+    }
+
+    @Test
+    @Order(7)
+    fun `P4a - a pipeline import of another type is refused with the same reason and nothing lands`() {
+        refusedAtImport("type") { it.put("type", "INTEGER") }
+    }
+
+    @Test
+    @Order(8)
+    fun `P4b - a pipeline import whose declaration is not required is refused with the same reason and nothing lands`() {
+        refusedAtImport("not_required") { it.put("required", false).put("default", "nobody") }
+    }
+
+    @Test
+    @Order(9)
+    fun `P4c - a multi-valued pipeline import is refused with the same reason and nothing lands`() {
+        refusedAtImport("cardinality") { it.put("cardinality", "MULTI") }
+    }
+
+    @Test
+    @Order(10)
     fun `P5 - restoring a discarded dashboard version that binds and overrides the name is refused on both paths`() {
         val before = lifecycle("dashboard_versions", "dashboards", "dashboard_id", boardReads)
         val refused = admin().body("").post("/api/v1/dashboards/$boardReads/versions/2/restore")
@@ -163,7 +155,7 @@ class DashboardEndUserHistoryE2eTest {
     }
 
     @Test
-    @Order(7)
+    @Order(11)
     fun `P6 - importing the same dashboard document is refused on both paths and nothing lands`() {
         val board = idOf("dashboards", BOARD_IMPORT_NAME)
         val envelope = exportedDashboard(board)
@@ -187,7 +179,7 @@ class DashboardEndUserHistoryE2eTest {
     }
 
     @Test
-    @Order(8)
+    @Order(12)
     fun `P7 - the controls succeed - clean imports of each, a compatible pipeline and a clean dashboard restore`() {
         // The round trips first, over releases saved through REST (a planted version's stored hash is a stand-in), each
         // its own object: no restore case names them.
@@ -218,6 +210,51 @@ class DashboardEndUserHistoryE2eTest {
             validated.statusCode shouldBe OK
             validated.jsonPath().getBoolean("data.reads_end_user") shouldBe true
         }
+    }
+
+    // ------------------------------------------------------------------------- one shape per case (#1124 r4, Q3)
+
+    /**
+     * The restore of `restore`'s discarded [version], one declaration shape: refused with the field's path, compared
+     * whole, and the lifecycle equal before and after. One case per shape, so no shape hides behind another's failure.
+     */
+    private fun refusedAtRestore(
+        version: Int,
+        reason: String,
+    ) {
+        val id = idOf("pipelines", P_RESTORE)
+        val before = lifecycle("pipeline_versions", "pipelines", "pipeline_id", id)
+        val refused = admin().body("").post("/api/v1/pipelines/$id/versions/$version/restore")
+        withClue("v$version ${refused.asString().take(EXCERPT)}") {
+            refused.statusCode shouldBe BAD_REQUEST
+            failures(refused) shouldBe listOf("$SHAPE_CODE $reason pipeline=$P_RESTORE version=$version path=$FIELD")
+        }
+        lifecycle("pipeline_versions", "pipelines", "pipeline_id", id) shouldBe before
+    }
+
+    /**
+     * The import of `import`'s exported document, its declaration bent to one shape by [bend]: refused with the same reason
+     * and the field's path, compared whole, and nothing lands. One case per shape, as for the restores.
+     */
+    private fun refusedAtImport(
+        reason: String,
+        bend: (ObjectNode) -> Unit,
+    ) {
+        val id = idOf("pipelines", P_IMPORT)
+        val bent = exportedPipeline(P_IMPORT)
+        bend(bent.path("parameters").path(NAME) as ObjectNode)
+        val before = lifecycle("pipeline_versions", "pipelines", "pipeline_id", id)
+        val refused = admin().contentType(ContentType.JSON).body(mapper.writeValueAsString(bent)).post("/api/v1/pipelines/import")
+        // The caller sent the document, so the refusal names no object: the evidence names where it came from.
+        val source = "source=$P_IMPORT exported-version=${currentVersion("pipelines", P_IMPORT)}"
+        println("C3-P4 $reason $source failures=${failures(refused)}")
+        withClue("$reason ${refused.asString().take(EXCERPT)}") {
+            refused.statusCode shouldBe BAD_REQUEST
+            // A multi-valued declaration also meets the existing `cardinality_unsupported` rule; the end user's
+            // refusal is there beside it, and nothing else is.
+            failures(refused).filterNot { it.startsWith(CARDINALITY_UNSUPPORTED) } shouldBe listOf("$SHAPE_CODE $reason path=$FIELD")
+        }
+        lifecycle("pipeline_versions", "pipelines", "pipeline_id", id) shouldBe before
     }
 
     // ------------------------------------------------------------------------- reading the answers
