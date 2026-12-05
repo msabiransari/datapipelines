@@ -28,7 +28,8 @@
         "capabilities": {
           "release": "NONE",
           "promotion": "NONE"
-        }
+        },
+        "target": null
       }
     ],
     "edges": [ ],

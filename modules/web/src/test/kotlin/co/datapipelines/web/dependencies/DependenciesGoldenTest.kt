@@ -1,10 +1,16 @@
 package co.datapipelines.web.dependencies
 
+import co.datapipelines.auth.AuthenticatedPrincipal
+import co.datapipelines.auth.WorkspaceRole
 import co.datapipelines.dependencies.FamilyKey
 import co.datapipelines.dependencies.GraphLimits
 import co.datapipelines.dependencies.Lifecycle
 import co.datapipelines.web.api.ApiExceptionHandler
 import co.datapipelines.web.config.ReleaseDependencyProperties
+import co.datapipelines.web.pipelines.PromotionFamilies
+import co.datapipelines.web.pipelines.PromotionTargetClient
+import co.datapipelines.web.pipelines.PromotionWire
+import co.datapipelines.web.pipelines.targetMarksOf
 import com.fasterxml.jackson.core.util.DefaultIndenter
 import com.fasterxml.jackson.core.util.DefaultPrettyPrinter
 import com.fasterxml.jackson.core.util.Separators
@@ -31,6 +37,9 @@ import java.time.Duration
  * [ApiExceptionHandler] over a stub pipeline family, normalised exactly as `DependenciesGoldenE2eTest` normalises the
  * route cases, and compared with its file in `src/test/resources/dependencies/goldens/` — the same directory, which that
  * test asserts holds exactly both halves. Every normalised answer is also written to `build/dependencies-goldens/`.
+ *
+ * #888 `tree-target-marks`: the same controller and projection with a mark source that answers [targetMarksOf] over an
+ * inventory VALUE built with the product's type (the production path, not a second builder), for a workspace admin.
  */
 class DependenciesGoldenTest {
     private val clock = MovingTreeClock()
@@ -47,6 +56,9 @@ class DependenciesGoldenTest {
     @Test
     fun `every case the stub family produces equals its committed golden, with the token it exists for`() {
         val answers = cases()
+        withClue("#888 the seven marks of tree-target-marks, by node name, before the golden comparison") {
+            marksByName(answers.getValue("tree-target-marks")) shouldBe TARGET_MARKS
+        }
         val written = Files.createDirectories(Path.of("build/dependencies-goldens"))
         val mismatched =
             answers.mapNotNull { (case, body) ->
@@ -95,18 +107,23 @@ class DependenciesGoldenTest {
                     pipelines.beforeBatch = { _, _ -> clock.advance(Duration.ofMillis(OVERRUN_MILLIS)) }
                 },
             "response-too-large" to answer(limits.copy(wireBytes = SMALL_WIRE_BYTES)) { chain(2) },
+            "tree-target-marks" to
+                answer(principal = member(WorkspaceRole.WORKSPACE_ADMIN), targetMarks = TARGET_SOURCE) { targetMarksWorld() },
         )
 
     private fun answer(
         limits: GraphLimits = this.limits,
+        principal: AuthenticatedPrincipal = member(),
+        targetMarks: TargetMarkSource = TargetMarkSource.NONE,
         world: () -> Unit,
     ): String {
         pipelines.clear()
         world()
-        SecurityContextHolder.getContext().authentication = UsernamePasswordAuthenticationToken(member(), null, emptyList())
+        SecurityContextHolder.getContext().authentication = UsernamePasswordAuthenticationToken(principal, null, emptyList())
+        val service = treeService(listOf(pipelines), listOf(PIPELINE_ROW), limits, clock = clock, targetMarks = targetMarks)
         val mvc =
             MockMvcBuilders
-                .standaloneSetup(DependenciesController(treeService(listOf(pipelines), listOf(PIPELINE_ROW), limits, clock = clock)))
+                .standaloneSetup(DependenciesController(service))
                 .setControllerAdvice(ApiExceptionHandler())
                 .build()
         return mvc
@@ -145,6 +162,30 @@ class DependenciesGoldenTest {
         pipelines.put(exact(FamilyKey.PIPELINE, ROOT, 1), Lifecycle.RELEASED, *children.toTypedArray())
     }
 
+    /**
+     * #888: `acme/root` at 1 pinning `acme/behind` at 2, `acme/ahead`, `acme/differs` and `acme/absent` at 1, a DRAFT
+     * pipeline and a pin the stub never resolves.
+     */
+    private fun targetMarksWorld() {
+        val pinned =
+            listOf("acme/behind" to 2, "acme/ahead" to 1, "acme/differs" to 1, "acme/absent" to 1).map { (name, version) ->
+                pipelines.put(exact(FamilyKey.PIPELINE, name, version), Lifecycle.RELEASED)
+            }
+        val draft = pipelines.put(exact(FamilyKey.PIPELINE, "acme/draft", 1), Lifecycle.DRAFT)
+        val never = exact(FamilyKey.PIPELINE, "acme/never", 1)
+        pipelines.put(exact(FamilyKey.PIPELINE, ROOT, 1), Lifecycle.RELEASED, *(pinned + draft + never).toTypedArray())
+    }
+
+    /** Each node's name → its `target` as `state` or `state vN`, or null. */
+    private fun marksByName(body: String): Map<String, String?> =
+        MAPPER.readTree(body).path("data").path("nodes").associate { node ->
+            val target = node.path("target")
+            node.path("name").asText() to
+                target.takeUnless { it.isNull }?.let { mark ->
+                    mark.path("state").asText() + (mark.path("version").takeUnless { it.isNull }?.let { " v${it.asInt()}" } ?: "")
+                }
+        }
+
     private companion object {
         const val ROOT = "acme/root"
         const val OVERRUN_MILLIS = 1_100L
@@ -160,6 +201,62 @@ class DependenciesGoldenTest {
         val MAPPER = jacksonObjectMapper()
         val PIPELINE_ROW = DependencyFamilyTransport.production(DependenciesRequestTest.LENSES).row(FamilyKey.PIPELINE)
         val GOLDENS: Path = Path.of("src/test/resources/dependencies/goldens")
+
+        /** #888: what `tree-target-marks` must say per node — five marks over the target's rows, two nodes unmarked. */
+        val TARGET_MARKS =
+            mapOf(
+                ROOT to "same v1",
+                "acme/behind" to "behind v1",
+                "acme/ahead" to "ahead v3",
+                "acme/differs" to "differs v1",
+                "acme/absent" to "absent",
+                "acme/draft" to null,
+                "acme/never" to null,
+            )
+
+        /** Every member the built inventory stands for as sent. */
+        val SENT_MEMBERS = setOf("deployment", "authoring_enabled", "workspace", "datasources", "promotion_steps", "stored_releases")
+
+        /** The target's rows: ids from the stub's [entityIdOf], hashes the stub's own (`hash-<name>-<version>`). */
+        private fun row(
+            name: String,
+            version: Int,
+            hash: String = "hash-$name-$version",
+        ) = PromotionWire.StoredRelease(entityIdOf(name), name, version, hash, "release", version)
+
+        /** A complete level-2 inventory of `acme`, both presence sets complete, read by the production [targetMarksOf]. */
+        val TARGET_SOURCE =
+            TargetMarkSource { principal ->
+                val inventory =
+                    PromotionWire.Inventory(
+                        deployment = "uat",
+                        authoringEnabled = false,
+                        workspace = "acme",
+                        promotionSteps = PromotionWire.API_PROMOTION_STEPS,
+                        storedReleases =
+                            PromotionWire.StoredReleases(
+                                templates = emptyList(),
+                                parameterSets = emptyList(),
+                                pipelines =
+                                    listOf(
+                                        row(ROOT, 1),
+                                        row("acme/behind", 1),
+                                        row("acme/ahead", 3),
+                                        row("acme/differs", 1, hash = "another-hash"),
+                                    ),
+                                visualizations = emptyList(),
+                                dashboards = emptyList(),
+                                endpoints = emptyList(),
+                            ),
+                    )
+                val present =
+                    PromotionTargetClient.CachedInventory.Present(
+                        inventory,
+                        sentMembers = SENT_MEMBERS,
+                        sentReleaseLists = PromotionFamilies.ALL.map(PromotionFamilies::arm).toSet(),
+                    )
+                targetMarksOf(present, principal.requireWorkspace().name)
+            }
 
         private val UUID_PATTERN = Regex("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
         private val HASH_PATTERN = Regex("\"[0-9a-f]{64}\"")

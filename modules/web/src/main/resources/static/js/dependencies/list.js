@@ -4,7 +4,8 @@
   /*
    * dependencies/list.js (#876 G6, record §13 "keyboard-accessible list/table alternative") — the SAME nodes and
    * edges the graph draws, as two plain tables: one row per node (kind glyph + word, name, version label, status
-   * text, relationship to its parents, constraints) and one row per edge. The node table is a plain `<table>` with
+   * text, the promotion target's mark when any node has one (#888), relationship to its parents, constraints) and one
+   * row per edge. The node table is a plain `<table>` with
    * `aria-describedby` naming the pane's status note, and the ROVING TABINDEX of pipeline-editor/a11y.js (exactly one
    * row tabbable; ArrowUp/Down/Home/End move it and the focus); Enter or a click selects the row's node. Every
    * string reaches the DOM through textContent — names and messages are author data, never markup.
@@ -61,6 +62,19 @@
     return cell;
   }
 
+  /**
+   * #888: the node's Target cell — empty for an unmarked node, else a badge of the list's tones holding the mark's
+   * text, with `data-dp-deps-target` naming the word (so `same` and `present`, `behind` and `ahead` are told apart).
+   */
+  function targetCell(node) {
+    var cell = el("td", "dp-deps-status");
+    if (!node.targetState) return cell;
+    var badge = el("span", "ds-badge " + (TONE_BADGE[node.targetTone] || "ds-badge-default"), node.targetText);
+    badge.setAttribute("data-dp-deps-target", node.targetState);
+    cell.appendChild(badge);
+    return cell;
+  }
+
   function header(labels) {
     var thead = el("thead");
     var tr = el("tr");
@@ -93,7 +107,13 @@
     nodesTable.setAttribute("data-dp-deps-list", "nodes");
     if (opts.describedBy) nodesTable.setAttribute("aria-describedby", opts.describedBy);
     nodesTable.appendChild(el("caption", "dp-deps-caption", "Objects in this dependency graph"));
-    nodesTable.appendChild(header(["Kind", "Name", "Version", "Status", "Relationship", "Constraints"]));
+    // #888: the Target column only when at least one node carries a valid mark; otherwise today's six columns.
+    var marked = view.nodes.some(function (n) {
+      return !!n.targetState;
+    });
+    var labels = ["Kind", "Name", "Version", "Status"];
+    if (marked) labels.push("Target");
+    nodesTable.appendChild(header(labels.concat(["Relationship", "Constraints"])));
     var body = el("tbody");
     var rows = [];
     view.nodes.forEach(function (n, index) {
@@ -117,6 +137,7 @@
         statusCell.appendChild(el("span", "dp-deps-diagnostic", message));
       });
       tr.appendChild(statusCell);
+      if (marked) tr.appendChild(targetCell(n));
       tr.appendChild(pathText(el("td", "dp-deps-path"), n.isRoot ? "Root" : (incoming[n.id] || []).join("; ")));
       tr.appendChild(pathText(el("td", "dp-deps-path"), (constraintsTo[n.id] || []).join("; ")));
       body.appendChild(tr);

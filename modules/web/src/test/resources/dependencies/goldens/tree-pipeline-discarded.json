@@ -26,7 +26,8 @@
         "capabilities": {
           "release": "ARTIFACT_RELEASE",
           "promotion": "VERSIONED_ARTIFACT"
-        }
+        },
+        "target": null
       }
     ],
     "edges": [ ],
