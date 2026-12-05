@@ -6,6 +6,7 @@ import co.datapipelines.auth.AuthenticatedPrincipal
 import co.datapipelines.auth.WorkspaceRole
 import co.datapipelines.dependencies.FamilyKey
 import co.datapipelines.dependencies.GraphLimits
+import co.datapipelines.dependencies.Lifecycle
 import co.datapipelines.dependencies.Node
 import co.datapipelines.pipeline.PipelineErrorCodes
 import co.datapipelines.pipeline.ReadLens
@@ -14,11 +15,15 @@ import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.assertions.withClue
 import io.kotest.matchers.collections.shouldBeEmpty
+import io.kotest.matchers.ints.shouldBeGreaterThan
+import io.kotest.matchers.ints.shouldBeLessThan
+import io.kotest.matchers.ints.shouldBeLessThanOrEqual
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.types.shouldBeInstanceOf
 import org.junit.jupiter.api.Test
 import org.springframework.dao.DataAccessResourceFailureException
 import org.springframework.transaction.CannotCreateTransactionException
+import org.springframework.transaction.support.SimpleTransactionStatus
 import org.springframework.transaction.support.TransactionCallback
 import org.springframework.transaction.support.TransactionOperations
 
@@ -263,6 +268,265 @@ class DependencyTreeServiceTest {
         lensed(Lens()).read("name=acme/root&version=1", promoter).complete shouldBe false
     }
 
+    // ---- #888 §C: the target marks — asked once, after the walk's transaction, only for an admitted tree ----
+
+    @Test
+    fun `888 case 1a - an admitted tree of released pipelines carries exactly the marks the source answers, by node name`() {
+        val source = RecordingMarks(pipelineMarks())
+        releasedPipelines()
+
+        val tree = marked(source).readTree(PIPELINE_ROOT_QUERY)
+
+        tree.nodes.associate { it.name to it.target } shouldBe
+            mapOf(
+                "acme/root" to WireTarget("same", 1),
+                "acme/leaf" to WireTarget("behind", 1),
+                "acme/other" to WireTarget("absent", null),
+            )
+    }
+
+    @Test
+    fun `888 case 1b - the source is asked exactly once for an admitted tree`() {
+        val source = RecordingMarks(pipelineMarks())
+        releasedPipelines()
+
+        marked(source).readTree(PIPELINE_ROOT_QUERY)
+
+        source.calls.size shouldBe 1
+    }
+
+    @Test
+    fun `888 case 1c - the source is asked after the metadata transaction has closed`() {
+        val transactions = RecordingTransactions()
+        val source = RecordingMarks(pipelineMarks()) { transactions.open }
+        releasedPipelines()
+
+        marked(source, transactions = transactions).readTree(PIPELINE_ROOT_QUERY)
+
+        withClue("the walk ran inside the recorded transaction") { transactions.executions shouldBe 1 }
+        source.calls shouldBe listOf(false)
+    }
+
+    @Test
+    fun `888 case 2a - a refused request asks the source zero times`() {
+        val source = RecordingMarks(pipelineMarks())
+
+        refusal { marked(source).readTree("name=acme/root&version=0") }.code shouldBe PipelineErrorCodes.Dependencies.REQUEST_INVALID
+
+        source.calls.size shouldBe 0
+    }
+
+    @Test
+    fun `888 case 2b - an absent root asks the source zero times`() {
+        val source = RecordingMarks(pipelineMarks())
+
+        val absent = refusal { marked(source).readTree("name=acme/absent&version=1") }
+        absent.code shouldBe "pipeline.not_found"
+        absent.message shouldBe DependencyTreeService.NOT_FOUND_MESSAGE
+
+        source.calls.size shouldBe 0
+    }
+
+    @Test
+    fun `888 case 2c - a root the lens hides asks the source zero times`() {
+        val source = RecordingMarks(pipelineMarks())
+        releasedPipelines()
+
+        val hidden = refusal { marked(source, Lens(resolved = false)).readTree(PIPELINE_ROOT_QUERY, member(WorkspaceRole.PROMOTER)) }
+        hidden.code shouldBe "pipeline.not_found"
+
+        source.calls.size shouldBe 0
+    }
+
+    @Test
+    fun `888 case 2d - an unavailable view asks the source zero times`() {
+        val source = RecordingMarks(pipelineMarks())
+        val unavailable = { LensedView(ReadLens.NOTHING, ReadLens.NOTHING, LensedView.Unavailable("t", "down")) }
+
+        refusal { marked(source, Lens(), view = unavailable).readTree(PIPELINE_ROOT_QUERY, member(WorkspaceRole.PROMOTER)) }.code shouldBe
+            PipelineErrorCodes.Navigation.VIEW_UNAVAILABLE
+
+        source.calls.size shouldBe 0
+    }
+
+    @Test
+    fun `888 case 2e - a failed metadata read asks the source zero times`() {
+        val source = RecordingMarks(pipelineMarks())
+        pipelines.beforeBatch = { _, _ -> throw DataAccessResourceFailureException("connection refused") }
+
+        refusal { marked(source).readTree(PIPELINE_ROOT_QUERY) }.code shouldBe PipelineErrorCodes.Dependencies.METADATA_UNAVAILABLE
+
+        source.calls.size shouldBe 0
+    }
+
+    @Test
+    fun `888 case 3 - A21, a root the lens hides answers the not-found of an absent root, with a source that would mark it`() {
+        val source = RecordingMarks(pipelineMarks())
+        releasedPipelines()
+        val promoter = member(WorkspaceRole.PROMOTER)
+
+        val absent = refusal { marked(source, Lens()).readTree("name=acme/absent&version=1", promoter) }
+        val hidden = refusal { marked(source, Lens(resolved = false)).readTree(PIPELINE_ROOT_QUERY, promoter) }
+
+        (hidden.code to hidden.message) shouldBe (absent.code to absent.message)
+        hidden.details shouldBe absent.details
+        source.calls.size shouldBe 0
+    }
+
+    @Test
+    fun `888 case 4 - marks change nothing else of the answer - equal byte for byte once every target is removed`() {
+        releasedPipelines()
+
+        val markedTree = marked(RecordingMarks(pipelineMarks())).readTree(PIPELINE_ROOT_QUERY)
+        val plain = marked(RecordingMarks(TargetMarks.NONE)).readTree(PIPELINE_ROOT_QUERY)
+
+        withClue("non-vacuity: the marked answer carries marks") { markedTree.nodes.count { it.target != null } shouldBeGreaterThan 0 }
+        plain.nodes.count { it.target != null } shouldBe 0
+        MAPPER.writeValueAsBytes(withoutTargets(markedTree)).toList() shouldBe MAPPER.writeValueAsBytes(plain).toList()
+    }
+
+    @Test
+    fun `888 case 5a - non-vacuity, the wide marked world is marked on every node and larger than its unmarked answer`() {
+        val marks = wideMarkedWorld(pipelines, LEAVES)
+
+        val markedTree = wide(marks, TREE_LIMITS)
+        val plain = wide(TargetMarks.NONE, TREE_LIMITS)
+
+        markedTree.nodes.size shouldBe LEAVES + 1
+        markedTree.nodes.all { it.target != null } shouldBe true
+        bytesOf(markedTree) shouldBeGreaterThan bytesOf(plain)
+    }
+
+    @Test
+    fun `888 case 5b - at exactly the unmarked size, the unmarked read is whole and the marked read is held to the budget`() {
+        val marks = wideMarkedWorld(pipelines, LEAVES)
+        val budget = bytesOf(wide(TargetMarks.NONE, TREE_LIMITS))
+
+        val plain = wide(TargetMarks.NONE, TREE_LIMITS.copy(wireBytes = budget))
+        plain.complete shouldBe true
+        plain.diagnostics.none { it.code == "LIMIT" } shouldBe true
+        bytesOf(wide(marks, TREE_LIMITS.copy(wireBytes = budget))) shouldBeLessThanOrEqual budget
+    }
+
+    @Test
+    fun `888 case 5c - at the unmarked size the marked read is REDUCED - incomplete, the wire_bytes LIMIT, fewer nodes`() {
+        val marks = wideMarkedWorld(pipelines, LEAVES)
+        val budget = bytesOf(wide(TargetMarks.NONE, TREE_LIMITS))
+
+        val reduced = wide(marks, TREE_LIMITS.copy(wireBytes = budget))
+
+        reduced.complete shouldBe false
+        reduced.diagnostics.last() shouldBe limitAt(budget)
+        reduced.nodes.size shouldBeLessThan LEAVES + 1
+    }
+
+    @Test
+    fun `888 case 5d - at the unmarked root-only floor the unmarked read is a 200 and the marked read is response_too_large`() {
+        val marks = wideMarkedWorld(pipelines, LEAVES)
+        val rootOnly = wide(TargetMarks.NONE, TREE_LIMITS.copy(wireBytes = REDUCIBLE_BUDGET)).let { cut(it, 1, it.diagnostics.last()) }
+        val floor = bytesOf(rootOnly.copy(diagnostics = listOf(limitAt(bytesOf(rootOnly)))))
+        bytesOf(rootOnly.copy(diagnostics = listOf(limitAt(floor)))) shouldBe floor
+
+        wide(TargetMarks.NONE, TREE_LIMITS.copy(wireBytes = floor)).nodes.map { it.nodeId } shouldBe listOf("n0")
+        val refused = refusal { wide(marks, TREE_LIMITS.copy(wireBytes = floor)) }
+        refused.code shouldBe PipelineErrorCodes.Dependencies.RESPONSE_TOO_LARGE
+    }
+
+    @Test
+    fun `888 case 5e - far above both budgets the marked read is whole and every node is marked`() {
+        val marks = wideMarkedWorld(pipelines, LEAVES)
+
+        val whole = wide(marks, TREE_LIMITS)
+
+        whole.complete shouldBe true
+        whole.nodes.size shouldBe LEAVES + 1
+        whole.nodes.all { it.target == WireTarget("same", 1) } shouldBe true
+    }
+
+    @Test
+    fun `888 case 6 - a source that throws a defect propagates it as itself`() {
+        releasedPipelines()
+        val failing = TargetMarkSource { error("mark source bug") }
+
+        shouldThrow<IllegalStateException> { marked(failing).readTree(PIPELINE_ROOT_QUERY) }.message shouldBe "mark source bug"
+    }
+
+    private val pipelines = StubFamily(FamilyKey.PIPELINE)
+
+    private fun marked(
+        source: TargetMarkSource,
+        lens: RootLens = RootLens.None,
+        view: () -> LensedView = { LensedView.EVERYTHING },
+        transactions: TransactionOperations = TransactionOperations.withoutTransaction(),
+        limits: GraphLimits = TREE_LIMITS,
+    ) = treeService(
+        listOf(pipelines),
+        listOf(stubRow(FamilyKey.PIPELINE, lens = lens)),
+        limits = limits,
+        view = view,
+        transactions = transactions,
+        targetMarks = source,
+    )
+
+    private fun DependencyTreeService.readTree(
+        query: String,
+        principal: AuthenticatedPrincipal = member(),
+    ) = tree(principal, FamilyKey.PIPELINE, query)
+
+    private fun wide(
+        marks: TargetMarks,
+        limits: GraphLimits,
+    ) = marked(RecordingMarks(marks), limits = limits).readTree(PIPELINE_ROOT_QUERY)
+
+    /** `acme/root` v1 pinning `acme/leaf` v2 and `acme/other` v1, all released. */
+    private fun releasedPipelines() {
+        val leaf = pipelines.put(exact(FamilyKey.PIPELINE, "acme/leaf", 2))
+        val other = pipelines.put(exact(FamilyKey.PIPELINE, "acme/other", 1))
+        pipelines.put(exact(FamilyKey.PIPELINE, "acme/root", 1), Lifecycle.RELEASED, leaf, other)
+    }
+
+    /** The target has `acme/root` at 1 with its hash, `acme/leaf` at 1, and no `acme/other`. */
+    private fun pipelineMarks(): TargetMarks =
+        TargetMarks.of(
+            mapOf(
+                FamilyKey.PIPELINE to
+                    TargetMarks.FamilyFacts.Rows(
+                        mapOf(
+                            TargetMarks.TargetKey.Id(entityIdOf("acme/root")) to TargetMarks.Release(1, "hash-acme/root-1"),
+                            TargetMarks.TargetKey.Id(entityIdOf("acme/leaf")) to TargetMarks.Release(1, "hash-acme/leaf-1"),
+                        ),
+                    ),
+            ),
+        )
+
+    private fun withoutTargets(data: DependencyTreeData) = data.copy(nodes = data.nodes.map { it.copy(target = null) })
+
+    /** A recording fake source: every call recorded, with whether the transaction was open at that moment. */
+    private class RecordingMarks(
+        private val marks: TargetMarks,
+        private val transactionOpen: () -> Boolean = { false },
+    ) : TargetMarkSource {
+        val calls = ArrayList<Boolean>()
+
+        override fun marksFor(principal: AuthenticatedPrincipal): TargetMarks = marks.also { calls.add(transactionOpen()) }
+    }
+
+    /** Transaction operations that record when their callback runs. */
+    private class RecordingTransactions : TransactionOperations {
+        var open = false
+        var executions = 0
+
+        override fun <T : Any?> execute(action: TransactionCallback<T>): T? {
+            executions++
+            open = true
+            try {
+                return action.doInTransaction(SimpleTransactionStatus())
+            } finally {
+                open = false
+            }
+        }
+    }
+
     /** `acme/root` over [LEAVES] leaves — over [REDUCIBLE_BUDGET] unreduced, under it as its root alone; every [missingEvery]th absent. */
     private fun wideWorld(missingEvery: Int = 0) {
         val leaves = (1..LEAVES).map { exact(TEST_WIDGET, "acme/leaf_$it", 1) }
@@ -318,6 +582,7 @@ class DependencyTreeServiceTest {
     private companion object {
         const val LEAVES = 20
         const val REDUCIBLE_BUDGET = 4_096
+        const val PIPELINE_ROOT_QUERY = "name=acme/root&version=1"
         val MAPPER = jacksonObjectMapper()
 
         init {

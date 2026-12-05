@@ -15,6 +15,8 @@ import co.datapipelines.templates.TemplateService
 import co.datapipelines.visualization.DashboardService
 import co.datapipelines.visualization.VisualizationService
 import co.datapipelines.web.config.ReleaseDependencyProperties
+import co.datapipelines.web.pipelines.PromotionTargetClient
+import co.datapipelines.web.pipelines.PromotionTargetMarks
 import com.fasterxml.jackson.databind.ObjectMapper
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
@@ -32,6 +34,9 @@ import org.springframework.transaction.support.TransactionTemplate
  * (record §11.1: an interactive read of live metadata — not the planner's REPEATABLE READ snapshot), REQUIRES_NEW so
  * it never joins a caller's; a failed speculative read rolls back to a savepoint in it ([ReleasePlanningWalk.speculativeReads],
  * the landed mold) and never aborts the walk's transaction.
+ *
+ * Target marks (#888): the service asks [PromotionTargetMarks] over the ONE promotion client — the cache the promoter lens
+ * reads — for an admitted tree; it is built here, beside the service, and is no bean of its own.
  */
 @Configuration
 class DependenciesConfiguration {
@@ -70,6 +75,7 @@ class DependenciesConfiguration {
         properties: ReleaseDependencyProperties,
         metadataTransactionManager: PlatformTransactionManager,
         lens: PromoterLens,
+        promotionTargetClient: PromotionTargetClient,
         mapper: ObjectMapper,
     ): DependencyTreeService =
         DependencyTreeService(
@@ -79,6 +85,7 @@ class DependenciesConfiguration {
             transactions = treeTransaction(metadataTransactionManager),
             readIsolation = ReleasePlanningWalk.speculativeReads(metadataTransactionManager),
             lens = lens,
+            targetMarks = PromotionTargetMarks(promotionTargetClient),
             mapper = mapper,
         )
 
