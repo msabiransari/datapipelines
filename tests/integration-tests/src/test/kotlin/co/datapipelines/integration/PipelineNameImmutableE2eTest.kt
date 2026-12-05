@@ -212,19 +212,19 @@ class PipelineNameImmutableE2eTest {
     ) {
         withClue("the refusal: ${response.asString()}") { response.statusCode shouldBe HTTP_BAD_REQUEST }
         val error = mapper.readTree(response.asString())["error"]
-        val failures = error["details"]["failures"]
+        val failures = error.path("details").path("failures")
         assertSoftly {
             error["code"].asText() shouldBe NAME_INVALID
             error["message"].asText() shouldBe "Pipeline validation failed with 1 error(s): $NAME_INVALID"
             failures.size() shouldBe 1
-            failures[0]["code"].asText() shouldBe NAME_INVALID
-            failures[0]["path"].asText() shouldBe "name"
-            failures[0]["message"].asText() shouldBe message
-            failures[0]["details"]["value"].asText() shouldBe asked
-            failures[0]["details"]["reason"].asText() shouldBe "immutable"
-            failures[0]["details"].fieldNames().asSequence().toSet() shouldBe setOf("value", "reason")
+            failures.path(0).path("code").asText() shouldBe NAME_INVALID
+            failures.path(0).path("path").asText() shouldBe "name"
+            failures.path(0).path("message").asText() shouldBe message
+            failures.path(0).path("details").path("value").asText() shouldBe asked
+            failures.path(0).path("details").path("reason").asText() shouldBe "immutable"
+            failures.path(0).path("details").fieldNames().asSequence().toSet() shouldBe setOf("value", "reason")
             withClue("error.details.reason, .value and .name are ABSENT") {
-                error["details"].fieldNames().asSequence().toSet() shouldBe setOf("failures")
+                error.path("details").fieldNames().asSequence().toSet() shouldBe setOf("failures")
             }
         }
     }
