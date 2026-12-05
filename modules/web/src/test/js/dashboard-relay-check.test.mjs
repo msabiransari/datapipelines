@@ -1135,30 +1135,37 @@ let portSeq = 0;
 // A slot lease: seqs are handed out round-robin, but a seq still held by an in-flight round
 // is skipped, so a wrapped counter can never hand two live rounds the same ports.
 const slotsHeld = new Set();
-function acquireSeq() {
+// The next slot that is not leased. Every port number of this file comes from here: a lease takes
+// it (acquireSeq), and a test that runs its rounds one after another may use it raw.
+function nextSeq() {
   for (let i = 0; i < PORT_SLOTS; i++) {
     const seq = portSeq++ % PORT_SLOTS;
-    if (!slotsHeld.has(seq)) {
-      slotsHeld.add(seq);
-      return seq;
-    }
+    if (!slotsHeld.has(seq)) return seq;
   }
   throw new Error("no free port slot below the ephemeral range - widen the bands or narrow the pools");
 }
-const releaseSeq = (seq) => slotsHeld.delete(seq);
+function acquireSeq() {
+  const seq = nextSeq();
+  slotsHeld.add(seq);
+  return seq;
+}
 const delay = (ms) => new Promise((r) => setTimeout(r, ms));
 const slug = (s) => s.replace(/[^a-z0-9]+/gi, "-").toLowerCase();
 const tail = (s, n = 2500) => (s.length > n ? "…" + s.slice(-n) : s);
 const failLines = (out) => (out.match(/^FAIL (\S+).*$/gm) || []).map((l) => l.slice(5).trim().split(/\s+/)[0]);
 
-async function assertPortFree(port, what) {
-  const free = await new Promise((resolve) => {
+// Can the port be bound on 127.0.0.1 right now? One attempt.
+function portFree(port) {
+  return new Promise((resolve) => {
     const probe = net.createServer();
     probe.once("error", () => resolve(false));
     probe.once("listening", () => probe.close(() => resolve(true)));
     probe.listen(port, "127.0.0.1");
   });
-  if (!free) throw new Error(`port ${port} is still bound - a stale ${what} from an earlier round?`);
+}
+
+async function assertPortFree(port, what) {
+  if (!(await portFree(port))) throw new Error(`port ${port} is still bound - a stale ${what} from an earlier round?`);
 }
 
 function killChild(child) {
@@ -1167,12 +1174,33 @@ function killChild(child) {
   return new Promise((resolve) => child.once("exit", resolve));
 }
 
-function spawnRelay(source, env, logFile, name) {
+// The end of a slot's life. This is the ONE place a slot leaves slotsHeld.
+const SLOT_RELEASE_WAIT_MS = 5000;
+const SLOT_RELEASE_PROBE_MS = 10;
+async function releaseSlot(seq, { children = [], ports = [], waitMs = SLOT_RELEASE_WAIT_MS } = {}) {
+  slotsHeld.delete(seq);
+  for (const child of children) await killChild(child);
+}
+
+// One owner for a block's slots: leased here and handed back here, whatever the body does. The
+// body gets one lease per slot ({ seq, children, ports }) and names on it each port it will use
+// before it uses it, and each child the moment it has one.
+async function withSlots(n, body, { waitMs = SLOT_RELEASE_WAIT_MS } = {}) {
+  const leases = [];
+  try {
+    for (let i = 0; i < n; i++) leases.push({ seq: acquireSeq(), children: [], ports: [] });
+    return await body(...leases);
+  } finally {
+    for (const lease of leases) await releaseSlot(lease.seq, { ...lease, waitMs });
+  }
+}
+
+function spawnRelay(source, env, logFile, name, startMs = 15000) {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [source], { env: { ...process.env, ...env }, stdio: ["ignore", "pipe", "pipe"] });
     let out = "";
     let err = "";
-    const timer = setTimeout(() => reject(new Error(`${name}: the relay did not start within 15 s\n${err || tail(out)}`)), 15000);
+    const timer = setTimeout(() => reject(new Error(`${name}: the relay did not start within ${startMs / 1000} s\n${err || tail(out)}`)), startMs);
     child.stdout.on("data", (d) => {
       const s = d.toString();
       out += s;
@@ -1249,67 +1277,62 @@ function fastEnv(relayPort, standInPort, over = {}) {
   };
 }
 
-async function round(name, { source = PROXY_REF, relayEnv = {}, fast = true, args = [], exe = CHECK, during, timeoutMs = 30000, checkEnv = {}, omitLog = false, signIn = true, verify }) {
-  const seq = acquireSeq();
-  const relayPort = RELAY_PORT_BASE + seq;
-  const standInPort = STANDIN_PORT_BASE + seq;
+// A round: one slot, its relay and the check, the slot handed back through withSlots whatever happens.
+async function round(name, options) {
+  return withSlots(1, (lease) => roundOn(lease, name, options));
+}
+
+async function roundOn(lease, name, { source = PROXY_REF, relayEnv = {}, fast = true, args = [], exe = CHECK, during, timeoutMs = 30000, checkEnv = {}, omitLog = false, signIn = true, verify }) {
+  const relayPort = RELAY_PORT_BASE + lease.seq;
+  const standInPort = STANDIN_PORT_BASE + lease.seq;
+  lease.ports.push(relayPort, standInPort);
   const ownArgs = typeof args === "function" ? args(relayPort, standInPort) : args;
   const log = path.join(TMP, `${slug(name)}-relay.log`);
   try { fs.unlinkSync(log); } catch { /* fresh */ }
-  let relay;
-  try {
-    await assertPortFree(relayPort, "relay");
-    await assertPortFree(standInPort, "stand-in");
-    const base = fastEnv(relayPort, standInPort, {});
-    if (!fast) {
-      // production timers: the relay falls back to its built-in 60 s deadlines
-      for (const k of ["RELAY_CONNECT_MS", "RELAY_HEADERS_MS", "RELAY_ANSWER_MS", "RELAY_SILENCE_MS"]) delete base[k];
-    }
-    // relayEnv may need the round's own ports (the TLS round points the relay at an https
-    // stand-in), so it may be a function of them; args may too (the probe rounds point
-    // --expect-pending-connect at the round's own relay port).
-    const extra = typeof relayEnv === "function" ? relayEnv(relayPort, standInPort) : relayEnv;
-    relay = await spawnRelay(source, { ...base, ...extra }, log, name);
-  } catch (e) {
-    releaseSeq(seq);
-    throw e;
+  await assertPortFree(relayPort, "relay");
+  await assertPortFree(standInPort, "stand-in");
+  const base = fastEnv(relayPort, standInPort, {});
+  if (!fast) {
+    // production timers: the relay falls back to its built-in 60 s deadlines
+    for (const k of ["RELAY_CONNECT_MS", "RELAY_HEADERS_MS", "RELAY_ANSWER_MS", "RELAY_SILENCE_MS"]) delete base[k];
   }
+  // relayEnv may need the round's own ports (the TLS round points the relay at an https
+  // stand-in), so it may be a function of them; args may too (the probe rounds point
+  // --expect-pending-connect at the round's own relay port).
+  const extra = typeof relayEnv === "function" ? relayEnv(relayPort, standInPort) : relayEnv;
+  const relay = await spawnRelay(source, { ...base, ...extra }, log, name);
+  lease.children.push(relay.child);
+  await delay(150);
+  const r = await runCheck({
+    // omitLog: the round-7 no-log counterexample withholds --log from the CHECK (the relay
+    // still writes its own log via spawnRelay — only the check's independent account of the
+    // dial's correlation is gone). Every honest round keeps --log, so the correlation scan
+    // stays non-empty and the no-log refusal never fires for them.
+    // signIn: false withholds the sign-in option from the CHECK (#1124 E-3: the early stop when
+    // the relay answers 401 and the tool was told no way to sign in); every other round signs in.
+    args: ["--relay", `http://127.0.0.1:${relayPort}`, "--stand-in-port", String(standInPort), ...(signIn ? ["--sign-in-header", "X-Example-User: person-1"] : []), ...(omitLog ? [] : ["--log", log]), ...ownArgs],
+    env: checkEnv,
+    exe,
+    during,
+    timeoutMs,
+  });
+  if (r.driverError) {
+    assert.fail(`${name}: the during() driver failed: ${r.driverError.message}\n---- check output (tail) ----\n${tail(r.out + r.err)}`);
+  }
+  // Every check run leaves its full terminal output on disk: a round that fails mid-iteration
+  // can be diagnosed from the kept TMP directory without re-running anything.
   try {
-    await delay(150);
-    const r = await runCheck({
-      // omitLog: the round-7 no-log counterexample withholds --log from the CHECK (the relay
-      // still writes its own log via spawnRelay — only the check's independent account of the
-      // dial's correlation is gone). Every honest round keeps --log, so the correlation scan
-      // stays non-empty and the no-log refusal never fires for them.
-      // signIn: false withholds the sign-in option from the CHECK (#1124 E-3: the early stop when
-      // the relay answers 401 and the tool was told no way to sign in); every other round signs in.
-      args: ["--relay", `http://127.0.0.1:${relayPort}`, "--stand-in-port", String(standInPort), ...(signIn ? ["--sign-in-header", "X-Example-User: person-1"] : []), ...(omitLog ? [] : ["--log", log]), ...ownArgs],
-      env: checkEnv,
-      exe,
-      during,
-      timeoutMs,
-    });
-    if (r.driverError) {
-      assert.fail(`${name}: the during() driver failed: ${r.driverError.message}\n---- check output (tail) ----\n${tail(r.out + r.err)}`);
-    }
-    // Every check run leaves its full terminal output on disk: a round that fails mid-iteration
-    // can be diagnosed from the kept TMP directory without re-running anything.
-    try {
-      fs.writeFileSync(
-        path.join(TMP, `${slug(name)}-check.out`),
-        `EXIT ${r.code}\n--- stdout ---\n${r.out}\n--- stderr ---\n${r.err}\n`,
-      );
-    } catch { /* diagnostics only */ }
-    const combined = r.out + (r.err ? "\n" + r.err : "");
-    try {
-      await verify(r.code, combined, { relayPort, standInPort, stdout: r.out, relayOut: relay.out(), log });
-    } catch (e) {
-      keepTmp = true;
-      assert.fail(`${name}: exit ${r.code}\n${e.message}\n---- check output (tail) ----\n${tail(combined)}\n---- relay log: ${log}`);
-    }
-  } finally {
-    releaseSeq(seq);
-    await killChild(relay.child);
+    fs.writeFileSync(
+      path.join(TMP, `${slug(name)}-check.out`),
+      `EXIT ${r.code}\n--- stdout ---\n${r.out}\n--- stderr ---\n${r.err}\n`,
+    );
+  } catch { /* diagnostics only */ }
+  const combined = r.out + (r.err ? "\n" + r.err : "");
+  try {
+    await verify(r.code, combined, { relayPort, standInPort, stdout: r.out, relayOut: relay.out(), log });
+  } catch (e) {
+    keepTmp = true;
+    assert.fail(`${name}: exit ${r.code}\n${e.message}\n---- check output (tail) ----\n${tail(combined)}\n---- relay log: ${log}`);
   }
 }
 
@@ -2021,9 +2044,9 @@ test("#1124 R7 the end user's id is MANUAL on every run: the tool neither sends 
     // the R9 test's "probe in window"). R7 holds exactly the one MANUAL row; the probe's exit and
     // its single incomplete reason are as before.
     async () => {
-      const seq = acquireSeq();
-      try {
-        const p = EXTRA_PORT_BASE + seq;
+      await withSlots(1, async (lease) => {
+        const p = EXTRA_PORT_BASE + lease.seq;
+        lease.ports.push(p);
         await assertPortFree(p, "pending fixture");
         const obs = makeObsDir("1124-probe-json", { schedule: [{ case: "R9.connect-timer" }] });
         await round("1124 E-2 probe json", {
@@ -2041,9 +2064,7 @@ test("#1124 R7 the end user's id is MANUAL on every run: the tool neither sends 
             assert.deepEqual(seen["probe json"], [{ id: "R7.end-user", status: "MANUAL", text: R7_END_USER_TEXT }], "E-2: R7 has exactly the one MANUAL row");
           },
         });
-      } finally {
-        releaseSeq(seq);
-      }
+      });
     },
     // E-3 / E-4: the early stop — the reference relay requires a sign-in, the tool is given none,
     // the config route answers 401 and the run ends there. The obligation is printed all the same.
@@ -2249,9 +2270,9 @@ test("C2 the matrix: every mandatory subcheck is owed its verdict and its pass",
   // or alters the one row that universe exists to produce.
   for (const mode of MODES) {
     rounds.push(async () => {
-      const seq = acquireSeq();
-      try {
-        const p = EXTRA_PORT_BASE + seq;
+      await withSlots(1, async (lease) => {
+        const p = EXTRA_PORT_BASE + lease.seq;
+        lease.ports.push(p);
         await assertPortFree(p, "pending fixture");
         const obs = makeObsDir(`matrix-probe-${mode}`, { schedule: [{ case: "R9.connect-timer" }] });
         await round(`C2 matrix ${mode} R9.connect-timer`, {
@@ -2263,14 +2284,12 @@ test("C2 the matrix: every mandatory subcheck is owed its verdict and its pass",
           timeoutMs: 30000,
           verify: verifyMatrix("R9.connect-timer", mode),
         });
-      } finally {
-        releaseSeq(seq);
-      }
+      });
     });
     rounds.push(async () => {
-      const seq = acquireSeq();
-      try {
-        const p = EXTRA_PORT_BASE + seq;
+      await withSlots(1, async (lease) => {
+        const p = EXTRA_PORT_BASE + lease.seq;
+        lease.ports.push(p);
         await assertPortFree(p, "pending fixture");
         const obs = makeObsDir(`matrix-probe-${mode}-json`, { schedule: [{ case: "R9.connect-timer" }] });
         await round(`C2 matrix ${mode} R9.connect-timer json`, {
@@ -2282,9 +2301,7 @@ test("C2 the matrix: every mandatory subcheck is owed its verdict and its pass",
           timeoutMs: 30000,
           verify: verifyMatrixJson("R9.connect-timer", mode),
         });
-      } finally {
-        releaseSeq(seq);
-      }
+      });
     });
   }
 
@@ -2917,23 +2934,26 @@ test("D6 the observation contract refuses every fault it exists to catch", { tim
     async () => {
       const obsDir = twoRelays.dir;
       const runId = twoRelays.runId;
-      const seqB = acquireSeq();
-      const pB = RELAY_PORT_BASE + seqB;
-      const spB = STANDIN_PORT_BASE + seqB;
-      const seqA = acquireSeq();
-      const pA = RELAY_PORT_BASE + seqA;
-      const spA = STANDIN_PORT_BASE + seqA;
-      await assertPortFree(pB, "relay B");
-      await assertPortFree(spB, "stand-in B");
-      await assertPortFree(pA, "relay A");
-      await assertPortFree(spA, "stand-in A");
-      const logA = path.join(TMP, "d6-two-relays-a.log");
-      const logB = path.join(TMP, "d6-two-relays-b.log");
-      // A: instrumented, sharing the manifest, with a dead upstream - a 502 still finalizes,
-      // so it writes the record the check will read. B: the plain reference the check talks to.
-      const a = await spawnRelay(INSTRUMENTED, { ...fastEnv(pA, spA), ...obsEnv(obsDir, runId) }, logA, "relay A");
-      const b = await spawnRelay(PROXY_REF, fastEnv(pB, spB), logB, "relay B");
-      try {
+      // both slots in one lease block: a second start that fails still has the first relay stopped and both slots handed back
+      await withSlots(2, async (leaseB, leaseA) => {
+        const pB = RELAY_PORT_BASE + leaseB.seq;
+        const spB = STANDIN_PORT_BASE + leaseB.seq;
+        const pA = RELAY_PORT_BASE + leaseA.seq;
+        const spA = STANDIN_PORT_BASE + leaseA.seq;
+        leaseB.ports.push(pB, spB);
+        leaseA.ports.push(pA, spA);
+        await assertPortFree(pB, "relay B");
+        await assertPortFree(spB, "stand-in B");
+        await assertPortFree(pA, "relay A");
+        await assertPortFree(spA, "stand-in A");
+        const logA = path.join(TMP, "d6-two-relays-a.log");
+        const logB = path.join(TMP, "d6-two-relays-b.log");
+        // A: instrumented, sharing the manifest, with a dead upstream - a 502 still finalizes,
+        // so it writes the record the check will read. B: the plain reference the check talks to.
+        const a = await spawnRelay(INSTRUMENTED, { ...fastEnv(pA, spA), ...obsEnv(obsDir, runId) }, logA, "relay A");
+        leaseA.children.push(a.child);
+        const b = await spawnRelay(PROXY_REF, fastEnv(pB, spB), logB, "relay B");
+        leaseB.children.push(b.child);
         await delay(150);
         const r = await runCheck({
           args: [
@@ -2979,12 +2999,7 @@ test("D6 the observation contract refuses every fault it exists to catch", { tim
         assert.match(r.out, /^  UNVERIFIED R18\.release .*no observation record for it/m, "the release token was never answered - missing evidence, not a FAIL");
         assert.match(r.out, /R18\.release has no observation record to judge/);
         assert.equal(r.driverError, null, `the driver failed: ${r.driverError && r.driverError.message}`);
-      } finally {
-        releaseSeq(seqA);
-        releaseSeq(seqB);
-        await killChild(a.child);
-        await killChild(b.child);
-      }
+      });
     },
   ];
   await pool(rounds, 4);
