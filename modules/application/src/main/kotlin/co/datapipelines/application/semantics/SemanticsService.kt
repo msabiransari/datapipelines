@@ -6,6 +6,7 @@ import co.datapipelines.auth.AuthenticatedPrincipal
 import co.datapipelines.auth.Permission
 import co.datapipelines.auth.RoleRequiredException
 import co.datapipelines.datasources.Datasource
+import co.datapipelines.datasources.DatasourceRegistry
 import co.datapipelines.datasources.semantics.FactRef
 import co.datapipelines.datasources.semantics.LearnedFact
 import co.datapipelines.datasources.semantics.LearnedFactRecorder
@@ -31,9 +32,9 @@ import java.util.UUID
  *  - the D-S9 predicate on the OUTBOUND links: a `supersedes` or `source_pipeline_id` the
  *    caller's workspace cannot read is not-found (`semantics.not_found` /
  *    `pipeline.execution.not_found`), never a 403 that confirms it exists;
- *  - the retire rule (§7.1): only facts the workspace may see, and a DATASOURCE fact recorded
- *    from ANOTHER workspace needs `ws_admin` — you do not silently retire what someone else
- *    established;
+ *  - the retire rule (§7.1): only facts the workspace may see — a DATASOURCE fact only where its
+ *    datasource is visible (D-S1) — and a DATASOURCE fact recorded from ANOTHER workspace needs
+ *    `ws_admin` — you do not silently retire what someone else established;
  *  - the audit rows the §9 acceptance counts: `semantics.recorded` per fact, `semantics.retired`
  *    per retirement — kind, scope, datasource, refs, trust, via; never the fact text or the SQL.
  */
@@ -42,6 +43,13 @@ class SemanticsService(
     private val recorder: LearnedFactRecorder,
     private val pipelines: PipelineRepository,
     private val audit: AuditEventSink,
+    /**
+     * The datasource visibility question `record` and `list` already had answered before they ran
+     * (`requireVisible`): `retire` arrives with an id alone, so it asks the registry itself, through
+     * its live read (`getVisibleLive`, past the §6.3 cache) — a write asks as of the call. No
+     * default — a construction that forgets it must not compile.
+     */
+    private val datasources: DatasourceRegistry,
     /**
      * 7e (transform-nodes design §8.3) — which template versions implement each WORKSPACE fact,
      * for `implemented_by` on the listing's rows. [FactImplementations.NONE] (the default for
@@ -152,7 +160,13 @@ class SemanticsService(
         }
     }
 
-    /** Retires the fact under [id] with [reason]; the visibility and the cross-workspace rule of §7.1. */
+    /**
+     * Retires the fact under [id] with [reason]; the visibility and the cross-workspace rule of §7.1.
+     * A DATASOURCE fact is reachable only where its datasource is visible to the caller's workspace
+     * as of this call (D-S1; the registry's live read, so a grant withdrawn a moment ago counts):
+     * anywhere else it is the not-found an absent id gets, asked BEFORE the role rule, so no
+     * answer distinguishes it from an id that exists nowhere.
+     */
     fun retire(
         principal: AuthenticatedPrincipal,
         id: UUID,
@@ -160,6 +174,9 @@ class SemanticsService(
     ): Map<String, Any?> {
         val workspaceId = principal.requireWorkspace().id
         val fact = visibleOrNotFound(id, workspaceId, field = "id", datasource = null)
+        if (fact.scope == LearnedFactScope.DATASOURCE && datasources.getVisibleLive(fact.datasourceName, workspaceId) == null) {
+            throw factNotFound(id, field = "id")
+        }
         // #215 (owner ruling 2026-09-24): another workspace's DATASOURCE fact is retired by whoever
         // holds `datasource.manage` here — the workspace admin, as before — not by `semantic.retire`
         // alone, which every author holds.
@@ -198,14 +215,21 @@ class SemanticsService(
     ): LearnedFact {
         val fact = repository.findVisible(id, workspaceId)
         if (fact == null || (datasource != null && fact.datasourceName != datasource.name)) {
-            throw DatapipelinesException(
-                code = PipelineErrorCodes.Semantics.NOT_FOUND,
-                message = "Fact $id does not exist.",
-                details = mapOf("field" to field, "fact_id" to id.toString()),
-            )
+            throw factNotFound(id, field)
         }
         return fact
     }
+
+    /** The one spelling of a fact's not-found — every unreachable fact answers exactly this. */
+    private fun factNotFound(
+        id: UUID,
+        field: String,
+    ): DatapipelinesException =
+        DatapipelinesException(
+            code = PipelineErrorCodes.Semantics.NOT_FOUND,
+            message = "Fact $id does not exist.",
+            details = mapOf("field" to field, "fact_id" to id.toString()),
+        )
 
     private fun sourcePipelineFor(
         fact: LearnedFact,

@@ -65,8 +65,9 @@ class SemanticsConfiguration {
         recorder: LearnedFactRecorder,
         pipelines: PipelineRepository,
         auditSink: AuditEventSink,
+        datasources: DatasourceRegistry,
         implementations: TemplateImplementsService,
-    ): SemanticsService = SemanticsService(repository, recorder, pipelines, auditSink, implementations)
+    ): SemanticsService = SemanticsService(repository, recorder, pipelines, auditSink, datasources, implementations)
 
     /** D-S7 — the facts merged into every introspection response, with the D-S9 pipeline predicate. */
     @Bean
