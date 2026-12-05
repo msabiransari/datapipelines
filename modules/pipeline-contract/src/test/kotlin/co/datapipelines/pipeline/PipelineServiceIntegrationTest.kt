@@ -798,7 +798,7 @@ class PipelineServiceIntegrationTest {
         service.update(
             WORKSPACE_ID,
             ids.first().record.id,
-            body(renamed("Has a draft")),
+            body(renamed("Has a draft").copy(name = ids.first().record.name)),
             checkNotNull(ids.first().version).bodyHash,
             owner,
             WriteSurface.SESSION,
@@ -912,7 +912,7 @@ class PipelineServiceIntegrationTest {
             service.update(
                 WORKSPACE_ID,
                 shown.id,
-                body(renamed("Newer edits")),
+                body(renamed("Newer edits").copy(name = shown.name)),
                 checkNotNull(service.findCurrentVersion(WORKSPACE_ID, ReadLens.Everything, shown.id)).bodyHash,
                 owner,
                 WriteSurface.SESSION,
