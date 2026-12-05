@@ -35,9 +35,11 @@ private const val SEGMENT = "[a-z0-9][a-z0-9_.-]{0,63}"
  * Measured, not reasoned about — see `PipelineNameGrammarTest.containment`.
  *
  * 077 adds a second narrowing on exactly the same terms: §4.1 now requires a FOLDER, so a
- * flat `active_users` is refused where it was accepted. `details.reason` separates the two
+ * flat `active_users` is refused where it was accepted. `details.reason` separates the
  * kinds of refusal for a caller — [REASON_FOLDER_REQUIRED] when the only thing wrong is the
- * missing folder, [REASON_GRAMMAR] otherwise (see [PipelineNameGrammar.refusalReason]).
+ * missing folder, [REASON_GRAMMAR] otherwise (see [PipelineNameGrammar.refusalReason]), and
+ * [REASON_IMMUTABLE] when a draft write or a release would change a stored pipeline's name
+ * (#1158: a pipeline is never renamed; [PipelineNameGrammar.renameRefused] builds that one).
  *
  * Neither narrowing needs **a migration or a deploy gate**, and the reason is a real
  * difference from templates rather than an optimistic reading of the same situation. A
@@ -128,6 +130,37 @@ object PipelineNameGrammar {
 
     /** `details.reason` for every other §4.1 violation — a bad character, too many segments, too long. */
     const val REASON_GRAMMAR: String = "grammar"
+
+    /**
+     * `details.reason` when a draft write or a release carries a name other than the stored pipeline's (#1158): a
+     * pipeline is never renamed, so the name is fixed at creation.
+     */
+    const val REASON_IMMUTABLE: String = "immutable"
+
+    /**
+     * The one refusal of a name change (#1158), for both write points — the draft write and the release: a
+     * [PipelineValidationException] over ONE `pipeline.validation.name_invalid` failure at the path `name`, whose
+     * `details` are the name asked for (`value`) and [REASON_IMMUTABLE] (`reason`) — the two keys this code's other
+     * failure at `name`, the grammar refusal, already carries. [message] receives both names already bounded for an
+     * error (stored, then asked) and writes the caller's sentence.
+     */
+    internal fun renameRefused(
+        stored: String,
+        asked: String,
+        message: (stored: String, asked: String) -> String,
+    ): PipelineValidationException =
+        PipelineValidationException(
+            ValidationResult(
+                listOf(
+                    ValidationFailure(
+                        code = PipelineErrorCodes.Validation.NAME_INVALID,
+                        path = "name",
+                        message = message(stored.truncateForError(), asked.truncateForError()),
+                        details = mapOf("value" to asked.truncateForError(), "reason" to REASON_IMMUTABLE),
+                    ),
+                ),
+            ),
+        )
 
     /**
      * True when [prefix] is a legal FOLDER PATH — the thing a browse request names, which is
