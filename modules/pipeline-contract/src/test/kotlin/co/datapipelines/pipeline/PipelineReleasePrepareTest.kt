@@ -216,10 +216,12 @@ class PipelineReleasePrepareTest {
     fun `1158 case 4a - prepare refuses a draft that names another name before validation and before the checks`() {
         stubDraft(checkedBody.replace("\"name\":\"test/monthly_revenue\"", "\"name\":\"test/other_name\""))
         var gateCalls = 0
+        // A PASSING gate: were the name judged after the checks, the refusal would still be thrown, and only the two
+        // counts below would show the order.
         val gated =
             service { _, _, _, _, _ ->
                 gateCalls++
-                listOf(outcome(CheckRunVerdict.FAIL))
+                listOf(outcome(CheckRunVerdict.PASS))
             }
 
         val refused = shouldThrow<PipelineValidationException> { gated.prepare(workspaceId, pipelineId, userId, null) }
@@ -231,8 +233,7 @@ class PipelineReleasePrepareTest {
 
         // Control: the stored name prepares as before — validated, and the gate asked once.
         stubDraft(checkedBody)
-        gated.prepare(workspaceId, pipelineId, userId, "x".repeat(PipelineReleaseService.OVERRIDE_REASON_MIN_CHARS)).pipeline.name shouldBe
-            "test/monthly_revenue"
+        gated.prepare(workspaceId, pipelineId, userId, null).pipeline.name shouldBe "test/monthly_revenue"
         verify(exactly = 1) { validator.validateOrThrow(any(), workspaceId, any()) }
         gateCalls shouldBe 1
     }
