@@ -170,9 +170,10 @@ class PromotionTargetClientBoundsTest {
         handle = { exchange ->
             exchange.sendResponseHeaders(200, 0)
             val body = padded(inventoryEnvelope(WS), ONE_MIB).toByteArray()
-            body.toList().chunked(WRITE_CHUNK).forEach { chunk ->
-                exchange.responseBody.write(chunk.toByteArray())
-                written.addAndGet(chunk.size)
+            for (offset in body.indices step WRITE_CHUNK) {
+                val length = minOf(WRITE_CHUNK, body.size - offset)
+                exchange.responseBody.write(body, offset, length)
+                written.addAndGet(length)
             }
         }
 
@@ -431,7 +432,10 @@ class PromotionTargetClientBoundsTest {
         push.result shouldBe PromotionTargetClient.Pushed.Unknown(PromotionTargetClient.Pushed.NO_ANSWER)
         push.flagSet shouldBe true
         push.msAfterInterrupt shouldBeLessThan 1_000
-        println("event=1167.B18 inventory_ms=${inventory.msAfterInterrupt} lake_ms=${lake.msAfterInterrupt} push_ms=${push.msAfterInterrupt}")
+        println(
+            "event=1167.B18 inventory_ms=${inventory.msAfterInterrupt} lake_ms=${lake.msAfterInterrupt} " +
+                "push_ms=${push.msAfterInterrupt}",
+        )
     }
 
     @Test
