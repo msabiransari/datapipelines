@@ -190,12 +190,7 @@ class PromotionTargetClient(
                 .header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8))
                 .build()
-        val response =
-            try {
-                send(request)
-            } catch (e: ApiException) {
-                throw answerRefused(e)
-            }
+        val response = sendLoggingRefusals(request)
         val data: JsonNode? = read(response, JsonNode::class.java)
         LakeTableStatesAnswerRule.breach(data, rows)?.let { throw malformed(response, it) }
         return runCatching { MAPPER.treeToValue(data, PromotionWire.LakeTableStatesAnswer::class.java) }.getOrElse {
@@ -542,6 +537,14 @@ class PromotionTargetClient(
         }
         return e
     }
+
+    /** The lake question's [send]: an answer a bound refused gets its [answerRefused] line, then is thrown as it came. */
+    private fun sendLoggingRefusals(request: HttpRequest): Answer =
+        try {
+            send(request)
+        } catch (e: ApiException) {
+            throw answerRefused(e)
+        }
 
     private fun clientClosed(): ApiException =
         ApiException(
