@@ -65,6 +65,7 @@ import java.util.UUID
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 @TestMethodOrder(MethodOrderer.OrderAnnotation::class)
 @ExtendWith(OutputCaptureExtension::class)
+@Suppress("LargeClass") // one walk over one fixture, as the sibling E2Es are
 class DashboardEndUserDiagnosticsE2eTest {
     @LocalServerPort
     private var port: Int = 0
@@ -154,9 +155,7 @@ class DashboardEndUserDiagnosticsE2eTest {
 
     @Test
     @Order(5)
-    fun `a child of a run that received the id reports bounded too, even when the parent did not pass the id on`(
-        output: CapturedOutput,
-    ) {
+    fun `a child of a run that received the id reports bounded too, even when the parent did not pass the id on`(output: CapturedOutput) {
         val start = output.length
         val run = refresh(PARENT_NO_PASS_BOARD, NOPASS_MARKER)
         withClue(run.raw.take(EXCERPT)) { run.raw shouldContain "source_failed" }
@@ -389,6 +388,7 @@ class DashboardEndUserDiagnosticsE2eTest {
         val headers = listOf("Content-Type: text/event-stream", "Cache-Control: no-cache")
 
         fun stream(first: String? = null) = (listOfNotNull(first) + clean).joinToString("\n\n", postfix = "\n\n")
+
         fun refresh(first: String? = null) = Answer(OK, headers, stream(first))
         val split = "id:8\nevent:source_failed\ndata:{\"error\":\"${marker.take(SPLIT_AT)}\ndata:${marker.drop(SPLIT_AT)}\"}"
         return listOf(
