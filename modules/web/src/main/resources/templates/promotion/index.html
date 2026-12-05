@@ -25,11 +25,9 @@
        into the layout's code→text map would put one screen's language in every screen's
        shell. So this screen renders its OWN bin, marked [data-toast-flash]; toast.js drains
        every marked bin, not only the layout's #toast-flash. -->
-  <!-- #523 §F — the outcome of a press renders from the HELD result this session took (the controller's `result`
-       model attribute), never from `ok`/`error`: a crafted or stale URL renders no outcome at all. The toast is
-       chosen by the run's STATE (PromotionResultView); only `nothing_selected` and `session_required` render from the
-       query string alone — they carry no token and nothing of the target. Every value is text, through the partial's
-       th:text. -->
+  <!-- #523 §F — the controller sets pageOwnsFlash to silence the layout's bin. A taken result supplies the
+       outcome and toast. PromotionResultView uses the run state or full refusal code. Only nothing_selected
+       and session_required can show a toast from the query string alone. The partial renders text via th:text. -->
   <div data-toast-flash hidden>
     <th:block th:if="${result != null}">
       <div th:replace="~{partials/toast :: toast(${result.toast.variant}, ${result.toast.title}, ${result.toast.message})}"></div>

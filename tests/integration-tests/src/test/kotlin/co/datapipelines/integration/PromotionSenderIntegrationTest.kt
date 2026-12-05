@@ -1709,6 +1709,7 @@ class PromotionSenderIntegrationTest {
     private class Press(
         val location: String,
         val block: String,
+        val page: String,
         val gets: Int,
         val pushes: Int,
         val sentAt: Long,
@@ -1807,6 +1808,7 @@ class PromotionSenderIntegrationTest {
         return Press(
             location,
             block,
+            html,
             pressGets,
             pressPushes,
             sentAt,
@@ -2329,6 +2331,10 @@ class PromotionSenderIntegrationTest {
 
         press.heldDetails?.get("target_status") shouldBe HTTP_NOT_FOUND
         press.heldMessage shouldBe "The promotion target refused: Workspace 'default' not found."
+        Regex("""class="ds-toast ds-toast-danger"""").findAll(press.page).count() shouldBe 1
+        press.page shouldContain
+            """<div class="ds-toast-body">The target has no workspace by this name. Create it there first.</div>"""
+        press.page shouldNotContain "Workspace action refused"
     }
 
     /** #792 case 5 — the question is answered 500 with an EMPTY body: unreachable, `malformed_response`, status 500. */
@@ -2492,6 +2498,12 @@ class PromotionSenderIntegrationTest {
 
         press.questions shouldBe 0
         press.heldCode shouldBe ABSENT_PIPELINE
+        Regex("""class="ds-toast ds-toast-danger"""").findAll(press.page).count() shouldBe 1
+        press.page shouldContain
+            """<div class="ds-toast-body">A selected object is not available to promote. The result below shows the refusal.</div>"""
+        press.page shouldNotContain "The target has no workspace by this name."
+        press.page shouldNotContain "No user or workspace with that identity exists."
+        press.page shouldNotContain "Workspace action refused"
         @Suppress("UNCHECKED_CAST")
         val offenders = press.heldDetails?.get("offenders") as List<Map<String, Any?>>
         offenders.size shouldBe 1

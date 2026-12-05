@@ -57,9 +57,8 @@ class PromotionUiController(
      *   rather than a generic error page, because the operator's next step depends on WHICH
      *   refusal it was.
      *
-     * #523 (§F): with a [result] this session can take, the result block AND the toast render from the TAKEN entry,
-     * never from `ok`/`error`; a result it cannot take, or `ok`/`error` without one, renders no outcome. Only
-     * `nothing_selected` and `session_required` render from the query string alone (the template's own branch).
+     * #523 (§F): the taken [result] supplies the result block and toast. Only `nothing_selected` and `session_required`
+     * render from the query string alone. This screen sets `pageOwnsFlash` to suppress the layout's query flashes.
      *
      * `PROMOTION_READ` (owner rule 13, 2026-09-20): author, promoter and admins read the page —
      * the author who released sees what is promotable; the promote verb below stays
@@ -74,6 +73,7 @@ class PromotionUiController(
         @RequestParam(name = "result", required = false) result: String?,
     ): String {
         val principal = requirePrincipal()
+        model.addAttribute("pageOwnsFlash", true)
         model.addAttribute("activeTheme", themeResolver.resolve(request))
         RoleModel.stamp(model, principal)
         model.addAttribute("hasTarget", client.hasTarget)

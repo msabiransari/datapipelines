@@ -157,6 +157,7 @@ class PromotionUiControllerTest {
         val model = ExtendedModelMap()
         controller.screen(model, request(), null) shouldBe "promotion/index"
 
+        model["pageOwnsFlash"] shouldBe true
         model["hasTarget"] shouldBe false
         verify(exactly = 0) { promotionService.plan(any(), any()) }
     }
@@ -173,6 +174,7 @@ class PromotionUiControllerTest {
         val model = ExtendedModelMap()
         controller.screen(model, request(), null)
 
+        model["pageOwnsFlash"] shouldBe true
         model["plan"] shouldBe plan
         model["targetBaseUrl"] shouldBe "https://prod.example"
         model["result"].shouldBeNull()
@@ -442,6 +444,7 @@ class PromotionUiControllerTest {
 
         val first = ExtendedModelMap()
         controller.screen(first, request(), token)
+        first["pageOwnsFlash"] shouldBe true
         first["result"].shouldBeInstanceOf<PromotionResultView>().state shouldBe "completed"
 
         val second = ExtendedModelMap()
