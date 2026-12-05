@@ -2,8 +2,10 @@ package co.datapipelines.browser
 
 import com.microsoft.playwright.Page
 import com.microsoft.playwright.Route
+import com.microsoft.playwright.options.RequestOptions
 import io.kotest.assertions.withClue
 import io.kotest.matchers.shouldBe
+import java.net.URLEncoder
 import java.sql.DriverManager
 import java.util.concurrent.CopyOnWriteArrayList
 
@@ -18,6 +20,11 @@ import java.util.concurrent.CopyOnWriteArrayList
  * registered through the native form exactly as [DashboardBrowserSuite.registerSourceDatasource] does; the templates
  * are POSTGRES like that datasource; the visualization's jsonata shape and its chart are #873's `FamilyRootsFixture`
  * documents.
+ *
+ * #888 adds the RELEASE helpers a released world needs, each in the shape of its exemplar and through the product's
+ * routes, never by SQL: a template ([releaseWorkingTemplate]), a pipeline and its next release ([releasePipeline],
+ * [releaseNextPipelineVersion]), a GET API ([releasedEndpoint]), a visualization with its evidence
+ * ([releaseVisualizationWithEvidence]) and a schedule ([schedule]).
  */
 abstract class DependencyPaneBrowserSuite : BrowserSuite() {
     /** Every `GET /api/v1/dependencies/…` the page sent since [countTreeRequests], in order. */
@@ -232,6 +239,102 @@ abstract class DependencyPaneBrowserSuite : BrowserSuite() {
                 """"layout":{"grid":[{"name":"revenue_chart","x":0,"y":0,"w":6,"h":4}]}}""",
         ).data("id")
 
+    // ------------------------------------------------------------------ releasing (#888)
+
+    /** `BrowserResourceRowBrowserTest`'s release: template [name] at its working version; that version's hash. */
+    protected fun releaseWorkingTemplate(name: String): String {
+        val hash = api("GET", "/api/v1/templates?name=${URLEncoder.encode(name, Charsets.UTF_8)}", null).data("body_hash")
+        api("POST", "/api/v1/templates/release", """{"name":"$name"}""", ifMatch = hash)
+        return hash
+    }
+
+    /** `ApiVersionsFixtures.seedReleasedPipeline`'s release: pipeline [id] at its working version; that version's hash. */
+    protected fun releasePipeline(id: String): String {
+        val hash = api("GET", "/api/v1/pipelines/$id", null).data("body_hash")
+        api("POST", "/api/v1/pipelines/$id/release", null, ifMatch = hash)
+        return hash
+    }
+
+    /** `ApiVersionsFixtures.releaseNewPipelineVersion`: [document] saved as pipeline [id]'s next draft and released; its hash. */
+    protected fun releaseNextPipelineVersion(
+        id: String,
+        document: String,
+    ): String {
+        val base = api("GET", "/api/v1/pipelines/$id", null).data("body_hash")
+        val draft = api("PUT", "/api/v1/pipelines/$id", document, ifMatch = base).data("body_hash")
+        api("POST", "/api/v1/pipelines/$id/release", null, ifMatch = draft)
+        return draft
+    }
+
+    /** `PromotionTransferBrowserTest.publishGet`: a GET API at [path] pinning [pipeline] at [version], released; its id and v1's hash. */
+    protected fun releasedEndpoint(
+        path: String,
+        pipeline: String,
+        version: Int,
+    ): Pair<String, String> {
+        val id =
+            api(
+                "POST",
+                "/api/v1/endpoints",
+                """{"path":"$path","method":"GET","pipeline":"$pipeline","pipeline_version":$version}""",
+            ).data("id")
+        val hash = api("GET", "/api/v1/endpoints/$id/versions/1", null).data("body_hash")
+        api("POST", "/api/v1/endpoints/$id/release", null, ifMatch = hash)
+        return id to hash
+    }
+
+    /**
+     * `VisualizationPreviewBrowserTest`'s evidence and release: a test session on visualization [id], its [case] submitted
+     * green, the page's screenshot uploaded with the single-use capability ALONE, the run read back, then the release over
+     * [hash] (never `DashboardBrowserSuite.seedVisualization`, which writes a RELEASED row by SQL with no evidence).
+     */
+    protected fun releaseVisualizationWithEvidence(
+        id: String,
+        hash: String,
+        case: String,
+    ) {
+        val started = api("POST", "/api/v1/visualizations/$id/tests/sessions", "")
+        val session = started.data("session_id")
+        val run = started.data("run_id")
+        val submitted =
+            api(
+                "POST",
+                "/api/v1/visualizations/$id/tests/sessions/$session/results",
+                """{"cases":[{"name":"$case","verdict":"green","notes":"#888 fixture"}],""" +
+                    """"environment":{"browser":"chromium (playwright)","theme":"light+dark","viewport":"1280x720"}}""",
+            )
+        val upload = (submitted["data"] as Map<*, *>)["upload"] as Map<*, *>
+        val stored =
+            page.context().browser().newContext().use { agent ->
+                agent
+                    .request()
+                    .post(
+                        "$baseUrl${upload["url"]}?case=${URLEncoder.encode(case, Charsets.UTF_8).replace("+", "%20")}",
+                        RequestOptions
+                            .create()
+                            .setHeader(upload["header"] as String, upload["token"] as String)
+                            .setHeader("Content-Type", "image/png")
+                            .setData(page.screenshot()),
+                    ).status()
+            }
+        withClue("the evidence upload") { stored shouldBe HTTP_CREATED }
+        api("GET", "/api/v1/visualizations/$id/tests/runs/$run", null)
+        api("POST", "/api/v1/visualizations/$id/release", "", ifMatch = hash)
+    }
+
+    /** `ScheduleFixtures.createSchedule`: a yearly schedule of [pipeline] at [version] through §20.2; its id. */
+    protected fun schedule(
+        name: String,
+        pipeline: String,
+        version: Int,
+    ): String =
+        api(
+            "POST",
+            "/api/v1/schedules",
+            """{"name":"$name","payload":{"pipeline":"$pipeline","version":$version},"parameters":{},""" +
+                """"cron":"0 3 1 1 *","timezone":"UTC"}""",
+        ).data("id")
+
     /**
      * The record's §5.4 worked graph, every version a DRAFT v1: dashboard `sales` → set `filters` (→ template `selector`
      * → library `common`; → the datasource), pipeline `totals` (→ template `query` → the SAME `common`; → the SAME
@@ -365,6 +468,7 @@ abstract class DependencyPaneBrowserSuite : BrowserSuite() {
         const val DESKTOP_W = 1440
         const val DESKTOP_H = 900
         const val EXCERPT = 600
+        const val HTTP_CREATED = 201
         const val SELECTOR_BODY = "SELECT 'a' AS \\\"value\\\", 'A' AS \\\"display_value\\\", FALSE AS \\\"is_default\\\" ORDER BY 1"
     }
 }
