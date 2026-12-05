@@ -1,9 +1,9 @@
 # Metadata Database Schema Specification
 
-**Status:** v1.78 (frozen — Flyway V1 migration source of truth; **sole DDL authority**, D4)
+**Status:** v1.79 (frozen — Flyway V1 migration source of truth; **sole DDL authority**, D4)
 **Owner:** datapipelines.co core
 **Depends on:** all specs (this is the physical schema for every logical model)
-**Last updated:** 2026-12-04
+**Last updated:** 2026-12-05
 
 ---
 
@@ -1717,7 +1717,7 @@ CREATE TABLE lake_reference_scans (
 **Notes:**
 - **A version with no LAKE site still gets a row** (`exact`, no references): the row says "scanned", so the backfill does not pick it again and a missing row always means "never scanned".
 - **`status` is the weakest site's**: `unscannable` when any LAKE rendering the parser refused (DML, DDL, `PIVOT`, a syntax error — one such statement makes that rendering's whole text unscannable) or any render failed; else `partial` when any LAKE template's body depends on a value (an interpolation, a branch, a loop, a macro call, an imported library — the classifier's kinds); else `exact`. `partial` and `unscannable` versions are ADMITTED everywhere (the owner's 2026-11-02 ratification): the check reads what the index holds and says nothing about what it cannot see.
-- **Keyed by id, not by name** (a deviation from the slice's D-C sketch, recorded in the lane's handback): pipeline and set names are unique per workspace only, and a release may carry a rename; `name` is display.
+- **Keyed by id, not by name** (a deviation from the slice's D-C sketch, recorded in the lane's handback): pipeline and set names are unique per workspace only, and a name is not what stays the same over a pipeline's history. Until #1158 a release could carry a rename, and a pipeline renamed before then keeps its id while each stored release bears the name its body has; an import still names a pipeline whose pointer is empty ([Versioning §3.7](versioning.md#37-what-rides-the-draft-vs-the-release)). Since #1158 no draft write and no release changes a pipeline's name, and a parameter set is never renamed. `name` is display.
 - `reasons_json` never carries rendered SQL — a finding names the site and the construct (bounded), never the text, which may embed §12.6 sample values.
 
 ### 4.42 `lake_table_references`
@@ -3242,6 +3242,7 @@ Three pieces of execution state that a reader might reasonably expect to find he
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-05 | v1.79 | 1202 (#1202, a pipeline is never renamed) | No DDL change. §4.41 `lake_reference_scans`, the note "Keyed by id, not by name": it no longer says a release may carry a rename. Since #1158 no draft write and no release changes a pipeline's name, and a parameter set is never renamed; the id stays the key. |
 | 2026-12-04 | v1.78 | promotion-tree-walk, APIs as rows | The promotability table's `published_endpoint_versions` row: numbered by the source, equal on every server. No DDL change. |
 | 2026-12-02 | v1.77 | 1153 (#1153, promotion keys leave the wire) | No DDL change. §5A: `endpoint_key_bindings` and `dashboard_key_bindings` become **environment-local** (were promotable by key name); §4.14: promotion neither reads nor writes a binding row (promotion-tree-walk D5). |
 | 2026-11-23 | v1.76 | V69 (#1111, authoring namespace key) | **V69 — `endpoint_key_bindings.allow_namespace_writes`** (`BOOLEAN NOT NULL DEFAULT FALSE`, the default the backfill) and **`chk_endpoint_key_bindings_namespace_writes`** (`TRUE` on GET rows only). **§4.14**: the column's meaning and writers, the read-only inventory of opt-ins, the rule that a row whose key belongs to another workspace is ignored, with its count-only preflight and transaction-scoped cleanup. **§5A**: the marker never travels. **§7.8** the rollback. |
