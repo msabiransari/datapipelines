@@ -1402,7 +1402,7 @@ class PromotionTreeWalkE2eTest {
     // ------------------------------------------------------------------ E5a: A26, one id and two names
 
     /**
-     * A26 — `old` at 1, renamed `new` at 2 through dev's real routes, ONE id; uat EMPTY of it: one step carrying both
+     * A26 — `old` at 1, renamed `new` at 2 on dev (the rename seeded, #1158), ONE id; uat EMPTY of it: one step carrying both
      * releases under that id with dev's hashes; uat serves 2 and knows it as `new`; a FRESH plan (D21: one inventory GET
      * recorded for it, after the press) lists nothing of it.
      */
@@ -1443,7 +1443,7 @@ class PromotionTreeWalkE2eTest {
         press(pipelines = listOf("$root/old"))
         withClue("the start: uat serves 1 as old") { nameOnUat(id) shouldBe "$root/old@1" }
         val before = indexRowOnUat(id)
-        fixtures.pipelineNextAs(portDev, id, "$root/new", fixtures.calculator("2026-06-12"))
+        fixtures.pipelineNextAs(checkNotNull(dev), portDev, id, "$root/new", fixtures.calculator("2026-06-12"))
 
         val pressed = press(pipelines = listOf("$root/new"))
 
@@ -1516,7 +1516,7 @@ class PromotionTreeWalkE2eTest {
         val other = otherHoldsNew(root)
         val ours = fixtures.pipeline(portDev, devJdbc, "$root/old", fixtures.calculator("2026-06-21"))
         press(pipelines = listOf("$root/old"))
-        fixtures.pipelineNextAs(portDev, ours, "$root/new", fixtures.calculator("2026-06-22"))
+        fixtures.pipelineNextAs(checkNotNull(dev), portDev, ours, "$root/new", fixtures.calculator("2026-06-22"))
         val otherBefore = indexRowOnUat(other) + pipelineHashes(uatJdbc, other)
         val oursBefore = indexRowOnUat(ours)
 
@@ -1540,10 +1540,10 @@ class PromotionTreeWalkE2eTest {
         }
     }
 
-    /** A26's pipeline on dev: released as `<root>/old` at 1 and renamed `<root>/new` at 2 through dev's real routes; its id. */
+    /** A26's pipeline on dev: released as `<root>/old` at 1 and renamed `<root>/new` at 2 (the rename seeded, #1158); its id. */
     private fun oldThenNew(root: String): String {
         val id = fixtures.pipeline(portDev, devJdbc, "$root/old", fixtures.calculator("2026-06-01"))
-        fixtures.pipelineNextAs(portDev, id, "$root/new", fixtures.calculator("2026-06-02"))
+        fixtures.pipelineNextAs(checkNotNull(dev), portDev, id, "$root/new", fixtures.calculator("2026-06-02"))
         return id
     }
 
@@ -1554,7 +1554,7 @@ class PromotionTreeWalkE2eTest {
     private fun otherHoldsNew(root: String): String {
         val other = fixtures.pipeline(portDev, devJdbc, "$root/new", fixtures.calculator("2026-06-05"))
         press(pipelines = listOf("$root/new"))
-        fixtures.pipelineNextAs(portDev, other, "$root/elsewhere", fixtures.calculator("2026-06-06"))
+        fixtures.pipelineNextAs(checkNotNull(dev), portDev, other, "$root/elsewhere", fixtures.calculator("2026-06-06"))
         withClue("the start: uat knows the other pipeline as new") { nameOnUat(other) shouldBe "$root/new@1" }
         return other
     }
@@ -1693,7 +1693,7 @@ class PromotionTreeWalkE2eTest {
     fun `A26 - a history renamed back - the pipeline at 3 as old, the parent re-pinned - pipeline then parent, it lands and runs on uat`() {
         val root = "test/w523/a26b"
         val (child, parent) = knownAsOld(root)
-        fixtures.pipelineNextAs(portDev, child, "$root/old", fixtures.calculator("2026-06-03"))
+        fixtures.pipelineNextAs(checkNotNull(dev), portDev, child, "$root/old", fixtures.calculator("2026-06-03"))
         fixtures.pipelineNext(portDev, devJdbc, "$root/parent", listOf(fixtures.runs("$root/old", 3)))
         chain.discardOn(portDev, devJdbc, "$root/parent", 1)
 
@@ -1748,7 +1748,7 @@ class PromotionTreeWalkE2eTest {
     private fun knownAsOld(root: String): Pair<String, String> {
         val child = fixtures.pipeline(portDev, devJdbc, "$root/old", fixtures.calculator("2026-06-01"))
         press(pipelines = listOf("$root/old"))
-        fixtures.pipelineNextAs(portDev, child, "$root/new", fixtures.calculator(KNOWN_AS_NEW_SEED))
+        fixtures.pipelineNextAs(checkNotNull(dev), portDev, child, "$root/new", fixtures.calculator(KNOWN_AS_NEW_SEED))
         val parent = fixtures.pipeline(portDev, devJdbc, "$root/parent", listOf(fixtures.runs("$root/new", 2)))
         withClue("the start: uat serves 1 as old") { nameOnUat(child) shouldBe "$root/old@1" }
         return child to parent
@@ -1823,7 +1823,7 @@ class PromotionTreeWalkE2eTest {
         val root = "test/w523/a26np"
         val child = fixtures.pipeline(portDev, devJdbc, "$root/old", fixtures.calculator("2026-06-01"))
         fixtures.pipelineNext(portDev, devJdbc, "$root/old", fixtures.calculator("2026-06-02"))
-        fixtures.pipelineNextAs(portDev, child, "$root/new", fixtures.calculator("2026-06-03"))
+        fixtures.pipelineNextAs(checkNotNull(dev), portDev, child, "$root/new", fixtures.calculator("2026-06-03"))
         fixtures.pipeline(portDev, devJdbc, "$root/dep", listOf(fixtures.runs("$root/new", 2)))
         val empty = refusedBefore(pipelines = listOf("$root/dep"))
         seedPointerlessOnUat(child, "$root/old", 1)
@@ -1955,7 +1955,7 @@ class PromotionTreeWalkE2eTest {
     private fun formerNameHistory(root: String): Pair<String, String> {
         val child = fixtures.pipeline(portDev, devJdbc, "$root/old", fixtures.calculator("2026-06-07"))
         val dependent = fixtures.pipeline(portDev, devJdbc, "$root/dep", listOf(fixtures.runs("$root/old", 1)))
-        fixtures.pipelineNextAs(portDev, child, "$root/new", fixtures.calculator("2026-06-08"))
+        fixtures.pipelineNextAs(checkNotNull(dev), portDev, child, "$root/new", fixtures.calculator("2026-06-08"))
         fixtures.pipelineNext(portDev, devJdbc, "$root/dep", listOf(fixtures.runs("$root/new", 2)))
         return child to dependent
     }
@@ -2794,7 +2794,7 @@ class PromotionTreeWalkE2eTest {
     private fun group(case: String): Group = groupOn(names7(case))
 
     /**
-     * R7.4's history on dev through its real routes: B released as `old` at 1 and renamed `new` at 2, A1 calling `new` at
+     * R7.4's history on dev through its real routes, B's rename seeded (#1158): B released as `old` at 1 and renamed `new` at 2, A1 calling `new` at
      * 1, B3 (still `new`) calling A1 plus [lastExtra]. The two ids (A's, B's) as [Group.a] and [Group.b].
      */
     private fun renamedGroup(
@@ -2802,9 +2802,9 @@ class PromotionTreeWalkE2eTest {
         lastExtra: List<Map<String, Any?>> = emptyList(),
     ): Group {
         val b = fixtures.pipeline(portDev, devJdbc, "$root/old", fixtures.calculator("2026-07-31"))
-        fixtures.pipelineNextAs(portDev, b, "$root/new", fixtures.calculator("2026-07-30"))
+        fixtures.pipelineNextAs(checkNotNull(dev), portDev, b, "$root/new", fixtures.calculator("2026-07-30"))
         val a = fixtures.pipeline(portDev, devJdbc, "$root/a", listOf(fixtures.runs("$root/new", 1)))
-        fixtures.pipelineNextAs(portDev, b, "$root/new", listOf(fixtures.runs("$root/a", 1)) + lastExtra)
+        fixtures.pipelineNextAs(checkNotNull(dev), portDev, b, "$root/new", listOf(fixtures.runs("$root/a", 1)) + lastExtra)
         return Group(a, b)
     }
 

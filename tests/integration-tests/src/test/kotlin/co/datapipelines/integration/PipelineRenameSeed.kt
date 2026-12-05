@@ -89,6 +89,17 @@ internal object PipelineRenameSeed {
         releaseDraft(context, workspaceId, pipelineId, actor)
     }
 
+    /** The pipeline's registry name — the name every route now requires a body to bear. */
+    fun registryName(
+        context: ApplicationContext,
+        workspaceId: UUID,
+        pipelineId: UUID,
+    ): String {
+        val record =
+            checkNotNull(call(context.getBean("pipelineRepository"), "findById", workspaceId, pipelineId)) { "no pipeline $pipelineId" }
+        return record.read("getName") as String
+    }
+
     private class DraftSnapshot(
         val version: Int,
         val bodyJson: String,

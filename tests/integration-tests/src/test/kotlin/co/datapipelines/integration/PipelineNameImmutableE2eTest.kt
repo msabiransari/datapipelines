@@ -153,7 +153,11 @@ class PipelineNameImmutableE2eTest {
     ): Response {
         val request = given().port(port).asSession(SESSION).header("If-Match", hash)
         if (plan != null) request.contentType(ContentType.JSON).body(mapper.writeValueAsString(plan))
-        return request.post("/api/v1/pipelines/$id/release").then().extract().response()
+        return request
+            .post("/api/v1/pipelines/$id/release")
+            .then()
+            .extract()
+            .response()
     }
 
     private fun get(id: String): JsonNode =
@@ -233,7 +237,8 @@ class PipelineNameImmutableE2eTest {
     private fun releaseMessage(
         stored: String,
         asked: String,
-    ) = "A pipeline is never renamed: this one is '$stored', its draft names '$asked'. Save the draft under the name '$stored', then release."
+    ) =
+        "A pipeline is never renamed: this one is '$stored', its draft names '$asked'. Save the draft under the name '$stored', then release."
 
     private fun seedName(
         id: String,
@@ -315,14 +320,22 @@ class PipelineNameImmutableE2eTest {
         (seeded != created) shouldBe true
         val before = committed()
 
-        val plan = mapOf("tree_hash" to treeHash(listOf(Snap(stored, id, seeded)), emptyList()), "include_dependencies" to emptyList<String>())
+        val plan =
+            mapOf(
+                "tree_hash" to treeHash(listOf(Snap(stored, id, seeded)), emptyList()),
+                "include_dependencies" to emptyList<String>(),
+            )
         assertRenameRefused(release(id, seeded, plan), asked, releaseMessage(stored, asked))
         committed() shouldBe before
 
         val repaired = put(id, seeded, body(stored, description = "Repaired"))
         withClue("repair: ${repaired.asString()}") { repaired.statusCode shouldBe HTTP_OK }
         val hash = repaired.jsonPath().getString("data.body_hash")
-        val newPlan = mapOf("tree_hash" to treeHash(listOf(Snap(stored, id, hash)), emptyList()), "include_dependencies" to emptyList<String>())
+        val newPlan =
+            mapOf(
+                "tree_hash" to treeHash(listOf(Snap(stored, id, hash)), emptyList()),
+                "include_dependencies" to emptyList<String>(),
+            )
         val released = release(id, hash, newPlan)
         withClue("release: ${released.asString()}") { released.statusCode shouldBe HTTP_OK }
         registryName(id) shouldBe stored

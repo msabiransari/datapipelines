@@ -1424,7 +1424,11 @@ class PipelineRepositoryIntegrationTest {
 
     /** What a refused write must leave as it was: the registry row, the draft and every version row. */
     private fun pipelineState(id: UUID) =
-        Triple(repository.findById(WORKSPACE_ID, id), repository.findDraftDetail(WORKSPACE_ID, id), repository.listVersions(WORKSPACE_ID, id))
+        Triple(
+            repository.findById(WORKSPACE_ID, id),
+            repository.findDraftDetail(WORKSPACE_ID, id),
+            repository.listVersions(WORKSPACE_ID, id),
+        )
 
     @Test
     fun `1158 case 1 - a draft write naming a free other name is refused as immutable, before the hash, and nothing moves`() {
@@ -1466,7 +1470,16 @@ class PipelineRepositoryIntegrationTest {
         val (record, v1, v1Detail) = createdPipeline()
         val edited = v1.copy(displayName = "Another display name", description = "Another description")
 
-        val written = service.write(WORKSPACE_ID, record.id, edited, serializer.write(edited), v1Detail.bodyHash, owner, WriteSurface.SESSION)
+        val written =
+            service.write(
+                WORKSPACE_ID,
+                record.id,
+                edited,
+                serializer.write(edited),
+                v1Detail.bodyHash,
+                owner,
+                WriteSurface.SESSION,
+            )
 
         written.version.status shouldBe PipelineVersionStatus.DRAFT
         val stored = checkNotNull(repository.findVersionBody(WORKSPACE_ID, record.id, written.version.version))

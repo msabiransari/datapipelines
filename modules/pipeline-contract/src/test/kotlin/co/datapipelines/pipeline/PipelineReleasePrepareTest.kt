@@ -278,6 +278,7 @@ class PipelineReleasePrepareTest {
         released.warnings shouldBe emptyList()
         released.callerOutput shouldBe ReleaseCallerOutput.NOT_OBSERVED
     }
+
     @Test
     fun `1158 case 4e - flip refuses when the stored name changed after the preparation, the hash comparison first`() {
         stubDraft(plainBody)

@@ -11,6 +11,7 @@ import io.restassured.RestAssured.given
 import io.restassured.http.ContentType
 import io.restassured.response.Response
 import org.springframework.boot.builder.SpringApplicationBuilder
+import org.springframework.context.ApplicationContext
 import org.springframework.context.ApplicationContextInitializer
 import org.springframework.context.ConfigurableApplicationContext
 import java.net.URI
@@ -172,27 +173,43 @@ internal class PromotionTreeWalkFixtures(
     ) = chain.bumpAndReleaseOn(port, jdbc, name, nodes)
 
     /**
-     * The next release of the pipeline [id] written under the name [asName] with [nodes]: the rename at release this base
-     * still makes (a draft whose body carries another name, then released).
+     * The next release of the pipeline [id] on the deployment [context] (serving [port]) written under the name [asName]
+     * with [nodes]: the draft's content through the route under the pipeline's stored name, then — when [asName] is
+     * another name — the rename at release a history made before #1158, as a REPOSITORY FIXTURE
+     * ([PipelineRenameSeed]: the draft's name rewritten, then released, through that deployment's own repository), since
+     * no route renames a pipeline any more. Under the stored name it is released through the route.
      */
     fun pipelineNextAs(
+        context: ApplicationContext,
         port: Int,
         id: String,
         asName: String,
         nodes: List<Map<String, Any?>>,
     ) {
+        val pipelineId = UUID.fromString(id)
+        val stored = PipelineRenameSeed.registryName(context, PromotionChainFixtures.WORKSPACE_ID, pipelineId)
         val hash = get(port, "/api/v1/pipelines/$id").ok("read $id").jsonPath().getString("data.body_hash")
         val body =
             mapper.writeValueAsString(
                 mapOf(
                     "schema_version" to 1,
-                    "name" to asName,
+                    "name" to stored,
                     "display_name" to asName,
                     "description" to "Promotion tree E2E, ${UUID.randomUUID()}",
                     "nodes" to nodes,
                 ),
             )
-        put(port, "/api/v1/pipelines/$id", body, hash).ok("draft of $id as $asName")
+        put(port, "/api/v1/pipelines/$id", body, hash).ok("draft of $id")
+        if (asName != stored) {
+            PipelineRenameSeed.renameAndRelease(
+                context,
+                PromotionChainFixtures.WORKSPACE_ID,
+                pipelineId,
+                asName,
+                UUID.fromString(ADMIN_USER_ID),
+            )
+            return
+        }
         val draftHash = get(port, "/api/v1/pipelines/$id").ok("read draft $id").jsonPath().getString("data.body_hash")
         post(port, "/api/v1/pipelines/$id/release", "", draftHash).ok("release $id as $asName")
     }

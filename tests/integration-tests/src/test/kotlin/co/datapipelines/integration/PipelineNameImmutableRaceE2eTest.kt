@@ -86,9 +86,18 @@ class PipelineNameImmutableRaceE2eTest {
         body: String,
         hash: String? = null,
     ): Response {
-        val request = given().port(port).asSession(SESSION).contentType(ContentType.JSON).body(body)
+        val request =
+            given()
+                .port(port)
+                .asSession(SESSION)
+                .contentType(ContentType.JSON)
+                .body(body)
         if (hash != null) request.header("If-Match", hash)
-        return request.post(path).then().extract().response()
+        return request
+            .post(path)
+            .then()
+            .extract()
+            .response()
     }
 
     /**
@@ -136,9 +145,18 @@ class PipelineNameImmutableRaceE2eTest {
             }
         }
 
-        val release = given().port(port).asSession(SESSION).header("If-Match", draftHash).post("/api/v1/pipelines/$id/release")
+        val release =
+            given()
+                .port(port)
+                .asSession(SESSION)
+                .header("If-Match", draftHash)
+                .post("/api/v1/pipelines/$id/release")
         withClue("the import ran inside the gap: ${importAnswer.get()?.asString()}") { importAnswer.get()?.statusCode shouldBe HTTP_OK }
-        val observed = rows("SELECT p.name, p.current_version, v.version, v.status FROM pipelines p JOIN pipeline_versions v ON v.pipeline_id = p.id WHERE p.id = ?::uuid ORDER BY v.version", id)
+        val observed =
+            rows(
+                "SELECT p.name, p.current_version, v.version, v.status FROM pipelines p JOIN pipeline_versions v ON v.pipeline_id = p.id WHERE p.id = ?::uuid ORDER BY v.version",
+                id,
+            )
         withClue("the release: ${release.asString()}; stored after it: $observed") { release.statusCode shouldBe HTTP_BAD_REQUEST }
         val error = mapper.readTree(release.asString())["error"]
         val failures = error["details"]["failures"]
@@ -158,7 +176,11 @@ class PipelineNameImmutableRaceE2eTest {
 
             // What the import committed stays; what the release would have flipped did not move.
             rows("SELECT name, current_version FROM pipelines WHERE id = ?::uuid", id) shouldBe listOf("$imported | 2")
-            rows("SELECT version, status, body_hash = ? FROM pipeline_versions WHERE pipeline_id = ?::uuid ORDER BY version", draftHash, id) shouldBe
+            rows(
+                "SELECT version, status, body_hash = ? FROM pipeline_versions WHERE pipeline_id = ?::uuid ORDER BY version",
+                draftHash,
+                id,
+            ) shouldBe
                 listOf("1 | DRAFT | t", "2 | RELEASED | f")
             rows(
                 "SELECT count(*) FROM audit_log WHERE event = 'pipeline.version.released' AND details_json::text LIKE ?",

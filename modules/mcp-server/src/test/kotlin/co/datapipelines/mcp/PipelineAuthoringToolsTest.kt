@@ -303,6 +303,7 @@ class PipelineAuthoringToolsTest {
             }
         error.code shouldBe PipelineErrorCodes.Execution.NOT_FOUND
     }
+
     @Test
     fun `1158 case 5b - pipelines_update with a body that names another name is refused as immutable by the real draft write`() {
         // The REAL draft service (McpFixtures' default), not this class's mocked one: a stubbed refusal would prove the

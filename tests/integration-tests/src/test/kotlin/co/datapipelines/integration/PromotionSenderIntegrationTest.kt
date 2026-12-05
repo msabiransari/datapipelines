@@ -957,8 +957,7 @@ class PromotionSenderIntegrationTest {
         val path = "/s879/v1/a26b"
         val id = renamedHistory(root)
         val api = publishApi(path, "GET", "$root/new", 2)
-        updatePipelineDraft(id, "$root/old", "Sender fixture, draft 3")
-        releasePipeline(id)
+        releaseRenamed(id, "$root/old", "Sender fixture, draft 3")
         releaseApiDraft(api, "$root/old", 3, "re-pinned to old at 3")
         discardApiVersion(api, 1)
         stub.answer(inventory(rows = listOf(knownAs(id, "$root/old", 1)), level = API_LEVEL))
@@ -1011,8 +1010,7 @@ class PromotionSenderIntegrationTest {
         releasePipeline(id)
         updatePipelineDraft(id, "$root/old")
         releasePipeline(id)
-        updatePipelineDraft(id, "$root/new", "Sender fixture, draft 3")
-        releasePipeline(id)
+        releaseRenamed(id, "$root/new", "Sender fixture, draft 3")
         publishApi(path, "GET", "$root/new", 2)
         stub.answer(inventory(level = API_LEVEL))
         val empty = refusedBefore(ADMIN, "endpoint" to path, state = "an empty target")
@@ -1144,13 +1142,36 @@ class PromotionSenderIntegrationTest {
         }
     }
 
-    /** The pipeline `<root>/old` released at 1 and renamed `<root>/new` at 2 through the routes, ONE id; that id. */
+    /** The pipeline `<root>/old` released at 1 and renamed `<root>/new` at 2 (the rename seeded: [releaseRenamed]), ONE id; that id. */
     private fun renamedHistory(root: String): String {
         val id = createPipeline("$root/old", calculatorNodes())
         releasePipeline(id)
-        updatePipelineDraft(id, "$root/new")
-        releasePipeline(id)
+        releaseRenamed(id, "$root/new")
         return id
+    }
+
+    /**
+     * The next release of the pipeline [id] under the name [name] — the rename at release a history made before #1158.
+     * REPOSITORY FIXTURE: the draft's content through the route under the pipeline's stored name, then the draft's name
+     * (and display name) rewritten and the draft released through the source deployment's own repository
+     * ([PipelineRenameSeed]), since no route renames a pipeline any more.
+     */
+    private fun releaseRenamed(
+        id: String,
+        name: String,
+        description: String = "Sender fixture, draft 2",
+    ) {
+        val context = checkNotNull(source)
+        val pipelineId = UUID.fromString(id)
+        updatePipelineDraft(id, PipelineRenameSeed.registryName(context, PromotionChainFixtures.WORKSPACE_ID, pipelineId), description)
+        PipelineRenameSeed.renameAndRelease(
+            context,
+            PromotionChainFixtures.WORKSPACE_ID,
+            pipelineId,
+            name,
+            UUID.fromString(OWNER.id),
+            displayName = name,
+        )
     }
 
     /**
@@ -1164,8 +1185,7 @@ class PromotionSenderIntegrationTest {
         val id = createPipeline("$root/old", calculatorNodes())
         releasePipeline(id)
         val api = publishApi(path, "GET", "$root/old", 1)
-        updatePipelineDraft(id, "$root/new")
-        releasePipeline(id)
+        releaseRenamed(id, "$root/new")
         releaseApiDraft(api, "$root/new", 2, "after the rename")
         return id
     }
@@ -2081,7 +2101,7 @@ class PromotionSenderIntegrationTest {
             .also { withClue("release $id: ${it.body().asString()}") { it.statusCode() shouldBe HTTP_OK } }
     }
 
-    /** A draft of the released pipeline [id] named [name] (another name renames it), through the route, with [description]. */
+    /** A draft of the released pipeline [id] named [name] (its stored name: no route renames since #1158), through the route, with [description]. */
     private fun updatePipelineDraft(
         id: String,
         name: String,

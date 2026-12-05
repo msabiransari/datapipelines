@@ -2075,13 +2075,20 @@ class PromotionTwoDeploymentE2eTest {
         return devJdbc.scalar("SELECT id::text FROM pipelines WHERE name = '$name'")
     }
 
-    /** The next release of the pipeline [id] on dev under the name [asName], answering [value]; a draft only unless [release]. */
+    /**
+     * The next release of the pipeline [id] on dev under the name [asName], answering [value]; a draft only unless
+     * [release]. The draft's content goes through the route under the pipeline's stored name; when [asName] is another
+     * name — the rename at release a history made before #1158 — the draft's name is rewritten and released as a
+     * REPOSITORY FIXTURE through dev's own repository ([PipelineRenameSeed]), since no route renames a pipeline any more.
+     */
     private fun releaseValueAs(
         id: String,
         asName: String,
         value: Int,
         release: Boolean = true,
     ) {
+        val pipelineId = UUID.fromString(id)
+        val stored = PipelineRenameSeed.registryName(checkNotNull(dev), UUID.fromString(WORKSPACE_ID_TEXT), pipelineId)
         val hash =
             given()
                 .port(portDev)
@@ -2093,7 +2100,7 @@ class PromotionTwoDeploymentE2eTest {
             mapper.writeValueAsString(
                 mapOf(
                     "schema_version" to 1,
-                    "name" to asName,
+                    "name" to stored,
                     "display_name" to asName,
                     "description" to "Promotion E2E, A26, ${UUID.randomUUID()}",
                     "nodes" to listOf(valueNode(value)),
@@ -2108,6 +2115,15 @@ class PromotionTwoDeploymentE2eTest {
             .put("/api/v1/pipelines/$id")
             .then()
             .statusCode(200)
+        val actor = UUID.fromString(ADMIN_USER_ID)
+        if (asName != stored && !release) {
+            PipelineRenameSeed.renameDraft(checkNotNull(dev), UUID.fromString(WORKSPACE_ID_TEXT), pipelineId, asName, actor)
+            return
+        }
+        if (asName != stored) {
+            PipelineRenameSeed.renameAndRelease(checkNotNull(dev), UUID.fromString(WORKSPACE_ID_TEXT), pipelineId, asName, actor)
+            return
+        }
         if (!release) return
         val draftHash =
             given()
