@@ -49,10 +49,13 @@ let keepTmp = false; // a red round leaves its relay logs in TMP for diagnosis
 // which killed run 2 five times with EADDRINUSE at relay startup. The suite now runs far
 // more rounds than there are safe ports below 10240, so the counter WRAPS — and the
 // matrix's slow rounds (observation, probe, TLS) outlive a whole wrap window, so a slot is
-// LEASED for its holder's lifetime: a wrapped counter skips seqs still held by in-flight
-// rounds, and two live rounds can never be handed the same slot. The extra band is for
-// rounds that spawn a fixture of their own — round() never allocates from it; fixture
-// ports lease a slot the same way (tests that run their rounds serially may allocate raw).
+// LEASED: a wrapped counter skips seqs still leased, and two live rounds can never be handed
+// the same slot. The lease lasts until its holder's children are gone AND its ports can be
+// bound again (a grandchild the check stopped without waiting may still hold one), not until
+// its round returns (#1150); a slot whose port never frees stays leased for the rest of the
+// run, and no allocation, leased or raw, is given it. The extra band is for rounds that spawn
+// a fixture of their own — round() never allocates from it; fixture ports lease a slot the
+// same way (tests that run their rounds serially may take a raw port from nextSeq()).
 const RELAY_PORT_BASE = 10101;
 const EXTRA_PORT_BASE = 10141;
 const STANDIN_PORT_BASE = 10181;
@@ -1176,12 +1179,35 @@ function killChild(child) {
   return new Promise((resolve) => child.once("exit", resolve));
 }
 
-// The end of a slot's life. This is the ONE place a slot leaves slotsHeld.
+// The end of a slot's life, and the ONE place a slot leaves slotsHeld: every child is killed and
+// its exit awaited, then every port is probed until it can be bound (a grandchild the check
+// stopped without waiting may still hold one), and only then is the slot free. A port still taken
+// when the wait runs out keeps its slot leased for the rest of the run: no allocation is given it.
 const SLOT_RELEASE_WAIT_MS = 5000;
 const SLOT_RELEASE_PROBE_MS = 10;
+// The rounds' releases (never a guard test's): how many, how many found a port taken and probed
+// again, and the longest time from the last child's exit to the probe that found the last port free.
+const slotStats = { releases: 0, waited: 0, longestMs: 0 };
 async function releaseSlot(seq, { children = [], ports = [], waitMs = SLOT_RELEASE_WAIT_MS } = {}) {
+  await Promise.all(children.map(killChild));
+  const started = Date.now();
+  let waited = false;
+  for (const port of ports) {
+    while (!(await portFree(port))) {
+      const ms = Date.now() - started;
+      if (ms >= waitMs) {
+        throw new Error(`port ${port} could not be bound ${ms} ms after its holder was stopped - slot ${seq} stays leased`);
+      }
+      waited = true;
+      await delay(SLOT_RELEASE_PROBE_MS);
+    }
+  }
+  if (!slotGuardRunning) {
+    slotStats.releases++;
+    if (waited) slotStats.waited++;
+    slotStats.longestMs = Math.max(slotStats.longestMs, Date.now() - started);
+  }
   slotsHeld.delete(seq);
-  for (const child of children) await killChild(child);
 }
 
 // One owner for a block's slots: leased here and handed back here, whatever the body does. The
@@ -1189,12 +1215,30 @@ async function releaseSlot(seq, { children = [], ports = [], waitMs = SLOT_RELEA
 // before it uses it, and each child the moment it has one.
 async function withSlots(n, body, { waitMs = SLOT_RELEASE_WAIT_MS } = {}) {
   const leases = [];
+  let outcome;
   try {
     for (let i = 0; i < n; i++) leases.push({ seq: acquireSeq(), children: [], ports: [] });
-    return await body(...leases);
-  } finally {
-    for (const lease of leases) await releaseSlot(lease.seq, { ...lease, waitMs });
+    outcome = { value: await body(...leases) };
+  } catch (e) {
+    outcome = { failure: e };
   }
+  // every lease is settled before anything is reported: one slot's failure never strands another
+  const settled = await Promise.allSettled(leases.map((lease) => releaseSlot(lease.seq, { ...lease, waitMs })));
+  const cleanup = settled.filter((r) => r.status === "rejected").map((r) => r.reason.message);
+  if (outcome.failure !== undefined) {
+    // the block's own failure is the one reported; the cleanup's failures are added to it
+    if (!cleanup.length) throw outcome.failure;
+    if (outcome.failure instanceof Error) {
+      outcome.failure.message += `\n(and at cleanup: ${cleanup.join("; ")})`;
+      throw outcome.failure;
+    }
+    throw new Error(`${String(outcome.failure)}\n(and at cleanup: ${cleanup.join("; ")})`);
+  }
+  // a block that returned is judged on its ports: a lease that named none was handed back without
+  // the wait, so the block forgot to name the port it used (a block that failed may have had none yet)
+  const unnamed = leases.filter((lease) => lease.ports.length === 0).map((lease) => `slot ${lease.seq} was leased and no port was named for it`);
+  if (cleanup.length || unnamed.length) throw new Error([...cleanup, ...unnamed].join("; "));
+  return outcome.value;
 }
 
 function spawnRelay(source, env, logFile, name, startMs = 15000) {
@@ -1202,12 +1246,19 @@ function spawnRelay(source, env, logFile, name, startMs = 15000) {
     const child = spawn(process.execPath, [source], { env: { ...process.env, ...env }, stdio: ["ignore", "pipe", "pipe"] });
     let out = "";
     let err = "";
-    const timer = setTimeout(() => reject(new Error(`${name}: the relay did not start within ${startMs / 1000} s\n${err || tail(out)}`)), startMs);
+    // The start deadline is terminal: the relay is stopped and the start fails from 'exit' below,
+    // never while its child lives (a caller with no handle could not stop it); readiness that
+    // arrives after the deadline settles nothing.
+    let startFailure = null;
+    const timer = setTimeout(() => {
+      startFailure = new Error(`${name}: the relay did not start within ${startMs / 1000} s\n${err || tail(out)}`);
+      child.kill("SIGKILL");
+    }, startMs);
     child.stdout.on("data", (d) => {
       const s = d.toString();
       out += s;
       fs.appendFileSync(logFile, s);
-      if (s.includes("listening on")) {
+      if (s.includes("listening on") && !startFailure) {
         clearTimeout(timer);
         resolve({ child, out: () => out + err });
       }
@@ -1217,7 +1268,7 @@ function spawnRelay(source, env, logFile, name, startMs = 15000) {
     });
     child.once("exit", (code) => {
       clearTimeout(timer);
-      reject(new Error(`${name}: the relay exited with code ${code} during startup\n${tail(err || out)}`));
+      reject(startFailure || new Error(`${name}: the relay exited with code ${code} during startup\n${tail(err || out)}`));
     });
   });
 }
@@ -1381,7 +1432,19 @@ async function pool(rounds, width) {
   }
 }
 
-after("remove the scratch directory", () => {
+// node:test takes the hook's FUNCTION first: a hook given a name in that place is accepted and
+// never runs (Node v24.21.0), which is how no run removed its scratch directory before #1150.
+after(() => {
+  // the rounds' slot releases, on one stderr line, only when asked for
+  if (!process.env.RELAY_CHECK_SLOT_STATS) return;
+  console.error(
+    `dashboard-relay-check self-test: slot releases ${slotStats.releases}, waited for a port ${slotStats.waited}, `
+      + `longest wait ${slotStats.longestMs} ms (one probe every ${SLOT_RELEASE_PROBE_MS} ms)`,
+  );
+});
+
+after(() => {
+  // remove the scratch directory
   if (keepTmp) {
     console.error(`dashboard-relay-check self-test: keeping the scratch directory for diagnosis: ${TMP}`);
     return;
@@ -3556,8 +3619,8 @@ test("TLS: the full profile verifies the relay's own TLS handshake upstream", { 
   //    observation record shows the refused handshake. This round is green on both the old and
   //    the new checker — it proves the fixture, not the checker.
   {
-    const fixPort = EXTRA_PORT_BASE + (portSeq++ % PORT_SLOTS);
-    const drivePort = RELAY_PORT_BASE + (portSeq++ % PORT_SLOTS);
+    const fixPort = EXTRA_PORT_BASE + nextSeq();
+    const drivePort = RELAY_PORT_BASE + nextSeq();
     await assertPortFree(fixPort, "fixture stand-in");
     await assertPortFree(drivePort, "drive relay");
     const driveObs = makeObsDir("tls-direct");
@@ -4369,7 +4432,7 @@ test("R9.connect-timer: the --expect-pending-connect probe measures the ceiling 
   // released), never from browser wall time.
   const probeSchedule = [{ case: "R9.connect-timer" }];
   const fixPort = async () => {
-    const p = EXTRA_PORT_BASE + (portSeq++ % PORT_SLOTS);
+    const p = EXTRA_PORT_BASE + nextSeq();
     await assertPortFree(p, "pending fixture");
     return p;
   };
@@ -4527,7 +4590,7 @@ test("R9.connect-timer: the --expect-pending-connect probe measures the ceiling 
   //    must refuse to measure — naming the fix, not blaming the deadline.
   {
     const p = await fixPort();
-    const ansPort = EXTRA_PORT_BASE + (portSeq++ % PORT_SLOTS);
+    const ansPort = EXTRA_PORT_BASE + nextSeq();
     await assertPortFree(ansPort, "answering stand-in");
     const standIn = spawn(process.execPath, [STAND_IN, "--port", String(ansPort), "--control-port", "0"], { stdio: ["ignore", "pipe", "pipe"] });
     try {
@@ -4563,7 +4626,7 @@ test("R9.connect-timer: the --expect-pending-connect probe measures the ceiling 
 // hidden the guard's state entirely. Each guard leases its own pending-fixture port through
 // the module-level helper below (tests in one file run serially, so portSeq cannot race).
 const probeGuardPort = async () => {
-  const p = EXTRA_PORT_BASE + (portSeq++ % PORT_SLOTS);
+  const p = EXTRA_PORT_BASE + nextSeq();
   await assertPortFree(p, "pending fixture");
   return p;
 };
