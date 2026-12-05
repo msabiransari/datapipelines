@@ -112,7 +112,7 @@ class DashboardEndUserDiagnosticsE2eTest {
         println("C2-FLOOR-EMPTY-SET $outside")
         withClue("outside the allowance: $outside") {
             outside shouldContain "database execution_events $STARTED of $floor"
-            outside shouldContain "parameters_json of executions outside the family: [$floor]"
+            outside shouldContain "$OUTSIDE_ELIGIBLE[$floor]"
         }
     }
 
@@ -154,8 +154,11 @@ class DashboardEndUserDiagnosticsE2eTest {
 
     @Test
     @Order(5)
-    fun `a child of a run that received the id reports bounded too, even when the parent did not pass the id on`() {
-        val run = refresh(PARENT_NO_PASS_BOARD, "nopass-${UUID.randomUUID()}")
+    fun `a child of a run that received the id reports bounded too, even when the parent did not pass the id on`(
+        output: CapturedOutput,
+    ) {
+        val start = output.length
+        val run = refresh(PARENT_NO_PASS_BOARD, NOPASS_MARKER)
         withClue(run.raw.take(EXCERPT)) { run.raw shouldContain "source_failed" }
         val family = familyOf(run.refreshId)
         family.size shouldBe 2
@@ -167,6 +170,18 @@ class DashboardEndUserDiagnosticsE2eTest {
             error.length shouldBeGreaterThan 2
             error.contains(PLAIN_DRIVER_TEXT) shouldBe false
         }
+        // The mixed family (#1124 r4, Q2): the root received the id, its child did not; the whole family is swept with
+        // the root alone eligible.
+        awaitTerminal(family)
+        val root = family.single { parentOf(it) == null }
+        awaitStartEvent(child)
+        withClue("the child $child did not receive the id") {
+            parametersTextOf(child).contains(NOPASS_MARKER) shouldBe false
+            startedParametersOf(child).has(END_USER_ID) shouldBe false
+        }
+        val eligible = eligibleOf(NOPASS_MARKER, listOf(root))
+        assertKeptOnlyInParameters(NOPASS_MARKER, run, family, eligible, output, start)
+        childStoresControl(NOPASS_MARKER, run, family, eligible, output, start, child)
     }
 
     @Test
@@ -291,7 +306,11 @@ class DashboardEndUserDiagnosticsE2eTest {
         val exchange = exchangeLeaks(marker, run.config, run.refresh)
         wrong += exchange.places
         if (exchange.blocks != exchange.frames) wrong += "the dashboard's stream: ${exchange.blocks} blocks, ${exchange.frames} frames"
-        family.forEach { id -> wrong += readLeaks(marker, id, allowed) }
+        family.forEach { id ->
+            val read = readLeaks(marker, id, allowed)
+            wrong += read.places
+            wrong += presenceGaps(id, read)
+        }
         if (database.tables == 0) wrong += "no table of the metadata database was read"
         if (cache.keys == 0) wrong += "the cache store held no key"
         afterReads()
@@ -405,6 +424,91 @@ class DashboardEndUserDiagnosticsE2eTest {
         )
     }
 
+    /**
+     * The control on the mixed family's own stores (#1124 r4, Q2): the marker written under `end_user_id` into the
+     * child's `parameters_json`, the `parameters` of its stored `execution_started` row and the `payload.parameters` of
+     * that element of its replay list. With the root alone eligible, ONE sweep must report exactly six places, nothing
+     * of the root: the child's `parameters_json` (H1), its row read (H2), its stored start event (H3), its events read
+     * as JSON (H4), its replay list (H5) and its events read as a stream (H6). The three values are put back and the
+     * sweep is empty again. Both lists are judged by one assertion.
+     */
+    private fun childStoresControl(
+        marker: String,
+        run: Run,
+        family: List<String>,
+        eligible: Set<String>,
+        output: CapturedOutput,
+        start: Int,
+        child: String,
+    ) {
+        val key = "$REPLAY_PREFIX$child"
+        val savedParameters = parametersTextOf(child)
+        val savedPayload = startedPayloadTextOf(child)
+        val list = redisList(key)
+        val index = list.indexOfFirst { mapper.readTree(it).path("eventName").asText() == STARTED }
+        withClue("$key holds no $STARTED element: $list") { (index >= 0) shouldBe true }
+        val savedElement = list[index]
+        val planted =
+            try {
+                sql(
+                    "UPDATE pipeline_executions SET parameters_json = jsonb_set(parameters_json, '{$END_USER_ID}', " +
+                        "to_jsonb('$marker'::text)) WHERE execution_id = '$child'",
+                )
+                sql(
+                    "UPDATE execution_events SET payload_json = jsonb_set(payload_json, '{parameters,$END_USER_ID}', " +
+                        "to_jsonb('$marker'::text)) WHERE execution_id = '$child' AND event_type = '$STARTED'",
+                )
+                redisSet(key, index, withEndUser(savedElement, marker))
+                withClue("the marker was written into the child's three values") {
+                    parametersOf(child)[END_USER_ID] shouldBe marker
+                    startedEndUserOf(child) shouldBe marker
+                }
+                sweep(marker, run, family, eligible, output, start)
+            } finally {
+                sql(
+                    "UPDATE pipeline_executions SET parameters_json = '${savedParameters.replace("'", "''")}'::jsonb " +
+                        "WHERE execution_id = '$child'",
+                )
+                sql(
+                    "UPDATE execution_events SET payload_json = '${savedPayload.replace("'", "''")}'::jsonb " +
+                        "WHERE execution_id = '$child' AND event_type = '$STARTED'",
+                )
+                redisSet(key, index, savedElement)
+            }
+        val putBack = sweep(marker, run, family, eligible, output, start)
+        val expected =
+            listOf(
+                "$OUTSIDE_ELIGIBLE[$child]",
+                "GET /executions/$child whole",
+                "database execution_events $STARTED of $child",
+                "GET /executions/$child/events $STARTED",
+                "cache key $key (list)",
+                "GET /executions/$child/events (stream) $STARTED",
+            )
+        val masked = { places: List<String> -> places.map { it.replace(marker, marker.take(MARKER_PREFIX)) } }
+        println("C2-CONTROL planted=${masked(planted)} putBack=${masked(putBack)}")
+        val verdict =
+            listOfNotNull(
+                "planted: ${masked(planted)}, required exactly ${masked(expected)} in any order".takeUnless {
+                    planted.sorted() == expected.sorted()
+                },
+                "put back: ${masked(putBack)}, required empty".takeUnless { putBack.isEmpty() },
+            )
+        withClue(verdict.joinToString("\n")) { verdict shouldBe emptyList<String>() }
+    }
+
+    /** One replay element with [marker] under `end_user_id` in its `payload.parameters`. */
+    private fun withEndUser(
+        element: String,
+        marker: String,
+    ): String {
+        val node = mapper.readTree(element)
+        val payload = node.path("payload") as ObjectNode
+        val parameters = payload.get("parameters") as? ObjectNode ?: payload.putObject("parameters")
+        parameters.put(END_USER_ID, marker)
+        return node.toString()
+    }
+
     /** One row of the exchange case: the made-up answers, the places required, and whether blocks must equal frames. */
     private data class ExchangeRow(
         val name: String,
@@ -429,7 +533,7 @@ class DashboardEndUserDiagnosticsE2eTest {
             if (place != PARAMETERS_COLUMN && place != EVENTS_COLUMN) wrong += "database $place: $count row(s)"
         }
         val holders = parameterHolders(marker)
-        if (!allowed.containsAll(holders)) wrong += "parameters_json of executions outside the family: ${holders - allowed}"
+        if (!allowed.containsAll(holders)) wrong += "$OUTSIDE_ELIGIBLE${holders - allowed}"
         rows(
             "SELECT execution_id::text AS e, event_type AS t, to_jsonb(ev)::text AS j FROM execution_events ev " +
                 "WHERE strpos(to_jsonb(ev)::text, '$marker') > 0",
@@ -462,26 +566,35 @@ class DashboardEndUserDiagnosticsE2eTest {
                     }
             }.map { "cache key $it" }
 
+    /** What the member's three reads of one execution found: the places, and the event names each events read held. */
+    private class MemberRead(
+        val places: List<String>,
+        val json: List<String>,
+        val stream: List<String>,
+    )
+
     /**
-     * As a member: §10.2's read beside its `data.parameters` (its delivered allowance); §10.3A's durable events as JSON,
-     * the envelope beside its events whole and each event judged by the one function; §10.3's replay as a stream.
+     * As a member: §10.2's read, beside its `data.parameters` for an [allowed] execution (its delivered allowance) and
+     * whole for any other; §10.3A's durable events as JSON, the envelope beside its events whole and each event judged
+     * by the one function; §10.3's replay as a stream.
      */
     private fun readLeaks(
         marker: String,
         id: String,
         allowed: Set<String>,
-    ): List<String> {
+    ): MemberRead {
         val wrong = mutableListOf<String>()
         val read = admin().get("/api/v1/executions/$id")
         if (read.statusCode != OK) wrong += "execution read $id: ${read.statusCode}"
-        val withoutInputs = mapper.readTree(read.asString()).also { (it.path("data") as? ObjectNode)?.remove("parameters") }
-        if (withoutInputs.toString().contains(marker)) wrong += "GET /executions/$id beside its parameters"
+        val judged = mapper.readTree(read.asString()).also { if (id in allowed) (it.path("data") as? ObjectNode)?.remove("parameters") }
+        if (judged.toString().contains(marker)) wrong += "GET /executions/$id ${if (id in allowed) "beside its parameters" else "whole"}"
         val events = admin().get("/api/v1/executions/$id/events?format=json")
         if (events.statusCode != OK) wrong += "events read $id: ${events.statusCode}"
         val page = mapper.readTree(events.asString())
         if (page.path("data").path("has_more").asBoolean()) wrong += "events read $id: more than one page"
         val owner = page.path("data").path("execution_id").asText()
-        println("C2-JSON execution=$id events=${page.path("data").path("events").map { it.path("event").asText() }}")
+        val json = page.path("data").path("events").map { it.path("event").asText() }
+        println("C2-JSON execution=$id events=$json")
         page.path("data").path("events").forEach { event ->
             if (markerOutsideAllowance(event.path("event").asText(), owner, event, "data", marker, allowed)) {
                 wrong += "GET /executions/$id/events ${event.path("event").asText()}"
@@ -489,8 +602,33 @@ class DashboardEndUserDiagnosticsE2eTest {
         }
         val envelope = page.deepCopy<JsonNode>().also { (it.path("data") as? ObjectNode)?.remove("events") }
         if (envelope.toString().contains(marker)) wrong += "GET /executions/$id/events beside its events"
-        wrong += streamLeaks(marker, id, allowed)
-        return wrong
+        val (streamPlaces, stream) = streamLeaks(marker, id, allowed)
+        wrong += streamPlaces
+        return MemberRead(wrong, json, stream)
+    }
+
+    /**
+     * V3 (#1124 r4): no reader passes because it returned nothing. Each of the four event places of [id] — its stored
+     * rows, its replay list, its events read as JSON and as a stream — holds its `execution_started` record and more
+     * than that one record; a place that does not is one entry, named by place and execution.
+     */
+    private fun presenceGaps(
+        id: String,
+        read: MemberRead,
+    ): List<String> {
+        val places =
+            linkedMapOf(
+                "stored" to
+                    rows("SELECT event_type AS t FROM execution_events WHERE execution_id = '$id' ORDER BY event_id")
+                        .map { it.getValue("t") },
+                "replay" to redisList("$REPLAY_PREFIX$id").map { mapper.readTree(it).path("eventName").asText() },
+                "json" to read.json,
+                "stream" to read.stream,
+            )
+        println("C2-PRESENCE execution=$id ${places.entries.joinToString(" ") { "${it.key}=${it.value}" }}")
+        return places
+            .filter { (_, names) -> STARTED !in names || names.size < 2 }
+            .map { (place, names) -> "presence: $place of $id holds $names" }
     }
 
     /**
@@ -505,7 +643,7 @@ class DashboardEndUserDiagnosticsE2eTest {
         marker: String,
         id: String,
         allowed: Set<String>,
-    ): List<String> {
+    ): Pair<List<String>, List<String>> {
         val bounded =
             RestAssuredConfig.config().httpClient(
                 HttpClientConfig
@@ -514,16 +652,17 @@ class DashboardEndUserDiagnosticsE2eTest {
                     .setParam("http.socket.timeout", STREAM_TIMEOUT_MS),
             )
         val response = admin().config(bounded).accept("text/event-stream").get("/api/v1/executions/$id/events")
-        if (response.statusCode != OK) return listOf("events stream $id: ${response.statusCode}")
+        if (response.statusCode != OK) return listOf("events stream $id: ${response.statusCode}") to emptyList()
         val frames = sseFrames(response.asString())
-        println("C2-STREAM execution=$id frames=${frames.size} events=${frames.map { it.path("event").asText() }}")
-        if (frames.none { it.path("event").asText() == STARTED }) return listOf("events stream $id: no $STARTED frame")
+        val events = frames.mapNotNull { it.get("event")?.asText() }
+        println("C2-STREAM execution=$id frames=${frames.size} events=$events")
+        if (STARTED !in events) return listOf("events stream $id: no $STARTED frame") to events
         return frames
             .filter { frame ->
                 val event = frame.path("event").asText()
                 val judged = if (event == STARTED && id in allowed) frame.deepCopy().apply { remove("raw") } else frame
                 markerOutsideAllowance(event, id, judged, "data", marker, allowed)
-            }.map { "GET /executions/$id/events (stream) ${it.path("event").asText()}" }
+            }.map { "GET /executions/$id/events (stream) ${it.path("event").asText()}" } to events
     }
 
     /** The non-blank blocks of an event stream, as received. */
@@ -556,6 +695,18 @@ class DashboardEndUserDiagnosticsE2eTest {
         val result = SharedE2e.redis.execInContainer("redis-cli", "LRANGE", key, "0", "-1")
         withClue(result.stderr) { result.exitCode shouldBe 0 }
         return result.stdout.lines().filter { it.isNotBlank() }
+    }
+
+    private fun redisSet(
+        key: String,
+        index: Int,
+        value: String,
+    ) {
+        val result = SharedE2e.redis.execInContainer("redis-cli", "LSET", key, index.toString(), value)
+        withClue("LSET $key $index: ${result.stdout} ${result.stderr}") {
+            result.exitCode shouldBe 0
+            result.stdout.trim() shouldBe "OK"
+        }
     }
 
     private data class DatabaseSweep(
@@ -746,6 +897,17 @@ class DashboardEndUserDiagnosticsE2eTest {
             "SELECT payload_json->'parameters'->>'$END_USER_ID' AS v FROM execution_events " +
                 "WHERE execution_id = '$executionId' AND event_type = '$STARTED'",
         ).single().getValue("v")
+
+    private fun parametersTextOf(executionId: String): String =
+        rows("SELECT parameters_json::text AS p FROM pipeline_executions WHERE execution_id = '$executionId'").single().getValue("p")
+
+    private fun startedPayloadTextOf(executionId: String): String =
+        rows("SELECT payload_json::text AS p FROM execution_events WHERE execution_id = '$executionId' AND event_type = '$STARTED'")
+            .single()
+            .getValue("p")
+
+    /** The `parameters` of the execution's own stored `execution_started` event (a missing node when it has none). */
+    private fun startedParametersOf(executionId: String): JsonNode = mapper.readTree(startedPayloadTextOf(executionId)).path("parameters")
 
     /** The durable start event is written by the batching writer; wait (bounded) until its row is there. */
     private fun awaitStartEvent(executionId: String) {
@@ -988,12 +1150,14 @@ class DashboardEndUserDiagnosticsE2eTest {
         private const val NO_EVENT = "(no event)"
         private const val CONFIG_PLACE = "configuration answer"
         private const val SPLIT_AT = 10
+        private const val OUTSIDE_ELIGIBLE = "parameters_json of executions outside the eligible set: "
 
         // Non-numeric markers: the cast refuses each, and the database's error text quotes it.
         private const val FLOOR_MARKER = "MARKER-FLOOR-9c41-END-USER"
         private const val ROOT_MARKER = "MARKER-ROOT-5d27-END-USER"
         private const val CHILD_MARKER = "MARKER-CHILD-e813-END-USER"
         private const val ECHO_MARKER = "MARKER-ECHO-2b6f-END-USER"
+        private const val NOPASS_MARKER = "MARKER-NOPASS-a3c9-END-USER"
         private const val PLAIN_DRIVER_TEXT = "PLAIN-DRIVER-TEXT-4a90"
 
         private const val WORKSPACE = "dpdiag"
