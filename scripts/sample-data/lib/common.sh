@@ -11,7 +11,7 @@
 #      upstream file must fail LOUDLY, not change the artifact).
 #   2. The pinned DuckDB CLI install, following the scanner-binary pattern of
 #      scripts/lib/scan-tools.sh (009/F1): exact version + SHA-256 into
-#      .tools/, verified before every use, per-platform.
+#      .tools/duckdb/, verified on install per checkout, not before every use.
 #   3. Pinned-image docker helpers for the throwaway build engines. Every
 #      `docker compose`/`docker run` here is project-scoped to $SD_PROJECT so a
 #      build can never replace a service of the owner's live `deploy` stack
@@ -137,7 +137,7 @@ fetch() {
 # Build-time ETL only. DuckDB is NOT a runtime dialect (design D2); it is here
 # because it reads TLC's Parquet natively and emits CSV, which is the whole of
 # stage 2. Pinned exactly like the scanner binaries: version + per-platform
-# SHA-256 in sources.lock, verified before every use, installed under
+# SHA-256 in sources.lock, verified on install, not before every use, under
 # $REPO_ROOT/.tools/ (git-ignored, OUTSIDE build/ so `gradlew clean` does not
 # force a re-download — the reason scan-tools.sh chose that location).
 

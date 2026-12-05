@@ -332,16 +332,8 @@ class PipelineBrowseModel(
         val targetRef = PipelineJobExecutor.TARGET_PREFIX + record.name
         return schedules
             .listByTarget(workspaceId, targetRef, PrincipalTargetViewer(principal))
-            .map { UsageView.ScheduleUse(it.id, it.name, scheduleState(it)) }
+            .map { UsageView.ScheduleUse(it.id, it.name, it.condition) }
     }
-
-    /** The schedule's operational state, in the tab's vocabulary: enabled, paused or blocked. */
-    private fun scheduleState(schedule: co.datapipelines.scheduler.Schedule): String =
-        when {
-            schedule.blockedReason != null -> "blocked"
-            !schedule.enabled -> "paused"
-            else -> "enabled"
-        }
 
     private fun lastRun(
         workspaceId: UUID,

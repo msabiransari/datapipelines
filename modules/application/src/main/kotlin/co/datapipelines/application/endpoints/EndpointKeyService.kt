@@ -206,25 +206,7 @@ class EndpointKeyService(
     ): Boolean {
         val prefix = normalizeBinding(pathPrefix)
         val workspaceId = principal.requireWorkspace().id
-        val endpointId: UUID?
-        if (method == EndpointMethod.GET) {
-            requireInsideWorkspace(prefix, workspaceId)
-            endpointId = null
-        } else {
-            // The mutation grant's target: one entity of this method at this exact path in the caller's workspace.
-            // A disabled entity may still be granted (enabling it later is the operator's next step, and the serve
-            // path 404s a disabled route regardless of grants) — the same posture a GET node binding has toward the
-            // entities beneath it.
-            endpointId =
-                publishedEndpoints.findByPath(prefix, method)?.takeIf { it.workspaceId == workspaceId }?.id
-                    ?: throw DatapipelinesException(
-                        code = PipelineErrorCodes.Endpoint.PATH_INVALID,
-                        message =
-                            "Your workspace publishes no ${method.name} route at '$prefix'. Grant a method on a route " +
-                                "you publish — a mutation grant names one route, not a tree node.",
-                        details = mapOf("path_prefix" to prefix, "method" to method.name),
-                    )
-        }
+        val endpointId = requireGrantTarget(prefix, method, workspaceId)
         val added =
             bindings.insert(
                 EndpointKeyBinding(prefix, apiKeyId, workspaceId, principal.userId, Instant.now(), method, endpointId),
@@ -266,28 +248,7 @@ class EndpointKeyService(
     ): EndpointKeyBindingRepository.NamespaceWritesState {
         val prefix = normalizeBinding(pathPrefix)
         val workspaceId = principal.requireWorkspace().id
-        if (allow) {
-            if (!authoring.developmentPosture) {
-                throw DatapipelinesException(
-                    code = PipelineErrorCodes.Endpoint.AUTHORING_DISABLED,
-                    message =
-                        "This deployment has authoring disabled (${AuthoringGuard.CONFIG_KEY}=false), so a key cannot be " +
-                            "allowed namespace writes here. Grant the exact routes instead; \"allow\": false and unbinding " +
-                            "stay available.",
-                    details = mapOf("path_prefix" to prefix, "config_key" to AuthoringGuard.CONFIG_KEY),
-                )
-            }
-            if (managedKeys.isManaged(apiKeyId, workspaceId)) {
-                throw DatapipelinesException(
-                    code = PipelineErrorCodes.Endpoint.KEY_KIND_REFUSED,
-                    message =
-                        "This key is managed by the deployment (the demo workspace's public read key) and is never " +
-                            "allowed namespace writes. Mint a dedicated endpoint key for development.",
-                    details = mapOf("reason" to REASON_MANAGED_KEY),
-                )
-            }
-            requireInsideWorkspace(prefix, workspaceId)
-        }
+        if (allow) requireNamespaceWritesAllowed(prefix, apiKeyId, workspaceId)
         val state = bindings.setNamespaceWrites(prefix, apiKeyId, workspaceId, principal.userId, allow)
         audit.log(
             event = AUDIT_NAMESPACE_WRITES,
@@ -305,6 +266,86 @@ class EndpointKeyService(
                 ),
         )
         return state
+    }
+
+    /**
+     * Why [apiKeyId] may not be allowed namespace writes (#1111) at each of [paths] right now — the refusals
+     * `setNamespaceWrites(allow = true)` would answer, read from server state without writing. A path absent from the
+     * answer may be enabled. The Keys page's editor renders from this (#1137), so a box it offers is one the save
+     * accepts; the save re-checks regardless.
+     */
+    fun namespaceWritesBlocks(
+        principal: AuthenticatedPrincipal,
+        apiKeyId: String,
+        paths: Collection<String>,
+    ): Map<String, NamespaceWritesBlock> {
+        val workspaceId = principal.requireWorkspace().id
+        val keyBlock =
+            when {
+                !authoring.developmentPosture -> NamespaceWritesBlock.AUTHORING_DISABLED
+                managedKeys.isManaged(apiKeyId, workspaceId) -> NamespaceWritesBlock.MANAGED_KEY
+                else -> null
+            }
+        if (keyBlock != null) return paths.associateWith { keyBlock }
+        val published = publishedEndpoints.findByWorkspace(workspaceId).map { it.pathPattern }
+        return paths
+            .filterNot { isInsideTree(it, published) }
+            .associateWith { NamespaceWritesBlock.NO_PUBLISHED_ROUTE }
+    }
+
+    /**
+     * Applies one association save of the Keys page (#1137) — every change of [changes] to [apiKeyId], VALIDATED FIRST:
+     * each GET node to bind passes the #191 tree rule, each node to mark passes `setNamespaceWrites(allow = true)`'s
+     * three refusals and each exact grant names a route of the caller's workspace, all before the first write. Then the
+     * writes run through the same verbs the REST surface calls ([bind], [setNamespaceWrites], [unbind]), each with its
+     * own audit row: bind the new GET nodes, mark and clear, unbind the removed nodes (the marker goes with its row),
+     * then add and remove exact grants.
+     *
+     * The CALLER supplies the transaction (the partial's `@Transactional`), so a refusal that still occurs after the
+     * first write — a concurrent change — rolls every write and every audit row of the save back together.
+     */
+    fun applyAssociations(
+        principal: AuthenticatedPrincipal,
+        apiKeyId: String,
+        changes: AssociationChanges,
+    ) {
+        val workspaceId = principal.requireWorkspace().id
+        changes.bindGet.forEach { requireInsideWorkspace(normalizeBinding(it), workspaceId) }
+        changes.markOn.forEach { requireNamespaceWritesAllowed(normalizeBinding(it), apiKeyId, workspaceId) }
+        changes.grantAdd.forEach { (method, path) -> requireGrantTarget(normalizeBinding(path), method, workspaceId) }
+
+        changes.bindGet.forEach { bind(principal, apiKeyId, it) }
+        changes.markOn.forEach { setNamespaceWrites(principal, apiKeyId, it, allow = true) }
+        changes.markOff.forEach { setNamespaceWrites(principal, apiKeyId, it, allow = false) }
+        changes.unbindGet.forEach { unbind(principal, apiKeyId, it) }
+        changes.grantAdd.forEach { (method, path) -> bind(principal, apiKeyId, path, method) }
+        changes.grantRemove.forEach { (method, path) -> unbind(principal, apiKeyId, path, method) }
+    }
+
+    /**
+     * One association save as the writes it needs (#1137): GET nodes to bind and unbind, namespace-writes markers to
+     * set and clear on GET nodes, and exact `(method, route)` grants to add and remove. Every set holds stored binding
+     * paths; an empty set changes nothing.
+     */
+    data class AssociationChanges(
+        val bindGet: Set<String> = emptySet(),
+        val markOn: Set<String> = emptySet(),
+        val markOff: Set<String> = emptySet(),
+        val unbindGet: Set<String> = emptySet(),
+        val grantAdd: Set<Pair<EndpointMethod, String>> = emptySet(),
+        val grantRemove: Set<Pair<EndpointMethod, String>> = emptySet(),
+    )
+
+    /** Why a key may not be allowed namespace writes at a node — each one a refusal of `allow = true` (#1111). */
+    enum class NamespaceWritesBlock {
+        /** `409 endpoint.authoring_disabled`: this deployment's authoring capability is off (a receiver). */
+        AUTHORING_DISABLED,
+
+        /** `403 endpoint.key_kind_refused`, reason `managed_key`: the deployment manages this key itself. */
+        MANAGED_KEY,
+
+        /** `400 endpoint.path_invalid`: the node is neither the root nor at or above a path the workspace publishes. */
+        NO_PUBLISHED_ROUTE,
     }
 
     /**
@@ -372,10 +413,8 @@ class EndpointKeyService(
         prefix: String,
         workspaceId: UUID,
     ) {
-        if (prefix == ROOT) return
-        val published = publishedEndpoints.findByWorkspace(workspaceId)
-        val inside = published.any { endpoint -> prefix in EndpointPath.ancestors(endpoint.pathPattern) }
-        if (!inside) {
+        val published = publishedEndpoints.findByWorkspace(workspaceId).map { it.pathPattern }
+        if (!isInsideTree(prefix, published)) {
             throw DatapipelinesException(
                 code = PipelineErrorCodes.Endpoint.PATH_INVALID,
                 message =
@@ -384,6 +423,68 @@ class EndpointKeyService(
                 details = mapOf("path_prefix" to prefix),
             )
         }
+    }
+
+    /** The root, or a node at or above one of [publishedPatterns] — [requireInsideWorkspace]'s rule as a predicate. */
+    private fun isInsideTree(
+        prefix: String,
+        publishedPatterns: List<String>,
+    ): Boolean = prefix == ROOT || publishedPatterns.any { prefix in EndpointPath.ancestors(it) }
+
+    /**
+     * `allow = true`'s three refusals (#1111), in their documented order: the authoring capability, the managed key, the
+     * #191 tree rule — shared by [setNamespaceWrites] and [applyAssociations]' validation.
+     */
+    private fun requireNamespaceWritesAllowed(
+        prefix: String,
+        apiKeyId: String,
+        workspaceId: UUID,
+    ) {
+        if (!authoring.developmentPosture) {
+            throw DatapipelinesException(
+                code = PipelineErrorCodes.Endpoint.AUTHORING_DISABLED,
+                message =
+                    "This deployment has authoring disabled (${AuthoringGuard.CONFIG_KEY}=false), so a key cannot be " +
+                        "allowed namespace writes here. Grant the exact routes instead; \"allow\": false and unbinding " +
+                        "stay available.",
+                details = mapOf("path_prefix" to prefix, "config_key" to AuthoringGuard.CONFIG_KEY),
+            )
+        }
+        if (managedKeys.isManaged(apiKeyId, workspaceId)) {
+            throw DatapipelinesException(
+                code = PipelineErrorCodes.Endpoint.KEY_KIND_REFUSED,
+                message =
+                    "This key is managed by the deployment (the demo workspace's public read key) and is never " +
+                        "allowed namespace writes. Mint a dedicated endpoint key for development.",
+                details = mapOf("reason" to REASON_MANAGED_KEY),
+            )
+        }
+        requireInsideWorkspace(prefix, workspaceId)
+    }
+
+    /**
+     * A grant's target: null for a GET node (after the #191 tree rule), else the ONE entity of [method] at exactly
+     * [prefix] in [workspaceId]. A disabled entity may still be granted (enabling it later is the operator's next step,
+     * and the serve path 404s a disabled route regardless of grants) — the same posture a GET node binding has toward the
+     * entities beneath it.
+     */
+    private fun requireGrantTarget(
+        prefix: String,
+        method: EndpointMethod,
+        workspaceId: UUID,
+    ): UUID? {
+        if (method == EndpointMethod.GET) {
+            requireInsideWorkspace(prefix, workspaceId)
+            return null
+        }
+        return publishedEndpoints.findByPath(prefix, method)?.takeIf { it.workspaceId == workspaceId }?.id
+            ?: throw DatapipelinesException(
+                code = PipelineErrorCodes.Endpoint.PATH_INVALID,
+                message =
+                    "Your workspace publishes no ${method.name} route at '$prefix'. Grant a method on a route " +
+                        "you publish — a mutation grant names one route, not a tree node.",
+                details = mapOf("path_prefix" to prefix, "method" to method.name),
+            )
     }
 
     /** What decides a kind's authority, for a refusal that tells the caller what to do instead. */

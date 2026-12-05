@@ -1,6 +1,7 @@
 package co.datapipelines.web.ui
 
 import co.datapipelines.application.dashboards.DashboardKeyBindingRepository
+import co.datapipelines.application.endpoints.EndpointKeyBinding
 import co.datapipelines.application.endpoints.EndpointKeyBindingRepository
 import co.datapipelines.application.endpoints.EndpointMethod
 import co.datapipelines.auth.ApiKey
@@ -53,7 +54,17 @@ class ApiKeyRows(
         val isExpired: Boolean,
         /** The key still carries its one readable sealed copy (V31 leftovers) — the row may offer Copy. */
         val copyable: Boolean = false,
+        /**
+         * #1137 — the GET nodes the key's association editor renders (the picker plus the key's retained paths), each with
+         * its namespace-writes state. Empty unless the page asked for editors (a caller who may bind) on a live endpoint key.
+         */
+        val associationNodes: List<ApiKeyForm.AssociationNode> = emptyList(),
+        /** #1137 — the GET paths whose stored namespace-writes marker is set; the row's chips say so without opening the editor. */
+        val namespaceWritePaths: List<String> = emptyList(),
     ) {
+        /** #1137 — why no namespace-writes box of this key may be ticked (authoring off, a managed key), said once; or null. */
+        val namespaceWritesNote: String? get() = ApiKeyForm.editorNote(associationNodes)
+
         /** A key that can still authenticate — the only kind with a revoke affordance. */
         val isLive: Boolean get() = !isRevoked && !isExpired
 
@@ -76,17 +87,34 @@ class ApiKeyRows(
         keys: List<ApiKey>,
         now: Instant,
         userLabels: Map<UUID, String> = emptyMap(),
+        editor: AssociationEditor? = null,
     ): List<Row> =
         keys
             .sortedWith(compareBy({ it.isRevoked }, { -it.createdAt.epochSecond }))
-            .map { key -> row(key, now, userLabels) }
+            .map { key -> row(key, now, userLabels, editor) }
+
+    /**
+     * #1137 — builds a live endpoint key's editor nodes from its binding rows (read once here, shared with the chips).
+     * The page passes one only for a caller who may bind; the nodes need the caller's workspace and the deployment's
+     * posture, which this row model does not hold.
+     */
+    fun interface AssociationEditor {
+        fun nodes(
+            key: ApiKey,
+            bindings: List<EndpointKeyBinding>,
+        ): List<ApiKeyForm.AssociationNode>
+    }
 
     private fun row(
         key: ApiKey,
         now: Instant,
         userLabels: Map<UUID, String>,
-    ): Row =
-        Row(
+        editor: AssociationEditor?,
+    ): Row {
+        val endpointBindings = if (key.kind == ApiKeyKind.ENDPOINT) bindings.findByKey(key.id) else emptyList()
+        val isExpired = isExpired(key, now)
+        val editable = key.kind == ApiKeyKind.ENDPOINT && !key.isRevoked && !isExpired
+        return Row(
             id = key.id,
             name = key.name,
             kind = key.kind.wire,
@@ -98,7 +126,7 @@ class ApiKeyRows(
                     if (key.isRevoked) " (removed)" else "",
             actsAs = userLabels[key.userId] ?: UNKNOWN_OWNER,
             role = key.role?.label,
-            boundPaths = boundPaths(key),
+            boundPaths = boundPaths(key, endpointBindings),
             createdRelative = RelativeTime.since(key.createdAt, now),
             createdAbsolute = RelativeTime.absolute(key.createdAt),
             lastUsedRelative = key.lastUsedAt?.let { RelativeTime.since(it, now) } ?: NEVER,
@@ -108,9 +136,16 @@ class ApiKeyRows(
             isRevoked = key.isRevoked,
             // An expired key is dead exactly as a revoked one is (§7.3 step 5), and the table
             // says so rather than showing a live-looking row with a past date in it.
-            isExpired = isExpired(key, now),
+            isExpired = isExpired,
             copyable = key.hasSealedSecret,
+            associationNodes = editor?.takeIf { editable }?.nodes(key, endpointBindings).orEmpty(),
+            namespaceWritePaths =
+                endpointBindings
+                    .filter { it.method == EndpointMethod.GET && it.allowNamespaceWrites }
+                    .map { it.pathPrefix }
+                    .sorted(),
         )
+    }
 
     /**
      * The bindings a kind has, from ITS table — endpoint keys' paths, dashboard keys' folders (L5), others none.
@@ -119,14 +154,16 @@ class ApiKeyRows(
      * preselects exactly these — a bare path is what the picker's options are); a mutation
      * grant renders as `METHOD /path` so the chip stays visible — hiding a POST a key really
      * holds would read as "authorises nothing" — while never matching a picker option, so the
-     * set-delta form cannot strip or re-bind it as a GET node grant. Mutation grants are
-     * managed on the REST and MCP bind surfaces until #1040's authoring UI.
+     * set-delta form cannot strip or re-bind it as a GET node grant (#1040 manages them on the
+     * form's own route checkboxes).
      */
-    private fun boundPaths(key: ApiKey): List<String> =
+    private fun boundPaths(
+        key: ApiKey,
+        endpointBindings: List<EndpointKeyBinding>,
+    ): List<String> =
         when (key.kind) {
             ApiKeyKind.ENDPOINT -> {
-                bindings
-                    .findByKey(key.id)
+                endpointBindings
                     .map { binding ->
                         if (binding.method == EndpointMethod.GET) binding.pathPrefix else "${binding.method.name} ${binding.pathPrefix}"
                     }.sorted()

@@ -96,9 +96,10 @@ class ScopeInterceptor(
             }
 
             // Authentication is enforced upstream; reaching a scoped handler without a
-            // principal means no credentials were presented (§9 auth.api_key.missing).
+            // principal means no credentials were presented (§9 auth.api_key.missing). #1146: the
+            // same rule as the entry point decides whether the 401 also carries HX-Redirect.
             principal == null -> {
-                errorWriter.write(request, response, ApiKeyMissingException())
+                SessionEndedRedirect.writeRefusal(request, response, ApiKeyMissingException(), errorWriter)
                 false
             }
 

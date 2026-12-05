@@ -174,6 +174,49 @@ class ApiKeyRowsTest {
         )
     }
 
+    /**
+     * #1137 — the row carries the GET paths whose stored namespace-writes marker is set (its chips), and the editor's
+     * nodes only for a LIVE endpoint key when the page supplies an editor — the one read of the key's rows is shared.
+     */
+    @Test
+    fun `namespace-writes paths and editor nodes - built once per live endpoint key, never for the dead or other kinds`() {
+        val marked = EndpointKeyBinding("/school/v1", "dpk_ENDPOINT001", workspaceId, userId, now, allowNamespaceWrites = true)
+        every { bindings.findByKey(any()) } returns listOf(binding("/nyc"), marked)
+        val asked = mutableListOf<String>()
+        val editor =
+            ApiKeyRows.AssociationEditor { key, current ->
+                asked += key.id
+                ApiKeyForm.associationNodes(listOf("/", "/nyc"), current, emptyMap())
+            }
+
+        val built =
+            rows
+                .of(
+                    listOf(
+                        key(id = "dpk_ENDPOINT001", kind = ApiKeyKind.ENDPOINT),
+                        key(id = "dpk_REVOKED001", kind = ApiKeyKind.ENDPOINT, isRevoked = true),
+                        key(id = "dpk_EXPIRED001", kind = ApiKeyKind.ENDPOINT, expiresAt = now.minusSeconds(1)),
+                        key(id = "dpk_MCPKEY0001", kind = ApiKeyKind.MCP),
+                    ),
+                    now,
+                    editor = editor,
+                ).associateBy { it.id }
+
+        assertAll(
+            { asked shouldBe listOf("dpk_ENDPOINT001") },
+            { built.getValue("dpk_ENDPOINT001").namespaceWritePaths shouldBe listOf("/school/v1") },
+            {
+                built.getValue("dpk_ENDPOINT001").associationNodes.map { Triple(it.path, it.bound, it.marked) } shouldBe
+                    listOf(Triple("/", false, false), Triple("/nyc", true, false), Triple("/school/v1", true, true))
+            },
+            { built.getValue("dpk_REVOKED001").associationNodes shouldBe emptyList() },
+            { built.getValue("dpk_EXPIRED001").associationNodes shouldBe emptyList() },
+            { built.getValue("dpk_MCPKEY0001").namespaceWritePaths shouldBe emptyList() },
+            // One read per endpoint key — the chips and the editor share it.
+            { verify(exactly = 3) { bindings.findByKey(any()) } },
+        )
+    }
+
     @Suppress("LongParameterList") // a row, spelled out
     private fun key(
         id: String = "dpk_RGAXQ7T2MKLP",

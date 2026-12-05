@@ -1,9 +1,13 @@
 package co.datapipelines.web.ui
 
+import co.datapipelines.application.endpoints.EndpointKeyBinding
 import co.datapipelines.application.endpoints.EndpointKeyBindingRepository
 import co.datapipelines.application.endpoints.EndpointKeyService
+import co.datapipelines.application.endpoints.EndpointMethod
 import co.datapipelines.application.endpoints.EndpointPublishService
 import co.datapipelines.application.endpoints.ManagedEndpointKeys
+import co.datapipelines.application.endpoints.PublishedEndpoint
+import co.datapipelines.application.endpoints.PublishedEndpointRepository
 import co.datapipelines.auth.ApiKey
 import co.datapipelines.auth.ApiKeyExpiryInvalidException
 import co.datapipelines.auth.ApiKeyKind
@@ -29,6 +33,7 @@ import io.mockk.every
 import io.mockk.mockk
 import io.mockk.slot
 import io.mockk.verify
+import io.mockk.verifyOrder
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Test
 import org.springframework.http.HttpStatus
@@ -301,7 +306,10 @@ class ApiKeysAdminControllerTest {
         )
 
     private fun stubPageReads() {
-        every { publishing.list(any()) } returns emptyList()
+        // The picker is derived from the same published tree the bind-time check reads (#1137: a save changes GET nodes
+        // only within what the form offered, the picker's nodes for a form without bindingsOffered).
+        every { publishing.list(any()) } returns
+            listOf(publishedAt("/nyc/v1/revenue/{borough}"), publishedAt("/lending/v1/summary"))
         // The page reads the workspace's keys of EVERY kind (keys v2) and labels their users.
         every { apiKeyRepository.findByWorkspace(workspaceId) } returns listOf(sampleKey())
         every { userRepository.findById(userId) } returns null
@@ -511,7 +519,9 @@ class ApiKeysAdminControllerTest {
     }
 
     @Test
-    fun `associate writes the delta between the posted set and the current bindings`() {
+    fun `associate writes the delta between the posted set and the current bindings - an older form never removes what it did not show`() {
+        // #1137: /old is bound but no published route lies under it, so the picker (the only nodes a form drawn before
+        // #1137 rendered) never showed it. An unrelated save from such a form adds /lending and leaves /old alone.
         authenticate()
         stubPageReads()
         every { apiKeyRepository.findById("dpk_abc123") } returns sampleKey()
@@ -523,12 +533,26 @@ class ApiKeysAdminControllerTest {
                     .EndpointKeyBinding("/old", "dpk_abc123", workspaceId, userId, Instant.now()),
             )
 
-        controller.associate("dpk_abc123", listOf("/nyc", "/lending"), null, null, ExtendedModelMap())
+        associate("dpk_abc123", listOf("/nyc", "/lending"), null, null)
 
-        // /nyc was already bound (idempotent), /lending is added, /old is removed.
+        // /nyc was already bound (idempotent), /lending is added, /old (never offered) is kept.
         verify(exactly = 1) { bindingRepository.insert(match { it.pathPrefix == "/lending" }) }
         verify(exactly = 0) { bindingRepository.insert(match { it.pathPrefix == "/nyc" }) }
+        verify(exactly = 0) { bindingRepository.delete(any(), any(), any(), any()) }
+
+        // The current form OFFERS /old (bindingsOffered) and drew it ticked (bindingsDrawn) — unticking it there is the
+        // explicit removal.
+        associate(
+            "dpk_abc123",
+            listOf("/nyc"),
+            null,
+            null,
+            bindingsOffered = listOf("/", "/nyc", "/lending", "/old"),
+            bindingsDrawn = listOf("/nyc", "/old"),
+        )
+
         verify(exactly = 1) { bindingRepository.delete("/old", "dpk_abc123", workspaceId) }
+        verify(exactly = 0) { bindingRepository.delete("/nyc", any(), any(), any()) }
     }
 
     @Test
@@ -553,7 +577,7 @@ class ApiKeysAdminControllerTest {
                 ),
             )
 
-        controller.associate("dpk_abc123", listOf("/nyc", "/lending/v1/summary"), null, null, ExtendedModelMap())
+        associate("dpk_abc123", listOf("/nyc", "/lending/v1/summary"), null, null, ExtendedModelMap())
 
         verify(exactly = 1) {
             bindingRepository.insert(
@@ -562,7 +586,7 @@ class ApiKeysAdminControllerTest {
         }
 
         // Leaving the path out of the form is a GET-only delta too: the POST grant is not the form's to remove.
-        controller.associate("dpk_abc123", listOf("/nyc"), null, null, ExtendedModelMap())
+        associate("dpk_abc123", listOf("/nyc"), null, null, ExtendedModelMap())
 
         verify(exactly = 0) { bindingRepository.delete("/lending/v1/summary", any(), any(), any()) }
     }
@@ -588,7 +612,7 @@ class ApiKeysAdminControllerTest {
                 grant("/lending/v1/other", co.datapipelines.application.endpoints.EndpointMethod.PUT),
             )
 
-        controller.associate(
+        associate(
             "dpk_abc123",
             null,
             listOf("POST /lending/v1/applications", "PUT /lending/v1/not-offered"),
@@ -629,7 +653,7 @@ class ApiKeysAdminControllerTest {
         listOf("GET /nyc/v1/revenue", "PATCH /lending/v1/applications", "POST").forEach { raw ->
             val refused =
                 shouldThrow<DatapipelinesException> {
-                    controller.associate("dpk_abc123", null, listOf(raw), listOf(raw), ExtendedModelMap())
+                    associate("dpk_abc123", null, listOf(raw), listOf(raw), ExtendedModelMap())
                 }
             refused.code shouldBe PipelineErrorCodes.Endpoint.METHOD_INVALID
         }
@@ -655,7 +679,7 @@ class ApiKeysAdminControllerTest {
         val offered = listOf("POST /lending/v1/applications", "DELETE /lending/v1/applications")
 
         val model = ExtendedModelMap()
-        val view = controller.associate("dpk_abc123", null, listOf("POST /lending/v1/applications"), offered, model)
+        val view = associate("dpk_abc123", null, listOf("POST /lending/v1/applications"), offered, model)
         val html = engine().process(view, webContext().apply { model.forEach { (k, v) -> setVariable(k, v) } })
         val doc = org.jsoup.Jsoup.parse("<table><tbody>$html</tbody></table>")
 
@@ -708,9 +732,529 @@ class ApiKeysAdminControllerTest {
 
         val refused =
             shouldThrow<DatapipelinesException> {
-                controller.associate("dpk_user1", listOf("/nyc"), null, null, ExtendedModelMap())
+                associate("dpk_user1", listOf("/nyc"), null, null, ExtendedModelMap())
             }
         refused.code shouldBe PipelineErrorCodes.Endpoint.NOT_FOUND
+    }
+
+    /**
+     * The association partial as the pre-#1137 tests post it: no namespace-writes fields; [bindingsOffered] and the nodes
+     * the form drew ticked ([bindingsDrawn]) when named.
+     */
+    private fun associate(
+        keyId: String,
+        selected: List<String>?,
+        grants: List<String>?,
+        offered: List<String>?,
+        model: ExtendedModelMap = ExtendedModelMap(),
+        bindingsOffered: List<String>? = null,
+        bindingsDrawn: List<String>? = null,
+    ): String = controller.associate(keyId, selected, grants, offered, bindingsOffered, null, null, bindingsDrawn, null, null, model)
+
+    private fun engine(): SpringTemplateEngine =
+        SpringTemplateEngine().apply {
+            setTemplateResolver(
+                ClassLoaderTemplateResolver().apply {
+                    prefix = "templates/"
+                    suffix = ".html"
+                    characterEncoding = "UTF-8"
+                },
+            )
+        }
+
+    private fun webContext(): WebContext =
+        WebContext(
+            JakartaServletWebApplication
+                .buildApplication(MockServletContext())
+                .buildExchange(MockHttpServletRequest(), MockHttpServletResponse()),
+        ).withRoles()
+}
+
+/**
+ * #1137 — the Keys page's "Allow namespace writes" box (auth.md §7.7), one named case per row of the lane's form table,
+ * against the REAL [EndpointKeyService] (its refusals and audit events are what the page reuses) over a mocked binding
+ * table and a RECORDING audit sink: a missing marker event must be observable, so the sink is a fake whose list is read,
+ * never a strict mock (rules/14).
+ *
+ * The workspace publishes `/nyc/v1/revenue/{borough}` and `/lending/v1/summary`, so the picker offers `/`, `/lending`,
+ * `/lending/v1`, `/lending/v1/summary`, `/nyc`, `/nyc/v1` and `/nyc/v1/revenue`. `/old` is a RETAINED parent: the key is
+ * bound there, but no published route lies at or below it any more.
+ */
+class ApiKeysNamespaceWritesControllerTest {
+    private val apiKeyService = mockk<ApiKeyService>(relaxed = true)
+    private val apiKeyRepository = mockk<ApiKeyRepository>()
+    private val bindingRepository = mockk<EndpointKeyBindingRepository>(relaxed = true)
+    private val publishedEndpoints = mockk<PublishedEndpointRepository>()
+    private val publishing = mockk<EndpointPublishService>()
+    private val userRepository = mockk<UserRepository>()
+    private val audit = RecordingAudit()
+
+    private val userId = UUID.randomUUID()
+    private val workspaceId = UUID.randomUUID()
+
+    @AfterEach
+    fun clearContext() = SecurityContextHolder.clearContext()
+
+    @Test
+    fun `form table - Legacy save applies the association edits and preserves markers and retained paths`() {
+        stored(get("/nyc", marked = true), get("/old", marked = true))
+
+        save(selected = listOf("/nyc", "/lending"), offered = null)
+
+        verify(exactly = 1) { bindingRepository.insert(match { it.pathPrefix == "/lending" && it.method == EndpointMethod.GET }) }
+        verify(exactly = 0) { bindingRepository.delete(any(), any(), any(), any()) }
+        verify(exactly = 0) { bindingRepository.setNamespaceWrites(any(), any(), any(), any(), any()) }
+        audit.count(NAMESPACE_EVENT) shouldBe 0
+        audit.count(BOUND_EVENT) shouldBe 1
+    }
+
+    @Test
+    fun `form table - First enable binds the GET node and marks it in the same save`() {
+        stored()
+
+        save(selected = listOf("/lending"), markersOffered = listOf("/lending"), markers = listOf("/lending"))
+
+        verifyOrder {
+            bindingRepository.insert(match { it.pathPrefix == "/lending" && it.method == EndpointMethod.GET })
+            bindingRepository.setNamespaceWrites("/lending", KEY, workspaceId, userId, true)
+        }
+        audit.count(BOUND_EVENT) shouldBe 1
+        audit.count(NAMESPACE_EVENT) shouldBe 1
+    }
+
+    @Test
+    fun `form table - Clear removes the stored marker, also with authoring off and after the last route is gone`() {
+        stored(get("/nyc", marked = true))
+        save(selected = listOf("/nyc"), markersOffered = listOf("/nyc"))
+        verify(exactly = 1) { bindingRepository.setNamespaceWrites("/nyc", KEY, workspaceId, userId, false) }
+        audit.count(NAMESPACE_EVENT) shouldBe 1
+
+        // A receiver (authoring off), at a retained parent whose last route is gone: clearing is still permitted.
+        stored(get("/old", marked = true))
+        save(
+            controller(authoring = false),
+            selected = listOf("/old"),
+            offered = PICKER + "/old",
+            markersOffered = listOf("/old"),
+        )
+        verify(exactly = 1) { bindingRepository.setNamespaceWrites("/old", KEY, workspaceId, userId, false) }
+        verify(exactly = 0) { bindingRepository.delete(any(), any(), any(), any()) }
+        audit.count(NAMESPACE_EVENT) shouldBe 1
+    }
+
+    @Test
+    fun `form table - No change succeeds without a marker event`() {
+        stored(get("/nyc", marked = true), get("/lending"))
+
+        save(selected = listOf("/nyc", "/lending"), markersOffered = listOf("/nyc", "/lending"), markers = listOf("/nyc"))
+
+        verify(exactly = 0) { bindingRepository.setNamespaceWrites(any(), any(), any(), any(), any()) }
+        verify(exactly = 0) { bindingRepository.insert(any()) }
+        verify(exactly = 0) { bindingRepository.delete(any(), any(), any(), any()) }
+        audit.events shouldBe emptyList()
+    }
+
+    @Test
+    fun `form table - Disabled preserves the marker of a retained binding whose box was not offered`() {
+        stored(get("/nyc", marked = true), get("/old", marked = true))
+
+        save(selected = listOf("/nyc", "/old"), offered = PICKER + "/old", markersOffered = emptyList(), markers = emptyList())
+
+        verify(exactly = 0) { bindingRepository.setNamespaceWrites(any(), any(), any(), any(), any()) }
+        verify(exactly = 0) { bindingRepository.delete(any(), any(), any(), any()) }
+        audit.events shouldBe emptyList()
+    }
+
+    @Test
+    fun `form table - Remove deletes an offered, deselected GET row and its marker, regardless of the posted marker`() {
+        stored(get("/nyc", marked = true))
+
+        save(selected = emptyList(), markersOffered = listOf("/nyc"), markers = emptyList())
+
+        verify(exactly = 1) { bindingRepository.delete("/nyc", KEY, workspaceId, EndpointMethod.GET) }
+        verify(exactly = 0) { bindingRepository.setNamespaceWrites(any(), any(), any(), any(), any()) }
+        audit.count(UNBOUND_EVENT) shouldBe 1
+        audit.count(NAMESPACE_EVENT) shouldBe 0
+    }
+
+    @Test
+    fun `form table - Remove with disabled marker deletes a retained parent's association, even on a receiver`() {
+        stored(get("/old", marked = true))
+
+        save(controller(authoring = false), selected = emptyList(), offered = PICKER + "/old")
+
+        verify(exactly = 1) { bindingRepository.delete("/old", KEY, workspaceId, EndpointMethod.GET) }
+        verify(exactly = 0) { bindingRepository.setNamespaceWrites(any(), any(), any(), any(), any()) }
+    }
+
+    @Test
+    fun `form table - Untick GET alone deletes the association and its marker though the marker is still posted`() {
+        stored(get("/nyc", marked = true))
+
+        save(selected = emptyList(), markersOffered = listOf("/nyc"), markers = listOf("/nyc"))
+
+        verify(exactly = 1) { bindingRepository.delete("/nyc", KEY, workspaceId, EndpointMethod.GET) }
+        verify(exactly = 0) { bindingRepository.setNamespaceWrites(any(), any(), any(), any(), any()) }
+        audit.count(NAMESPACE_EVENT) shouldBe 0
+    }
+
+    @Test
+    fun `form table - Empty non-root parent disables enablement and says why, while a stored marker stays visible and clearable`() {
+        stored(get("/old"), get("/gone", marked = true))
+
+        val doc = rendered(save(selected = listOf("/old", "/gone"), offered = PICKER + listOf("/old", "/gone")))
+
+        doc.select("input[name=bindingsOffered]").eachAttr("value") shouldBe listOf("/") + (PICKER - "/" + "/old" + "/gone").sorted()
+        val old = doc.selectFirst("input[name=namespaceWrites][value=/old]")!!
+        old.hasAttr("disabled") shouldBe true
+        old.hasAttr("checked") shouldBe false
+        doc.select("input[name=namespaceWritesOffered][value=/old]").size shouldBe 0
+        doc.getElementById(old.attr("aria-describedby").split(' ').last())!!.text() shouldContain "Publish a route at or below this path"
+
+        val gone = doc.selectFirst("input[name=namespaceWrites][value=/gone]")!!
+        gone.hasAttr("disabled") shouldBe false
+        gone.hasAttr("checked") shouldBe true
+        doc.select("input[name=namespaceWritesOffered][value=/gone]").size shouldBe 1
+        doc.select("input[name=bindings][value=/gone][checked]").size shouldBe 1
+
+        // A forged tick on the empty parent is the service's tree refusal, and nothing is written.
+        val refused =
+            shouldThrow<DatapipelinesException> {
+                save(selected = listOf("/old"), offered = PICKER + "/old", markersOffered = listOf("/old"), markers = listOf("/old"))
+            }
+        refused.code shouldBe PipelineErrorCodes.Endpoint.PATH_INVALID
+        verify(exactly = 0) { bindingRepository.setNamespaceWrites(any(), any(), any(), any(), any()) }
+    }
+
+    @Test
+    fun `form table - Inconsistent markers are refused 400 endpoint path_invalid before any edit is applied`() {
+        stored(get("/nyc"))
+        val cases =
+            mapOf(
+                "a ticked marker whose box was not offered" to Triple(listOf("/nyc", "/lending"), emptyList(), listOf("/nyc")),
+                "a ticked marker on a node neither bound nor selected" to
+                    Triple(listOf("/nyc"), listOf("/lending"), listOf("/lending")),
+                "a ticked marker outside the offered nodes" to Triple(listOf("/nyc"), listOf("/elsewhere"), listOf("/elsewhere")),
+            )
+        cases.forEach { (case, form) ->
+            withClue(case) {
+                val refused =
+                    shouldThrow<DatapipelinesException> {
+                        save(selected = form.first, markersOffered = form.second, markers = form.third)
+                    }
+                refused.code shouldBe PipelineErrorCodes.Endpoint.PATH_INVALID
+            }
+        }
+        verify(exactly = 0) { bindingRepository.insert(any()) }
+        verify(exactly = 0) { bindingRepository.delete(any(), any(), any(), any()) }
+        verify(exactly = 0) { bindingRepository.setNamespaceWrites(any(), any(), any(), any(), any()) }
+        audit.events shouldBe emptyList()
+    }
+
+    @Test
+    fun `a compound save is validated whole - a valid bind and unbind beside a refused enable write nothing`() {
+        stored(get("/nyc"), get("/lending"))
+        // /nyc/v1 is a new bind the service would apply BEFORE reaching the refused enable — only whole validation stops it.
+
+        val refused =
+            shouldThrow<DatapipelinesException> {
+                save(
+                    controller(authoring = false),
+                    selected = listOf("/lending", "/nyc/v1"),
+                    markersOffered = listOf("/lending"),
+                    markers = listOf("/lending"),
+                )
+            }
+
+        refused.code shouldBe PipelineErrorCodes.Endpoint.AUTHORING_DISABLED
+        verify(exactly = 0) { bindingRepository.insert(any()) }
+        verify(exactly = 0) { bindingRepository.delete(any(), any(), any(), any()) }
+        verify(exactly = 0) { bindingRepository.setNamespaceWrites(any(), any(), any(), any(), any()) }
+        audit.events shouldBe emptyList()
+    }
+
+    @Test
+    fun `stale - writes allowed elsewhere after the drawing survive an unrelated save, and the redraw shows them`() {
+        // The editor drew /nyc bound and unmarked; since then the marker was set elsewhere. The save ticks /lending only.
+        stored(get("/nyc", marked = true))
+
+        val doc =
+            rendered(
+                save(
+                    selected = listOf("/nyc", "/lending"),
+                    markersOffered = PICKER,
+                    drawn = listOf("/nyc"),
+                    markersDrawn = emptyList(),
+                ),
+            )
+
+        verify(exactly = 0) { bindingRepository.setNamespaceWrites(any(), any(), any(), any(), any()) }
+        verify(exactly = 0) { bindingRepository.delete(any(), any(), any(), any()) }
+        audit.count(NAMESPACE_EVENT) shouldBe 0
+        verify(exactly = 1) { bindingRepository.insert(match { it.pathPrefix == "/lending" && it.method == EndpointMethod.GET }) }
+        audit.count(BOUND_EVENT) shouldBe 1
+        doc.select("input[name=namespaceWrites][value=/nyc][checked]").size shouldBe 1
+        doc.select("input[name=namespaceWritesDrawn][value=/nyc]").size shouldBe 1
+    }
+
+    @Test
+    fun `stale - writes cleared elsewhere after the drawing are not restored by an unrelated save, and the redraw shows them clear`() {
+        // The editor drew /nyc bound and marked; since then the marker was cleared elsewhere. The save ticks /lending only.
+        stored(get("/nyc"))
+
+        val doc =
+            rendered(
+                save(
+                    selected = listOf("/nyc", "/lending"),
+                    markersOffered = PICKER,
+                    markers = listOf("/nyc"),
+                    drawn = listOf("/nyc"),
+                    markersDrawn = listOf("/nyc"),
+                ),
+            )
+
+        verify(exactly = 0) { bindingRepository.setNamespaceWrites(any(), any(), any(), any(), any()) }
+        verify(exactly = 0) { bindingRepository.delete(any(), any(), any(), any()) }
+        audit.count(NAMESPACE_EVENT) shouldBe 0
+        verify(exactly = 1) { bindingRepository.insert(match { it.pathPrefix == "/lending" && it.method == EndpointMethod.GET }) }
+        audit.count(BOUND_EVENT) shouldBe 1
+        doc.select("input[name=namespaceWrites][value=/nyc][checked]").size shouldBe 0
+        doc.select("input[name=namespaceWritesDrawn][value=/nyc]").size shouldBe 0
+    }
+
+    @Test
+    fun `stale - a node bound and marked elsewhere after the drawing is not removed by an unrelated save`() {
+        // The editor drew /nyc unbound; since then it was bound and marked elsewhere. The save ticks /lending only.
+        stored(get("/nyc", marked = true))
+
+        val doc = rendered(save(selected = listOf("/lending"), markersOffered = PICKER, drawn = emptyList(), markersDrawn = emptyList()))
+
+        verify(exactly = 0) { bindingRepository.delete(any(), any(), any(), any()) }
+        verify(exactly = 0) { bindingRepository.setNamespaceWrites(any(), any(), any(), any(), any()) }
+        audit.count(NAMESPACE_EVENT) shouldBe 0
+        audit.count(UNBOUND_EVENT) shouldBe 0
+        verify(exactly = 1) { bindingRepository.insert(match { it.pathPrefix == "/lending" && it.method == EndpointMethod.GET }) }
+        audit.count(BOUND_EVENT) shouldBe 1
+        doc.select("input[name=bindings][value=/nyc][checked]").size shouldBe 1
+        doc.select("input[name=namespaceWrites][value=/nyc][checked]").size shouldBe 1
+    }
+
+    @Test
+    fun `a forged drawn field that claims a box was unchecked is refused exactly as a forged tick is`() {
+        // Security (#1137 r2): the drawn fields choose WHICH permitted change a save makes and never skip a check. A post
+        // claiming /nyc's box was drawn unchecked and is now checked is an enable — refused on the managed key and with
+        // authoring off, nothing written.
+        stored(get("/nyc"))
+        val managed = controller(managed = { id, ws -> id == KEY && ws == workspaceId })
+        val forged = { c: ApiKeysAdminController ->
+            save(c, selected = listOf("/nyc"), markersOffered = listOf("/nyc"), markers = listOf("/nyc"), markersDrawn = emptyList())
+        }
+
+        shouldThrow<DatapipelinesException> { forged(managed) }.code shouldBe PipelineErrorCodes.Endpoint.KEY_KIND_REFUSED
+        shouldThrow<DatapipelinesException> { forged(controller(authoring = false)) }.code shouldBe
+            PipelineErrorCodes.Endpoint.AUTHORING_DISABLED
+        verify(exactly = 0) { bindingRepository.setNamespaceWrites(any(), any(), any(), any(), any()) }
+        verify(exactly = 0) { bindingRepository.insert(any()) }
+        audit.events shouldBe emptyList()
+    }
+
+    @Test
+    fun `the managed demo key is refused an enable from the page, and its box is drawn disabled with the reason`() {
+        stored(get("/nyc"))
+        val managed = controller(managed = { id, ws -> id == KEY && ws == workspaceId })
+
+        val refused =
+            shouldThrow<DatapipelinesException> {
+                save(managed, selected = listOf("/nyc"), markersOffered = listOf("/nyc"), markers = listOf("/nyc"))
+            }
+        refused.code shouldBe PipelineErrorCodes.Endpoint.KEY_KIND_REFUSED
+        refused.details["reason"] shouldBe "managed_key"
+        verify(exactly = 0) { bindingRepository.setNamespaceWrites(any(), any(), any(), any(), any()) }
+
+        val doc = rendered(save(managed, selected = listOf("/nyc")))
+        doc.select("input[name=namespaceWrites]:not([disabled])").size shouldBe 0
+        doc.select("input[name=namespaceWritesOffered]").size shouldBe 0
+        doc.text() shouldContain "managed by the deployment"
+    }
+
+    @Test
+    fun `authoring off draws every unmarked box disabled with the reason once, and a suspended marker clearable`() {
+        stored(get("/nyc", marked = true))
+
+        val doc = rendered(save(controller(authoring = false), selected = listOf("/nyc")))
+
+        doc.select("input[name=namespaceWritesOffered]").eachAttr("value") shouldBe listOf("/nyc")
+        doc.select("input[name=namespaceWrites]:not([disabled])").eachAttr("value") shouldBe listOf("/nyc")
+        doc.select("input[name=namespaceWrites][value=/nyc][checked]").size shouldBe 1
+        doc.text() shouldContain "authoring is disabled here"
+        doc.text() shouldContain "Suspended while authoring is off"
+    }
+
+    @Test
+    fun `the persisted marker renders checked on the redraw, with the box named and described by its path`() {
+        stored(get("/nyc", marked = true), get("/lending"))
+
+        val doc = rendered(save(selected = listOf("/nyc", "/lending")))
+
+        val nyc = doc.selectFirst("input[name=namespaceWrites][value=/nyc]")!!
+        nyc.hasAttr("checked") shouldBe true
+        nyc.parent()!!.text() shouldBe "Allow namespace writes"
+        doc.getElementById(nyc.attr("aria-describedby"))!!.text() shouldBe "/nyc/**"
+        doc.select("input[name=namespaceWrites][value=/lending][checked]").size shouldBe 0
+        doc.select("[data-namespace-writes]").eachText() shouldBe listOf("writes /nyc/**")
+        // Exact method grants stay their own, distinguishable checkboxes (none are published here).
+        doc.select("input[name=grants]").size shouldBe 0
+    }
+
+    @Test
+    fun `a key of another workspace or another kind takes no marker - not found, nothing written`() {
+        authenticate()
+        every { apiKeyRepository.findById("dpk_foreign") } returns key("dpk_foreign").copy(workspaceId = UUID.randomUUID())
+        every { apiKeyRepository.findById("dpk_mcp") } returns key("dpk_mcp").copy(kind = ApiKeyKind.MCP, role = KeyRole.AUTHOR)
+        listOf("dpk_foreign", "dpk_mcp").forEach { id ->
+            val refused =
+                shouldThrow<DatapipelinesException> {
+                    controller().associate(
+                        id,
+                        listOf("/nyc"),
+                        null,
+                        null,
+                        PICKER,
+                        listOf("/nyc"),
+                        listOf("/nyc"),
+                        null,
+                        null,
+                        null,
+                        ExtendedModelMap(),
+                    )
+                }
+            refused.code shouldBe PipelineErrorCodes.Endpoint.NOT_FOUND
+        }
+        verify(exactly = 0) { bindingRepository.insert(any()) }
+        verify(exactly = 0) { bindingRepository.setNamespaceWrites(any(), any(), any(), any(), any()) }
+    }
+
+    // ---------------------------------------------------------------------------------- fixtures
+
+    private fun controller(
+        authoring: Boolean = true,
+        managed: ManagedEndpointKeys = ManagedEndpointKeys.NONE,
+    ) = ApiKeysAdminController(
+        apiKeyService,
+        apiKeyRepository,
+        EndpointKeyService(apiKeyService, bindingRepository, audit, publishedEndpoints, AuthoringGuard(authoring), managed),
+        publishing,
+        ApiKeyRows(bindingRepository, mockk(relaxed = true)),
+        bindingRepository,
+        mockk(relaxed = true),
+        mockk(relaxed = true),
+        mockk(relaxed = true),
+        userRepository,
+        mockk(),
+    )
+
+    /**
+     * One save of the bindings partial as the #1137 form posts it ([offered] null: a form drawn before #1137). The drawn
+     * fields default to what the server draws for the [stored] rows — the GET nodes bound ([drawn]) and the markers set
+     * ([markersDrawn]) — so a case posts what its form drew; a stale case passes the earlier drawing explicitly.
+     */
+    private fun save(
+        controller: ApiKeysAdminController = controller(),
+        selected: List<String>,
+        offered: List<String>? = PICKER,
+        markersOffered: List<String> = emptyList(),
+        markers: List<String> = emptyList(),
+        drawn: List<String> = storedRows.filter { it.method == EndpointMethod.GET }.map { it.pathPrefix },
+        markersDrawn: List<String> = storedRows.filter { it.allowNamespaceWrites }.map { it.pathPrefix },
+    ): ExtendedModelMap {
+        val model = ExtendedModelMap()
+        controller.associate(
+            KEY,
+            selected,
+            null,
+            null,
+            offered,
+            markersOffered,
+            markers,
+            drawn,
+            markersDrawn,
+            null,
+            model,
+        ) shouldBe "partials/api-keys-rows"
+        return model
+    }
+
+    private var storedRows: List<EndpointKeyBinding> = emptyList()
+
+    /** The key's stored rows, and the page reads every save's redraw needs. */
+    private fun stored(vararg rows: EndpointKeyBinding) {
+        authenticate()
+        audit.events.clear()
+        io.mockk.clearMocks(bindingRepository, answers = false, recordedCalls = true, childMocks = false)
+        val published = listOf(published("/nyc/v1/revenue/{borough}"), published("/lending/v1/summary"))
+        every { publishing.list(any()) } returns published
+        every { publishedEndpoints.findByWorkspace(workspaceId) } returns published
+        every { apiKeyRepository.findById(KEY) } returns key(KEY)
+        every { apiKeyRepository.findByWorkspace(workspaceId) } returns listOf(key(KEY))
+        every { userRepository.findById(any()) } returns null
+        storedRows = rows.toList()
+        every { bindingRepository.findByKey(KEY) } returns rows.toList()
+        every { bindingRepository.setNamespaceWrites(any(), any(), any(), any(), any()) } answers {
+            EndpointKeyBindingRepository.NamespaceWritesState(allow = arg(4), bound = true, created = false)
+        }
+    }
+
+    private fun rendered(model: ExtendedModelMap): org.jsoup.nodes.Document {
+        val html = engine().process("partials/api-keys-rows", webContext().apply { model.forEach { (k, v) -> setVariable(k, v) } })
+        return org.jsoup.Jsoup.parse("<table><tbody>$html</tbody></table>")
+    }
+
+    private fun get(
+        path: String,
+        marked: Boolean = false,
+    ) = EndpointKeyBinding(path, KEY, workspaceId, userId, Instant.now(), EndpointMethod.GET, null, marked)
+
+    private fun published(pattern: String) =
+        PublishedEndpoint.of(
+            id = UUID.randomUUID(),
+            workspaceId = workspaceId,
+            pathPattern = pattern,
+            isEnabled = true,
+            createdBy = userId,
+            createdAt = Instant.now(),
+            updatedAt = Instant.now(),
+            method = EndpointMethod.GET,
+        )
+
+    private fun key(id: String) =
+        ApiKey(
+            id = id,
+            userId = userId,
+            name = "dev",
+            keyHash = "hash",
+            isRevoked = false,
+            createdAt = Instant.parse("2026-08-01T00:00:00Z"),
+            lastUsedAt = null,
+            expiresAt = null,
+            workspaceId = workspaceId,
+            workspaceName = "acme",
+            kind = ApiKeyKind.ENDPOINT,
+            role = KeyRole.API_CALLER,
+        )
+
+    private fun authenticate() {
+        SecurityContextHolder.getContext().authentication =
+            UsernamePasswordAuthenticationToken(
+                AuthenticatedPrincipal(
+                    userId = userId,
+                    email = "a@b.c",
+                    displayName = "A",
+                    authMethod = AuthMethod.OIDC,
+                    workspace = WorkspaceContext(workspaceId, "acme", co.datapipelines.auth.WorkspaceRole.WORKSPACE_ADMIN),
+                ),
+                null,
+                emptyList(),
+            )
     }
 
     private fun engine(): SpringTemplateEngine =
@@ -730,4 +1274,30 @@ class ApiKeysAdminControllerTest {
                 .buildApplication(MockServletContext())
                 .buildExchange(MockHttpServletRequest(), MockHttpServletResponse()),
         ).withRoles()
+
+    /** Records every audit event by name — the effect a marker transition must produce exactly once. */
+    private class RecordingAudit : AuditEventSink {
+        val events = mutableListOf<String>()
+
+        override fun log(
+            event: String,
+            userId: UUID?,
+            keyId: String?,
+            sourceIp: String?,
+            userAgent: String?,
+            details: Map<String, Any?>,
+        ) {
+            events += event
+        }
+
+        fun count(event: String) = events.count { it == event }
+    }
+
+    private companion object {
+        const val KEY = "dpk_dev12345"
+        const val NAMESPACE_EVENT = "endpoint.key_namespace_writes"
+        const val BOUND_EVENT = "endpoint.key_bound"
+        const val UNBOUND_EVENT = "endpoint.key_unbound"
+        val PICKER = listOf("/", "/lending", "/lending/v1", "/lending/v1/summary", "/nyc", "/nyc/v1", "/nyc/v1/revenue")
+    }
 }

@@ -162,6 +162,7 @@
     var offset = (page - 1) * size;
     fetch(self.cursorEndpoint + "?offset=" + offset + "&limit=" + size)
       .then(function (res) {
+        if (window.DpSession.leaveIfSignedOut(res)) return new Promise(function () {}); // #1146: the page is leaving
         if (!res.ok) throw new Error("Failed to load page");
         return res.json();
       })

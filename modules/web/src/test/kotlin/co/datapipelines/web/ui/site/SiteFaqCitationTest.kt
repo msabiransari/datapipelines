@@ -28,6 +28,7 @@ class SiteFaqCitationTest {
                 "FOR_AGENCIES" to SiteFaqsBatch2.FOR_AGENCIES,
                 "FOR_SAAS_TEAMS" to SiteFaqsBatch2.FOR_SAAS_TEAMS,
                 "FOR_ANALYSTS" to SiteFaqsBatch2.FOR_ANALYSTS,
+                "SERVICES" to SiteFaqs.SERVICES,
                 "HOW_IT_WORKS_PRACTICAL" to SiteFaqsHub.HOW_IT_WORKS_PRACTICAL,
                 "USE_CASES" to SiteFaqsHub.USE_CASES,
                 "SCHEDULING" to SiteCapabilitiesFaqs.SCHEDULING,
