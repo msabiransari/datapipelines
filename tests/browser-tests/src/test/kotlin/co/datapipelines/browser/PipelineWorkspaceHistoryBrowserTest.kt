@@ -112,7 +112,7 @@ class PipelineWorkspaceHistoryBrowserTest : BrowserSuite() {
         // Emitted only when given, so every other case's request body is unchanged.
         val descriptionField =
             if (description.isEmpty()) "" else """"description":"${description.replace("\\", "\\\\").replace("\"", "\\\"")}","""
-        return """{"name":"p348/sql_pipes","display_name":"SQL Pipes",""" + descriptionField +
+        return """{"name":"$SQL_PIPELINE_NAME","display_name":"SQL Pipes",""" + descriptionField +
             """"nodes":[{"id":"$nodeId","type":"DQL",""" +
             """"source":"tempdb","template":{"id":"$templateId","version":$templateVersion},"depends_on":[]}]}"""
     }
@@ -147,7 +147,7 @@ class PipelineWorkspaceHistoryBrowserTest : BrowserSuite() {
         must(
             "PUT",
             "/api/v1/pipelines/$id",
-            """{"name":"p348/ver_pipes","display_name":"Version Pipes","nodes":[{"id":"n_v3","type":"CALCULATOR",""" +
+            """{"name":"$SQL_PIPELINE_NAME","display_name":"Version Pipes","nodes":[{"id":"n_v3","type":"CALCULATOR",""" +
                 """"kind":"fiscal_quarter","context_key":"run_q_n_v3",""" +
                 """"inputs":{"date":"${'$'}current_date","fiscal_start":"${'$'}org_fiscal_start_date"}}]}""",
             ifMatch = v2Hash,
@@ -1056,6 +1056,7 @@ class PipelineWorkspaceHistoryBrowserTest : BrowserSuite() {
     }
 
     private companion object {
+        const val SQL_PIPELINE_NAME = "p348/sql_pipes"
         const val EXECUTE_PATTERN = "**/api/v1/pipelines/*/execute"
 
         /** The restored root's stacked-component count, read in one probe. */
