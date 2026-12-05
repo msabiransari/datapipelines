@@ -52,3 +52,34 @@ enum class RefusalReason(
     /** A native value exceeds 200 characters (excluding an API name's mutation method prefix) or is not UTF-8. */
     VALUE_TOO_LONG("value_too_long"),
 }
+
+/**
+ * #888 (record erratum (13)) — a node's `target.state`: what the single promotion target holds for the object the node
+ * shows. Closed set of seven words; the schema's `target_state` enum equals it in both directions. `same`, `differs`,
+ * `behind` and `ahead` carry the target's newest RELEASED number ([versioned]); the other three carry `null`.
+ */
+enum class TargetState(
+    val wire: String,
+    val versioned: Boolean,
+) {
+    /** The target's newest release has the node's number and the node's hash. */
+    SAME("same", versioned = true),
+
+    /** The target's newest release has the node's number and another hash. */
+    DIFFERS("differs", versioned = true),
+
+    /** The target's newest release is below the node's number. */
+    BEHIND("behind", versioned = true),
+
+    /** The target's newest release is above the node's number — it does not say the node's own release is there. */
+    AHEAD("ahead", versioned = true),
+
+    /** The target sent the list this object belongs to, and the object is not in it. */
+    ABSENT("absent", versioned = false),
+
+    /** A datasource: the target sent its datasource list and this name is in it. */
+    PRESENT("present", versioned = false),
+
+    /** The target could not be asked, or its answer says nothing usable about this object. Never read as absent. */
+    UNKNOWN("unknown", versioned = false),
+}
