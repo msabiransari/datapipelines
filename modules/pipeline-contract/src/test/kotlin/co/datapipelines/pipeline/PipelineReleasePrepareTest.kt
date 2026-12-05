@@ -88,6 +88,8 @@ class PipelineReleasePrepareTest {
 
     private fun stubDraft(body: String = checkedBody) {
         every { pipelines.findDraftDetail(workspaceId, pipelineId) } returns draftDetail()
+        // #1158 F2: prepare and flip read the registry record to compare the draft's name with the stored one.
+        every { pipelines.findById(workspaceId, pipelineId) } returns record()
         every { pipelines.findDraftBodySnapshot(workspaceId, pipelineId, 2) } returns
             PipelineRepository.DraftBodySnapshot(body, "snapshot-hash")
         every { validator.validateOrThrow(any(), workspaceId, any()) } answers { firstArg() }
@@ -186,6 +188,54 @@ class PipelineReleasePrepareTest {
         shouldThrow<DatapipelinesException> { service(gate).prepare(workspaceId, pipelineId, userId, null) }
             .code shouldBe PipelineErrorCodes.Versioning.NOT_DRAFT
         verify(exactly = 0) { validator.validateOrThrow(any(), any(), any()) }
+
+        // #1158 case 4a, NO ROW (F2 (c)): the draft and its body are there but the registry record is not — a pipeline's
+        // versions go with its row, so there is no draft to release: not_draft, nothing validated, the gate not run.
+        every { pipelines.findDraftBodySnapshot(workspaceId, pipelineId, 2) } returns
+            PipelineRepository.DraftBodySnapshot(plainBody, "snapshot-hash")
+        every { pipelines.findById(workspaceId, pipelineId) } returns null
+        shouldThrow<DatapipelinesException> { service(gate).prepare(workspaceId, pipelineId, userId, null) }
+            .code shouldBe PipelineErrorCodes.Versioning.NOT_DRAFT
+        verify(exactly = 0) { validator.validateOrThrow(any(), any(), any()) }
+    }
+
+    /** The release's name-change refusal (#1158, F2) for [stored] and [asked], as the one failure it carries. */
+    private fun releaseRenameFailure(
+        stored: String,
+        asked: String,
+    ) = ValidationFailure(
+        code = PipelineErrorCodes.Validation.NAME_INVALID,
+        path = "name",
+        message =
+            "A pipeline is never renamed: this one is '$stored', its draft names '$asked'. " +
+                "Save the draft under the name '$stored', then release.",
+        details = mapOf("value" to asked, "reason" to PipelineNameGrammar.REASON_IMMUTABLE),
+    )
+
+    @Test
+    fun `1158 case 4a - prepare refuses a draft that names another name before validation and before the checks`() {
+        stubDraft(checkedBody.replace("\"name\":\"test/monthly_revenue\"", "\"name\":\"test/other_name\""))
+        var gateCalls = 0
+        // A PASSING gate: were the name judged after the checks, the refusal would still be thrown, and only the two
+        // counts below would show the order.
+        val gated =
+            service { _, _, _, _, _ ->
+                gateCalls++
+                listOf(outcome(CheckRunVerdict.PASS))
+            }
+
+        val refused = shouldThrow<PipelineValidationException> { gated.prepare(workspaceId, pipelineId, userId, null) }
+
+        refused.code shouldBe PipelineErrorCodes.Validation.NAME_INVALID
+        refused.result.failures shouldBe listOf(releaseRenameFailure(stored = "test/monthly_revenue", asked = "test/other_name"))
+        verify(exactly = 0) { validator.validateOrThrow(any(), any(), any()) }
+        gateCalls shouldBe 0
+
+        // Control: the stored name prepares as before — validated, and the gate asked once.
+        stubDraft(checkedBody)
+        gated.prepare(workspaceId, pipelineId, userId, null).pipeline.name shouldBe "test/monthly_revenue"
+        verify(exactly = 1) { validator.validateOrThrow(any(), workspaceId, any()) }
+        gateCalls shouldBe 1
     }
 
     @Test
@@ -228,5 +278,39 @@ class PipelineReleasePrepareTest {
         released.checksOverrideReason shouldBe "Ledger lags one day; verified by hand."
         released.warnings shouldBe emptyList()
         released.callerOutput shouldBe ReleaseCallerOutput.NOT_OBSERVED
+    }
+
+    @Test
+    fun `1158 case 4e - flip refuses when the stored name changed after the preparation, the hash comparison first`() {
+        stubDraft(plainBody)
+        val service = service()
+        val prepared = service.prepare(workspaceId, pipelineId, userId, null)
+        every { pipelines.findDraftDetail(workspaceId, pipelineId) } returns draftDetail("snapshot-hash")
+
+        // Under the guard the record now reads X: the prepared draft still names S.
+        every { pipelines.findById(workspaceId, pipelineId) } returns record().copy(name = "test/imported_name")
+        val renamed = shouldThrow<PipelineValidationException> { service.flip(prepared, "snapshot-hash", userId) }
+        renamed.result.failures shouldBe listOf(releaseRenameFailure(stored = "test/imported_name", asked = "test/monthly_revenue"))
+        verify(exactly = 0) { pipelines.releaseDraft(any(), any(), any(), any(), any(), any(), any(), any()) }
+
+        // BOTH AT ONCE: the name changed AND the caller's hash is stale — the hash comparison stays first: one answer, 409.
+        val both = shouldThrow<DatapipelinesException> { service.flip(prepared, "stale", userId) }
+        both.code shouldBe PipelineErrorCodes.Versioning.VERSION_CONFLICT
+        both.details["current_body_hash"] shouldBe "snapshot-hash"
+        verify(exactly = 0) { pipelines.releaseDraft(any(), any(), any(), any(), any(), any(), any(), any()) }
+
+        // NO ROW (F2 (c)): the record is gone under the guard — not_draft, nothing flipped.
+        every { pipelines.findById(workspaceId, pipelineId) } returns null
+        shouldThrow<DatapipelinesException> { service.flip(prepared, "snapshot-hash", userId) }.code shouldBe
+            PipelineErrorCodes.Versioning.NOT_DRAFT
+        verify(exactly = 0) { pipelines.releaseDraft(any(), any(), any(), any(), any(), any(), any(), any()) }
+
+        // Control: the record still S — flips as before.
+        every { pipelines.findById(workspaceId, pipelineId) } returns record()
+        val flipped = PipelineRepository.Released(record(), draftDetail().copy(status = PipelineVersionStatus.RELEASED))
+        every {
+            pipelines.releaseDraft(workspaceId, pipelineId, "test/monthly_revenue", "M", "d", "snapshot-hash", userId, 2)
+        } returns flipped
+        service.flip(prepared, "snapshot-hash", userId) shouldBe flipped
     }
 }

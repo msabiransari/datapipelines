@@ -18,8 +18,10 @@ import org.junit.jupiter.api.TestInstance
 import org.junit.jupiter.api.TestMethodOrder
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.ValueSource
+import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.test.web.server.LocalServerPort
+import org.springframework.context.ApplicationContext
 import org.springframework.test.context.DynamicPropertyRegistry
 import org.springframework.test.context.DynamicPropertySource
 import java.net.URI
@@ -83,6 +85,9 @@ import java.util.UUID
 class ReleaseCascadeE2eTest {
     @LocalServerPort
     private var port: Int = 0
+
+    @Autowired
+    private lateinit var context: ApplicationContext
 
     private val mapper = ObjectMapper()
 
@@ -701,19 +706,30 @@ class ReleaseCascadeE2eTest {
         }
     }
 
-    /** #517 CI follow-up: a draft's proposed name is not its registry lookup name until release commits. */
+    /**
+     * #517 CI follow-up, as #1158 leaves it: the compatibility release resolves the root by its REGISTRY identity, and a
+     * draft written before #1158 that names another name (seeded — no route writes one now) is refused with the name
+     * refusal at either hash, before the hash is judged: nothing flipped, no audit row. Once the stored name is saved,
+     * the release keeps its native hash refusal (the seeded draft's hash is stale) and then releases under the registry
+     * name.
+     */
     @ParameterizedTest
     @ValueSource(booleans = [false, true])
     @Order(10)
-    fun `compatibility release resolves a renamed draft by its registry identity and keeps native hash refusals`(hadRelease: Boolean) {
+    fun `compatibility release refuses a seeded renamed draft, then the repaired one resolves by registry identity, hash refusals kept`(
+        hadRelease: Boolean,
+    ) {
         val draft = renamedDraft(hadRelease)
         (draft.newHash == draft.oldHash) shouldBe false
         val auditBefore = auditRows("pipeline.version.released", draft.id).size
 
-        release(draft.id, draft.oldHash, legacyAlias = false)
-            .statusCode(409)
-            .body("error.code", equalTo("pipeline.version.conflict"))
-            .body("error.details.current_body_hash", equalTo(draft.newHash))
+        listOf(draft.oldHash, draft.newHash).forEach { hash ->
+            release(draft.id, hash, legacyAlias = false)
+                .statusCode(400)
+                .body("error.code", equalTo("pipeline.validation.name_invalid"))
+                .body("error.details.failures[0].details.reason", equalTo("immutable"))
+                .body("error.details.failures[0].details.value", equalTo(draft.name))
+        }
         auditRows("pipeline.version.released", draft.id).size shouldBe auditBefore
         given()
             .port(port)
@@ -724,14 +740,33 @@ class ReleaseCascadeE2eTest {
             .body("data.draft.body_hash", equalTo(draft.newHash))
             .body("data.current_version", equalTo(if (hadRelease) 1 else null))
 
-        release(draft.id, draft.newHash, legacyAlias = false).statusCode(200).body("data.status", equalTo("RELEASED"))
+        // The repair: the stored name saved through the route.
+        val repairedHash =
+            given()
+                .port(port)
+                .asSession(ADMIN_SESSION)
+                .contentType(ContentType.JSON)
+                .header("If-Match", draft.newHash)
+                .body(draft.body + mapOf("description" to "After the repair"))
+                .put("/api/v1/pipelines/${draft.id}")
+                .then()
+                .statusCode(200)
+                .extract()
+                .path<String>("data.body_hash")
+        release(draft.id, draft.newHash, legacyAlias = false)
+            .statusCode(409)
+            .body("error.code", equalTo("pipeline.version.conflict"))
+            .body("error.details.current_body_hash", equalTo(repairedHash))
+        auditRows("pipeline.version.released", draft.id).size shouldBe auditBefore
+
+        release(draft.id, repairedHash, legacyAlias = false).statusCode(200).body("data.status", equalTo("RELEASED"))
         given()
             .port(port)
             .asSession(ADMIN_SESSION)
             .get("/api/v1/pipelines/${draft.id}")
             .then()
             .statusCode(200)
-            .body("data.name", equalTo(draft.name))
+            .body("data.name", equalTo(draft.originalName))
             .body("data.current_version", equalTo(if (hadRelease) 2 else 1))
         auditRows("pipeline.version.released", draft.id).size shouldBe auditBefore + 1
     }
@@ -739,11 +774,17 @@ class ReleaseCascadeE2eTest {
     private data class RenamedDraft(
         val id: String,
         val name: String,
+        val originalName: String,
+        val body: Map<String, Any?>,
         val oldHash: String,
         val newHash: String,
     )
 
-    /** A sole draft or a draft over a release, with proposed metadata that differs from the registry row. */
+    /**
+     * A sole draft or a draft over a release, with proposed metadata that differs from the registry row: the description
+     * through the route, then the name through the REPOSITORY FIXTURE [PipelineRenameSeed] — no route writes a draft
+     * that names another name since #1158.
+     */
     private fun renamedDraft(hadRelease: Boolean): RenamedDraft {
         val originalName = "test/rename_517_$hadRelease"
         val renamed = "test/renamed_517_$hadRelease"
@@ -777,21 +818,24 @@ class ReleaseCascadeE2eTest {
         val id = created.getString("data.id")
         val oldHash = created.getString("data.body_hash")
         if (hadRelease) release(id, oldHash, legacyAlias = false).statusCode(200)
-        val edited =
-            given()
-                .port(port)
-                .asSession(ADMIN_SESSION)
-                .contentType(ContentType.JSON)
-                .header("If-Match", oldHash)
-                .body(body + mapOf("name" to renamed, "description" to "After the draft rename"))
-                .put("/api/v1/pipelines/$id")
-                .then()
-                .statusCode(200)
-                .extract()
-                .response()
-                .jsonPath()
-        val newHash = edited.getString("data.body_hash")
-        return RenamedDraft(id, renamed, oldHash, newHash)
+        given()
+            .port(port)
+            .asSession(ADMIN_SESSION)
+            .contentType(ContentType.JSON)
+            .header("If-Match", oldHash)
+            .body(body + mapOf("description" to "After the draft rename"))
+            .put("/api/v1/pipelines/$id")
+            .then()
+            .statusCode(200)
+        val newHash =
+            PipelineRenameSeed.renameDraft(
+                context,
+                UUID.fromString(MCP_WORKSPACE),
+                UUID.fromString(id),
+                renamed,
+                UUID.fromString(ADMIN_USER_ID),
+            )
+        return RenamedDraft(id, renamed, originalName, body, oldHash, newHash)
     }
 
     /** The parent's v1 status and the template's v1 status, read at the TABLES (the parent is wholly discarded). */

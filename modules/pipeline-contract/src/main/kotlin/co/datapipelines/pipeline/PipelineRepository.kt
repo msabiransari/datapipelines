@@ -784,23 +784,6 @@ class PipelineRepository(
             }.toMap()
     }
 
-    /** §3.5's draft-write-time name check: is [name] taken by a DIFFERENT pipeline in the workspace? */
-    fun nameTakenByAnother(
-        workspaceId: UUID,
-        name: String,
-        excludePipelineId: UUID,
-    ): Boolean =
-        jdbc.queryForObject(
-            """
-            SELECT EXISTS(
-                SELECT 1 FROM pipelines
-                 WHERE name = :name AND workspace_id = :workspaceId AND id <> :excludePipelineId
-            )
-            """.trimIndent(),
-            mapOf("name" to name, "workspaceId" to workspaceId, "excludePipelineId" to excludePipelineId),
-            Boolean::class.java,
-        ) == true
-
     // ---------------------------------------------------------------------------------------------
     // The template reverse scan (040) — two questions, two scans; they are NOT one query
     // ---------------------------------------------------------------------------------------------
@@ -1016,8 +999,9 @@ class PipelineRepository(
      * released body's values — §3.5: metadata rides the release.
      *
      * Returns null when no DRAFT matched [expectedHash]. The `pipelines` name constraint
-     * stays the authority on uniqueness and maps to `pipeline.validation.duplicate_name` —
-     * the draft-write-time check (§3.5) is the courtesy, this is the backstop.
+     * stays the authority on uniqueness and maps to `pipeline.validation.duplicate_name` — a
+     * backstop only: since #1158 the draft write and the release both refuse a body whose name
+     * is not the stored one, so the name this statement writes is the name the row already has.
      */
     fun releaseDraft(
         workspaceId: UUID,

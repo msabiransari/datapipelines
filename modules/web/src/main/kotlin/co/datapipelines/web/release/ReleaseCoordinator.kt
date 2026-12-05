@@ -297,7 +297,7 @@ class ReleaseCoordinator(
         val released =
             inTransaction { status ->
                 guard.acquire(request.workspaceId, ROOT)
-                // A draft may propose a rename; only the flip changes the registry's lookup name.
+                // The registry row is the lookup name: a draft that names another name never reaches the flip (#1158).
                 val rootRecord =
                     pipelines.findById(request.workspaceId, request.pipelineId) ?: throw ReleaseRefusals.planConflict(ROOT)
                 val rootIdentity = PipelineDependencySource.identity(request.workspaceId, rootRecord.name, prepared.draft.version)
