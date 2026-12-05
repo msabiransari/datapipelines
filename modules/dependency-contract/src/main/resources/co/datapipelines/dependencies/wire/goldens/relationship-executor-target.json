@@ -25,7 +25,8 @@
       "capabilities": {
         "release": "NONE",
         "promotion": "NONE"
-      }
+      },
+      "target": null
     },
     {
       "node_id": "n1",
@@ -46,7 +47,8 @@
       "capabilities": {
         "release": "ARTIFACT_RELEASE",
         "promotion": "VERSIONED_ARTIFACT"
-      }
+      },
+      "target": null
     }
   ],
   "edges": [

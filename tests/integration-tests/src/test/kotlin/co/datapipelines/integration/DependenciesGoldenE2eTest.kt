@@ -95,6 +95,22 @@ class DependenciesGoldenE2eTest {
         trees.filterValues { !it.path("complete").asBoolean() }.keys shouldBe setOf("tree-pipeline-discarded")
     }
 
+    /** #888: this deployment configures no promotion target, so every node of every answer carries `target: null`. */
+    @Test
+    fun `with no promotion target configured, every node of every route answer has a null target`() {
+        val nodes =
+            answers().values.flatMap { answer ->
+                MAPPER
+                    .readTree(answer.body)
+                    .path("data")
+                    .path("nodes")
+                    .toList()
+            }
+        withClue("non-vacuity: nodes read over every route answer") { nodes.size shouldBeGreaterThan 0 }
+        withClue("every node carries the member") { nodes.count { !it.has("target") } shouldBe 0 }
+        withClue("no node carries a mark") { nodes.count { !it.path("target").isNull } shouldBe 0 }
+    }
+
     @Test
     fun `each refusal answers its exact status and code, and every reason the routes produce is there`() {
         CASES.forEach { (case, expected) ->
@@ -494,6 +510,7 @@ class DependenciesGoldenE2eTest {
                 "tree-limit-wire-bytes",
                 "metadata-unavailable",
                 "response-too-large",
+                "tree-target-marks",
             )
 
         /**
@@ -505,9 +522,10 @@ class DependenciesGoldenE2eTest {
         /**
          * A47's list: 3 acyclic + 9 operational + 12 relationships + 4 constraint tokens + 5 reasons + the MISSING twins,
          * plus the payload budget's `wire_bytes` LIMIT 200 (#875 R1: §11.1's limit row names it beside the four walk limits),
-         * plus the `parameter_names` constraint's `unmet_names` (#892, erratum (11)).
+         * plus the `parameter_names` constraint's `unmet_names` (#892, erratum (11)), plus the node's `target` marks
+         * (#888, erratum (13): `tree-target-marks`, the web module's one tree whose nodes carry them).
          */
-        const val A47_FLOOR = 3 + 9 + 12 + 4 + 5 + 2 + 1 + 1
+        const val A47_FLOOR = 3 + 9 + 12 + 4 + 5 + 2 + 1 + 1 + 1
 
         val RELATIONSHIPS =
             setOf(

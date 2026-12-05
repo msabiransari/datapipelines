@@ -51,6 +51,7 @@ data class DependencyTreeData(
     "current_version",
     "body_hash",
     "capabilities",
+    "target",
 )
 data class WireNode(
     val nodeId: String,
@@ -66,6 +67,16 @@ data class WireNode(
     val currentVersion: Int?,
     val bodyHash: String?,
     val capabilities: WireCapabilities,
+    /** #888 (erratum (13)): the target mark, written last and ALWAYS — `null` when the node carries none. */
+    val target: WireTarget?,
+)
+
+/** #888 — a node's `target`: one of the seven state words and the target's newest released number, or `null`. */
+@JsonInclude(JsonInclude.Include.ALWAYS)
+@JsonPropertyOrder("state", "version")
+data class WireTarget(
+    val state: String,
+    val version: Int?,
 )
 
 /** `version` and `requested_selector`: a kind token and its number (null where the kind has none). */
@@ -121,16 +132,21 @@ data class WireDiagnostic(
  *
  * A `parameter_names` constraint carries `unmet_names` (#892, erratum (11)) exactly when [UnmetParameterNames] marked it —
  * a non-empty subset of its `names`, after them; otherwise the key is absent, never `[]` or `null`.
+ *
+ * Every node's `target` (#888, erratum (13)) is [TargetMarks.markOf] of that node — the request-local marks handed in
+ * beside the snapshot, as `unmet` is; [TargetMarks.NONE] writes `null` on every node. A mark never adds, removes or
+ * reorders anything: the projection with marks and without are equal once every node's `target` is removed.
  */
 object DependencyTreeProjection {
     fun project(
         graph: GraphSnapshot,
         unmet: UnmetParameterNames.Unmet = UnmetParameterNames.Unmet.NONE,
+        marks: TargetMarks = TargetMarks.NONE,
     ): DependencyTreeData =
         DependencyTreeData(
             schemaVersion = graph.schemaVersion,
             roots = graph.roots,
-            nodes = graph.nodes.map(::node),
+            nodes = graph.nodes.map { node(it, marks) },
             edges = graph.edges.map { edge(it, unmet) },
             diagnostics = graph.diagnostics.map(::diagnostic),
             complete = graph.complete,
@@ -138,7 +154,10 @@ object DependencyTreeProjection {
             observedAt = DateTimeFormatter.ISO_INSTANT.format(graph.observedAt),
         )
 
-    private fun node(node: Node): WireNode {
+    private fun node(
+        node: Node,
+        marks: TargetMarks,
+    ): WireNode {
         val resolved = node.resolution == Resolution.RESOLVED
         return WireNode(
             nodeId = node.nodeId,
@@ -155,6 +174,7 @@ object DependencyTreeProjection {
             currentVersion = node.currentVersion.takeIf { resolved },
             bodyHash = node.bodyHash.takeIf { resolved },
             capabilities = WireCapabilities(node.capabilities.release.wire, node.capabilities.promotion.wire),
+            target = marks.markOf(node)?.let { WireTarget(it.state.wire, it.version) },
         )
     }
 

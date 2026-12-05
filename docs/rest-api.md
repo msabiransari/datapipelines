@@ -1,6 +1,6 @@
 # REST API + SSE Specification
 
-**Status:** v2.142 (frozen contract — additive-only changes after this point; see the 2026-09-20, 2026-09-24, 2026-09-26 (v2.36, v2.37), 2026-11-11 (v2.112, v2.116), 2026-11-12 (v2.120), 2026-11-15 (v2.122, v2.123), 2026-12-02 (v2.137, v2.138, v2.139) and 2026-12-05 (v2.142) rows for the deliberate breaks)
+**Status:** v2.143 (frozen contract — additive-only changes after this point; see the 2026-09-20, 2026-09-24, 2026-09-26 (v2.36, v2.37), 2026-11-11 (v2.112, v2.116), 2026-11-12 (v2.120), 2026-11-15 (v2.122, v2.123), 2026-12-02 (v2.137, v2.138, v2.139) and 2026-12-05 (v2.143) rows for the deliberate breaks)
 **Owner:** datapipelines.co core
 **Depends on:** [Type System spec](type-system.md), [Pipeline Contract spec](pipeline-contract.md), [Auth spec](auth.md)
 **Last updated:** 2026-12-04
@@ -3505,8 +3505,10 @@ the handler, and an unauthenticated call gets the platform's existing 401. An un
 `/api/v1/dependencies`, are unmapped paths that get the application's ordinary answer for one. Every
 response uses the §4.1 envelope with the graph object as `data`, and `Cache-Control: no-store`. Every
 refusal uses the §4.2 envelope and is catalogued in
-[pipeline-contract §13.26](pipeline-contract.md#1326-dependency-trees). The read issues no mutation
-consent, probe or remote request. The authorized release dialog still uses its root's own `If-Match` and
+[pipeline-contract §13.26](pipeline-contract.md#1326-dependency-trees). The read issues no mutation and asks
+no consent. For a holder of `promotion.read` on a deployment with a promotion target it may read that target's
+inventory through the promoter lens's cache (the target marks below; [Configuration](configuration.md) has the
+cost); no other read leaves the deployment. The authorized release dialog still uses its root's own `If-Match` and
 `tree_hash` consent.
 
 **Request.** The family is the path, so a `family` query field is not read; one supplied anyway is
@@ -3549,7 +3551,10 @@ Node       = { node_id, entity_id: string | null, family, name | null, display_n
                resolution: "resolved" | "missing" | "unsupported",
                lifecycle: "DRAFT" | "RELEASED" | "DISCARDED" | null,
                operational: Operational | null, current_version: integer | null, body_hash: string | null,
-               capabilities: { release: "ARTIFACT_RELEASE" | "NONE", promotion: "VERSIONED_ARTIFACT" | "NONE" } }
+               capabilities: { release: "ARTIFACT_RELEASE" | "NONE", promotion: "VERSIONED_ARTIFACT" | "NONE" },
+               target: TargetMark | null }
+TargetMark = { state: "same" | "differs" | "behind" | "ahead" | "absent" | "present" | "unknown",
+               version: integer | null }
 Operational = schedule      { condition: "enabled" | "paused" | "blocked" }
             | api_endpoint  { enabled: boolean }
             | datasource    { readonly: boolean }
@@ -3581,6 +3586,53 @@ and no facts, and the absent and hidden cases are byte-identical. The routes run
 them apart and remove no node. `source_path` is `null` when a reference has no single field (a body
 read as a whole). The payload never carries a stored body, SQL, parameter values, an internal
 fingerprint or a hidden count.
+
+**Target marks (#888).** Every node carries `target`, written last and never omitted. It says what the
+deployment's promotion target holds of that node's object, read from the target's inventory
+([§18.1](#181-promotion-inventory)). No query parameter asks for marks and none turns them off; `schema_version` stays 1.
+
+| `target` | When |
+|---|---|
+| `null` | the node cannot carry a mark (the table below), for every node when the caller does not hold `promotion.read`, and for every node when the deployment has no promotion target |
+| `{ state, version }` | an eligible node, for a holder of `promotion.read` on a deployment with a target |
+
+`promotion.read` is held by the author, the promoter, the workspace admin and the super admin; a viewer's tree
+carries no mark and makes no request to the target.
+
+| The node | Its `target` |
+|---|---|
+| resolved, family pipeline, template, parameter set, visualization, dashboard or API, lifecycle `RELEASED` | one of six words: `same`, `differs`, `behind`, `ahead`, `absent`, `unknown` — never `present` |
+| resolved, family datasource | one of three words: `present`, `absent`, `unknown` |
+| anything else: not resolved, a schedule, a promoted family's node whose lifecycle is `DRAFT`, `DISCARDED` or `null` | `null`, always |
+
+| `state` | When (v is the node's own release number; T is the target's `newest_version` for the object) | `version` |
+|---|---|---|
+| `same` | T = v and the target's `newest_hash` equals the node's `body_hash` | T |
+| `differs` | T = v and another hash | T |
+| `behind` | T is below v | T |
+| `ahead` | T is above v | T |
+| `absent` | the target sent the list this object belongs to, and the object is not in it | `null` |
+| `present` | a datasource: the target sent its datasource list and this name is in it | `null` |
+| `unknown` | the target could not be asked, or its answer says nothing usable about this object | `null` |
+
+An object is matched to the target's row by what it is on every server: a pipeline, parameter set, visualization
+or dashboard by its `entity_id` (a name that differs does not matter); a template by its name, which is its
+identity; an API by its route key read back into method and stored path; a datasource by its exact name.
+
+`ahead` does not prove the node's own release is on the target: the inventory reports the target's newest
+release only. `unknown` is not `absent`: `absent` is written only when the target sent the list, under the
+caller's own workspace, at a level that lists that family, and every element of it was usable. An unreachable or
+refusing target, an answer for another workspace, an older target that lists no releases (its datasources are
+still marked), a list it did not send, an object listed twice or with an unusable row, and an API on a target
+that does not list APIs all answer `unknown`. A target that cannot be asked never changes the answer's status for
+an author, an admin or a super admin, nor for a promoter's datasource tree: the tree is 200 with its eligible marks
+`unknown`. A promoter's lensed root answers the lens's own `503 navigation.view.unavailable` as before. The marks
+are read after the walk, for an admitted root only, and never decide whether a node appears; the payload budget
+counts them.
+
+```json
+"target": { "state": "behind", "version": 2 }
+```
 
 A dashboard's `PARAMETER_SET` edge carries one `parameter_names` constraint: the set parameters its
 `{parameter}` source bindings use, each once, sorted. A literal binding adds nothing. When the set version
@@ -3692,7 +3744,8 @@ A workspace administrator's temporary, private capture of what a published `POST
 
 | Date | Version | Author | Change |
 |---|---|---|---|
-| 2026-12-05 | v2.142 | #1158 a pipeline's name cannot be changed | **Deliberate break (owner ruling 2026-11-30: no rename).** **§5.5:** a `PUT` whose document names another pipeline is `400 pipeline.validation.name_invalid` (`reason: immutable`), judged before the hash, where it was accepted and renamed the pipeline at its release; the taken-name `409 pipeline.validation.duplicate_name` no longer arrives here. **§5.10:** a release refuses a draft that carries another name the same way, before its checks and again under its writer guard; only `display_name` and `description` ride the release. |
+| 2026-12-05 | v2.143 | #1158 a pipeline's name cannot be changed | **Deliberate break (owner ruling 2026-11-30: no rename).** **§5.5:** a `PUT` whose document names another pipeline is `400 pipeline.validation.name_invalid` (`reason: immutable`), judged before the hash, where it was accepted and renamed the pipeline at its release; the taken-name `409 pipeline.validation.duplicate_name` no longer arrives here. **§5.10:** a release refuses a draft that carries another name the same way, before its checks and again under its writer guard; only `display_name` and `description` ride the release. |
+| 2026-12-04 | v2.142 | #888 the tree shows what the target holds | **Additive (schema_version stays 1).** **§25:** every node gains `target`, written last, `null` or `{ state, version }`: the seven words, which node may carry which, the version rule, how an object is matched to the target's row, who receives a mark (a holder of `promotion.read` on a deployment with a target), that `ahead` does not prove the node's own release is on the target and that `unknown` is not `absent`; no query parameter asks for marks. The opening paragraph corrected: the read issues no mutation and asks no consent, and for a holder of `promotion.read` on a deployment with a target it may read that target's inventory through the lens's cache (it said the read made no remote request). |
 | 2026-12-04 | v2.141 | #792 the lake question inside Promote | **Additive.** **§18:** three routes, not two — the opening lines name them. **§18.1:** the inventory gains `lake_table_states`, always `true` from this receiver; a sender that finds it absent, `null` or `false` does not ask. **§18.2:** the sender's own `pipeline.promotion.lake_table_unavailable`, before the first push, carries the offenders envelope; the receiver's row is unchanged. **New §18.3** `POST /api/v1/promotion/lake-table-states` (`promotion.inventory.read`, the server key only): up to 500 written lake table names in, one row per name out with `state` `available`, `absent`, `unresolved` or `not_checked` and, where the table says, the `resolved` identity; the layers and their answers; a request and its answer, literal. No MCP twin. **§4.2:** the scalar-shapes sentence names six routes that bind a typed request body, `POST /promotion/lake-table-states` added. |
 | 2026-12-04 | v2.140 | promotion-tree-walk, APIs as rows | **Additive at level 2.** **§18.1:** `promotion_steps` is 2; `stored_releases` gains the sixth array `endpoints` (`path`, `method`, `newest_version`, `newest_hash`, `pointer`, `current_version`); `endpoint_capabilities` is still written for older senders and read by no sender of this build. **§18.2:** an API is a step of its own, stored under the sender's numbers; the API entry's members and rows 7 to 11 at level 2 (`entry_invalid` added); `endpoint.promotion.hash_mismatch` (400) and `endpoint.promotion.timeout_out_of_bounds` (409) added, `endpoint.version.conflict` reason `version_taken`, `endpoint.promotion.method_unsupported` retired; the answer to a step that created its route carries `callable_keys` and `bound_nodes` beside `objects`. **§19:** method routes travel as rows to a level-2 target; a promoter's listing is the APIs that are rows, and their RELEASED versions. |
 | 2026-12-02 | v2.139 | #523 promotion walks the tree | **Breaking, deliberate (promotion-tree-walk R7, R10).** **§18.1:** the inventory gains `promotion_steps` (1) and `stored_releases` (five arrays of `id`, `name`, `newest_version`, `newest_hash`, `pointer`, `current_version`; one grouped read per family) — the sender's T. **§18.2:** the push saves ONE step — one object, or one group of objects whose releases need each other, in one arm — with its audit row in one transaction; the member table (`run_id`, `pins`), the table of answers in its order (rows 1–13), the answer's `objects` rows, and the new codes `sender_outdated`, `step_malformed`, `steps_unsupported`, `target_changed`, `pin_identity_mismatch`. A body without `run_id` (an older sender's batch) is refused whole; the aggregate arm ceiling is retired (O19); the `endpoints` arm is empty at level 1 (APIs are #879's). |

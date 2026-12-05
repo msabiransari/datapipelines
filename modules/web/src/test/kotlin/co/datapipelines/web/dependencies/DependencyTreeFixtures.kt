@@ -186,6 +186,7 @@ internal fun treeService(
     transactions: TransactionOperations = TransactionOperations.withoutTransaction(),
     clock: Clock = TREE_CLOCK,
     descriptors: List<FamilyDescriptor<*>> = families.map { it.descriptor() },
+    targetMarks: TargetMarkSource = TargetMarkSource.NONE,
 ) = DependencyTreeService(
     registry = FamilyRegistry(descriptors),
     transport = DependencyFamilyTransport(rows),
@@ -193,6 +194,25 @@ internal fun treeService(
     transactions = transactions,
     readIsolation = ReadIsolation.NONE,
     lens = PromoterLens { view() },
+    targetMarks = targetMarks,
     mapper = jacksonObjectMapper(),
     clock = clock,
 )
+
+/**
+ * #888 §C case 5 — the wide MARKED world: one released stub pipeline root `acme/root` pinning [leaves] released stub
+ * pipeline leaves on [pipelines] (ids from [entityIdOf], hashes the stub's own), and the marks that mark EVERY node of it
+ * `same` — what a fake source answers so that every node of the answer carries a mark.
+ */
+internal fun wideMarkedWorld(
+    pipelines: StubFamily,
+    leaves: Int,
+): TargetMarks {
+    val pinned = (1..leaves).map { pipelines.put(exact(FamilyKey.PIPELINE, "acme/leaf_$it", 1)) }
+    pipelines.put(exact(FamilyKey.PIPELINE, "acme/root", 1), Lifecycle.RELEASED, *pinned.toTypedArray())
+    val rows =
+        (pinned.map { it.address.lookupKey } + "acme/root").associate<String, TargetMarks.TargetKey, TargetMarks.Release> { key ->
+            TargetMarks.TargetKey.Id(entityIdOf(key)) to TargetMarks.Release(1, "hash-$key-1")
+        }
+    return TargetMarks.of(mapOf(FamilyKey.PIPELINE to TargetMarks.FamilyFacts.Rows(rows)))
+}

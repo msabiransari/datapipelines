@@ -9,9 +9,13 @@ import co.datapipelines.application.endpoints.PublishedEndpointVersionRepository
 import co.datapipelines.auth.PromotionProperties
 import co.datapipelines.pipeline.PipelineErrorCodes
 import co.datapipelines.web.api.ApiException
+import com.fasterxml.jackson.databind.node.ObjectNode
 import com.sun.net.httpserver.HttpServer
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.assertions.withClue
+import io.kotest.matchers.collections.shouldContain
+import io.kotest.matchers.collections.shouldContainAll
+import io.kotest.matchers.collections.shouldNotContain
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.types.shouldBeInstanceOf
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry
@@ -645,6 +649,164 @@ class PromotionTargetClientCacheTest {
         exchange.responseBody.use { it.write(bytes) }
     }
 
+    // ---- #888 §C: what the cached read says the target SENT, per response; the null envelope; one GET per miss ----
+
+    @Test
+    fun `888 case 1a - datasources written as an empty list is a sent member`() {
+        val present = presentOf(document(level = 1))
+        present.sentMembers shouldContain "datasources"
+    }
+
+    @Test
+    fun `888 case 1b - datasources removed is not a sent member, though the type decodes it as an empty list`() {
+        val present = presentOf(document(level = 1).apply { remove("datasources") })
+        present.inventory.datasources shouldBe emptyList()
+        present.sentMembers shouldNotContain "datasources"
+    }
+
+    @Test
+    fun `888 case 1c - a valid level-1 answer sent the five release lists and not endpoints`() {
+        val present = presentOf(document(level = 1))
+        present.sentReleaseLists shouldBe FIVE_LISTS
+        present.sentMembers shouldContainAll setOf("datasources", "promotion_steps", "stored_releases")
+    }
+
+    @Test
+    fun `888 case 1d - a valid level-2 answer sent the six release lists`() {
+        val present = presentOf(document(level = 2))
+        present.sentReleaseLists shouldBe FIVE_LISTS + "endpoints"
+    }
+
+    @Test
+    fun `888 case 1e - a top-level member NAMED stored_releases-dot-endpoints is a name of data, never a release list`() {
+        val present = presentOf(document(level = 1).apply { putArray("stored_releases.endpoints") })
+        present.sentMembers shouldContain "stored_releases.endpoints"
+        present.sentReleaseLists shouldNotContain "endpoints"
+        present.sentReleaseLists shouldBe FIVE_LISTS
+    }
+
+    @Test
+    fun `888 case 2a - an answer served from the window carries the sets of the probe that filled it`() {
+        var withDatasources = true
+        val client = client(answering { _ -> envelope(document(level = 1).apply { if (!withDatasources) remove("datasources") }) }, 60)
+
+        val first = client.cachedInventory("analytics") as PromotionTargetClient.CachedInventory.Present
+        withDatasources = false
+        val second = client.cachedInventory("analytics") as PromotionTargetClient.CachedInventory.Present
+
+        requests.get() shouldBe 1
+        first.sentMembers shouldContain "datasources"
+        second.sentMembers shouldBe first.sentMembers
+    }
+
+    @Test
+    fun `888 case 2b - two workspaces answered differently each keep their own sets`() {
+        val client =
+            client(
+                answering { workspace ->
+                    envelope(document(level = 1, workspace = workspace).apply { if (workspace == "finance") remove("datasources") })
+                },
+                60,
+            )
+
+        val analytics = client.cachedInventory("analytics") as PromotionTargetClient.CachedInventory.Present
+        val finance = client.cachedInventory("finance") as PromotionTargetClient.CachedInventory.Present
+        val analyticsAgain = client.cachedInventory("analytics") as PromotionTargetClient.CachedInventory.Present
+
+        requests.get() shouldBe 2
+        analytics.sentMembers shouldContain "datasources"
+        finance.sentMembers shouldNotContain "datasources"
+        analyticsAgain.sentMembers shouldBe analytics.sentMembers
+    }
+
+    @Test
+    fun `888 case 3 - a 200 whose data is null is the malformed refusal, on the cached and the fresh read`() {
+        val client = client(answering { _ -> """{"schema_version":1,"correlation_id":"c","data":null}""" }, 0)
+
+        val cached = client.cachedInventory("analytics")
+        cached.shouldBeInstanceOf<PromotionTargetClient.CachedInventory.Unreachable>()
+        cached.reason shouldBe "malformed_response"
+        cached.code shouldBe PipelineErrorCodes.Versioning.PROMOTION_TARGET_UNREACHABLE
+        val fresh = shouldThrow<ApiException> { client.inventory("analytics") }
+        fresh.code shouldBe PipelineErrorCodes.Versioning.PROMOTION_TARGET_UNREACHABLE
+        fresh.details["reason"] shouldBe "malformed_response"
+    }
+
+    @Test
+    fun `888 case 4 - datasources written null is refused by the decode - the cached read is Unreachable (measured on the base)`() {
+        val client = client(answering { _ -> envelope(document(level = 1).apply { putNull("datasources") }) }, 0)
+
+        val cached = client.cachedInventory("analytics")
+        cached.shouldBeInstanceOf<PromotionTargetClient.CachedInventory.Unreachable>()
+        cached.reason shouldBe "malformed_response"
+    }
+
+    @Test
+    fun `888 case 5 - a miss makes exactly one GET`() {
+        val client = client(answering { _ -> envelope(document(level = 2)) }, 60)
+
+        client.cachedInventory("analytics").shouldBeInstanceOf<PromotionTargetClient.CachedInventory.Present>()
+
+        requests.get() shouldBe 1
+    }
+
+    private fun presentOf(document: ObjectNode): PromotionTargetClient.CachedInventory.Present {
+        val outcome = client(answering { _ -> envelope(document) }, 0).cachedInventory("analytics")
+        return outcome.shouldBeInstanceOf<PromotionTargetClient.CachedInventory.Present>()
+    }
+
+    /** A VALID inventory of [workspace] at [level], the product's type serialized by the product's mapper; every list empty. */
+    private fun document(
+        level: Int,
+        workspace: String = "analytics",
+    ): ObjectNode =
+        MAPPER.valueToTree(
+            PromotionWire.Inventory(
+                deployment = "uat",
+                authoringEnabled = false,
+                workspace = workspace,
+                promotionSteps = level,
+                storedReleases =
+                    PromotionWire.StoredReleases(
+                        templates = emptyList(),
+                        parameterSets = emptyList(),
+                        pipelines = emptyList(),
+                        visualizations = emptyList(),
+                        dashboards = emptyList(),
+                        endpoints = if (level >= PromotionWire.API_PROMOTION_STEPS) emptyList() else null,
+                    ),
+            ),
+        )
+
+    private fun envelope(data: ObjectNode): String =
+        MAPPER.writeValueAsString(
+            MAPPER
+                .createObjectNode()
+                .put("schema_version", 1)
+                .put("correlation_id", "c")
+                .set<ObjectNode>("data", data),
+        )
+
+    /** A stub receiver answering [respond] for the asked workspace, counting requests. */
+    private fun answering(respond: (String) -> String): String {
+        val started = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        started.createContext("/api/v1/promotion/inventory") { exchange ->
+            requests.incrementAndGet()
+            val workspace =
+                exchange.requestURI.rawQuery
+                    .split('&')
+                    .first { it.startsWith("workspace=") }
+                    .removePrefix("workspace=")
+            val bytes = respond(java.net.URLDecoder.decode(workspace, Charsets.UTF_8)).toByteArray(Charsets.UTF_8)
+            exchange.responseHeaders.add("Content-Type", "application/json")
+            exchange.sendResponseHeaders(200, bytes.size.toLong())
+            exchange.responseBody.use { it.write(bytes) }
+        }
+        started.start()
+        server = started
+        return "http://127.0.0.1:${started.address.port}"
+    }
+
     /** One RESOLVED, RELEASED pipeline root with no edge. */
     private fun releasedRoot(): co.datapipelines.dependencies.GraphSnapshot {
         val root =
@@ -751,6 +913,9 @@ class PromotionTargetClientCacheTest {
                 "level 1, no templates list" to
                     """$STEPS_1,"stored_releases":{"parameter_sets":[],"pipelines":[],"visualizations":[],"dashboards":[]}""",
             )
+
+        /** #888 — the five level-1 release lists by their wire names. */
+        val FIVE_LISTS = setOf("templates", "parameter_sets", "pipelines", "visualizations", "dashboards")
 
         /** Past the default 45 s budget on every read once armed: the budget is spent before the first step. */
         const val BUDGET_JUMP_SECONDS = 60L

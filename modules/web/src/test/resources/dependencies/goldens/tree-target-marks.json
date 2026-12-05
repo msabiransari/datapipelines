@@ -1,0 +1,272 @@
+{
+  "schema_version": 1,
+  "correlation_id": "00000000-0000-4000-8000-000000000000",
+  "data": {
+    "schema_version": 1,
+    "roots": [
+      "n0"
+    ],
+    "nodes": [
+      {
+        "node_id": "n0",
+        "entity_id": "00000000-0000-4000-8000-000000000001",
+        "family": "pipeline",
+        "name": "acme/root",
+        "display_name": null,
+        "subtype": null,
+        "version": {
+          "kind": "artifact",
+          "number": 1
+        },
+        "resolution": "resolved",
+        "lifecycle": "RELEASED",
+        "operational": null,
+        "current_version": null,
+        "body_hash": "hash-acme/root-1",
+        "capabilities": {
+          "release": "ARTIFACT_RELEASE",
+          "promotion": "VERSIONED_ARTIFACT"
+        },
+        "target": {
+          "state": "same",
+          "version": 1
+        }
+      },
+      {
+        "node_id": "n1",
+        "entity_id": "00000000-0000-4000-8000-000000000002",
+        "family": "pipeline",
+        "name": "acme/behind",
+        "display_name": null,
+        "subtype": null,
+        "version": {
+          "kind": "artifact",
+          "number": 2
+        },
+        "resolution": "resolved",
+        "lifecycle": "RELEASED",
+        "operational": null,
+        "current_version": null,
+        "body_hash": "hash-acme/behind-2",
+        "capabilities": {
+          "release": "ARTIFACT_RELEASE",
+          "promotion": "VERSIONED_ARTIFACT"
+        },
+        "target": {
+          "state": "behind",
+          "version": 1
+        }
+      },
+      {
+        "node_id": "n2",
+        "entity_id": "00000000-0000-4000-8000-000000000003",
+        "family": "pipeline",
+        "name": "acme/ahead",
+        "display_name": null,
+        "subtype": null,
+        "version": {
+          "kind": "artifact",
+          "number": 1
+        },
+        "resolution": "resolved",
+        "lifecycle": "RELEASED",
+        "operational": null,
+        "current_version": null,
+        "body_hash": "hash-acme/ahead-1",
+        "capabilities": {
+          "release": "ARTIFACT_RELEASE",
+          "promotion": "VERSIONED_ARTIFACT"
+        },
+        "target": {
+          "state": "ahead",
+          "version": 3
+        }
+      },
+      {
+        "node_id": "n3",
+        "entity_id": "00000000-0000-4000-8000-000000000004",
+        "family": "pipeline",
+        "name": "acme/differs",
+        "display_name": null,
+        "subtype": null,
+        "version": {
+          "kind": "artifact",
+          "number": 1
+        },
+        "resolution": "resolved",
+        "lifecycle": "RELEASED",
+        "operational": null,
+        "current_version": null,
+        "body_hash": "hash-acme/differs-1",
+        "capabilities": {
+          "release": "ARTIFACT_RELEASE",
+          "promotion": "VERSIONED_ARTIFACT"
+        },
+        "target": {
+          "state": "differs",
+          "version": 1
+        }
+      },
+      {
+        "node_id": "n4",
+        "entity_id": "00000000-0000-4000-8000-000000000005",
+        "family": "pipeline",
+        "name": "acme/absent",
+        "display_name": null,
+        "subtype": null,
+        "version": {
+          "kind": "artifact",
+          "number": 1
+        },
+        "resolution": "resolved",
+        "lifecycle": "RELEASED",
+        "operational": null,
+        "current_version": null,
+        "body_hash": "hash-acme/absent-1",
+        "capabilities": {
+          "release": "ARTIFACT_RELEASE",
+          "promotion": "VERSIONED_ARTIFACT"
+        },
+        "target": {
+          "state": "absent",
+          "version": null
+        }
+      },
+      {
+        "node_id": "n5",
+        "entity_id": "00000000-0000-4000-8000-000000000006",
+        "family": "pipeline",
+        "name": "acme/draft",
+        "display_name": null,
+        "subtype": null,
+        "version": {
+          "kind": "artifact",
+          "number": 1
+        },
+        "resolution": "resolved",
+        "lifecycle": "DRAFT",
+        "operational": null,
+        "current_version": null,
+        "body_hash": "hash-acme/draft-1",
+        "capabilities": {
+          "release": "ARTIFACT_RELEASE",
+          "promotion": "VERSIONED_ARTIFACT"
+        },
+        "target": null
+      },
+      {
+        "node_id": "n6",
+        "entity_id": null,
+        "family": "pipeline",
+        "name": "acme/never",
+        "display_name": null,
+        "subtype": null,
+        "version": {
+          "kind": "artifact",
+          "number": 1
+        },
+        "resolution": "missing",
+        "lifecycle": null,
+        "operational": null,
+        "current_version": null,
+        "body_hash": null,
+        "capabilities": {
+          "release": "ARTIFACT_RELEASE",
+          "promotion": "VERSIONED_ARTIFACT"
+        },
+        "target": null
+      }
+    ],
+    "edges": [
+      {
+        "edge_id": "e0",
+        "from": "n0",
+        "to": "n1",
+        "relationship": "CHILD_PIPELINE",
+        "source_path": "/refs/0",
+        "requested_selector": {
+          "kind": "exact_version",
+          "number": 2
+        },
+        "resolved_version": 2,
+        "constraints": [ ]
+      },
+      {
+        "edge_id": "e1",
+        "from": "n0",
+        "to": "n2",
+        "relationship": "CHILD_PIPELINE",
+        "source_path": "/refs/1",
+        "requested_selector": {
+          "kind": "exact_version",
+          "number": 1
+        },
+        "resolved_version": 1,
+        "constraints": [ ]
+      },
+      {
+        "edge_id": "e2",
+        "from": "n0",
+        "to": "n3",
+        "relationship": "CHILD_PIPELINE",
+        "source_path": "/refs/2",
+        "requested_selector": {
+          "kind": "exact_version",
+          "number": 1
+        },
+        "resolved_version": 1,
+        "constraints": [ ]
+      },
+      {
+        "edge_id": "e3",
+        "from": "n0",
+        "to": "n4",
+        "relationship": "CHILD_PIPELINE",
+        "source_path": "/refs/3",
+        "requested_selector": {
+          "kind": "exact_version",
+          "number": 1
+        },
+        "resolved_version": 1,
+        "constraints": [ ]
+      },
+      {
+        "edge_id": "e4",
+        "from": "n0",
+        "to": "n5",
+        "relationship": "CHILD_PIPELINE",
+        "source_path": "/refs/4",
+        "requested_selector": {
+          "kind": "exact_version",
+          "number": 1
+        },
+        "resolved_version": 1,
+        "constraints": [ ]
+      },
+      {
+        "edge_id": "e5",
+        "from": "n0",
+        "to": "n6",
+        "relationship": "CHILD_PIPELINE",
+        "source_path": "/refs/5",
+        "requested_selector": {
+          "kind": "exact_version",
+          "number": 1
+        },
+        "resolved_version": null,
+        "constraints": [ ]
+      }
+    ],
+    "diagnostics": [
+      {
+        "code": "MISSING",
+        "node_id": "n6",
+        "edge_id": null,
+        "message": "A referenced object does not exist or is not visible."
+      }
+    ],
+    "complete": true,
+    "acyclic": true,
+    "observed_at": "2026-01-01T00:00:00Z"
+  }
+}

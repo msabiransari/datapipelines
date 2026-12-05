@@ -55,6 +55,12 @@
   /** Node box and the strip at its left the glyph sits in (model units; the label is shifted right to clear it). */
   var NODE_WIDTH = 196;
   var NODE_HEIGHT = 64;
+  /**
+   * #888: every box of a view with at least one target mark — NODE_HEIGHT plus the model height of one label line
+   * (15, measured in the rendered graph at two zooms: 11.26 at 0.751 and 14.64 at 0.976, both 15 model units), so a
+   * third label line fits. A model height like NODE_HEIGHT: it does not depend on the zoom.
+   */
+  var NODE_HEIGHT_MARKED = 79;
   var GLYPH_INSET = 10;
   var LABEL_SHIFT = 12;
 
@@ -101,14 +107,22 @@
     return out;
   }
 
-  function stylesheet(t) {
+  /** The box height for a view's nodes: NODE_HEIGHT_MARKED when any node has a target line, NODE_HEIGHT otherwise. */
+  function nodeHeightFor(nodes) {
+    var marked = (nodes || []).some(function (n) {
+      return !!n.targetGraphText;
+    });
+    return marked ? NODE_HEIGHT_MARKED : NODE_HEIGHT;
+  }
+
+  function stylesheet(t, nodeHeight) {
     return [
       {
         selector: "node",
         style: {
           shape: "round-rectangle",
           width: NODE_WIDTH,
-          height: NODE_HEIGHT,
+          height: nodeHeight,
           "background-color": t.surface,
           "border-width": 2,
           "border-color": t.border,
@@ -156,7 +170,8 @@
    * A node's two-line label: kind, name and version, then the status text. Cytoscape wraps only at whitespace and
    * U+200B, and a folder-path name has neither, so a long name ran past the wrap width — over the family glyph and out
    * of its box. The drawn name gets a U+200B after every "/" and any one segment longer than a line is ellipsised; the
-   * list, the panel and their titles carry the full name.
+   * list, the panel and their titles carry the full name. A node the target marked (#888) gets a third line, its
+   * target text; an unmarked node's label is exactly the two lines.
    */
   function graphLabel(node) {
     var name = node.name.length > LABEL_NAME_MAX ? node.name.slice(0, LABEL_NAME_MAX - 1) + "…" : node.name;
@@ -166,7 +181,8 @@
         return segment.length > LABEL_SEGMENT_MAX ? segment.slice(0, LABEL_SEGMENT_MAX - 1) + "…" : segment;
       })
       .join("/" + WRAP_POINT);
-    return node.familyLabel + " · " + drawn + " " + node.versionLabel + "\n" + node.statusText;
+    var label = node.familyLabel + " · " + drawn + " " + node.versionLabel + "\n" + node.statusText;
+    return node.targetGraphText ? label + "\n" + node.targetGraphText : label;
   }
 
   function el(tag, className, text) {
@@ -234,6 +250,7 @@
     title.appendChild(document.createTextNode(" " + node.versionLabel + " · " + node.familyLabel));
     title.setAttribute("title", node.name);
     var parts = [title, el("p", "dp-deps-panel-status", node.statusText)];
+    if (node.targetText) parts.push(el("p", "dp-deps-panel-target", node.targetText));
     if (node.href) {
       var link = el("a", null, "Open this " + node.familyLabel.toLowerCase() + " at " + node.versionLabel);
       link.setAttribute("href", node.href);
@@ -287,6 +304,7 @@
     panel.setAttribute("aria-live", "polite");
     host.replaceChildren(toolbar, stage, panel);
 
+    var nodeHeight = nodeHeightFor(view.nodes);
     var cy = window.cytoscape({
       container: canvas,
       elements: view.nodes
@@ -300,7 +318,7 @@
             return { group: "edges", data: { id: "edge:" + e.id, source: e.from, target: e.to, text: e.label } };
           }),
         ),
-      style: stylesheet(readTokens()),
+      style: stylesheet(readTokens(), nodeHeight),
       layout: { name: "dagre", rankDir: "LR", nodeSep: 28, rankSep: 72 },
       maxZoom: 1.5,
       minZoom: 0.2,
@@ -371,7 +389,7 @@
     fillPanel(panel, view, null);
 
     function retheme() {
-      cy.style(stylesheet(readTokens()));
+      cy.style(stylesheet(readTokens(), nodeHeight));
     }
     // A theme swap replaces #theme-link out of band (partials/theme-swap.html): re-read the tokens once the NEW
     // sheet has loaded (graph.js's recipe).
@@ -401,6 +419,16 @@
   var ns = typeof window !== "undefined" ? (window.DependencyTree = window.DependencyTree || {}) : {};
   ns.mount = mount;
   ns._graphLabel = graphLabel;
+  ns._nodeHeightFor = nodeHeightFor;
   ns._toLegacyRgb = toLegacyRgb;
-  if (typeof module !== "undefined" && module.exports) module.exports = { mount: mount, graphLabel: graphLabel, toLegacyRgb: toLegacyRgb };
+  if (typeof module !== "undefined" && module.exports) {
+    module.exports = {
+      mount: mount,
+      graphLabel: graphLabel,
+      nodeHeightFor: nodeHeightFor,
+      NODE_HEIGHT: NODE_HEIGHT,
+      NODE_HEIGHT_MARKED: NODE_HEIGHT_MARKED,
+      toLegacyRgb: toLegacyRgb,
+    };
+  }
 })();

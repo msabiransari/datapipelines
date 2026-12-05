@@ -75,12 +75,30 @@ class PromotionTargetClient(
      * answer is `malformed_response`, here, before posture, the page, the lens or the planner can read it. An answer with
      * no level, a null one or one below 1 is an older target's and passes unchanged (R4.1's upgrade sentence).
      */
-    fun inventory(workspace: String): PromotionWire.Inventory {
+    fun inventory(workspace: String): PromotionWire.Inventory = inventoryAnswer(workspace).inventory
+
+    /**
+     * #888 (§C) — the ONE inventory request and decode, shared by [inventory] and [cachedInventory]: the GET, the envelope
+     * ([envelopeData]), a JSON-`null` `data` refused as `malformed_response`, the decode ([decode]), the presence evidence
+     * read from the SAME parsed `data`, then [requireStoredReleases]. A result is a value: no field keeps it between calls.
+     */
+    private fun inventoryAnswer(workspace: String): InventoryAnswer {
         val uri = uri("/api/v1/promotion/inventory?workspace=" + java.net.URLEncoder.encode(workspace, StandardCharsets.UTF_8))
         val request = authorized(HttpRequest.newBuilder(uri).GET()).build()
         val response = send(request)
-        return read(response, PromotionWire.Inventory::class.java).also { requireStoredReleases(response, it) }
+        val data = envelopeData(response)
+        if (data.isNull) throw malformed(response, "the success envelope's 'data' is null")
+        val inventory = decode(response, data, PromotionWire.Inventory::class.java)
+        requireStoredReleases(response, inventory)
+        return InventoryAnswer(inventory, sentNames(data), sentNames(data.get(STORED_RELEASES)))
     }
+
+    /** One decoded inventory with the names of the members the target sent (#888 §C): its own `data`, and `stored_releases`. */
+    private class InventoryAnswer(
+        val inventory: PromotionWire.Inventory,
+        val sentMembers: Set<String>,
+        val sentReleaseLists: Set<String>,
+    )
 
     /** §A — a step-capable [inventory] names all five stored-release lists; the members it lacks are named, never its bytes. */
     private fun requireStoredReleases(
@@ -160,7 +178,9 @@ class PromotionTargetClient(
         }
         val fresh =
             try {
-                CachedInventory.Present(inventory(workspace)).also { count(OUTCOME_MISS) }
+                inventoryAnswer(workspace)
+                    .let { CachedInventory.Present(it.inventory, it.sentMembers, it.sentReleaseLists) }
+                    .also { count(OUTCOME_MISS) }
             } catch (e: ApiException) {
                 // Every failure the fresh read can raise is an ApiException carrying the §13
                 // code and a `reason` — the transport ones from unreachable()/malformed(),
@@ -188,8 +208,17 @@ class PromotionTargetClient(
 
     /** What [cachedInventory] remembers: the target's answer, or why there is none. */
     sealed interface CachedInventory {
+        /**
+         * The target's answer. #888 (§C): [sentMembers] are the names of the members of the answer's `data` whose value is
+         * not JSON `null`; [sentReleaseLists] those of its `stored_releases` OBJECT (empty when that member is missing,
+         * `null` or not an object). Plain names, each read from its own parent — never a joined path. The defaults say "it
+         * is not known what was sent": a reader that needs presence treats a name outside its set as not sent, because the
+         * decoded type defaults a missing list to an empty one.
+         */
         data class Present(
             val inventory: PromotionWire.Inventory,
+            val sentMembers: Set<String> = emptySet(),
+            val sentReleaseLists: Set<String> = emptySet(),
         ) : CachedInventory
 
         /** [reason] is the transport/config reason (`ConnectException`, `no_target_configured`, …); [code] the §13 code. */
@@ -356,23 +385,45 @@ class PromotionTargetClient(
      * A `2xx` body is `{schema_version, correlation_id, data}` (rest-api §4.1); anything else
      * is `{..., error: {code, message, details}}` (§4.2) and the code is re-raised as-is.
      */
-    @Suppress("ThrowsCount") // a boundary: each distinct way the target's answer can be wrong is its own catalogued refusal
     private fun <T> read(
         response: HttpResponse<String>,
         type: Class<T>,
-    ): T {
+    ): T = decode(response, envelopeData(response), type)
+
+    /**
+     * The first step of [read] (#888 §C): a success envelope's `data` node as sent, JSON `null` included; a body that is
+     * not JSON, a success envelope with no `data` and the target's refusal are refused here, in that order.
+     */
+    @Suppress("ThrowsCount") // a boundary: each distinct way the target's answer can be wrong is its own catalogued refusal
+    private fun envelopeData(response: HttpResponse<String>): JsonNode {
         val tree =
             runCatching { MAPPER.readTree(response.body()) }.getOrElse {
                 throw malformed(response, "the response body is not JSON")
             }
         if (response.statusCode() in SUCCESS) {
-            val data = tree.get("data") ?: throw malformed(response, "the success envelope carries no 'data'")
-            return runCatching { MAPPER.treeToValue(data, type) }.getOrElse {
-                throw malformed(response, "the response 'data' does not match ${type.simpleName}")
-            }
+            return tree.get("data") ?: throw malformed(response, "the success envelope carries no 'data'")
         }
         throw targetRefused(response, tree)
     }
+
+    /** The second step of [read]: [data] decoded to [type], or the malformed refusal. */
+    private fun <T> decode(
+        response: HttpResponse<String>,
+        data: JsonNode,
+        type: Class<T>,
+    ): T =
+        runCatching { MAPPER.treeToValue(data, type) }.getOrElse {
+            throw malformed(response, "the response 'data' does not match ${type.simpleName}")
+        }
+
+    /** #888 — the names of [node]'s members whose value is not JSON `null`; none when [node] is not an object. */
+    private fun sentNames(node: JsonNode?): Set<String> =
+        node
+            ?.takeIf { it.isObject }
+            ?.properties()
+            ?.filterNot { it.value.isNull }
+            ?.mapTo(LinkedHashSet()) { it.key }
+            .orEmpty()
 
     /** Re-raises the receiver's §13 code verbatim, with the target named in `details`. */
     private fun targetRefused(
@@ -431,6 +482,9 @@ class PromotionTargetClient(
         private val REQUEST_TIMEOUT: Duration = Duration.ofSeconds(120)
 
         private val SUCCESS = 200..299
+
+        /** #888 — the inventory member whose own members are the release lists ([CachedInventory.Present.sentReleaseLists]). */
+        private const val STORED_RELEASES = "stored_releases"
         private val MAPPER = PipelineJson.objectMapper()
     }
 }
