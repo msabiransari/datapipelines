@@ -207,7 +207,16 @@ abstract class DependencyPaneBrowserSuite : BrowserSuite() {
     protected fun visualization(
         name: String,
         template: String,
-    ): String =
+    ): String = createVisualization(name, template).data("id")
+
+    /**
+     * #873's chart over the jsonata [template], with ONE test case named `one month`; returns the created answer (its
+     * `id` and `body_hash`, #888).
+     */
+    protected fun createVisualization(
+        name: String,
+        template: String,
+    ): Map<*, *> =
         api(
             "POST",
             "/api/v1/visualizations",
@@ -220,7 +229,7 @@ abstract class DependencyPaneBrowserSuite : BrowserSuite() {
                 """"bindings":{"amounts":"amounts","month_labels":"month_labels"},""" +
                 """"tests":{"cases":[{"name":"one month","fixtures":{"revenue":[{"month":"2026-01-01","amount":10.5}]},""" +
                 """"assertions":[{"kind":"rendered"},{"kind":"mark_count","equals":1}]}]}}""",
-        ).data("id")
+        )
 
     /** A dashboard over [set], one [source] pipeline and one [chart]; returns its id. */
     protected fun dashboard(

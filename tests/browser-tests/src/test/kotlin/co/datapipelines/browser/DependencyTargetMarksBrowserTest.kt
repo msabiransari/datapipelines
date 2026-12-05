@@ -395,7 +395,7 @@ class DependencyTargetMarksBrowserTest : DependencyPaneBrowserSuite() {
         if (chart) {
             val shape = jsonataTemplate("$root/shape.jsonata")
             releaseWorkingTemplate(shape)
-            val created = api("POST", "/api/v1/visualizations", chartDocument("$root/chart", shape))
+            val created = createVisualization("$root/chart", shape)
             val id = created.data("id")
             val hash = created.data("body_hash")
             releaseVisualizationWithEvidence(id, hash, CHART_CASE)
@@ -468,21 +468,6 @@ class DependencyTargetMarksBrowserTest : DependencyPaneBrowserSuite() {
             """"output":{"target":"caller"},"depends_on":[]},""" +
             """{"id":"r","type":"DQL","source":"$datasource","description":"R","template":{"id":"$r","version":1},""" +
             """"output":{"target":"tempdb","table":"r_rows"},"depends_on":[]}]}"""
-
-    /** #873's chart document over the jsonata [shape], with ONE test case named [CHART_CASE]. */
-    private fun chartDocument(
-        name: String,
-        shape: String,
-    ): String =
-        """{"name":"$name","display_name":"Chart","description":"#888","renderer":{"kind":"chart","version":"1"},""" +
-            """"inputs":{"revenue":{"columns":[{"name":"month","type":"DATE","nullable":false},""" +
-            """{"name":"amount","type":"DECIMAL","nullable":false}]}},""" +
-            """"transform":{"template":{"name":"$shape","version":1},"inputs":{"rows":"revenue"}},""" +
-            """"config":{"mark":{"type":"bar"},"encoding":{"x":{"field":"month_labels","type":"nominal","sort":"ascending"},""" +
-            """"y":{"field":"amounts","type":"quantitative","aggregate":"sum"}}},""" +
-            """"bindings":{"amounts":"amounts","month_labels":"month_labels"},""" +
-            """"tests":{"cases":[{"name":"$CHART_CASE","fixtures":{"revenue":[{"month":"2026-01-01","amount":10.5}]},""" +
-            """"assertions":[{"kind":"rendered"},{"kind":"mark_count","equals":1}]}]}}"""
 
     // ------------------------------------------------------------------ the stub's documents
 
