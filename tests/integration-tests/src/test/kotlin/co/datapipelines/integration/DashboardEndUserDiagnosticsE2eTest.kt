@@ -8,6 +8,7 @@ import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.fasterxml.jackson.databind.json.JsonMapper
 import com.fasterxml.jackson.databind.node.ArrayNode
+import com.fasterxml.jackson.databind.node.JsonNodeFactory
 import com.fasterxml.jackson.databind.node.ObjectNode
 import io.kotest.assertions.withClue
 import io.kotest.matchers.collections.shouldContain
@@ -52,6 +53,11 @@ import java.util.UUID
  * held in the replay cache and as replayed to a member. One function,
  * [markerOutsideAllowance], judges every event element of every store; the self-check case pins its six rows, and
  * the exchange case pins what the sweep hands it of the dashboard's own exchange.
+ *
+ * A reader gives the allowance only on what it has shown to be ALL of what it received (#1124 r6): input it cannot
+ * establish is judged with no execution, or is a place by itself. The readers case pins each member reader on made-up
+ * inputs; the attack case edits the normal inputs by rule, and every edited input that a second reading written apart
+ * from the readers (at file level, below the class) says must be reported has to be reported by the live reader.
  *
  * - **The floor** (non-vacuity): the same query through the pipeline's own execute route, the marker an ordinary
  *   parameter, stores the marker in its failure — so the failure really quotes the value.
@@ -295,6 +301,22 @@ class DashboardEndUserDiagnosticsE2eTest {
             }
         println("C2-READERS rows=${rows.size} ${judged.joinToString(" | ").replace(marker, marker.take(MARKER_PREFIX))}")
         withClue(judged.joinToString("\n")) { judged.filter { ": WRONG " in it } shouldBe emptyList<String>() }
+    }
+
+    @Test
+    @Order(10)
+    fun `the attack - every edited input the second reading must report is reported by the live reader`() {
+        val marker = READ_MARKER
+        // Thousands of inputs edited by rule from the normal ones, each judged by the function the real sweep calls and by
+        // a second reading written apart from it (file level, below the class); the whole tally is judged at once.
+        val tallies = streamAttack(marker) + jsonAttack(marker)
+        val cut = { text: String -> text.replace(marker, marker.take(MARKER_PREFIX)) }
+        println("C2-ATTACK ${tallies.joinToString(" | ") { it.line() }}")
+        tallies.filter { it.misses.isNotEmpty() }.forEach { tally ->
+            println("C2-ATTACK-MISSED ${tally.reader} ${tally.kind}: ${tally.misses.map { cut(it).visible() }}")
+        }
+        val verdict = attackVerdict(tallies, STREAM_ONE_EDIT_FLOOR, JSON_READER_FLOOR)
+        withClue(verdict.joinToString("\n")) { verdict shouldBe emptyList<String>() }
     }
 
     // ------------------------------------------------------------------------- the sweep
@@ -652,6 +674,62 @@ class DashboardEndUserDiagnosticsE2eTest {
                 listOf("${at(READ_ROOT)} answer status and headers"),
                 headers = SSE_HEADERS + "X-Trace: $marker",
             ),
+        ) + startBlockRows(marker)
+    }
+
+    /**
+     * The member's stream read, round 6 (D-r6.7): start blocks the stream standard reads otherwise than a line splitter
+     * does (field values, data line breaks, a bare field, CR line ends, a block no boundary ends), and the controls that
+     * must stay clean. Each row is one whole body; `ROOT` eligible, `ROOT` requested.
+     */
+    private fun startBlockRows(marker: String): List<ReaderRow> {
+        val n = startPayload(marker)
+        val start = "id:1\nevent:$STARTED\ndata:$n"
+        val node = "id:2\nevent:node_started\ndata:$NODE_DATA"
+        val frame = listOf("GET /executions/$READ_ROOT/events (stream) $STARTED")
+
+        fun body(vararg blocks: String) = blocks.joinToString("\n\n", postfix = "\n\n")
+
+        fun row(
+            name: String,
+            body: String,
+            required: List<String> = frame,
+        ) = ReaderRow(name, required) { streamJudge(marker, READ_ROOT, Answer(OK, SSE_HEADERS, body), setOf(READ_ROOT)).places }
+        val comma = n.indexOf(",\"pipeline_id\"") + 1
+        val para = n.indexOf("\"parameters\"") + "\"para".length
+        val cut = n.indexOf(marker) + SPLIT_AT
+        val escaped = n.replace(marker, ESCAPED_M + marker.drop(1))
+        val twoData = { first: String, second: String -> "id:1\nevent:$STARTED\ndata:$first\ndata:$second" }
+        return listOf(
+            row("M15 the payload split after a comma", body(twoData(n.take(comma), n.drop(comma)), node), emptyList()),
+            row("M16 the product's own order", body("event:$STARTED\nid:1\ndata:$n", node), emptyList()),
+            row("M17 no id line", body("event:$STARTED\ndata:$n", node), emptyList()),
+            row("M18 one space after each colon", body("id:1\nevent: $STARTED\ndata: $n", node), emptyList()),
+            row("M19 a clean comment and a clean retry line", body("id:1\n: clean\nevent:$STARTED\nretry:5\ndata:$n", node), emptyList()),
+            row("M20 the name parameters split over two data lines", body(twoData(n.take(para), n.drop(para)), node)),
+            row("M21 a second start whose event value ends in a space", body(start, "id:3\nevent:$STARTED \ndata:$n", node)),
+            row("M22 a second start, then a bare event line", body(start, "id:3\nevent:$STARTED\nevent\ndata:$n", node)),
+            row("M23 a block cut by CRs alone", "$start\n\nevent:node_started\rdata:$n\r\revent:$STARTED\r\r\n\n"),
+            row("M24 a third block, a start, that no boundary ends", body(start, node) + "id:3\nevent:$STARTED\ndata:$n"),
+            row("M25 the node block, then the only start, that no boundary ends", body(node) + start),
+            row("M26 two spaces after the event colon", body("id:1\nevent:  $STARTED\ndata:$n", node)),
+            row("M27 a no-break space after the event value", body("id:1\nevent:$STARTED \ndata:$n", node)),
+            row("M28 CR LF line ends through the whole body", body(start, node).replace("\n", "\r\n")),
+            row("M29 the marker split over two data lines", body(twoData(n.take(cut), n.drop(cut)), node)),
+            row("M30 a third block named a start with no data line", body(start, node, "id:3\nevent:$STARTED")),
+            row(
+                "M31 a byte order mark before the only start block",
+                "﻿" + body("event:$STARTED\nid:1\ndata:$n", node),
+                listOf("events stream $READ_ROOT: no $STARTED frame"),
+            ),
+            row("M32 a bare data line after the payload line", body("id:1\nevent:$STARTED\ndata:$n\ndata", node), emptyList()),
+            row("M33 two event lines, both the start name", body("id:1\nevent:$STARTED\nevent:$STARTED\ndata:$n", node)),
+            row("M34 three line feeds before the start block", "$node\n\n\n" + body(start)),
+            row("M35 an event value ending in a space, the marker escaped", body("id:1\nevent:$STARTED \ndata:$escaped", node)),
+            row("M36 the product's order with a comment holding the marker", body("event:$STARTED\nid:1\n: $marker\ndata:$n", node)),
+            row("M37 a CR hides a bare event line", body("event:$STARTED\nid:1\revent\ndata:$n", node)),
+            row("M38 a CR hides a second data line", body("event:$STARTED\nid:1\rdata:{\"x\":1}\ndata:$n", node)),
+            row("M39 a byte order mark before a data line opening the only start", "﻿" + body("data:x\n$start", node)),
         )
     }
 
@@ -710,6 +788,54 @@ class DashboardEndUserDiagnosticsE2eTest {
                 listOf("${at(READ_ROOT)} node_started"),
             ),
             row("J13 the start payload names no execution", page("${start(startPayload(marker, null))},$node"), started),
+        ) + eventsShapeRows(marker)
+    }
+
+    /**
+     * The member's events read as JSON, round 6 (D-r6.6): an answer whose shape is not an object holding `data`, an
+     * object whose `events` is an array and whose `has_more` is a boolean, is refused whole; elements that are not
+     * events are each a place. `ROOT` eligible, `ROOT` requested.
+     */
+    private fun eventsShapeRows(marker: String): List<ReaderRow> {
+        val start = """{"event_id":1,"event":"$STARTED","timestamp":"t","data":${startPayload(marker)}}"""
+        val node = """{"event_id":2,"event":"node_started","timestamp":"t","data":$NODE_DATA}"""
+        val at = "GET /executions/$READ_ROOT/events"
+        val refused = listOf("$at answer refused")
+
+        fun members(
+            events: String? = "[$start,$node]",
+            hasMore: String? = "false",
+        ) = listOfNotNull(
+            "\"execution_id\":\"$READ_ROOT\"",
+            events?.let { "\"events\":$it" },
+            "\"next_after\":2",
+            hasMore?.let { "\"has_more\":$it" },
+        )
+
+        fun page(
+            events: String? = "[$start,$node]",
+            hasMore: String? = "false",
+        ) = members(events, hasMore).joinToString(",", prefix = "{\"data\":{", postfix = "}}")
+
+        fun row(
+            name: String,
+            body: String,
+            required: List<String> = refused,
+        ) = ReaderRow(name, required) { eventsJudge(marker, READ_ROOT, Answer(OK, JSON_HEADERS, body), setOf(READ_ROOT)).places }
+        return listOf(
+            row("J14 events is an object, a member named by the marker", page("{\"$marker\":$start,\"n\":$node}")),
+            row("J15 events is the marker as a string", page("\"$marker\"")),
+            row("J16 no events member", page(events = null)),
+            row("J17 events is null", page("null")),
+            row("J18 no has_more member", page(hasMore = null)),
+            row("J19 has_more is the string false", page(hasMore = "\"false\"")),
+            row("J20 an empty body", ""),
+            row("J21 a body of white space", " \n\t "),
+            row("J22 the answer is an array holding the page", "[${page()}]"),
+            row("J23 data is an array holding the page's members", members().joinToString(",", "{\"data\":[", "]}") { "{$it}" }),
+            row("J24 a third element of events is the marker as a string", page("[$start,$node,\"$marker\"]"), listOf("$at ")),
+            row("J25 the first element of events is an array holding the start", page("[[$start],$node]"), listOf("$at ")),
+            row("J26 has_more is true", page(hasMore = "true"), listOf("events read $READ_ROOT: more than one page")),
         )
     }
 
@@ -751,6 +877,8 @@ class DashboardEndUserDiagnosticsE2eTest {
             ),
             row("R9 a header of the answer", body(), listOf("$root answer status and headers"), headers = JSON_HEADERS + "X: $marker"),
             row("R10 the answer names no execution", body(null), listOf("$root answer names $NO_EXECUTION", "$root whole")),
+            row("R11 an empty body", "", listOf("$root answer refused")),
+            row("R12 a body of white space", " \n\t ", listOf("$root answer refused")),
         )
     }
 
@@ -778,6 +906,8 @@ class DashboardEndUserDiagnosticsE2eTest {
         val brokenReply = mapper.writeValueAsString(listOf("9", "$broken (list)", exact))
         val brokenList = repliedStrings(mapper.writeValueAsString(listOf("${s(n)}\n${s(n)}", f))).orEmpty()
         val otherKey = "$REPLAY_PREFIX$READ_OTHER"
+        val emptyReply = requireNotNull(repliedStrings("{}")) { "the reply {} read as null" }
+        val quoted = mapper.writeValueAsString(s(n))
         return listOf(
             row("C1 the exact line of the eligible execution", exact, clean = true),
             row("C2 the marker in the key's name", "$REPLAY_PREFIX$marker (list)", mapOf("$REPLAY_PREFIX$marker" to listOf(f))),
@@ -792,6 +922,11 @@ class DashboardEndUserDiagnosticsE2eTest {
             row("C11 the start payload names no execution", exact, root = listOf(s(startPayload(marker, null)), f)),
             row("C12 a key holding a line break, then the eligible key", "$broken (list)", reply = brokenReply),
             row("C13 an element holding a line break between two start elements", exact, root = brokenList),
+            row("C14 the start element, then an empty element", exact, root = listOf(s(n), "")),
+            row("C15 the start element, then an element of white space", exact, root = listOf(s(n), " \n")),
+            row("C16 the list read again is the empty reply", exact, root = emptyReply),
+            row("C17 the list read again holds no marker", exact, root = listOf(f)),
+            row("C18 the first element is a JSON string holding the start element", exact, root = listOf(quoted, f)),
         )
     }
 
@@ -811,8 +946,117 @@ class DashboardEndUserDiagnosticsE2eTest {
             row("D2 the row of ROOT, its payload names OTHER", READ_ROOT, startPayload(marker, READ_OTHER), leak = true),
             row("D3 the row of OTHER, its own payload", READ_OTHER, startPayload(marker, READ_OTHER), leak = true),
             row("D4 the row of ROOT, its payload names no execution", READ_ROOT, startPayload(marker, null), leak = true),
+        ) + storedTextRows(marker)
+    }
+
+    /**
+     * The stored rows, round 6 (D-r6.8): the columns handed over say `ROOT` and the start name, the row text says
+     * otherwise or nothing; each such row is refused.
+     */
+    private fun storedTextRows(marker: String): List<ReaderRow> {
+        val n = startPayload(marker)
+        val refused = listOf("database execution_events $STARTED of $READ_ROOT refused")
+        val text = { execution: String, type: String ->
+            """{"execution_id":"$execution","event_id":1,"event_type":"$type","payload_json":$n}"""
+        }
+
+        fun row(
+            name: String,
+            text: String,
+        ) = ReaderRow(name, refused) { storedRowsLeaks(marker, listOf(StoredRow(READ_ROOT, STARTED, text)), setOf(READ_ROOT)) }
+        return listOf(
+            row("D5 its event_type is node_failed", text(READ_ROOT, "node_failed")),
+            row("D6 its execution_id is OTHER", text(READ_OTHER, STARTED)),
+            row("D7 an empty text", ""),
+            row("D8 no event_type member", """{"execution_id":"$READ_ROOT","event_id":1,"timestamp":"t","payload_json":$n}"""),
         )
     }
+
+    /**
+     * The attack on the member's stream read (D-r6.14): three normal bodies (the product's order, `id` first with the
+     * payload on two data lines, the node block first), each edited by rule; every edited body is judged by
+     * [streamJudge] and by [sseMustReport], the stream standard's reading. `ROOT` eligible, `ROOT` requested.
+     */
+    private fun streamAttack(marker: String): List<AttackTally> {
+        val n = startPayload(marker)
+        val node = "id:2\nevent:node_started\ndata:$NODE_DATA"
+        val comma = n.indexOf(",\"pipeline_id\"") + 1
+        val bodies =
+            listOf(
+                "event:$STARTED\nid:1\ndata:$n\n\nevent:node_started\nid:2\ndata:$NODE_DATA\n\n",
+                "id:1\nevent:$STARTED\ndata:${n.take(comma)}\ndata:${n.drop(comma)}\n\n$node\n\n",
+                "$node\n\nid:1\nevent:$STARTED\ndata:$n\n\n",
+            )
+        val judge = { body: String -> streamJudge(marker, READ_ROOT, Answer(OK, SSE_HEADERS, body), setOf(READ_ROOT)).places.isNotEmpty() }
+        val must = { body: String -> sseMustReport(body, marker, READ_ROOT) }
+        val lineEdited = { body: String -> lineEdits(body, marker) }
+        val kinds =
+            linkedMapOf(
+                "one edit" to bodies.asSequence().flatMap { oneEdits(it, STREAM_INSERTS, listOf("\r", "\n")) },
+                "line edit" to bodies.asSequence().flatMap(lineEdited),
+                "two line edits" to bodies.asSequence().flatMap(lineEdited).flatMap(lineEdited),
+                "line edit then CR" to bodies.asSequence().flatMap(lineEdited).flatMap(::lineFeedsToCr),
+            )
+        return kinds.map { (kind, inputs) -> attackTally("stream", kind, inputs, judge, must) }
+    }
+
+    /**
+     * The attack on the four JSON readers (D-r6.14): each normal text edited node by node and character by character,
+     * plus four whole texts; every edited text is judged by the reader the real sweep calls and by [jsonMustReport], a
+     * walk of the decoded tree that allows one path only when its conditions hold. `ROOT` eligible, `ROOT` requested.
+     */
+    private fun jsonAttack(marker: String): List<AttackTally> {
+        val n = startPayload(marker)
+        val exact = "$REPLAY_PREFIX$READ_ROOT (list)"
+        val clean = """{"eventId":2,"eventName":"node_started","payload":$NODE_DATA}"""
+        val node = """{"event_id":2,"event":"node_started","timestamp":"t","data":$NODE_DATA}"""
+        val start = """{"event_id":1,"event":"$STARTED","timestamp":"t","data":$n}"""
+        val readers =
+            listOf(
+                AttackReader(
+                    "events",
+                    """{"data":{"execution_id":"$READ_ROOT","events":[$start,$node],"next_after":2,"has_more":false}}""",
+                    { eventsJudge(marker, READ_ROOT, Answer(OK, JSON_HEADERS, it), setOf(READ_ROOT)).places },
+                    ::eventsAllowed,
+                ),
+                AttackReader(
+                    "row read",
+                    """{"data":{"execution_id":"$READ_ROOT","status":"FAILED","parameters":{"$END_USER_ID":"$marker"},"error":null}}""",
+                    { rowReadJudge(marker, READ_ROOT, Answer(OK, JSON_HEADERS, it), setOf(READ_ROOT)) },
+                    ::rowReadAllowed,
+                ),
+                AttackReader(
+                    "replay element",
+                    """{"eventId":1,"eventName":"$STARTED","payload":$n}""",
+                    { element -> cacheJudge(marker, listOf(exact), setOf(READ_ROOT)) { listOf(element, clean) } },
+                    ::replayAllowed,
+                ),
+                AttackReader(
+                    "stored row",
+                    """{"execution_id":"$READ_ROOT","event_id":1,"event_type":"$STARTED","timestamp":"t","payload_json":$n}""",
+                    { storedRowsLeaks(marker, listOf(StoredRow(READ_ROOT, STARTED, it)), setOf(READ_ROOT)) },
+                    ::storedAllowed,
+                ),
+            )
+        return readers.flatMap { reader ->
+            val judge = { text: String -> reader.judge(text).isNotEmpty() }
+            val must = { text: String -> jsonMustReport(text, marker) { tree -> reader.allowed(tree, READ_ROOT) } }
+            val t = reader.normal
+            listOf(
+                attackTally(reader.name, "tree", treeEdits(t, marker), judge, must),
+                attackTally(reader.name, "text", oneEdits(t, JSON_INSERTS), judge, must),
+                attackTally(reader.name, "whole", sequenceOf("", " ", t + t, "$t "), judge, must),
+            )
+        }
+    }
+
+    /** One JSON reader under attack: its name, its normal text, the live judging call, and the paths it may allow. */
+    private class AttackReader(
+        val name: String,
+        val normal: String,
+        val judge: (String) -> List<String>,
+        val allowed: (JsonNode, String) -> List<JsonNode>,
+    )
 
     /** One row of the exchange case: the made-up answers, the places required, and whether blocks must equal frames. */
     private data class ExchangeRow(
@@ -833,7 +1077,9 @@ class DashboardEndUserDiagnosticsE2eTest {
     /**
      * A hit outside `parameters_json` and `execution_events`, a `parameters_json` of an execution not concerned, or an
      * `execution_events` row [storedRowsLeaks] reports. The row query reads each row as ONE text (`to_jsonb` of the row,
-     * every column) with ONE predicate, so every row the column count set aside under `payload_json` is among them.
+     * every column) with ONE predicate. The column count of `payload_json` and of `parameters_json` is set aside only
+     * when the later read covers it (#1124 r6, D-r6.10): the row query returned at least as many rows, the holders query
+     * at least as many executions; otherwise the column is a place as any other.
      */
     private fun databaseLeaks(
         marker: String,
@@ -841,16 +1087,17 @@ class DashboardEndUserDiagnosticsE2eTest {
         allowed: Set<String>,
     ): List<String> {
         val wrong = mutableListOf<String>()
-        database.hits.forEach { (place, count) ->
-            if (place != PARAMETERS_COLUMN && place != EVENTS_COLUMN) wrong += "database $place: $count row(s)"
-        }
         val holders = parameterHolders(marker)
-        if (!allowed.containsAll(holders)) wrong += "$OUTSIDE_ELIGIBLE${holders - allowed}"
         val stored =
             rows(
                 "SELECT execution_id::text AS e, event_type AS t, to_jsonb(ev)::text AS j FROM execution_events ev " +
                     "WHERE strpos(to_jsonb(ev)::text, '$marker') > 0",
             ).map { StoredRow(it.getValue("e"), it.getValue("t"), it.getValue("j")) }
+        val covered = mapOf(PARAMETERS_COLUMN to holders.size.toLong(), EVENTS_COLUMN to stored.size.toLong())
+        database.hits.forEach { (place, count) ->
+            if (count > (covered[place] ?: 0L)) wrong += "database $place: $count row(s)"
+        }
+        if (!allowed.containsAll(holders)) wrong += "$OUTSIDE_ELIGIBLE${holders - allowed}"
         wrong += storedRowsLeaks(marker, stored, allowed)
         return wrong
     }
@@ -858,7 +1105,8 @@ class DashboardEndUserDiagnosticsE2eTest {
     /**
      * The stored event rows that hold the marker, each read by [strictTree] and handed over whole (every column) by
      * [handOver]: its type and execution from its own `event_type` and `execution_id` columns, its payload
-     * `payload_json`. A row the strict reader refuses is a place.
+     * `payload_json`. A row the strict reader refuses is a place, and so is a row whose own text does not name, as text,
+     * the type and the execution of those two columns (#1124 r6, D-r6.8).
      */
     private fun storedRowsLeaks(
         marker: String,
@@ -867,13 +1115,21 @@ class DashboardEndUserDiagnosticsE2eTest {
     ): List<String> =
         stored.mapNotNull { row ->
             val place = "database execution_events ${row.type} of ${row.execution}"
-            val element = strictTree(row.text)
+            val element = strictTree(row.text)?.takeIf { namesItsColumns(it, row) }
             when {
                 element == null -> "$place refused"
                 handOver(row.type, row.execution, element, "payload_json", marker, allowed) -> place
                 else -> null
             }
         }
+
+    /** Whether the decoded row [element] names, as text, the `event_type` and `execution_id` of its own two columns. */
+    private fun namesItsColumns(
+        element: JsonNode,
+        row: StoredRow,
+    ): Boolean =
+        element.path("event_type").let { it.isTextual && it.textValue() == row.type } &&
+            element.path("execution_id").let { it.isTextual && it.textValue() == row.execution }
 
     /** The cache sweep's hits judged by [cacheJudge], each list read whole from the cache store ([replayList]). */
     private fun cacheLeaks(
@@ -886,7 +1142,9 @@ class DashboardEndUserDiagnosticsE2eTest {
      * Every cache hit is a place (a key's name is not its content, #1124 r5 D-r5.9), but one: a hit line that is exactly
      * `dp:events:<id> (list)` for an [allowed] execution, the line built from the set, never cut out of the hit. That
      * list's elements are each read by [strictTree] and handed over with that id; an element the strict reader refuses,
-     * or one the one function refuses, makes the key a place. [lists] reads one list by its key.
+     * or one the one function refuses, makes the key a place. So does a list, read again, of which no element holds the
+     * marker (an empty one included): the sweep reported content this judgment has not seen (#1124 r6, D-r6.9). [lists]
+     * reads one list by its key.
      */
     private fun cacheJudge(
         marker: String,
@@ -898,9 +1156,12 @@ class DashboardEndUserDiagnosticsE2eTest {
             .filter { hit ->
                 val id = allowed.firstOrNull { hit == "$REPLAY_PREFIX$it (list)" }
                 id == null ||
-                    lists("$REPLAY_PREFIX$id").any { raw ->
-                        val element = strictTree(raw)
-                        element == null || handOver(element.path("eventName").asText(), id, element, "payload", marker, allowed)
+                    lists("$REPLAY_PREFIX$id").let { list ->
+                        list.none { it.contains(marker) } ||
+                            list.any { raw ->
+                                val element = strictTree(raw)
+                                element == null || handOver(element.path("eventName").asText(), id, element, "payload", marker, allowed)
+                            }
                     }
             }.map { "cache key $it" }
 
@@ -929,8 +1190,11 @@ class DashboardEndUserDiagnosticsE2eTest {
         requested: String?,
     ): Boolean = requested != null && element.path(payloadMember).path("execution_id").let { it.isTextual && it.asText() == requested }
 
-    /** [text] decoded by the one [strict] reader, or null when it refuses it. */
-    private fun strictTree(text: String): JsonNode? = runCatching { strict.readTree(text) }.getOrNull()
+    /**
+     * [text] decoded by the one [strict] reader, or null when it refuses it. A text holding no value (empty, or white space
+     * only) is refused too (#1124 r6, D-r6.5): the tree reader returns a missing node for it, not a refusal.
+     */
+    private fun strictTree(text: String): JsonNode? = runCatching { strict.readTree(text) }.getOrNull()?.takeUnless { it.isMissingNode }
 
     /** The execution an answer names in its `data.execution_id`, or null when it names none. */
     private fun namedExecution(answer: JsonNode): String? =
@@ -1037,8 +1301,9 @@ class DashboardEndUserDiagnosticsE2eTest {
 
     /**
      * §10.3A's durable events of [id] as JSON: its status and headers ([memberAnswerLeaks]); its body read by
-     * [strictTree] (refused: one place, nothing of it allowed); the answer must name [id] (otherwise one place naming
-     * both, and every event handed over with no execution); the envelope beside its events whole; each event by [handOver].
+     * [strictTree] and asked its shape ([isEventsPage]) before anything is walked or removed (refused or another shape:
+     * one place, nothing of it allowed; #1124 r6, D-r6.6); the answer must name [id] (otherwise one place naming both,
+     * and every event handed over with no execution); the envelope beside its events whole; each event by [handOver].
      */
     private fun eventsJudge(
         marker: String,
@@ -1049,8 +1314,8 @@ class DashboardEndUserDiagnosticsE2eTest {
         val place = "GET /executions/$id/events"
         val wrong = memberAnswerLeaks(marker, place, answer).toMutableList()
         if (answer.status != OK) wrong += "events read $id: ${answer.status}"
-        val page = strictTree(answer.body) ?: return ReaderVerdict(wrong + "$place answer refused", emptyList())
-        if (page.path("data").path("has_more").asBoolean()) wrong += "events read $id: more than one page"
+        val page = strictTree(answer.body)?.takeIf(::isEventsPage) ?: return ReaderVerdict(wrong + "$place answer refused", emptyList())
+        if (page.path("data").path("has_more").booleanValue()) wrong += "events read $id: more than one page"
         val requested = id.takeIf { namesRequested(page, id) }
         if (requested == null) wrong += "$place answer names ${namedExecution(page) ?: NO_EXECUTION}"
         val events = page.path("data").path("events")
@@ -1061,6 +1326,15 @@ class DashboardEndUserDiagnosticsE2eTest {
         val envelope = page.deepCopy<JsonNode>().also { (it.path("data") as? ObjectNode)?.remove("events") }
         if (envelope.toString().contains(marker)) wrong += "$place beside its events"
         return ReaderVerdict(wrong, events.map { it.path("event").asText() })
+    }
+
+    /**
+     * The one shape of an events page whose `events` member can be removed after each element is handed over: an object
+     * whose `data` is an object, its `events` an array and its `has_more` a boolean (the claim "this is the whole list").
+     */
+    private fun isEventsPage(page: JsonNode): Boolean {
+        val data = page.path("data")
+        return page.isObject && data.isObject && data.path("events").isArray && data.path("has_more").isBoolean
     }
 
     /** §10.3's replay of [id] as a stream, as a member reads it (`Accept: text/event-stream`), bounded by a socket timeout. */
@@ -1076,12 +1350,14 @@ class DashboardEndUserDiagnosticsE2eTest {
     }
 
     /**
-     * §10.3's replay of [id] as a stream: its status and headers ([memberAnswerLeaks]); each frame one element of
-     * [sseFrames] (`id`, `event`, `data` read by the strict reader, every other line and every replaced `id` or `event`
-     * line under `other`, and `raw`), handed over with the execution read. The `raw` text of an [allowed] execution's own
-     * `execution_started` frame ([ownStart]) repeats its `data.parameters`, which the one rule allows, so for that frame
-     * alone `raw` is set aside; every line of it is still judged through `id`, `event`, `data` and `other`, which lose
-     * nothing of it. Every other frame, and every frame of an execution outside [allowed], is judged with its `raw` text.
+     * §10.3's replay of [id] as a stream: its status and headers ([memberAnswerLeaks]); then each frame of [sseFrames]
+     * (named by its `event`), beside the block it came from ([establishedStarts], #1124 r6, D-r6.7), judged one of three
+     * ways. A start frame whose block is an established start block, of an [allowed] [id], whose payload names [id]
+     * ([ownStart]): the ESTABLISHED element (every line of the block that is not a data line, and the data object) is
+     * handed over with [id]. A start frame whose block is not established: a place by itself, whatever it holds. Any
+     * other frame: handed over as [sseFrames] gives it, its `raw` text included, with NO execution, so nothing in it is
+     * allowed. [sseFrames] is a looser second reading that only adds text to search and names the frames; no allowance
+     * rests on it.
      */
     private fun streamJudge(
         marker: String,
@@ -1095,15 +1371,72 @@ class DashboardEndUserDiagnosticsE2eTest {
         val frames = sseFrames(answer.body)
         val events = frames.mapNotNull { it.get("event")?.asText() }
         if (STARTED !in events) return ReaderVerdict(head + "events stream $id: no $STARTED frame", events, frames.size)
+        val starts = establishedStarts(answer.body)
+        check(starts.size == frames.size) { "${starts.size} blocks beside ${frames.size} frames" }
         val places =
             frames
-                .filter { frame ->
-                    val event = frame.path("event").asText()
-                    val own = event == STARTED && id in allowed && ownStart(frame, "data", id)
-                    handOver(event, id, if (own) frame.deepCopy().apply { remove("raw") } else frame, "data", marker, allowed)
-                }.map { "$place ${it.path("event").asText()}" }
+                .zip(starts)
+                .filter { (frame, start) -> frameLeaks(marker, id, frame, start, allowed) }
+                .map { (frame, _) -> "$place ${frame.path("event").asText()}" }
         return ReaderVerdict(head + places, events, frames.size)
     }
+
+    /** One frame of the member's stream, judged as [streamJudge] says; [start] is its block's established element, or null. */
+    private fun frameLeaks(
+        marker: String,
+        id: String,
+        frame: ObjectNode,
+        start: ObjectNode?,
+        allowed: Set<String>,
+    ): Boolean {
+        val event = frame.path("event").asText()
+        return when {
+            event != STARTED -> handOver(event, null, frame, "data", marker, allowed)
+            start == null -> true
+            id in allowed && ownStart(start, "data", id) -> handOver(STARTED, id, start, "data", marker, allowed)
+            else -> handOver(event, null, frame, "data", marker, allowed)
+        }
+    }
+
+    /**
+     * For each non-blank block of [raw] split at the block boundaries (the blocks of [sseBlocks], in order), its
+     * established start element ([establishedStart]) when a block boundary follows it in [raw], otherwise null: the last
+     * piece of the split is a block no boundary ends (Kotlin's split keeps a last empty piece after a final boundary).
+     */
+    private fun establishedStarts(raw: String): List<ObjectNode?> {
+        val pieces = raw.split(Regex("\r?\n\r?\n"))
+        return pieces
+            .withIndex()
+            .filter { it.value.isNotBlank() }
+            .map { (index, block) -> establishedStart(block).takeIf { index < pieces.lastIndex } }
+    }
+
+    /**
+     * The element of [block] when it is an established start block (#1124 r6, D-r6.7), otherwise null: it holds no CR and
+     * no U+FEFF (a stream's leading one is not part of a line), none of its lines split at LF is empty, exactly one line
+     * is an event line and its value is exactly the start name, and its data lines' values joined by one LF are read by
+     * [strictTree] as one object. A field and its value are the stream standard's ([sseField], [sseValue]). The element
+     * holds `event`, `lines` (every line that is not a data line, as received, in order) and `data` (that object), so
+     * every line of the block is in it whole or inside the object; no `raw`.
+     */
+    private fun establishedStart(block: String): ObjectNode? {
+        val lines = block.split("\n")
+        val whole = '\r' !in block && '\uFEFF' !in block && lines.none { it.isEmpty() }
+        val named = lines.filter { sseField(it) == "event" }.let { it.size == 1 && sseValue(it.single()) == STARTED }
+        val payload = strictTree(lines.filter { sseField(it) == "data" }.joinToString("\n") { sseValue(it) })
+        if (!whole || !named || payload !is ObjectNode) return null
+        val element = mapper.createObjectNode().put("event", STARTED)
+        val kept = element.putArray("lines")
+        lines.filter { sseField(it) != "data" }.forEach { kept.add(it) }
+        element.set<JsonNode>("data", payload)
+        return element
+    }
+
+    /** A stream line's field: the text before its first colon, the whole line when it has none. */
+    private fun sseField(line: String): String = line.substringBefore(':')
+
+    /** A stream line's value: the text after its first colon less ONE leading space, empty when it has no colon. */
+    private fun sseValue(line: String): String = line.substringAfter(':', "").removePrefix(" ")
 
     /** The non-blank blocks of an event stream, as received. */
     private fun sseBlocks(raw: String): List<String> = raw.split(Regex("\r?\n\r?\n")).filter { it.isNotBlank() }
@@ -1636,6 +1969,11 @@ class DashboardEndUserDiagnosticsE2eTest {
         private const val READ_OTHER = "e0e90000-0000-0000-0000-000000000002"
         private const val NODE_DATA = "{\"execution_id\":\"$READ_ROOT\",\"node_id\":\"read\",\"started_at\":\"t\"}"
         private const val CLEAN_ELEMENT = "{\"eventId\":1,\"eventName\":\"node_started\",\"payload\":{}}"
+
+        // Round 6: the marker's first letter as a JSON escape (row M35), and the attack's floors (D-r6.14).
+        private const val ESCAPED_M = "\\u004D"
+        private const val STREAM_ONE_EDIT_FLOOR = 10_000
+        private const val JSON_READER_FLOOR = 2_000
         private val SSE_HEADERS = listOf("Content-Type: text/event-stream", "Cache-Control: no-cache")
         private val JSON_HEADERS = listOf("Content-Type: application/json", "Vary: Origin")
 
@@ -1751,6 +2089,385 @@ class DashboardEndUserDiagnosticsE2eTest {
         }
     }
 }
+
+// ----------------------------------------------------------------------------- the attack (#1124 r6, D-r6.14)
+//
+// Everything below is written apart from the class's judging functions and, being outside the class, cannot call
+// them: the edits that make the attack's inputs, and the two second readings that say which inputs must be reported.
+
+private const val ATTACK_STARTED = "execution_started"
+private const val ATTACK_SAMPLES = 3
+
+/** The characters the stream's one-character edits insert at every position. */
+private val STREAM_INSERTS = listOf(" ", "\t", "\r", "\n", ":", "\u00A0", "\uFEFF", "x", "\"", "\\", "\r\n")
+
+/** The characters the JSON readers' one-character edits insert at every position. */
+private val JSON_INSERTS = listOf(" ", "\"", ",", ":", "[", "]", "{", "}", "x", "\\", "\n", "0")
+
+/** The attack's own strict reader: a duplicate member, anything after the value, and no value at all are refused. */
+private val ATTACK_READER: ObjectMapper =
+    JsonMapper
+        .builder()
+        .enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
+        .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+        .build()
+
+private fun attackRead(text: String): JsonNode? = runCatching { ATTACK_READER.readTree(text) }.getOrNull()?.takeUnless { it.isMissingNode }
+
+/** What one reader did with one kind of edit: inputs, must be reported, missed, clean for both, reported by the judge alone. */
+private class AttackTally(
+    val reader: String,
+    val kind: String,
+) {
+    var inputs = 0
+    var must = 0
+    var missed = 0
+    var clean = 0
+    var judgeAlone = 0
+    val misses = mutableListOf<String>()
+
+    fun line(): String = "$reader $kind: inputs=$inputs must=$must MISSED=$missed clean=$clean judgeAlone=$judgeAlone"
+}
+
+/** Every input judged by [judge] (the live reader returned a place) and by [must] (the second reading); the misses kept. */
+private fun attackTally(
+    reader: String,
+    kind: String,
+    inputs: Sequence<String>,
+    judge: (String) -> Boolean,
+    must: (String) -> Boolean,
+): AttackTally {
+    val tally = AttackTally(reader, kind)
+    inputs.forEach { input ->
+        val required = must(input)
+        val reported = judge(input)
+        tally.inputs++
+        if (required) tally.must++
+        if (required && !reported) {
+            tally.missed++
+            if (tally.misses.size < ATTACK_SAMPLES) tally.misses += input
+        }
+        if (!required && !reported) tally.clean++
+        if (!required && reported) tally.judgeAlone++
+    }
+    return tally
+}
+
+/** No miss anywhere, and floors so the case cannot pass by doing nothing. */
+private fun attackVerdict(
+    tallies: List<AttackTally>,
+    streamFloor: Int,
+    jsonFloor: Int,
+): List<String> {
+    val byReader = tallies.groupBy { it.reader }
+    val streamOneEdits = tallies.filter { it.reader == "stream" && it.kind == "one edit" }.sumOf { it.inputs }
+    return tallies.filter { it.missed > 0 }.map { "MISSED: ${it.line()}" } +
+        listOfNotNull("stream one-edit inputs $streamOneEdits < $streamFloor".takeIf { streamOneEdits < streamFloor }) +
+        byReader.flatMap { (reader, own) ->
+            val inputs = own.sumOf { it.inputs }
+            listOfNotNull(
+                "$reader: $inputs inputs < $jsonFloor".takeIf { reader != "stream" && inputs < jsonFloor },
+                "$reader: no input must be reported".takeIf { own.sumOf { it.must } == 0 },
+                "$reader: no input is clean for both readings".takeIf { own.sumOf { it.clean } == 0 },
+            )
+        } + listOfNotNull("readers attacked ${byReader.keys}, required 5".takeUnless { byReader.size == 5 })
+}
+
+/** The input with its invisible characters named, for the evidence line. */
+private fun String.visible(): String =
+    replace("\r", "\\r").replace("\n", "\\n").replace("\t", "\\t").replace("\uFEFF", "<BOM>").replace("\u00A0", "<NBSP>")
+
+/**
+ * Every one-character edit of [text]: each of [inserts] at every position, each character deleted, and each character
+ * replaced by each of [replacements].
+ */
+private fun oneEdits(
+    text: String,
+    inserts: List<String>,
+    replacements: List<String> = emptyList(),
+): Sequence<String> =
+    sequence {
+        for (at in 0..text.length) inserts.forEach { yield(text.substring(0, at) + it + text.substring(at)) }
+        for (at in text.indices) {
+            yield(text.removeRange(at, at + 1))
+            replacements.forEach { yield(text.replaceRange(at, at + 1, it)) }
+        }
+    }
+
+/**
+ * Every line edit of [body] split at LF: each line doubled, removed, swapped with the next, and each of the stream's
+ * field lines inserted before it.
+ */
+private fun lineEdits(
+    body: String,
+    marker: String,
+): Sequence<String> =
+    sequence {
+        val lines = body.split("\n")
+        val inserted =
+            listOf(
+                "event", "data", "id", ": c", "event:", "event:node_started", "event:$ATTACK_STARTED", "event: $ATTACK_STARTED",
+                "retry:1", "data:{}", "data: ", "id:$marker", ":$marker",
+            )
+        val spliced = { from: Int, to: Int, with: List<String> ->
+            (lines.subList(0, from) + with + lines.subList(to, lines.size)).joinToString("\n")
+        }
+        for (i in lines.indices) {
+            yield(spliced(i, i + 1, listOf(lines[i], lines[i])))
+            yield(spliced(i, i + 1, emptyList()))
+            if (i < lines.lastIndex) yield(spliced(i, i + 2, listOf(lines[i + 1], lines[i])))
+            inserted.forEach { yield(spliced(i, i, listOf(it))) }
+        }
+    }
+
+/** [text] with one LF replaced by a CR, for every LF. */
+private fun lineFeedsToCr(text: String): Sequence<String> =
+    text.indices.asSequence().filter { text[it] == '\n' }.map { text.replaceRange(it, it + 1, "\r") }
+
+/**
+ * Every node of [text]'s tree replaced by each of [nodeReplacements], removed, and, for a member, renamed to the marker
+ * and to `x`; each tree written back as text.
+ */
+private fun treeEdits(
+    text: String,
+    marker: String,
+): Sequence<String> =
+    sequence {
+        val tree = ATTACK_READER.readTree(text)
+        nodePaths(tree, emptyList()).forEach { path ->
+            nodeReplacements(nodeAt(tree, path), marker).forEach { yield(replaced(tree, path, it).toString()) }
+            val last = path.lastOrNull() ?: return@forEach
+            yield(removed(tree, path).toString())
+            if (last is String) {
+                val parent = nodeAt(tree, path.dropLast(1))
+                listOf(marker, "x").forEach { name -> yield(replaced(tree, path.dropLast(1), renamed(parent, last, name)).toString()) }
+            }
+        }
+    }
+
+/** The path (member names and indexes) of every node of [node], [node] itself first. */
+private fun nodePaths(
+    node: JsonNode,
+    path: List<Any>,
+): List<List<Any>> =
+    listOf(path) +
+        when {
+            node.isObject -> node.properties().flatMap { (name, child) -> nodePaths(child, path + name) }
+            node.isArray -> node.flatMapIndexed { index, child -> nodePaths(child, path + index) }
+            else -> emptyList()
+        }
+
+private fun nodeAt(
+    root: JsonNode,
+    path: List<Any>,
+): JsonNode = path.fold(root) { node, step -> if (step is String) node.get(step) else node.get(step as Int) }
+
+/** What a node is replaced by: the marker, null, empty containers, wrappers, its own text, `true`, `1`, and a re-shaped container. */
+private fun nodeReplacements(
+    node: JsonNode,
+    marker: String,
+): List<JsonNode> {
+    val f = JsonNodeFactory.instance
+    val reshaped =
+        when {
+            node.isArray -> {
+                f.objectNode().also { o -> node.forEachIndexed { i, c -> o.set<JsonNode>(if (i == 0) marker else "m$i", c.deepCopy()) } }
+            }
+            node.isObject -> f.arrayNode().also { a -> node.forEach { child -> a.add(child.deepCopy()) } }
+            else -> null
+        }
+    return listOfNotNull(
+        f.textNode(marker),
+        f.nullNode(),
+        f.objectNode(),
+        f.arrayNode(),
+        f.objectNode().set<JsonNode>(marker, node.deepCopy()),
+        f.objectNode().set<JsonNode>("k", node.deepCopy()),
+        f.arrayNode().add(node.deepCopy()),
+        f.textNode(node.toString()),
+        f.booleanNode(true),
+        f.numberNode(1),
+        reshaped,
+    )
+}
+
+/** A copy of [root] with the node at [path] replaced by [with]. */
+private fun replaced(
+    root: JsonNode,
+    path: List<Any>,
+    with: JsonNode,
+): JsonNode {
+    if (path.isEmpty()) return with
+    val copy = root.deepCopy<JsonNode>()
+    val parent = nodeAt(copy, path.dropLast(1))
+    when (val step = path.last()) {
+        is String -> (parent as ObjectNode).set<JsonNode>(step, with)
+        else -> (parent as ArrayNode).set(step as Int, with)
+    }
+    return copy
+}
+
+/** A copy of [root] with the node at [path] removed. */
+private fun removed(
+    root: JsonNode,
+    path: List<Any>,
+): JsonNode {
+    val copy = root.deepCopy<JsonNode>()
+    val parent = nodeAt(copy, path.dropLast(1))
+    when (val step = path.last()) {
+        is String -> (parent as ObjectNode).remove(step)
+        else -> (parent as ArrayNode).remove(step as Int)
+    }
+    return copy
+}
+
+/** A copy of the object [parent] with its member [from] renamed [to], in place. */
+private fun renamed(
+    parent: JsonNode,
+    from: String,
+    to: String,
+): JsonNode =
+    JsonNodeFactory.instance.objectNode().also { o ->
+        parent.properties().forEach { (name, child) -> o.set<JsonNode>(if (name == from) to else name, child.deepCopy()) }
+    }
+
+/**
+ * The stream standard's reading of [body] (WHATWG HTML, "Interpreting an event stream"), step by step: one leading
+ * U+FEFF removed; a line ends at CR LF, LF or CR; an empty line dispatches (when the data buffer is not empty) and
+ * clears both buffers; a line starting with a colon is a comment; otherwise the field is the text before the first
+ * colon and the value the text after it less one leading space (no colon: the line is the field, the value empty);
+ * `event` sets the type, `data` adds its value and an LF. It must be reported when any piece it collects holds
+ * [marker]: every comment, every `event` value, every other field line whole, the unended last line, the buffers left
+ * at the end, and each dispatched event's data and that data's strict reading, except an event whose type is exactly
+ * the start name and whose data reads strictly as an object naming [root]: then the piece is that object without its
+ * `parameters`.
+ */
+private fun sseMustReport(
+    body: String,
+    marker: String,
+    root: String,
+): Boolean {
+    val lines = body.removePrefix("\uFEFF").split(Regex("\r\n|\n|\r"))
+    val reading = SseReading(root)
+    lines.dropLast(1).forEach(reading::line)
+    return (reading.pieces + lines.last() + reading.type + reading.data.toString()).any { it.contains(marker) }
+}
+
+/** The state of one standard reading: the pieces collected, the event type buffer and the data buffer. */
+private class SseReading(
+    val root: String,
+) {
+    val pieces = mutableListOf<String>()
+    var type = ""
+    val data = StringBuilder()
+
+    fun line(line: String) {
+        val field = line.substringBefore(':')
+        val value = line.substringAfter(':', "").removePrefix(" ")
+        when {
+            line.isEmpty() -> dispatch()
+            line.startsWith(":") -> pieces += line
+            field == "event" -> type = value.also { pieces += it }
+            field == "data" -> data.append(value).append('\n')
+            else -> pieces += line
+        }
+    }
+
+    private fun dispatch() {
+        if (data.isNotEmpty()) {
+            val text = data.removeSuffix("\n").toString()
+            val read = attackRead(text)
+            pieces +=
+                if (type == ATTACK_STARTED && read is ObjectNode && namesRoot(read, root)) {
+                    listOf(read.deepCopy().apply { remove("parameters") }.toString())
+                } else {
+                    listOfNotNull(text, read?.toString())
+                }
+        }
+        type = ""
+        data.clear()
+    }
+}
+
+/**
+ * The second reading of a JSON text: no strict reading or no value → must be reported when the text holds [marker];
+ * otherwise when a member name or a text value holds it anywhere outside the nodes [allowed] returns for the tree.
+ */
+private fun jsonMustReport(
+    text: String,
+    marker: String,
+    allowed: (JsonNode) -> List<JsonNode>,
+): Boolean {
+    val tree = attackRead(text) ?: return text.contains(marker)
+    val skipped = allowed(tree)
+    return holdsOutside(tree, marker) { node -> skipped.any { it === node } }
+}
+
+private fun holdsOutside(
+    node: JsonNode,
+    marker: String,
+    skipped: (JsonNode) -> Boolean,
+): Boolean =
+    when {
+        skipped(node) -> false
+        node.isObject -> node.properties().any { (name, child) -> name.contains(marker) || holdsOutside(child, marker, skipped) }
+        node.isArray -> node.any { holdsOutside(it, marker, skipped) }
+        else -> node.isTextual && node.textValue().contains(marker)
+    }
+
+private fun namesRoot(
+    node: JsonNode?,
+    root: String,
+): Boolean = node != null && node.isObject && textIs(node.get("execution_id"), root)
+
+private fun textIs(
+    node: JsonNode?,
+    value: String,
+): Boolean = node != null && node.isTextual && node.textValue() == value
+
+/** Events read: `data.events[i].data.parameters`, when the answer is an object, `data` names `root`, `events` is an array. */
+private fun eventsAllowed(
+    tree: JsonNode,
+    root: String,
+): List<JsonNode> {
+    val data = tree.takeIf { it.isObject }?.get("data")?.takeIf { namesRoot(it, root) }
+    val events = data?.get("events")?.takeIf { it.isArray } ?: return emptyList()
+    return events
+        .filter { it.isObject && textIs(it.get("event"), ATTACK_STARTED) && namesRoot(it.get("data"), root) }
+        .mapNotNull { it.get("data").get("parameters") }
+}
+
+/** Row read: `data.parameters`, when the answer is an object and `data` names `root`. */
+private fun rowReadAllowed(
+    tree: JsonNode,
+    root: String,
+): List<JsonNode> = listOfNotNull(tree.takeIf { it.isObject }?.get("data")?.takeIf { namesRoot(it, root) }?.get("parameters"))
+
+/** Replay element: `payload.parameters`, when the element is an object, its `eventName` the start name, `payload` names `root`. */
+private fun replayAllowed(
+    tree: JsonNode,
+    root: String,
+): List<JsonNode> =
+    listOfNotNull(
+        tree
+            .takeIf { it.isObject && textIs(it.get("eventName"), ATTACK_STARTED) }
+            ?.get("payload")
+            ?.takeIf { namesRoot(it, root) }
+            ?.get("parameters"),
+    )
+
+/** Stored row: `payload_json.parameters`, when the row is an object of the start name and `root`, `payload_json` naming `root`. */
+private fun storedAllowed(
+    tree: JsonNode,
+    root: String,
+): List<JsonNode> =
+    listOfNotNull(
+        tree
+            .takeIf { it.isObject && textIs(it.get("event_type"), ATTACK_STARTED) && textIs(it.get("execution_id"), root) }
+            ?.get("payload_json")
+            ?.takeIf { namesRoot(it, root) }
+            ?.get("parameters"),
+    )
 
 /**
  * **The one rule (#1124 r3, D-r3.1): does this event element hold the marker where it may not?** Every store's
