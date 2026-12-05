@@ -1,6 +1,6 @@
 # UI Screens Inventory
 
-**Status:** v1.251
+**Status:** v1.252
 **Owner:** datapipelines.co core
 **Depends on:** [Pipeline Editor](pipeline-editor.md), [Design System](pipeline-editor.md#34-design-system-acmedesign-tokens), [REST API](rest-api.md), [Auth & Security](auth.md), [Templates](templates.md), [Configuration Reference](configuration.md)
 **Last updated:** 2026-12-05
@@ -172,7 +172,7 @@ never a row inside the menu, and both live outside the boosted swap.
 
 **Path ownership (#659).** A section or family owns `/<section>` and `/<section>/…`, the same under `/overview/`; nothing else. `AppNav.owns` defines the segment boundary for the server, including off-rail breadcrumbs; the layout computes the active section once through `AppNav.activeFor` and compares by equality. `shell.js`, `sidebar-state.mjs` and `persistent-navigation.mjs` mirror that boundary after navigation. `/pipelinesx` activates no item, names no crumb and opens no browser; `/dashboards` belongs only to Dashboards. Guards: `AppNavTest`, `ShellRenderTest`, `shell.test.mjs` and `sidebar-state.test.mjs`.
 
-**The shell model fills for every shell page (`ShellPage`, #652).** The four `@ControllerAdvice`s — `UiWorkspaceAdvice` (theme, switcher, `currentPath`), `AppShellAdvice` (the avatar, the breadcrumb, the browser header's counts), `ReleaseFlashAdvice` (the `?ok=` flash bin, §4.13) and `SiteOriginAdvice` — select on `assignableTypes = [ShellPage]`, the marker every shell-page controller implements; a `@RestController` never does, so its handlers pay none of the shell's reads. That reverses the regression #652 fixed: the old `annotations = [Controller]` selector matched REST through its meta-annotation, so every JSON request paid two `users` reads and a `workspaces` list it never rendered. The named exceptions: `SkillController`, `SitemapController` and `LlmsTxtController` serve text (every handler `@ResponseBody`), and `VisualizationPreviewController` is the session-less, capability-authenticated preview page that supplies its own `activeTheme`. Selection is per bean: the `@ResponseBody` methods on `DocsController` (`/docs/{slug}.md`), `ApiKeysPartialController` (`/partials/mcp-key/secret`) and `TemplateEditorController` (`POST /partials/templates/editor/edit`) still run the advices, including one-shot flash consumption when the release code is supplied. Guards: `ShellPageGuardTest` (the partition over the module's sources) and `ShellAdviceSelectionTest` (the selector, as Spring resolves it — zero shell reads for REST, exactly one round for a page).
+**The shell model fills for every shell page (`ShellPage`, #652).** The four `@ControllerAdvice`s — `UiWorkspaceAdvice` (theme, switcher, `currentPath`), `AppShellAdvice` (the avatar, the breadcrumb, the browser header's counts), `ReleaseFlashAdvice` (the `?ok=` flash bin, §4.13) and `SiteOriginAdvice` — select on `assignableTypes = [ShellPage]`, the marker every shell-page controller implements; a `@RestController` never does, so its handlers pay none of the shell's reads. That reverses the regression #652 fixed: the old `annotations = [Controller]` selector matched REST through its meta-annotation, so every JSON request paid two `users` reads and a `workspaces` list it never rendered. The named exceptions: `SkillController`, `SitemapController` and `LlmsTxtController` serve text (every handler `@ResponseBody`), and `VisualizationPreviewController` is the session-less, capability-authenticated preview page that supplies its own `activeTheme`. Selection is per bean: the `@ResponseBody` methods on `DocsController` (`/docs/{slug}.md`), `ApiKeysPartialController` (`/partials/mcp-key/secret`) and `TemplateEditorController` (`POST /partials/templates/editor/edit`) still run the advices, including one-shot flash consumption when the release code is supplied. Guards: `ShellPageGuardTest` (the partition over the module's sources) and `ShellAdviceSelectionTest` (the selector, as Spring resolves it — zero shell reads for REST, exactly one round for a page; a redirecting shell POST asks the promoter lens zero times and a view reading two counts asks it once, #1190).
 
 **The shell is the viewport (2026-09-11, owner).** `.app-shell` is exactly `100dvh` tall and
 `<main>` is the one scroll container under the bar; the document never scrolls. A screen built
@@ -370,7 +370,9 @@ foreign responses refuse admission, and a changed view clears cached levels befo
   #574 a 60-second TTL with no eviction let the header say "Pipelines 0" above a new row). The read
   waits for the first count the page renders, once per request — the shell's model is built for JSON
   API requests too, and those read none. A count that cannot be read — including a lens whose higher
-  environment is unavailable — renders **no count**, never a zero.
+  environment is unavailable — renders **no count**, never a zero. The lens behind a lensed
+  principal's counts is asked when a view first reads a count, so a handler that renders no view — a
+  redirect — asks no lens and makes no read of the promotion target (#1190).
 - **The Admin item follows the reader's authority (143, T315).** It leads only where its
   reader may go, or it is absent: a **super admin** gets `/admin/users` (instance user
   administration, `user.manage`, boosted like every item); a **workspace admin** gets
@@ -3334,6 +3336,7 @@ reachability gap this round left open and the one-line fix it needs.
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-05 | v1.252 | #1190 one inventory read for a cold-cache press | **§3.4 Counts:** the promoter lens behind a lensed principal's counts is asked when a view first reads a count, so a redirect asks no lens and a cold Promote press reads the target's inventory once. A lens that fails mid-render omits every count. The shell-model guard list names the redirect arm. |
 | 2026-12-05 | v1.251 | #1191 promotion refusal toasts | **§4.17:** the full refusal code selects the danger toast. Family absences share one sentence. Promotion owns its flash, so layout toasts cannot duplicate it. |
 | 2026-12-04 | v1.250 | #888 the tree shows what the target holds | **§4.4, Dependencies:** a holder of `promotion.read` on a deployment with a promotion target sees each eligible node's target mark — the seven list texts, the graph's short third line, the taller boxes of a marked graph (79 model pixels instead of 64), the List view's `Target` column after `Status` (only when a node is marked) and the selection panel's line; a viewer and a deployment with no target see today's pane; the release dialog's graph is unchanged. |
 | 2026-12-04 | v1.249 | #792 the lake question inside Promote | **§4.17:** a press the target's lake answer refuses is a `refused` result before the first push: `lake_table_unavailable` joins the codes with a danger toast of their own (#791's sentence, not reworded), and each lake offender's row carries a `data-promotion-lake-table` line `<datasource>: <table> (<state>)`, every offender listed. |

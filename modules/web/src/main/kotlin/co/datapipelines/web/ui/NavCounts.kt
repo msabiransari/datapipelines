@@ -54,16 +54,56 @@ class NavCounts(
         // A lensed principal whose higher environment could not be read admits nothing BECAUSE
         // nothing is known (fail closed, roles design §3.1): that is an unknown count, not zero.
         if (view.unavailable != null) return Counts.NONE
-        // 178: a lensed principal's count is the SIZE of the admitted set — the same names every
-        // lensed list shows, so the header can never say "3 pipelines" beside an empty tree. No
-        // read for those arms: the view already paid for the answer.
-        val lenses = NavigationFamily.entries.associateWith { view.arm(it) }
-        val narrowed = lenses.mapNotNull { (family, lens) -> (lens as? ReadLens.Only)?.let { family to it.names.size } }.toMap()
+        val narrowed = narrowed(view)
         if (narrowed.size == NavigationFamily.entries.size) return Counts.of(narrowed)
         // A failed live read leaves only the narrowed arms: the rest are unknown, never zero. The read
         // waits for the first value the template asks for (#574: a JSON request asks for none).
         return Counts.deferred { (live(workspaceId) ?: emptyMap()) + narrowed }
     }
+
+    /**
+     * #1190 — the same counts, with the VIEW itself asked on the first property read: [view] runs at
+     * most once, and only when a template reads a count, so a request that renders no view (a
+     * redirecting POST) asks no lens — and a lensed principal's lens makes no read of the promotion
+     * target. The answer is [forWorkspace]'s for the view [view] returns.
+     *
+     * Never throws either: a [view] that throws omits every count (the same as an unavailable lens),
+     * logs one WARN naming the workspace and the failure's class, and is not remembered — the next
+     * render asks again. A lensed reader sees no count, never a zero and never another arm's size.
+     */
+    fun forWorkspace(
+        workspaceId: UUID?,
+        view: () -> LensedView,
+    ): Counts {
+        if (workspaceId == null) return Counts.NONE
+        return Counts.deferred {
+            val asked = lensed(workspaceId, view) ?: return@deferred emptyMap()
+            if (asked.unavailable != null) return@deferred emptyMap()
+            val narrowed = narrowed(asked)
+            if (narrowed.size == NavigationFamily.entries.size) narrowed else (live(workspaceId) ?: emptyMap()) + narrowed
+        }
+    }
+
+    /**
+     * 178: a lensed principal's count is the SIZE of the admitted set — the same names every lensed
+     * list shows, so the header can never say "3 pipelines" beside an empty tree. No read for those
+     * arms: the view already paid for the answer.
+     */
+    private fun narrowed(view: LensedView): Map<NavigationFamily, Int> =
+        NavigationFamily.entries
+            .associateWith { view.arm(it) }
+            .mapNotNull { (family, lens) -> (lens as? ReadLens.Only)?.let { family to it.names.size } }
+            .toMap()
+
+    /** The view [view] answers, asked now, or null when asking it failed (#1190). */
+    private fun lensed(
+        workspaceId: UUID,
+        view: () -> LensedView,
+    ): LensedView? =
+        runCatching(view).getOrElse { failure ->
+            log.warn("nav counts unavailable for workspace {}: the lens failed ({})", workspaceId, failure.javaClass.name)
+            null
+        }
 
     /** The live counts, read now, or null when the read failed. */
     private fun live(workspaceId: UUID): Map<NavigationFamily, Int>? =
