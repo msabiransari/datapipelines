@@ -220,7 +220,7 @@ class NavCountsTest {
     fun `a deferred lens that throws omits every count, logs one WARN and is not remembered`() {
         var failingLens = true
         val lens = {
-            if (failingLens) throw IllegalStateException("target answer for secret-host") else LensedView.EVERYTHING
+            if (failingLens) error("target answer for secret-host") else LensedView.EVERYTHING
         }
 
         lateinit var rendered: NavCounts.Counts
