@@ -3427,15 +3427,17 @@ class PromotionTreeWalkE2eTest {
                         .apply { isAccessible = true }
                         .get(bean)
                 val clock: () -> Long = System::nanoTime
-                return bean.javaClass.constructors.single { it.parameterCount == CLIENT_PARAMETERS }.newInstance(
-                    field("promotionProperties"),
-                    null,
-                    field("meterRegistry"),
-                    clock,
-                    Duration.ofSeconds(CONNECT_WAIT_SECONDS),
-                    Duration.ofSeconds(SHORT_WAIT_SECONDS),
-                    field("maxResponseBytes"),
-                ).also { built += it as AutoCloseable }
+                return bean.javaClass.constructors
+                    .single { it.parameterCount == CLIENT_PARAMETERS }
+                    .newInstance(
+                        field("promotionProperties"),
+                        null,
+                        field("meterRegistry"),
+                        clock,
+                        Duration.ofSeconds(CONNECT_WAIT_SECONDS),
+                        Duration.ofSeconds(SHORT_WAIT_SECONDS),
+                        field("maxResponseBytes"),
+                    ).also { built += it as AutoCloseable }
             }
         }
 

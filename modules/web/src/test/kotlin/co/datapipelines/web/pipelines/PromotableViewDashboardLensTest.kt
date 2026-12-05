@@ -13,8 +13,8 @@ import co.datapipelines.pipeline.ReadLens
 import co.datapipelines.pipeline.release.StoredReleaseRow
 import co.datapipelines.visualization.DashboardService
 import com.sun.net.httpserver.HttpServer
-import io.micrometer.core.instrument.simple.SimpleMeterRegistry
 import io.kotest.matchers.shouldBe
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify

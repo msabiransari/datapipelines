@@ -94,7 +94,34 @@ class PromotionTargetClientBoundsTest {
     private val logger = LoggerFactory.getLogger(PromotionTargetClient::class.java) as Logger
 
     init {
+        if (warmed.compareAndSet(false, true)) warmUp()
         logger.addAppender(logged)
+    }
+
+    /**
+     * Once per JVM, before the first row: one ordinary inventory read through a client of its own (a 5 s wait) on a
+     * server of its own. The first exchange of a fresh JVM loads the HTTP client, the handler and the decoder; on a
+     * loaded machine that alone outlasted the 400 ms of the first row run (W3, `HttpTimeoutException` before any header,
+     * 2026-12-05). No row's server, client, counter, log or window is touched, and a failure here fails every row.
+     */
+    private fun warmUp() {
+        val body = inventoryEnvelope(WS)
+        val throwaway =
+            HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+                createContext(INVENTORY_PATH) { exchange -> exchange.use { ok(it, body) } }
+                start()
+            }
+        try {
+            PromotionTargetClient(
+                PromotionProperties(
+                    target = PromotionProperties.Target(baseUrl = "http://127.0.0.1:${throwaway.address.port}", serverKey = "warm-up"),
+                ),
+                meterRegistry = SimpleMeterRegistry(),
+                requestTimeout = Duration.ofMillis(WARM_UP_MS),
+            ).use { it.inventory(WS).workspace shouldBe WS }
+        } finally {
+            throwaway.stop(0)
+        }
     }
 
     @AfterEach
@@ -471,11 +498,15 @@ class PromotionTargetClientBoundsTest {
         val refusal = shouldThrow<ApiException> { client().inventory(WS) }
 
         refusal.shouldBeRefused(WORKSPACE_MISMATCH, status = 200)
-        refusal.details.values.map { it.toString() }.forEach { it shouldNotContain FOREIGN }
+        refusal.details.values
+            .map { it.toString() }
+            .forEach { it shouldNotContain FOREIGN }
         refusal.message.orEmpty() shouldNotContain FOREIGN
         logged.list.forEach { it.formattedMessage shouldNotContain FOREIGN }
         registry.meters.flatMap { it.id.tags }.forEach { it.value shouldNotContain FOREIGN }
-        logged.list.single { it.formattedMessage.contains("event=pipeline.promotion.answer_refused") }.formattedMessage
+        logged.list
+            .single { it.formattedMessage.contains("event=pipeline.promotion.answer_refused") }
+            .formattedMessage
             .contains("reason=workspace_mismatch status=200") shouldBe true
     }
 
@@ -687,7 +718,13 @@ class PromotionTargetClientBoundsTest {
             sourceEnv = "dev",
             keyFingerprint = "fp",
             workspace = WS,
-            pipelines = listOf(JsonNodeFactory.instance.objectNode().put("id", PIPELINE_ID).put("version", 1)),
+            pipelines =
+                listOf(
+                    JsonNodeFactory.instance
+                        .objectNode()
+                        .put("id", PIPELINE_ID)
+                        .put("version", 1),
+                ),
             runId = "run-1",
         )
 
@@ -760,6 +797,7 @@ class PromotionTargetClientBoundsTest {
         const val CEILING = 4_096
         const val ONE_MIB = 1_048_576
         const val REQUEST_TIMEOUT_MS = 400L
+        const val WARM_UP_MS = 5_000L
         const val STALL_MAX_MS = 5_000L
         const val ARMED_WAIT_MS = 2_000L
         const val DRIBBLE_MS = 50L
@@ -776,5 +814,8 @@ class PromotionTargetClientBoundsTest {
         val ANSWER_DEADLINE = PromotionTargetClient.ANSWER_DEADLINE
         val CLIENT_CLOSED = PromotionTargetClient.CLIENT_CLOSED
         val MAPPER = PipelineJson.objectMapper()
+
+        /** True once [warmUp] has run in this JVM. */
+        val warmed = AtomicBoolean(false)
     }
 }
