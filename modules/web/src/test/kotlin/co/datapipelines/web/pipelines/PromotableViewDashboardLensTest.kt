@@ -4,18 +4,23 @@ import co.datapipelines.application.dashboards.DashboardKeyBindingRepository
 import co.datapipelines.application.lens.LensedView
 import co.datapipelines.auth.AuthMethod
 import co.datapipelines.auth.AuthenticatedPrincipal
+import co.datapipelines.auth.PromotionProperties
 import co.datapipelines.auth.WorkspaceContext
 import co.datapipelines.auth.WorkspaceRole
 import co.datapipelines.dependencies.FamilyKey
+import co.datapipelines.pipeline.PipelineJson
 import co.datapipelines.pipeline.ReadLens
 import co.datapipelines.pipeline.release.StoredReleaseRow
 import co.datapipelines.visualization.DashboardService
+import com.sun.net.httpserver.HttpServer
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry
 import io.kotest.matchers.shouldBe
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertAll
+import java.net.InetSocketAddress
 import java.util.UUID
 
 /**
@@ -147,6 +152,43 @@ class PromotableViewDashboardLensTest {
         PromotionFamilies.RANKED.forEach { family -> verify(exactly = 0) { stored.rowsOf(any(), family) } }
     }
 
+    /**
+     * #1167 L1 — through a REAL client: the target answers the promoter's `ops` with a VALID step-capable document
+     * whose `workspace` is `other`. The client refuses it, so the view fails closed — the mocked `Unreachable` above
+     * cannot see that comparison.
+     */
+    @Test
+    fun `L1 - a real client answered for another workspace admits NOTHING on every arm - workspace_mismatch`() {
+        val workspace = UUID.randomUUID()
+        realViews(workspace, answeredWorkspace = "other") { views, stored ->
+            val view = views.viewFor(promoter(workspace))
+
+            assertAll(
+                { view.pipelines shouldBe ReadLens.NOTHING },
+                { view.dashboards shouldBe ReadLens.NOTHING },
+                { view.visualizations shouldBe ReadLens.NOTHING },
+                { view.unavailable?.reason shouldBe "workspace_mismatch" },
+            )
+            PromotionFamilies.RANKED.forEach { family -> verify(exactly = 0) { stored.rowsOf(any(), family) } }
+        }
+    }
+
+    /** #1167 L2 — L1's control: the same document answered for `ops` through the same real client admits the rows. */
+    @Test
+    fun `L2 - the same document answered for the promoter's workspace through a real client admits the rows`() {
+        val workspace = UUID.randomUUID()
+        realViews(workspace, answeredWorkspace = "ops") { views, _ ->
+            val view = views.viewFor(promoter(workspace))
+
+            assertAll(
+                { view.pipelines shouldBe ReadLens.Only(setOf("ops/pipelines/a")) },
+                { view.dashboards shouldBe ReadLens.Only(setOf("ops/dashboards/shown")) },
+                { view.visualizations shouldBe ReadLens.Only(setOf("ops/visualizations/shown")) },
+                { view.unavailable shouldBe null },
+            )
+        }
+    }
+
     @Test
     fun `an older target - no promotion_steps - admits nothing, with the reason steps_unsupported, and reads no row`() {
         val client = mockk<PromotionTargetClient>()
@@ -218,6 +260,60 @@ class PromotableViewDashboardLensTest {
         every { stored.endpointRows(workspace) } returns emptyList()
         // a promoter never reaches the key arm (L5): a strict mock proves no binding read runs
         return PromotableViews(stored, client, mockk<DashboardService>(), mockk<DashboardKeyBindingRepository>()) to stored
+    }
+
+    /**
+     * #1167 — [views]'s projection with a REAL client over a loopback target that answers the inventory GET with [views]'s
+     * document — level 1, all five stored-release lists — for [answeredWorkspace]. The client is closed and the server
+     * stopped in a `finally`.
+     */
+    private fun realViews(
+        workspace: UUID,
+        answeredWorkspace: String,
+        block: (PromotableViews, PromotionStoredReleases) -> Unit,
+    ) {
+        val document =
+            PipelineJson.objectMapper().writeValueAsString(
+                mapOf(
+                    "schema_version" to 1,
+                    "correlation_id" to "c",
+                    "data" to
+                        PromotionWire.Inventory(
+                            "uat",
+                            false,
+                            answeredWorkspace,
+                            promotionSteps = 1,
+                            storedReleases = PromotionWire.StoredReleases(emptyList(), emptyList(), emptyList(), emptyList(), emptyList()),
+                        ),
+                ),
+            )
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/api/v1/promotion/inventory") { exchange ->
+            val bytes = document.toByteArray(Charsets.UTF_8)
+            exchange.responseHeaders.add("Content-Type", "application/json")
+            exchange.sendResponseHeaders(200, bytes.size.toLong())
+            exchange.responseBody.use { it.write(bytes) }
+        }
+        server.start()
+        val client =
+            PromotionTargetClient(
+                PromotionProperties(
+                    target =
+                        PromotionProperties.Target(
+                            baseUrl = "http://127.0.0.1:${server.address.port}",
+                            serverKey = "sender-side-secret",
+                        ),
+                ),
+                meterRegistry = SimpleMeterRegistry(),
+            )
+        try {
+            // [views]'s projection mocks; its mocked client is not used — the real one answers instead
+            val stored = views(workspace).second
+            block(PromotableViews(stored, client, mockk<DashboardService>(), mockk<DashboardKeyBindingRepository>()), stored)
+        } finally {
+            client.close()
+            server.stop(0)
+        }
     }
 
     private fun row(

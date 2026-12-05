@@ -33,8 +33,12 @@ class PromotionTargetClientLakeTableStatesTest {
     private var lastBody: String? = null
     private var requests = 0
 
+    /** #1169 — every client this class builds owns a deadline timer: the teardown closes each, after a failed assertion too. */
+    private val clients = mutableListOf<PromotionTargetClient>()
+
     @AfterEach
     fun stop() {
+        clients.forEach(PromotionTargetClient::close)
         release.countDown()
         server?.stop(0)
     }
@@ -276,7 +280,7 @@ class PromotionTargetClientLakeTableStatesTest {
         meterRegistry = SimpleMeterRegistry(),
         nowNanos = { 0L },
         requestTimeout = requestTimeout,
-    )
+    ).also { clients += it }
 
     private fun serving(handler: (HttpExchange) -> Unit): String {
         server?.stop(0)

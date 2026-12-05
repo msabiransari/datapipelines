@@ -52,8 +52,12 @@ class PromotionTargetClientCacheTest {
         logger.addAppender(warnings)
     }
 
+    /** #1169 — every client this class builds owns a deadline timer: the teardown closes each, after a failed assertion too. */
+    private val clients = mutableListOf<PromotionTargetClient>()
+
     @AfterEach
     fun stop() {
+        clients.forEach(PromotionTargetClient::close)
         server?.stop(0)
         logger.detachAppender(warnings)
     }
@@ -135,7 +139,7 @@ class PromotionTargetClientCacheTest {
                 PromotionProperties(target = PromotionProperties.Target(baseUrl = null), inventoryCacheTtlSeconds = 60),
                 meterRegistry = registry,
                 nowNanos = { now },
-            )
+            ).also { clients += it }
 
         val outcome = client.cachedInventory("analytics")
 
@@ -866,7 +870,7 @@ class PromotionTargetClientCacheTest {
             ),
             meterRegistry = registry,
             nowNanos = { now },
-        )
+        ).also { clients += it }
 
     /** A stub receiver answering §18.1's envelope for any workspace — the one asked (#1167, R11) — counting requests. */
     private fun serving(): String {

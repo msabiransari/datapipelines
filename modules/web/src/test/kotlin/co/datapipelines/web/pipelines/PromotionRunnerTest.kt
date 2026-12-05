@@ -43,8 +43,12 @@ class PromotionRunnerTest {
     private val keys = ArrayList<String?>()
     private val clock = MutableClock(Instant.parse("2026-12-02T00:00:00Z"))
 
+    /** #1169 — every client this class builds owns a deadline timer: the teardown closes each, after a failed assertion too. */
+    private val clients = mutableListOf<PromotionTargetClient>()
+
     @AfterEach
     fun stop() {
+        clients.forEach(PromotionTargetClient::close)
         server?.stop(0)
     }
 
@@ -661,7 +665,7 @@ class PromotionRunnerTest {
                 target = PromotionProperties.Target(baseUrl = "http://127.0.0.1:${started.address.port}", serverKey = SERVER_KEY),
             ),
             meterRegistry = SimpleMeterRegistry(),
-        )
+        ).also { clients += it }
     }
 
     private fun captured(block: () -> Unit): List<ILoggingEvent> {
