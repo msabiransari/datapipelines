@@ -1188,12 +1188,12 @@ const SLOT_RELEASE_PROBE_MS = 10;
 // The rounds' releases (never a guard test's): how many, how many found a port taken and probed
 // again, and the longest time from the last child's exit to the probe that found the last port free.
 const slotStats = { releases: 0, waited: 0, longestMs: 0 };
-async function releaseSlot(seq, { children = [], ports = [], waitMs = SLOT_RELEASE_WAIT_MS } = {}) {
+async function releaseSlot(seq, { children = [], ports = [], waitMs = SLOT_RELEASE_WAIT_MS, probe = portFree } = {}) {
   await Promise.all(children.map(killChild));
   const started = Date.now();
   let waited = false;
   for (const port of ports) {
-    while (!(await portFree(port))) {
+    while (!(await probe(port))) {
       const ms = Date.now() - started;
       if (ms >= waitMs) {
         throw new Error(`port ${port} could not be bound ${ms} ms after its holder was stopped - slot ${seq} stays leased`);
@@ -1822,6 +1822,290 @@ slotGuard("the lease set and the counter are each touched in one place", {}, asy
   assert.equal(count("slotsHeld" + ".add("), 1, "a slot enters the lease set in acquireSeq and nowhere else");
   assert.equal(count("portSeq" + "++"), 1, "every port number comes from nextSeq");
   assert.equal(count("after" + '("'), 0, "an end-of-run hook is given its function first: a name in that place is accepted and the hook never runs");
+});
+
+// ---- round 3 (#1150): a deadline, a budget and an outcome are each decided once, whichever callback or path gets there first ----
+
+// How a promise ended, read by hand: a rejection whose reason is undefined is still a rejection.
+const settle = (promise) => promise.then((value) => ({ fulfilled: true, value }), (reason) => ({ fulfilled: false, reason }));
+
+slotGuard("readiness that is delivered after the start deadline starts nothing", { timeout: 30000 }, async () => {
+  // The fixture says it listens only AFTER the deadline (its own timer is longer than the deadline and starts later), and the
+  // guard starts the relay from a timer's own callback and holds its loop until the fixture has said so: from there the bytes
+  // waiting on the pipe are delivered BEFORE the deadline's timer (Node v24.21.0), the order the round 2 guard never produced.
+  const START_MS = 150;
+  const source = path.join(TMP, "slot-guard-overdue-relay.mjs");
+  const pidFile = path.join(TMP, "slot-guard-overdue-relay.pid");
+  const stampFile = path.join(TMP, "slot-guard-overdue-relay.stamp");
+  fs.writeFileSync(source, `import fs from "node:fs";
+fs.writeFileSync(process.env.SLOT_GUARD_PID_FILE, String(process.pid));
+setTimeout(() => {
+  const at = process.hrtime.bigint(); // read BEFORE the write: the bytes leave after this instant
+  fs.writeSync(1, "listening on nothing\\n");
+  fs.writeFileSync(process.env.SLOT_GUARD_STAMP_FILE, String(at));
+}, Number(process.env.SLOT_GUARD_SAY_AFTER_MS));
+setTimeout(() => process.exit(0), 8000);
+`);
+  const readPid = () => {
+    try {
+      return Number(fs.readFileSync(pidFile, "utf8")) || 0;
+    } catch {
+      return 0;
+    }
+  };
+  let port;
+  let held = null;
+  let armedBy = null;
+  let failure = null;
+  let seen = [];
+  try {
+    seen = await atRemoval(
+      () => ({ alive: readPid() ? pidAlive(readPid()) : "no pid" }),
+      async () => {
+        const ended = await settle(withSlots(1, async (lease) => {
+          port = RELAY_PORT_BASE + lease.seq;
+          lease.ports.push(port);
+          await assertPortFree(port, "relay (slot guard)");
+          await new Promise((resolve) => setTimeout(resolve, 0)); // the timers phase
+          const env = { SLOT_GUARD_PID_FILE: pidFile, SLOT_GUARD_STAMP_FILE: stampFile, SLOT_GUARD_SAY_AFTER_MS: String(START_MS + 100) };
+          const starting = spawnRelay(source, env, path.join(TMP, "slot-guard-overdue-relay.log"), "slot guard", START_MS);
+          armedBy = process.hrtime.bigint(); // the deadline was armed inside the call: it is no later than this + START_MS
+          held = holdLoopUntil(() => fs.existsSync(stampFile), START_MS + 100);
+          const relay = await starting;
+          lease.children.push(relay.child);
+        }));
+        failure = ended.fulfilled ? null : ended.reason;
+      },
+    );
+    assert.equal(held, true, "the fixture never said it listens - a fixture setup failure, not a finding about the start");
+    const saidAt = BigInt(fs.readFileSync(stampFile, "utf8"));
+    assert.ok(saidAt > armedBy + BigInt(START_MS) * 1000000n, "premise: the fixture must say it listens AFTER the deadline - it said so before, so this run tested nothing");
+    assert.ok(failure, "readiness delivered after the start deadline started the relay");
+    assert.match(failure.message, /^slot guard: the relay did not start within 0\.15 s/, "the start's own failure must be the error reported");
+    assert.equal(failure.decidedBy, "readiness", "premise: the readiness must be delivered before the deadline's timer - the timer came first, so this run did not test the readiness side");
+    assert.equal(seen.length, 1, "the block must hand its slot back exactly once");
+    assert.equal(seen[0].alive, false, `slot ${seen[0].seq} was handed back while the relay that failed to start was still alive`);
+  } finally {
+    const pid = readPid();
+    if (pid && pidAlive(pid)) process.kill(pid, "SIGKILL"); // a red guard must end
+    for (const s of seen) if (slotsHeld.has(s.seq)) await releaseSlot(s.seq, { ports: [port] });
+  }
+});
+
+slotGuard("a relay that became ready in time stays started when it says so again after the deadline", { timeout: 30000 }, async () => {
+  const START_MS = 800;
+  const source = path.join(TMP, "slot-guard-twice-relay.mjs");
+  const againFile = path.join(TMP, "slot-guard-twice-relay.again");
+  const saidFile = path.join(TMP, "slot-guard-twice-relay.said");
+  fs.writeFileSync(source, `import fs from "node:fs";
+fs.writeSync(1, "listening on nothing\\n");
+const again = setInterval(() => {
+  if (!fs.existsSync(process.env.SLOT_GUARD_AGAIN_FILE)) return;
+  clearInterval(again);
+  fs.writeSync(1, "listening on nothing, said again\\n");
+  fs.writeFileSync(process.env.SLOT_GUARD_SAID_FILE, "said");
+}, 20);
+setTimeout(() => process.exit(0), 8000);
+`);
+  const until = async (ready, what) => {
+    const t0 = performance.now();
+    while (!ready()) {
+      if (performance.now() - t0 > 5000) assert.fail(`${what} - a fixture setup failure, not a finding about the start`);
+      await delay(10);
+    }
+  };
+  await withSlots(1, async (lease) => {
+    const port = RELAY_PORT_BASE + lease.seq;
+    lease.ports.push(port);
+    const t0 = performance.now();
+    const relay = await spawnRelay(source, { SLOT_GUARD_AGAIN_FILE: againFile, SLOT_GUARD_SAID_FILE: saidFile }, path.join(TMP, "slot-guard-twice-relay.log"), "slot guard", START_MS);
+    lease.children.push(relay.child);
+    await delay(Math.max(0, START_MS + 50 - (performance.now() - t0))); // the deadline has passed
+    fs.writeFileSync(againFile, "");
+    await until(() => fs.existsSync(saidFile), "the fixture never said it listens a second time");
+    await until(() => relay.out().includes("said again"), "the second readiness never reached the start's own handler");
+    await delay(100); // a kill sent from the handler would have ended the child by now
+    assert.equal(childAlive(relay.child), true, "the relay that started in time was stopped when it said it listens again after the deadline");
+  });
+});
+
+// One release with a probe of the guard's own in front of the real one: it decides WHEN each probe completes and records what
+// each found. `t0` is read before the release is called, so the budget began no earlier.
+async function releaseOnSchedule(seq, ports, waitMs, before) {
+  const probes = [];
+  const t0 = performance.now();
+  const probe = async (port) => {
+    const entered = performance.now() - t0;
+    await before(probes.length, port);
+    const free = await portFree(port);
+    probes.push({ port, entered, at: performance.now() - t0, free });
+    return free;
+  };
+  const ended = await settle(releaseSlot(seq, { ports, waitMs, probe }));
+  return { probes, error: ended.fulfilled ? null : ended.reason };
+}
+const stayedLeased = (port, seq) => new RegExp(`^port ${port} could not be bound \\d+ ms after its holder was stopped - slot ${seq} stays leased$`);
+
+slotGuard("a port seen free only after the budget keeps its slot leased: the retry came late", { timeout: 30000 }, async () => {
+  const WAIT_MS = 200;
+  const seq = acquireSeq();
+  const port = RELAY_PORT_BASE + seq;
+  const holder = net.createServer();
+  await holdPort(holder, port);
+  try {
+    // probe 0 finds the port taken, inside the budget; the retry is held back past the budget and the port is freed only then
+    const { probes, error } = await releaseOnSchedule(seq, [port], WAIT_MS, async (n) => {
+      if (n !== 1) return;
+      await delay(WAIT_MS + 50);
+      await closeServer(holder);
+    });
+    assert.equal(probes.length, 2, "premise: two probes");
+    assert.ok(probes[0].free === false && probes[0].at < WAIT_MS, "premise: the first probe must find the port taken, inside the budget - the schedule did not hold, not a finding about the release");
+    assert.ok(probes[1].free === true && probes[1].at - probes[0].at > WAIT_MS, "premise: the second probe must find the port free, after the budget - the schedule did not hold, not a finding about the release");
+    assert.equal(slotsHeld.has(seq), true, `slot ${seq} was handed back although its port was seen free only after the budget`);
+    assert.ok(error, "the release must fail");
+    assert.match(error.message, stayedLeased(port, seq));
+    await releaseSlot(seq, { ports: [port] }); // the same release, later: the port is free now
+    assert.equal(slotsHeld.has(seq), false, "a later release through the same function hands the slot back");
+  } finally {
+    await closeServer(holder);
+    if (slotsHeld.has(seq)) await releaseSlot(seq, { ports: [port] });
+  }
+});
+
+slotGuard("a port seen free only after the budget keeps its slot leased: the first probe came late", { timeout: 30000 }, async () => {
+  const WAIT_MS = 200;
+  const seq = acquireSeq();
+  const port = RELAY_PORT_BASE + seq;
+  try {
+    await assertPortFree(port, "relay (slot guard)");
+    const { probes, error } = await releaseOnSchedule(seq, [port], WAIT_MS, () => delay(WAIT_MS + 50));
+    assert.equal(probes.length, 1, "premise: one probe");
+    assert.ok(probes[0].free === true && probes[0].at - probes[0].entered > WAIT_MS, "premise: the only probe must complete after the budget - the schedule did not hold, not a finding about the release");
+    assert.equal(slotsHeld.has(seq), true, `slot ${seq} was handed back although its first probe completed after the budget`);
+    assert.ok(error, "the release must fail");
+    assert.match(error.message, stayedLeased(port, seq));
+    await releaseSlot(seq, { ports: [port] });
+    assert.equal(slotsHeld.has(seq), false, "a later release through the same function hands the slot back");
+  } finally {
+    if (slotsHeld.has(seq)) await releaseSlot(seq, { ports: [port] });
+  }
+});
+
+slotGuard("the budget is the lease's, not each port's: a second port seen free after it keeps the slot leased", { timeout: 30000 }, async () => {
+  const WAIT_MS = 600;
+  const seq = acquireSeq();
+  const first = RELAY_PORT_BASE + seq;
+  const second = STANDIN_PORT_BASE + seq;
+  try {
+    await assertPortFree(first, "relay (slot guard)");
+    await assertPortFree(second, "stand-in (slot guard)");
+    // the first port takes half the budget, the second less than a whole budget of its own: together they are over it
+    const { probes, error } = await releaseOnSchedule(seq, [first, second], WAIT_MS, (n) => delay(n === 0 ? 300 : 400));
+    assert.equal(probes.length, 2, "premise: two probes");
+    assert.ok(probes[0].free === true && probes[0].at < WAIT_MS, "premise: the first port must be seen free inside the budget - the schedule did not hold, not a finding about the release");
+    assert.ok(probes[1].free === true && probes[1].at - probes[0].entered > WAIT_MS, "premise: the second port must be seen free after the lease's budget - the schedule did not hold, not a finding about the release");
+    assert.ok(probes[1].at - probes[1].entered < WAIT_MS, "premise: the second port's own probe must take less than one budget - the schedule did not hold, not a finding about the release");
+    assert.equal(slotsHeld.has(seq), true, `slot ${seq} was handed back although its second port was seen free only after the lease's budget`);
+    assert.ok(error, "the release must fail");
+    assert.match(error.message, stayedLeased(second, seq));
+    await releaseSlot(seq, { ports: [first, second] });
+    assert.equal(slotsHeld.has(seq), false, "a later release through the same function hands the slot back");
+  } finally {
+    if (slotsHeld.has(seq)) await releaseSlot(seq, { ports: [first, second] });
+  }
+});
+
+// Reasons a body may reject with that are not an Error: the falsy ones, and one that cannot be converted to text.
+const ODD_REASONS = [["undefined", undefined], ["null", null], ["false", false], ["0", 0], ["an empty string", ""], ["an object with no prototype", Object.create(null)]];
+
+slotGuard("a body that rejects before it names a port rejects its block with that reason, whatever its value", { timeout: 30000 }, async () => {
+  for (const [name, reason] of ODD_REASONS) {
+    let seq;
+    try {
+      const ended = await settle(withSlots(1, async (one) => {
+        seq = one.seq;
+        throw reason;
+      }));
+      assert.equal(ended.fulfilled, false, `${name}: a body that rejected must reject its block`);
+      assert.ok(Object.is(ended.reason, reason), `${name}: the body's own rejection must be the one reported, not the refusal of a lease that named no port - got ${ended.reason instanceof Error ? ended.reason.message : typeof ended.reason}`);
+      assert.equal(slotsHeld.has(seq), false, `${name}: the slot must be handed back`);
+    } finally {
+      if (slotsHeld.has(seq)) await releaseSlot(seq);
+    }
+  }
+});
+
+slotGuard("a body that rejects after it named its port rejects its block with that reason, whatever its value", { timeout: 30000 }, async () => {
+  for (const [name, reason] of ODD_REASONS) {
+    let seq;
+    let port;
+    try {
+      const ended = await settle(withSlots(1, async (one) => {
+        seq = one.seq;
+        port = RELAY_PORT_BASE + seq;
+        one.ports.push(port);
+        throw reason;
+      }));
+      assert.equal(ended.fulfilled, false, `${name}: a body that rejected must reject its block - the block was fulfilled`);
+      assert.ok(Object.is(ended.reason, reason), `${name}: the body's own rejection must be the one reported, unchanged`);
+      assert.equal(slotsHeld.has(seq), false, `${name}: the slot must be handed back`);
+    } finally {
+      if (slotsHeld.has(seq)) await releaseSlot(seq, { ports: [port] });
+    }
+  }
+});
+
+slotGuard("a body that rejects and a cleanup that fails: the body's reason first, the cleanup's added, whatever the reason is", { timeout: 30000 }, async () => {
+  // three reasons the combined report must survive: no value; a value that cannot be converted to text; an Error whose message cannot be written
+  const cases = [
+    ["undefined", undefined, "undefined"],
+    ["an object with no prototype", Object.create(null), "\\[object Object\\]"],
+    ["a frozen Error", Object.freeze(new Error("the round failed, frozen")), "the round failed, frozen"],
+  ];
+  for (const [name, reason, first] of cases) {
+    const holder = net.createServer();
+    let seq;
+    let port;
+    try {
+      const ended = await settle(withSlots(1, async (one) => {
+        seq = one.seq;
+        port = RELAY_PORT_BASE + seq;
+        one.ports.push(port);
+        await holdPort(holder, port);
+        throw reason;
+      }, { waitMs: 200 }));
+      assert.equal(ended.fulfilled, false, `${name}: a body that rejected must reject its block`);
+      assert.ok(ended.reason instanceof Error && ended.reason !== reason, `${name}: both failures are reported in one new Error - got ${ended.reason instanceof Error ? ended.reason.message : typeof ended.reason}`);
+      assert.match(ended.reason.message, new RegExp(`^${first}\\n\\(and at cleanup: port ${port} could not be bound \\d+ ms after its holder was stopped - slot ${seq} stays leased\\)$`), `${name}: the body's reason must come first, the cleanup's failure after it`);
+      assert.ok(Object.hasOwn(ended.reason, "cause") && Object.is(ended.reason.cause, reason), `${name}: the body's reason is kept as the cause`);
+      assert.equal(slotsHeld.has(seq), true, `${name}: the slot whose port is taken must stay leased`);
+    } finally {
+      await closeServer(holder);
+      if (slotsHeld.has(seq)) await releaseSlot(seq, { ports: [port] });
+    }
+  }
+});
+
+slotGuard("a lease cannot change how its release probes: the block's release is given children, ports and the wait, nothing else", { timeout: 30000 }, async () => {
+  const holder = net.createServer();
+  let seq;
+  let port;
+  try {
+    const ended = await settle(withSlots(1, async (one) => {
+      seq = one.seq;
+      port = RELAY_PORT_BASE + seq;
+      one.ports.push(port);
+      await holdPort(holder, port);
+      one.probe = async () => true; // a stray property on the lease must not reach the release as its probe
+    }, { waitMs: 200 }));
+    assert.equal(slotsHeld.has(seq), true, `slot ${seq} was handed back on the word of a probe its own lease supplied, while its port was taken`);
+    assert.equal(ended.fulfilled, false, "the release must fail: the port is taken");
+    assert.match(ended.reason.message, stayedLeased(port, seq));
+  } finally {
+    await closeServer(holder);
+    if (slotsHeld.has(seq)) await releaseSlot(seq, { ports: [port] });
+  }
 });
 
 // ------------------------------------------------------------------------------------------------ A.0 the CLI's own refusals
