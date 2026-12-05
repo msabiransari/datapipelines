@@ -2,6 +2,7 @@ package co.datapipelines.browser
 
 import com.microsoft.playwright.Page
 import com.microsoft.playwright.Route
+import com.microsoft.playwright.assertions.PlaywrightAssertions.assertThat
 import io.kotest.assertions.withClue
 import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.collections.shouldContain
@@ -391,6 +392,9 @@ class PipelineWorkspaceTabsBrowserTest : BrowserSuite() {
         // layout settle — the handler under test is the click listener, not the hit target.
         page.evaluate("() => document.querySelector('#pe-node-list li[data-node-id]').click()")
         page.waitForSelector("#pe-pane-details .pe-details")
+        val emptyPrompt = page.locator("#pe-pane-details .pe-empty")
+        assertThat(emptyPrompt).hasCount(1)
+        assertThat(emptyPrompt).isHidden()
         @Suppress("UNCHECKED_CAST")
         val geometry =
             page.evaluate(
@@ -400,14 +404,12 @@ class PipelineWorkspaceTabsBrowserTest : BrowserSuite() {
                   stageW: document.querySelector('.pe-stage').getBoundingClientRect().width,
                   rootW: document.querySelector('.pe-root').getBoundingClientRect().width,
                   inspector: !!document.querySelector('.pe-inspector, [class*=inspector]'),
-                  emptyPromptShown: getComputedStyle(document.querySelector('#pe-pane-details .pe-empty')).display !== 'none',
                 })
                 """.trimIndent(),
             ) as Map<String, Any?>
         (geometry["dockH"] as Number).toDouble() shouldBeGreaterThanOrEqual 120.0
         (geometry["stageW"] as Number).toDouble() shouldBeGreaterThanOrEqual (geometry["rootW"] as Number).toDouble() * 0.9
         geometry["inspector"] shouldBe false
-        geometry["emptyPromptShown"] shouldBe false
         consoleOrCspErrors().shouldBeEmpty()
     }
 
