@@ -1,5 +1,6 @@
 package co.datapipelines.web.ui
 
+import co.datapipelines.application.endpoints.EndpointKeyService.NamespaceWritesBlock
 import co.datapipelines.auth.ApiKeyExpiryInvalidException
 import co.datapipelines.auth.ApiKeyKind
 import co.datapipelines.auth.KeyRole
@@ -9,6 +10,7 @@ import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.assertions.withClue
 import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldContain
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertAll
 import java.time.Instant
@@ -170,6 +172,330 @@ class ApiKeyFormTest {
         // Binding at `/` is a real operator intent (authorise everything, publish later) and is
         // legal as a binding though never as an endpoint.
         ApiKeyForm.bindingNodes(emptyList()) shouldBe listOf("/")
+    }
+
+    // ------------------------------------------------------------------ #1137 namespace writes
+
+    @Test
+    fun `editor nodes are the picker's plus the key's retained GET paths, root first, each with its stored marker`() {
+        val nodes =
+            ApiKeyForm.associationNodes(
+                listOf("/", "/nyc", "/nyc/v1"),
+                listOf(
+                    getBinding("/school/v1", marked = true),
+                    getBinding("/nyc"),
+                    co.datapipelines.application.endpoints.EndpointKeyBinding(
+                        "/nyc/v1/pay",
+                        "dpk_1",
+                        workspace,
+                        workspace,
+                        now,
+                        co.datapipelines.application.endpoints.EndpointMethod.POST,
+                        workspace,
+                    ),
+                ),
+                mapOf("/school/v1" to NamespaceWritesBlock.NO_PUBLISHED_ROUTE),
+            )
+
+        nodes.map { listOf(it.path, it.bound, it.marked, it.retained, it.markerEditable) } shouldBe
+            listOf(
+                listOf("/", false, false, false, true),
+                listOf("/nyc", true, false, false, true),
+                listOf("/nyc/v1", false, false, false, true),
+                // A mutation grant is never a node; the retained parent is, its marker editable because it is stored.
+                listOf("/school/v1", true, true, true, true),
+            )
+        nodes.last().markerNote shouldBe "No published route lies under this path, so it admits nothing now. You can clear it."
+    }
+
+    @Test
+    fun `each block explains itself - per node for an empty parent, once per key for authoring off or a managed key`() {
+        fun node(
+            block: NamespaceWritesBlock?,
+            marked: Boolean = false,
+        ) = ApiKeyForm.AssociationNode("/x", bound = true, marked = marked, retained = false, block = block)
+
+        assertAll(
+            { node(null).markerEditable shouldBe true },
+            { node(NamespaceWritesBlock.NO_PUBLISHED_ROUTE).markerEditable shouldBe false },
+            { node(NamespaceWritesBlock.NO_PUBLISHED_ROUTE).markerNote shouldBe "Publish a route at or below this path to allow this." },
+            { node(NamespaceWritesBlock.AUTHORING_DISABLED).markerNote shouldBe null },
+            { node(NamespaceWritesBlock.AUTHORING_DISABLED, marked = true).markerEditable shouldBe true },
+            {
+                node(NamespaceWritesBlock.AUTHORING_DISABLED, marked = true).markerNote shouldBe
+                    "Suspended while authoring is off. You can clear it."
+            },
+            { ApiKeyForm.editorNote(listOf(node(null))) shouldBe null },
+            { ApiKeyForm.editorNote(listOf(node(NamespaceWritesBlock.AUTHORING_DISABLED)))!! shouldContain "authoring is disabled" },
+            { ApiKeyForm.editorNote(listOf(node(NamespaceWritesBlock.MANAGED_KEY)))!! shouldContain "managed by the deployment" },
+        )
+    }
+
+    @Test
+    fun `a pre-1137 form changes GET nodes only within the picker and writes no marker`() {
+        val changes =
+            ApiKeyForm.planAssociations(
+                ApiKeyForm.AssociationForm(selected = setOf("/nyc", "/lending", "/forged"), offered = null),
+                listOf("/", "/nyc", "/lending"),
+                listOf(getBinding("/old", marked = true), getBinding("/")),
+            )
+
+        changes shouldBe
+            co.datapipelines.application.endpoints.EndpointKeyService.AssociationChanges(
+                bindGet = setOf("/nyc", "/lending"),
+                unbindGet = setOf("/"),
+            )
+    }
+
+    @Test
+    fun `a posted bindingsOffered is cut to what this server would render`() {
+        // "/elsewhere" is neither a picker node nor bound: a forged offer, so neither added nor a reason to refuse.
+        val changes =
+            ApiKeyForm.planAssociations(
+                ApiKeyForm.AssociationForm(
+                    selected = setOf("/elsewhere"),
+                    offered = setOf("/", "/old", "/elsewhere"),
+                    drawn = setOf("/old", "/elsewhere"),
+                ),
+                listOf("/"),
+                listOf(getBinding("/old")),
+            )
+
+        changes.bindGet shouldBe emptySet()
+        changes.unbindGet shouldBe setOf("/old")
+    }
+
+    // ------------------------------------------------------------------ #1137 round 2: drawn against submitted
+    // "Stale" means the drawn fields describe an earlier state than the stored rows: the editor was drawn, then the
+    // state changed elsewhere (REST, another administrator), then this form was saved with one unrelated change.
+
+    @Test
+    fun `stale - writes allowed elsewhere after the drawing are kept by an unrelated save`() {
+        // Drawn: /nyc bound, its writes box unchecked. Stored now: /nyc marked. The save ticks /lending only.
+        val changes =
+            planStale(
+                stored = listOf(getBinding("/nyc", marked = true)),
+                form = drawnForm(selected = setOf("/nyc", "/lending"), drawn = setOf("/nyc")),
+            )
+
+        assertAll(
+            { changes.markOff shouldBe emptySet() },
+            { changes.markOn shouldBe emptySet() },
+            { changes.bindGet shouldBe setOf("/lending") },
+        )
+    }
+
+    @Test
+    fun `stale - writes cleared elsewhere after the drawing are not restored by an unrelated save`() {
+        // Drawn: /nyc bound and marked. Stored now: /nyc unmarked. The save ticks /lending only.
+        val changes =
+            planStale(
+                stored = listOf(getBinding("/nyc")),
+                form =
+                    drawnForm(
+                        selected = setOf("/nyc", "/lending"),
+                        drawn = setOf("/nyc"),
+                        markers = setOf("/nyc"),
+                        markersDrawn = setOf("/nyc"),
+                    ),
+            )
+
+        assertAll(
+            { changes.markOn shouldBe emptySet() },
+            { changes.markOff shouldBe emptySet() },
+            { changes.bindGet shouldBe setOf("/lending") },
+        )
+    }
+
+    @Test
+    fun `stale - a node bound and marked elsewhere after the drawing is not removed by an unrelated save`() {
+        // Drawn: /nyc not bound. Stored now: /nyc bound and marked. The save ticks /lending only; /nyc posts unticked.
+        val changes =
+            planStale(
+                stored = listOf(getBinding("/nyc", marked = true)),
+                form = drawnForm(selected = setOf("/lending"), drawn = emptySet()),
+            )
+
+        assertAll(
+            { changes.unbindGet shouldBe emptySet() },
+            { changes.markOff shouldBe emptySet() },
+            { changes.bindGet shouldBe setOf("/lending") },
+        )
+    }
+
+    @Test
+    fun `stale - a node removed elsewhere after the drawing is neither bound nor marked again by an unrelated save`() {
+        // Drawn: /nyc bound and marked. Stored now: nothing. The save ticks one exact grant only.
+        val changes =
+            planStale(
+                stored = emptyList(),
+                form =
+                    drawnForm(
+                        selected = setOf("/nyc"),
+                        drawn = setOf("/nyc"),
+                        markers = setOf("/nyc"),
+                        markersDrawn = setOf("/nyc"),
+                        grants = setOf(POST_X),
+                    ),
+            )
+
+        assertAll(
+            { changes.bindGet shouldBe emptySet() },
+            { changes.markOn shouldBe emptySet() },
+            { changes.grantAdd shouldBe setOf(POST_X) },
+        )
+    }
+
+    @Test
+    fun `stale - a grant added elsewhere is kept, and a grant removed elsewhere is not added again`() {
+        val added =
+            planStale(
+                stored = listOf(getBinding("/nyc"), grantBinding(POST_X)),
+                form = drawnForm(selected = setOf("/nyc", "/lending"), drawn = setOf("/nyc")),
+            )
+        val removed =
+            planStale(
+                stored = listOf(getBinding("/nyc")),
+                form =
+                    drawnForm(
+                        selected = setOf("/nyc", "/lending"),
+                        drawn = setOf("/nyc"),
+                        grants = setOf(POST_X),
+                        grantsDrawn = setOf(POST_X),
+                    ),
+            )
+
+        assertAll(
+            { withClue("grant added elsewhere") { added.grantRemove shouldBe emptySet() } },
+            { withClue("grant removed elsewhere") { removed.grantAdd shouldBe emptySet() } },
+        )
+    }
+
+    @Test
+    fun `every explicit change still plans its one write, and an explicit change already stored plans none`() {
+        val nyc = getBinding("/nyc")
+        val nycMarked = getBinding("/nyc", marked = true)
+        val grant = grantBinding(POST_X)
+        // Name → (the form, the stored rows the change is real against, the stored rows it is already true of, the write).
+        val lending = getBinding("/lending")
+        val keepNyc = setOf("/nyc")
+        val cases =
+            listOf(
+                ExplicitCase("bind", drawnForm(keepNyc + "/lending", drawn = keepNyc), listOf(nyc), listOf(nyc, lending)) {
+                    it.bindGet shouldBe setOf("/lending")
+                },
+                ExplicitCase("remove", drawnForm(emptySet(), drawn = keepNyc), listOf(nyc), emptyList()) {
+                    it.unbindGet shouldBe keepNyc
+                },
+                ExplicitCase("enable", drawnForm(keepNyc, drawn = keepNyc, markers = keepNyc), listOf(nyc), listOf(nycMarked)) {
+                    it.markOn shouldBe keepNyc
+                },
+                ExplicitCase("clear", drawnForm(keepNyc, drawn = keepNyc, markersDrawn = keepNyc), listOf(nycMarked), listOf(nyc)) {
+                    it.markOff shouldBe keepNyc
+                },
+                ExplicitCase("grant add", drawnForm(keepNyc, drawn = keepNyc, grants = setOf(POST_X)), listOf(nyc), listOf(nyc, grant)) {
+                    it.grantAdd shouldBe setOf(POST_X)
+                },
+                ExplicitCase(
+                    "grant remove",
+                    drawnForm(keepNyc, drawn = keepNyc, grantsDrawn = setOf(POST_X)),
+                    listOf(nyc, grant),
+                    listOf(nyc),
+                ) { it.grantRemove shouldBe setOf(POST_X) },
+            )
+
+        cases.forEach { case ->
+            withClue("${case.name}: the change plans its one write") {
+                val planned = planStale(case.real, case.form)
+                case.write(planned)
+                writeCount(planned) shouldBe 1
+            }
+            withClue("${case.name}: already stored, nothing is planned") {
+                writeCount(planStale(case.already, case.form)) shouldBe 0
+            }
+        }
+    }
+
+    @Test
+    fun `a drawn value outside its offered set is ignored, and a form with no drawn field reads as nothing drawn checked`() {
+        // A drawn writes box that was not editable (not in namespaceWritesOffered) cannot clear a marker; with no drawn
+        // fields at all an unticked bound node is not a removal.
+        val notEditable =
+            planStale(
+                stored = listOf(getBinding("/nyc", marked = true)),
+                form =
+                    drawnForm(setOf("/nyc"), drawn = setOf("/nyc"), markersOffered = emptySet(), markersDrawn = setOf("/nyc")),
+            )
+        val noDrawnField =
+            planStale(
+                stored = listOf(getBinding("/nyc", marked = true)),
+                form = drawnForm(emptySet(), drawn = emptySet()),
+            )
+
+        assertAll(
+            { notEditable.markOff shouldBe emptySet() },
+            { noDrawnField.unbindGet shouldBe emptySet() },
+            { writeCount(noDrawnField) shouldBe 0 },
+        )
+    }
+
+    private class ExplicitCase(
+        val name: String,
+        val form: ApiKeyForm.AssociationForm,
+        val real: List<co.datapipelines.application.endpoints.EndpointKeyBinding>,
+        val already: List<co.datapipelines.application.endpoints.EndpointKeyBinding>,
+        val write: (co.datapipelines.application.endpoints.EndpointKeyService.AssociationChanges) -> Unit,
+    )
+
+    private fun writeCount(changes: co.datapipelines.application.endpoints.EndpointKeyService.AssociationChanges) =
+        with(changes) { bindGet.size + markOn.size + markOff.size + unbindGet.size + grantAdd.size + grantRemove.size }
+
+    /** A form drawn with `bindingsOffered` = the picker; every editable writes box offered, POST_X offered as a grant. */
+    private fun drawnForm(
+        selected: Set<String>,
+        drawn: Set<String>,
+        markers: Set<String> = emptySet(),
+        markersDrawn: Set<String> = emptySet(),
+        markersOffered: Set<String> = PLAN_PICKER.toSet(),
+        grants: Set<Pair<co.datapipelines.application.endpoints.EndpointMethod, String>> = emptySet(),
+        grantsDrawn: Set<Pair<co.datapipelines.application.endpoints.EndpointMethod, String>> = emptySet(),
+    ) = ApiKeyForm.AssociationForm(
+        selected = selected,
+        offered = PLAN_PICKER.toSet(),
+        markersOffered = markersOffered,
+        markers = markers,
+        grants = grants,
+        grantsOffered = setOf(POST_X),
+        drawn = drawn,
+        markersDrawn = markersDrawn,
+        grantsDrawn = grantsDrawn,
+    )
+
+    private fun planStale(
+        stored: List<co.datapipelines.application.endpoints.EndpointKeyBinding>,
+        form: ApiKeyForm.AssociationForm,
+    ) = ApiKeyForm.planAssociations(form, PLAN_PICKER, stored)
+
+    private fun grantBinding(grant: Pair<co.datapipelines.application.endpoints.EndpointMethod, String>) =
+        getBinding(grant.second).copy(method = grant.first)
+
+    private fun getBinding(
+        path: String,
+        marked: Boolean = false,
+    ) = co.datapipelines.application.endpoints.EndpointKeyBinding(
+        pathPrefix = path,
+        apiKeyId = "dpk_1",
+        workspaceId = workspace,
+        createdBy = workspace,
+        createdAt = now,
+        allowNamespaceWrites = marked,
+    )
+
+    private val workspace = java.util.UUID.fromString("00000000-0000-0000-0000-000000001137")
+
+    private companion object {
+        val PLAN_PICKER = listOf("/", "/lending", "/nyc")
+        val POST_X = co.datapipelines.application.endpoints.EndpointMethod.POST to "/lending/x"
     }
 
     private fun reasonFor(block: () -> Unit): Any? =

@@ -22,6 +22,7 @@ import co.datapipelines.typesystem.DatapipelinesException
 import jakarta.servlet.http.HttpServletRequest
 import org.springframework.security.core.context.SecurityContextHolder
 import org.springframework.stereotype.Controller
+import org.springframework.transaction.annotation.Transactional
 import org.springframework.ui.Model
 import org.springframework.web.bind.annotation.DeleteMapping
 import org.springframework.web.bind.annotation.GetMapping
@@ -156,64 +157,90 @@ class ApiKeysAdminController(
     /**
      * Save one key's association SET (D17): the multi-select posts the full selection, and
      * the service writes the delta — a checkbox never maps to "add" or "remove" by itself,
-     * because the form's answer is the whole set. The selection is validated against the
-     * workspace's published paths' literal prefixes, the same list [ApiKeyForm.bindingNodes]
-     * rendered: a hand-crafted path fails normalization there, not here.
+     * because the form's answer is the whole set.
      *
      * #1040 — the same form carries the key's METHOD grants: `grantsOffered` names every
      * `METHOD /pattern` route the form rendered ([ApiKeyForm.methodRoutes]) and `grants` the ones
      * checked. The delta is computed over the OFFERED routes only, so a grant on a route the form
      * did not show (published after the page rendered, or a post from a pre-#1040 form that offers
-     * none) is never removed by an unrelated save — the #1037 guarantee kept. Each grant is bound
-     * and unbound with its method on exactly that route; a GET grant stays a node of the tree.
+     * none) is never removed by an unrelated save — the #1037 guarantee kept.
+     *
+     * #1137 — and each GET node's "Allow namespace writes" box (auth.md §7.7): `bindingsOffered` names every GET node
+     * the form rendered (the picker plus the key's retained paths), `namespaceWritesOffered` the nodes whose box was
+     * editable and `namespaceWrites` the ticked ones. Beside them the form posts what the server DREW checked —
+     * `bindingsDrawn`, `namespaceWritesDrawn`, `grantsDrawn` — so a box writes only when the administrator changed it:
+     * one whose drawn and submitted values are equal writes nothing, and a change made elsewhere after the page was
+     * drawn is kept. The drawn fields only choose WHICH permitted change a save makes; every check stays the service's.
+     * [ApiKeyForm.planAssociations] turns the post into writes against the rows read here, inside the transaction;
+     * [EndpointKeyService.applyAssociations] validates all of them before the first write and runs them through the REST
+     * surface's own verbs and audit events. The whole save is ONE transaction — the REST bind route's own boundary — so a
+     * refusal leaves every row and every audit row as it was, and the page then redraws the rows from the server.
      */
     @PostMapping("/partials/api-keys/{keyId}/bindings")
     @RequiredScope(Permission.API_KEY_BIND)
-    @Suppress("LongParameterList") // the form's two sets, the offered routes and the key
+    @Transactional("metadataTransactionManager")
+    @Suppress("LongParameterList") // the form's three triples of sets (offered, drawn, chosen) and the key
     fun associate(
         @PathVariable keyId: String,
         @RequestParam("bindings", required = false) selected: List<String>?,
         @RequestParam("grants", required = false) grants: List<String>?,
         @RequestParam("grantsOffered", required = false) offered: List<String>?,
+        @RequestParam("bindingsOffered", required = false) bindingsOffered: List<String>?,
+        @RequestParam("namespaceWritesOffered", required = false) namespaceWritesOffered: List<String>?,
+        @RequestParam("namespaceWrites", required = false) namespaceWrites: List<String>?,
+        @RequestParam("bindingsDrawn", required = false) bindingsDrawn: List<String>?,
+        @RequestParam("namespaceWritesDrawn", required = false) namespaceWritesDrawn: List<String>?,
+        @RequestParam("grantsDrawn", required = false) grantsDrawn: List<String>?,
         model: Model,
     ): String {
         val principal = requirePrincipal()
         val key = requireWorkspaceEndpointKey(principal, keyId)
-        val wanted =
-            selected
-                .orEmpty()
-                .flatMap { it.split(',') }
-                .mapNotNull { it.trim().takeIf { path -> path.isNotEmpty() } }
-                .toSet()
-        // #1037: the GET node set is the GET grants only. A mutation grant is scoped to one
-        // route ENTITY (method + pattern); folding it into this set-delta would strip it on an
-        // unrelated save or re-bind it as a GET node grant. #1040 manages it below, by route.
-        val offeredRoutes = offered.orEmpty().map(ApiKeyForm::parseGrant).toSet()
-        val wantedGrants =
-            grants
-                .orEmpty()
-                .map(ApiKeyForm::parseGrant)
-                .filter { it in offeredRoutes }
-                .toSet()
-        val current =
-            bindings
-                .findByKey(key.id)
-                .filter { it.method == EndpointMethod.GET }
-                .map { it.pathPrefix }
-                .toSet()
-        wanted.filter { it !in current }.forEach { endpointKeys.bind(principal, key.id, it) }
-        current.filter { it !in wanted }.forEach { endpointKeys.unbind(principal, key.id, it) }
-        val currentGrants =
-            bindings
-                .findByKey(key.id)
-                .filter { it.method.isMutation }
-                .map { it.method to it.pathPrefix }
-                .filter { it in offeredRoutes }
-                .toSet()
-        (wantedGrants - currentGrants).forEach { (method, path) -> endpointKeys.bind(principal, key.id, path, method) }
-        (currentGrants - wantedGrants).forEach { (method, path) -> endpointKeys.unbind(principal, key.id, path, method) }
+        val form =
+            ApiKeyForm.AssociationForm(
+                selected = postedPaths(selected),
+                // A form drawn before #1137 posts no bindingsOffered: null keeps its GET changes to the picker's nodes.
+                offered = bindingsOffered?.let(::postedPaths),
+                markersOffered = postedPaths(namespaceWritesOffered),
+                markers = postedPaths(namespaceWrites),
+                grants = grants.orEmpty().map(ApiKeyForm::parseGrant).toSet(),
+                grantsOffered = offered.orEmpty().map(ApiKeyForm::parseGrant).toSet(),
+                drawn = postedPaths(bindingsDrawn),
+                markersDrawn = postedPaths(namespaceWritesDrawn),
+                grantsDrawn = grantsDrawn.orEmpty().map(ApiKeyForm::parseGrant).toSet(),
+            )
+        val changes = ApiKeyForm.planAssociations(form, pickerNodes(principal), bindings.findByKey(key.id))
+        endpointKeys.applyAssociations(principal, key.id, changes)
         fillRows(model, principal)
         return "partials/api-keys-rows"
+    }
+
+    /** The posted path values as a set — repeated fields, or one comma-joined value; blanks dropped. */
+    private fun postedPaths(raw: List<String>?): Set<String> =
+        raw
+            .orEmpty()
+            .flatMap { it.split(',') }
+            .mapNotNull { it.trim().takeIf { path -> path.isNotEmpty() } }
+            .toSet()
+
+    /**
+     * The GET picker's nodes for this caller's workspace — the LITERAL prefixes of its published paths (see
+     * [ApiKeyForm.bindingNodes] for why a {variable} node is never one of them).
+     */
+    private fun pickerNodes(principal: AuthenticatedPrincipal): List<String> =
+        ApiKeyForm.bindingNodes(publishing.list(principal).map { it.pathPattern })
+
+    /**
+     * #1137 — the association editor of each live endpoint key, for a caller who may bind: the picker's nodes plus the
+     * key's retained GET paths, each with the reason (from server state) its namespace-writes box may not be ticked.
+     * Anyone else gets no editor, and the template's admin guard draws none either.
+     */
+    private fun associationEditor(principal: AuthenticatedPrincipal): ApiKeyRows.AssociationEditor? {
+        if (!principal.holds(Permission.API_KEY_BIND)) return null
+        val picker = pickerNodes(principal)
+        return ApiKeyRows.AssociationEditor { key, current ->
+            val paths = picker + current.filter { it.method == EndpointMethod.GET }.map { it.pathPrefix }
+            ApiKeyForm.associationNodes(picker, current, endpointKeys.namespaceWritesBlocks(principal, key.id, paths.distinct()))
+        }
     }
 
     /**
@@ -326,7 +353,7 @@ class ApiKeysAdminController(
     private fun rows(principal: AuthenticatedPrincipal): List<ApiKeyRows.Row> {
         val workspaceId = principal.requireWorkspace().id
         val visible = keysVisibleTo(principal, apiKeyRepository.findByWorkspace(workspaceId))
-        return keyRows.of(visible, Instant.now(), userLabels(workspaceId))
+        return keyRows.of(visible, Instant.now(), userLabels(workspaceId), associationEditor(principal))
     }
 
     /**
