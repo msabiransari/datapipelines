@@ -196,7 +196,11 @@ class DashboardEndUserDiagnosticsE2eTest {
         val eligible = eligibleOf(NOPASS_MARKER, listOf(root))
         assertKeptOnlyInParameters(NOPASS_MARKER, run, family, eligible, output, start)
         childStoresControl(NOPASS_MARKER, run, family, eligible, output, start, child)
-        cacheKeyControl(NOPASS_MARKER, run, family, eligible, output, start, root)
+        val sweepAgain = { sweep(NOPASS_MARKER, run, family, eligible, output, start) }
+        val named = listOf("$REPLAY_PREFIX$NOPASS_MARKER", "$REPLAY_PREFIX$root $NOPASS_MARKER")
+        plantedKeysControl("C2-KEYS", NOPASS_MARKER, named, CLEAN_ELEMENT, sweepAgain)
+        val failed = """{"eventId":3,"eventName":"node_failed","payload":{"error":"$NOPASS_MARKER"}}"""
+        plantedKeysControl("C2-LINEBREAK", NOPASS_MARKER, listOf("$REPLAY_PREFIX$root (list)\n$REPLAY_PREFIX$root"), failed, sweepAgain)
     }
 
     @Test
@@ -543,33 +547,32 @@ class DashboardEndUserDiagnosticsE2eTest {
     }
 
     /**
-     * The live key control (#1124 r5, D-r5.9): two lists written into the test's own cache, each holding one clean
-     * element, whose keys hold the marker in their NAME: `dp:events:<marker>` and `dp:events:<root> <marker>` (one key,
-     * with the space). With the root alone eligible, ONE sweep must report exactly those two cache keys: a key whose name
-     * holds the marker is a place whatever it contains. Both keys are deleted and the sweep is empty again. Both lists
-     * are judged by one assertion.
+     * The live key controls (#1124 r5, D-r5.9 and the cache reply): [keys] written into the test's own cache, each a
+     * list holding [element], then ONE sweep ([sweepAgain], the root alone eligible) must report exactly those keys,
+     * and after they are deleted the sweep is empty again. `C2-KEYS`: `dp:events:<marker>` and `dp:events:<root>
+     * <marker>` (one key, with the space), each with one clean element: a key whose name holds the marker is a place
+     * whatever it contains. `C2-LINEBREAK`: one key whose name is the root's exact hit line, a line break, and the root's
+     * key again, holding the marker in a clean-looking element: the sweep's reply keeps the key whole, so it is never
+     * read as the root's own line. Both lists are judged by one assertion.
      */
-    private fun cacheKeyControl(
+    private fun plantedKeysControl(
+        label: String,
         marker: String,
-        run: Run,
-        family: List<String>,
-        eligible: Set<String>,
-        output: CapturedOutput,
-        start: Int,
-        root: String,
+        keys: List<String>,
+        element: String,
+        sweepAgain: () -> List<String>,
     ) {
-        val keys = listOf("$REPLAY_PREFIX$marker", "$REPLAY_PREFIX$root $marker")
         val planted =
             try {
-                keys.forEach { key -> redis("RPUSH", key, CLEAN_ELEMENT) shouldBe "1" }
-                sweep(marker, run, family, eligible, output, start)
+                keys.forEach { key -> redis("RPUSH", key, element) shouldBe "1" }
+                sweepAgain()
             } finally {
                 keys.forEach { key -> redis("DEL", key) }
             }
-        val putBack = sweep(marker, run, family, eligible, output, start)
+        val putBack = sweepAgain()
         val expected = keys.map { "cache key $it (list)" }
         val masked = { places: List<String> -> places.map { it.replace(marker, marker.take(MARKER_PREFIX)) } }
-        println("C2-KEYS planted=${masked(planted)} putBack=${masked(putBack)}")
+        println("$label planted=${masked(planted)} putBack=${masked(putBack)}")
         val verdict =
             listOfNotNull(
                 "planted: ${masked(planted)}, required exactly ${masked(expected)} in any order".takeUnless {
@@ -766,10 +769,14 @@ class DashboardEndUserDiagnosticsE2eTest {
             lists: Map<String, List<String>> = emptyMap(),
             root: List<String> = listOf(s(n), f),
             clean: Boolean = false,
+            reply: String? = null,
         ) = ReaderRow(name, if (clean) emptyList() else listOf("cache key $hit")) {
             val all = mapOf(rootKey to root) + lists
-            cacheJudge(marker, listOf(hit), setOf(READ_ROOT)) { key -> all[key].orEmpty() }
+            cacheJudge(marker, reply?.let { cacheSweepOf(it).hits } ?: listOf(hit), setOf(READ_ROOT)) { key -> all[key].orEmpty() }
         }
+        val broken = "$exact\n$rootKey"
+        val brokenReply = mapper.writeValueAsString(listOf("9", "$broken (list)", exact))
+        val brokenList = repliedStrings(mapper.writeValueAsString(listOf("${s(n)}\n${s(n)}", f))).orEmpty()
         val otherKey = "$REPLAY_PREFIX$READ_OTHER"
         return listOf(
             row("C1 the exact line of the eligible execution", exact, clean = true),
@@ -783,6 +790,8 @@ class DashboardEndUserDiagnosticsE2eTest {
             row("C9 a string under the eligible key", "$rootKey (string)"),
             row("C10 the marker in a node_failed error", exact, root = listOf(s(n), failed)),
             row("C11 the start payload names no execution", exact, root = listOf(s(startPayload(marker, null)), f)),
+            row("C12 a key holding a line break, then the eligible key", "$broken (list)", reply = brokenReply),
+            row("C13 an element holding a line break between two start elements", exact, root = brokenList),
         )
     }
 
@@ -866,12 +875,12 @@ class DashboardEndUserDiagnosticsE2eTest {
             }
         }
 
-    /** The cache sweep's hits judged by [cacheJudge], each list read from the cache store. */
+    /** The cache sweep's hits judged by [cacheJudge], each list read whole from the cache store ([replayList]). */
     private fun cacheLeaks(
         marker: String,
         cache: CacheSweep,
         allowed: Set<String>,
-    ): List<String> = cacheJudge(marker, cache.hits, allowed, ::redisList)
+    ): List<String> = cacheJudge(marker, cache.hits, allowed, ::replayList)
 
     /**
      * Every cache hit is a place (a key's name is not its content, #1124 r5 D-r5.9), but one: a hit line that is exactly
@@ -1207,9 +1216,35 @@ class DashboardEndUserDiagnosticsE2eTest {
     private fun cacheSweep(marker: String): CacheSweep {
         val result = SharedE2e.redis.execInContainer("redis-cli", "EVAL", CACHE_SWEEP, "0", marker)
         withClue(result.stderr) { result.exitCode shouldBe 0 }
-        val lines = result.stdout.lines().filter { it.isNotBlank() }
-        lines.shouldNotBeEmpty()
+        return cacheSweepOf(result.stdout)
+    }
+
+    /** The sweep script's reply ([repliedStrings]): the key count, then one hit per key, each key whole. */
+    private fun cacheSweepOf(reply: String): CacheSweep {
+        val lines = repliedStrings(reply).orEmpty()
+        withClue("the cache sweep's reply is one JSON array of strings, the key count first") { lines.shouldNotBeEmpty() }
         return CacheSweep(lines.first().trim().toInt(), lines.drop(1))
+    }
+
+    /** One replay list, every element whole: `LRANGE` encoded by the Lua side ([REPLAY_LIST]), read by [repliedStrings]. */
+    private fun replayList(key: String): List<String> {
+        val result = SharedE2e.redis.execInContainer("redis-cli", "EVAL", REPLAY_LIST, "1", key)
+        withClue(result.stderr) { result.exitCode shouldBe 0 }
+        return requireNotNull(repliedStrings(result.stdout)) { "the replay list $key is not one JSON array of strings" }
+    }
+
+    /**
+     * A cache reply the Lua side encoded as one JSON array of strings (`cjson.encode`), read by the one [strict] reader:
+     * every string whole, a line break inside a key or a list element included (`redis-cli` prints a reply line by
+     * line). Lua encodes an empty table as `{}`, read as no string; anything else is null.
+     */
+    private fun repliedStrings(reply: String): List<String>? {
+        val tree = strictTree(reply.trim()) ?: return null
+        return when {
+            tree.isObject && tree.size() == 0 -> emptyList()
+            tree.isArray && tree.all { it.isTextual } -> tree.map { it.asText() }
+            else -> null
+        }
     }
 
     private fun quote(identifier: String): String = "\"" + identifier.replace("\"", "\"\"") + "\""
@@ -1659,8 +1694,9 @@ class DashboardEndUserDiagnosticsE2eTest {
             )
 
         /**
-         * One script over the whole cache store: the key count, then each key whose content holds ARGV 1. Every value
-         * type is read in full; a type it cannot read is reported as a hit, so nothing is skipped silently.
+         * One script over the whole cache store: the key count, then each key whose name or content holds ARGV 1. Every
+         * value type is read in full; a type it cannot read is reported as a hit, so nothing is skipped silently. The reply
+         * is one JSON array (#1124 r5), so a key holding a line break reaches the judge whole.
          */
         private val CACHE_SWEEP =
             """
@@ -1687,8 +1723,11 @@ class DashboardEndUserDiagnosticsE2eTest {
               end
               if hit then table.insert(out, k .. ' (' .. t .. ')') end
             end
-            return out
+            return cjson.encode(out)
             """.trimIndent()
+
+        /** One replay list as one JSON array of its elements, each whole (#1124 r5). */
+        private const val REPLAY_LIST = "return cjson.encode(redis.call('LRANGE', KEYS[1], 0, -1))"
 
         private val DASHBOARD_KEY = E2eAuth.generateKey("dpdiag-dashboard", ownerId = "e0e30000-0000-0000-0000-000000000001")
 
