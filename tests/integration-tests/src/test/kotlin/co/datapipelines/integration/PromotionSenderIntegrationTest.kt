@@ -1815,6 +1815,7 @@ class PromotionSenderIntegrationTest {
                 when (port) {
                     portLate -> late
                     portShort -> short
+                    portBounded -> bounded
                     else -> source
                 },
             )
@@ -2708,6 +2709,108 @@ class PromotionSenderIntegrationTest {
         }
     }
 
+    // ---- #1167, #1168, #1169: the target's answer is for the workspace asked, bounded in bytes and in time
+
+    /** #1167 case (a) — the press's inventory read is answered with a VALID document for ANOTHER workspace. */
+    @Test
+    @Order(60)
+    fun `1167 case a - the inventory answered for another workspace - unreachable, workspace_mismatch, zero pushes`() {
+        val name = "test/s1167/a/pipe".also { releasePipeline(createPipeline(it, calculatorNodes())) }
+        stub.answer(
+            PromotionStubInventory.document(
+                workspace = "elsewhere",
+                olderLists = "\"pipelines\":[],\"templates\":[],\"datasources\":${mapper.writeValueAsString(listOf(DATASOURCE))}",
+                rows = emptyList(),
+            ),
+        )
+
+        val press = refusedBefore(ADMIN, "name" to name, state = "1167 case a")
+
+        withClue("1167 case a: ${press.heldCode} ${press.heldDetails}") {
+            press.heldCode shouldBe TARGET_UNREACHABLE
+            press.heldDetails?.get("reason") shouldBe "workspace_mismatch"
+            press.heldDetails?.get("target_status") shouldBe HTTP_OK
+        }
+    }
+
+    /**
+     * #1168 case (b) — a sender booted with `max-target-response-bytes=1048576` as a PROPERTY (the production bean reads
+     * it; no test code builds the client) and a VALID inventory for the asked workspace padded to about 2 MiB.
+     */
+    @Test
+    @Order(61)
+    fun `1168 case b - an inventory over the configured ceiling - unreachable, answer_too_large, zero pushes`() {
+        val name = "test/s1167/b/pipe".also { releasePipeline(createPipeline(it, calculatorNodes())) }
+        stub.answer(inventory() + " ".repeat(TWO_MIB))
+
+        val press = press(ADMIN, listOf("name" to name), port = boundedPort())
+
+        withClue("1168 case b: ${press.location} ${press.heldCode} ${press.heldDetails}") {
+            press.location shouldContain "error="
+            press.gets shouldBe 1
+            press.pushes shouldBe 0
+            press.heldCode shouldBe TARGET_UNREACHABLE
+            press.heldDetails?.get("reason") shouldBe "answer_too_large"
+            press.heldDetails?.get("target_status") shouldBe HTTP_OK
+        }
+    }
+
+    /**
+     * #1169 case (c) — the 2 s sender ([shortPort]); the stub sends the inventory's headers and half its body and holds
+     * the rest on a latch (30 s at most). The press is refused `answer_deadline` in under 10 s, while the latch is STILL
+     * closed: the same reason arriving after the latch opened would be a failure.
+     */
+    @Test
+    @Order(62)
+    fun `1169 case c - an inventory body that stalls past the request wait - unreachable, answer_deadline, zero pushes`() {
+        val name = "test/s1167/c/pipe".also { releasePipeline(createPipeline(it, calculatorNodes())) }
+        stub.answer(inventory())
+        val hold = CountDownLatch(1)
+        val stillClosed = AtomicBoolean(false)
+        val press =
+            try {
+                press(
+                    ADMIN,
+                    listOf("name" to name),
+                    port = shortPort(),
+                    beforePost = { stub.inventoryHold.set(hold) },
+                    release = {
+                        stillClosed.set(hold.count == 1L)
+                        hold.countDown()
+                    },
+                )
+            } finally {
+                hold.countDown()
+                stub.inventoryHold.set(null)
+            }
+
+        val seconds = TimeUnit.NANOSECONDS.toSeconds(press.returnedAt - press.sentAt)
+        println("event=1169.case_c press_seconds=$seconds")
+        withClue("1169 case c: ${press.location} ${press.heldCode} ${press.heldDetails}") {
+            press.location shouldContain "error="
+            press.gets shouldBe 1
+            press.pushes shouldBe 0
+            press.heldCode shouldBe TARGET_UNREACHABLE
+            press.heldDetails?.get("reason") shouldBe "answer_deadline"
+            press.heldDetails?.get("target_status") shouldBe HTTP_OK
+            seconds shouldBeLessThanOrEqual PRESS_BOUND_SECONDS
+            withClue("the latch was still closed when the press returned") { stillClosed.get() shouldBe true }
+        }
+    }
+
+    /** Case (b)'s boot, ONCE: the same database, the answer ceiling at 1 MiB as a boot property. */
+    private fun boundedPort(): Int {
+        if (bounded == null) {
+            bounded =
+                start(
+                    planDeadlineSeconds = null,
+                    boot = listOf("--datapipelines.deployment.promotion.max-target-response-bytes=$ONE_MIB"),
+                )
+            portBounded = portOf(bounded)
+        }
+        return portBounded
+    }
+
     // ---- #792 fixtures
 
     /** The level-1 inventory with the lake datasource reported and, unless [member] is null, `lake_table_states`. */
@@ -3135,7 +3238,8 @@ class PromotionSenderIntegrationTest {
                     log += "inventory"
                     stamp(Kind.INVENTORY, 0, exchange.requestURI.toString())
                     answeredAt.set(System.nanoTime())
-                    respond(exchange, document.get())
+                    val held = inventoryHold.get()
+                    if (held == null) respond(exchange, document.get()) else halfThenHold(exchange, document.get(), held)
                 }
                 createContext("/api/v1/promotion/push") { exchange ->
                     val body = exchange.requestBody.use { String(it.readAllBytes(), StandardCharsets.UTF_8) }
@@ -3176,6 +3280,25 @@ class PromotionSenderIntegrationTest {
             }
 
         fun answer(inventory: String) = document.set(inventory)
+
+        /** #1167 case (c) — when set, the inventory answer's headers and half its body, the rest held on this latch. */
+        val inventoryHold = AtomicReference<CountDownLatch?>(null)
+
+        /** Headers (the declared length) and the first half of [body] flushed; the rest after [hold] opens, 30 s at most. */
+        private fun halfThenHold(
+            exchange: HttpExchange,
+            body: String,
+            hold: CountDownLatch,
+        ) {
+            val bytes = body.toByteArray(StandardCharsets.UTF_8)
+            exchange.responseHeaders.add("Content-Type", "application/json")
+            exchange.sendResponseHeaders(HTTP_OK, bytes.size.toLong())
+            exchange.responseBody.write(bytes, 0, bytes.size / 2)
+            exchange.responseBody.flush()
+            hold.await(HOLD_BOUND_SECONDS, TimeUnit.SECONDS)
+            // The client gave up while the rest was held: its connection may be gone.
+            runCatching { exchange.responseBody.use { it.write(bytes, bytes.size / 2, bytes.size - bytes.size / 2) } }
+        }
 
         private fun respond(
             exchange: HttpExchange,
@@ -3348,6 +3471,10 @@ class PromotionSenderIntegrationTest {
         /** #792 — case 14's boot with the 2 s client, made on first use. */
         private var short: ConfigurableApplicationContext? = null
         private var portShort = -1
+
+        /** #1167 case (b) — the boot whose answer ceiling is 1 MiB, made on first use. */
+        private var bounded: ConfigurableApplicationContext? = null
+        private var portBounded = -1
         private var lakeDatasourceReady = false
         private var largeFixture: LargePlan? = null
 
@@ -3363,9 +3490,16 @@ class PromotionSenderIntegrationTest {
         private const val CLIENT_CLASS = "co.datapipelines.web.pipelines.PromotionTargetClient"
 
         /** `PromotionTargetClient`'s constructor: [ShortWait] finds it by this count, so a new parameter must change it. */
-        private const val CLIENT_PARAMETERS = 6
+        private const val CLIENT_PARAMETERS = 7
         private const val CONNECT_WAIT_SECONDS = 10L
         private const val SHORT_WAIT_SECONDS = 2L
+
+        /** #1168 case (b): the boot's ceiling, and the padding that passes it (far under the default 16 MiB). */
+        private const val ONE_MIB = 1_048_576
+        private const val TWO_MIB = 2 * ONE_MIB
+
+        /** #1169 case (c): the press returns within this many seconds (it is refused at the 2 s client's instant). */
+        private const val PRESS_BOUND_SECONDS = 9L
 
         /** #792 — how the stub answers one question: a status and body, a closed connection, or an answer held on a latch. */
         class LakeReply(
@@ -3411,8 +3545,13 @@ class PromotionSenderIntegrationTest {
          * `PromotionTreeWalkE2eTest`'s private `ShortWait` (test code only; ONE bean replaced, owned and closed by its
          * context). It finds the client's constructor by its parameter COUNT ([CLIENT_PARAMETERS]): a later lane that adds
          * a parameter to the client must change it here too.
+         *
+         * #1169 (R5) — the client owns a deadline timer, and a context closes the instance its factory CREATED, not this
+         * replacement: [built] keeps every client this builds and `@AfterAll` closes them after the contexts.
          */
         private object ShortWait : BeanPostProcessor {
+            val built = CopyOnWriteArrayList<AutoCloseable>()
+
             override fun postProcessAfterInitialization(
                 bean: Any,
                 beanName: String,
@@ -3432,7 +3571,8 @@ class PromotionSenderIntegrationTest {
                     clock,
                     Duration.ofSeconds(CONNECT_WAIT_SECONDS),
                     Duration.ofSeconds(SHORT_WAIT_SECONDS),
-                )
+                    field("maxResponseBytes"),
+                ).also { built += it as AutoCloseable }
             }
         }
 
@@ -3537,8 +3677,10 @@ class PromotionSenderIntegrationTest {
         @JvmStatic
         fun close() {
             short?.close()
+            bounded?.close()
             late?.close()
             source?.close()
+            ShortWait.built.forEach { it.close() }
             runCatching { stub.server.stop(0) }
         }
 
@@ -3549,6 +3691,8 @@ class PromotionSenderIntegrationTest {
         private fun start(
             planDeadlineSeconds: Long?,
             extra: List<BeanPostProcessor> = emptyList(),
+            /** #1167 case (b) — boot arguments of one boot, after the shared ones; none by default. */
+            boot: List<String> = emptyList(),
         ): ConfigurableApplicationContext {
             val args =
                 listOfNotNull(
@@ -3571,7 +3715,7 @@ class PromotionSenderIntegrationTest {
                     "--datapipelines.deployment.promotion.target.server-key=$SERVER_KEY",
                     "--datapipelines.release.dependencies.statement-timeout-seconds=20",
                     planDeadlineSeconds?.let { "--datapipelines.deployment.promotion.plan-deadline-seconds=$it" },
-                ).toTypedArray()
+                ).plus(boot).toTypedArray()
             return SpringApplicationBuilder(DatapipelinesApplication::class.java)
                 .initializers(
                     ApplicationContextInitializer<ConfigurableApplicationContext> { context ->
