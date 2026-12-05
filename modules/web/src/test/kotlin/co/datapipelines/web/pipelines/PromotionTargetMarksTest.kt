@@ -70,8 +70,12 @@ class PromotionTargetMarksTest {
         logger.addAppender(logged)
     }
 
+    /** #1169 — every client this class builds owns a deadline timer: the teardown closes each, after a failed assertion too. */
+    private val clients = mutableListOf<PromotionTargetClient>()
+
     @AfterEach
     fun stop() {
+        clients.forEach(PromotionTargetClient::close)
         server?.stop(0)
         logger.detachAppender(logged)
     }
@@ -439,6 +443,23 @@ class PromotionTargetMarksTest {
         targetMarksOf(present, WS).markOf(PIPELINE) shouldBe TargetMark(TargetState.SAME, OWN)
     }
 
+    /**
+     * #1167 — the mark source's OWN workspace test, with no client in front: after #1167 a real client never hands a
+     * crossed document on, so 6b passes through the client's refusal; this case hands [targetMarksOf] a `Present` for a
+     * FOREIGN workspace, both presence sets complete — 19b's value, renamed. Witness of plant P15 (#888's P13 replayed).
+     */
+    @Test
+    fun `case 6d - a Present for another workspace, with no client in front, marks every node unknown`() {
+        val own = built(pipelines = listOf(pipelineRow()), releaseLists = FIVE_LISTS)
+        val foreign = own.copy(inventory = own.inventory.copy(workspace = OTHER_WS))
+        val marks = targetMarksOf(foreign, WS)
+
+        marks.markOf(PIPELINE) shouldBe UNKNOWN
+        marks.markOf(LISTED) shouldBe UNKNOWN
+        marks.markOf(TEMPLATE) shouldBe UNKNOWN
+        marks.markOf(API) shouldBe UNKNOWN
+    }
+
     // ---- assertions ----
 
     private fun assertAllUnknown(answer: Pair<Int, String>) {
@@ -498,7 +519,7 @@ class PromotionTargetMarksTest {
         ),
         meterRegistry = registry,
         nowNanos = { now },
-    )
+    ).also { clients += it }
 
     private fun unconfigured() =
         PromotionTargetMarks(
@@ -506,7 +527,7 @@ class PromotionTargetMarksTest {
                 PromotionProperties(target = PromotionProperties.Target(baseUrl = null), inventoryCacheTtlSeconds = 60),
                 meterRegistry = registry,
                 nowNanos = { now },
-            ),
+            ).also { clients += it },
         )
 
     private fun probes(): Double =

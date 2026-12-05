@@ -1,5 +1,6 @@
 package co.datapipelines.config
 
+import io.kotest.assertions.withClue
 import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.collections.shouldContain
 import io.kotest.matchers.collections.shouldHaveSize
@@ -944,6 +945,28 @@ class ConfigValidatorTest {
         // The three ceilings, as the constants stand: 100 001, 121 and 121 refuse.
         (co.datapipelines.web.config.ReleaseDependencyProperties.MAX_VERSIONS_CEILING + 1) shouldBe 100_001
         (co.datapipelines.web.config.ReleaseDependencyProperties.MAX_METADATA_TIMEOUT_SECONDS + 1) shouldBe 121
+    }
+
+    /**
+     * §3.19 (#1168) — `max-target-response-bytes` has its own smallest value: 0, -1, a word, one byte under 1 MiB and
+     * one byte over 256 MiB refuse, each naming the key and the range; 1 MiB and 256 MiB boot, and so does the default.
+     */
+    @Test
+    fun `the answer ceiling key is an integer in one MiB to 256 MiB`() {
+        val key = "datapipelines.deployment.promotion.max-target-response-bytes"
+        val snapshot = { raw: String -> validSnapshot().copy(promotionMaxTargetResponseBytes = raw) }
+        listOf("0", "-1", "sixteen", "1048575", "268435457").forEach { raw ->
+            val report = ConfigValidator.validate(snapshot(raw))
+            withClue(raw) {
+                report.violations.shouldHaveSize(1)
+                report.violations.single().shouldContain(key)
+                report.violations.single().shouldContain("'$raw'")
+                report.violations.single().shouldContain("1048576..268435456")
+            }
+        }
+        listOf("1048576", "268435456", "16777216").forEach { raw ->
+            withClue(raw) { ConfigValidator.validate(snapshot(raw)).violations.shouldBeEmpty() }
+        }
     }
 
     @Test

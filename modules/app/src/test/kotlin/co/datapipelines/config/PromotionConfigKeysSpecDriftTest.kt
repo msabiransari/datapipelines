@@ -66,6 +66,18 @@ class PromotionConfigKeysSpecDriftTest {
     }
 
     @Test
+    fun `the answer ceiling key ships the class's default - 16 MiB`() {
+        val ceiling =
+            checkNotNull(Regex("DEFAULT_MAX_TARGET_RESPONSE_BYTES: Int = ([\\d_]+)").find(source)) {
+                "no DEFAULT_MAX_TARGET_RESPONSE_BYTES in $SOURCE_PATH"
+            }.groupValues[1]
+                .replace("_", "")
+        shipped["$PREFIX.max-target-response-bytes"] shouldBe
+            "\${DATAPIPELINES_DEPLOYMENT_PROMOTION_MAX_TARGET_RESPONSE_BYTES:$ceiling}"
+        ceiling shouldBe "16777216"
+    }
+
+    @Test
     fun `the neighbouring keys still bind - the 178 insert re-parented nothing`() {
         // The sibling above the promotion block, and the block that FOLLOWS `deployment:` —
         // the ones a mis-indented insert would have swallowed.
@@ -131,6 +143,7 @@ class PromotionConfigKeysSpecDriftTest {
             listOf(
                 "$PREFIX.inventory-cache-ttl-seconds",
                 "$PREFIX.max-plan-versions",
+                "$PREFIX.max-target-response-bytes",
                 "$PREFIX.plan-deadline-seconds",
                 "$PREFIX.run-budget-seconds",
                 "$PREFIX.server-key",

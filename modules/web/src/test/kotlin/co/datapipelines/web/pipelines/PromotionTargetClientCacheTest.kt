@@ -52,8 +52,12 @@ class PromotionTargetClientCacheTest {
         logger.addAppender(warnings)
     }
 
+    /** #1169 — every client this class builds owns a deadline timer: the teardown closes each, after a failed assertion too. */
+    private val clients = mutableListOf<PromotionTargetClient>()
+
     @AfterEach
     fun stop() {
+        clients.forEach(PromotionTargetClient::close)
         server?.stop(0)
         logger.detachAppender(warnings)
     }
@@ -135,7 +139,7 @@ class PromotionTargetClientCacheTest {
                 PromotionProperties(target = PromotionProperties.Target(baseUrl = null), inventoryCacheTtlSeconds = 60),
                 meterRegistry = registry,
                 nowNanos = { now },
-            )
+            ).also { clients += it }
 
         val outcome = client.cachedInventory("analytics")
 
@@ -617,22 +621,45 @@ class PromotionTargetClientCacheTest {
 
     private val pushes = AtomicInteger()
 
-    /** r9 §A — a stub receiver answering the envelope around [data]'s members, counting requests. */
+    /**
+     * r9 §A — a stub receiver answering the envelope around [data]'s members, counting requests. #1167 (R11): the document
+     * names the workspace it was asked for, as the real target does, so the client's workspace check passes it.
+     */
     private fun document(data: String): String {
         val started = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         started.createContext("/api/v1/promotion/inventory") { exchange ->
             requests.incrementAndGet()
-            reply(exchange, 200, envelope(data))
+            reply(exchange, 200, envelope(data, askedWorkspace(exchange)))
         }
         started.start()
         server = started
         return "http://127.0.0.1:${started.address.port}"
     }
 
-    /** The success envelope of an inventory whose older members are fixed and whose level-1 members are [data]. */
-    private fun envelope(data: String): String =
+    /**
+     * The success envelope of an inventory whose older members are fixed and whose level-1 members are [data], for
+     * [workspace] (#1167, R11: the press fixture's `acme` by default).
+     */
+    private fun envelope(
+        data: String,
+        workspace: String = "acme",
+    ): String =
         """{"schema_version":1,"correlation_id":"c","data":{"deployment":"$BODY_SENTINEL","authoring_enabled":false,""" +
-            """"workspace":"acme","pipelines":[],"templates":[],"datasources":[]$data}}"""
+            """"workspace":"$workspace","pipelines":[],"templates":[],"datasources":[]$data}}"""
+
+    /**
+     * #1167 (R11) — the `workspace` query parameter a stub was asked for, URL-decoded as [answering] reads it and trimmed
+     * as the real target trims it (`PromotionController.inventory`).
+     */
+    private fun askedWorkspace(exchange: com.sun.net.httpserver.HttpExchange): String =
+        java.net.URLDecoder
+            .decode(
+                exchange.requestURI.rawQuery
+                    .split('&')
+                    .first { it.startsWith("workspace=") }
+                    .removePrefix("workspace="),
+                Charsets.UTF_8,
+            ).trim()
 
     private val failNextInventory =
         java.util.concurrent.atomic
@@ -843,16 +870,16 @@ class PromotionTargetClientCacheTest {
             ),
             meterRegistry = registry,
             nowNanos = { now },
-        )
+        ).also { clients += it }
 
-    /** A stub receiver answering §18.1's envelope for any workspace, counting requests. */
+    /** A stub receiver answering §18.1's envelope for any workspace — the one asked (#1167, R11) — counting requests. */
     private fun serving(): String {
         val started = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         started.createContext("/api/v1/promotion/inventory") { exchange ->
             requests.incrementAndGet()
             val body =
                 """{"schema_version":1,"correlation_id":"c","data":{"deployment":"uat","authoring_enabled":false,""" +
-                    """"workspace":"analytics","pipelines":[],"templates":[],"datasources":[]}}"""
+                    """"workspace":"${askedWorkspace(exchange)}","pipelines":[],"templates":[],"datasources":[]}}"""
             val bytes = body.toByteArray(Charsets.UTF_8)
             exchange.responseHeaders.add("Content-Type", "application/json")
             exchange.sendResponseHeaders(200, bytes.size.toLong())

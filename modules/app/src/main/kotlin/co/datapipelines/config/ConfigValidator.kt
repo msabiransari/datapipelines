@@ -907,6 +907,8 @@ class ConfigValidator(
                 promotionMaxPlanVersions = environment.getProperty("datapipelines.deployment.promotion.max-plan-versions"),
                 promotionPlanDeadlineSeconds = environment.getProperty("datapipelines.deployment.promotion.plan-deadline-seconds"),
                 promotionRunBudgetSeconds = environment.getProperty("datapipelines.deployment.promotion.run-budget-seconds"),
+                promotionMaxTargetResponseBytes =
+                    environment.getProperty("datapipelines.deployment.promotion.max-target-response-bytes"),
                 // §3.21 (calculators design §0.1) — org facts. Raw strings so a malformed value
                 // becomes a NAMED violation here instead of a binder crash at bean creation.
                 orgCurrencyName = environment.getProperty("datapipelines.org.currency.name"),
@@ -1189,6 +1191,8 @@ internal data class ConfigSnapshot(
     val promotionPlanDeadlineSeconds: String? = null,
     /** §3.19 (#523) — `run-budget-seconds`, raw. */
     val promotionRunBudgetSeconds: String? = null,
+    /** §3.19 (#1168) — `max-target-response-bytes`, raw. */
+    val promotionMaxTargetResponseBytes: String? = null,
     /** §3.21 — org facts, raw. Never secrets; they are in every Context and every report. */
     val orgCurrencyName: String? = null,
     val orgCurrencySymbol: String? = null,

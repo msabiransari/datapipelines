@@ -12,6 +12,7 @@ import org.junit.jupiter.api.Test
 import org.springframework.test.context.DynamicPropertyRegistry
 import org.springframework.test.context.DynamicPropertySource
 import java.net.InetSocketAddress
+import java.net.URLDecoder
 import java.net.URLEncoder
 import java.nio.file.Files
 import java.nio.file.Paths
@@ -748,7 +749,17 @@ class DependencyTargetMarksBrowserTest : DependencyPaneBrowserSuite() {
                     stubRequests += exchange.requestURI.rawQuery.orEmpty()
                     val answers = stubAnswers
                     val (status, body) = answers[minOf(answered.getAndIncrement(), answers.size - 1)]
-                    val bytes = body.toByteArray(Charsets.UTF_8)
+                    // #1167: the document names the workspace asked (URL-decoded, trimmed), as the real target does.
+                    val asked =
+                        exchange.requestURI.rawQuery
+                            .orEmpty()
+                            .split('&')
+                            .firstOrNull { it.startsWith("workspace=") }
+                            ?.substringAfter('=')
+                            ?.let { URLDecoder.decode(it, Charsets.UTF_8).trim() }
+                            .orEmpty()
+                    val named = body.replaceFirst(Regex(""""workspace":"[^"]*""""), Regex.escapeReplacement(""""workspace":"$asked""""))
+                    val bytes = named.toByteArray(Charsets.UTF_8)
                     exchange.responseHeaders.add("Content-Type", "application/json")
                     exchange.sendResponseHeaders(status, bytes.size.toLong())
                     exchange.responseBody.use { it.write(bytes) }

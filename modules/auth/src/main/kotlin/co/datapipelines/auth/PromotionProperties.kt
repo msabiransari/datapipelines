@@ -49,6 +49,11 @@ class PromotionProperties(
      * needs more is continued by the next press (§3.19).
      */
     val runBudgetSeconds: Int = DEFAULT_RUN_BUDGET_SECONDS,
+    /**
+     * #1168 — the most bytes the SENDER reads of ONE answer from its target, any exchange and any status (§3.19): a body
+     * past it is refused `answer_too_large` (`pipeline.promotion.target_unreachable`) before a byte of it is parsed.
+     */
+    val maxTargetResponseBytes: Int = DEFAULT_MAX_TARGET_RESPONSE_BYTES,
 ) {
     /** The single configured higher environment (§10.6's sender half). */
     class Target(
@@ -66,7 +71,8 @@ class PromotionProperties(
 
     override fun toString(): String =
         "PromotionProperties(serverKey=${redact(serverKey)}, target=$target, inventoryCacheTtlSeconds=$inventoryCacheTtlSeconds, " +
-            "maxPlanVersions=$maxPlanVersions, planDeadlineSeconds=$planDeadlineSeconds, runBudgetSeconds=$runBudgetSeconds)"
+            "maxPlanVersions=$maxPlanVersions, planDeadlineSeconds=$planDeadlineSeconds, runBudgetSeconds=$runBudgetSeconds, " +
+            "maxTargetResponseBytes=$maxTargetResponseBytes)"
 
     companion object {
         /** One minute — the same liveness window `AuthCache` gives memberships. */
@@ -76,6 +82,9 @@ class PromotionProperties(
         const val DEFAULT_MAX_PLAN_VERSIONS: Int = 1000
         const val DEFAULT_PLAN_DEADLINE_SECONDS: Int = 20
         const val DEFAULT_RUN_BUDGET_SECONDS: Int = 45
+
+        /** #1168 — 16 MiB: the default of `max-target-response-bytes` (§3.19). */
+        const val DEFAULT_MAX_TARGET_RESPONSE_BYTES: Int = 16_777_216
 
         private fun redact(value: String?): String = if (value.isNullOrBlank()) "(unset)" else "(set)"
     }

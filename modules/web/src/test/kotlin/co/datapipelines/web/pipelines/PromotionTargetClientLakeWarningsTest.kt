@@ -21,8 +21,12 @@ class PromotionTargetClientLakeWarningsTest {
     private var server: HttpServer? = null
     private val mapper = PipelineJson.objectMapper()
 
+    /** #1169 — every client this class builds owns a deadline timer: the teardown closes each, after a failed assertion too. */
+    private val clients = mutableListOf<PromotionTargetClient>()
+
     @AfterEach
     fun stop() {
+        clients.forEach(PromotionTargetClient::close)
         server?.stop(0)
     }
 
@@ -49,7 +53,7 @@ class PromotionTargetClientLakeWarningsTest {
                 ),
                 meterRegistry = SimpleMeterRegistry(),
                 nowNanos = { 0L },
-            )
+            ).also { clients += it }
         return client.push(
             PromotionWire.Batch(
                 sourceEnv = "dev",

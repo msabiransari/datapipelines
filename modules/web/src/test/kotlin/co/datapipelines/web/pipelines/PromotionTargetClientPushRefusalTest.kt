@@ -29,8 +29,12 @@ class PromotionTargetClientPushRefusalTest {
     private var server: HttpServer? = null
     private val release = CountDownLatch(1)
 
+    /** #1169 — every client this class builds owns a deadline timer: the teardown closes each, after a failed assertion too. */
+    private val clients = mutableListOf<PromotionTargetClient>()
+
     @AfterEach
     fun stop() {
+        clients.forEach(PromotionTargetClient::close)
         release.countDown()
         server?.stop(0)
     }
@@ -135,7 +139,7 @@ class PromotionTargetClientPushRefusalTest {
         meterRegistry = SimpleMeterRegistry(),
         nowNanos = { 0L },
         requestTimeout = requestTimeout,
-    )
+    ).also { clients += it }
 
     private fun step() =
         PromotionWire.Batch(

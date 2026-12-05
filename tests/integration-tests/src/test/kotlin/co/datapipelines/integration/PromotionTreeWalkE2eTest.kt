@@ -3225,7 +3225,7 @@ class PromotionTreeWalkE2eTest {
         private const val SHORT_WAIT_SECONDS = 2L
         private const val CONNECT_WAIT_SECONDS = 10L
         private const val CLIENT_CLASS = "co.datapipelines.web.pipelines.PromotionTargetClient"
-        private const val CLIENT_PARAMETERS = 6
+        private const val CLIENT_PARAMETERS = 7
         private const val HELD_STORED = "test/w523/a11held/stored"
         private const val HELD_BUSY = "test/w523/a11held/busy"
 
@@ -3409,8 +3409,12 @@ class PromotionTreeWalkE2eTest {
         /**
          * dev-short's one replaced bean: the client rebuilt by its constructor with its own properties and meter registry,
          * the JVM's clock, today's connect wait, and a [SHORT_WAIT_SECONDS] wait for an answer (`web` is reached by name).
+         * #1169 (R5): a context closes the instance its factory CREATED, not this replacement, so [built] keeps every client
+         * this builds and `@AfterAll` closes them after the contexts.
          */
         private object ShortWait : BeanPostProcessor {
+            val built = java.util.concurrent.CopyOnWriteArrayList<AutoCloseable>()
+
             override fun postProcessAfterInitialization(
                 bean: Any,
                 beanName: String,
@@ -3423,14 +3427,17 @@ class PromotionTreeWalkE2eTest {
                         .apply { isAccessible = true }
                         .get(bean)
                 val clock: () -> Long = System::nanoTime
-                return bean.javaClass.constructors.single { it.parameterCount == CLIENT_PARAMETERS }.newInstance(
-                    field("promotionProperties"),
-                    null,
-                    field("meterRegistry"),
-                    clock,
-                    Duration.ofSeconds(CONNECT_WAIT_SECONDS),
-                    Duration.ofSeconds(SHORT_WAIT_SECONDS),
-                )
+                return bean.javaClass.constructors
+                    .single { it.parameterCount == CLIENT_PARAMETERS }
+                    .newInstance(
+                        field("promotionProperties"),
+                        null,
+                        field("meterRegistry"),
+                        clock,
+                        Duration.ofSeconds(CONNECT_WAIT_SECONDS),
+                        Duration.ofSeconds(SHORT_WAIT_SECONDS),
+                        field("maxResponseBytes"),
+                    ).also { built += it as AutoCloseable }
             }
         }
 
@@ -3485,6 +3492,7 @@ class PromotionTreeWalkE2eTest {
             if (::relay.isInitialized) relay.close()
             redisDev.stop()
             redisUat.stop()
+            ShortWait.built.forEach { it.close() }
         }
     }
 }
