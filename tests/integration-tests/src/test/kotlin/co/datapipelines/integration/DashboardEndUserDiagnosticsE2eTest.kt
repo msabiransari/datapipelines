@@ -15,6 +15,7 @@ import io.restassured.RestAssured
 import io.restassured.config.HttpClientConfig
 import io.restassured.config.RestAssuredConfig
 import io.restassured.http.ContentType
+import io.restassured.response.Response
 import io.restassured.specification.RequestSpecification
 import org.junit.jupiter.api.MethodOrderer
 import org.junit.jupiter.api.Order
@@ -38,12 +39,15 @@ import java.util.UUID
  * The id binds, the query runs, and the database's own error text quotes the bound value: the fixture controls that
  * failure (`CAST(:end_user_id AS INTEGER)` sent a non-numeric marker). After each failed refresh the search is
  * mechanical, never a list of names: every column of every table of the metadata database (one query per table,
- * from the catalogue), every key of the cache store (every value type read), every frame of the stream, every REST
- * answer of the exchange including the executions read as a member (the row, the events as JSON and as a stream), and
- * the whole captured process output. The marker may remain only in the parameter record of the executions concerned
- * (#1124 r3, D-r3.1): their `parameters_json`, and the top-level `parameters` member of each one's own
- * `execution_started` event, as stored, as held in the replay cache and as replayed to a member. One function,
- * [markerOutsideAllowance], judges every event element of every store; the self-check case pins its six rows.
+ * from the catalogue), every key of the cache store (every value type read), the dashboard's own exchange whole (the
+ * configuration answer, the refresh answer's status and headers, every block of its stream as received; #1124 r4), the
+ * executions read as a member (the row, the events as JSON and as a stream), and the captured process output from
+ * before the configuration request to after the last member read. The marker may remain only in the parameter record
+ * of the executions concerned (#1124 r3, D-r3.1), the ones each case has shown to have received it: their
+ * `parameters_json`, and the top-level `parameters` member of each one's own `execution_started` event, as stored, as
+ * held in the replay cache and as replayed to a member. One function,
+ * [markerOutsideAllowance], judges every event element of every store; the self-check case pins its six rows, and
+ * the exchange case pins what the sweep hands it of the dashboard's own exchange.
  *
  * - **The floor** (non-vacuity): the same query through the pipeline's own execute route, the marker an ordinary
  *   parameter, stores the marker in its failure — so the failure really quotes the value.
@@ -122,12 +126,16 @@ class DashboardEndUserDiagnosticsE2eTest {
         withClue(run.raw.take(EXCERPT)) { run.raw shouldContain "source_failed" }
         val family = familyOf(run.refreshId)
         family.size shouldBe 1
-        // The id really reached the execution: its own stored parameters hold it (D9).
-        parametersOf(family.single())[END_USER_ID] shouldBe ROOT_MARKER
         awaitTerminal(family)
-        // ... and so does its own start event's parameter list, which the documents name (D-r3.1).
-        startedEndUserOf(family.single()) shouldBe ROOT_MARKER
-        assertKeptOnlyInParameters(ROOT_MARKER, run, family, family.toSet(), output.substring(start))
+        // The id really reached the execution: its own stored parameters hold it (D9), and so does its own start
+        // event's parameter list, which the documents name (D-r3.1). Only what is shown here is eligible.
+        val eligible = eligibleOf(ROOT_MARKER, family)
+        assertKeptOnlyInParameters(ROOT_MARKER, run, family, eligible, output, start)
+        // G10: a line holding the marker written after the last member read is inside the window the sweep reads.
+        val late = "C2-G10 written after the last member read: $ROOT_MARKER"
+        val planted = sweep(ROOT_MARKER, run, family, eligible, output, start) { println(late) }
+        println("C2-G10 entries=${planted.size} ${planted.map { it.replace(ROOT_MARKER, ROOT_MARKER.take(MARKER_PREFIX)) }}")
+        withClue("G10: ${planted.size} entries") { planted shouldBe listOf("process output: [$late]") }
     }
 
     @Test
@@ -140,10 +148,8 @@ class DashboardEndUserDiagnosticsE2eTest {
         withClue(run.raw.take(EXCERPT)) { run.raw shouldContain "source_failed" }
         val family = familyOf(run.refreshId)
         family.size shouldBe 2
-        family.forEach { id -> parametersOf(id)[END_USER_ID] shouldBe CHILD_MARKER }
         awaitTerminal(family)
-        family.forEach { id -> startedEndUserOf(id) shouldBe CHILD_MARKER }
-        assertKeptOnlyInParameters(CHILD_MARKER, run, family, family.toSet(), output.substring(start))
+        assertKeptOnlyInParameters(CHILD_MARKER, run, family, eligibleOf(CHILD_MARKER, family), output, start)
     }
 
     @Test
@@ -224,47 +230,189 @@ class DashboardEndUserDiagnosticsE2eTest {
         }
     }
 
+    @Test
+    @Order(8)
+    fun `the exchange - every part of the dashboard's own exchange reaches the one rule, with nothing allowed`() {
+        val marker = "MARKER-XCHG-3e5a-END-USER"
+        // Every row is computed through the function the real sweeps call, then the whole table is judged at once.
+        val judged =
+            exchangeRows(marker).map { row ->
+                val verdict = exchangeLeaks(marker, row.config, row.refresh)
+                val countsHold = !row.countsEqual || verdict.blocks == verdict.frames
+                val holds = verdict.places == row.required && countsHold
+                "${row.name}: ${if (holds) "ok" else "WRONG"} places=${verdict.places} blocks=${verdict.blocks} " +
+                    "frames=${verdict.frames} (required places=${row.required}${if (row.countsEqual) ", blocks = frames" else ""})"
+            }
+        println("C2-EXCHANGE ${judged.joinToString(" | ").replace(marker, marker.take(MARKER_PREFIX))}")
+        withClue(judged.joinToString("\n")) { judged.filter { ": WRONG " in it } shouldBe emptyList<String>() }
+    }
+
     // ------------------------------------------------------------------------- the sweep
 
-    /**
-     * Every place the marker is searched, every disagreement collected before one assertion, so a regression names
-     * every place it reaches. The [allowed] executions may hold the marker in their parameter record and nowhere else:
-     * `parameters_json` and §10.2's read `data.parameters`; and, judged by [markerOutsideAllowance] in every store, the
-     * top-level `parameters` of each one's own `execution_started` event (rest-api §6.4.1). Any other member of any
-     * event, any other column or key, any frame of the dashboard's own stream, is a leak.
-     */
+    /** The sweep below, required empty: every place it names is one line of the failure. */
     private fun assertKeptOnlyInParameters(
         marker: String,
         run: Run,
         family: List<String>,
         allowed: Set<String>,
-        log: String,
+        output: CapturedOutput,
+        start: Int,
     ) {
+        val wrong = sweep(marker, run, family, allowed, output, start)
+        withClue("the marker outside the executions' input parameters:\n${wrong.joinToString("\n")}") {
+            wrong shouldBe emptyList<String>()
+        }
+    }
+
+    /**
+     * Every place the marker is searched, every disagreement collected and RETURNED, so a regression names every place
+     * it reaches and a control can compare the whole list. The [allowed] executions — the ones the case has just shown to
+     * have received the id — may hold the marker in their parameter record and nowhere else: `parameters_json` and
+     * §10.2's read `data.parameters`; and, judged by [markerOutsideAllowance] in every store, the top-level `parameters`
+     * of each one's own `execution_started` event (rest-api §6.4.1). Any other member of any event, any other column or
+     * key, any part of the dashboard's own exchange, is a leak. The process output is read from [start] (taken before
+     * the configuration request) to after the last member read and after [afterReads], which does nothing by default.
+     */
+    private fun sweep(
+        marker: String,
+        run: Run,
+        family: List<String>,
+        allowed: Set<String>,
+        output: CapturedOutput,
+        start: Int,
+        afterReads: () -> Unit = {},
+    ): List<String> {
         awaitTerminal(family)
         val wrong = mutableListOf<String>()
         val database = databaseSweep(marker)
         wrong += databaseLeaks(marker, database, allowed)
         val cache = cacheSweep(marker)
         wrong += cacheLeaks(marker, cache, allowed)
-        run.frames.forEach { (event, raw) ->
-            // The dashboard's own stream belongs to no execution: nothing in it is allowed.
-            val frame = mapper.createObjectNode().put("event", event).put("data", raw)
-            if (markerOutsideAllowance(event, null, frame, "data", marker, allowed)) wrong += "stream frame $event"
-        }
+        val exchange = exchangeLeaks(marker, run.config, run.refresh)
+        wrong += exchange.places
+        if (exchange.blocks != exchange.frames) wrong += "the dashboard's stream: ${exchange.blocks} blocks, ${exchange.frames} frames"
         family.forEach { id -> wrong += readLeaks(marker, id, allowed) }
+        if (database.tables == 0) wrong += "no table of the metadata database was read"
+        if (cache.keys == 0) wrong += "the cache store held no key"
+        afterReads()
+        val log = output.substring(start)
         if (log.isEmpty()) wrong += "no process output was captured for the exchange"
         if (log.contains(marker)) wrong += "process output: ${log.lines().filter { it.contains(marker) }.map { it.take(EXCERPT) }}"
         println(
             "C2-SWEEP marker=${marker.take(MARKER_PREFIX)} tables=${database.tables} columns=${database.columns} " +
-                "rows=${database.rows} cacheKeys=${cache.keys} frames=${run.frames.size} executions=${family.size} " +
-                "databaseHits=${database.hits} cacheHits=${cache.hits}",
+                "rows=${database.rows} cacheKeys=${cache.keys} blocks=${exchange.blocks} frames=${exchange.frames} " +
+                "executions=${family.size} eligible=${allowed.size} databaseHits=${database.hits} cacheHits=${cache.hits}",
         )
-        database.tables shouldBeGreaterThan 0
-        cache.keys shouldBeGreaterThan 0
-        withClue("the marker outside the executions' input parameters:\n${wrong.joinToString("\n")}") {
-            wrong shouldBe emptyList<String>()
-        }
+        return wrong
     }
+
+    /** What the sweep found in the dashboard's own exchange: the places, and the stream's blocks and frames counted. */
+    private data class ExchangeVerdict(
+        val places: List<String>,
+        val blocks: Int,
+        val frames: Int,
+    )
+
+    /**
+     * The dashboard's own exchange, judged by [markerOutsideAllowance] with no execution, so nothing in it is allowed:
+     * the configuration answer as one element (status, every header, the body as received), the refresh answer's
+     * status and headers as one element, and every block of the stream as received, each one frame of [sseFrames]
+     * (its `raw` text, `id`, `event`, `data` and `other` lines). The real sweeps and the exchange case call this one
+     * function; nothing of the exchange is compared by a second, separate text search.
+     */
+    private fun exchangeLeaks(
+        marker: String,
+        config: Answer,
+        refresh: Answer,
+    ): ExchangeVerdict {
+        val places = mutableListOf<String>()
+        if (markerOutsideAllowance("", null, answerNode(config, withBody = true), "body", marker, emptySet())) {
+            places += CONFIG_PLACE
+        }
+        if (markerOutsideAllowance("", null, answerNode(refresh, withBody = false), "body", marker, emptySet())) {
+            places += "refresh answer status and headers"
+        }
+        val frames = sseFrames(refresh.body)
+        frames.forEachIndexed { index, frame ->
+            val event = frame.path("event").asText(NO_EVENT)
+            if (markerOutsideAllowance(event, null, frame, "data", marker, emptySet())) places += "stream frame #$index $event"
+        }
+        return ExchangeVerdict(places, sseBlocks(refresh.body).size, frames.size)
+    }
+
+    /** One answer as one element: its status, every header, and its body when [withBody]. */
+    private fun answerNode(
+        answer: Answer,
+        withBody: Boolean,
+    ): ObjectNode {
+        val node = mapper.createObjectNode().put("status", answer.status)
+        val headers = node.putArray("headers")
+        answer.headers.forEach { headers.add(it) }
+        if (withBody) node.put("body", answer.body)
+        return node
+    }
+
+    /**
+     * Made-up exchanges for the exchange case: a clean configuration answer, a clean refresh answer whose stream has ids
+     * on every frame, a heartbeat comment block and a block with no event name; each row puts the marker in one place.
+     * A row's offending block comes first, so its frame is `#0` under any parser that keeps it.
+     */
+    private fun exchangeRows(marker: String): List<ExchangeRow> {
+        val config = Answer(OK, listOf("Content-Type: application/json", "Vary: Origin"), """{"data":{"configuration_id":"cfg-1"}}""")
+        val clean =
+            listOf(
+                "id:0\nevent:refresh_started\ndata:{\"refresh_id\":\"r-1\"}",
+                ":heartbeat",
+                "id:1\nevent:visualization_data\ndata:{\"bindings\":{\"cells.who\":[\"someone\"]}}",
+                "data:{\"note\":\"no event name\"}",
+                "id:2\nevent:refresh_completed\ndata:{}",
+            )
+        val headers = listOf("Content-Type: text/event-stream", "Cache-Control: no-cache")
+
+        fun stream(first: String? = null) = (listOfNotNull(first) + clean).joinToString("\n\n", postfix = "\n\n")
+        fun refresh(first: String? = null) = Answer(OK, headers, stream(first))
+        val split = "id:8\nevent:source_failed\ndata:{\"error\":\"${marker.take(SPLIT_AT)}\ndata:${marker.drop(SPLIT_AT)}\"}"
+        return listOf(
+            ExchangeRow(
+                "G1 the id line",
+                config,
+                refresh("id:$marker\nevent:refresh_started\ndata:{}"),
+                listOf("stream frame #0 refresh_started"),
+            ),
+            ExchangeRow("G2 a comment-only block", config, refresh(": $marker"), listOf("stream frame #0 $NO_EVENT")),
+            ExchangeRow("G3 a block with no event name", config, refresh("data:{\"x\":\"$marker\"}"), listOf("stream frame #0 $NO_EVENT")),
+            ExchangeRow(
+                "G4 one more field line",
+                config,
+                refresh("id:9\nevent:source_progress\nretry:$marker\ndata:{}"),
+                listOf("stream frame #0 source_progress"),
+            ),
+            ExchangeRow("G5 the marker split over two data lines", config, refresh(split), listOf("stream frame #0 source_failed")),
+            ExchangeRow("G6 the configuration body", config.copy(body = """{"data":{"x":"$marker"}}"""), refresh(), listOf(CONFIG_PLACE)),
+            ExchangeRow(
+                "G7 a configuration header",
+                config.copy(headers = config.headers + "X-Trace: $marker"),
+                refresh(),
+                listOf(CONFIG_PLACE),
+            ),
+            ExchangeRow(
+                "G8 a refresh header",
+                config,
+                refresh().copy(headers = headers + "X-Trace: $marker"),
+                listOf("refresh answer status and headers"),
+            ),
+            ExchangeRow("G9 no marker anywhere", config, refresh(), emptyList(), countsEqual = true),
+        )
+    }
+
+    /** One row of the exchange case: the made-up answers, the places required, and whether blocks must equal frames. */
+    private data class ExchangeRow(
+        val name: String,
+        val config: Answer,
+        val refresh: Answer,
+        val required: List<String>,
+        val countsEqual: Boolean = false,
+    )
 
     /**
      * A hit outside `parameters_json` and `execution_events`, a `parameters_json` of an execution not concerned, or an
@@ -347,7 +495,11 @@ class DashboardEndUserDiagnosticsE2eTest {
 
     /**
      * §10.3's replay as a stream, as a member reads it (`Accept: text/event-stream`), bounded by a socket timeout: each
-     * frame is one element (`id`, `event`, `data`, and any other line under `other`), its execution the one read.
+     * frame is one element of [sseFrames] (`id`, `event`, `data`, any other line under `other`, and `raw`), its execution
+     * the one read. The `raw` text of an [allowed] execution's own `execution_started` frame repeats its `data.parameters`,
+     * which the one rule allows, so for that frame alone `raw` is set aside; every line of it is still judged through
+     * `id`, `event`, `data` and `other`. Every other frame, and every frame of an execution outside [allowed], is judged
+     * with its `raw` text.
      */
     private fun streamLeaks(
         marker: String,
@@ -367,14 +519,24 @@ class DashboardEndUserDiagnosticsE2eTest {
         println("C2-STREAM execution=$id frames=${frames.size} events=${frames.map { it.path("event").asText() }}")
         if (frames.none { it.path("event").asText() == STARTED }) return listOf("events stream $id: no $STARTED frame")
         return frames
-            .filter { markerOutsideAllowance(it.path("event").asText(), id, it, "data", marker, allowed) }
-            .map { "GET /executions/$id/events (stream) ${it.path("event").asText()}" }
+            .filter { frame ->
+                val event = frame.path("event").asText()
+                val judged = if (event == STARTED && id in allowed) frame.deepCopy().apply { remove("raw") } else frame
+                markerOutsideAllowance(event, id, judged, "data", marker, allowed)
+            }.map { "GET /executions/$id/events (stream) ${it.path("event").asText()}" }
     }
 
-    /** The frames of an event stream, each as one object: `id`, `event`, `data` (parsed when it is JSON), `other`. */
+    /** The non-blank blocks of an event stream, as received. */
+    private fun sseBlocks(raw: String): List<String> = raw.split(Regex("\r?\n\r?\n")).filter { it.isNotBlank() }
+
+    /**
+     * The one parser of both streams, the dashboard's and the member's: every non-blank block is one frame, a block with
+     * no event name included, each as one object: `id`, `event`, `data` (the `data` lines joined, parsed when it is
+     * JSON), every other line under `other`, and `raw`, the block's text as received.
+     */
     private fun sseFrames(raw: String): List<ObjectNode> =
-        raw.split(Regex("\r?\n\r?\n")).filter { it.isNotBlank() }.map { block ->
-            val frame = mapper.createObjectNode()
+        sseBlocks(raw).map { block ->
+            val frame = mapper.createObjectNode().put("raw", block)
             val other = frame.putArray("other")
             val data = StringBuilder()
             block.lines().forEach { line ->
@@ -461,11 +623,25 @@ class DashboardEndUserDiagnosticsE2eTest {
 
     // ------------------------------------------------------------------------- reads
 
+    /** One answer as received: its status, every header (`Name: value`), its body. */
+    private data class Answer(
+        val status: Int,
+        val headers: List<String>,
+        val body: String,
+    )
+
+    /**
+     * One refresh as received: the configuration answer and the refresh answer whole. [frames] (event name and joined
+     * data) serve [whoCells] and the clue texts only; the sweep judges [config] and [refresh] (#1124 r4, Q1).
+     */
     private data class Run(
         val refreshId: String,
+        val config: Answer,
+        val refresh: Answer,
         val frames: List<Pair<String, String>>,
-        val raw: String,
     ) {
+        val raw: String get() = refresh.body
+
         fun whoCells(): List<String> =
             frames.filter { it.first == "visualization_data" }.flatMap { (_, raw) ->
                 ObjectMapper()
@@ -480,7 +656,8 @@ class DashboardEndUserDiagnosticsE2eTest {
         board: String,
         endUser: String,
     ): Run {
-        val config = keyed().get("/api/v1/dashboards/$board/runtime/config")
+        // The configuration request carries the header as a relay's does: the route ignores it (EndUserHeader).
+        val config = keyed().header(HEADER, endUser).get("/api/v1/dashboards/$board/runtime/config")
         withClue(config.asString().take(EXCERPT)) { config.statusCode shouldBe 200 }
         val refreshId = UUID.randomUUID().toString()
         val body =
@@ -503,8 +680,11 @@ class DashboardEndUserDiagnosticsE2eTest {
                     event to lines.filter { it.startsWith("data:") }.joinToString("") { it.removePrefix("data:").trim() }
                 }
             }
-        return Run(refreshId, frames, raw)
+        return Run(refreshId, answerOf(config), answerOf(response), frames)
     }
+
+    private fun answerOf(response: Response): Answer =
+        Answer(response.statusCode, response.headers.asList().map { "${it.name}: ${it.value}" }, response.asString())
 
     /** The refresh's executions and every descendant they started. */
     private fun familyOf(refreshId: String): List<String> {
@@ -529,6 +709,24 @@ class DashboardEndUserDiagnosticsE2eTest {
             Thread.sleep(POLL_MILLIS)
         }
         error("executions $family did not reach a terminal state")
+    }
+
+    /**
+     * The executions of [receivers], each shown here to have received [marker]: its `parameters_json` and its own stored
+     * `execution_started` event's `parameters` both hold it. The eligible set is what this asserts, never assumed.
+     */
+    private fun eligibleOf(
+        marker: String,
+        receivers: List<String>,
+    ): Set<String> {
+        receivers.forEach { id ->
+            awaitStartEvent(id)
+            withClue("execution $id received the id") {
+                parametersOf(id)[END_USER_ID] shouldBe marker
+                startedEndUserOf(id) shouldBe marker
+            }
+        }
+        return receivers.toSet()
     }
 
     private fun parameterHolders(marker: String): Set<String> =
@@ -787,6 +985,9 @@ class DashboardEndUserDiagnosticsE2eTest {
         private const val REPLAY_PREFIX = "dp:events:"
         private const val OK = 200
         private const val STREAM_TIMEOUT_MS = 30_000
+        private const val NO_EVENT = "(no event)"
+        private const val CONFIG_PLACE = "configuration answer"
+        private const val SPLIT_AT = 10
 
         // Non-numeric markers: the cast refuses each, and the database's error text quotes it.
         private const val FLOOR_MARKER = "MARKER-FLOOR-9c41-END-USER"
