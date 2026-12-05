@@ -1,6 +1,6 @@
 # REST API + SSE Specification
 
-**Status:** v2.141 (frozen contract — additive-only changes after this point; see the 2026-09-20, 2026-09-24, 2026-09-26 (v2.36, v2.37), 2026-11-11 (v2.112, v2.116), 2026-11-12 (v2.120), 2026-11-15 (v2.122, v2.123) and 2026-12-02 (v2.137, v2.138, v2.139) rows for the deliberate breaks)
+**Status:** v2.142 (frozen contract — additive-only changes after this point; see the 2026-09-20, 2026-09-24, 2026-09-26 (v2.36, v2.37), 2026-11-11 (v2.112, v2.116), 2026-11-12 (v2.120), 2026-11-15 (v2.122, v2.123), 2026-12-02 (v2.137, v2.138, v2.139) and 2026-12-05 (v2.142) rows for the deliberate breaks)
 **Owner:** datapipelines.co core
 **Depends on:** [Type System spec](type-system.md), [Pipeline Contract spec](pipeline-contract.md), [Auth spec](auth.md)
 **Last updated:** 2026-12-04
@@ -299,8 +299,9 @@ released version. The `If-Match` header carries the hash precondition (§4.2 of 
 the DRAFT's hash for an in-place write, the current RELEASED row's hash for a first write —
 absent/blank is `400 pipeline.execution.invalid_parameter_type` with
 `details.reason = "precondition_missing"`; stale is `409 pipeline.version.conflict` with the
-current hash/author in `details`. A draft renaming onto a taken name fails HERE with
-`pipeline.validation.duplicate_name` (versioning §3.5), not at release.
+current hash/author in `details`. A document naming another pipeline is `400
+pipeline.validation.name_invalid` (`reason: immutable`, `value` the name asked for) — nothing
+is renamed (versioning §3.7, #1158); it is judged before the hash.
 
 Response: `200 OK` with the draft version (`version`, `status: "DRAFT"`, `body_hash`,
 `current_version` — the released pointer, unmoved). A PUT whose body is identical to the
@@ -321,8 +322,11 @@ If-Match: <the draft's body_hash>
 ```
 
 Locks the draft: the version flips to RELEASED, `pipelines.current_version` moves to it,
-and the index row's name/display_name/description adopt the released body's values
-(metadata rides the release — versioning §3.5). Preconditions evaluated server-side:
+and the index row's display_name/description adopt the released body's values
+(metadata rides the release — versioning §3.7). A draft that carries another name is refused
+the same way as the update route refuses it — `400 pipeline.validation.name_invalid`
+(`reason: immutable`) — before its checks run, and again under the release's writer guard;
+nothing is renamed (#1158). Preconditions evaluated server-side:
 §12 re-validation on the draft body; every pinned template version RELEASED
 (`409 pipeline.release.dependency_not_released` naming it); the hash guard
 (`409 pipeline.version.conflict`); no draft at all (`409 pipeline.version.not_draft`);
@@ -3688,6 +3692,7 @@ A workspace administrator's temporary, private capture of what a published `POST
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-05 | v2.142 | #1158 a pipeline's name cannot be changed | **Deliberate break (owner ruling 2026-11-30: no rename).** **§5.5:** a `PUT` whose document names another pipeline is `400 pipeline.validation.name_invalid` (`reason: immutable`), judged before the hash, where it was accepted and renamed the pipeline at its release; the taken-name `409 pipeline.validation.duplicate_name` no longer arrives here. **§5.10:** a release refuses a draft that carries another name the same way, before its checks and again under its writer guard; only `display_name` and `description` ride the release. |
 | 2026-12-04 | v2.141 | #792 the lake question inside Promote | **Additive.** **§18:** three routes, not two — the opening lines name them. **§18.1:** the inventory gains `lake_table_states`, always `true` from this receiver; a sender that finds it absent, `null` or `false` does not ask. **§18.2:** the sender's own `pipeline.promotion.lake_table_unavailable`, before the first push, carries the offenders envelope; the receiver's row is unchanged. **New §18.3** `POST /api/v1/promotion/lake-table-states` (`promotion.inventory.read`, the server key only): up to 500 written lake table names in, one row per name out with `state` `available`, `absent`, `unresolved` or `not_checked` and, where the table says, the `resolved` identity; the layers and their answers; a request and its answer, literal. No MCP twin. **§4.2:** the scalar-shapes sentence names six routes that bind a typed request body, `POST /promotion/lake-table-states` added. |
 | 2026-12-04 | v2.140 | promotion-tree-walk, APIs as rows | **Additive at level 2.** **§18.1:** `promotion_steps` is 2; `stored_releases` gains the sixth array `endpoints` (`path`, `method`, `newest_version`, `newest_hash`, `pointer`, `current_version`); `endpoint_capabilities` is still written for older senders and read by no sender of this build. **§18.2:** an API is a step of its own, stored under the sender's numbers; the API entry's members and rows 7 to 11 at level 2 (`entry_invalid` added); `endpoint.promotion.hash_mismatch` (400) and `endpoint.promotion.timeout_out_of_bounds` (409) added, `endpoint.version.conflict` reason `version_taken`, `endpoint.promotion.method_unsupported` retired; the answer to a step that created its route carries `callable_keys` and `bound_nodes` beside `objects`. **§19:** method routes travel as rows to a level-2 target; a promoter's listing is the APIs that are rows, and their RELEASED versions. |
 | 2026-12-02 | v2.139 | #523 promotion walks the tree | **Breaking, deliberate (promotion-tree-walk R7, R10).** **§18.1:** the inventory gains `promotion_steps` (1) and `stored_releases` (five arrays of `id`, `name`, `newest_version`, `newest_hash`, `pointer`, `current_version`; one grouped read per family) — the sender's T. **§18.2:** the push saves ONE step — one object, or one group of objects whose releases need each other, in one arm — with its audit row in one transaction; the member table (`run_id`, `pins`), the table of answers in its order (rows 1–13), the answer's `objects` rows, and the new codes `sender_outdated`, `step_malformed`, `steps_unsupported`, `target_changed`, `pin_identity_mismatch`. A body without `run_id` (an older sender's batch) is refused whole; the aggregate arm ceiling is retired (O19); the `endpoints` arm is empty at level 1 (APIs are #879's). |

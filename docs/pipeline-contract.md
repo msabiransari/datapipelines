@@ -1,6 +1,6 @@
 # Pipeline Contract Specification
 
-**Status:** v1.120 (revised — see Change Log)
+**Status:** v1.121 (revised — see Change Log)
 **Owner:** datapipelines.co core
 **Depends on:** [Type System spec](type-system.md)
 **Last updated:** 2026-12-04
@@ -2197,6 +2197,7 @@ Out of scope for v1.1, tracked for future:
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-05 | v1.121 | #1158 a pipeline's name cannot be changed | **§12.1** `pipeline.validation.name_invalid` gains `details.reason` `immutable`: a draft write whose body's `name` is not the stored name, and a release of a draft that carries another name, both give it, with `details.value` the name asked for — a pipeline is never renamed. |
 | 2026-12-04 | v1.120 | #792 the lake question inside Promote | **§13.13** `pipeline.promotion.lake_table_unavailable` has two origins: the receiver at a step, with `details.unavailable` (unchanged), and the sender before the first push, from the target's answer to the lake question (rest-api §18.3), with the offenders envelope (`total`, `listed`, `offenders`, never cut). No new code. **§13.21:** the strict-reader sentence names six routes that bind a typed request DTO, `POST /promotion/lake-table-states` added. |
 | 2026-12-04 | v1.119 | promotion-tree-walk, APIs as rows | **§13.14:** `endpoint.promotion.hash_mismatch` (400) and `endpoint.promotion.timeout_out_of_bounds` (409) added — a level-2 receiver refuses an API release whose hash it does not recompute, or a new release whose timeout is outside its bounds (never clamped); `endpoint.promotion.method_unsupported` **retired** — an API of any method travels as its own row on its exact pin, so nothing is refused for a method; `endpoint.version.conflict` gains the promotion reason `version_taken`. Constants, `ApiErrorCatalog` rows and these rows in the SAME commit (§13 row count plus one, recounted). |
 | 2026-12-03 | v1.118 | 523 (#523, promotion walks the tree, r12–r13) | **§13.13** `pipeline.promotion.plan_limit_exceeded`: the deadline arm reads as a cooperative deadline — refused at planning's first clock read after it, what was in flight finishing first — not as a time bound. No code or wire change. |
