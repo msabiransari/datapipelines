@@ -258,7 +258,11 @@ class PromotionErrorFlashRenderTest {
         PromotionRunFlash.Content.Refusal(code, REFUSAL_MESSAGE, emptyMap())
 
     private fun toastBody(rendered: String): String =
-        Jsoup.parse(rendered).select(".ds-toast.ds-toast-danger .ds-toast-body").single().text()
+        Jsoup
+            .parse(rendered)
+            .select(".ds-toast.ds-toast-danger .ds-toast-body")
+            .single()
+            .text()
 
     private fun run(state: String): PromotionRunFlash.Content.Run =
         PromotionRunFlash.Content.Run(
