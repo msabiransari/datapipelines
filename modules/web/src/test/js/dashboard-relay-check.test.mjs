@@ -1135,6 +1135,8 @@ let portSeq = 0;
 // A slot lease: seqs are handed out round-robin, but a seq still held by an in-flight round
 // is skipped, so a wrapped counter can never hand two live rounds the same ports.
 const slotsHeld = new Set();
+// True while one of the slot lease's own guard tests runs (slotGuard below): its releases are not a round's.
+let slotGuardRunning = false;
 // The next slot that is not leased. Every port number of this file comes from here: a lease takes
 // it (acquireSeq), and a test that runs its rounds one after another may use it raw.
 function nextSeq() {
@@ -1385,6 +1387,378 @@ after("remove the scratch directory", () => {
     return;
   }
   fs.rmSync(TMP, { recursive: true, force: true });
+});
+
+// ------------------------------------------------------------------------------------------------ the slot lease's own guards (#1150)
+
+// A guard test of the slot lease. Its ports come from the lease like a round's, so it never meets a round; its releases are
+// kept out of the rounds' statistics.
+function slotGuard(title, options, fn) {
+  return test(`slot lease: ${title}`, options, async () => {
+    slotGuardRunning = true;
+    try {
+      await fn();
+    } finally {
+      slotGuardRunning = false;
+    }
+  });
+}
+
+// A child that holds one port; resolves once it listens.
+function startListener(port) {
+  return new Promise((resolve, reject) => {
+    const src = `require("node:net").createServer().listen(${port}, "127.0.0.1", () => console.log("listening"))`;
+    const child = spawn(process.execPath, ["-e", src], { stdio: ["ignore", "pipe", "inherit"] });
+    child.stdout.once("data", () => resolve(child));
+    child.once("exit", (code) => reject(new Error(`the listener on port ${port} exited with code ${code} before it listened`)));
+  });
+}
+const childAlive = (child) => child.exitCode === null && child.signalCode === null;
+const pidAlive = (pid) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+const holdPort = (server, port) => new Promise((resolve, reject) => {
+  server.once("error", reject);
+  server.listen(port, "127.0.0.1", resolve);
+});
+const closeServer = (server) => new Promise((resolve) => (server.listening ? server.close(() => resolve()) : resolve()));
+
+// What is true at the moment a slot leaves slotsHeld, sampled INSIDE the removal: by the time the release has returned, an
+// early removal has been repaired by the kill that followed it, so a look afterwards proves nothing. For the length of `act`
+// this guard's own function stands in for slotsHeld.delete on that one Set; it samples, then removes.
+async function atRemoval(sample, act) {
+  const seen = [];
+  slotsHeld.delete = function (seq) {
+    seen.push({ seq, ...sample(seq) });
+    return Set.prototype.delete.call(this, seq);
+  };
+  try {
+    await act();
+  } finally {
+    delete slotsHeld.delete;
+  }
+  return seen;
+}
+
+async function waitPortFree(port, ms = 5000) {
+  const end = Date.now() + ms;
+  while (!(await portFree(port))) {
+    if (Date.now() > end) throw new Error(`port ${port} is still taken ${ms} ms after its guard test ended`);
+    await delay(20);
+  }
+}
+
+// Holds this file's own event loop, synchronously, until `ready()` is true and at least `minMs` have passed, for at most
+// `capMs` (checked on every turn: no test timeout can interrupt a held loop). Whatever fell due meanwhile - a timer, bytes on
+// a pipe - is then delivered in the loop's own order.
+function holdLoopUntil(ready, minMs, capMs = 10000) {
+  const cell = new Int32Array(new SharedArrayBuffer(4));
+  const t0 = Date.now();
+  for (;;) {
+    const elapsed = Date.now() - t0;
+    if (elapsed >= minMs && ready()) return true;
+    if (elapsed >= capMs) return false;
+    Atomics.wait(cell, 0, 0, 10);
+  }
+}
+
+slotGuard("a slot is handed back only after its child is gone and its port can be bound", { timeout: 120000 }, async () => {
+  for (let i = 0; i < 50; i++) {
+    const seq = acquireSeq();
+    const port = RELAY_PORT_BASE + seq;
+    let child;
+    try {
+      await assertPortFree(port, "relay (slot guard)");
+      child = await startListener(port);
+      const seen = await atRemoval(
+        () => ({ alive: childAlive(child), free: portFree(port) }),
+        () => releaseSlot(seq, { children: [child], ports: [port] }),
+      );
+      assert.equal(seen.length, 1, `iteration ${i}: the release must take the slot out of the lease set exactly once`);
+      assert.equal(seen[0].alive, false, `iteration ${i}: slot ${seq} was handed back while its child was still alive`);
+      assert.equal(await seen[0].free, true, `iteration ${i}: slot ${seq} was handed back while port ${port} was still bound`);
+    } finally {
+      if (child) await killChild(child); // a red guard must END: a child left alive keeps this file's process from exiting
+    }
+  }
+});
+
+slotGuard("a holder that outlives its child keeps the slot until its port can be bound", { timeout: 30000 }, async () => {
+  const seq = acquireSeq();
+  const port = STANDIN_PORT_BASE + seq;
+  await assertPortFree(port, "stand-in (slot guard)");
+  // the child starts a grandchild that listens on the port and stays 300 ms after the child is gone (its stdin ends with it)
+  const grandchild = `require("node:net").createServer().listen(${port}, "127.0.0.1", () => console.log("listening")); `
+    + `process.stdin.on("end", () => setTimeout(() => process.exit(0), 300)); process.stdin.resume();`;
+  const parent = `const g = require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(grandchild)}], `
+    + `{ stdio: ["pipe", "pipe", "inherit"] }); g.stdout.once("data", () => console.log("the grandchild listens")); setInterval(() => {}, 1000);`;
+  const child = spawn(process.execPath, ["-e", parent], { stdio: ["ignore", "pipe", "inherit"] });
+  try {
+    await new Promise((resolve, reject) => {
+      child.stdout.once("data", resolve);
+      child.once("exit", (code) => reject(new Error(`the child exited with code ${code} before its grandchild listened`)));
+    });
+    assert.equal(await portFree(port), false, "readiness: the grandchild must hold the port before the release starts");
+    const seen = await atRemoval(() => ({ free: portFree(port) }), () => releaseSlot(seq, { children: [child], ports: [port] }));
+    assert.equal(seen.length, 1, "the release must take the slot out of the lease set exactly once");
+    assert.equal(await seen[0].free, true, `slot ${seq} was handed back while port ${port} was still bound by a process that outlived the child`);
+  } finally {
+    await killChild(child);
+    await waitPortFree(port);
+    if (slotsHeld.has(seq)) await releaseSlot(seq, { ports: [port] });
+  }
+});
+
+slotGuard("a port that never frees keeps its slot leased, and the release gives up at its bound", { timeout: 30000 }, async () => {
+  const seq = acquireSeq();
+  const port = RELAY_PORT_BASE + seq;
+  const holder = net.createServer();
+  await holdPort(holder, port);
+  let watchdog;
+  try {
+    const gaveUpLate = new Promise((_, reject) => {
+      watchdog = setTimeout(() => reject(new Error("the release did not give up within 5 s of a 300 ms bound")), 5000);
+    });
+    await assert.rejects(Promise.race([releaseSlot(seq, { ports: [port], waitMs: 300 }), gaveUpLate]), (e) => {
+      assert.match(e.message, new RegExp(`^port ${port} could not be bound \\d+ ms after its holder was stopped - slot ${seq} stays leased$`));
+      return true;
+    });
+    assert.ok(slotsHeld.has(seq), `slot ${seq}'s port is known to be taken: the slot must stay leased`);
+  } finally {
+    clearTimeout(watchdog);
+    await closeServer(holder);
+    await releaseSlot(seq, { ports: [port] }); // the same release, once the port is free; never a removal of this test's own
+  }
+  assert.ok(!slotsHeld.has(seq), "once its port can be bound the slot is handed back through the same release");
+});
+
+slotGuard("a relay that does not become ready is stopped before its start fails", { timeout: 60000 }, async () => {
+  // Two relays, each started with a 300 ms deadline that the guard lets pass while it holds its own event loop, so neither case
+  // depends on how fast a child starts:
+  //   silent - writes its pid, never says it listens, and would bind its port 600 ms after its start;
+  //   late   - binds, says it listens and only then writes its pid: its readiness is on the pipe before the deadline is delivered.
+  const fixtures = {
+    silent: `import fs from "node:fs"; import net from "node:net";
+fs.writeFileSync(process.env.SLOT_GUARD_PID_FILE, String(process.pid));
+setTimeout(() => net.createServer().listen(Number(process.env.SLOT_GUARD_PORT), "127.0.0.1"), 600);
+setTimeout(() => process.exit(0), 8000);
+`,
+    late: `import fs from "node:fs"; import net from "node:net";
+net.createServer().listen(Number(process.env.SLOT_GUARD_PORT), "127.0.0.1", () => {
+  fs.writeSync(1, "listening on " + process.env.SLOT_GUARD_PORT + "\\n");
+  fs.writeFileSync(process.env.SLOT_GUARD_PID_FILE, String(process.pid));
+});
+setTimeout(() => process.exit(0), 8000);
+`,
+  };
+  for (const kind of ["silent", "late"]) {
+    const source = path.join(TMP, `slot-guard-${kind}-relay.mjs`);
+    const pidFile = path.join(TMP, `slot-guard-${kind}-relay.pid`);
+    fs.writeFileSync(source, fixtures[kind]);
+    const readPid = () => {
+      try {
+        return Number(fs.readFileSync(pidFile, "utf8")) || 0;
+      } catch {
+        return 0;
+      }
+    };
+    let port;
+    let held = null;
+    let seen = [];
+    try {
+      seen = await atRemoval(
+        () => ({ alive: readPid() ? pidAlive(readPid()) : "no pid" }),
+        () => assert.rejects(
+          withSlots(1, async (lease) => {
+            port = RELAY_PORT_BASE + lease.seq;
+            lease.ports.push(port);
+            await assertPortFree(port, "relay (slot guard)");
+            // start from the loop's check phase: from there a due timer is delivered before bytes already waiting on a pipe
+            // (measured on Node v24.21.0; from a timer's own callback it is the reverse)
+            await new Promise((resolve) => setImmediate(resolve));
+            const starting = spawnRelay(source, { SLOT_GUARD_PORT: String(port), SLOT_GUARD_PID_FILE: pidFile }, path.join(TMP, `slot-guard-${kind}-relay.log`), "slot guard", 300);
+            held = holdLoopUntil(() => readPid() > 0, 400);
+            const relay = await starting;
+            lease.children.push(relay.child);
+          }),
+          /slot guard: the relay did not start within 0\.3 s/,
+          `${kind}: the start's own failure must be the error reported`,
+        ),
+      );
+      assert.equal(held, true, `${kind}: the fixture never wrote its pid - a fixture setup failure, not a finding about the release`);
+      assert.equal(seen.length, 1, `${kind}: the block must hand its slot back exactly once`);
+      assert.equal(seen[0].alive, false, `${kind}: slot ${seen[0].seq} was handed back while the relay that failed to start was still alive`);
+      await delay(700);
+      assert.equal(await portFree(port), true, `${kind}: port ${port} was bound after its slot was handed back - the relay that failed to start bound it late`);
+    } finally {
+      const pid = readPid();
+      if (pid && pidAlive(pid)) process.kill(pid, "SIGKILL"); // a red guard must end
+      if (port) await waitPortFree(port);
+      for (const s of seen) if (slotsHeld.has(s.seq)) await releaseSlot(s.seq, { ports: [port] });
+    }
+  }
+});
+
+slotGuard("every slot of a block is settled, and the block's own failure is the one reported", { timeout: 30000 }, async () => {
+  // (a) a second start that fails: the first child is still stopped and both slots come back
+  {
+    let first;
+    let seqs;
+    try {
+      await assert.rejects(
+        withSlots(2, async (one, two) => {
+          seqs = [one.seq, two.seq];
+          const port = RELAY_PORT_BASE + one.seq;
+          one.ports.push(port);
+          two.ports.push(RELAY_PORT_BASE + two.seq);
+          first = await startListener(port);
+          one.children.push(first);
+          throw new Error("the second relay did not start");
+        }),
+        (e) => {
+          assert.equal(e.message, "the second relay did not start", "(a) the block's own failure must be the error reported");
+          return true;
+        },
+      );
+      assert.equal(childAlive(first), false, "(a) the first child must be stopped when the block fails after it");
+      assert.deepEqual(seqs.map((s) => slotsHeld.has(s)), [false, false], "(a) both slots must be handed back");
+    } finally {
+      if (first) await killChild(first);
+    }
+  }
+  // (b) one slot's port stays taken: the other slot's child still exits and its slot comes back; the first stays leased
+  {
+    const holder = net.createServer();
+    let a;
+    let b;
+    let portA;
+    let childB;
+    try {
+      await assert.rejects(
+        withSlots(2, async (one, two) => {
+          a = one.seq;
+          b = two.seq;
+          portA = RELAY_PORT_BASE + a;
+          one.ports.push(portA);
+          await holdPort(holder, portA);
+          const portB = RELAY_PORT_BASE + b;
+          two.ports.push(portB);
+          childB = await startListener(portB);
+          two.children.push(childB);
+        }, { waitMs: 300 }),
+        (e) => {
+          assert.match(e.message, new RegExp(`^port ${portA} could not be bound \\d+ ms after its holder was stopped - slot ${a} stays leased$`));
+          return true;
+        },
+      );
+      assert.equal(childAlive(childB), false, "(b) the other slot's child must be stopped");
+      assert.equal(slotsHeld.has(b), false, "(b) the other slot must be handed back");
+      assert.equal(slotsHeld.has(a), true, "(b) the slot whose port is taken must stay leased");
+    } finally {
+      if (childB) await killChild(childB);
+      await closeServer(holder);
+      if (slotsHeld.has(a)) await releaseSlot(a, { ports: [portA] });
+      if (slotsHeld.has(b)) await releaseSlot(b, { ports: [RELAY_PORT_BASE + b] });
+    }
+  }
+  // (c) the block fails AND its cleanup fails: the block's failure is reported first, the cleanup's added to it
+  {
+    const holder = net.createServer();
+    let seq;
+    let port;
+    try {
+      await assert.rejects(
+        withSlots(1, async (one) => {
+          seq = one.seq;
+          port = RELAY_PORT_BASE + seq;
+          one.ports.push(port);
+          await holdPort(holder, port);
+          throw new Error("the round failed");
+        }, { waitMs: 200 }),
+        (e) => {
+          assert.match(e.message, /^the round failed\n/, "(c) the block's own failure must come first");
+          assert.match(e.message, new RegExp(`port ${port} could not be bound \\d+ ms after its holder was stopped - slot ${seq} stays leased`));
+          return true;
+        },
+      );
+      assert.equal(slotsHeld.has(seq), true, "(c) the slot whose port is taken must stay leased");
+    } finally {
+      await closeServer(holder);
+      if (slotsHeld.has(seq)) await releaseSlot(seq, { ports: [port] });
+    }
+  }
+  // (d) a port taken when the block starts and freed within the wait: the block's own failure alone, and the slot comes back
+  {
+    const holder = net.createServer();
+    let seq;
+    let port;
+    let freed;
+    try {
+      await assert.rejects(
+        withSlots(1, async (one) => {
+          seq = one.seq;
+          port = RELAY_PORT_BASE + seq;
+          one.ports.push(port);
+          await holdPort(holder, port);
+          freed = delay(150).then(() => closeServer(holder));
+          await assertPortFree(port, "relay (slot guard)");
+        }, { waitMs: 3000 }),
+        (e) => {
+          assert.equal(e.message, `port ${port} is still bound - a stale relay (slot guard) from an earlier round?`, "(d) the block's own failure must be reported, and nothing added to it");
+          return true;
+        },
+      );
+      assert.equal(slotsHeld.has(seq), false, "(d) the port freed within the wait: the slot must be handed back");
+    } finally {
+      await freed;
+      await closeServer(holder);
+      if (slotsHeld.has(seq)) await releaseSlot(seq, { ports: [port] });
+    }
+  }
+  // (e) a block that returns without naming a port for its slot is refused, and its slot comes back all the same
+  {
+    let seq;
+    try {
+      await assert.rejects(
+        withSlots(1, async (one) => {
+          seq = one.seq;
+        }),
+        (e) => {
+          assert.equal(e.message, `slot ${seq} was leased and no port was named for it`, "(e) a lease that named no port must be refused");
+          return true;
+        },
+      );
+      assert.equal(slotsHeld.has(seq), false, "(e) the refused slot must be handed back");
+    } finally {
+      if (slotsHeld.has(seq)) await releaseSlot(seq);
+    }
+  }
+});
+
+slotGuard("no port is taken from a slot that is still leased", { timeout: 30000 }, async () => {
+  const seq = acquireSeq();
+  try {
+    for (let i = 0; i < 2 * PORT_SLOTS; i++) {
+      assert.notEqual(nextSeq(), seq, `draw ${i}: slot ${seq} is leased, yet the counter handed it out`);
+    }
+  } finally {
+    await releaseSlot(seq);
+  }
+});
+
+slotGuard("the lease set and the counter are each touched in one place", {}, async () => {
+  const src = fs.readFileSync(fileURLToPath(import.meta.url), "utf8");
+  const count = (needle) => src.split(needle).length - 1;
+  // each needle is written in two pieces, so this test does not count itself
+  assert.equal(count("slotsHeld" + ".delete("), 1, "a slot leaves the lease set in releaseSlot and nowhere else");
+  assert.equal(count("slotsHeld" + ".add("), 1, "a slot enters the lease set in acquireSeq and nowhere else");
+  assert.equal(count("portSeq" + "++"), 1, "every port number comes from nextSeq");
+  assert.equal(count("after" + '("'), 0, "an end-of-run hook is given its function first: a name in that place is accepted and the hook never runs");
 });
 
 // ------------------------------------------------------------------------------------------------ A.0 the CLI's own refusals
