@@ -2798,6 +2798,39 @@ class PromotionSenderIntegrationTest {
         }
     }
 
+    // ---- #1190: a cold-cache press reads the target's inventory once
+
+    /**
+     * #1190 — the suite's PROMOTER presses with the source's cached inventory DROPPED after the page's GET and before
+     * the POST (R1: `beforePost`, the default window, one workspace). The redirecting POST renders no view, so the
+     * shell's lens is never asked and the press's own fresh read is the window's ONE inventory GET; zero questions,
+     * zero pushes, the held R4.2 refusal, and ONE reload GET (the press cleared the entry on its way out).
+     */
+    @Test
+    @Order(63)
+    fun `1190 - a promoter's press on a cold cache - one inventory read, the held refusal, zero pushes`() {
+        val name = "test/s1190/cold/pipe".also { createPipeline(it, calculatorNodes()) }
+        stub.answer(inventory())
+
+        val press = press(PROMOTER, listOf("name" to name), beforePost = { dropCachedInventory() })
+
+        println("event=1190.cold_press gets=${press.gets} reload_gets=${press.reloadGets} log=${press.log}")
+        assertSoftly {
+            withClue("1190, the POST's window: ${press.location} ${press.log}") {
+                press.location shouldContain "error="
+                press.gets shouldBe 1
+                press.pushes shouldBe 0
+                press.questions shouldBe 0
+                press.heldCode shouldBe ABSENT_PIPELINE
+            }
+            withClue("1190, the page: ${press.block}") {
+                press.block shouldContain "data-state=\"refused\""
+                codeOf(press.block) shouldBe ABSENT_PIPELINE
+            }
+            withClue("1190, the reload") { press.reloadGets shouldBe 1 }
+        }
+    }
+
     /** Case (b)'s boot, ONCE: the same database, the answer ceiling at 1 MiB as a boot property. */
     private fun boundedPort(): Int {
         if (bounded == null) {

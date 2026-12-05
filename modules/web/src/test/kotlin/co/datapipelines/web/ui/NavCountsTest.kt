@@ -1,12 +1,19 @@
 package co.datapipelines.web.ui
 
+import ch.qos.logback.classic.Level
+import ch.qos.logback.classic.Logger
 import co.datapipelines.application.lens.LensedView
+import co.datapipelines.logcapture.capturingLogEvents
 import co.datapipelines.pipeline.NavigationFamily
 import co.datapipelines.pipeline.ReadLens
+import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldContain
+import io.kotest.matchers.string.shouldNotContain
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.EnumSource
+import org.slf4j.LoggerFactory
 import java.util.UUID
 
 /**
@@ -149,5 +156,90 @@ class NavCountsTest {
         val partial = NavCounts(mapOf(NavigationFamily.PIPELINES to { _: UUID -> 5 }))
 
         partial.forWorkspace(workspace) shouldBe NavCounts.Counts(5, null)
+    }
+
+    // ---- #1190: the lens itself is asked on the first read
+
+    @Test
+    fun `a deferred lens is not asked until a value is read, then once for every value of the render`() {
+        var asked = 0
+        val rendered =
+            counts.forWorkspace(workspace) {
+                asked++
+                LensedView(ReadLens.Only(setOf("a/x", "a/y")), ReadLens.Everything, dashboards = ReadLens.Only(emptySet()))
+            }
+        // A redirecting handler renders no view: neither the lens nor a count source is asked.
+        asked shouldBe 0
+        reads shouldBe emptyList()
+
+        rendered.pipelines shouldBe 2
+        rendered.templates shouldBe 27
+        rendered.dashboards shouldBe 0
+        rendered.parameterSets shouldBe 3
+        asked shouldBe 1
+        reads.size shouldBe NavigationFamily.entries.size
+    }
+
+    @Test
+    fun `a deferred lens answers what the same view answers when handed over at once`() {
+        val narrowedAll =
+            LensedView(
+                ReadLens.Only(setOf("p")),
+                ReadLens.Only(setOf("t1", "t2")),
+                parameterSets = ReadLens.Only(emptySet()),
+                visualizations = ReadLens.Only(setOf("v")),
+                dashboards = ReadLens.Only(setOf("d1", "d2", "d3")),
+            )
+        val unavailable =
+            LensedView(
+                ReadLens.NOTHING,
+                ReadLens.NOTHING,
+                unavailable = LensedView.Unavailable("https://prod.example", "connect_refused"),
+            )
+
+        counts.forWorkspace(workspace) { narrowedAll } shouldBe
+            NavCounts.Counts(1, 2, dashboards = 3, visualizations = 1, parameterSets = 0)
+        counts.forWorkspace(workspace) { unavailable } shouldBe NavCounts.Counts.NONE
+        reads shouldBe emptyList()
+        counts.forWorkspace(workspace) { LensedView.EVERYTHING } shouldBe counts.forWorkspace(workspace, LensedView.EVERYTHING)
+    }
+
+    @Test
+    fun `no workspace asks no deferred lens`() {
+        var asked = 0
+        counts.forWorkspace(null) {
+            asked++
+            LensedView.EVERYTHING
+        } shouldBe NavCounts.Counts.NONE
+        asked shouldBe 0
+        reads shouldBe emptyList()
+    }
+
+    /** R5 — a lens that throws in the middle of the layout omits every count; it never breaks the page. */
+    @Test
+    fun `a deferred lens that throws omits every count, logs one WARN and is not remembered`() {
+        var failingLens = true
+        val lens = {
+            if (failingLens) throw IllegalStateException("target answer for secret-host") else LensedView.EVERYTHING
+        }
+
+        lateinit var rendered: NavCounts.Counts
+        val logged =
+            capturingLogEvents(LoggerFactory.getLogger(NavCounts::class.java) as Logger) {
+                rendered = counts.forWorkspace(workspace, lens)
+                rendered.pipelines shouldBe null
+                rendered.templates shouldBe null
+            }
+
+        rendered shouldBe NavCounts.Counts.NONE
+        reads shouldBe emptyList()
+        logged shouldHaveSize 1
+        logged.single().level shouldBe Level.WARN
+        logged.single().formattedMessage shouldContain workspace.toString()
+        logged.single().formattedMessage shouldContain IllegalStateException::class.java.name
+        logged.single().formattedMessage shouldNotContain "secret-host"
+
+        failingLens = false
+        counts.forWorkspace(workspace, lens).templates shouldBe 27
     }
 }
