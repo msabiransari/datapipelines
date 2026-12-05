@@ -81,6 +81,10 @@ class PromotionTargetClient(
      * #888 (§C) — the ONE inventory request and decode, shared by [inventory] and [cachedInventory]: the GET, the envelope
      * ([envelopeData]), a JSON-`null` `data` refused as `malformed_response`, the decode ([decode]), the presence evidence
      * read from the SAME parsed `data`, then [requireStoredReleases]. A result is a value: no field keeps it between calls.
+     *
+     * #1167 — directly after the decode, an answer whose `workspace` is not EXACTLY [workspace] with its surrounding
+     * whitespace removed (what the target echoes) is refused `workspace_mismatch`: no case folding, and the answered name
+     * reaches no message, detail or log line. Nothing after the decode reads such an answer.
      */
     private fun inventoryAnswer(workspace: String): InventoryAnswer {
         val uri = uri("/api/v1/promotion/inventory?workspace=" + java.net.URLEncoder.encode(workspace, StandardCharsets.UTF_8))
@@ -89,6 +93,9 @@ class PromotionTargetClient(
         val data = envelopeData(response)
         if (data.isNull) throw malformed(response, "the success envelope's 'data' is null")
         val inventory = decode(response, data, PromotionWire.Inventory::class.java)
+        if (inventory.workspace != workspace.trim()) {
+            throw malformed(response, "the inventory is for another workspace than the one asked", WORKSPACE_MISMATCH)
+        }
         requireStoredReleases(response, inventory)
         return InventoryAnswer(inventory, sentNames(data), sentNames(data.get(STORED_RELEASES)))
     }
@@ -460,11 +467,12 @@ class PromotionTargetClient(
     private fun malformed(
         response: HttpResponse<String>,
         why: String,
+        reason: String = MALFORMED_RESPONSE,
     ): ApiException =
         ApiException(
             PipelineErrorCodes.Versioning.PROMOTION_TARGET_UNREACHABLE,
             "The promotion target at $targetBaseUrl answered HTTP ${response.statusCode()} and $why.",
-            mapOf("target" to targetBaseUrl, "target_status" to response.statusCode(), "reason" to "malformed_response"),
+            mapOf("target" to targetBaseUrl, "target_status" to response.statusCode(), "reason" to reason),
         )
 
     companion object {
@@ -482,6 +490,10 @@ class PromotionTargetClient(
         private val REQUEST_TIMEOUT: Duration = Duration.ofSeconds(120)
 
         private val SUCCESS = 200..299
+
+        /** The reason words of an answer that came and is refused (§13, `target_unreachable`). */
+        private const val MALFORMED_RESPONSE = "malformed_response"
+        internal const val WORKSPACE_MISMATCH = "workspace_mismatch"
 
         /** #888 — the inventory member whose own members are the release lists ([CachedInventory.Present.sentReleaseLists]). */
         private const val STORED_RELEASES = "stored_releases"
