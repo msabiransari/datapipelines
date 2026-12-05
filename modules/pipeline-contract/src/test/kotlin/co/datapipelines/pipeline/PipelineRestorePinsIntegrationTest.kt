@@ -181,6 +181,41 @@ class PipelineRestorePinsIntegrationTest {
     }
 
     @Test
+    fun `#1124 - a historical version declaring end_user_id in another shape is refused before the lifecycle changes`() {
+        // Seeded through the repository, which does not validate: the version a save before #1124 could have stored.
+        val historical =
+            Fixtures.pipeline(
+                name = PARENT,
+                parameters = mapOf(EndUserParameter.NAME to Parameter(co.datapipelines.typesystem.LogicalType.INTEGER)),
+            )
+        val parent = seed(historical).also(::discard)
+
+        val error = refusedWithoutWrite(parent)
+
+        error.code shouldBe Validation.END_USER_PARAMETER_SHAPE
+        val failures = error.failures()
+        failures.map { it.details["reason"] } shouldContainExactly listOf("type", "not_required")
+        failures.forEach { failure ->
+            failure.path shouldBe "parameters.${EndUserParameter.NAME}"
+            failure.details["pipeline"] shouldBe PARENT
+            failure.details["version"] shouldBe 1
+        }
+    }
+
+    @Test
+    fun `#1124 - a historical version declaring end_user_id in the reserved shape restores unchanged`() {
+        val historical =
+            Fixtures.pipeline(
+                name = PARENT,
+                parameters = mapOf(EndUserParameter.NAME to Parameter(co.datapipelines.typesystem.LogicalType.STRING, required = true)),
+            )
+        val parent = seed(historical).also(::discard)
+
+        service().restoreVersion(WORKSPACE, parent.id, 1).record.currentVersion shouldBe 1
+        stored(parent.id).status shouldBe "RELEASED"
+    }
+
+    @Test
     fun `a template pin discarded meanwhile refuses template_version_not_found with reason discarded`() {
         val parent = discardedParent(templateNode("fetch_orders", TemplateRef(ORDERS, 1)))
         templateStatuses[ORDERS to 1] = PipelineVersionStatus.DISCARDED

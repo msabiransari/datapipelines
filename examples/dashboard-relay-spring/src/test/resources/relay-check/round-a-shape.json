@@ -84,6 +84,10 @@
     {
      "id": "R7.closed-set",
      "status": "PASS"
+    },
+    {
+     "id": "R7.end-user",
+     "status": "MANUAL"
     }
    ]
   },

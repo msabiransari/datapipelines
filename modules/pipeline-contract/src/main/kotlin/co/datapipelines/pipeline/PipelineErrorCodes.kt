@@ -264,6 +264,12 @@ object PipelineErrorCodes {
          */
         const val CARDINALITY_UNSUPPORTED = "pipeline.validation.cardinality_unsupported"
 
+        /**
+         * §12.7 (#1124 D3) — a parameter named `end_user_id` that is not a required, single `STRING`.
+         * `details.reason`: `type` / `not_required` / `cardinality`, one failure each.
+         */
+        const val END_USER_PARAMETER_SHAPE = "pipeline.validation.end_user_parameter_shape"
+
         /** §12.8 — `settings.tempdb.engine` is `H2` (v1). */
         const val TEMPDB_ENGINE_UNSUPPORTED = "pipeline.validation.tempdb_engine_unsupported"
 
@@ -2387,6 +2393,15 @@ object PipelineErrorCodes {
          * after the dashboard container was disposed (#1156).
          */
         const val DISPOSED = "dashboard.disposed"
+
+        /**
+         * §13.23 (#1124 D1, D2) — the `DP-End-User-Id` header is malformed (400: `empty`, `too_long`,
+         * `bad_character`, `repeated`) or sent by a caller that may not send it (403: `caller_may_not_send`).
+         */
+        const val END_USER_REFUSED = "dashboard.end_user.refused"
+
+        /** §13.23 (#1124 D5) — 400: a dashboard that reads the end user was asked to run without the header. */
+        const val END_USER_MISSING = "dashboard.end_user.missing"
     }
 
     /**

@@ -8,7 +8,7 @@ Dependency-free Node >= 18 (`node:http`, `node:https`, `node:crypto`).
 
 ## First: who may call, and which dashboards
 
-The two places a host replaces for its own rules are both near the top of the file:
+The places a host replaces for its own rules are all near the top of the file:
 
 - **`whoIsCalling(req)`** — the host's sign-in. The example has two modes (set `RELAY_SIGN_IN`):
   `header` reads the caller from the `x-example-user` request header; `none` admits every caller and
@@ -16,6 +16,14 @@ The two places a host replaces for its own rules are both near the top of the fi
   a session store) and returns null when nobody is signed in.
 - **`isAllowedDashboard(caller, id)`** — whether this person may open this dashboard. The example
   checks the `RELAY_ALLOWED_DASHBOARDS` list. A real host replaces this with its own lookup.
+- **`endUserIdFor(caller)`** — the end user's id the relay sends upstream as `DP-End-User-Id` on all
+  four runtime routes, for dashboards whose pipelines filter rows by the person (`end_user_id`,
+  #1124; `docs/dashboard-relay.md` §3.10). It is built only from the relay's own sign-in result, never
+  from the request's body, query or headers; the browser cannot set it, because the relay drops every
+  `DP-` header the browser sends (R7). The example sends the caller for `header` and nothing for
+  `none` (`anonymous` is not a person, so a dashboard that reads the end user answers `missing`).
+  A real host returns the id it agreed with the dashboard's author — an id, never a name or an email
+  address — or null when there is no person.
 
 ## Settings
 

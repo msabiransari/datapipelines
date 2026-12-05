@@ -30,6 +30,7 @@ import co.datapipelines.visualization.VisualizationBody
 import co.datapipelines.visualization.VisualizationService
 import com.fasterxml.jackson.core.type.TypeReference
 import io.kotest.assertions.throwables.shouldThrow
+import io.kotest.assertions.withClue
 import io.kotest.matchers.collections.shouldContainExactly
 import io.kotest.matchers.shouldBe
 import io.mockk.every
@@ -176,10 +177,12 @@ class DashboardsToolsTest {
         val failure = ValidationFailure(DashboardErrorCodes.INPUT_UNBOUND, "visualizations[0].inputs.revenue", "unbound", emptyMap())
         every { dashboards.validate(workspaceId, DashboardDocument(NAME, working.body)) } returns
             ArtifactValidation.Invalid(ValidationResult(listOf(failure)))
+        every { dashboards.readsEndUser(workspaceId, any()) } returns null
         val tool = DashboardsValidateTool(dashboards, McpFixtures.EVERYTHING_LENS)
 
         val refused = tool.call(args(), ctx) as Map<*, *>
         refused["valid"] shouldBe false
+        withClue("#1124: an unknown reads_end_user is omitted, never a guess") { refused.containsKey("reads_end_user") shouldBe false }
         (refused["failures"] as List<*>).single() shouldBe
             mapOf(
                 "code" to DashboardErrorCodes.INPUT_UNBOUND,
@@ -189,7 +192,10 @@ class DashboardsToolsTest {
             )
 
         every { dashboards.validate(workspaceId, any()) } returns ArtifactValidation.Valid(DashboardDocument(NAME, working.body))
-        (tool.call(args(), ctx) as Map<*, *>)["valid"] shouldBe true
+        every { dashboards.readsEndUser(workspaceId, any()) } returns true
+        val valid = tool.call(args(), ctx) as Map<*, *>
+        valid["valid"] shouldBe true
+        valid["reads_end_user"] shouldBe true
 
         every { dashboards.findWorking(workspaceId, ReadLens.Everything, id) } returns null
         shouldThrow<DatapipelinesException> { tool.call(args(), ctx) }.code shouldBe DashboardErrorCodes.NOT_FOUND

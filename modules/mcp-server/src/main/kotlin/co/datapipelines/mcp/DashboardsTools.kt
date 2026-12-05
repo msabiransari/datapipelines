@@ -274,11 +274,14 @@ class DashboardsValidateTool(
         val workspaceId = ctx.principal.requireWorkspace().id
         val id = args.requiredUuid("id")
         val loaded = dashboards.findWorking(workspaceId, lens.viewFor(ctx.principal).dashboards, id) ?: throw notFound(id)
+        val document = DashboardDocument(loaded.record.name, loaded.body)
         val result =
-            when (val validation = dashboards.validate(workspaceId, DashboardDocument(loaded.record.name, loaded.body))) {
+            when (val validation = dashboards.validate(workspaceId, document)) {
                 is ArtifactValidation.Valid -> ValidationResult.VALID
                 is ArtifactValidation.Invalid -> validation.result
             }
+        // #1124 D4(d): the same derived fact as the REST answer, omitted when unknown.
+        val readsEndUser = dashboards.readsEndUser(workspaceId, document)
         return mapOf(
             "id" to loaded.record.id.toString(),
             "name" to loaded.record.name,
@@ -287,7 +290,7 @@ class DashboardsValidateTool(
             "valid" to result.isValid,
             "failures" to
                 result.failures.map { mapOf("code" to it.code, "path" to it.path, "message" to it.message, "details" to it.details) },
-        )
+        ) + listOfNotNull(readsEndUser?.let { "reads_end_user" to it })
     }
 }
 

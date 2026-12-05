@@ -137,6 +137,8 @@ own formula; declaring the window three different ways.
   reserved-alias shapes.
 - **`pipelines-do-dont`** — the mistakes, one screen, before you start and when you review.
 - **`pipelines-schema`** — writing or reading a pipeline body: parameter fields, a minimal copy.
+- **`dashboards-end-user`** — a pipeline whose rows depend on the person viewing an embedded dashboard: the reserved
+  `end_user_id` parameter, its exact declaration, and the query that returns no rows for another's selection.
 - **`pipelines-node-types`** — wiring the DAG: what a node declares, where a DQL node's rows go.
 - **`pipelines-naming`** — a worked example of the core's naming rule for a whole area.
 - **`pipelines-calculators`** — the calculator kinds, generated from the server's registry.

@@ -1,0 +1,130 @@
+---
+area: dashboards
+layer: reference
+purpose: Building a dashboard whose rows depend on the person viewing it in the embedding application — the end user's id, the reserved pipeline parameter end_user_id, the query that checks access, the two refusals, testing, and what it does not hide.
+---
+
+# A dashboard that shows each person their own data
+
+## 1. What the end user's id is
+
+The *end user* is the person signed in to the application that embeds a dashboard. An end user is never a
+Datapipelines member, and "user id" here always means a member or a key, so this page never calls the end user's id
+a user id. The embedding application's backend relay takes the person from its own sign-in record and sends their id
+with every request as the header `DP-End-User-Id`; Datapipelines gives it to every pipeline of the dashboard that
+declares the parameter `end_user_id`. The browser cannot set it, a dashboard cannot bind it, and a selection cannot
+fill it. Datapipelines never fills it from its own sign-in.
+
+## 2. Decide first: do this dashboard's rows depend on the person?
+
+Ask before you design. If every person allowed to open the dashboard may see the same rows, declare nothing: the
+relay's choice of who may open the dashboard is enough. If the rows must differ per person — a parent sees their own
+children, a manager their own regions — every pipeline whose rows depend on the person declares `end_user_id` and
+checks access in its own query. One pipeline that forgets to is a leak.
+
+## 3. Agree on the exact string
+
+The id is opaque text, 1 to 256 visible ASCII characters. Agree with the embedding application's team on exactly what
+their backend sends (for example "the account's numeric id, as decimal text"), and write that sentence into the
+dashboard's `description` so the next author reads it. Send an id, never a name or an email address (section 7).
+
+## 4. The pipeline
+
+Declare the parameter exactly like this; any other shape is refused at save with
+`pipeline.validation.end_user_parameter_shape` (`details.reason` `type`, `not_required` or `cardinality`):
+
+```json
+"parameters": {
+  "end_user_id": { "type": "STRING", "required": true, "constraints": { "pattern": "^[0-9]{1,18}$" } },
+  "region": { "type": "STRING", "required": true }
+}
+```
+
+`constraints` are allowed and recommended: a value that breaks the pattern fails before any SQL runs, and the
+failure names the parameter and the rule, never the value. Write the pattern for the string you agreed: `^[0-9]{1,18}$`
+for a decimal account id, `^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$` for a UUID in lower case.
+Every other parameter keeps its own type: a picked id from a `BIGINT` column is `BIGINTEGER` (`INTEGER` holds only
+32-bit values); `pipelines-schema` lists the types. The query joins the person's selection to what that end
+user may see, and returns no rows otherwise:
+
+```sql
+SELECT o.region, o.order_date, o.amount
+FROM orders o
+JOIN region_access a ON a.region = o.region
+WHERE a.account_id = CAST(:end_user_id AS BIGINT)
+  AND o.region = :region
+ORDER BY o.order_date
+```
+
+This join returns each order once only when `region_access` holds each pair (the account, the region) once. If the
+same pair is stored twice, every order comes back twice. When you do not know that each pair is stored once, check
+that the pair exists instead: an existence check returns each order once, however many times the pair is stored.
+
+```sql
+SELECT o.region, o.order_date, o.amount
+FROM orders o
+WHERE o.region = :region
+  AND EXISTS (SELECT 1 FROM region_access a WHERE a.region = o.region AND a.account_id = CAST(:end_user_id AS BIGINT))
+ORDER BY o.order_date
+```
+
+The id always arrives as text: convert it to the column's type in the query (`CAST(:end_user_id AS BIGINT)` above;
+the pattern guarantees the conversion succeeds), or compare a text column directly. Bind it with `:end_user_id`,
+never by building a string.
+
+The standing rule: A value chosen in a browser is a request, never proof. When rows depend on the person, the query checks the request against a value the host's backend sets and returns no rows otherwise.
+
+## 5. What the dashboard does with it
+
+Nothing: there is no binding to write. Every source whose pinned pipeline release declares `end_user_id` receives the
+id, after every binding and override. A dashboard that binds `end_user_id` in a source's `parameters`, or overrides
+it in `outgoing_overrides`, is refused at save (`dashboard.validation.body_invalid`, reason `end_user_bound` or
+`end_user_overridden`); a required `end_user_id` is never reported unbound. `dashboards_validate` answers
+`reads_end_user: true` for such a dashboard.
+
+On the runtime routes, two refusals belong to it:
+
+- `dashboard.end_user.missing` (400): the dashboard reads the end user and no `DP-End-User-Id` came — the relay sends
+  none, or the dashboard was opened on Datapipelines' own page, where no end user exists. Nothing runs with an empty
+  value. The application's page shows: "This dashboard shows each person their own data. It shows data when it is
+  opened in the application that embeds it."
+- `dashboard.end_user.refused`: 403 `caller_may_not_send` when a signed-in session sends the header (an `mcp`,
+  `endpoint` or `server` key never gets this far: its kind is refused first, 403 `endpoint.key_kind_refused`); 400
+  `empty`, `too_long`, `bad_character` or `repeated` for a malformed value.
+
+The full rows are in `dashboards-errors`; how the relay builds the header is `dashboards-relay` (rule R7).
+
+## 6. Testing the pipeline
+
+Run the draft with `pipelines_execute` before you release it, with at least these three calls:
+
+1. `{"end_user_id": "1001", "region": "north"}` — an id that may see `north`: its rows.
+2. `{"end_user_id": "1002", "region": "south"}` — another id with its own region: only its rows.
+3. `{"end_user_id": "1002", "region": "north"}` — an id asking for another's selection: zero rows.
+
+The third is the one that proves the check. A query that answers it with rows is not ready, whatever the first two say.
+
+## 7. What it does not hide
+
+- **Members.** A workspace member who may execute a pipeline may run a released pipeline directly with any value of
+  `end_user_id`. The end user's id protects end users from each other through a relay; it does not hide a
+  workspace's data from its own members.
+- **An API endpoint.** An endpoint over a pipeline that declares `end_user_id` takes it as an ordinary parameter from
+  the host's backend. There is no header on that surface; the host's backend is the one that must set it.
+- **What is recorded.** The id travels to each execution as the pipeline's parameter and is stored there like any
+  parameter. That includes the parameter list of the execution's own `execution_started` event, kept with its event
+  history and replayed to whoever reads that execution's events. A member who may read that execution can read
+  both; nobody else can. The refresh record gains nothing. The platform puts the id in no other event, no error and
+  no log line, and nothing it adds to the dashboard's stream carries it — but a column your query projects carries
+  whatever you select. Do not select `end_user_id` into a result unless the dashboard must show it.
+- **A failed run.** A run that received the end user's id, and every run it starts, keeps its error code and no
+  database or engine text, which could quote the id. To see why it failed, run the pipeline yourself with
+  `pipelines_execute` and an `end_user_id` value of your own (§6): that run's error carries the full text.
+- **What you compute from it is yours.** A result column that projects the id, or a node output that copies it, is
+  recorded as your pipeline wrote it, readable by the members who may read that execution's parameters.
+
+## 8. Coming with later versions
+
+- Pickers whose options depend on the end user: not in this version.
+- "View as": a member reviewing such a dashboard as one end user: not in this version; review it through a relay.
+- Running a dashboard as an end user from an agent: not in this version.

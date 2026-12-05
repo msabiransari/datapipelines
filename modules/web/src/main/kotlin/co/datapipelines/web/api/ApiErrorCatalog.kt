@@ -3,6 +3,7 @@ package co.datapipelines.web.api
 import co.datapipelines.pipeline.PipelineErrorCodes
 import co.datapipelines.pipeline.SearchNeedle
 import co.datapipelines.scheduler.ScheduleErrorCodes
+import co.datapipelines.visualization.DashboardEndUserText
 import org.springframework.http.HttpStatus
 
 /**
@@ -35,6 +36,27 @@ object ApiErrorCatalog {
      * reporting it as a client error would blame the caller for our bug.
      */
     fun statusFor(code: String): HttpStatus = EXCEPTIONS[code] ?: familyDefault(code)
+
+    /**
+     * The status for [code] as raised with [details]: a code whose §13 row documents a status per `details.reason`
+     * answers that reason's status; every other code is [statusFor] — one code, one status. Today one code is
+     * conditional: §13.23 `dashboard.end_user.refused` (#1124) is 403 for `caller_may_not_send`, 400 otherwise.
+     */
+    fun statusFor(
+        code: String,
+        details: Map<String, Any?>,
+    ): HttpStatus = REASON_STATUSES[code]?.get(details["reason"]) ?: statusFor(code)
+
+    /** Every status [code] may answer — the reason-dependent ones beside [statusFor]'s; one for an ordinary code. */
+    fun statusesFor(code: String): Set<HttpStatus> = setOf(statusFor(code)) + REASON_STATUSES[code]?.values.orEmpty()
+
+    /** Code → `details.reason` → status, for the codes whose §13 row names more than one status (`400 / 403`). */
+    private val REASON_STATUSES: Map<String, Map<String, HttpStatus>> =
+        mapOf(
+            // #1124 D2: a caller that may not name an end user is refused 403, judged before the value is read;
+            // a malformed value from a caller that may send it is the request's own fault, 400.
+            PipelineErrorCodes.Dashboard.END_USER_REFUSED to mapOf(END_USER_REASON_CALLER to HttpStatus.FORBIDDEN),
+        )
 
     /** The non-technical `user_message` for [code] (rest-api §4.2). */
     fun userMessageFor(code: String): String =
@@ -136,6 +158,9 @@ object ApiErrorCatalog {
             // L5 §13.23 — the dashboard bindings' own validation row (a folder outside the caller's
             // tree or off the grammar), the caller's request: 400 like its validation cousins.
             "dashboard.binding." to HttpStatus.BAD_REQUEST,
+            // #1124 §13.23 — the end user's id on the runtime routes: a malformed header and a missing one are the
+            // request's fault (400); `refused` from a caller that may not send it is 403 by REASON_STATUSES above.
+            "dashboard.end_user." to HttpStatus.BAD_REQUEST,
             // #279 §13.21 — the request-body cap: one code, and it IS the 413 (the family has no
             // other status to default away from), wired explicitly so the code owns a row rather
             // than being absorbed by the catalog's unknown-code 500.
@@ -712,6 +737,15 @@ object ApiErrorCatalog {
         "This server doesn't allow creating or editing — it only receives promoted content. " +
             "Make your changes in the authoring environment."
 
+    /** `dashboard.end_user.refused`'s `details.reason` that answers 403 (#1124 D2). */
+    const val END_USER_REASON_CALLER = "caller_may_not_send"
+
+    /**
+     * #1124 D8 — the one sentence a person reads when a dashboard that shows each person their own data is opened where
+     * no end user exists (the application's own page). It is the code's technical `message` as well.
+     */
+    const val END_USER_MISSING_SENTENCE = DashboardEndUserText.MISSING
+
     private val FAMILY_USER_MESSAGE: Map<String, String> =
         linkedMapOf(
             "pipeline.validation." to "This pipeline isn't valid yet. Check the highlighted problem and try again.",
@@ -844,6 +878,11 @@ object ApiErrorCatalog {
                 "This API key isn't bound to this part of the endpoint tree.",
             PipelineErrorCodes.Endpoint.KEY_KIND_REFUSED to
                 "This kind of API key can't be used here.",
+            // #1124 — the end user's id. Neither sentence carries the value the header held.
+            PipelineErrorCodes.Dashboard.END_USER_REFUSED to
+                "The application showing this dashboard sent who is viewing it in a way this server refuses. " +
+                "Ask that application's team to check how it sends the viewer's id.",
+            PipelineErrorCodes.Dashboard.END_USER_MISSING to END_USER_MISSING_SENTENCE,
             PipelineErrorCodes.Validation.CYCLE_DETECTED to
                 "Your pipeline has a circular dependency. Remove one of the arrows.",
             PipelineErrorCodes.Execution.NOT_FOUND to

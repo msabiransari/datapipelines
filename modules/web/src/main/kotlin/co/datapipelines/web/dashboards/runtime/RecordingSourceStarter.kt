@@ -7,6 +7,7 @@ import co.datapipelines.application.endpoints.ReadOnlyPipelineRule
 import co.datapipelines.executor.ExecuteRequest
 import co.datapipelines.executor.ExecutionAbortedException
 import co.datapipelines.executor.ExecutionTrigger
+import co.datapipelines.pipeline.EndUserParameter
 import co.datapipelines.pipeline.ParameterBinder
 import co.datapipelines.pipeline.Pipeline
 import co.datapipelines.pipeline.PipelineErrorCodes
@@ -38,7 +39,9 @@ import java.util.UUID
  * ## What it answers
  * A failure is an OUTCOME carrying a catalogued code, never an exception: the runtime turns each into `source_failed`.
  * The executor's own message (a driver's text, a datasource's) stays on the execution's events — this class hands back
- * the code only. Cancellation of the calling coroutine is NOT swallowed: `ExecutionAbortedException` is a
+ * the code only — except for a source that received the end user's id (#1124): its run and every child report in the
+ * bounded form (`ExecuteRequest.boundedDiagnosticsRequired`), so no engine or driver text can carry the id beyond the
+ * execution's stored input parameters. Cancellation of the calling coroutine is NOT swallowed: `ExecutionAbortedException` is a
  * `CancellationException`, and it is an execution-level abort only while this coroutine is still active.
  */
 class RecordingSourceStarter(
@@ -84,6 +87,10 @@ class RecordingSourceStarter(
                 // #463: refresh and draft preview alike — the database refuses a write where the dialect can.
                 readOnly = true,
                 pipelineAdmission = admission,
+                // #1124 (record U9): a run that received the end user's id reports a failure in the bounded form, and
+                // so does every child it starts (`inheritedBoundedDiagnostics`). The database's text can quote a bound
+                // value; the id then stays only in the execution's stored input parameters (D9).
+                boundedDiagnosticsRequired = receivesEndUser(launch),
             )
         return try {
             SourceOutcome.Succeeded(
@@ -104,6 +111,9 @@ class RecordingSourceStarter(
             SourceOutcome.Failed(null, e.code)
         }
     }
+
+    /** The planner gives the end user's id only to a source whose pinned release declares it (D6). */
+    private fun receivesEndUser(launch: SourceLaunch): Boolean = EndUserParameter.NAME in launch.parameters
 
     private fun admission(launch: SourceLaunch): (Pipeline, UUID, Int) -> Unit =
         { body, id, version ->

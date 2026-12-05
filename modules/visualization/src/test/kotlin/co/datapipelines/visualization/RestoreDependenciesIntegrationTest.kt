@@ -127,6 +127,52 @@ class RestoreDependenciesIntegrationTest {
             .detail.status shouldBe PipelineVersionStatus.RELEASED
     }
 
+    /**
+     * #1124 — plants what a save before the name was reserved could store: the discarded version's body gains a binding
+     * and an outgoing override of `end_user_id` (written past the validator, as a historical row would be).
+     */
+    private fun plantEndUserBinding(id: UUID) {
+        h.jdbc.update(
+            "UPDATE dashboard_versions SET body_json = jsonb_set(jsonb_set(body_json, " +
+                "'{sources,0,parameters,end_user_id}', '{\"parameter\": \"year\"}'::jsonb), " +
+                "'{outgoing_overrides,revenue_source,end_user_id}', '{\"value\": \"someone\"}'::jsonb) " +
+                "WHERE dashboard_id = :id AND version = 1",
+            mapOf("id" to id),
+        ) shouldBe 1
+    }
+
+    @Test
+    fun `#1124 - a historical version binding or overriding end_user_id is refused before the lifecycle changes`() {
+        val id = discardedDashboard()
+        plantEndUserBinding(id)
+
+        val error = refusal { h.dashboards.restoreVersion(WORKSPACE, id, 1) }
+
+        error.code shouldBe DashboardErrorCodes.BODY_INVALID
+        val failures = (error.details["failures"] as List<*>).map { it as Map<*, *> }
+        failures.map { it["path"] } shouldContainExactly
+            listOf("sources[0].parameters.end_user_id", "outgoing_overrides.revenue_source.end_user_id")
+        failures.map { (it["details"] as Map<*, *>)["reason"] } shouldContainExactly listOf("end_user_bound", "end_user_overridden")
+        failures.forEach { failure ->
+            val details = failure["details"] as Map<*, *>
+            details["dashboard"] shouldBe DocumentFixtures.DASHBOARD_NAME
+            details["version"] shouldBe 1
+        }
+        status(id) shouldBe PipelineVersionStatus.DISCARDED
+    }
+
+    @Test
+    fun `#1124 - a discarded dashboard whose pinned release declares end_user_id restores - no binding is needed`() {
+        val id = discardedDashboard()
+        val pinned = h.fakes.pipelines.getValue(ValidatorFakes.PIPELINE_REF)
+        h.fakes.pipelines[ValidatorFakes.PIPELINE_REF] =
+            pinned.copy(parameters = pinned.parameters + PipelineParameterFact("end_user_id", required = true))
+
+        h.dashboards
+            .restoreVersion(WORKSPACE, id, 1)
+            .detail.status shouldBe PipelineVersionStatus.RELEASED
+    }
+
     @Test
     fun `a version that is not discarded keeps the lifecycle's own refusal - the guard does not answer for it`() {
         h.createVisualization()

@@ -48,6 +48,12 @@ internal class PipelineRestorePins(
         val pipeline = deserializer.readOrThrow(body)
         val nodeIds = pipeline.nodes.withIndex().associate { (index, node) -> "nodes[$index].pipeline" to node.id }
         val failures = FailureCollector()
+        // #1124: a version saved before end_user_id was reserved may declare it in another shape; restoring it would
+        // let the end user's id fill a parameter it was never written for. Refused before the lifecycle changes, naming
+        // the pipeline, the version and the field; every other historical rule is left to the save it passed.
+        pipeline.parameters[EndUserParameter.NAME]?.let { declared ->
+            ParameterRules.checkEndUserShape(declared, failures, mapOf("pipeline" to record.name, "version" to version))
+        }
         val drafts = mutableListOf<RestoreBlocker>()
         val pins = PipelineDependencySource.pinsOf(workspaceId, pipeline)
         for (pin in pins) {

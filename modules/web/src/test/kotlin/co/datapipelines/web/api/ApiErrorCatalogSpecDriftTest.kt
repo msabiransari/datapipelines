@@ -23,12 +23,41 @@ class ApiErrorCatalogSpecDriftTest {
         val rows = parseStatusRows(TestRepoFiles.read(TestRepoFiles.CONTRACT_SPEC_PATH))
         rows.size shouldBe SECTION_13_ROW_COUNT
 
-        rows.forEach { (code, http) ->
-            if (http == null) {
+        rows.forEach { (code, statuses) ->
+            if (statuses == null) {
                 ApiErrorCatalog.NEVER_RETURNED_LIVE.contains(code) shouldBe true
+            } else if (statuses.size == 1) {
+                // One code, one status: the ordinary row.
+                ApiErrorCatalog.statusFor(code).value() shouldBe statuses.single()
+                ApiErrorCatalog.statusesFor(code).map { it.value() }.toSet() shouldBe statuses
             } else {
-                ApiErrorCatalog.statusFor(code).value() shouldBe http
+                // A `400 / 403` row: the catalog answers exactly the documented set, per reason.
+                ApiErrorCatalog.statusesFor(code).map { it.value() }.toSet() shouldBe statuses
             }
+        }
+    }
+
+    @Test
+    fun `the end user refusal answers 403 for a caller that may not send the header and 400 for a malformed value`() {
+        val rows = parseStatusRows(TestRepoFiles.read(TestRepoFiles.CONTRACT_SPEC_PATH)).toMap()
+        val code = PipelineErrorCodes.Dashboard.END_USER_REFUSED
+        rows[code] shouldBe setOf(400, 403)
+        ApiErrorCatalog.statusFor(code, mapOf("reason" to "caller_may_not_send")) shouldBe HttpStatus.FORBIDDEN
+        listOf("empty", "too_long", "bad_character", "repeated").forEach { reason ->
+            ApiErrorCatalog.statusFor(code, mapOf("reason" to reason)) shouldBe HttpStatus.BAD_REQUEST
+        }
+        // The overlap: a caller that may not send it AND a malformed value is refused as the caller, 403 — the runtime
+        // judges the sender before it reads the value, so the reason it raises is caller_may_not_send.
+        ApiErrorCatalog.statusFor(code, mapOf("reason" to "caller_may_not_send", "malformed" to true)) shouldBe HttpStatus.FORBIDDEN
+        ApiErrorCatalog.statusFor(PipelineErrorCodes.Dashboard.END_USER_MISSING, emptyMap()) shouldBe HttpStatus.BAD_REQUEST
+    }
+
+    @Test
+    fun `every other code has exactly one status, whatever its details say`() {
+        val rows = parseStatusRows(TestRepoFiles.read(TestRepoFiles.CONTRACT_SPEC_PATH))
+        rows.filter { it.second != null && it.first != PipelineErrorCodes.Dashboard.END_USER_REFUSED }.forEach { (code, _) ->
+            ApiErrorCatalog.statusesFor(code).size shouldBe 1
+            ApiErrorCatalog.statusFor(code, mapOf("reason" to "caller_may_not_send")) shouldBe ApiErrorCatalog.statusFor(code)
         }
     }
 
@@ -57,13 +86,18 @@ class ApiErrorCatalogSpecDriftTest {
         ApiErrorCatalog.userMessageFor(code) shouldBe "The staged result has values a truncate partition cannot hold."
     }
 
-    /** §13.2–§13.12 rows: `| \`code\` | HTTP | … |` with a numeric or em-dash HTTP cell. */
-    private fun parseStatusRows(spec: String): List<Pair<String, Int?>> =
+    /**
+     * §13.2–§13.12 rows: `| \`code\` | HTTP | … |` with a numeric or em-dash HTTP cell — or `400 / 403`, a row whose
+     * status depends on `details.reason` (#1124). Null for the em dash.
+     */
+    private fun parseStatusRows(spec: String): List<Pair<String, Set<Int>?>> =
         spec
             .lineSequence()
             .mapNotNull { STATUS_ROW_REGEX.find(it) }
-            .map { match -> match.groupValues[1] to match.groupValues[2].trim().toIntOrNull() }
-            .toList()
+            .map { match ->
+                val cell = match.groupValues[2].trim()
+                match.groupValues[1] to if (cell == "—") null else cell.split("/").map { it.trim().toInt() }.toSet()
+            }.toList()
 
     /** §12 rows: `| \`pipeline.validation.code\` | rule |` — two columns, no HTTP cell. */
     private fun parseValidationCodes(spec: String): Set<String> =
@@ -74,7 +108,7 @@ class ApiErrorCatalogSpecDriftTest {
             .toSet()
 
     private companion object {
-        val STATUS_ROW_REGEX = Regex("""^\|\s*`([a-z][a-z0-9_.]+)`\s*\|\s*([0-9]{3}|—)\s*\|""")
+        val STATUS_ROW_REGEX = Regex("""^\|\s*`([a-z][a-z0-9_.]+)`\s*\|\s*([0-9]{3}(?:\s*/\s*[0-9]{3})*|—)\s*\|""")
         val VALIDATION_ROW_REGEX = Regex("""^\| `(pipeline\.validation\.[a-z_]+)`\s*\|""")
 
         /**
@@ -444,8 +478,12 @@ class ApiErrorCatalogSpecDriftTest {
          * 540 → 541 with #1127 r2: §13.23 gains `dashboard.disposed` (HTTP `—`, the embedded
          * client's action-gate refusal, listed in NEVER_RETURNED_LIVE; #1156), landed in the SAME
          * commit as its constants.
+         *
+         * 541 → 543 with #1124: §13.23 gains `dashboard.end_user.refused` (`400 / 403` — 403 for
+         * `caller_may_not_send`, 400 for a malformed value; the one row with two statuses) and
+         * `dashboard.end_user.missing` (400), landed in the SAME commit as their constants.
          */
-        const val SECTION_13_ROW_COUNT = 541
+        const val SECTION_13_ROW_COUNT = 543
 
         /**
          * §12's distinct validation codes.
@@ -500,7 +538,11 @@ class ApiErrorCatalogSpecDriftTest {
          * `dml_operation_required`, `dml_operation_invalid`, `dml_key_invalid`,
          * `dml_input_invalid`, `dml_field_forbidden`) — all 400 through the family default,
          * landed in the SAME commit as their constants.
+         *
+         * 91 → 92 with #1124: §12.7's `end_user_parameter_shape` — a parameter named `end_user_id` that is
+         * not a required, single STRING; 400 through the family default, landed in the SAME commit as its
+         * constant.
          */
-        const val SECTION_12_CODE_COUNT = 91
+        const val SECTION_12_CODE_COUNT = 92
     }
 }

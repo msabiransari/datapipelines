@@ -23,7 +23,8 @@ object RelayContract {
 
     /**
      * R7: the headers sent upstream on the four routes, and nothing else. A null value is copied from the browser
-     * (`accept`, and `content-type` on a POST only) or made by the relay (the key, a fresh correlation id).
+     * (`accept`, and `content-type` on a POST only) or made by the relay (the key, a fresh correlation id, and the end
+     * user's id from [CallerResolver.endUserIdFor] whenever a person is signed in, #1124).
      */
     val SENT_UPSTREAM_HEADERS: Map<String, String?> =
         linkedMapOf(
@@ -32,6 +33,7 @@ object RelayContract {
             "content-type" to null,
             "accept-encoding" to "identity",
             "dp-correlation-id" to null,
+            "dp-end-user-id" to null,
         )
 
     /** R12: the headers passed back from the upstream answer when present. Nothing else passes. */

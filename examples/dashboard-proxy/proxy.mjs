@@ -22,7 +22,8 @@
  *   `DP-API-Key` server-side (R6). Only `Accept` and, on a POST, `Content-Type` travel from the
  *   browser; the relay adds `Accept-Encoding: identity` and a fresh `DP-Correlation-Id`, and
  *   drops every other header (R7) — no `Cookie`, no `Authorization`, no forwarding header, no
- *   `Last-Event-ID`, never a `DP-` header the browser sent.
+ *   `Last-Event-ID`, never a `DP-` header the browser sent. With a signed-in caller the relay adds
+ *   `DP-End-User-Id` from `endUserIdFor(caller)` on all four routes (#1124) — its own word, never the browser's.
  * - A POST body above `RELAY_MAX_BODY_BYTES` is refused 413 before any upstream call (R8). The
  *   upstream call verifies the certificate, never follows a redirect (a 3xx becomes 502
  *   `proxy.upstream_invalid`), waits `RELAY_CONNECT_MS` to connect and `RELAY_HEADERS_MS` for the
@@ -231,6 +232,21 @@ function whoIsCalling(req) {
   if (RELAY_SIGN_IN === "none") return "anonymous";
   const user = req.headers["x-example-user"];
   return user && user.length > 0 ? user : null;
+}
+
+/**
+ * THE END USER'S ID (#1124). The third place a host replaces: return the string Datapipelines receives as
+ * `DP-End-User-Id` for `caller` — the id a dashboard's queries filter by — built ONLY from what this relay itself
+ * knows about the signed-in person (its own sign-in record), never from the request's body, query or any header
+ * other than the sign-in. Return null when there is no person, and no header is sent: here the `none` mode's
+ * `anonymous` is not a person, so a dashboard that reads the end user answers `dashboard.end_user.missing`.
+ * The relay sets the header on all four upstream requests whenever this returns an id; the browser cannot set it,
+ * because R7 drops every `DP-` header the browser sent. Send an id, never a name: the value is stored with each
+ * execution like any parameter.
+ */
+function endUserIdFor(caller) {
+  if (RELAY_SIGN_IN === "none") return null;
+  return caller;
 }
 
 /**
@@ -734,6 +750,9 @@ async function handle(req, res) {
   };
   if (req.headers["accept"] !== undefined) headers["accept"] = req.headers["accept"];
   if (req.method === "POST" && req.headers["content-type"] !== undefined) headers["content-type"] = req.headers["content-type"];
+  // #1124: the end user's id, from the relay's own sign-in record only (endUserIdFor); never the browser's word.
+  const endUser = endUserIdFor(caller);
+  if (endUser !== null) headers["dp-end-user-id"] = endUser;
 
   await relayUpstream(req, res, {
     path: relPath,

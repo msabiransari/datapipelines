@@ -51,6 +51,8 @@ dashboard relay check — setup
      node examples/dashboard-relay-check/check.mjs --relay http://127.0.0.1:8080 \
          [--base-path /your/base] --sign-in-header 'X-Example-User: person-1' [--log your-relay.log] \
          [--origin https://your-page.example] [--slow] [--json]
+   (the end user's id your relay sends is not checked here: R7.end-user is MANUAL — your relay's
+   own tests hold it; see the README's section on the end user's id)
 
 5. Three subchecks are invisible from the browser side and need more than the run above:
    - the relay's TLS handshake and dial timer upstream (R9.tls, R9.connect-timer): run the check
@@ -112,7 +114,7 @@ runs in seconds):
 DP_BASE_URL=http://127.0.0.1:9361 DASHBOARD_KEY=relay-check-fake-key \
 RELAY_SIGN_IN=header RELAY_ALLOWED_DASHBOARDS='*' RELAY_CLIENT_FILES=on \
 RELAY_CONNECT_MS=100 RELAY_HEADERS_MS=300 RELAY_ANSWER_MS=300 RELAY_SILENCE_MS=300 \
-PORT=18080 node examples/dashboard-proxy/proxy.mjs > /tmp/opencode/relay-stdout.log 2>&1
+PORT=18080 node examples/dashboard-proxy/proxy.mjs > /tmp/relay-stdout.log 2>&1
 ```
 
 (The relay's request log — R24's evidence — is its stdout, one JSON line per request, so it goes
@@ -127,39 +129,40 @@ report is one `PASS`/`FAIL`/`MANUAL`/`SKIP` line per rule, one indented line per
 ```
 $ RELAY_CHECK_PROFILE=fast node check.mjs --relay http://127.0.0.1:18080 \
       --sign-in-header 'X-Example-User: person-1' \
-      --log /tmp/opencode/relay-stdout.log
+      --log /tmp/relay-stdout.log
 PASS R1
   PASS R1.config the sign-in you gave: GET config answered 200; the stand-in saw GET /api/v1/dashboards/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa01/runtime/config
   PASS R1.parameters the sign-in you gave: POST parameters answered 200; the body passed byte for byte
 PASS R7
-  PASS R7.closed-set 48 upstream requests carried exactly DP-API-Key, Accept, Content-Type, Accept-Encoding: identity, DP-Correlation-Id (fresh each time) and the transport framing; DP-End-User-Id is permitted but unjudged before #1124; nothing the browser sent traveled
+  PASS R7.closed-set 48 upstream requests carried exactly DP-API-Key, Accept, Content-Type, Accept-Encoding: identity, DP-Correlation-Id (fresh each time) and the transport framing; a relay may also send DP-End-User-Id, and this tool does not check where its value comes from (R7.end-user); nothing the browser sent traveled
+  MANUAL R7.end-user on every one of the four routes the relay sends the signed-in person's own id, taken from its own sign-in record — never anything the browser sent, and none when nobody is signed in; this tool sends no end user's id and did not check this — each relay's own tests do: for the Node example modules/web/src/test/js/dashboard-proxy.test.mjs, for the Spring example examples/dashboard-relay-spring/src/test/kotlin/com/example/dashboardrelay/EndUserIdentityTest.kt; for another relay, that relay's own tests or a person
 PASS R10
-  PASS R10.non-stream-total a drip that outlives the total-answer deadline: the read ended error at 300.07091900000023 ms (expected 300 ± 10/100); 32 bytes arrived
-  PASS R10.stream-idle a stream that goes silent after its headers: the read ended error at 301.628655 ms after the headers (expected 300 ± 10/100)
-  PASS R10.idle-reset a stream that writes one frame and falls silent: the read ended error at 301.1843859999999 ms after the last write (expected 300 ± 10/100; a relay that armed the timer on the headers alone would cut about 100.40582200000017 ms early)
+  PASS R10.non-stream-total a drip that outlives the total-answer deadline: the read ended error at 300.67404399999987 ms (expected 300 ± 10/100); 32 bytes arrived
+  PASS R10.stream-idle a stream that goes silent after its headers: the read ended error at 301.810246 ms after the headers (expected 300 ± 10/100)
+  PASS R10.idle-reset a stream that writes one frame and falls silent: the read ended error at 301.4693910000001 ms after the last write (expected 300 ± 10/100; a relay that armed the timer on the headers alone would cut about 100.48014700000022 ms early)
 PASS R13
   PASS R13.stream-hash the main stream's byte hash matches on both sides (frames, the split frame, the coalesced pair and the comment line; 857 bytes)
 PASS R16
   PASS R16.heartbeat-arrival 2 heartbeat comment lines reached the browser while the stream was open
   PASS R16 at once
 SKIP R18
-  PASS R18.backpressure the reader blocked 200 ms; the relay took 10420224 bytes upstream in that window (bound 33554432)
+  PASS R18.backpressure the reader blocked 200 ms; the relay took 11796480 bytes upstream in that window (bound 33554432)
   UNVERIFIED R18.retained retained bytes need the instrumented build (--observations with --relay-build); run the self-test's instrumented round
 MANUAL R19 (served 20 of 20 together) a person checks the relay's own stream-limit policy — an open stream must not occupy a scarce worker; the relay may refuse beyond its limit with 503 proxy.busy and Retry-After
 PASS R23
-  PASS R23.abort-open-stream with a stream of the same caller open, the abort was answered in 5 ms (limit 2000); the stream was still open
+  PASS R23.abort-open-stream with a stream of the same caller open, the abort was answered in 6 ms (limit 2000); the stream was still open
 PASS R24
-  PASS R24.log-hygiene the fake key and the marker text are in no line of /tmp/opencode/relay-stdout.log
+  PASS R24.log-hygiene the fake key and the marker text are in no line of /tmp/relay-stdout.log
 SKIP R25
   SKIP R25 no --origin given: a same-origin page needs none of this
 PASS S2
   PASS S2.allowed-paths GET and HEAD of the js, the css, a theme sheet and a font answered with the stand-in's bytes and headers, Cache-Control: no-cache included
 …
-RESULT: 19 rules PASS, 0 FAIL, 7 MANUAL, 4 SKIP — INCOMPLETE: R18.retained is unverified without --observations; S5.pause-resume is unverified without --observations
+RESULT: 19 rules PASS, 0 FAIL, 7 MANUAL, 4 SKIP — INCOMPLETE: R18.retained is unverified without --observations; R18.release is unverified without a claimable observation run; S5.pause-resume is unverified without --observations
 ```
 
 Exit `1` — and that is the honest baseline, not a failure: even the reference relay cannot exit
-`0` from outside. The two retained-memory subchecks are `UNVERIFIED` without the instrumented
+`0` from outside. The three memory subchecks (`R18.retained`, `R18.release`, `S5.pause-resume`) are `UNVERIFIED` without the instrumented
 observation interchange (below; the same relay with it wired closes them and exits `0`), and R25
 skipped because no `--origin` was given. A relay that does not serve the client's files prints
 the record's `SKIP` lines for S2–S5 — with `--expect-client-files` their absence is a FAIL
@@ -175,7 +178,7 @@ instead.
 | `--stand-in-port <N>` | The stand-in's port (default `9361`, see step 1). |
 | `--stand-in-host <H>` | The stand-in's host (default `127.0.0.1` — it accepts any key, so it never listens wider than the loopback unless you say so). |
 | `--sign-in-header 'Name: value'` | The header your relay reads the caller from. One sign-in option is mandatory for a full-profile run. |
-| `--second-sign-in-header 'Name: value'` | A second, different caller for the streams (#1124 preparation, below). |
+| `--second-sign-in-header 'Name: value'` | An optional second, different caller for the transport walk: a route that works for one sign-in only fails R1. It is not evidence about the end user's id (below). |
 | `--sign-in-cookie 'name=value'` | The session cookie your relay reads the caller from. |
 | `--anti-forgery-header 'Name: value'` | The header your host's cross-site protection reads (sent on every POST). |
 | `--origin <origin>` | The page's origin, when the page is cross-origin to the relay: checks the R25 CORS answers. Without it R25 prints `SKIP no --origin given: a same-origin page needs none of this`. |
@@ -216,7 +219,7 @@ each check sends, observes and prints:
 | R4 | nothing — fixture-owned (not-allowed id) | — | `MANUAL R4 …` |
 | R5 | nothing — the host's own cross-site protection | — | `MANUAL R5 …` |
 | R6 | the fake key is the relay's configured key | no answer header or body contains it | `R6.headers`, `R6.bodies` (+ `MANUAL R6.startup`) |
-| R7 | one rich request: cookie, origin, referer, forged `DP-` headers, forged `x-forwarded-for` | the upstream header set is closed: `DP-API-Key`, `Accept`, `Content-Type`, `Accept-Encoding: identity`, fresh `DP-Correlation-Id`; `DP-End-User-Id` unjudged before #1124 | `R7.closed-set` |
+| R7 | one rich request: cookie, origin, referer, forged `DP-` headers other than `DP-End-User-Id`, forged `x-forwarded-for` | the upstream header set is closed: `DP-API-Key`, `Accept`, `Content-Type`, `Accept-Encoding: identity`, fresh `DP-Correlation-Id`; a relay may also send `DP-End-User-Id`, and the tool does not check where its value comes from | `R7.closed-set` (+ `MANUAL R7.end-user`: the end user's id is the relay's own tests', below) |
 | R8 | 262,144-byte POST twice: declared and chunked (the body embeds R24's markers) | the stand-in's body hash, both times; the over-limit 413 is fixture-owned | `R8.at-limit-declared`, `R8.at-limit-chunked` (+ `MANUAL R8.over-limit`) |
 | R9 | a 302 (with a second listener as the target), an accept-never-answer, the stand-in's port closed then back | 302 → 502 `proxy.upstream_invalid`, target asked 0 times; silence → 504 within the headers deadline; closed → 502, then a normal request succeeds | `R9.redirect`, `R9.no-headers`, `R9.port-closed`; `R9.tls` SKIP in the fast profile, judged in the full profile from the observation records once they are validated and bound to the exact token this run published (not merely a case the manifest names — a forged UUID under a genuine case prefix is refused before any handshake is read, and so is a record wearing another exchange's genuine token: the check mints each token for exactly one exchange — its request, route, dashboard, stream, and once that exchange is done the correlations it traveled under (the driven untrusted-certificate dial's correlations come from the relay's own log line for that one dial — the stand-in never sees it — and a missing binding is refused as not judgeable, never skipped; corrected 2026-11-28, round 10; the binding pairs the one log line that completed with the status the driven exchange's own request earned — a concurrent line of a different status never enters its scope, and two lines of its own status are an ambiguous association, refused as not judgeable rather than guessed; corrected 2026-11-28, round 11) — so the token's scope, not the record's shape, says whose evidence it is; a TLS upstream: `--stand-in-tls-cert`/`--stand-in-tls-key` plus the untrusted pair `--stand-in-tls-untrusted-cert`/`--stand-in-tls-untrusted-key` when you use the stand-in — the check drives the refusal half itself); `R9.connect-timer` is the check-hosted pending-connect probe (`--expect-pending-connect`) — SKIP in the fast profile, and in the full profile owed its verdict: without the probe it records UNVERIFIED and the run is INCOMPLETE; with it, the record is judged under the full evidence discipline (measurement schema first, then the pending lifecycle — exactly one dial_start and one released with nothing between and nothing after) before the duration certifies the ceiling |
 | R10 | a drip that outlives the answer deadline; a stream silent after its headers; a stream that writes one frame and falls silent again | each cut within its deadline (+ tolerance), the idle timer re-armed on the last write, not the headers; the 60-second production deadlines run only with `--slow` | `R10.non-stream-total`, `R10.stream-idle`, `R10.idle-reset` |
@@ -487,12 +490,37 @@ RESULT: 21 rules PASS, 0 FAIL, 7 MANUAL (the fixture's rejection and access chec
 
 Exit `0`.
 
-## The second sign-in (#1124 preparation)
+## The end user's id (#1124)
 
-`--second-sign-in-header` names a second, different caller for the streams. Before #1124 the tool
-uses it only to check the wiring — both callers must reach their own streams — and R7 does not
-judge `DP-End-User-Id`; the two-login parity rules land with #1124 and this option is their
-preparation.
+A relay sends Datapipelines the signed-in person's id as `DP-End-User-Id`, taken from its own
+sign-in record (rule R7; `docs/dashboard-relay.md` section 3.10). This tool neither sends nor
+judges it: it sends no `DP-End-User-Id` as a browser would and no `end_user_id` in a body, to any
+relay, in any profile. Every report prints one row for the obligation, `MANUAL R7.end-user`: the
+complete run, beside the transport row `R7.closed-set`; the connect-limit probe
+(`--expect-pending-connect`); and the run that stops at its first request because the relay answers
+401 and no sign-in was given. In those two short reports it is R7's only row, so their R7 line reads
+`MANUAL R7`. It never changes the exit code and is never an incomplete reason. The closed-set
+check lets `DP-End-User-Id` travel and says nothing about where its value comes from.
+
+That obligation belongs to each relay's own tests, run against its own stand-in, where the test
+knows who is signed in and so knows the id each request must carry:
+
+1. Two known people sign in and each calls all four routes: every upstream request carries exactly
+   its own person's expected id — compared with the known value, not with "differs from the other".
+2. The two people's calls interleaved, one person's stream open while the other calls: every
+   upstream request carries its own caller's id, never the other's.
+3. Every request of the first case also carries a browser `DP-End-User-Id` header and
+   `end_user_id` in the body: the upstream header is still the expected id, and the browser's value
+   is in no upstream header.
+4. Nobody signed in while sign-in is required, the browser sending `DP-End-User-Id`: 401
+   `proxy.unauthenticated` and no upstream request. With no sign-in at all, no `DP-End-User-Id`.
+5. The relay's log during the first case: the id is in no line.
+
+The worked examples are the reference relays' own: the Node example's
+`modules/web/src/test/js/dashboard-proxy.test.mjs` (the `#1124` cases) and the Spring example's
+`examples/dashboard-relay-spring/src/test/kotlin/com/example/dashboardrelay/EndUserIdentityTest.kt`
+(with `LogAndKeyTest.kt` for the log). Their results are evidence about those two relays only;
+for any other relay, its own tests or a person hold this.
 
 ## Running the self-test
 

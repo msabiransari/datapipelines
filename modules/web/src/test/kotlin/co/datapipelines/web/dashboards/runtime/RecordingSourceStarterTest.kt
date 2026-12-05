@@ -12,6 +12,7 @@ import co.datapipelines.executor.ExecutionResult
 import co.datapipelines.executor.ExecutionSlots
 import co.datapipelines.executor.ExecutionStatus
 import co.datapipelines.executor.ExecutionTrigger
+import co.datapipelines.pipeline.EndUserParameter
 import co.datapipelines.pipeline.Parameter
 import co.datapipelines.pipeline.Pipeline
 import co.datapipelines.pipeline.PipelineErrorCodes
@@ -21,6 +22,7 @@ import co.datapipelines.typesystem.LogicalType
 import co.datapipelines.web.pipelines.RecordingExecutionRunner
 import co.datapipelines.web.sse.ExecutionRecordUnwritableException
 import com.fasterxml.jackson.databind.node.JsonNodeFactory
+import com.fasterxml.jackson.databind.node.TextNode
 import io.kotest.matchers.booleans.shouldBeFalse
 import io.kotest.matchers.booleans.shouldBeTrue
 import io.kotest.matchers.shouldBe
@@ -117,6 +119,28 @@ class RecordingSourceStarterTest {
             }
             starter.run(launch()) {} shouldBe SourceOutcome.Succeeded(executionId)
             seen.single().readOnly shouldBe true
+        }
+    }
+
+    @Test
+    fun `#1124 - a source that receives the end user's id runs in the bounded form, a source that does not keeps its diagnostics`() {
+        runTest {
+            every { pipeline.parameters } returns
+                mapOf(
+                    EndUserParameter.NAME to
+                        Parameter(type = LogicalType.STRING, required = true),
+                )
+            val seen = mutableListOf<ExecuteRequest>()
+            coEvery { runner.run(any(), workspace, ExecutionTrigger.DASHBOARD, any(), any()) } coAnswers {
+                seen += firstArg<ExecuteRequest>()
+                result()
+            }
+            val id = TextNode("alice")
+            val receiving = launch(mapOf(EndUserParameter.NAME to id))
+            starter.run(receiving) {} shouldBe SourceOutcome.Succeeded(executionId)
+            every { pipeline.parameters } returns emptyMap()
+            starter.run(launch()) {} shouldBe SourceOutcome.Succeeded(executionId)
+            seen.map { it.boundedDiagnosticsRequired to it.boundedDiagnostics } shouldBe listOf(true to true, false to false)
         }
     }
 

@@ -7,7 +7,8 @@
 // unchanged, the request header set, timings, disconnect, backpressure, the error envelope, the
 // log line, and the client's public files. Rejection and access control (R2, R3, R4, R5) are the
 // fixture regression suite's job, not this CLI's — by the owner's amendment this tool never
-// probes a caller-supplied URL with a rejection.
+// probes a caller-supplied URL with a rejection. The end user's id (DP-End-User-Id, #1124) is
+// fixture-owned the same way: the tool sends none and judges none, and prints R7.end-user MANUAL.
 //
 // Usage (see README.md for the full grammar):
 //   node check.mjs --print-setup
@@ -1031,7 +1032,6 @@ async function main() {
     forwarded: "for=10.0.0.1",
     referer: OPT.origin ? `${OPT.origin}/dashboard` : "http://relay-check.invalid/dashboard",
     origin: OPT.origin || "http://relay-check.invalid",
-    "dp-end-user-id": "browser-supplied-end-user",
     "dp-nonsense": "browser-supplied-nonsense",
     ...(antiForgery ? { [antiForgery.name]: antiForgery.value } : {}),
   };
@@ -1914,7 +1914,7 @@ async function main() {
         if (r.method === "POST" && r.headers["content-type"] !== "application/json") r7bad.push(`${r.path}: content-type ${r.headers["content-type"]}`);
       }
       sub("R7", "R7.closed-set", r7bad.length === 0 ? "PASS" : "FAIL",
-        r7bad.length === 0 ? `${seenRecords.filter((r) => r.path.startsWith("/api/")).length} upstream requests carried exactly DP-API-Key, Accept, Content-Type, Accept-Encoding: identity, DP-Correlation-Id (fresh each time) and the transport framing; DP-End-User-Id is permitted but unjudged before #1124; nothing the browser sent traveled` : r7bad.slice(0, 8).join("; ") + (r7bad.length > 8 ? ` (+${r7bad.length - 8} more)` : ""));
+        r7bad.length === 0 ? `${seenRecords.filter((r) => r.path.startsWith("/api/")).length} upstream requests carried exactly DP-API-Key, Accept, Content-Type, Accept-Encoding: identity, DP-Correlation-Id (fresh each time) and the transport framing; a relay may also send DP-End-User-Id, and this tool does not check where its value comes from (R7.end-user); nothing the browser sent traveled` : r7bad.slice(0, 8).join("; ") + (r7bad.length > 8 ? ` (+${r7bad.length - 8} more)` : ""));
     }
 
     // R12: three pass, three set, nothing else. Pass-headers needs all three evidence families
@@ -2841,6 +2841,10 @@ function mandatoryIds() {
 function report(opts) {
   const complete = !!(opts && opts.complete);
   const probeUniverse = !!(opts && opts.probeUniverse);
+  // #1124: the end user's id is fixture-owned too — the tool sends none and judges none (the owner's
+  // amendment to #1121). The row is recorded HERE, the one point every report passes (the 401 early
+  // stop, the connect-deadline probe and the complete walk), so no exit prints a report without it.
+  sub("R7", "R7.end-user", "MANUAL", "on every one of the four routes the relay sends the signed-in person's own id, taken from its own sign-in record — never anything the browser sent, and none when nobody is signed in; this tool sends no end user's id and did not check this — each relay's own tests do: for the Node example modules/web/src/test/js/dashboard-proxy.test.mjs, for the Spring example examples/dashboard-relay-spring/src/test/kotlin/com/example/dashboardrelay/EndUserIdentityTest.kt; for another relay, that relay's own tests or a person");
   const wanted = ONLY_WANTED;
   if (wanted) incompleteReason(`partial run (--only ${wanted.join(",")})`);
   if (OPT.throughHops) incompleteReason("partial run (--through-hops: only the hop-relevant exchanges ran)");
@@ -3015,6 +3019,8 @@ is R18.retained, R18.release and S5.pause-resume, and the run reports any case t
      node examples/dashboard-relay-check/check.mjs --relay http://127.0.0.1:8080 \\
          [--base-path /your/base] --sign-in-header 'X-Example-User: person-1' [--log your-relay.log] \\
          [--origin https://your-page.example] [--slow] [--json]
+   (the end user's id your relay sends is not checked here: R7.end-user is MANUAL — your relay's
+   own tests hold it; see the README's section on the end user's id)
 
 5. Three subchecks are invisible from the browser side and need more than the run above:
    - the relay's TLS handshake and dial timer upstream (R9.tls, R9.connect-timer): run the check

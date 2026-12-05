@@ -1096,6 +1096,186 @@ test("R10,R17: idle silence and a downstream stall each cut the stream at the si
   }
 });
 
+test("#1124 D10: the end user's id comes from the sign-in on all four routes - never the browser's header or body - and is in no log line", async () => {
+  reset();
+  const person = `person-${MARKER}`;
+  const inst = await startProxy({ RELAY_SIGN_IN: "header" });
+  const base = `http://127.0.0.1:${inst.port}`;
+  const forged = { "x-example-user": person, "dp-end-user-id": "attacker", accept: "application/json" };
+  const json = { ...forged, "content-type": "application/json" };
+  const body = JSON.stringify({ selections: { end_user_id: "attacker" }, end_user_id: "attacker" });
+  try {
+    const answers = [
+      await fetch(base + `/api/v1/dashboards/${DASHBOARD}/runtime/config`, { headers: forged }),
+      await fetch(base + `/api/v1/dashboards/${DASHBOARD}/runtime/parameters`, { method: "POST", headers: json, body }),
+      await fetch(base + `/api/v1/dashboards/${DASHBOARD}/runtime/visualizations`, { method: "POST", headers: json, body }),
+      await fetch(base + `/api/v1/dashboards/${DASHBOARD}/runtime/refreshes/${REFRESH}/abort`, { method: "POST", headers: json, body }),
+    ];
+    for (const answer of answers) await answer.arrayBuffer();
+    assert.equal(seen.length, 4, "the four routes reached the stand-in");
+    for (const entry of seen) {
+      assert.equal(entry.headers["dp-end-user-id"], person, `${entry.method} ${entry.url}: the sign-in's id, not the browser's`);
+    }
+    assert.equal(inst.output.text.includes(MARKER), false, "the end user's id is in no line of the relay's output");
+  } finally {
+    await stopProxy(inst);
+  }
+});
+
+test("#1124 D10: with no sign-in (the none mode) no end user's id is sent at all", async () => {
+  reset();
+  const inst = await startProxy({});
+  const base = `http://127.0.0.1:${inst.port}`;
+  try {
+    const res = await fetch(base + `/api/v1/dashboards/${DASHBOARD}/runtime/config`, { headers: { "dp-end-user-id": "attacker" } });
+    await res.arrayBuffer();
+    assert.equal(seen.length, 1);
+    assert.equal(seen[0].headers["dp-end-user-id"], undefined, "anonymous is not a person: no header");
+  } finally {
+    await stopProxy(inst);
+  }
+});
+
+// #1124 r2, the end user's id, fixture-owned (the owner's amendment to #1121): the checking tool
+// sends no identity stimulus to a configured relay, so THIS file holds the reference relay to it.
+// Two KNOWN people (the sign-in record is the `x-example-user` header in this example, and
+// `endUserIdFor` returns that record), each upstream request compared with its own person's
+// expected id — never with "differs from the other". F1 two people on all four routes; F2 their
+// calls interleaved (one person's stream open, one person's body still arriving, while the other
+// calls); F3 every F1 request also carrying the browser's DP-End-User-Id and end_user_id in the
+// body; F4 nobody signed in while sign-in is required. F5 (the log) is the D10 case above.
+const PERSON_A = `person-a-${MARKER}`;
+const PERSON_B = `person-b-${MARKER}`;
+const FORGED_END_USER = "forged-browser-end-user-4d1c";
+const END_USER_ROUTES = [
+  ["config", `/api/v1/dashboards/${DASHBOARD}/runtime/config`, "GET"],
+  ["parameters", `/api/v1/dashboards/${DASHBOARD}/runtime/parameters`, "POST"],
+  ["visualizations", `/api/v1/dashboards/${DASHBOARD}/runtime/visualizations`, "POST"],
+  ["abort", `/api/v1/dashboards/${DASHBOARD}/runtime/refreshes/${REFRESH}/abort`, "POST"],
+];
+
+/** One person's four calls, in order; with `forged`, each also carries the browser's id in its header and body. */
+async function fourRoutes(base, person, { forged = false } = {}) {
+  const headers = { "x-example-user": person, accept: "application/json", ...(forged ? { "dp-end-user-id": FORGED_END_USER } : {}) };
+  const body = forged ? JSON.stringify({ selections: { end_user_id: FORGED_END_USER }, end_user_id: FORGED_END_USER }) : "{}";
+  const statuses = [];
+  for (const [, url, method] of END_USER_ROUTES) {
+    const init = method === "GET" ? { headers } : { method, headers: { ...headers, "content-type": "application/json" }, body };
+    const res = await fetch(base + url, init);
+    await res.arrayBuffer();
+    statuses.push(res.status);
+  }
+  return statuses;
+}
+
+/** Every upstream request's id against the expected list, all at once, so a regression names each request. */
+function assertEndUsers(expected) {
+  const got = seen.map((e) => `${e.method} ${e.url.split("/").slice(-1)[0]} ${e.headers["dp-end-user-id"]}`);
+  assert.equal(seen.length, expected.length, `upstream requests: ${JSON.stringify(got)}`);
+  const wrong = seen.flatMap((e, i) => (e.headers["dp-end-user-id"] === expected[i] ? [] : [`#${i + 1} ${got[i]} (expected ${expected[i]})`]));
+  assert.deepEqual(wrong, [], "each upstream request carries its own caller's expected id");
+}
+
+test("#1124 F1: two known people on all four routes - eight upstream requests, each with its own person's id", async () => {
+  reset();
+  const inst = await startProxy({ RELAY_SIGN_IN: "header" });
+  const base = `http://127.0.0.1:${inst.port}`;
+  try {
+    assert.deepEqual(await fourRoutes(base, PERSON_A), [200, 200, 200, 200]);
+    assert.deepEqual(await fourRoutes(base, PERSON_B), [200, 200, 200, 200]);
+    assertEndUsers([PERSON_A, PERSON_A, PERSON_A, PERSON_A, PERSON_B, PERSON_B, PERSON_B, PERSON_B]);
+    assert.equal(inst.output.text.includes(MARKER), false, "F5: neither id is in a line of the relay's output");
+  } finally {
+    await stopProxy(inst);
+  }
+});
+
+test("#1124 F2: interleaved - one person's stream open and body arriving while the other calls; never the other's id", async () => {
+  reset();
+  let releaseStream;
+  const held = new Promise((resolve) => { releaseStream = resolve; });
+  let heldOne = false;
+  upstreamHandler = (req, res) => {
+    if (!heldOne && req.url.endsWith("/visualizations")) {
+      heldOne = true;
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.write(": open\n\n");
+      held.then(() => res.end());
+      return;
+    }
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ ok: true }));
+  };
+  const inst = await startProxy({ RELAY_SIGN_IN: "header" });
+  const base = `http://127.0.0.1:${inst.port}`;
+  const headersOf = (person) => ({ "x-example-user": person, accept: "application/json", "content-type": "application/json" });
+  try {
+    // A's stream: open at the stand-in, its answer still flowing.
+    const stream = await openRawRequest(base + END_USER_ROUTES[2][1], { method: "POST", headers: headersOf(PERSON_A), body: "{}" });
+    assert.equal(stream.res.statusCode, 200);
+    // A's parameters call: signed in and admitted, its body not yet sent.
+    const body = "{}";
+    const pending = http.request(base + END_USER_ROUTES[1][1], { method: "POST", headers: { ...headersOf(PERSON_A), "content-length": String(body.length) } });
+    const answered = new Promise((resolve, reject) => {
+      pending.on("response", (res) => { res.resume(); res.on("end", () => resolve(res.statusCode)); });
+      pending.on("error", reject);
+    });
+    pending.flushHeaders();
+    await new Promise((r) => setTimeout(r, 150));
+    // B's four calls while both of A's are open.
+    assert.deepEqual(await fourRoutes(base, PERSON_B), [200, 200, 200, 200]);
+    pending.end(body);
+    assert.equal(await answered, 200);
+    for (const [, url, method] of [END_USER_ROUTES[0], END_USER_ROUTES[3]]) {
+      const res = await fetch(base + url, method === "GET" ? { headers: headersOf(PERSON_A) } : { method, headers: headersOf(PERSON_A), body: "{}" });
+      await res.arrayBuffer();
+    }
+    releaseStream();
+    stream.res.resume();
+    await new Promise((resolve) => stream.res.on("end", resolve));
+    // Upstream order: A's stream, B's four, A's parameters (its body completed), A's config and abort.
+    assertEndUsers([PERSON_A, PERSON_B, PERSON_B, PERSON_B, PERSON_B, PERSON_A, PERSON_A, PERSON_A]);
+    assert.deepEqual(seen.map((e) => e.url.split("/").slice(-1)[0]),
+      ["visualizations", "config", "parameters", "visualizations", "abort", "parameters", "config", "abort"]);
+  } finally {
+    releaseStream();
+    await stopProxy(inst);
+  }
+});
+
+test("#1124 F3: the browser's DP-End-User-Id and body end_user_id on every F1 request - the expected id upstream, the browser's in no header", async () => {
+  reset();
+  const inst = await startProxy({ RELAY_SIGN_IN: "header" });
+  const base = `http://127.0.0.1:${inst.port}`;
+  try {
+    assert.deepEqual(await fourRoutes(base, PERSON_A, { forged: true }), [200, 200, 200, 200]);
+    assert.deepEqual(await fourRoutes(base, PERSON_B, { forged: true }), [200, 200, 200, 200]);
+    assertEndUsers([PERSON_A, PERSON_A, PERSON_A, PERSON_A, PERSON_B, PERSON_B, PERSON_B, PERSON_B]);
+    const leaked = seen.filter((e) => Object.values(e.headers).some((v) => String(v).includes(FORGED_END_USER)));
+    assert.deepEqual(leaked.map((e) => e.url), [], "the browser's id travels in no upstream header");
+  } finally {
+    await stopProxy(inst);
+  }
+});
+
+test("#1124 F4: nobody signed in while sign-in is required - the browser's DP-End-User-Id gets 401 and nothing upstream", async () => {
+  reset();
+  const inst = await startProxy({ RELAY_SIGN_IN: "header" });
+  const base = `http://127.0.0.1:${inst.port}`;
+  try {
+    const codes = [];
+    for (const [, url, method] of END_USER_ROUTES) {
+      const headers = { "dp-end-user-id": FORGED_END_USER, accept: "application/json" };
+      const res = await fetch(base + url, method === "GET" ? { headers } : { method, headers: { ...headers, "content-type": "application/json" }, body: "{}" });
+      codes.push(`${res.status} ${(await res.json()).error.code}`);
+    }
+    assert.deepEqual(codes, Array(4).fill("401 proxy.unauthenticated"));
+    assert.equal(seen.length, 0, "no upstream request");
+  } finally {
+    await stopProxy(inst);
+  }
+});
+
 test("R3,R4: without sign-in the relay answers 401; a dashboard outside the allow-list is a 404 not_allowed", async () => {
   reset();
   const inst = await startProxy({

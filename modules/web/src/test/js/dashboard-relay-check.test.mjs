@@ -1249,7 +1249,7 @@ function fastEnv(relayPort, standInPort, over = {}) {
   };
 }
 
-async function round(name, { source = PROXY_REF, relayEnv = {}, fast = true, args = [], exe = CHECK, during, timeoutMs = 30000, checkEnv = {}, omitLog = false, verify }) {
+async function round(name, { source = PROXY_REF, relayEnv = {}, fast = true, args = [], exe = CHECK, during, timeoutMs = 30000, checkEnv = {}, omitLog = false, signIn = true, verify }) {
   const seq = acquireSeq();
   const relayPort = RELAY_PORT_BASE + seq;
   const standInPort = STANDIN_PORT_BASE + seq;
@@ -1281,7 +1281,9 @@ async function round(name, { source = PROXY_REF, relayEnv = {}, fast = true, arg
       // still writes its own log via spawnRelay — only the check's independent account of the
       // dial's correlation is gone). Every honest round keeps --log, so the correlation scan
       // stays non-empty and the no-log refusal never fires for them.
-      args: ["--relay", `http://127.0.0.1:${relayPort}`, "--stand-in-port", String(standInPort), "--sign-in-header", "X-Example-User: person-1", ...(omitLog ? [] : ["--log", log]), ...ownArgs],
+      // signIn: false withholds the sign-in option from the CHECK (#1124 E-3: the early stop when
+      // the relay answers 401 and the tool was told no way to sign in); every other round signs in.
+      args: ["--relay", `http://127.0.0.1:${relayPort}`, "--stand-in-port", String(standInPort), ...(signIn ? ["--sign-in-header", "X-Example-User: person-1"] : []), ...(omitLog ? [] : ["--log", log]), ...ownArgs],
       env: checkEnv,
       exe,
       during,
@@ -1949,6 +1951,143 @@ test("C2 a missing or doubled subcheck makes the run refuse to be complete", { t
     }),
   ];
   await pool(rounds, 3);
+});
+
+// #1124, R7: the end user's id is fixture-owned (the owner's amendment to #1121, inherited by
+// #1124). The tool sends no DP-End-User-Id and no end_user_id, and judges none: it prints ONE row,
+// R7.end-user, MANUAL on every run, naming each example's own tests. T1 the reference, human; T2
+// the same row in the JSON; T3 a relay that forwards the browser's header and one that sends one
+// fixed id get exactly the reference's R7 rows — the tool does not judge this, and says whose it
+// is; T4 a complete fast round with ONE sign-in names no identity row and no second sign-in in its
+// incomplete reasons. The two short reports print the row too (#1124 r3): E-2 the connect probe's
+// JSON (E-1, its human twin, is in the R9 probe test's "probe in window"), E-3 and E-4 the early
+// stop at a 401 with no sign-in given, human and JSON; E-5 the row is one in every report.
+const END_USER_LINE = '  if (endUser !== null) headers["dp-end-user-id"] = endUser;';
+const R7_END_USER_TEXT = "on every one of the four routes the relay sends the signed-in person's own id, taken from its own sign-in " +
+  "record — never anything the browser sent, and none when nobody is signed in; this tool sends no end user's id and did not " +
+  "check this — each relay's own tests do: for the Node example modules/web/src/test/js/dashboard-proxy.test.mjs, for the " +
+  "Spring example examples/dashboard-relay-spring/src/test/kotlin/com/example/dashboardrelay/EndUserIdentityTest.kt; for " +
+  "another relay, that relay's own tests or a person";
+const r7HumanRows = (out) => out.split("\n").filter((l) => /^ {2}\S+ R7\.\S+ /.test(l))
+  .map((l) => { const m = l.match(/^ {2}(\S+) (R7\.\S+) (.*)$/); return { id: m[2], status: m[1], text: m[3] }; });
+const r7JsonRows = (stdout, name) => {
+  const j = parseJson(stdout, name);
+  return j.rules.find((r) => r.rule === "R7").subchecks.map((x) => ({ id: x.id, status: x.status, text: x.text }));
+};
+test("#1124 R7 the end user's id is MANUAL on every run: the tool neither sends nor judges it (T1-T4, E-2 to E-5)", { timeout: 240000 }, async () => {
+  const forwarded = surgery("end-user-forwarded", END_USER_LINE, '  headers["dp-end-user-id"] = req.headers["dp-end-user-id"] || endUser;');
+  const fixed = surgery("end-user-fixed", END_USER_LINE, '  if (endUser !== null) headers["dp-end-user-id"] = "everyone";');
+  const seen = {};
+  const human = (key, source) => () => round(`1124 ${key} human`, {
+    source,
+    args: ["--only", "R7"],
+    verify: (code, out) => {
+      assert.equal(code, 1, "--only is a partial run");
+      assert.doesNotMatch(out, /R7\.end-user-/, "no automatic identity row");
+      assert.match(out, /^ {2}PASS R7\.closed-set /m);
+      assert.ok(out.includes(`  MANUAL R7.end-user ${R7_END_USER_TEXT}\n`), "the one MANUAL row with its sentence");
+      assert.doesNotMatch(out, /judged in R7|is judged/, "the closed-set sentence judges no end user's id");
+      seen[`${key} human`] = r7HumanRows(out);
+    },
+  });
+  const json = (key, source) => () => round(`1124 ${key} json`, {
+    source,
+    args: ["--only", "R7", "--json"],
+    verify: (code, out, ctx) => {
+      assert.equal(code, 1);
+      assert.doesNotMatch(ctx.stdout, /R7\.end-user-/);
+      seen[`${key} json`] = r7JsonRows(ctx.stdout, `1124 ${key} json`);
+    },
+  });
+  const rounds = [
+    human("reference", PROXY_REF), json("reference", PROXY_REF),
+    human("forwarded", forwarded), json("forwarded", forwarded),
+    human("fixed", fixed), json("fixed", fixed),
+    () => round("1124 T4 one sign-in, complete fast round", {
+      args: ["--json"],
+      timeoutMs: 60000,
+      verify: (code, out, ctx) => {
+        const j = parseJson(ctx.stdout, "1124 T4");
+        assert.equal(j.partial, false, "a complete round");
+        assert.equal(code, j.exit_code);
+        const identity = j.incomplete_reasons.filter((r) => /end.user|second.sign.in|identity/i.test(r));
+        assert.deepEqual(identity, [], `no incomplete reason names an identity row or a second sign-in: ${JSON.stringify(j.incomplete_reasons)}`);
+        const row = j.rules.find((r) => r.rule === "R7").subchecks.find((x) => x.id === "R7.end-user");
+        assert.deepEqual(row && { status: row.status, text: row.text }, { status: "MANUAL", text: R7_END_USER_TEXT });
+        seen["complete json"] = [row];
+      },
+    }),
+    // E-2: the connect probe's own universe, --json, the unmodified tool (its human twin is E-1,
+    // the R9 test's "probe in window"). R7 holds exactly the one MANUAL row; the probe's exit and
+    // its single incomplete reason are as before.
+    async () => {
+      const seq = acquireSeq();
+      try {
+        const p = EXTRA_PORT_BASE + seq;
+        await assertPortFree(p, "pending fixture");
+        const obs = makeObsDir("1124-probe-json", { schedule: [{ case: "R9.connect-timer" }] });
+        await round("1124 E-2 probe json", {
+          source: INSTRUMENTED,
+          relayEnv: () => ({ ...obsEnv(obs.dir, obs.runId), DP_BASE_URL: `http://127.0.0.1:${p}` }),
+          args: ["--expect-pending-connect", String(p), "--json", "--observations", obs.dir, "--relay-build", BUILD],
+          timeoutMs: 30000,
+          verify: (code, out, ctx) => {
+            const j = parseJson(ctx.stdout, "1124 E-2");
+            assert.equal(code, 1, "E-2: the probe still exits 1");
+            assert.equal(j.exit_code, 1);
+            assert.deepEqual(j.incomplete_reasons, ["the run stopped after the connect-deadline probe (--expect-pending-connect)"], "E-2: the probe's one reason, nothing added");
+            assert.equal(j.rules.find((r) => r.rule === "R9").subchecks.find((x) => x.id === "R9.connect-timer").status, "PASS");
+            seen["probe json"] = r7JsonRows(ctx.stdout, "1124 E-2");
+            assert.deepEqual(seen["probe json"], [{ id: "R7.end-user", status: "MANUAL", text: R7_END_USER_TEXT }], "E-2: R7 has exactly the one MANUAL row");
+          },
+        });
+      } finally {
+        releaseSeq(seq);
+      }
+    },
+    // E-3 / E-4: the early stop — the reference relay requires a sign-in, the tool is given none,
+    // the config route answers 401 and the run ends there. The obligation is printed all the same.
+    () => round("1124 E-3 early stop human", {
+      signIn: false,
+      verify: (code, out) => {
+        assert.equal(code, 1, "E-3: the early stop is honestly incomplete");
+        assert.match(out, /^SKIP R3$/m, "E-3: SKIP R3");
+        assert.match(out, /^MANUAL R7$/m, "E-3: the R7 line holds only the MANUAL row");
+        seen["early human"] = r7HumanRows(out);
+        assert.deepEqual(seen["early human"], [{ id: "R7.end-user", status: "MANUAL", text: R7_END_USER_TEXT }], "E-3: one MANUAL R7.end-user line with its sentence");
+        assert.match(out, /^RESULT: .* — INCOMPLETE: R3 could not be checked \(no sign-in given and the relay answers 401\)$/m, "E-3: the one reason");
+      },
+    }),
+    () => round("1124 E-4 early stop json", {
+      signIn: false,
+      args: ["--json"],
+      verify: (code, out, ctx) => {
+        const j = parseJson(ctx.stdout, "1124 E-4");
+        assert.equal(code, 1);
+        assert.equal(j.exit_code, 1);
+        assert.deepEqual(j.incomplete_reasons, ["R3 could not be checked (no sign-in given and the relay answers 401)"], "E-4: the one reason");
+        seen["early json"] = r7JsonRows(ctx.stdout, "1124 E-4");
+        assert.deepEqual(seen["early json"], [{ id: "R7.end-user", status: "MANUAL", text: R7_END_USER_TEXT }], "E-4: R7 has exactly the one MANUAL row");
+      },
+    }),
+  ];
+  await pool(rounds, 4);
+  // T1/T2: the reference's row, the same in both forms.
+  const reference = seen["reference human"];
+  assert.ok(reference && reference.length >= 2, "the reference's R7 rows were read");
+  assert.deepEqual(reference.find((r) => r.id === "R7.end-user"), { id: "R7.end-user", status: "MANUAL", text: R7_END_USER_TEXT });
+  assert.deepEqual(seen["reference json"], reference, "T2: the JSON carries the human page's R7 rows");
+  // T3: neither copy changes a single R7 row, in either form.
+  for (const key of ["forwarded human", "forwarded json", "fixed human", "fixed json"]) {
+    assert.deepEqual(seen[key], reference, `T3 ${key}: the tool does not judge the end user's id`);
+  }
+  // E-5: the row's id, status and text are one in every report — the complete run (T1, T2, T4),
+  // the connect probe (E-2 here; E-1, its human twin, asserts the same constant in the R9 test)
+  // and the early stop (E-3, E-4).
+  const row = reference.find((r) => r.id === "R7.end-user");
+  for (const key of ["reference json", "complete json", "probe json", "early human", "early json"]) {
+    assert.deepEqual(seen[key].find((r) => r.id === "R7.end-user"), row, `E-5 ${key}: the same R7.end-user row`);
+  }
 });
 
 // C2: the matrix — every id a complete run owes, in every configuration that owes it: the
@@ -3862,6 +4001,10 @@ test("R9.connect-timer: the --expect-pending-connect probe measures the ceiling 
         assert.match(out, /^  PASS R9\.connect-timer /m);
         assert.match(out, /stayed pending \d+ ms before the relay abandoned it with 502 proxy\.upstream_unreachable \(expected 100 ± 10\/100, measured from the relay's own monotonic dial_start → released events\)/);
         assert.match(out, /the run stopped after the connect-deadline probe \(--expect-pending-connect\)/);
+        // #1124 E-1: the probe's report carries the end user's obligation too, as R7's only row.
+        assert.match(out, /^MANUAL R7$/m, "E-1: the probe's R7 line holds only the MANUAL row");
+        assert.deepEqual(r7HumanRows(out), [{ id: "R7.end-user", status: "MANUAL", text: R7_END_USER_TEXT }], "E-1: one MANUAL R7.end-user line with its sentence");
+        assert.match(out, /^RESULT: .* — INCOMPLETE: the run stopped after the connect-deadline probe \(--expect-pending-connect\)$/m, "E-1: the probe's one incomplete reason, as before");
       },
     });
     const records = fs.readFileSync(path.join(obs.dir, "records.jsonl"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
@@ -4298,6 +4441,10 @@ if (FULL) {
         assert.equal(j.rules.find((r) => r.rule === "R9").status, "SKIP", "R9.tls passes (both halves: bound handshakes and the driven refusal); the timer subproperty is unverified without the probe");
         assert.equal(j.rules.find((r) => r.rule === "R18").status, "PASS");
         assert.equal(j.rules.find((r) => r.rule === "S5").status, "PASS");
+        // #1124: the end user's id is fixture-owned in the full profile too — one MANUAL row, nothing judged.
+        const r7 = j.rules.find((r) => r.rule === "R7");
+        assert.equal(r7.status, "PASS");
+        assert.deepEqual(r7.subchecks.map((x) => `${x.id} ${x.status}`), ["R7.closed-set PASS", "R7.end-user MANUAL"]);
       },
     });
   });

@@ -8,7 +8,7 @@ import tools.jackson.databind.node.ArrayNode
 import tools.jackson.databind.node.ObjectNode
 
 /**
- * The judge of the checking tool's rounds ([RelayCheckJudge]), fed reports of its own: the shapes of round 2's real
+ * The judge of the checking tool's rounds ([RelayCheckJudge]), fed reports of its own: the shapes of the tool's real
  * reports (`relay-check/round-a-shape.json` and `round-b-shape.json`: the ids and statuses of a run against this relay,
  * R16's text, the incomplete reasons and the exit code), and each with one thing changed.
  */
@@ -77,6 +77,37 @@ class RelayCheckJudgeTest {
         val report = shape("round-b")
         subcheck(report, "R9.connect-timer").put("status", "FAIL")
         assertThat(RelayCheckJudge.roundB(report)).containsExactly("R9.connect-timer FAIL", "R9.connect-timer is FAIL, not PASS")
+    }
+
+    @Test
+    fun `round A refuses a report without the end user's MANUAL row, or with it at another status`() {
+        assertThat(RelayCheckJudge.roundA(shape("round-a"))).isEmpty()
+        val removed = shape("round-a")
+        removeSubcheck(removed, "R7.end-user")
+        assertThat(RelayCheckJudge.roundA(removed)).containsExactly("R7.end-user is missing, not MANUAL")
+        val passed = shape("round-a")
+        subcheck(passed, "R7.end-user").put("status", "PASS")
+        assertThat(RelayCheckJudge.roundA(passed)).containsExactly("R7.end-user is PASS, not MANUAL")
+    }
+
+    @Test
+    fun `round B refuses a report without the end user's MANUAL row, or with it at another status`() {
+        assertThat(RelayCheckJudge.roundB(shape("round-b"))).isEmpty()
+        val removed = shape("round-b")
+        removeSubcheck(removed, "R7.end-user")
+        assertThat(RelayCheckJudge.roundB(removed)).containsExactly("R7.end-user is missing, not MANUAL")
+        val passed = shape("round-b")
+        subcheck(passed, "R7.end-user").put("status", "PASS")
+        assertThat(RelayCheckJudge.roundB(passed)).containsExactly("R7.end-user is PASS, not MANUAL")
+    }
+
+    private fun removeSubcheck(
+        report: JsonNode,
+        id: String,
+    ) {
+        val lists = report.get("rules").values().map { it.get("subchecks") as ArrayNode }
+        val list = lists.single { subs -> subs.values().any { it.get("id").stringValue() == id } }
+        list.remove(list.values().indexOfFirst { it.get("id").stringValue() == id })
     }
 
     private companion object {

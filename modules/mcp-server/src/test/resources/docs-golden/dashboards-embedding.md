@@ -29,10 +29,9 @@ which holds its rules, its algorithm and the checking tool.
 
 ## Who is asking
 
-A value chosen in a browser is a request, never proof. An embedded dashboard shows only data that every person
-allowed to open it may see: the relay decides who may open it, and every viewer behind one key sees the same rows.
-A dashboard whose rows must differ per person is not embedded until the dashboard can take the person's id from
-the host's backend (planned; not available in this version).
+A value chosen in a browser is a request, never proof. The relay decides who may open a dashboard; when the rows
+must differ per person, the relay also sends the person's id as `DP-End-User-Id` and the dashboard's pipelines read
+it as `end_user_id` — the `dashboards-end-user` reference is how to build such a dashboard.
 
 ## Theme and stylesheet
 

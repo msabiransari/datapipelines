@@ -99,6 +99,7 @@ class DashboardsControllerTest {
         every { service.findWorking(workspaceId, ReadLens.Everything, id) } returns working
         every { service.validate(workspaceId, DashboardDocument(NAME, working.body)) } returns
             ArtifactValidation.Valid(DashboardDocument(NAME, working.body))
+        every { service.readsEndUser(workspaceId, DashboardDocument(NAME, working.body)) } returns true
 
         val data = controller.validate(id).data
 
@@ -107,6 +108,8 @@ class DashboardsControllerTest {
             { data["failures"] shouldBe emptyList<Any>() },
             { data["version"] shouldBe 1 },
             { data["body_hash"] shouldBe "hash-v1" },
+            // #1124 D4: a known fact is projected as it is.
+            { data["reads_end_user"] shouldBe true },
         )
     }
 
@@ -118,10 +121,13 @@ class DashboardsControllerTest {
         val failure =
             ValidationFailure(DashboardErrorCodes.SOURCE_NOT_RELEASED, "sources[0].pipeline", "not released", mapOf("status" to "DRAFT"))
         every { service.validate(workspaceId, any()) } returns ArtifactValidation.Invalid(ValidationResult(listOf(failure)))
+        every { service.readsEndUser(workspaceId, any()) } returns null
 
         val data = controller.validate(id).data
 
         data["valid"] shouldBe false
+        // #1124 D4: an unknown fact (a pin that does not resolve) is omitted, never guessed false.
+        data.containsKey("reads_end_user") shouldBe false
         data["failures"] shouldBe
             listOf(
                 mapOf(

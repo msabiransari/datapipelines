@@ -40,7 +40,8 @@ The full text, with the reasons, the stack and hop tables and a real run, is `/d
 
 **The request to Datapipelines.**
 - R7: exactly these headers: `DP-API-Key`; `Accept` and, on a POST, `Content-Type` as the browser sent them;
-  `Accept-Encoding: identity`; `DP-Correlation-Id` (a fresh v4 UUID, or the host's request id when it is one).
+  `Accept-Encoding: identity`; `DP-Correlation-Id` (a fresh v4 UUID, or the host's request id when it is one);
+  `DP-End-User-Id` whenever a person is signed in, built only from the relay's own sign-in record, never the request.
   Nothing else travels: no `Cookie`, `Authorization`, anti-forgery header, `Origin`, `Referer`, forwarding
   header, `Last-Event-ID`, or `DP-` header from the browser.
 - R8: a POST body passes byte for byte, never parsed; above 262,144 bytes → 413 `proxy.body_too_large` before any
@@ -109,10 +110,9 @@ The full text, with the reasons, the stack and hop tables and a real run, is `/d
 ## The standing rule: who is asking
 
 A value chosen in a browser is a request, never proof. When rows depend on the person, the query checks the
-request against a value the host's backend sets, and returns no rows otherwise. A dashboard cannot receive such a
-value from the relay in this version, so an embedded dashboard shows only data that every person allowed to open
-it may see. A dashboard whose rows must differ per person is not embedded until the dashboard can take the
-person's id from the host's backend (planned; not available in this version).
+request against a value the host's backend sets, and returns no rows otherwise. That value is `DP-End-User-Id`: the
+relay sets it from its own sign-in record (`endUserIdFor(caller)` beside the sign-in check), and R7 keeps a browser
+from setting it. How a dashboard and its pipelines use it is the `dashboards-end-user` reference.
 
 ## Errors
 
@@ -135,6 +135,7 @@ cookie sign-in and POST: anti-forgery check refuses -> the framework's answer, n
 stream route: check the limit and take a place in one step; full -> 503 proxy.busy, Retry-After (R19)
 POST: read at most 262,145 bytes; more than 262,144 -> 413 proxy.body_too_large (R8)
 headers = key header, Accept, Content-Type on POST, Accept-Encoding identity, new correlation id (R6, R7)
+      a person signed in: DP-End-User-Id = endUserIdFor(person), from the sign-in only, never the request (R7)
 not the stream: whole-answer clock, 60 s from here, the start of the upstream request, the dial included (R10)
       it ends: before the relay's headers -> 504 proxy.upstream_timeout; after them -> cut (R10, R17)
 connect with certificate check within 5 s; fail -> 502 proxy.upstream_unreachable (R9)
@@ -166,12 +167,19 @@ turn. Wait for I/O outside that step.
 ## Build it in ten steps
 
 Each step ends with an automated test that fails when the step is wrong. The refusals and access decisions (R2,
-R3, R4, R5, R8's 413, S2's refusals) are proven by the host's own tests on its own fixture; the checking tool
-reports transport outcomes and prints those as `MANUAL`.
+R3, R4, R5, R8's 413, S2's refusals) and the end user's id are proven by the host's own tests on its own fixture;
+the checking tool reports transport outcomes and prints those as `MANUAL`.
 
 1. The four routes and the 404 (R1, R2).
 2. Sign-in and the allow decision: 401 and 404 with nothing upstream (R3, R4, R5).
-3. The upstream request with its exact headers; a test upstream asserts the set (R7).
+3. The upstream request with its exact headers; a test upstream asserts the set (R7). And the end user's id, with
+   two people whose expected ids the test knows:
+   - each calls all four routes: every upstream request carries exactly its own person's expected id;
+   - their calls interleaved, one person's stream still open while the other calls: never the other's id;
+   - every such request also carries a browser `DP-End-User-Id` header and `end_user_id` in the body: upstream
+     still gets the expected id, and the browser's value is in no upstream header;
+   - nobody signed in while sign-in is required, the browser sending the header: 401 `proxy.unauthenticated`, nothing
+     upstream.
 4. The three plain routes end to end: statuses, the three passed and three set headers, the body bytes (R8, R11 to
    R13, R20).
 5. The stream, unbuffered, through the real middleware stack: each frame within 150 ms (R14, R15).
@@ -196,3 +204,8 @@ deployment the host owns, behind its real hops, wired to the stand-in with the f
 on a relay that holds a real key; it is partial and exits 1, and its `H3` line stays `MANUAL`. A worked relay in
 Kotlin on Spring WebFlux is `examples/dashboard-relay-spring/`: its own tests hold the `MANUAL` refusals, and its
 build runs this tool's full profile and its connect-limit probe against it.
+
+The tool sends no end user's id and does not check where `DP-End-User-Id` comes from: it prints `MANUAL R7.end-user`,
+which step 3's identity tests answer. The worked ones are the Node example's
+`modules/web/src/test/js/dashboard-proxy.test.mjs` and the Spring example's
+`examples/dashboard-relay-spring/src/test/kotlin/com/example/dashboardrelay/EndUserIdentityTest.kt`.
