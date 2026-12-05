@@ -106,6 +106,22 @@ class PipelineErrorCodesSpecDriftTest {
         twoSegment shouldBe KNOWN_TWO_SEGMENT_CODES
     }
 
+    /**
+     * #1158 case 6: the catalogue row of `pipeline.validation.name_invalid` names every `details.reason` the code raises —
+     * the grammar's two and the name-change refusal's `immutable` — each between backticks, in THAT row (not anywhere in
+     * the document: the sibling families' rows carry `immutable` too).
+     */
+    @Test
+    fun `the name_invalid row lists every reason the code raises`() {
+        val code = PipelineErrorCodes.Validation.NAME_INVALID
+        val rows = Fixtures.repoFile(SPEC_PATH).readLines().filter { TABLE_CODE.find(it)?.groupValues?.get(1) == code }
+        withClue("rows of $SPEC_PATH whose first cell is `$code`") { rows.size shouldBe 1 }
+        val missing =
+            listOf(PipelineNameGrammar.REASON_FOLDER_REQUIRED, PipelineNameGrammar.REASON_GRAMMAR, PipelineNameGrammar.REASON_IMMUTABLE)
+                .filterNot { "`$it`" in rows.single() }
+        withClue("reasons `$code` raises that its catalogue row does not name") { missing.shouldBeEmpty() }
+    }
+
     private companion object {
         const val SPEC_PATH = "docs/pipeline-contract.md"
         const val CATALOG_START = "## 12. Validation Rules"

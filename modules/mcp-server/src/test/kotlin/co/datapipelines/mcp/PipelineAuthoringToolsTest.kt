@@ -303,4 +303,30 @@ class PipelineAuthoringToolsTest {
             }
         error.code shouldBe PipelineErrorCodes.Execution.NOT_FOUND
     }
+    @Test
+    fun `1158 case 5b - pipelines_update with a body that names another name is refused as immutable by the real draft write`() {
+        // The REAL draft service (McpFixtures' default), not this class's mocked one: a stubbed refusal would prove the
+        // envelope and not the rule.
+        val realDrafts = PipelinesUpdateTool(McpFixtures.pipelineService(pipelines, validator, guard))
+        every { validator.validateOrThrow(any(), any(), allowDraftPipelineReferences = true) } answers { firstArg() }
+        every { pipelines.findById(any(), McpFixtures.PIPELINE_ID) } returns McpFixtures.pipelineRecord(name = "test/stored_name")
+
+        val thrown =
+            shouldThrow<PipelineValidationException> {
+                realDrafts.call(
+                    McpArguments(args.rawMap() + mapOf("id" to McpFixtures.PIPELINE_ID.toString(), "expected_hash" to "hash-v1")),
+                    ctx,
+                )
+            }
+        val payload = McpErrorPayload.of(thrown)
+
+        payload.code shouldBe PipelineErrorCodes.Validation.NAME_INVALID
+        payload.details.keys shouldBe setOf("failures")
+        @Suppress("UNCHECKED_CAST")
+        val failures = payload.details["failures"] as List<Map<String, Any?>>
+        failures.size shouldBe 1
+        failures.single()["code"] shouldBe PipelineErrorCodes.Validation.NAME_INVALID
+        failures.single()["path"] shouldBe "name"
+        failures.single()["details"] shouldBe mapOf("value" to "monthly_revenue", "reason" to "immutable")
+    }
 }

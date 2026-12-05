@@ -1377,10 +1377,11 @@ class PipelineRepositoryIntegrationTest {
         second.version.version shouldBe 2
         countRows("pipeline_versions") shouldBe 3 // v1 + one draft… + the other pipeline's v1
 
-        // §3.5: a draft rename onto a taken name fails AT WRITE TIME, not at release.
+        // #1158 case 2: a body naming a name ANOTHER pipeline holds is the same name-change refusal as any other name —
+        // never `duplicate_name`: a pipeline is never renamed, so which pipeline holds the asked name does not matter.
         val renamed = v1.copy(name = "other_name")
         val thrown =
-            shouldThrow<DatapipelinesException> {
+            shouldThrow<PipelineValidationException> {
                 service.write(
                     WORKSPACE_ID,
                     record.id,
@@ -1391,7 +1392,7 @@ class PipelineRepositoryIntegrationTest {
                     WriteSurface.SESSION,
                 )
             }
-        thrown.code shouldBe PipelineErrorCodes.Validation.DUPLICATE_NAME
+        thrown.result.failures shouldContainExactly listOf(draftWriteRenameFailure(stored = v1.name, asked = "other_name"))
 
         // A stale base is a 409 carrying the current draft's state (§4.2).
         val stale =
@@ -1408,6 +1409,71 @@ class PipelineRepositoryIntegrationTest {
                 service.write(WORKSPACE_ID, UUID.randomUUID(), v1, serializer.write(v1), v1Detail.bodyHash, owner, WriteSurface.SESSION)
             }
         notFound.code shouldBe PipelineErrorCodes.Execution.NOT_FOUND
+    }
+
+    /** The draft write's name-change refusal (#1158, F1) for [stored] and [asked], as the one failure it carries. */
+    private fun draftWriteRenameFailure(
+        stored: String,
+        asked: String,
+    ) = ValidationFailure(
+        code = PipelineErrorCodes.Validation.NAME_INVALID,
+        path = "name",
+        message = "A pipeline is never renamed: this one is '$stored', the document names '$asked'.",
+        details = mapOf("value" to asked, "reason" to PipelineNameGrammar.REASON_IMMUTABLE),
+    )
+
+    /** What a refused write must leave as it was: the registry row, the draft and every version row. */
+    private fun pipelineState(id: UUID) =
+        Triple(repository.findById(WORKSPACE_ID, id), repository.findDraftDetail(WORKSPACE_ID, id), repository.listVersions(WORKSPACE_ID, id))
+
+    @Test
+    fun `1158 case 1 - a draft write naming a free other name is refused as immutable, before the hash, and nothing moves`() {
+        val service = PipelineDraftService(repository, AuthoringGuard(true))
+        val (record, v1, v1Detail) = createdPipeline()
+        val draft = v1.copy(description = "a draft before the rename attempt")
+        val written = service.write(WORKSPACE_ID, record.id, draft, serializer.write(draft), v1Detail.bodyHash, owner, WriteSurface.SESSION)
+        val before = pipelineState(record.id)
+        val renamed = v1.copy(name = "test/free_other_name")
+
+        val fresh =
+            shouldThrow<PipelineValidationException> {
+                service.write(
+                    WORKSPACE_ID,
+                    record.id,
+                    renamed,
+                    serializer.write(renamed),
+                    written.version.bodyHash,
+                    owner,
+                    WriteSurface.SESSION,
+                )
+            }
+        // The name is judged before the hash, as the parameter set's write judges it: a stale base gets the same answer.
+        val stale =
+            shouldThrow<PipelineValidationException> {
+                service.write(WORKSPACE_ID, record.id, renamed, serializer.write(renamed), "not-the-hash", owner, WriteSurface.SESSION)
+            }
+
+        val expected = draftWriteRenameFailure(stored = v1.name, asked = "test/free_other_name")
+        fresh.result.failures shouldContainExactly listOf(expected)
+        stale.result.failures shouldContainExactly listOf(expected)
+        fresh.code shouldBe PipelineErrorCodes.Validation.NAME_INVALID
+        pipelineState(record.id) shouldBe before
+    }
+
+    @Test
+    fun `1158 case 3 - a draft write with the stored name and another display name and description is accepted`() {
+        val service = PipelineDraftService(repository, AuthoringGuard(true))
+        val (record, v1, v1Detail) = createdPipeline()
+        val edited = v1.copy(displayName = "Another display name", description = "Another description")
+
+        val written = service.write(WORKSPACE_ID, record.id, edited, serializer.write(edited), v1Detail.bodyHash, owner, WriteSurface.SESSION)
+
+        written.version.status shouldBe PipelineVersionStatus.DRAFT
+        val stored = checkNotNull(repository.findVersionBody(WORKSPACE_ID, record.id, written.version.version))
+        val body = ObjectMapper().readTree(stored)
+        body["name"].asText() shouldBe v1.name
+        body["display_name"].asText() shouldBe "Another display name"
+        body["description"].asText() shouldBe "Another description"
     }
 
     @Test
