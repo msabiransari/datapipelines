@@ -321,6 +321,7 @@ waived-for-cost co.datapipelines.web.incoming.IncomingParityIntegrationTest  sta
 waived-for-cost co.datapipelines.web.measure.PersistenceMeasurement  starts a container or context: GenericContainer, PostgreSQLContainer
 waived-for-cost co.datapipelines.web.pipelines.ChildVersionProbeIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.web.pipelines.PromotableViewsStatementCountTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.web.pipelines.PromotionLakeGatherMeasurementTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.web.pipelines.RepositoryPipelineResolverTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.web.pipelines.TemplateVersionProbeIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.web.release.DatasourceWriterGuardIntegrationTest  starts a container or context: PostgreSQLContainer

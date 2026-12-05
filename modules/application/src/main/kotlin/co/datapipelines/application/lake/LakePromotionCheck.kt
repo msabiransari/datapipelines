@@ -91,24 +91,26 @@ class LakePromotionCheck(
                 // One pass in the index's order, so absent and unresolved rows share that one order.
                 index.references(entry.version).mapNotNull { reference ->
                     val resolved = reference.resolved
+                    // #1163's duplicate rule comes first, as before: a later row of an identity already kept is not asked.
+                    if (resolved != null && !firstOfItsTable(kept, reference, resolved)) return@mapNotNull null
+                    // #792: the decision is the one the lake question makes too (lakePositionVerdict).
+                    val verdict =
+                        lakePositionVerdict(resolved, reference.writtenCatalog, reference.writtenSchema) {
+                            availability.stateOf(reference.datasourceName, it)
+                        }
                     when {
-                        resolved != null -> {
-                            if (!firstOfItsTable(kept, reference, resolved)) {
-                                null
-                            } else {
-                                val state = availability.stateOf(reference.datasourceName, resolved)
-                                if (state.available) null else row(entry, reference, resolved.dotted, state.wire, routes)
-                            }
+                        !verdict.refused -> {
+                            null
                         }
 
-                        reference.writtenCatalog == null && reference.writtenSchema == null -> {
-                            val key =
-                                reference.site to Triple(reference.datasourceName, STATE_UNRESOLVED, reference.writtenTable.lowercase())
-                            if (seen.add(key)) row(entry, reference, reference.writtenTable, STATE_UNRESOLVED, routes) else null
+                        resolved != null -> {
+                            row(entry, reference, resolved.dotted, verdict.wire, routes)
                         }
 
                         else -> {
-                            null
+                            val key =
+                                reference.site to Triple(reference.datasourceName, STATE_UNRESOLVED, reference.writtenTable.lowercase())
+                            if (seen.add(key)) row(entry, reference, reference.writtenTable, verdict.wire, routes) else null
                         }
                     }
                 }

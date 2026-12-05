@@ -1,9 +1,9 @@
 # Datasources Specification
 
-**Status:** v2.82 (frozen contract — additive-only changes after this point)
+**Status:** v2.83 (frozen contract — additive-only changes after this point)
 **Owner:** datapipelines.co core
 **Depends on:** [Type System spec](type-system.md) · [Enums](enums.md) · [Configuration](configuration.md) · [Metadata DB](metadata-db.md) · [Pipeline Contract](pipeline-contract.md)
-**Last updated:** 2026-12-02
+**Last updated:** 2026-12-04
 
 ---
 
@@ -1615,7 +1615,11 @@ On boot, a backfill scans each released version that has no row, or a row from a
   schema, and leaves those to the runtime gate `datasource.lake.table_unavailable` (§8C.2). A
   promotion SENDER reads its own rows of the versions a batch carries and sends their resolved
   identities (`lake_references`); the receiver compares them with its own rows and reports a
-  position resolved to a different table (`lake_warnings`), without refusing. The by-table lookup (datasource, namespace,
+  position resolved to a different table (`lake_warnings`), without refusing. Since #792 the
+  SENDER also reads its rows of every planned release before the first push and asks the target
+  about each name as written (rest-api §18.3); the target answers from its own registry, with the
+  same resolver and decision as its per-step check, and a name it cannot serve refuses the press
+  before anything is sent. The by-table lookup (datasource, namespace,
   table) is the read dp-lake's table lifecycle uses next.
 
 ### 8C.10 The managed lake datasource
@@ -1877,6 +1881,7 @@ fixture) get their Testcontainers twin.
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-04 | v2.83 | #792 the lake question inside Promote | §8C.9 "Who reads it": the sender reads its rows of every planned release before the first push and asks the target about each name as written (rest-api §18.3); a name the target cannot serve refuses the press before anything is sent. |
 | 2026-12-01 | v2.82 | #791 promotion lake check | §8C.9 "Who reads it": the receiver also refuses an unresolvable bare name (`unresolved`); the sender reads the index for `lake_references`, and the receiver reports a different resolution as `lake_warnings`. |
 | 2026-11-21 | v2.81 | 1036 r2 (#1036) | §15.1 `LocalWriteQualification.kt` row: the matrix also carries the declared key type an insert row was measured with, so an insert is admitted per key type (PostgreSQL `INTEGER`, `BIGINTEGER`, `STRING`) and an unmeasured type is refused before any business statement. Additive. |
 | 2026-11-21 | v2.80 | 1036 (#1036) | §15.1 gains the `LocalWriteQualification.kt` row: the per-engine qualification matrix of the single-database transaction, read at run admission. The `LocalWritePlanner.kt` row now says `ELIGIBLE_DIALECTS` derives from it and that admission refuses unqualified targets and operations. The `DmlInsertQualification.kt` row records #1036's MySQL/SQL Server measurement (refused, #1086) and the missing Oracle environment (#1085). Additive. |

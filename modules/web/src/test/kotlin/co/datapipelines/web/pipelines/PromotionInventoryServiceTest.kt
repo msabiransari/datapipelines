@@ -139,6 +139,29 @@ class PromotionInventoryServiceTest {
         inventory.datasources shouldBe listOf("pg1", "pg2")
     }
 
+    /**
+     * #792 §A.1 — the real service's output for the frozen fixture: its members are exactly the base's
+     * (`inventory-before-792.json`'s top-level keys) and `lake_table_states`, whose value is the JSON boolean `true`.
+     */
+    @Test
+    fun `the answer's members are the base's and lake_table_states, which is true`() {
+        val mapper =
+            co.datapipelines.pipeline.PipelineJson
+                .objectMapper()
+        val base =
+            mapper
+                .readTree(InventoryBefore792.frozenFile())
+                .fieldNames()
+                .asSequence()
+                .toSet()
+
+        val current = mapper.readTree(InventoryBefore792.bytes())
+
+        current.fieldNames().asSequence().toSet() shouldBe base + "lake_table_states"
+        current["lake_table_states"].isBoolean shouldBe true
+        current["lake_table_states"].booleanValue() shouldBe true
+    }
+
     @Test
     fun `the answer carries promotion_steps 2 and the six stored-release lists, each written when empty`() {
         every { workspaces.findByName("acme") } returns workspace()

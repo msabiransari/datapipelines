@@ -355,6 +355,8 @@ class PromotionConfiguration {
         payloads: PromotionStepPayloads,
         // #791 §B — the sender's own lake resolutions ride every step (`lake_references`); always wired here.
         lakeReferences: co.datapipelines.web.pipelines.PromotionLakeReferences,
+        // #792 §C — the lake question asked once per press, after planning and before the first push; always wired here.
+        lakeTablesQuestion: co.datapipelines.web.pipelines.PromotionLakeTablesQuestion,
     ): PromotionService =
         PromotionService(
             client = client,
@@ -364,6 +366,7 @@ class PromotionConfiguration {
             sourceReads = sourceReads,
             payloads = payloads,
             lakeReferences = lakeReferences,
+            lakeTablesQuestion = lakeTablesQuestion,
         )
 
     /**
@@ -376,6 +379,30 @@ class PromotionConfiguration {
     ): co.datapipelines.web.pipelines.PromotionLakeReferences =
         co.datapipelines.web.pipelines
             .PromotionLakeReferences(index)
+
+    /**
+     * #792 §C — the SENDER's lake question: this server's index rows of the planned versions, asked of the configured
+     * target through the one client (`POST /api/v1/promotion/lake-table-states`).
+     */
+    @Bean
+    fun promotionLakeTablesQuestion(
+        index: co.datapipelines.application.lake.LakeReferenceIndexRepository,
+        client: PromotionTargetClient,
+    ): co.datapipelines.web.pipelines.PromotionLakeTablesQuestion =
+        co.datapipelines.web.pipelines
+            .PromotionLakeTablesQuestion(index, client)
+
+    /**
+     * #792 §B — the RECEIVER's answer to the lake question (rest-api §18.3): the inventory's workspace lookup, then the
+     * application's [co.datapipelines.application.lake.LakeNameStates].
+     */
+    @Bean
+    fun promotionLakeTableStatesService(
+        inventory: PromotionInventoryService,
+        states: co.datapipelines.application.lake.LakeNameStates,
+    ): co.datapipelines.web.pipelines.PromotionLakeTableStatesService =
+        co.datapipelines.web.pipelines
+            .PromotionLakeTableStatesService(inventory, states)
 
     /** The deployment LABEL, carried as data (never branched on) — see the class KDoc. */
     private fun deploymentName(environment: Environment): String =

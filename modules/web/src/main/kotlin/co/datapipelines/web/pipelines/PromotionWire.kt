@@ -9,7 +9,7 @@ import com.fasterxml.jackson.annotation.Nulls
 import com.fasterxml.jackson.databind.JsonNode
 
 /**
- * The promotion pair's wire shapes (rest-api.md §18, versioning §10).
+ * The promotion route family's wire shapes (rest-api.md §18, versioning §10).
  *
  * One file, because the SENDER writes exactly what the RECEIVER reads and a shape defined
  * twice drifts. Both halves live in this deployment's own jar — a sender and a receiver are
@@ -87,7 +87,19 @@ object PromotionWire {
          */
         @field:JsonProperty("stored_releases") @get:JsonProperty("stored_releases") @param:JsonProperty("stored_releases")
         val storedReleases: StoredReleases? = null,
+        /**
+         * #792 (promotion-tree-walk R4.5) — `true` from a receiver that answers the lake question
+         * (`POST /api/v1/promotion/lake-table-states`, rest-api §18.3); a server of this version always writes it. Absent,
+         * `null` or `false` is a target that cannot answer, and a sender does not ask it. A boolean, never a level: if the
+         * question's cap ever changes, that is a NEW member.
+         */
+        @field:JsonProperty("lake_table_states") @get:JsonProperty("lake_table_states") @param:JsonProperty("lake_table_states")
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        val lakeTableStates: Boolean? = null,
     ) {
+        /** #792 — whether this target said it answers the lake question; anything but JSON `true` says it cannot. */
+        fun canAnswerLakeTableStates(): Boolean = lakeTableStates == true
+
         /** Pipelines by name; a pipeline the target does not have counts as version 0 (§10.2). */
         fun pipelineByName(): Map<String, Entry> = pipelines.associateBy { it.name }
 
@@ -528,4 +540,70 @@ object PromotionWire {
 
     /** level 2 (R4.1) — the lowest level a target must report to be sent an API step. */
     const val API_PROMOTION_STEPS = 2
+
+    /**
+     * #792 (rest-api §18.3) — the lake question: which of these written lake table names can the target serve for
+     * [workspace] (its NAME; the route trims it)? 0 to [MAX_ROWS] rows. A cross-version wire: unknown members are ignored,
+     * every declared member is strict. An element is declared nullable so a `null` row reaches the route's own refusal
+     * by path, whatever the binder admits.
+     */
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    data class LakeTableStatesRequest(
+        @field:JsonProperty("workspace") @get:JsonProperty("workspace") @param:JsonProperty("workspace")
+        val workspace: String,
+        @field:JsonProperty("rows") @get:JsonProperty("rows") @param:JsonProperty("rows")
+        val rows: List<LakeTableStatesRow?>,
+    ) {
+        companion object {
+            /** The most rows one request carries: the route refuses more, the sender asks in batches of this many. */
+            const val MAX_ROWS = 500
+        }
+    }
+
+    /**
+     * #792 — one asked position: the datasource NAME and the table as written. A sender writes [written] with its three
+     * members, a null as JSON `null`; a receiver reads an omitted `catalog` or `schema` as `null`. Strings are never
+     * checked for content: they are only compared.
+     */
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    data class LakeTableStatesRow(
+        @field:JsonProperty("datasource") @get:JsonProperty("datasource") @param:JsonProperty("datasource")
+        val datasource: String,
+        @field:JsonProperty("written") @get:JsonProperty("written") @param:JsonProperty("written")
+        val written: LakeWrittenName,
+    )
+
+    /** #792 — the answer's `data`: one row per asked row, in the order asked (a row asked twice is answered twice). */
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    data class LakeTableStatesAnswer(
+        @field:JsonProperty("rows") @get:JsonProperty("rows") @param:JsonProperty("rows")
+        val rows: List<LakeTableStatesAnswerRow>,
+    )
+
+    /**
+     * #792 — one answered position: the asked [datasource] and [written] (always its three members), the [state] word
+     * (`available`, `absent`, `unresolved`, `not_checked`) and, where the state says so, the identity the target looked
+     * for ([resolved]: present for `available` and for an `absent` name the target resolved; omitted otherwise, never
+     * written as `null`). The asker matches a row by `datasource` and the three written members, never by position.
+     */
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    data class LakeTableStatesAnswerRow(
+        @field:JsonProperty("datasource") @get:JsonProperty("datasource") @param:JsonProperty("datasource")
+        val datasource: String,
+        @field:JsonProperty("written") @get:JsonProperty("written") @param:JsonProperty("written")
+        val written: LakeWrittenName,
+        @field:JsonProperty("state") @get:JsonProperty("state") @param:JsonProperty("state")
+        val state: String,
+        @field:JsonProperty("resolved") @get:JsonProperty("resolved") @param:JsonProperty("resolved")
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        val resolved: LakeIdentity? = null,
+    )
+
+    /** #792 — the four state words of an answer row. A reader keeps a row with a word it does not know, to no effect. */
+    object LakeTableStateWord {
+        const val AVAILABLE = "available"
+        const val ABSENT = "absent"
+        const val UNRESOLVED = "unresolved"
+        const val NOT_CHECKED = "not_checked"
+    }
 }

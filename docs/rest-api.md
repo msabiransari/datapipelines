@@ -1,6 +1,6 @@
 # REST API + SSE Specification
 
-**Status:** v2.140 (frozen contract — additive-only changes after this point; see the 2026-09-20, 2026-09-24, 2026-09-26 (v2.36, v2.37), 2026-11-11 (v2.112, v2.116), 2026-11-12 (v2.120), 2026-11-15 (v2.122, v2.123) and 2026-12-02 (v2.137, v2.138, v2.139) rows for the deliberate breaks)
+**Status:** v2.141 (frozen contract — additive-only changes after this point; see the 2026-09-20, 2026-09-24, 2026-09-26 (v2.36, v2.37), 2026-11-11 (v2.112, v2.116), 2026-11-12 (v2.120), 2026-11-15 (v2.122, v2.123) and 2026-12-02 (v2.137, v2.138, v2.139) rows for the deliberate breaks)
 **Owner:** datapipelines.co core
 **Depends on:** [Type System spec](type-system.md), [Pipeline Contract spec](pipeline-contract.md), [Auth spec](auth.md)
 **Last updated:** 2026-12-04
@@ -138,7 +138,7 @@ After a declared-length refusal, the filter flushes the 413 and drains up to the
 
 A body **within** the cap that cannot be read — not JSON, or nested past §13.21's stated depth of 100 — is the route family's malformed-body `400` with `details.reason: malformed_json` on EVERY route, including the ones that take their body as text and parse it themselves (#291): the templates routes (create, update, the lifecycle verbs, render, evaluate, import), pipelines create, update, import and the release plan body (#517), execute, and the parameter-set routes (create, update, evaluate, import — #323; the family's code is `parameter.validation.body_invalid`). Until #291 a malformed body on templates create/update/import and pipelines create/update/import reached the `500` backstop, and those routes parsed under Jackson's inherited depth of 1000; the parameter-set routes did the same until #323.
 
-**Scalar shapes (#333).** A body that reads but carries a JSON value of the wrong SHAPE — a number or boolean where the contract declares a string, a string or float where it declares an integer — is refused with the path and the expected shape, never bound as text and never echoing the value (`"name": 12` is no longer the key named "12"). The answer is each family's own: `pipeline.validation.schema_version_unsupported` with `details.reason: "wrong_type"` on a pipeline body, `template.contract_invalid` with `details.rule: "wrong_type"` on a template body or a script block (including the `input` of `…/evaluate`), and `pipeline.execution.invalid_parameter_type` with `details.reason` `wrong_type` / `unknown_key` / `missing` and `details.path` on the five routes that bind a typed request body (`POST /auth/api-keys` §16.1, `POST /endpoints` and `POST /endpoints/bindings` §19.5, `POST /promotion/push` §18.2, `POST /dashboards/bindings` §23.2). Every echoed path or key is clipped to 160 characters. The status stays `400`; see [Pipeline Contract §13.21](pipeline-contract.md#1321-request-limits).
+**Scalar shapes (#333).** A body that reads but carries a JSON value of the wrong SHAPE — a number or boolean where the contract declares a string, a string or float where it declares an integer — is refused with the path and the expected shape, never bound as text and never echoing the value (`"name": 12` is no longer the key named "12"). The answer is each family's own: `pipeline.validation.schema_version_unsupported` with `details.reason: "wrong_type"` on a pipeline body, `template.contract_invalid` with `details.rule: "wrong_type"` on a template body or a script block (including the `input` of `…/evaluate`), and `pipeline.execution.invalid_parameter_type` with `details.reason` `wrong_type` / `unknown_key` / `missing` and `details.path` on the six routes that bind a typed request body (`POST /auth/api-keys` §16.1, `POST /endpoints` and `POST /endpoints/bindings` §19.5, `POST /promotion/push` §18.2, `POST /promotion/lake-table-states` §18.3, `POST /dashboards/bindings` §23.2). Every echoed path or key is clipped to 160 characters. The status stays `400`; see [Pipeline Contract §13.21](pipeline-contract.md#1321-request-limits).
 
 ### 4.3 Pagination envelope
 
@@ -2100,9 +2100,9 @@ The member's SESSION is untouched — revoking a key is not deactivation — and
 
 ## 18. Promotion Endpoints (receiver)
 
-The RECEIVER half of promotion ([Versioning §10](versioning.md#10-promotion-ui-driven-separate-use-case)). Two endpoints, and they are the only routes under `/api/v1/promotion/`.
+The RECEIVER half of promotion ([Versioning §10](versioning.md#10-promotion-ui-driven-separate-use-case)). Three endpoints — the inventory (§18.1), the push (§18.2) and the lake question (§18.3) — and they are the only routes under `/api/v1/promotion/`.
 
-**Authentication is different here, and deliberately narrower.** These routes are gated by the server key of §10.6, presented as `DP-Promotion-Key`. The header is read on this prefix and no other, so the credential authenticates nothing anywhere else and grants no read access outside this pair. The converse also holds: an ordinary API key or a session cookie does **not** open these routes — promotion is a deployment-to-deployment channel, not a privileged human one.
+**Authentication is different here, and deliberately narrower.** These routes are gated by the server key of §10.6, presented as `DP-Promotion-Key`. The header is read on this prefix and no other, so the credential authenticates nothing anywhere else and grants no read access outside these three routes. The converse also holds: an ordinary API key or a session cookie does **not** open these routes — promotion is a deployment-to-deployment channel, not a privileged human one.
 
 **How the receiver mints one (091; the page moved in 179).** On the receiver, a super admin opens the API keys page (`/api-keys`), creates a key of kind **`server`** (the `promotion_receiver` role, no bindings — the form hides bindings for this kind) and copies the plaintext, which is shown once. That value goes into the SENDER's `datapipelines.deployment.promotion.target.server-key`. Equivalently over REST, on the receiver:
 
@@ -2115,7 +2115,7 @@ Rotation is then a receiver-side act with no restart on either side: mint a seco
 
 **Fail closed.** A receiver with no configured value AND no live `server` key refuses every request here. Every refusal on this prefix — missing header, malformed header, wrong key, a key of the wrong KIND, a revoked or expired key, and "nothing configured on this deployment" — is the same `401 auth.promotion.key_invalid` with the same body, so a caller can tell none of them apart.
 
-There is **no MCP twin** for either endpoint and no schedule that calls them ([Versioning §10.1](versioning.md#101-policy) D8: promotion is a human action).
+There is **no MCP twin** for any of the three endpoints and no schedule that calls them ([Versioning §10.1](versioning.md#101-policy) D8: promotion is a human action).
 
 ### 18.1 Promotion inventory
 
@@ -2195,6 +2195,8 @@ The level-1 members, beside the ones above (shortened ids and placeholder hashes
 ```
 
 `acme/a` serves release 2 and stores up to 5, so T is 5; `acme/b`'s pointer names a draft, so it serves nothing, and T is still 3. An object with no RELEASED version is in no list. At level 2 the same answer adds `"endpoints": [ { "path": "/acme/v1/orders", "method": "GET", "newest_version": 2, "newest_hash": "h-o2", "pointer": "release", "current_version": 1 } ]` to `stored_releases`: the route stores 2 and serves 1, so T is 2. A sender reading `promotion_steps` 1 or more treats a missing `stored_releases`, or a missing one of the arrays its level names, as an answer it cannot decode — a missing list is never read as an empty one.
+
+**`lake_table_states` (#792).** One more member, always written by this receiver: the JSON boolean `true`, meaning this deployment answers the lake question of §18.3. A sender that finds it absent, `null` or `false` is talking to a target that cannot answer and does not ask (its press goes on, and the push's own check of §18.2 still decides). It is a boolean, not a level: if the row cap of §18.3 ever changes, that is a new member, and this one never changes meaning.
 
 **The sender caches this answer (178).** The promoter lens evaluates §10.2 on every read a promoter makes, so the sender reads this endpoint through a per-workspace cache (`datapipelines.deployment.promotion.inventory-cache-ttl-seconds`, default 60 s — [Configuration §3.19](configuration.md#319-deployment)); an unreachable answer is remembered for the same window, a successful push invalidates the entry, and the push path itself always reads fresh (§10.3).
 
@@ -2364,7 +2366,107 @@ A warning row of `lake_warnings`, when the comparison found one: `{ "family": "p
 | `parameter.version.conflict` | 409 | A pushed set's landing refused: the id held by another workspace (`details.reason = id_taken`), a hash mismatch, or a taken version number |
 | `pipeline.release.busy` | 409 | The workspace writer guard's wait ran out; nothing of the step was written |
 
-The step rolls back whole on any of the above; the steps saved before it stay. The sender's own refusals — `pipeline.promotion.steps_unsupported` for a target that reports no `promotion_steps`, `.not_released`, `.not_newer`, `.plan_limit_exceeded`, `.cannot_be_ordered`, `.name_held`, `.pin_name_unknown`, `.missing_datasources` and `.target_is_authoring` — happen before the first push and never reach this endpoint.
+The step rolls back whole on any of the above; the steps saved before it stay. The sender's own refusals — `pipeline.promotion.steps_unsupported` for a target that reports no `promotion_steps`, `.not_released`, `.not_newer`, `.plan_limit_exceeded`, `.cannot_be_ordered`, `.name_held`, `.pin_name_unknown`, `.missing_datasources` and `.target_is_authoring` — happen before the first push and never reach this endpoint. So, since #792, does a `pipeline.promotion.lake_table_unavailable` the SENDER raises from the answer of §18.3 — with the offenders envelope (`total`, `listed`, `offenders`) and not this endpoint's `details.unavailable`; the row above is this endpoint's own end of the same guard, and it stays the authority for what a step saves.
+
+### 18.3 Promotion lake question
+
+```
+POST /promotion/lake-table-states
+```
+
+What this deployment can serve of a list of lake table names, as written in a pipeline's or a parameter set's SQL (#792). The sender asks it inside Promote, after planning and before the first push, about every lake table name its plan reads ([Versioning §10.5](versioning.md#105-datasource-pre-validation)); a name the target cannot serve refuses the whole press before anything is sent. It reads and writes nothing else: a `POST` only because the question has a body. Authentication is §18's — the server key, `promotion.inventory.read`, the same refusals.
+
+The request, headers `DP-Promotion-Key` and `Content-Type: application/json`:
+
+| Key | JSON type | Required | Meaning |
+|---|---|---|---|
+| `workspace` | string | yes | the workspace's NAME, trimmed by the route before it is looked up (the inventory's own lookup and refusal) |
+| `rows` | array of objects | yes | 0 to 500 rows; an empty array is answered with an empty array |
+| a row: `datasource` | string | yes | the datasource NAME |
+| a row: `written` | object | yes | the table as written in the SQL |
+| `written.catalog` | string or `null` | no | an omitted member is read as `null` |
+| `written.schema` | string or `null` | no | an omitted member is read as `null` |
+| `written.table` | string | yes | |
+
+The types ignore unknown members (a cross-version wire, as the push's batch does); every declared member is strict. Strings are never checked for content — a quoted name may be anything the engine accepts, and it is only compared. A sender writes `written` with its three members, a null as JSON `null`; the receiver accepts both spellings. The cap of 500 rows is one constant, read by this route and by the sender's batching (a plan of more names is asked about in batches of 500). A row count does not bound bytes; the byte cap does (`datapipelines.web.max-request-bytes`).
+
+The answer's `data`:
+
+| Key | JSON type | Meaning |
+|---|---|---|
+| `rows` | array of objects | one row per row asked, in the order asked; a row asked twice is answered twice |
+| a row: `datasource` | string | as asked |
+| a row: `written` | object | as asked, always with its three members, a null as JSON `null` — the asker matches by `datasource` and these three, never by position |
+| a row: `state` | string | one of the four words below |
+| a row: `resolved` | object, or omitted | the identity the target looked for: `namespace` (an array of one or more strings) and `table` (a string). Spelled as the target's registry spells it when the table is registered, as written otherwise. Present exactly where the table below says so; never written as `null` (a reader takes `null` as omitted) |
+
+| `state` | When | `resolved` |
+|---|---|---|
+| `available` | the workspace sees the datasource, its dialect is LAKE, the written name resolves, and the identity is registered | present |
+| `absent` | (i) the same, but the identity is NOT registered; (ii) the workspace sees no datasource of that name | (i) present; (ii) omitted |
+| `unresolved` | the workspace sees the datasource, it is LAKE, the name is written with NO catalog and NO schema, and the resolver cannot resolve it | omitted |
+| `not_checked` | everything else: the datasource is not LAKE; the position is not a table; the name is unresolved but writes a catalog or a schema | omitted |
+
+A datasource the workspace does not see is `absent` with no identity, whatever another workspace holds under that name: the answer says nothing about it. The state is decided by the same resolver and the same decision function as the push's own check (§18.2's `lake_table_unavailable` row), over ONE read of the datasource's registry per request. A name that writes a catalog and no schema is decided by the resolver as it stands: one namespace in the registry resolves it; otherwise it is unresolved with a catalog, so `not_checked`. A later receiver may add a state word; a sender that does not know a word keeps the row and acts on `absent` and `unresolved` only.
+
+One request and its answer, complete. The workspace `acme` sees `lake_main` (LAKE, default catalog `lakecat`, registered `north.events` and `south.orders`), `lake_file` (LAKE, no default catalog known, registered `north.events`) and `pg_ops` (not LAKE); no datasource is named `lake_none`. The request carries `DP-Correlation-Id: 0b6f1a52-7c3e-4d7a-9f0e-5a1c2b3d4e5f`.
+
+```json
+{ "workspace": "acme",
+  "rows": [
+    { "datasource": "lake_main", "written": { "catalog": null,      "schema": "NORTH", "table": "Events" } },
+    { "datasource": "lake_main", "written": { "catalog": "lakecat", "schema": "north", "table": "trips" } },
+    { "datasource": "lake_main", "written": { "catalog": null,      "schema": null,    "table": "orders" } },
+    { "datasource": "lake_file", "written": { "catalog": null,      "schema": null,    "table": "trips" } },
+    { "datasource": "lake_file", "written": { "catalog": "x",       "schema": "north", "table": "events" } },
+    { "datasource": "lake_main", "written": { "catalog": null,      "schema": "information_schema", "table": "tables" } },
+    { "datasource": "pg_ops",    "written": { "catalog": null,      "schema": "public", "table": "users" } },
+    { "datasource": "lake_none", "written": { "catalog": null,      "schema": "north", "table": "events" } },
+    { "datasource": "lake_file", "written": { "catalog": "x",       "schema": null,    "table": "events" } } ] }
+```
+
+```json
+{ "schema_version": 1,
+  "correlation_id": "0b6f1a52-7c3e-4d7a-9f0e-5a1c2b3d4e5f",
+  "data": { "rows": [
+    { "datasource": "lake_main", "written": { "catalog": null,      "schema": "NORTH", "table": "Events" }, "state": "available", "resolved": { "namespace": ["north"], "table": "events" } },
+    { "datasource": "lake_main", "written": { "catalog": "lakecat", "schema": "north", "table": "trips" },  "state": "absent",    "resolved": { "namespace": ["north"], "table": "trips" } },
+    { "datasource": "lake_main", "written": { "catalog": null,      "schema": null,    "table": "orders" }, "state": "unresolved" },
+    { "datasource": "lake_file", "written": { "catalog": null,      "schema": null,    "table": "trips" },  "state": "absent",    "resolved": { "namespace": ["north"], "table": "trips" } },
+    { "datasource": "lake_file", "written": { "catalog": "x",       "schema": "north", "table": "events" }, "state": "not_checked" },
+    { "datasource": "lake_main", "written": { "catalog": null,      "schema": "information_schema", "table": "tables" }, "state": "not_checked" },
+    { "datasource": "pg_ops",    "written": { "catalog": null,      "schema": "public", "table": "users" }, "state": "not_checked" },
+    { "datasource": "lake_none", "written": { "catalog": null,      "schema": "north", "table": "events" }, "state": "absent" },
+    { "datasource": "lake_file", "written": { "catalog": "x",       "schema": null,    "table": "events" }, "state": "available", "resolved": { "namespace": ["north"], "table": "events" } } ] } }
+```
+
+Why each: row 1 — identifiers match without case, and the identity is the registry's spelling; row 2 — the written catalog is the default one, so the namespace is `north`, and `north.trips` is not registered; row 3 — bare, and the registry holds two namespaces; row 4 — bare, ONE namespace, so it resolves to `north.trips`, which is not registered; row 5 — a catalog and a schema on a datasource whose default catalog is unknown: unresolved with a catalog; row 6 — not a table; row 7 — not a lake datasource; row 8 — a name the workspace does not see; row 9 — a catalog and no schema: the bare branch, one namespace. Member order and white space are not part of the contract; every member and every value is.
+
+**What answers, and in what order.** Each row is true for a request that reached its layer:
+
+| Layer | Condition | Answer |
+|---|---|---|
+| outer 1 | the request declares a `Content-Length` larger than `datapipelines.web.max-request-bytes` | `413 request.body_too_large`, before the key is looked at |
+| outer 2 | the key is absent or wrong; or it cannot be verified | `401 auth.promotion.key_invalid`; `503 auth.secret_verification.unavailable` — as for the inventory, the body unread |
+| outer 3 | the key was accepted; the request declares no length and its body passes the cap while it is read | `413 request.body_too_large` |
+| outer 4 | the key was accepted; a content type no converter reads (`text/plain`) | `400 pipeline.validation.schema_version_unsupported`, `details.reason` `malformed_json` — what the push answers to the same request |
+| outer 5 | the key was accepted; a JSON content type (`application/json`, or any `+json` type) and a body that is not JSON, or is empty | the same 400 |
+| route 1 | the body does not bind | `400 pipeline.execution.invalid_parameter_type`, the binder's `details` |
+| route 2 | `rows` holds more than 500 elements | `400 pipeline.execution.invalid_parameter_type`; `details` `reason` `wrong_type`, `path` `rows`, `expected` `an array of at most 500 rows` |
+| route 3 | an element of `rows` is `null` | the same code; `details` `reason` `wrong_type`, `path` `rows[<i>]` (the first null), `expected` `an object` |
+| route 4 | no workspace has that name (a blank name is one) | `404 workspace.not_found` — the inventory's own refusal, the asked name in its message and `details.workspace` |
+
+Routes 1 to 3 answer before anything is read. A refusal of the route names the PATH, never a value of the request.
+
+| Error | HTTP | When |
+|---|---|---|
+| `request.body_too_large` | 413 | The body is larger than this deployment's byte cap |
+| `auth.promotion.key_invalid` | 401 | Any credential failure on this prefix, including no key configured here |
+| `pipeline.validation.schema_version_unsupported` | 400 | The body is not JSON (`details.reason` `malformed_json`) |
+| `pipeline.execution.invalid_parameter_type` | 400 | The body does not bind, holds more than 500 rows, or holds a `null` row |
+| `workspace.not_found` | 404 | This deployment has no workspace with that name |
+
+A sender relays any of these with the target's code, status and details; an answer it cannot read — not JSON, no `data`, rows that are not exactly the rows asked, a `resolved` of the wrong shape, an `available` row with no `resolved` or an `unresolved` or `not_checked` row with one — is its `pipeline.promotion.target_unreachable` with `details.reason` `malformed_response`. The press is refused either way, and nothing is pushed.
 
 ---
 
@@ -3586,6 +3688,7 @@ A workspace administrator's temporary, private capture of what a published `POST
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-04 | v2.141 | #792 the lake question inside Promote | **Additive.** **§18:** three routes, not two — the opening lines name them. **§18.1:** the inventory gains `lake_table_states`, always `true` from this receiver; a sender that finds it absent, `null` or `false` does not ask. **§18.2:** the sender's own `pipeline.promotion.lake_table_unavailable`, before the first push, carries the offenders envelope; the receiver's row is unchanged. **New §18.3** `POST /api/v1/promotion/lake-table-states` (`promotion.inventory.read`, the server key only): up to 500 written lake table names in, one row per name out with `state` `available`, `absent`, `unresolved` or `not_checked` and, where the table says, the `resolved` identity; the layers and their answers; a request and its answer, literal. No MCP twin. **§4.2:** the scalar-shapes sentence names six routes that bind a typed request body, `POST /promotion/lake-table-states` added. |
 | 2026-12-04 | v2.140 | promotion-tree-walk, APIs as rows | **Additive at level 2.** **§18.1:** `promotion_steps` is 2; `stored_releases` gains the sixth array `endpoints` (`path`, `method`, `newest_version`, `newest_hash`, `pointer`, `current_version`); `endpoint_capabilities` is still written for older senders and read by no sender of this build. **§18.2:** an API is a step of its own, stored under the sender's numbers; the API entry's members and rows 7 to 11 at level 2 (`entry_invalid` added); `endpoint.promotion.hash_mismatch` (400) and `endpoint.promotion.timeout_out_of_bounds` (409) added, `endpoint.version.conflict` reason `version_taken`, `endpoint.promotion.method_unsupported` retired; the answer to a step that created its route carries `callable_keys` and `bound_nodes` beside `objects`. **§19:** method routes travel as rows to a level-2 target; a promoter's listing is the APIs that are rows, and their RELEASED versions. |
 | 2026-12-02 | v2.139 | #523 promotion walks the tree | **Breaking, deliberate (promotion-tree-walk R7, R10).** **§18.1:** the inventory gains `promotion_steps` (1) and `stored_releases` (five arrays of `id`, `name`, `newest_version`, `newest_hash`, `pointer`, `current_version`; one grouped read per family) — the sender's T. **§18.2:** the push saves ONE step — one object, or one group of objects whose releases need each other, in one arm — with its audit row in one transaction; the member table (`run_id`, `pins`), the table of answers in its order (rows 1–13), the answer's `objects` rows, and the new codes `sender_outdated`, `step_malformed`, `steps_unsupported`, `target_changed`, `pin_identity_mismatch`. A body without `run_id` (an older sender's batch) is refused whole; the aggregate arm ceiling is retired (O19); the `endpoints` arm is empty at level 1 (APIs are #879's). |
 | 2026-12-02 | v2.138 | #791 promotion lake check | **Breaking, deliberate (#791 option C).** **§18.2:** the batch gains the optional `lake_references` (the sender's resolved lake positions; an empty `resolved.namespace` is `400 pipeline.execution.invalid_parameter_type`) and the reply the optional `lake_warnings` (`compared`, the exact `total`, the first 50 rows); the error table names `pipeline.promotion.lake_table_unavailable`, which now also refuses an unresolvable bare name (`state` `unresolved`). An older receiver admits what this one refuses. |

@@ -243,8 +243,8 @@ class PromotionServerKeyFilter(
 
     companion object {
         /**
-         * The promotion pair's URL space (rest-api.md §18). The prefix is the filter's entire
-         * scope: `no other route consults it` (§10.6) is enforced by this one comparison.
+         * The promotion routes' URL space (rest-api.md §18: the inventory, the push, the lake question). The prefix is
+         * the filter's entire scope: `no other route consults it` (§10.6) is enforced by this one comparison.
          */
         const val PROMOTION_PREFIX = "/api/v1/promotion/"
 

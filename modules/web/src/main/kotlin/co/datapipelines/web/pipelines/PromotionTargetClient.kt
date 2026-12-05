@@ -23,7 +23,7 @@ import java.util.concurrent.ConcurrentHashMap
  * The SENDER's HTTP client for its one configured target (versioning §10, §10.6).
  *
  * The JDK's own `java.net.http.HttpClient` — the repo carries no outbound HTTP client and no
- * dependency needs adding for two calls. Both calls present
+ * dependency needs adding for three calls. Every call presents
  * `DP-Promotion-Key`; nothing else does, and the key never reaches a log line here or
  * anywhere else.
  *
@@ -105,6 +105,33 @@ class PromotionTargetClient(
                 response,
                 "reports promotion_steps $level with no 'stored_releases' list for ${absent.joinToString { PromotionFamilies.arm(it) }}",
             )
+        }
+    }
+
+    /**
+     * #792 §C (rest-api §18.3) — the lake question: [rows] for [workspace], asked of the target in ONE POST on the
+     * inventory's path ([authorized]: the same wait, the same key header; [send]; [read]). Never cached, never retried.
+     *
+     * Every failure is what the base's client makes of an inventory answer of the same kind — the transport ones
+     * `target_unreachable` with the exception's class, a body that is not this answer `malformed_response`, the target's
+     * own coded refusal relayed — plus ONE rule of this call: the answer's STRUCTURE ([LakeTableStatesAnswerRule]),
+     * checked against [rows] before anything is read from it. A state word this client does not know is not a breach.
+     */
+    fun lakeTableStates(
+        workspace: String,
+        rows: List<PromotionWire.LakeTableStatesRow>,
+    ): PromotionWire.LakeTableStatesAnswer {
+        val body = MAPPER.writeValueAsString(PromotionWire.LakeTableStatesRequest(workspace, rows))
+        val request =
+            authorized(HttpRequest.newBuilder(uri("/api/v1/promotion/lake-table-states")))
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8))
+                .build()
+        val response = send(request)
+        val data: JsonNode? = read(response, JsonNode::class.java)
+        LakeTableStatesAnswerRule.breach(data, rows)?.let { throw malformed(response, it) }
+        return runCatching { MAPPER.treeToValue(data, PromotionWire.LakeTableStatesAnswer::class.java) }.getOrElse {
+            throw malformed(response, "the response 'data' does not match LakeTableStatesAnswer")
         }
     }
 
@@ -406,4 +433,91 @@ class PromotionTargetClient(
         private val SUCCESS = 200..299
         private val MAPPER = PipelineJson.objectMapper()
     }
+}
+
+/**
+ * #792 §C — the structure rule of a lake answer: another deployment's data, checked before it is used. `rows` is an array
+ * of objects, each with a string `datasource`, an object `written` (a string `table`; `catalog` and `schema` a string,
+ * `null` or omitted) and a string `state`; the rows are EXACTLY the rows asked — none missing, none extra, no two with one
+ * identity (the datasource and the three written members compared exactly, `null` equal to omitted); a present non-null
+ * `resolved` is an object with a `namespace` of one or more strings and a string `table`; `available` HAS a `resolved`,
+ * `unresolved` and `not_checked` have none, `absent` either. A state word not listed here is admitted.
+ *
+ * The reason names a row by its index, never a value of it: the answer's names never reach a message or a log line.
+ */
+private object LakeTableStatesAnswerRule {
+    /** Why [data] breaks the rule for the [asked] rows, or null when it keeps it. */
+    @Suppress("ReturnCount") // a validator: each distinct breach returns its own reason
+    fun breach(
+        data: JsonNode?,
+        asked: List<PromotionWire.LakeTableStatesRow>,
+    ): String? {
+        val rows = data?.takeIf { it.isObject }?.get("rows")
+        if (rows == null || !rows.isArray) return "the lake answer's 'rows' is not an array"
+        val owed = HashMap<List<String?>, Int>()
+        asked.forEach { owed.merge(identity(it), 1, Int::plus) }
+        rows.forEachIndexed { index, row ->
+            rowBreach(row)?.let { return "the lake answer's row $index $it" }
+            val left = owed[identity(row)] ?: 0
+            if (left == 0) return "the lake answer's row $index is not a row that was asked, or answers one twice"
+            owed[identity(row)] = left - 1
+        }
+        return if (owed.values.any { it > 0 }) "the lake answer leaves a row that was asked unanswered" else null
+    }
+
+    @Suppress("ReturnCount", "CyclomaticComplexMethod") // one reason per member, in the rule's order
+    private fun rowBreach(row: JsonNode): String? {
+        if (!row.isObject) return "is not an object"
+        val written = row.get("written")
+        if (row.get("datasource")?.isTextual != true) return "has no string 'datasource'"
+        if (written == null || !written.isObject) return "has no object 'written'"
+        if (written.get("table")?.isTextual != true) return "has no string 'written.table'"
+        if (!optionalText(written.get("catalog")) || !optionalText(written.get("schema"))) {
+            return "has a 'written' catalog or schema that is not a string or null"
+        }
+        val state = row.get("state")
+        if (state?.isTextual != true) return "has no string 'state'"
+        val resolved = row.get("resolved")?.takeUnless { it.isNull }
+        if (resolved != null && !identityShape(resolved)) return "has a 'resolved' that is not a namespace and a table"
+        return when (state.asText()) {
+            PromotionWire.LakeTableStateWord.AVAILABLE -> {
+                if (resolved == null) "is available with no 'resolved'" else null
+            }
+
+            PromotionWire.LakeTableStateWord.UNRESOLVED, PromotionWire.LakeTableStateWord.NOT_CHECKED -> {
+                if (resolved != null) "is ${state.asText()} with a 'resolved'" else null
+            }
+
+            else -> {
+                null
+            }
+        }
+    }
+
+    private fun optionalText(node: JsonNode?): Boolean = node == null || node.isNull || node.isTextual
+
+    private fun identityShape(resolved: JsonNode): Boolean {
+        val namespace = resolved.get("namespace")
+        return resolved.isObject &&
+            namespace != null &&
+            namespace.isArray &&
+            !namespace.isEmpty &&
+            namespace.all { it.isTextual } &&
+            resolved.get("table")?.isTextual == true
+    }
+
+    private fun identity(row: PromotionWire.LakeTableStatesRow): List<String?> =
+        listOf(row.datasource, row.written.catalog, row.written.schema, row.written.table)
+
+    private fun identity(row: JsonNode): List<String?> {
+        val written = row.get("written")
+        return listOf(
+            row.get("datasource").asText(),
+            text(written.get("catalog")),
+            text(written.get("schema")),
+            written.get("table").asText(),
+        )
+    }
+
+    private fun text(node: JsonNode?): String? = node?.takeUnless { it.isNull }?.asText()
 }

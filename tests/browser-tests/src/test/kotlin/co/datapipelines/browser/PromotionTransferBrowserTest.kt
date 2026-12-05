@@ -60,6 +60,10 @@ class PromotionTransferBrowserTest : BrowserSuite() {
         script.clear()
         pushBodies.clear()
         stubLevel = API_LEVEL
+        lakeMember = false
+        lakeState.set("available")
+        questionBodies.clear()
+        requestLog.clear()
     }
 
     // ------------------------------------------------------------------ #879: an API ticked alone, and the level-1 line
@@ -475,6 +479,137 @@ class PromotionTransferBrowserTest : BrowserSuite() {
             "51 lake table name(s) in the steps already sent resolve to a different table on the target; the result below lists 50 of them."
         page.content() shouldNotContain "Promoted with warnings"
         page.locator(".ds-toast-success").count() shouldBe 0
+    }
+
+    // ------------------------------------------------------------------ #792 the lake question inside Promote
+
+    /**
+     * #792 (§D case 1) — the target answers `absent` for the lake table the pipeline reads: the press is refused before
+     * any push — the refused block with the offender's marked line, ONE danger toast, ONE question, ZERO pushes. Light
+     * and dark, each photographed (one fixture per theme: each press takes its own result once).
+     */
+    @Test
+    fun `the target answers absent - refused before any push, the marked line and the danger toast, light and dark`() {
+        listOf("light", "dark").forEach { theme ->
+            questionBodies.clear()
+            requestLog.clear()
+            val fixture = lakeFixture("la$theme", signIn = theme == "light")
+            ensureTheme(theme)
+            lakeMember = true
+            lakeState.set("absent")
+
+            press(listOf("name" to fixture.pipeline), expectedPushes = 0)
+
+            page.url() shouldContain "error="
+            questionBodies.size shouldBe 1
+            requestLog shouldBe listOf("question")
+            page.locator("[data-promotion-result]").getAttribute("data-state") shouldBe "refused"
+            page.locator("[data-promotion-result]").innerText() shouldContain LAKE_CODE
+            val line = page.locator("[data-promotion-offenders] li")
+            line.count() shouldBe 1
+            line.innerText() shouldContain "pipeline ${fixture.pipeline}: $LAKE_CODE"
+            page.locator("[data-promotion-lake-table]").innerText() shouldBe "${fixture.datasource}: north.events (absent)"
+            val toast = page.locator(".ds-toast-danger")
+            toast.count() shouldBe 1
+            toast.innerText() shouldContain "Register the table on the target, or release a version that writes the namespace."
+            page.locator(".ds-toast-success").count() shouldBe 0
+            screenshot("promotion-lake-refused-$theme")
+        }
+    }
+
+    /**
+     * #792 (§D case 2) — the target answers `available`: the press is promoted; ONE question, received BEFORE the first
+     * push (the stub's request log is ordered), and it asked the pipeline's table through the case's datasource.
+     */
+    @Test
+    fun `the target answers available - promoted, one question before the first push`() {
+        val fixture = lakeFixture("lv")
+        lakeMember = true
+
+        press(listOf("name" to fixture.pipeline), expectedPushes = 2)
+
+        page.url() shouldContain "ok=promoted"
+        questionBodies.size shouldBe 1
+        requestLog shouldBe listOf("question", "push", "push")
+        JsonPath.read<List<String>>(questionBodies.single(), "$.rows[*].datasource") shouldBe listOf(fixture.datasource)
+        JsonPath.read<List<String>>(questionBodies.single(), "$.rows[*].written.table") shouldBe listOf("events")
+        page.locator("[data-promotion-result]").getAttribute("data-state") shouldBe "completed"
+        page.locator(".ds-toast-success").count() shouldBe 1
+        page.locator(".ds-toast-danger").count() shouldBe 0
+    }
+
+    /**
+     * #792 (§D case 3) — the inventory has no `lake_table_states` (an older target): promoted, ZERO questions. The stub's
+     * question context still ANSWERS (a valid answer echoing any asked row as `available`), so a question that should not
+     * have been asked is seen by its COUNT, never by a stub error.
+     */
+    @Test
+    fun `the inventory has no lake_table_states - promoted, no question`() {
+        val fixture = lakeFixture("ln")
+
+        press(listOf("name" to fixture.pipeline), expectedPushes = 2)
+
+        page.url() shouldContain "ok=promoted"
+        questionBodies.size shouldBe 0
+        requestLog shouldBe listOf("push", "push")
+        page.locator("[data-promotion-result]").getAttribute("data-state") shouldBe "completed"
+    }
+
+    /**
+     * #792 — signs a promoter in, registers a LAKE datasource here (in-memory DuckDB, no table registered) AND in the
+     * stub's inventory, releases a LAKE template reading `north.events` and a pipeline of one node reading it through
+     * that datasource — so the source's lake reference index holds one row for release 1 (asserted).
+     */
+    private fun lakeFixture(
+        tag: String,
+        signIn: Boolean = true,
+    ): Fixture {
+        if (signIn) {
+            val admin = remember(seedLocalUser(uniqueEmail("promo-lakeq-$tag"), generatedPassword("pw"), mustChange = false))
+            login(admin.email, admin.oneTimePassword)
+            page.waitForURL("**/dashboard")
+        }
+        val suffix = tag + suffix()
+        val datasource = "tx-lk-$suffix"
+        val auth = sessionAuth()
+        postForBody(
+            auth,
+            "/api/v1/datasources",
+            """{"name": "$datasource", "display_name": "Lake question", "dialect": "LAKE",
+               "jdbc_url": "jdbc:duckdb::memory:", "credential": {"kind": "none"}}""",
+            expected = 201,
+        )
+        stubDatasources += datasource
+        val templateName = "tx-lk-$suffix/read.sql"
+        val template =
+            postForBody(
+                auth,
+                "/api/v1/templates",
+                """{"id": "$templateName", "dialect": "LAKE", "display_name": "Lake read", "description": "reads one lake table",
+                   "body": "SELECT id FROM north.events"}""",
+                expected = 201,
+            )
+        post(
+            auth,
+            "/api/v1/templates/release",
+            """{"name": "$templateName"}""",
+            headers = mapOf("If-Match" to dataHash(template)),
+            expected = 200,
+        )
+        val pipeline =
+            postForBody(
+                auth,
+                "/api/v1/pipelines",
+                """{"schema_version": 1, "name": "tx-lk-$suffix/pipe", "display_name": "Lake pipe", "description": "the lake reader",
+                   "nodes": [{"id": "read", "description": "read", "type": "DQL", "source": "$datasource",
+                              "template": {"id": "$templateName", "version": 1},
+                              "output": {"target": "caller"}, "depends_on": []}]}""",
+                expected = 201,
+            )
+        val id = dataId(pipeline)
+        post(auth, "/api/v1/pipelines/$id/release", "", headers = mapOf("If-Match" to dataHash(pipeline)), expected = 200)
+        scalar("SELECT count(*) FROM lake_table_references WHERE entity_id = '$id' AND version = 1") shouldBe "1"
+        return Fixture(suffix, datasource, "tx-lk-$suffix/pipe")
     }
 
     // ------------------------------------------------------------------ the press
@@ -923,6 +1058,9 @@ class PromotionTransferBrowserTest : BrowserSuite() {
             return out.append('"').toString()
         }
 
+        /** #792 — the code of a lake refusal, and of each of its offenders. */
+        const val LAKE_CODE = "pipeline.promotion.lake_table_unavailable"
+
         /** #791 — the datasource names the cases registered with the stub (its inventory lists them). */
         private val stubDatasources: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
@@ -931,6 +1069,49 @@ class PromotionTransferBrowserTest : BrowserSuite() {
 
         /** Every push body the stub took in the current case, in order (reset before each case). */
         val pushBodies: MutableList<String> = CopyOnWriteArrayList()
+
+        /** #792 — whether the stub's inventory carries `"lake_table_states":true` (reset to false before each case). */
+        @Volatile
+        var lakeMember = false
+
+        /** #792 — the state the stub answers for every asked row (reset to `available` before each case). */
+        val lakeState = AtomicReference("available")
+
+        /** #792 — every lake question body the stub took in the current case, in order. */
+        val questionBodies: MutableList<String> = CopyOnWriteArrayList()
+
+        /** #792 — the stub's ordered request log of the current case: `question` and `push`, in arrival order. */
+        val requestLog: MutableList<String> = CopyOnWriteArrayList()
+
+        /**
+         * #792 — a valid answer to the question [body]: one row per asked row, in order, its `datasource` and its
+         * `written` three members echoed, the state [state], and for `available` and `absent` a `resolved` (the written
+         * schema, or `lk`, and the table).
+         */
+        private fun questionAnswer(
+            body: String,
+            state: String,
+        ): String {
+            val rows =
+                JsonPath.read<List<Map<String, Any?>>>(body, "$.rows").joinToString(",", "[", "]") { row ->
+                    val written = row["written"] as Map<*, *>
+                    val table = written["table"] as String
+                    val echoed =
+                        listOf("catalog", "schema").joinToString(",") { member ->
+                            quoted(member) + ":" + ((written[member] as String?)?.let(::quoted) ?: "null")
+                        } + ",\"table\":" + quoted(table)
+                    val resolved =
+                        if (state == "available" || state == "absent") {
+                            val namespace = quoted(written["schema"] as String? ?: "lk")
+                            ",\"resolved\":{\"namespace\":[" + namespace + "],\"table\":" + quoted(table) + "}"
+                        } else {
+                            ""
+                        }
+                    "{\"datasource\":" + quoted(row["datasource"] as String) + ",\"written\":{" + echoed + "},\"state\":" + quoted(state) +
+                        resolved + "}"
+                }
+            return "{\"schema_version\":1,\"correlation_id\":\"stub\",\"data\":{\"rows\":" + rows + "}}"
+        }
 
         /** One object the stub stores: its family word, its name, each stored number's hash, the number it serves. */
         private class Stored(
@@ -1075,7 +1256,8 @@ class PromotionTransferBrowserTest : BrowserSuite() {
                             PromotionStubInventory.document(
                                 "default",
                                 """"pipelines":[],"templates":[],"datasources":$datasources,"parameter_sets":[],""" +
-                                    """"visualizations":[],"dashboards":[]""",
+                                    """"visualizations":[],"dashboards":[]""" +
+                                    if (lakeMember) "," + "\"lake_table_states\":true" else "",
                                 storedRows(),
                                 promotionSteps = stubLevel,
                                 endpoints = storedApiRows(),
@@ -1085,6 +1267,7 @@ class PromotionTransferBrowserTest : BrowserSuite() {
                     server.createContext("/api/v1/promotion/push") { exchange ->
                         val body = exchange.requestBody.use { String(it.readAllBytes(), Charsets.UTF_8) }
                         pushBodies += body
+                        requestLog += "push"
                         when (val reply = script.poll() ?: Reply.Answer()) {
                             is Reply.Answer -> {
                                 respond(exchange, 200, answerTo(body, reply.extra))
@@ -1105,6 +1288,13 @@ class PromotionTransferBrowserTest : BrowserSuite() {
                                 respond(exchange, 200, answerTo(body, ""))
                             }
                         }
+                    }
+                    // #792 — the lake question: counted, its body kept, answered with the case's state for every asked row.
+                    server.createContext("/api/v1/promotion/lake-table-states") { exchange ->
+                        val body = exchange.requestBody.use { String(it.readAllBytes(), Charsets.UTF_8) }
+                        questionBodies += body
+                        requestLog += "question"
+                        respond(exchange, 200, questionAnswer(body, lakeState.get()))
                     }
                     // Two threads: a held push must not keep the next page load's inventory GET waiting.
                     server.executor =

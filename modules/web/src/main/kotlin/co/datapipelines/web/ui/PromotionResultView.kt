@@ -76,6 +76,11 @@ data class PromotionResultView(
         val message: String,
         val offenders: List<String>,
         val total: Int?,
+        /**
+         * #792 §D — per listed offender, in [offenders]' order, its lake line `<datasource>: <table> (<state>)`; null for an
+         * offender of another category, or one whose `details` lacks one of the three as a string. Never cut.
+         */
+        val lakeLines: List<String?> = offenders.map { null },
     )
 
     companion object {
@@ -96,7 +101,8 @@ data class PromotionResultView(
             }
 
         private fun ofRefusal(refusal: PromotionRunFlash.Content.Refusal): PromotionResultView {
-            val offenders = (refusal.details["offenders"] as? List<*>).orEmpty().mapNotNull { offender(it) }
+            val listed = (refusal.details["offenders"] as? List<*>).orEmpty().mapNotNull { it.asMap() }
+            val offenders = listed.mapNotNull { offender(it) }
             return PromotionResultView(
                 state = STATE_REFUSED,
                 toast = Toast("danger", "Nothing was promoted", REFUSAL_SENTENCES[keyOf(refusal.code)] ?: refusal.message),
@@ -106,7 +112,14 @@ data class PromotionResultView(
                 stopped = null,
                 notAttempted = emptyList(),
                 remainingSteps = 0,
-                refusal = Refusal(refusal.code, refusal.message, offenders, (refusal.details["total"] as? Number)?.toInt()),
+                refusal =
+                    Refusal(
+                        refusal.code,
+                        refusal.message,
+                        offenders,
+                        (refusal.details["total"] as? Number)?.toInt(),
+                        lakeLines = listed.map(::lakeLine),
+                    ),
             )
         }
 
@@ -277,6 +290,18 @@ data class PromotionResultView(
             return listOfNotNull(parts.ifEmpty { null }, row["code"] as? String).joinToString(": ")
         }
 
+        /** #792 §D — a `lake_table_unavailable` offender's line from its `details`, each value read as a string; else null. */
+        private fun lakeLine(row: Map<String, Any?>): String? {
+            val details = row["details"].asMap().takeIf { row["category"] == LAKE_TABLE_UNAVAILABLE }.orEmpty()
+            val parts = listOf("datasource", "table", "state").map { details[it] as? String }
+            if (parts.any { it == null }) return null
+            val (datasource, table, state) = parts
+            return "$datasource: $table ($state)"
+        }
+
+        /** #792 — the offender `category` of a lake table the target cannot serve. */
+        private const val LAKE_TABLE_UNAVAILABLE = "lake_table_unavailable"
+
         /**
          * #791 — `<written> in <name> v<version>: <sender> here, <target> on the target`: the written name's non-null
          * parts and each identity's segments and table joined by a dot; every ISO control character a space; cut to
@@ -335,6 +360,11 @@ data class PromotionResultView(
                     "Nothing was sent: the target holds one of these names under another object. The result below lists them.",
                 "pin_name_unknown" to
                     "Nothing was sent: an object uses a name the target knows under another object. The result below lists them.",
+                // #792 §D — #791's sentence word for word: the code ends a press again (the question before the first push).
+                "lake_table_unavailable" to
+                    "The target cannot serve a lake table these objects read: the table is not registered there, or its name " +
+                    "is written without a namespace and cannot be resolved there. Register the table on the target, or release " +
+                    "a version that writes the namespace.",
             )
 
         /**

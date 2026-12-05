@@ -9,6 +9,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode
 import io.kotest.assertions.withClue
 import io.kotest.matchers.collections.shouldContain
 import io.kotest.matchers.ints.shouldBeGreaterThanOrEqual
+import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.restassured.RestAssured.given
 import io.restassured.http.ContentType
@@ -250,38 +251,33 @@ class LakeReferenceIndexE2eTest {
         sourceJdbc.scalar("SELECT scanner_version::text FROM lake_reference_scans WHERE entity_id = '$id'") shouldBe SCANNER_VERSION
     }
 
+    /**
+     * #791's case 9, split by #792: between two deployments of this version the real press no longer reaches the step —
+     * the sender's lake question refuses it before the first push (a); the receiver's own per-step refusal is still real
+     * and still answers the step the runner WOULD have sent (b). One shared setup, each method runnable alone.
+     */
     @Test
     @Order(9)
-    fun `#791 a bare name the receiver cannot resolve - its registry is EMPTY - stops the real sender's press at the pipeline's step`() {
-        val datasource = "lk791a_$RUN"
-        lakeDatasourceOnBoth(datasource, source = listOf("north" to "events"), receiver = emptyList())
-        val pipeline = releasedBareReader(datasource, "a")
-        promoteTemplatesFirst(bareTemplate("a"))
-        val before = receiverFingerprint()
-        val baseline = acceptedAuditBaseline()
+    fun `#791 case 9 (a) - a bare name the receiver's EMPTY registry cannot resolve - the real press is refused before any push`() {
+        assertRefusedBeforeAnyPush(bareCase("a", receiver = emptyList()))
+    }
 
-        val tree = promoteThroughSender(pipelines = listOf(pipeline))
-
-        assertStoppedAtThePipeline(tree, pipeline)
-        withClue("a refused step leaves the receiver byte-unchanged") { receiverFingerprint() shouldBe before }
-        acceptedAuditSince(baseline) shouldBe emptyList()
+    @Test
+    @Order(9)
+    fun `#791 case 9 (b) - the same step posted to the receiver - its own refusal, one unresolved row, nothing written`() {
+        assertReceiverStillRefuses(bareCase("a", receiver = emptyList()))
     }
 
     @Test
     @Order(10)
-    fun `#791 a bare name the receiver cannot resolve - its registry holds SEVERAL namespaces - is refused the same way`() {
-        val datasource = "lk791b_$RUN"
-        lakeDatasourceOnBoth(datasource, source = listOf("north" to "events"), receiver = listOf("north" to "events", "south" to "other"))
-        val pipeline = releasedBareReader(datasource, "b")
-        promoteTemplatesFirst(bareTemplate("b"))
-        val before = receiverFingerprint()
-        val baseline = acceptedAuditBaseline()
+    fun `#791 case 10 (a) - a bare name the receiver's registry of SEVERAL namespaces cannot resolve - refused before any push`() {
+        assertRefusedBeforeAnyPush(bareCase("b", receiver = listOf("north" to "events", "south" to "other")))
+    }
 
-        val tree = promoteThroughSender(pipelines = listOf(pipeline))
-
-        assertStoppedAtThePipeline(tree, pipeline)
-        receiverFingerprint() shouldBe before
-        acceptedAuditSince(baseline) shouldBe emptyList()
+    @Test
+    @Order(10)
+    fun `#791 case 10 (b) - the same step posted to the receiver - its own refusal, one unresolved row, nothing written`() {
+        assertReceiverStillRefuses(bareCase("b", receiver = listOf("north" to "events", "south" to "other")))
     }
 
     @Test
@@ -529,27 +525,77 @@ class LakeReferenceIndexE2eTest {
         return run.javaClass.getMethod("asTree").invoke(run) as Map<*, *>
     }
 
+    /** #792 — one shared setup of #791's case 9 or 10: the pipeline, and the receiver's fingerprint and audit baseline after it. */
+    private class BareCase(
+        val pipeline: String,
+        val fingerprint: Map<String, String>,
+        val baseline: Long,
+    )
+
     /**
-     * Cases 9 and 10: the press planned exactly ONE step, the pipeline's, and the target refused it — `stopped` with
-     * that step (family `pipeline`, the pipeline's id and name, #791's code and its one `unresolved` row), nothing applied.
+     * The setup of #791's case [tag] ONCE per run, whichever of its two methods runs first: the lake datasource on both
+     * servers (the source registers `north.events`, the receiver [receiver]), the released bare reader, its pinned
+     * template landed by a press of its own; then the receiver's fingerprint and audit baseline.
      */
-    private fun assertStoppedAtThePipeline(
-        tree: Map<*, *>,
-        pipeline: String,
-    ) {
-        val node = mapper.valueToTree<JsonNode>(tree)
-        withClue("the press: $node") {
-            node.path("state").asText() shouldBe "stopped"
-            node.path("planned_steps").asInt() shouldBe 1
-            node.path("applied").size() shouldBe 0
-            val stopped = node.path("stopped")
-            stopped.path("family").asText() shouldBe "pipeline"
-            stopped.path("objects").map { it.path("id").asText() to it.path("name").asText() } shouldBe
-                listOf(pipelineId(pipeline) to pipeline)
-            stopped.path("kind").asText() shouldBe "refused"
-            stopped.path("refusal").path("code").asText() shouldBe "pipeline.promotion.lake_table_unavailable"
-            assertOneUnresolvedRow(mapper.convertValue(stopped.path("refusal").path("details"), Map::class.java), pipeline)
+    private fun bareCase(
+        tag: String,
+        receiver: List<Pair<String, String>>,
+    ): BareCase =
+        synchronized(bareCases) {
+            bareCases.getOrPut(tag) {
+                val datasource = "lk791${tag}_$RUN"
+                lakeDatasourceOnBoth(datasource, source = listOf("north" to "events"), receiver = receiver)
+                val pipeline = releasedBareReader(datasource, tag)
+                promoteTemplatesFirst(bareTemplate(tag))
+                BareCase(pipeline, receiverFingerprint(), acceptedAuditBaseline())
+            }
         }
+
+    /**
+     * (a) the real press: refused BEFORE any push with `pipeline.promotion.lake_table_unavailable` — `total` 1, one
+     * offender, state `unresolved`, `details.table` `events`, the pipeline's id, name and version, its node — and the
+     * receiver is byte-unchanged with no accepted row since the setup.
+     */
+    private fun assertRefusedBeforeAnyPush(case: BareCase) {
+        val refusal = runCatching { promoteThroughSender(pipelines = listOf(case.pipeline)) }.exceptionOrNull()
+        val thrown = withClue("the press is refused before any push") { refusal.shouldNotBeNull() }
+        val code = thrown.javaClass.getMethod("getCode").invoke(thrown) as String
+        val details = mapper.valueToTree<JsonNode>(thrown.javaClass.getMethod("getDetails").invoke(thrown))
+        withClue("the refusal: $code $details") {
+            code shouldBe "pipeline.promotion.lake_table_unavailable"
+            details.path("total").asInt() shouldBe 1
+            details.path("listed").asInt() shouldBe 1
+            val offenders = details.path("offenders")
+            offenders.size() shouldBe 1
+            val offender = offenders.path(0)
+            offender.path("category").asText() shouldBe "lake_table_unavailable"
+            offender.path("family").asText() shouldBe "pipeline"
+            offender.path("id").asText() shouldBe pipelineId(case.pipeline)
+            offender.path("name").asText() shouldBe case.pipeline
+            offender.path("version").asInt() shouldBe 1
+            offender.path("details").path("table").asText() shouldBe "events"
+            offender.path("details").path("state").asText() shouldBe "unresolved"
+            offender.path("details").path("node_id").asText() shouldBe "read_events"
+        }
+        withClue("a press refused before any push leaves the receiver byte-unchanged") { receiverFingerprint() shouldBe case.fingerprint }
+        acceptedAuditSince(case.baseline) shouldBe emptyList()
+    }
+
+    /**
+     * (b) the receiver's own refusal, still real: the step the runner would have sent for the pipeline (built from the
+     * source's real export, its pinned template landed by the setup) answers #791's 409 — one `unresolved` row for
+     * `events`, its node, a `via`, not truncated — and the receiver is byte-unchanged with no accepted row.
+     */
+    private fun assertReceiverStillRefuses(case: BareCase) {
+        val (status, body) = pushStep(pipelineStep(case.pipeline))
+
+        withClue("the receiver must refuse the step: $body") {
+            status shouldBe 409
+            body.path("error").path("code").asText() shouldBe "pipeline.promotion.lake_table_unavailable"
+        }
+        assertOneUnresolvedRow(mapper.convertValue(body.path("error").path("details"), Map::class.java), case.pipeline)
+        receiverFingerprint() shouldBe case.fingerprint
+        acceptedAuditSince(case.baseline) shouldBe emptyList()
     }
 
     /** One `unresolved` row for the bare `events` of [pipeline]'s node, with its `via`; not truncated. */
@@ -877,6 +923,10 @@ class LakeReferenceIndexE2eTest {
         private val PIPELINE = "lk$RUN/lake/events_read"
         private val FAILING_PIPELINE = "lk$RUN/lake/events_read_failing"
         private val FILE_DATASOURCE = "lk790_$RUN"
+
+        /** #792 — #791's cases 9 and 10, each set up once per run (by tag). */
+        private val bareCases = HashMap<String, BareCase>()
+
         private val FILE_TEMPLATE = "lk$RUN/events_file.sql"
         private val FILE_PIPELINE = "lk$RUN/lake/events_read_file"
 

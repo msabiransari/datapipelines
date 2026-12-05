@@ -1,6 +1,6 @@
 # UI Screens Inventory
 
-**Status:** v1.248
+**Status:** v1.249
 **Owner:** datapipelines.co core
 **Depends on:** [Pipeline Editor](pipeline-editor.md), [Design System](pipeline-editor.md#34-design-system-acmedesign-tokens), [REST API](rest-api.md), [Auth & Security](auth.md), [Templates](templates.md), [Configuration Reference](configuration.md)
 **Last updated:** 2026-12-04
@@ -2084,7 +2084,9 @@ have saved it and the next press tells; or, when this server could no longer bui
 (`data-kind="source_failed"`, #523 r9), this server's code and the sentence saying no request for
 it reached the target; the steps not attempted (`data-promotion-step="not-attempted"`);
 for `paused` the remaining steps and "press Promote again"; for `refused` the code, the message and the
-offenders with their total. #791's `lake_warnings` rows are listed under their own step whatever the
+offenders with their total — and, since #792, for each offender of category `lake_table_unavailable`, a
+line in its row marked `data-promotion-lake-table` with `<datasource>: <table> (<state>)`, every offender
+of the held refusal with its line (the list is not cut on the page either). #791's `lake_warnings` rows are listed under their own step whatever the
 run's state, with "<total> in all; <rows> listed" when the list is cut. Every value is escaped by
 `th:text`; the template writes no colour, size or spacing.
 
@@ -2096,7 +2098,7 @@ the applied steps' `lake_warnings` totals, L the sum of the rows they list.
 | `completed` | the success toast | #791's toast as it is: variant `warning`, title "Promoted with warnings", its sentence with W and L, and no success toast |
 | `paused` | the paused toast | the paused toast, then " W lake table name(s) in the steps already sent resolve to a different table on the target; the result below lists L of them." |
 | `stopped` | the stopped toast, variant `danger` | the stopped toast, variant `danger`, then the same sentence |
-| `refused` | the danger toast of its code (`steps_unsupported`, `plan_limit_exceeded`, `cannot_be_ordered`, `name_held`, `pin_name_unknown` beside the earlier ones) | cannot occur: nothing was sent |
+| `refused` | the danger toast of its code (`steps_unsupported`, `plan_limit_exceeded`, `cannot_be_ordered`, `name_held`, `pin_name_unknown` beside the earlier ones; since #792 `lake_table_unavailable` too, with #791's sentence above — the sender raises it from the target's answer to the lake question, before the first push) | cannot occur: nothing was sent |
 
 Only a `completed` run ever shows "Promoted with warnings" or a success toast. Guards:
 `PromotionUiControllerTest` (each redirect with its held entry; the fifth field; the principal's actor
@@ -3331,6 +3333,7 @@ reachability gap this round left open and the one-line fix it needs.
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-04 | v1.249 | #792 the lake question inside Promote | **§4.17:** a press the target's lake answer refuses is a `refused` result before the first push: `lake_table_unavailable` joins the codes with a danger toast of their own (#791's sentence, not reworded), and each lake offender's row carries a `data-promotion-lake-table` line `<datasource>: <table> (<state>)`, every offender listed. |
 | 2026-12-04 | v1.248 | promotion-tree-walk, APIs as rows | **§4.17:** the APIs table at level 2 (six tables), the level-1 line only at level 1, the method and path of an API object and the created route's one key sentence (three cases). **The API home:** a promoter's endpoint metrics are the listed API rows. **§4.3b Usage:** a lensed reader sees the listed APIs that pin the pipeline with a release. |
 | 2026-12-02 | v1.247 | #523 promotion walks the tree | **§4.17:** five tables (Templates added), R2a's listing (N here, T the newest release the target stores), the APIs line, the steps note, the HELD result (`result=<token>` redirects, `PromotionRunFlash`), the result block per state and the toast table by state; the `body_invalid` paragraph without the batch ceiling. **§4.25** and the Dashboards / Visualizations "Auth required" rows: the lens is R2a for every family, no derived arm. |
 | 2026-12-01 | v1.246 | #791 promotion lake warnings | **§4.17:** the promotion page's toast bin renders one of three states — the error's danger toast alone, the success toast, or a `warning` toast "Promoted with warnings" naming the exact count of lake table names that resolve to a different table on the target, up to three samples and how many the log lists; a new danger toast for `lake_table_unavailable`. The success redirect gains `lake_warnings`, `lake_warnings_listed` and up to three `lake_warning` samples only when the target reported a difference. Tests: `PromotionUiControllerTest`, `PromotionTransferBrowserTest`. |
