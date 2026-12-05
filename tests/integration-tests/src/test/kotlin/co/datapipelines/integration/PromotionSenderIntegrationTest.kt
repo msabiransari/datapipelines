@@ -2101,7 +2101,10 @@ class PromotionSenderIntegrationTest {
             .also { withClue("release $id: ${it.body().asString()}") { it.statusCode() shouldBe HTTP_OK } }
     }
 
-    /** A draft of the released pipeline [id] named [name] (its stored name: no route renames since #1158), through the route, with [description]. */
+    /**
+     * A draft of the released pipeline [id] named [name] (its stored name: no route renames since #1158), through the route,
+     * with [description].
+     */
     private fun updatePipelineDraft(
         id: String,
         name: String,

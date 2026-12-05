@@ -2794,8 +2794,9 @@ class PromotionTreeWalkE2eTest {
     private fun group(case: String): Group = groupOn(names7(case))
 
     /**
-     * R7.4's history on dev through its real routes, B's rename seeded (#1158): B released as `old` at 1 and renamed `new` at 2, A1 calling `new` at
-     * 1, B3 (still `new`) calling A1 plus [lastExtra]. The two ids (A's, B's) as [Group.a] and [Group.b].
+     * R7.4's history on dev through its real routes, B's rename seeded (#1158): B released as `old` at 1 and renamed
+     * `new` at 2, A1 calling `new` at 1, B3 (still `new`) calling A1 plus [lastExtra]. The two ids (A's, B's) as
+     * [Group.a] and [Group.b].
      */
     private fun renamedGroup(
         root: String,

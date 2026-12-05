@@ -212,19 +212,22 @@ class PipelineNameImmutableE2eTest {
     ) {
         withClue("the refusal: ${response.asString()}") { response.statusCode shouldBe HTTP_BAD_REQUEST }
         val error = mapper.readTree(response.asString())["error"]
-        val failures = error.path("details").path("failures")
+        val errorDetails = error.path("details")
+        val failures = errorDetails.path("failures")
+        val failure = failures.path(0)
+        val failureDetails = failure.path("details")
         assertSoftly {
             error["code"].asText() shouldBe NAME_INVALID
             error["message"].asText() shouldBe "Pipeline validation failed with 1 error(s): $NAME_INVALID"
             failures.size() shouldBe 1
-            failures.path(0).path("code").asText() shouldBe NAME_INVALID
-            failures.path(0).path("path").asText() shouldBe "name"
-            failures.path(0).path("message").asText() shouldBe message
-            failures.path(0).path("details").path("value").asText() shouldBe asked
-            failures.path(0).path("details").path("reason").asText() shouldBe "immutable"
-            failures.path(0).path("details").fieldNames().asSequence().toSet() shouldBe setOf("value", "reason")
+            failure.path("code").asText() shouldBe NAME_INVALID
+            failure.path("path").asText() shouldBe "name"
+            failure.path("message").asText() shouldBe message
+            failureDetails.path("value").asText() shouldBe asked
+            failureDetails.path("reason").asText() shouldBe "immutable"
+            failureDetails.fieldNames().asSequence().toSet() shouldBe setOf("value", "reason")
             withClue("error.details.reason, .value and .name are ABSENT") {
-                error.path("details").fieldNames().asSequence().toSet() shouldBe setOf("failures")
+                errorDetails.fieldNames().asSequence().toSet() shouldBe setOf("failures")
             }
         }
     }
@@ -237,8 +240,8 @@ class PipelineNameImmutableE2eTest {
     private fun releaseMessage(
         stored: String,
         asked: String,
-    ) =
-        "A pipeline is never renamed: this one is '$stored', its draft names '$asked'. Save the draft under the name '$stored', then release."
+    ) = "A pipeline is never renamed: this one is '$stored', its draft names '$asked'. " +
+        "Save the draft under the name '$stored', then release."
 
     private fun seedName(
         id: String,

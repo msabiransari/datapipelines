@@ -124,6 +124,31 @@ class PipelineNameImmutableRaceE2eTest {
         )
     }
 
+    /** Every line of the release's refusal on the wire: the stored name is [imported], the draft names [stored]. */
+    private fun assertRefusalWire(
+        release: Response,
+        stored: String,
+        imported: String,
+    ) {
+        val error = mapper.readTree(release.asString())["error"]
+        val errorDetails = error.path("details")
+        val failures = errorDetails.path("failures")
+        val failure = failures.path(0)
+        val failureDetails = failure.path("details")
+        error["code"].asText() shouldBe NAME_INVALID
+        error["message"].asText() shouldBe "Pipeline validation failed with 1 error(s): $NAME_INVALID"
+        failures.size() shouldBe 1
+        failure.path("code").asText() shouldBe NAME_INVALID
+        failure.path("path").asText() shouldBe "name"
+        failure.path("message").asText() shouldBe
+            "A pipeline is never renamed: this one is '$imported', its draft names '$stored'. " +
+            "Save the draft under the name '$imported', then release."
+        failureDetails.fieldNames().asSequence().toSet() shouldBe setOf("value", "reason")
+        failureDetails.path("value").asText() shouldBe stored
+        failureDetails.path("reason").asText() shouldBe "immutable"
+        errorDetails.fieldNames().asSequence().toSet() shouldBe setOf("failures")
+    }
+
     @Test
     fun `4f - an import that renames the pipeline after the preparation and before the guard refuses the release`() {
         val stored = "test/immutable_1158_race"
@@ -154,25 +179,13 @@ class PipelineNameImmutableRaceE2eTest {
         withClue("the import ran inside the gap: ${importAnswer.get()?.asString()}") { importAnswer.get()?.statusCode shouldBe HTTP_OK }
         val observed =
             rows(
-                "SELECT p.name, p.current_version, v.version, v.status FROM pipelines p JOIN pipeline_versions v ON v.pipeline_id = p.id WHERE p.id = ?::uuid ORDER BY v.version",
+                "SELECT p.name, p.current_version, v.version, v.status FROM pipelines p" +
+                    " JOIN pipeline_versions v ON v.pipeline_id = p.id WHERE p.id = ?::uuid ORDER BY v.version",
                 id,
             )
         withClue("the release: ${release.asString()}; stored after it: $observed") { release.statusCode shouldBe HTTP_BAD_REQUEST }
-        val error = mapper.readTree(release.asString())["error"]
-        val failures = error.path("details").path("failures")
         assertSoftly {
-            error["code"].asText() shouldBe NAME_INVALID
-            error["message"].asText() shouldBe "Pipeline validation failed with 1 error(s): $NAME_INVALID"
-            failures.size() shouldBe 1
-            failures.path(0).path("code").asText() shouldBe NAME_INVALID
-            failures.path(0).path("path").asText() shouldBe "name"
-            failures.path(0).path("message").asText() shouldBe
-                "A pipeline is never renamed: this one is '$imported', its draft names '$stored'. " +
-                "Save the draft under the name '$imported', then release."
-            failures.path(0).path("details").fieldNames().asSequence().toSet() shouldBe setOf("value", "reason")
-            failures.path(0).path("details").path("value").asText() shouldBe stored
-            failures.path(0).path("details").path("reason").asText() shouldBe "immutable"
-            error.path("details").fieldNames().asSequence().toSet() shouldBe setOf("failures")
+            assertRefusalWire(release, stored = stored, imported = imported)
 
             // What the import committed stays; what the release would have flipped did not move.
             rows("SELECT name, current_version FROM pipelines WHERE id = ?::uuid", id) shouldBe listOf("$imported | 2")
@@ -243,7 +256,8 @@ class PipelineNameImmutableRaceE2eTest {
             DriverManager.getConnection(postgres.jdbcUrl, postgres.username, postgres.password).use { connection ->
                 connection.createStatement().use { statement ->
                     statement.execute(
-                        "INSERT INTO workspaces (id, name, display_name) VALUES ('$WORKSPACE_ID', '$WORKSPACE', 'Name immutable race 1158')",
+                        "INSERT INTO workspaces (id, name, display_name)" +
+                            " VALUES ('$WORKSPACE_ID', '$WORKSPACE', 'Name immutable race 1158')",
                     )
                     statement.execute(
                         "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES" +
