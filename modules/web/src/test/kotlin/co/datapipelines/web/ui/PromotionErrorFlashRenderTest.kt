@@ -1,9 +1,15 @@
 package co.datapipelines.web.ui
 
+import co.datapipelines.pipeline.PipelineErrorCodes
+import io.kotest.assertions.withClue
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldNotContain
+import org.jsoup.Jsoup
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.CsvSource
+import org.junit.jupiter.params.provider.ValueSource
 import org.springframework.mock.web.MockHttpServletRequest
 import org.springframework.mock.web.MockHttpServletResponse
 import org.springframework.mock.web.MockServletContext
@@ -11,10 +17,11 @@ import org.thymeleaf.context.WebContext
 import org.thymeleaf.spring6.SpringTemplateEngine
 import org.thymeleaf.templateresolver.ClassLoaderTemplateResolver
 import org.thymeleaf.web.servlet.JakartaServletWebApplication
+import java.lang.reflect.Modifier
 
 /**
  * The promotion page's toast bin (#523 §F): every outcome of a press renders from the TAKEN entry — the `result` model
- * attribute the controller sets from [PromotionRunFlash.take] — and never from `ok`/`error`. One case per toast key
+ * attribute the controller sets from [PromotionRunFlash.take] — and never from `ok`/`error`. Cases for the full refusal codes
  * the sender can refuse with before the first push, the three run states, and the two keys the query string alone may
  * render (`nothing_selected`, `session_required`).
  *
@@ -24,40 +31,110 @@ import org.thymeleaf.web.servlet.JakartaServletWebApplication
  */
 class PromotionErrorFlashRenderTest {
     @Test
-    fun `each pre-push refusal key renders its danger toast from a taken entry`() {
-        val keys =
+    fun `each existing promotion refusal keeps its exact danger toast`() {
+        val sentences =
             mapOf(
-                "pipeline.promotion.steps_unsupported" to "does not accept promotion in steps",
-                "pipeline.promotion.plan_limit_exceeded" to "Planning was not completed",
-                "pipeline.promotion.cannot_be_ordered" to "cannot be put in an order",
-                "pipeline.promotion.name_held" to "holds one of these names under another object",
-                "pipeline.promotion.pin_name_unknown" to "uses a name the target knows under another object",
-                "pipeline.promotion.target_is_authoring" to "authoring enabled",
-                "pipeline.promotion.target_unreachable" to "The target did not answer",
-                "auth.promotion.key_invalid" to "promotion key",
-                "pipeline.version.not_newer" to "already serves that version",
-                "pipeline.version.not_released" to "has no released version",
+                "pipeline.promotion.steps_unsupported" to
+                    "The promotion target is an older version that does not accept promotion in steps. " +
+                    "Upgrade the target to this version, then press Promote again.",
+                "pipeline.promotion.plan_limit_exceeded" to
+                    "Planning was not completed and nothing was sent: the plan is over one of this server’s limits. " +
+                    "The result below names the limit and the ways on.",
+                "pipeline.promotion.cannot_be_ordered" to
+                    "Nothing was sent: the selected objects use each other in a way that cannot be put in an order. " +
+                    "The result below lists them.",
+                "pipeline.promotion.name_held" to
+                    "Nothing was sent: the target holds one of these names under another object. The result below lists them.",
+                "pipeline.promotion.pin_name_unknown" to
+                    "Nothing was sent: an object uses a name the target knows under another object. The result below lists them.",
+                "pipeline.promotion.target_is_authoring" to
+                    "The target has authoring enabled and does not accept promoted content. Set authoring-enabled=false there.",
+                "pipeline.promotion.target_unreachable" to
+                    "The target did not answer. Check that it is running and that the base URL is right.",
+                "auth.promotion.key_invalid" to
+                    "The target refused this deployment’s promotion key. The same secret must be set on both sides.",
+                "pipeline.promotion.not_newer" to
+                    "The target already serves that version. Nothing changed here since the last promotion.",
+                "pipeline.promotion.not_released" to
+                    "One of the selected objects has no released version. Drafts are never promoted — release it first.",
+                "pipeline.promotion.missing_datasources" to
+                    "The target has no datasource by one of the names these objects reference. Register it there — with the " +
+                    "target’s own credentials — and try again.",
+                "pipeline.promotion.lake_table_unavailable" to
+                    "The target cannot serve a lake table these objects read: the table is not registered there, or its name " +
+                    "is written without a namespace and cannot be resolved there. Register the table on the target, or release " +
+                    "a version that writes the namespace.",
+                "workspace.not_found" to WORKSPACE_SENTENCE,
             )
-        keys.forEach { (code, words) ->
-            val rendered = renderResult(PromotionRunFlash.Content.Refusal(code, "the refusal's own message", emptyMap()))
-            rendered shouldContain "Nothing was promoted"
-            rendered shouldContain words
-            rendered shouldContain """data-state="refused""""
+        sentences.forEach { (code, expected) ->
+            withClue(code) {
+                val rendered = renderResult(refusal(code))
+                toastBody(rendered) shouldBe expected
+                rendered shouldContain "Nothing was promoted"
+                rendered shouldContain """data-state="refused""""
+            }
         }
     }
 
-    /** The planner's datasource refusal (r8 D45, base line 55): its own danger sentence, not the refusal's message. */
-    @Test
-    fun `the missing_datasources refusal renders its own danger sentence from a taken entry`() {
-        val rendered =
-            renderResult(
-                PromotionRunFlash.Content.Refusal("pipeline.promotion.missing_datasources", "the refusal's own message", emptyMap()),
-            )
+    @ParameterizedTest
+    @ValueSource(
+        strings = [
+            "pipeline.execution.not_found",
+            "template.not_found",
+            "parameter.not_found",
+            "visualization.not_found",
+            "dashboard.not_found",
+            "endpoint.not_found",
+        ],
+    )
+    fun `a family absence has the object sentence`(code: String) {
+        toastBody(renderResult(refusal(code))) shouldBe OBJECT_SENTENCE
+    }
 
-        rendered shouldContain "Nothing was promoted"
-        rendered shouldContain "The target has no datasource by one of the names these objects reference."
-        rendered shouldContain """data-state="refused""""
-        rendered shouldNotContain "the refusal's own message"
+    @ParameterizedTest
+    @ValueSource(
+        strings = [
+            "template.version.not_released",
+            "pipeline.version.not_released",
+            "endpoint.version.not_released",
+            "parameter.version.not_released",
+            "visualization.version.not_released",
+            "dashboard.version.not_released",
+            "lake.definition.not_released",
+            "datasource.not_found",
+            "request.body_too_large",
+        ],
+    )
+    fun `an unrelated refusal keeps its own message`(code: String) {
+        toastBody(renderResult(refusal(code))) shouldBe REFUSAL_MESSAGE
+    }
+
+    @Test
+    fun `the refusal sentence map contains nineteen catalogued codes`() {
+        val keys = PromotionResultView.REFUSAL_SENTENCES.keys
+        val catalog = cataloguedCodes()
+        println("Refusal sentence keys: ${keys.size}, catalogued codes: ${catalog.size}")
+        keys.size shouldBe 19
+        (catalog.size > keys.size) shouldBe true
+        (keys - catalog) shouldBe emptySet()
+    }
+
+    @Test
+    fun `unmapped codes with a mapped suffix always show their own message`() {
+        val sentences = PromotionResultView.REFUSAL_SENTENCES
+        val suffixes = sentences.keys.map { it.substringAfterLast('.') }.toSet()
+        val collisions = cataloguedCodes().filter { it !in sentences && it.substringAfterLast('.') in suffixes }
+        val madeUp = suffixes.map { "zz.unlisted.$it" }
+        println("Unmapped codes sharing a suffix: ${collisions.size} catalogued, ${madeUp.size} made up")
+        (collisions.size >= 8) shouldBe true
+        madeUp.size shouldBe 13
+        (collisions + madeUp).forEach { code ->
+            withClue(code) {
+                val body = toastBody(renderResult(refusal(code)))
+                body shouldBe REFUSAL_MESSAGE
+                (body in sentences.values) shouldBe false
+            }
+        }
     }
 
     @Test
@@ -128,7 +205,64 @@ class PromotionErrorFlashRenderTest {
         COUNT_SUCCESS.findAll(rendered).count() shouldBe 0
     }
 
+    @ParameterizedTest
+    @CsvSource(
+        value = [
+            "endpoint.not_found|not_found|1|2",
+            "workspace.not_found|not_found|1|2",
+            "|session_required|1|2",
+            "|not_found|0|1",
+            "|nothing_selected|1|1",
+        ],
+        delimiter = '|',
+    )
+    fun `the page owns the danger toast even when the layout recognises its query key`(
+        code: String?,
+        query: String,
+        ownedCount: Int,
+        sharedCount: Int,
+    ) {
+        val result = code?.let { PromotionResultView.of(refusal(it)) }
+        val owned = render(result, "error" to listOf(query))
+        val shared = render(result, "error" to listOf(query), pageOwnsFlash = false)
+        COUNT_DANGER.findAll(shared).count() shouldBe sharedCount
+        COUNT_DANGER.findAll(owned).count() shouldBe ownedCount
+        owned shouldNotContain "Workspace action refused"
+        when (code ?: query) {
+            "endpoint.not_found" -> toastBody(owned) shouldBe OBJECT_SENTENCE
+            "workspace.not_found" -> toastBody(owned) shouldBe WORKSPACE_SENTENCE
+            "session_required" -> toastBody(owned) shouldBe SESSION_SENTENCE
+            "nothing_selected" -> toastBody(owned) shouldContain "Select at least one template"
+            "not_found" -> owned shouldNotContain "data-promotion-result"
+        }
+    }
+
+    @Test
+    fun `a page that owns its flash also suppresses a layout success toast`() {
+        val query = "ok" to listOf("created")
+        COUNT_SUCCESS.findAll(render(null, query)).count() shouldBe 0
+        COUNT_SUCCESS.findAll(render(null, query, pageOwnsFlash = false)).count() shouldBe 1
+    }
+
     // ------------------------------------------------------------------ harness
+
+    private fun cataloguedCodes(): Set<String> =
+        PipelineErrorCodes::class.java.declaredClasses
+            .flatMap { group ->
+                group.declaredFields
+                    .filter { Modifier.isStatic(it.modifiers) && it.type == String::class.java }
+                    .map { field -> field.get(null) as String }
+            }.toSet()
+
+    private fun refusal(code: String): PromotionRunFlash.Content.Refusal =
+        PromotionRunFlash.Content.Refusal(code, REFUSAL_MESSAGE, emptyMap())
+
+    private fun toastBody(rendered: String): String =
+        Jsoup
+            .parse(rendered)
+            .select(".ds-toast.ds-toast-danger .ds-toast-body")
+            .single()
+            .text()
 
     private fun run(state: String): PromotionRunFlash.Content.Run =
         PromotionRunFlash.Content.Run(
@@ -175,12 +309,14 @@ class PromotionErrorFlashRenderTest {
     private fun render(
         result: PromotionResultView?,
         vararg parameters: Pair<String, List<String>>,
+        pageOwnsFlash: Boolean = true,
     ): String =
         COMMENT
             .replace(
                 engine().process(
                     "promotion/index",
                     context(*parameters).apply {
+                        if (pageOwnsFlash) setVariable("pageOwnsFlash", true)
                         setVariable("currentPath", "/promotion")
                         setVariable("hasTarget", true)
                         setVariable("targetBaseUrl", "https://prod.example")
@@ -213,6 +349,13 @@ class PromotionErrorFlashRenderTest {
         }
 
     private companion object {
+        const val REFUSAL_MESSAGE = "The refusal’s own message."
+        const val WORKSPACE_SENTENCE = "The target has no workspace by this name. Create it there first."
+        const val OBJECT_SENTENCE = "A selected object is not available to promote. The result below shows the refusal."
+        const val SESSION_SENTENCE =
+            "Promoting needs a signed-in session — an API key cannot drive a deployment-to-deployment push."
+
+        val COUNT_DANGER = Regex("""class="ds-toast ds-toast-danger"""")
         val COMMENT = Regex("<!--.*?-->", RegexOption.DOT_MATCHES_ALL)
 
         /** A success toast, as the toast partial marks it (`ds-toast-success`). */

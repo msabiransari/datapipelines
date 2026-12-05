@@ -1,9 +1,9 @@
 # UI Screens Inventory
 
-**Status:** v1.250
+**Status:** v1.251
 **Owner:** datapipelines.co core
 **Depends on:** [Pipeline Editor](pipeline-editor.md), [Design System](pipeline-editor.md#34-design-system-acmedesign-tokens), [REST API](rest-api.md), [Auth & Security](auth.md), [Templates](templates.md), [Configuration Reference](configuration.md)
-**Last updated:** 2026-12-04
+**Last updated:** 2026-12-05
 ---
 
 ## 1. Purpose
@@ -2068,9 +2068,12 @@ press replaces it; a take that does not match removes nothing) and redirects wit
 `?error=stopped&result=…` for `stopped`, and `?error=<the code's last segment>&result=…` for a
 refusal before the first push. `nothing_selected` and `session_required` carry no token. The count
 parameters and #791's `lake_warnings`, `lake_warnings_listed` and `lake_warning` samples left the URL:
-their values are in the held result. `GET /promotion` renders the block AND the toast from the TAKEN
-entry only — never from `ok` or `error`; a `result` it cannot take (reloaded, another session,
-expired) renders no block and no toast. The token is never logged.
+their values are in the held result. `GET /promotion` uses the taken entry for the result block and
+its toast. The redirect still carries the last segment of a refusal code in `error`. The controller
+sets `pageOwnsFlash` so the layout renders no flash from `ok` or `error`. An entry the page cannot
+take (reloaded, another session, expired) supplies no result block or toast. Only
+`nothing_selected` and `session_required` show a toast from the query string alone. The token is
+never logged.
 
 **The result block** (`data-promotion-result`, `data-state` = `completed`, `stopped`, `paused` or
 `refused`) renders outside the listing's wrappers and outside the plan-error branch, so a result shows
@@ -2098,7 +2101,7 @@ the applied steps' `lake_warnings` totals, L the sum of the rows they list.
 | `completed` | the success toast | #791's toast as it is: variant `warning`, title "Promoted with warnings", its sentence with W and L, and no success toast |
 | `paused` | the paused toast | the paused toast, then " W lake table name(s) in the steps already sent resolve to a different table on the target; the result below lists L of them." |
 | `stopped` | the stopped toast, variant `danger` | the stopped toast, variant `danger`, then the same sentence |
-| `refused` | the danger toast of its code (`steps_unsupported`, `plan_limit_exceeded`, `cannot_be_ordered`, `name_held`, `pin_name_unknown` beside the earlier ones; since #792 `lake_table_unavailable` too, with #791's sentence above — the sender raises it from the target's answer to the lake question, before the first push) | cannot occur: nothing was sent |
+| `refused` | the danger toast chosen by the full refusal code. Only `workspace.not_found` uses “The target has no workspace by this name. Create it there first.” The six family absence codes (`pipeline.execution.not_found`, `template.not_found`, `parameter.not_found`, `visualization.not_found`, `dashboard.not_found`, `endpoint.not_found`) share “A selected object is not available to promote. The result below shows the refusal.” A code without a sentence shows the refusal's message. | cannot occur: nothing was sent |
 
 Only a `completed` run ever shows "Promoted with warnings" or a success toast. Guards:
 `PromotionUiControllerTest` (each redirect with its held entry; the fifth field; the principal's actor
@@ -2129,12 +2132,10 @@ branches shipped with exactly that latent render-500 and were fixed in the same 
 
 **079 §F: the redirect flash is a TOAST, not a banner.** `?ok=`/`?error=` used to render two
 full-width `.ds-card` blocks at the top of the screen that pushed the page down and stayed
-until the next navigation. They are now §5.1 Shape A — the workspaces pattern. What is NOT
-shared is the vocabulary: promotion's outcomes are its own ("the target already serves that
-version"), and folding them into the layout's shared code→text map would put one screen's
-language in every screen's shell. So this screen renders its OWN hidden bin, marked
-`[data-toast-flash]`, and `toast.js` drains every marked bin rather than only the layout's
-`#toast-flash`. Any screen with its own refusal vocabulary can now do the same.
+until the next navigation. Promotion uses §5.1 Shape A with its own outcome text and hidden bin
+marked `[data-toast-flash]`. `toast.js` drains every marked bin. A screen with its own bin sets
+`pageOwnsFlash` to true so the layout leaves its bin empty. When that attribute is unset, the
+layout's code table still answers matching `error` and `ok` keys.
 
 **This screen is the only way to promote.** [Versioning §10.1](versioning.md#101-policy) D8 makes promotion a human, UI-triggered action: there is no MCP tool and no schedule, and 055's fence excluded `modules/mcp-server` so that is mechanical rather than remembered.
 
@@ -3333,6 +3334,7 @@ reachability gap this round left open and the one-line fix it needs.
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-05 | v1.251 | #1191 promotion refusal toasts | **§4.17:** the full refusal code selects the danger toast. Family absences share one sentence. Promotion owns its flash, so layout toasts cannot duplicate it. |
 | 2026-12-04 | v1.250 | #888 the tree shows what the target holds | **§4.4, Dependencies:** a holder of `promotion.read` on a deployment with a promotion target sees each eligible node's target mark — the seven list texts, the graph's short third line, the taller boxes of a marked graph (79 model pixels instead of 64), the List view's `Target` column after `Status` (only when a node is marked) and the selection panel's line; a viewer and a deployment with no target see today's pane; the release dialog's graph is unchanged. |
 | 2026-12-04 | v1.249 | #792 the lake question inside Promote | **§4.17:** a press the target's lake answer refuses is a `refused` result before the first push: `lake_table_unavailable` joins the codes with a danger toast of their own (#791's sentence, not reworded), and each lake offender's row carries a `data-promotion-lake-table` line `<datasource>: <table> (<state>)`, every offender listed. |
 | 2026-12-04 | v1.248 | promotion-tree-walk, APIs as rows | **§4.17:** the APIs table at level 2 (six tables), the level-1 line only at level 1, the method and path of an API object and the created route's one key sentence (three cases). **The API home:** a promoter's endpoint metrics are the listed API rows. **§4.3b Usage:** a lensed reader sees the listed APIs that pin the pipeline with a release. |

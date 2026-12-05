@@ -1,6 +1,7 @@
 package co.datapipelines.web.ui
 
 import co.datapipelines.dependencies.FamilyKey
+import co.datapipelines.pipeline.PipelineErrorCodes
 import co.datapipelines.web.pipelines.PromotionMessages
 import co.datapipelines.web.pipelines.PromotionRun
 
@@ -105,7 +106,7 @@ data class PromotionResultView(
             val offenders = listed.mapNotNull { offender(it) }
             return PromotionResultView(
                 state = STATE_REFUSED,
-                toast = Toast("danger", "Nothing was promoted", REFUSAL_SENTENCES[keyOf(refusal.code)] ?: refusal.message),
+                toast = Toast("danger", "Nothing was promoted", REFUSAL_SENTENCES[refusal.code] ?: refusal.message),
                 plannedSteps = 0,
                 plannedReleases = 0,
                 applied = emptyList(),
@@ -330,38 +331,50 @@ data class PromotionResultView(
 
         private fun maps(raw: Any?): List<Map<String, Any?>> = (raw as? List<*>).orEmpty().mapNotNull { it.asMap() }
 
-        /** The toast key of a code: its LAST segment, the idiom the page's flashes have always used. */
+        /** The error query key for a refusal redirect. The toast uses the full code. */
         fun keyOf(code: String): String = code.substringAfterLast('.')
 
+        private const val OBJECT_UNAVAILABLE =
+            "A selected object is not available to promote. The result below shows the refusal."
+
         /**
-         * The danger toast of each code the press can be refused with before the first push, by toast key — this screen's
-         * own vocabulary (it never joins the layout's map). A code without a sentence here shows the refusal's message.
+         * Promotion's danger toast sentences, keyed by full refusal code. A code without a sentence shows its own message.
+         * The redirect's query key is produced separately by [keyOf].
          */
         val REFUSAL_SENTENCES: Map<String, String> =
             linkedMapOf(
-                "not_released" to "One of the selected objects has no released version. Drafts are never promoted — release it first.",
-                "not_newer" to "The target already serves that version. Nothing changed here since the last promotion.",
-                "missing_datasources" to
+                PipelineErrorCodes.Versioning.PROMOTION_NOT_RELEASED to
+                    "One of the selected objects has no released version. Drafts are never promoted — release it first.",
+                PipelineErrorCodes.Versioning.PROMOTION_NOT_NEWER to
+                    "The target already serves that version. Nothing changed here since the last promotion.",
+                PipelineErrorCodes.Versioning.PROMOTION_MISSING_DATASOURCES to
                     "The target has no datasource by one of the names these objects reference. Register it there — with the " +
                     "target’s own credentials — and try again.",
-                "target_is_authoring" to
+                PipelineErrorCodes.Versioning.PROMOTION_TARGET_IS_AUTHORING to
                     "The target has authoring enabled and does not accept promoted content. Set authoring-enabled=false there.",
-                "target_unreachable" to UNREACHABLE,
-                "key_invalid" to "The target refused this deployment’s promotion key. The same secret must be set on both sides.",
-                "not_found" to "The target has no workspace by this name. Create it there first.",
-                "steps_unsupported" to PromotionMessages.UPGRADE,
-                "plan_limit_exceeded" to
+                PipelineErrorCodes.Versioning.PROMOTION_TARGET_UNREACHABLE to UNREACHABLE,
+                PipelineErrorCodes.Auth.PROMOTION_KEY_INVALID to
+                    "The target refused this deployment’s promotion key. The same secret must be set on both sides.",
+                PipelineErrorCodes.Workspace.NOT_FOUND to "The target has no workspace by this name. Create it there first.",
+                PipelineErrorCodes.Execution.NOT_FOUND to OBJECT_UNAVAILABLE,
+                PipelineErrorCodes.Template.NOT_FOUND to OBJECT_UNAVAILABLE,
+                PipelineErrorCodes.Parameters.NOT_FOUND to OBJECT_UNAVAILABLE,
+                PipelineErrorCodes.Visualization.NOT_FOUND to OBJECT_UNAVAILABLE,
+                PipelineErrorCodes.Dashboard.NOT_FOUND to OBJECT_UNAVAILABLE,
+                PipelineErrorCodes.Endpoint.NOT_FOUND to OBJECT_UNAVAILABLE,
+                PipelineErrorCodes.Versioning.PROMOTION_STEPS_UNSUPPORTED to PromotionMessages.UPGRADE,
+                PipelineErrorCodes.Versioning.PROMOTION_PLAN_LIMIT_EXCEEDED to
                     "Planning was not completed and nothing was sent: the plan is over one of this server’s limits. " +
                     "The result below names the limit and the ways on.",
-                "cannot_be_ordered" to
+                PipelineErrorCodes.Versioning.PROMOTION_CANNOT_BE_ORDERED to
                     "Nothing was sent: the selected objects use each other in a way that cannot be put in an order. " +
                     "The result below lists them.",
-                "name_held" to
+                PipelineErrorCodes.Versioning.PROMOTION_NAME_HELD to
                     "Nothing was sent: the target holds one of these names under another object. The result below lists them.",
-                "pin_name_unknown" to
+                PipelineErrorCodes.Versioning.PROMOTION_PIN_NAME_UNKNOWN to
                     "Nothing was sent: an object uses a name the target knows under another object. The result below lists them.",
                 // #792 §D — #791's sentence word for word: the code ends a press again (the question before the first push).
-                "lake_table_unavailable" to
+                PipelineErrorCodes.Versioning.PROMOTION_LAKE_TABLE_UNAVAILABLE to
                     "The target cannot serve a lake table these objects read: the table is not registered there, or its name " +
                     "is written without a namespace and cannot be resolved there. Register the table on the target, or release " +
                     "a version that writes the namespace.",
