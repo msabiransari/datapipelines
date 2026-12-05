@@ -1183,6 +1183,8 @@ function killChild(child) {
 // its exit awaited, then every port is probed until it can be bound (a grandchild the check
 // stopped without waiting may still hold one), and only then is the slot free. A port still taken
 // when the wait runs out keeps its slot leased for the rest of the run: no allocation is given it.
+// `probe` is the guard tests' alone: they put a probe of their own in front of portFree to decide when
+// each probe completes; no round passes it.
 const SLOT_RELEASE_WAIT_MS = 5000;
 const SLOT_RELEASE_PROBE_MS = 10;
 // The rounds' releases (never a guard test's): how many, how many found a port taken and probed
@@ -1190,14 +1192,21 @@ const SLOT_RELEASE_PROBE_MS = 10;
 const slotStats = { releases: 0, waited: 0, longestMs: 0 };
 async function releaseSlot(seq, { children = [], ports = [], waitMs = SLOT_RELEASE_WAIT_MS, probe = portFree } = {}) {
   await Promise.all(children.map(killChild));
-  const started = Date.now();
+  // ONE budget for the lease, on the monotonic clock: every probe is judged against it when it
+  // completes, whatever it found - a port seen free only after the budget keeps the slot leased.
+  const started = performance.now();
+  const deadline = started + waitMs;
   let waited = false;
+  let seenFree = started;
   for (const port of ports) {
-    while (!(await probe(port))) {
-      const ms = Date.now() - started;
-      if (ms >= waitMs) {
-        throw new Error(`port ${port} could not be bound ${ms} ms after its holder was stopped - slot ${seq} stays leased`);
+    for (;;) {
+      const free = await probe(port);
+      const now = performance.now();
+      if (now >= deadline) {
+        throw new Error(`port ${port} could not be bound ${Math.round(now - started)} ms after its holder was stopped - slot ${seq} stays leased`);
       }
+      seenFree = now;
+      if (free) break;
       waited = true;
       await delay(SLOT_RELEASE_PROBE_MS);
     }
@@ -1205,7 +1214,7 @@ async function releaseSlot(seq, { children = [], ports = [], waitMs = SLOT_RELEA
   if (!slotGuardRunning) {
     slotStats.releases++;
     if (waited) slotStats.waited++;
-    slotStats.longestMs = Math.max(slotStats.longestMs, Date.now() - started);
+    slotStats.longestMs = Math.max(slotStats.longestMs, Math.round(seenFree - started));
   }
   slotsHeld.delete(seq);
 }
@@ -1215,30 +1224,51 @@ async function releaseSlot(seq, { children = [], ports = [], waitMs = SLOT_RELEA
 // before it uses it, and each child the moment it has one.
 async function withSlots(n, body, { waitMs = SLOT_RELEASE_WAIT_MS } = {}) {
   const leases = [];
-  let outcome;
+  // Whether the body failed is a fact of its own, never read from the reason: a body may reject with
+  // undefined, or with any other value.
+  let failed = false;
+  let failure;
+  let value;
   try {
     for (let i = 0; i < n; i++) leases.push({ seq: acquireSeq(), children: [], ports: [] });
-    outcome = { value: await body(...leases) };
+    value = await body(...leases);
   } catch (e) {
-    outcome = { failure: e };
+    failed = true;
+    failure = e;
   }
-  // every lease is settled before anything is reported: one slot's failure never strands another
-  const settled = await Promise.allSettled(leases.map((lease) => releaseSlot(lease.seq, { ...lease, waitMs })));
-  const cleanup = settled.filter((r) => r.status === "rejected").map((r) => r.reason.message);
-  if (outcome.failure !== undefined) {
-    // the block's own failure is the one reported; the cleanup's failures are added to it
-    if (!cleanup.length) throw outcome.failure;
-    if (outcome.failure instanceof Error) {
-      outcome.failure.message += `\n(and at cleanup: ${cleanup.join("; ")})`;
-      throw outcome.failure;
+  // a reason of any kind as text, without ever throwing (an object with no prototype cannot be converted)
+  const textOf = (reason) => {
+    try {
+      return reason instanceof Error ? reason.message : String(reason);
+    } catch {
+      return Object.prototype.toString.call(reason);
     }
-    throw new Error(`${String(outcome.failure)}\n(and at cleanup: ${cleanup.join("; ")})`);
+  };
+  // every lease is settled before anything is reported: one slot's failure never strands another. The
+  // release is given the lease's children and ports and the block's wait, nothing else found on a lease.
+  const settled = await Promise.allSettled(leases.map((lease) => releaseSlot(lease.seq, { children: lease.children, ports: lease.ports, waitMs })));
+  const cleanup = settled.filter((r) => r.status === "rejected").map((r) => textOf(r.reason));
+  if (failed) {
+    // the block's own failure is the one reported, unchanged; when the cleanup failed too, its failures are added to it
+    if (!cleanup.length) throw failure;
+    const added = `\n(and at cleanup: ${cleanup.join("; ")})`;
+    if (failure instanceof Error) {
+      let extended = false;
+      try {
+        failure.message += added;
+        extended = true;
+      } catch {
+        // its message cannot be written (a frozen Error): both texts go into a new Error below
+      }
+      if (extended) throw failure;
+    }
+    throw new Error(`${textOf(failure)}${added}`, { cause: failure });
   }
   // a block that returned is judged on its ports: a lease that named none was handed back without
   // the wait, so the block forgot to name the port it used (a block that failed may have had none yet)
   const unnamed = leases.filter((lease) => lease.ports.length === 0).map((lease) => `slot ${lease.seq} was leased and no port was named for it`);
   if (cleanup.length || unnamed.length) throw new Error([...cleanup, ...unnamed].join("; "));
-  return outcome.value;
+  return value;
 }
 
 function spawnRelay(source, env, logFile, name, startMs = 15000) {
@@ -1249,25 +1279,38 @@ function spawnRelay(source, env, logFile, name, startMs = 15000) {
     // The start deadline is terminal: the relay is stopped and the start fails from 'exit' below,
     // never while its child lives (a caller with no handle could not stop it); readiness that
     // arrives after the deadline settles nothing.
+    // ONE outcome, decided once: "started" (readiness delivered before the deadline) or "expired" (the
+    // deadline passed first - whichever callback learns of it, the timer or readiness delivered late).
+    let outcome = null;
     let startFailure = null;
-    const timer = setTimeout(() => {
-      startFailure = new Error(`${name}: the relay did not start within ${startMs / 1000} s\n${err || tail(out)}`);
+    const deadline = performance.now() + startMs;
+    const expire = (decidedBy) => {
+      outcome = "expired";
+      startFailure = Object.assign(new Error(`${name}: the relay did not start within ${startMs / 1000} s\n${err || tail(out)}`), { decidedBy });
       child.kill("SIGKILL");
+    };
+    const timer = setTimeout(() => {
+      if (outcome === null) expire("timer");
     }, startMs);
     child.stdout.on("data", (d) => {
       const s = d.toString();
       out += s;
       fs.appendFileSync(logFile, s);
-      if (s.includes("listening on") && !startFailure) {
-        clearTimeout(timer);
-        resolve({ child, out: () => out + err });
+      if (outcome !== null || !s.includes("listening on")) return;
+      if (performance.now() >= deadline) {
+        expire("readiness");
+        return;
       }
+      outcome = "started";
+      clearTimeout(timer);
+      resolve({ child, out: () => out + err });
     });
     child.stderr.on("data", (d) => {
       err += d.toString();
     });
     child.once("exit", (code) => {
       clearTimeout(timer);
+      if (outcome === "started") return;
       reject(startFailure || new Error(`${name}: the relay exited with code ${code} during startup\n${tail(err || out)}`));
     });
   });
