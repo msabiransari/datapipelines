@@ -87,6 +87,32 @@ SQL names in order and binds each slice. Keep the slices numbered from 1: the hi
 the SQL names decides how the list is dealt. Caps: 1,000 values per `MULTI` parameter and 2,000
 binds per statement, each refused with its own code.
 
+## A picker that depends on the person
+
+A picker inside an embedded dashboard may list only the viewing person's own choices. Its query
+binds the end user's id as `:end_user_id` — the id the embedding application's relay sends
+(`dashboards-end-user`):
+
+```sql
+SELECT child_id AS value, child_name AS display_value, FALSE AS is_default
+FROM   enrolments
+WHERE  parent_id = :end_user_id
+ORDER  BY child_name
+```
+
+- The name is reserved: no parameter of a set may be called `end_user_id`
+  (`parameter.validation.name_reserved`), so no selection can fill it — a selection of that
+  name is refused `parameter.evaluate.unknown_parameter`.
+- Bind it only. Interpolating it (the `` `${name}` `` shape) or testing it (`<#if end_user_id??>`) is refused at save
+  (`template.validation.parameter_interpolated`): the value is never in the template's context.
+- The id is text. A numeric or UUID column casts it in the query (`CAST(:end_user_id AS BIGINT)`,
+  `CAST(:end_user_id AS UUID)`), on a form agreed with the relay's team.
+- At save the trial run binds the STRING sample `"sample"`, so the query must run for any text.
+- Such a set is evaluated through a dashboard only: `parameter_sets_evaluate` and the set's own
+  evaluate refuse it `parameter.evaluate.end_user_required` (409, `reason: reads_end_user`; or
+  `undecided` when a pinned template or import cannot be read). Check the query alone with
+  `sql_probe` and a value of your own.
+
 ## The evaluate loop (agent-driven check)
 
 `parameter_sets_evaluate` takes the set id, optional `version` (absent = the SERVED version; a

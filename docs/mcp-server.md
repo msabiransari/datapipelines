@@ -1964,7 +1964,7 @@ Evaluate a set by id (§6.2's tool face of the record's §5): submit EVERY param
 }
 ```
 
-**Permission:** `parameter_set.evaluate` — a VIEWER row (the fan-out's callers include every viewer, C24). Not a writer: nothing is stored. **Returns:** the §5.3 response verbatim (`id`, `name`, `version`, `valid`, `org`, `values`, `parameters[]`). **Errors:** whole-request — `parameter.evaluate.unknown_parameter`, `.timeout` (504), `.response_too_large` (413), `.template_unrendered`; per-parameter — in `state.errors[]` of a 200 (`valid: false`).
+**Permission:** `parameter_set.evaluate` — a VIEWER row (the fan-out's callers include every viewer, C24). Not a writer: nothing is stored. **Returns:** the §5.3 response verbatim (`id`, `name`, `version`, `valid`, `org`, `values`, `parameters[]`). **Errors:** whole-request — `parameter.evaluate.unknown_parameter` (a key named `end_user_id` always), `.end_user_required` (409: the set's pickers bind `:end_user_id` or that cannot be decided — evaluated through a dashboard only, #1135), `.timeout` (504), `.response_too_large` (413), `.template_unrendered`; per-parameter — in `state.errors[]` of a 200 (`valid: false`).
 
 #### 6.2.49 `parameter_sets_purge_draft`
 
@@ -3177,6 +3177,7 @@ the audit green over the exported set.
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-06 | v1.102 | 1135 (#1135, a picker that reads the end user) | `parameter_sets_evaluate` refuses a set whose pickers read the end user (`parameter.evaluate.end_user_required`, after the selections keys). The served manual: `parameters` gains "A picker that depends on the person", `dashboards-end-user` gains its pickers section, `dashboards-errors` gains the undecided 409 and the inline-errors table. No tool, input or permission. |
 | 2026-12-04 | v1.101 | 1124 (#1124, the end user's id) | **§6.2.60** `dashboards_validate`'s answer gains `reads_end_user` (omitted when unknown). The served manual gains the `dashboards-end-user` reference (a dashboard that shows each person their own data: the reserved `end_user_id` parameter, the query that checks access, the two refusals, testing, what it does not hide); `dashboards-relay`'s R7 and algorithm set `DP-End-User-Id`; `dashboards-errors` gains the end user's rows; `dashboards`, `dashboards-embedding`, `dashboards-relay` and `pipelines` point to the new reference. No tool, input or permission. |
 | 2026-11-30 | v1.100 | 1120 (#1120, the relay document) — renumbered at the spec sync after #1077's v1.99 | **§5.1, §15 Delivery 1 (additive):** the handshake gains the standing rule on who is asking (`WHO IS ASKING: a value chosen in a browser is a request, never proof …`) after the datasources rule; the other blocks are tightened without dropping a fact or a required phrase, so the trimmed text is 1,831 characters and 1,831 UTF-8 bytes, inside the 1,843 budget (`McpClientCapTest`). The served manual gains the `dashboards-relay` reference (the relay a host builds in its own backend), the core's who-is-asking rule, and `dashboards-embedding` narrowed to the page side. No tool, input, permission or refusal code. |
 | 2026-11-27 | v1.99 | 1077 (#1077) | Chart configuration and mark counts include radar points. |

@@ -3015,7 +3015,8 @@ Export bundles the CURRENT release — the set body with its lifecycle fields, t
 | `parameter.version.not_draft` / `.not_released` / `.not_discarded` / `.last_release` / `.not_eligible` | 409 | The lifecycle precondition of the verb |
 | `parameter.release.dependency_not_released` | 409 | Release with a pinned template version still DRAFT (`details.pins_not_released`) |
 | `parameter.import.missing_template` | 400 | An import whose pinned template is absent here (templates are promoted first) |
-| `parameter.evaluate.unknown_parameter` | 400 | A `selections` key names no parameter of the set |
+| `parameter.evaluate.unknown_parameter` | 400 | A `selections` key names no parameter of the set; a key named `end_user_id` always (#1135) |
+| `parameter.evaluate.end_user_required` | 409 | The set's pickers read the end user (`details.reason = reads_end_user`) or that cannot be decided (`undecided`) — such a set is evaluated through a dashboard only; judged after the selections keys, before any selector (#1135) |
 | `parameter.evaluate.timeout` | 504 | The evaluate's deadline (`evaluate-timeout-seconds`) passed |
 | `parameter.evaluate.response_too_large` | 413 | The response would exceed `max-evaluate-response-bytes` — options are never truncated |
 | `request.body_too_large` | 413 | The evaluate body over the route's stated 1,048,576-byte cap (`details.limit_bytes`), refused before its JSON is parsed; the same code the platform filter answers over `datapipelines.web.max-request-bytes` (§4.2) |
@@ -3034,7 +3035,7 @@ The Parameter Sets workspace's stream (the [parameter-set workspace spec](superp
   1. The route's row (the scope interceptor, before the handler, as for every route).
   2. The body's shape: the §21.3 pre-parse bound of 1,048,576 UTF-8 bytes (`413 request.body_too_large`), then the fields above (`400 parameter.validation.body_invalid` with `details.path` and `details.reason`, never the value).
   3. The set and the explicit version through the lens. A hidden set or a missing version answers the IDENTICAL `404 parameter.not_found` §21.3 answers.
-  4. Every selections key against the set (`400 parameter.evaluate.unknown_parameter`, the evaluator's own judge, the same `details`).
+  4. Every selections key against the set (`400 parameter.evaluate.unknown_parameter`, the evaluator's own judge, the same `details`), then whether the set's pickers read the end user (`409 parameter.evaluate.end_user_required`, #1135).
   5. A reused `evaluation_id` — open here or already in the workspace's history (`400 parameter.validation.body_invalid`, `details.path = evaluation_id`, `details.reason = reused`).
   6. The per-user SSE cap (§12.1): execution, refresh and observed-evaluation streams count together (`429 rate_limit.exceeded`).
 
@@ -3069,6 +3070,7 @@ A refusal ends the stream at that write with a final `: revoked` comment, and th
 | `auth.role_required` | 403 | The caller's role lacks `parameter_set.evaluate` (the promoter) |
 | `parameter.not_found` | 404 | No such set, a set the lens hides, or no such version — the identical body §21.3 answers |
 | `parameter.evaluate.unknown_parameter` | 400 | A selections key names no parameter of the set — judged before the stream opens |
+| `parameter.evaluate.end_user_required` | 409 | The set's pickers read the end user, or that cannot be decided (`details.reason` `reads_end_user` / `undecided`) — judged after the selections keys, before the stream opens (#1135) |
 | `rate_limit.exceeded` | 429 | The per-user concurrent-stream cap (§12.1) — execution, refresh and observed-evaluation streams count together; no stream opened |
 | `parameter.evaluate.timeout` / `.response_too_large` | — | Inside the stream only: `evaluation_failed` |
 
@@ -3505,6 +3507,7 @@ A workspace administrator's temporary, private capture of what a published `POST
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-06 | v2.138 | 1135 (#1135, a picker that reads the end user) | **Additive.** §21.3 and the observed evaluation: `409 parameter.evaluate.end_user_required` (`reads_end_user` / `undecided`) after the selections keys, before any selector; `unknown_parameter` always refuses a key named `end_user_id`. §23: the dashboard's parameters and refresh routes may answer the same code with `undecided`, and a `dashboard` key's inline errors carry a code, a fixed sentence and an allowlisted reason (dashboards.md §5.2). No route, permission or field. |
 | 2026-12-04 | v2.137 | 1124 (#1124, the end user's id) | **Additive.** §23.3: the parameters and refresh routes read `DP-End-User-Id` (who may send it, a session refused 403 after the key kinds' own earlier refusal, its form, missing; the configuration and abort routes ignore it). §23.2: the validate answer gains `reads_end_user`, omitted when unknown. The codes are `dashboard.end_user.refused` (400, or 403 `caller_may_not_send`) and `dashboard.end_user.missing` (400), pipeline-contract §13.23. |
 | 2026-11-23 | v2.136 | 1111 (#1111, authoring namespace key) | **Additive.** §19.5: the binding body's optional strict boolean `allow` ("allow namespace writes") on the GET node shape — `true` creates or marks the key's GET binding (authoring deployments only; `409 endpoint.authoring_disabled`, `403 endpoint.key_kind_refused` `managed_key`, `400 endpoint.path_invalid`), `false` clears it and creates nothing at an absent node, omitted keeps the ordinary bind; explicit null, a non-boolean or `allow` beside a mutation method is `400 pipeline.execution.invalid_parameter_type` (`wrong_type` / `allow_with_method`); the explicit forms answer `allow` and `bound`. By-name binding resolves the caller's keys of the ACTIVE workspace only. §19.3 / §19.3a / §19.6: a mutation is visible, replayable and pollable under the union of the exact grant and a namespace opt-in that decides the path while authoring is on. No route, permission or status added. |
 | 2026-11-22 | v2.135 | 1043 (#1043) | **Additive.** New **§26 Runtime capture of published mutations**: `GET`/`POST /api/v1/endpoints/{id}/captures`, `POST …/captures/{captureId}/stop` and `GET /api/v1/executions/{id}/capture`, session-only (`execution.capture.manage` / `execution.capture.read`; every key refused), `Cache-Control: no-store`, the admission-time decision and its retry/replay reuse, the byte budget and omission markers, `capture_status` (`recording` / `complete` / `incomplete`) and the four `execution.capture.*` refusals. A published mutation's ordinary history keeps no node value (§19.3a's run) — status, codes, timing, counts and keys only. |

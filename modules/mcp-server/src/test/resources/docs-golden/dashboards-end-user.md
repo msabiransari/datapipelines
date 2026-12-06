@@ -118,8 +118,27 @@ The third is the one that proves the check. A query that answers it with rows is
 - **What you compute from it is yours.** A result column that projects the id, or a node output that copies it, is
   recorded as your pipeline wrote it, readable by the members who may read that execution's parameters.
 
-## 8. Coming with later versions
+## 8. Pickers whose options depend on the person
 
-- Pickers whose options depend on the end user: not in this version.
+A picker of the dashboard's parameter set may list only the person's own choices — a parent picks among their own
+children. Its query binds `:end_user_id`, exactly as a pipeline does; the set declares no parameter of that name (the
+name is reserved in a set, `parameter.validation.name_reserved`). The full rules are `parameters`, section "A picker
+that depends on the person"; what changes for the dashboard:
+
+- The dashboard reads the end user as soon as one picker's query binds `:end_user_id`, even when no pipeline declares
+  it: `dashboards_validate` answers `reads_end_user: true`, and the two refusals of section 5 apply.
+- Bind it, never interpolate it and never test it in a conditional: both are refused at the set's save. The value is
+  text; compare it as text, or cast it in the query (`WHERE parent_id = CAST(:end_user_id AS BIGINT)` for a numeric
+  account id sent as decimal text, `WHERE parent_uuid = CAST(:end_user_id AS UUID)` for a UUID sent in its canonical
+  lower-case, hyphenated form). Agree on that form first (section 3).
+- A picker still offers only choices; the pipelines check access themselves (section 4). A selection outside the
+  person's options is dropped, but a hand-written request can still send any value to a pipeline's bound parameter.
+- Such a set is evaluated through a dashboard only: its own evaluate and `parameter_sets_evaluate` refuse it
+  (`parameter.evaluate.end_user_required`, 409). Test it through a relay, or test its query alone with `sql_probe` and
+  a value of your own.
+- An embedded dashboard's picker error shows a fixed sentence and its code, never the database's text.
+
+## 9. Coming with later versions
+
 - "View as": a member reviewing such a dashboard as one end user: not in this version; review it through a relay.
 - Running a dashboard as an end user from an agent: not in this version.
