@@ -101,8 +101,21 @@ class ParameterSetValidator(
             expressionParser = ExpressionParser(config),
         )
 
+    /**
+     * P30 as amended by #1135 D1: a selector may bind the org and platform keys (minus `execution_id`) and the end user's
+     * id, `end_user_id` (STRING), which only a dashboard's evaluation fills.
+     */
     private val pins =
-        PinRules(templates, templateStatuses, datasources, org.keys + (ContextKeys.PLATFORM - ContextKeys.EXECUTION_ID), templateIds)
+        PinRules(
+            templates,
+            templateStatuses,
+            datasources,
+            org.keys + (ContextKeys.PLATFORM - ContextKeys.EXECUTION_ID) + SetEndUser.NAME,
+            templateIds,
+        )
+
+    /** #1135 D3 — whether a set's queries read the end user, over the same dry-renderer port the pin rules read. */
+    val endUserReadings = EndUserReadings(templates)
 
     /**
      * Record §4 in order. With [dryRun] false, steps 5–6 are left to the caller — the write path skips
@@ -161,6 +174,8 @@ class ParameterSetValidator(
         below: List<RestoreReach> = emptyList(),
     ): RestorePins {
         val failures = ParameterSetFailures()
+        // #1135 D2: a discarded version stored before the name was reserved never lands RELEASED again.
+        SetEndUser.reservedNames(body.parameters, failures)
         below.filter { it.dangling }.forEach { reach ->
             val name = reach.identity.entityId.safeEcho()
             failures.add(
@@ -212,6 +227,8 @@ class ParameterSetValidator(
         body: ParameterSetBody,
     ): ValidationResult {
         val failures = ParameterSetFailures()
+        // #1135 D2: a body stored before the name was reserved is refused at release and at import's recheck alike.
+        SetEndUser.reservedNames(body.parameters, failures)
         val byName = firstByName(body)
         body.parameters.forEachIndexed { index, parameter -> pins.check(workspaceId, index, parameter, byName, failures) }
         if (failures.isEmpty) SelectorDryRun(probe, inputValidator, org).run(workspaceId, body, ParameterSetGraph.of(body), failures)

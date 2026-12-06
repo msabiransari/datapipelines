@@ -76,6 +76,13 @@ class TemplateDryRendererImpl(
         return SqlBindScanner.scan(version.body)
     }
 
+    /** #1135 D3 — the executable-bind verdict over the pinned closure ([ExecutableBindAnalysis]). */
+    override fun bindReading(
+        workspaceId: java.util.UUID,
+        ref: TemplateRef,
+        name: String,
+    ): co.datapipelines.pipeline.BindReading = ExecutableBindAnalysis.reading(engines.registryFor(workspaceId), ref, name)
+
     override fun scriptContract(
         workspaceId: java.util.UUID,
         ref: TemplateRef,

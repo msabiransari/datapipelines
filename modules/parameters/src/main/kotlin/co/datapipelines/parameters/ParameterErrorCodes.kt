@@ -241,6 +241,13 @@ object ParameterErrorCodes {
     /** Inline — the selector bulkhead's queue was already full at admission (decided at once). */
     const val EVALUATE_SELECTORS_SATURATED = "parameter.evaluate.selectors_saturated"
 
+    /**
+     * 409 — #1135 D4: the set's queries bind `:end_user_id` (`details.reason: reads_end_user`), or whether they do cannot be
+     * decided (`undecided`); refused before any query runs on a surface that evaluates the set alone, and the undecided set
+     * on a dashboard too.
+     */
+    const val EVALUATE_END_USER_REQUIRED = "parameter.evaluate.end_user_required"
+
     // ---- the entity and its lifecycle (versioning §3.5 — the template.* twins) ---------------------
 
     /** 404 — no such set (or version) in the workspace, hidden by the lens, or discarded on a read/mutate path. */

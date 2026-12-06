@@ -193,7 +193,8 @@ internal class PinRules(
         failures: ParameterSetFailures,
     ) {
         val ref = checkNotNull(parameter.source?.template)
-        templates.interpolatedParameters(workspaceId, ref, parameter.dependsOn.toSet() + tierKeys).forEach { name ->
+        // #1135 D1: `end_user_id` is also refused in a conditional's test — it is bound, never structure.
+        templates.interpolatedParameters(workspaceId, ref, parameter.dependsOn.toSet() + tierKeys, setOf(SetEndUser.NAME)).forEach { name ->
             failures.add(
                 PipelineErrorCodes.Template.PARAMETER_INTERPOLATED,
                 "$at.template",

@@ -108,7 +108,8 @@ class ParameterEvaluator(
         set: ParameterSetVersion,
         selections: Map<String, JsonNode?>,
         attempt: EvaluationAttempt,
-    ): EvaluateResponse = runBlocking { evaluate(workspaceId, set, selections, attempt) }
+        endUser: EndUserBind? = null,
+    ): EvaluateResponse = runBlocking { evaluate(workspaceId, set, selections, attempt, endUser = endUser) }
 
     /**
      * Evaluates [set] (a stored version the caller resolved and may read — lane D's route and tool)
@@ -123,6 +124,12 @@ class ParameterEvaluator(
      * evaluation (decision D2). Every ordinary caller passes nothing: no event is built, no task wrapped,
      * no pool callback handed over — the response is byte-for-byte what it was.
      *
+     * [endUser] is the end user's id (#1135 D3): a dashboard's two evaluations pass the trusted header's value, every other
+     * caller null. It joins THIS evaluation's binds as `:end_user_id` (never the render context, never another
+     * evaluation's map), after the parents, so nothing a set or a browser supplies can shadow it. Absent, a statement whose
+     * rendered SQL binds it is refused `pipeline.node.sql_parameter_missing` before it reaches the driver — never bound
+     * as null. A selection named `end_user_id` refuses the whole request first ([SelectionKeys]).
+     *
      * @throws DatapipelinesException `parameter.evaluate.unknown_parameter` (400),
      *   `parameter.evaluate.timeout` (504), `parameter.evaluate.response_too_large` (413) — the three
      *   whole-request refusals; everything else is per parameter, in `state.errors`.
@@ -134,6 +141,7 @@ class ParameterEvaluator(
         selections: Map<String, JsonNode?>,
         attempt: EvaluationAttempt,
         observation: ParameterEvaluationObserver = ParameterEvaluationObserver.NONE,
+        endUser: EndUserBind? = null,
     ): EvaluateResponse {
         require(set.record.workspaceId == workspaceId) { "the set is not this workspace's — the caller resolved it wrongly" }
         val events = if (observation === ParameterEvaluationObserver.NONE) null else ObservedEvaluation(observation)
@@ -149,7 +157,7 @@ class ParameterEvaluator(
         var code: String? = null
         var completed: EvaluateResponse? = null
         try {
-            return evaluated(workspaceId, set, selections, events, record).also {
+            return evaluated(workspaceId, set, selections, events, record, endUser).also {
                 outcome = EvaluationOutcome.COMPLETED
                 completed = it
             }
@@ -183,6 +191,7 @@ class ParameterEvaluator(
         selections: Map<String, JsonNode?>,
         events: ObservedEvaluation?,
         record: RecordedEvaluation,
+        endUser: EndUserBind?,
     ): EvaluateResponse {
         val body = set.body
         SelectionKeys.refuseUnknown(body, selections)
@@ -190,7 +199,7 @@ class ParameterEvaluator(
         record.open()
         val submissions = body.parameters.associate { it.name to judge(it, selections[it.name]) }
         val graph = ParameterSetGraph.of(body)
-        val evaluation = Evaluation(workspaceId, set.record.name, body, graph, submissions, events, record)
+        val evaluation = Evaluation(workspaceId, set.record.name, body, graph, submissions, events, record, endUser)
         val states = underDeadline { evaluation.cascade() }
         val order = body.parameters.withIndex().associate { it.value.name to it.index }
         val response =
@@ -285,6 +294,8 @@ class ParameterEvaluator(
         private val events: ObservedEvaluation?,
         /** The durable record (#376) — a no-op for an unrecorded evaluation. */
         private val record: RecordedEvaluation,
+        /** #1135 D3 — this evaluation's end user, or null; read only by [run]'s per-statement binds. */
+        private val endUser: EndUserBind?,
     ) {
         private val types: Map<String, LogicalType> = body.parameters.associate { it.name to it.type }
 
@@ -424,6 +435,8 @@ class ParameterEvaluator(
                     binds[dependency] = value
                 }
             }
+            // #1135 D3: after the parents, so no parent can shadow it; a bind only, so it never shapes the SQL text.
+            endUser?.let { binds[SetEndUser.NAME] = it.value }
             val label = SelectorLabel(setName, parameter.name, datasource)
             // The statement attempt's row (#376) — null for an unrecorded evaluation, which then hands the pool the bare task.
             val query = record.queued(parameter.name, datasource, template)

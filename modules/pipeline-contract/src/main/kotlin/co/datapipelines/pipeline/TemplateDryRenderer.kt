@@ -81,6 +81,23 @@ interface TemplateDryRenderer {
     ): List<String>
 
     /**
+     * #1135 D3 — does the referenced template's EXECUTABLE SQL bind `:`[name]? Unlike [boundParameters] (a text scan of
+     * one body, which reports a `:word` in a comment and misses a bind inside an imported macro), the answer is read from
+     * the parsed structure of the WHOLE pinned closure: the body and, transitively, every library its `imports` pin, every
+     * branch of every conditional and every macro's text included, with the dialect's quoted strings and comments left out.
+     *
+     * [BindReading.UNDECIDED] whenever the closure is not completely resolved or the structure cannot decide it: a pin or an
+     * import that resolves to no stored version, a body that does not parse, an expression that names [name] (a bind built
+     * by an expression is not static text), an unterminated quote or comment. The default answers UNDECIDED for every pin,
+     * so an implementation that does not analyse never claims a template is free of the bind (fail closed).
+     */
+    fun bindReading(
+        workspaceId: UUID,
+        ref: TemplateRef,
+        name: String,
+    ): BindReading = BindReading.UNDECIDED
+
+    /**
      * 7c (#7, §12.13) — the pinned version's script contract, as [ScriptContractView].
      *
      * Null when the reference resolves to no stored version ([lookup] owns the
@@ -93,6 +110,18 @@ interface TemplateDryRenderer {
         workspaceId: UUID,
         ref: TemplateRef,
     ): ScriptContractView? = null
+}
+
+/** [TemplateDryRenderer.bindReading]'s three answers (#1135 D3). */
+enum class BindReading {
+    /** Some static SQL text of the closure binds the name: a known reader. */
+    BINDS,
+
+    /** The closure resolved completely and no static SQL text of it binds the name. */
+    DOES_NOT_BIND,
+
+    /** The closure did not resolve completely, or its structure cannot decide; a caller omits the fact and refuses. */
+    UNDECIDED,
 }
 
 /** What the registry knows about a `{id, version}` reference. */

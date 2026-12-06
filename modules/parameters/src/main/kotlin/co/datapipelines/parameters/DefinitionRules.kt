@@ -87,6 +87,11 @@ internal class DefinitionRules(
                 )
             }
 
+            // #1135 D2: the end user's id is a context key a picker's query binds; no control may carry it.
+            name == SetEndUser.NAME -> {
+                SetEndUser.reserved(path, failures)
+            }
+
             name.endsWith(COUNT_SUFFIX) || SLICE_BIND.matches(name) -> {
                 failures.add(
                     ParameterErrorCodes.NAME_RESERVED,

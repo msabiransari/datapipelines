@@ -166,6 +166,9 @@ internal class SelectorDryRun(
                 binds[dependency] = value
             }
         }
+        // #1135 D5: the end user's id is a bind only (never the render context), its sample the STRING one, so a set
+        // that binds it saves and validates without an end user existing.
+        binds[SetEndUser.NAME] = TypeSamples.of(LogicalType.STRING)
         return context to binds
     }
 

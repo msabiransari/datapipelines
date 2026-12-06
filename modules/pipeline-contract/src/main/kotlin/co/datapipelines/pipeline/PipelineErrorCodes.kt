@@ -2141,6 +2141,8 @@ object PipelineErrorCodes {
 
         const val EVALUATE_SELECTORS_SATURATED = "parameter.evaluate.selectors_saturated"
 
+        const val EVALUATE_END_USER_REQUIRED = "parameter.evaluate.end_user_required"
+
         const val NOT_FOUND = "parameter.not_found"
 
         const val IN_USE = "parameter.in_use"
