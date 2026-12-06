@@ -1,13 +1,17 @@
 package co.datapipelines.parameters
 
+import co.datapipelines.datasources.IdentityBind
 import co.datapipelines.parameters.EvaluatorFixtures.attempt
 import co.datapipelines.parameters.EvaluatorFixtures.selections
 import co.datapipelines.parameters.EvaluatorFixtures.templateSelect
 import co.datapipelines.parameters.EvaluatorFixtures.version
 import co.datapipelines.typesystem.DatapipelinesException
+import co.datapipelines.typesystem.Dialect
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.assertions.withClue
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldContain
+import io.kotest.matchers.string.shouldNotContain
 import io.kotest.matchers.types.shouldBeInstanceOf
 import org.junit.jupiter.api.Test
 import java.util.concurrent.ConcurrentHashMap
@@ -31,9 +35,17 @@ class EvaluatorEndUserTest {
     @Test
     fun `the value reaches the selector's bind, and only the bind - never the render context`() {
         selectors["acme/school/my_children.sql"] = { ScriptedSelectors.options("K1") }
-        evaluator().evaluateBlocking(EvaluatorFixtures.WORKSPACE, children, emptyMap(), attempt(), EndUserBind("alice"))
+        evaluator().evaluateBlocking(
+            EvaluatorFixtures.WORKSPACE,
+            children,
+            emptyMap(),
+            attempt(),
+            EvaluationScope(null, EndUserBind("alice")),
+        )
         val request = selectors.requests.single()
-        request.binds[SetEndUser.NAME] shouldBe "alice"
+        request.binds[SetEndUser.NAME] shouldBe IdentityBind("alice")
+        // r3 F3: the bound argument never renders its value.
+        request.binds[SetEndUser.NAME].toString() shouldBe "IdentityBind(redacted)"
         (SetEndUser.NAME in request.context) shouldBe false
     }
 
@@ -44,7 +56,7 @@ class EvaluatorEndUserTest {
         (SetEndUser.NAME in binds) shouldBe false
         // The runner's own translation of a statement that binds it, over exactly these binds: refused, nothing positional.
         SelectorBinds
-            .translate("SELECT id AS value FROM kids WHERE parent = :end_user_id ORDER BY 1", binds, 2_100)
+            .translate("SELECT id AS value FROM kids WHERE parent = :end_user_id ORDER BY 1", Dialect.POSTGRES, binds, 2_100)
             .shouldBeInstanceOf<SelectorBinds.Translation.Missing>()
             .name shouldBe SetEndUser.NAME
     }
@@ -59,7 +71,7 @@ class EvaluatorEndUserTest {
                         children,
                         selections(SetEndUser.NAME to "mallory"),
                         attempt(),
-                        endUser,
+                        EvaluationScope(null, endUser),
                     )
                 }
             refused.code shouldBe ParameterErrorCodes.EVALUATE_UNKNOWN_PARAMETER
@@ -74,6 +86,44 @@ class EvaluatorEndUserTest {
         shouldThrow<DatapipelinesException> {
             evaluator().evaluateBlocking(EvaluatorFixtures.WORKSPACE, legacy, selections(SetEndUser.NAME to "mallory"), attempt())
         }.code shouldBe ParameterErrorCodes.EVALUATE_UNKNOWN_PARAMETER
+    }
+
+    /**
+     * #1135 r3 F3 — a selector failure in an evaluation that carries the end user's id: the driver's text (which quotes
+     * the bound value) is withheld from the error's message and details, and so from the session's JSON projection of the
+     * answer — the projection #1133 will hand an embedding session, exercised here in isolation. The same failure in an
+     * ordinary evaluation keeps its bounded technical detail. On the reviewed tip the driver's text crossed in both.
+     */
+    @Test
+    fun `an identity-carrying failure withholds the driver's text from every projection - an ordinary one keeps its detail`() {
+        val driver = "ERROR: invalid input syntax for type integer: \"IDENTITY-EVAL-58-DRIVER-MARK\""
+        selectors["acme/school/my_children.sql"] =
+            { SelectorRun.Failed("pipeline.node.query_execution_failed", driver, mapOf("sql_state" to "22P02")) }
+        val carried =
+            evaluator().evaluateBlocking(
+                EvaluatorFixtures.WORKSPACE,
+                children,
+                emptyMap(),
+                attempt(),
+                EvaluationScope(null, EndUserBind("IDENTITY-EVAL-58")),
+            )
+        val withheld =
+            carried.parameters
+                .single()
+                .state.errors
+                .single()
+        withheld.code shouldBe "pipeline.node.query_execution_failed"
+        withheld.message shouldBe "The technical detail is withheld: this evaluation carried the end user's id."
+        withheld.details["sql_state"] shouldBe "22P02"
+        val session = EvaluateResponseJson.write(carried).toString()
+        session shouldNotContain "IDENTITY-EVAL-58"
+        session shouldNotContain "DRIVER-MARK"
+        val ordinary = evaluator().evaluateBlocking(EvaluatorFixtures.WORKSPACE, children, emptyMap(), attempt())
+        ordinary.parameters
+            .single()
+            .state.errors
+            .single()
+            .message shouldContain "DRIVER-MARK"
     }
 
     @Test
@@ -115,7 +165,7 @@ class EvaluatorEndUserTest {
         // Keyed by the EVALUATION (each runs in its own workspace), never by the value it bound.
         val seen = ConcurrentHashMap<java.util.UUID, Any?>()
         selectors["acme/school/my_children.sql"] = { request ->
-            val bound = request.binds[SetEndUser.NAME]
+            val bound = (request.binds[SetEndUser.NAME] as IdentityBind).value
             barrier.await(BARRIER_SECONDS, TimeUnit.SECONDS)
             seen[request.workspaceId] = bound
             ScriptedSelectors.options("child-of-$bound")
@@ -127,7 +177,13 @@ class EvaluatorEndUserTest {
                     pool.submit<EvaluateResponse> {
                         val set =
                             version(templateSelect("child", template = "acme/school/my_children.sql"), workspace = WORKSPACES.getValue(who))
-                        evaluator().evaluateBlocking(WORKSPACES.getValue(who), set, emptyMap(), attempt(), EndUserBind(who))
+                        evaluator().evaluateBlocking(
+                            WORKSPACES.getValue(who),
+                            set,
+                            emptyMap(),
+                            attempt(),
+                            EvaluationScope(null, EndUserBind(who)),
+                        )
                     }
                 }
             val responses = futures.mapValues { (_, future) -> future.get(BARRIER_SECONDS * 2, TimeUnit.SECONDS) }

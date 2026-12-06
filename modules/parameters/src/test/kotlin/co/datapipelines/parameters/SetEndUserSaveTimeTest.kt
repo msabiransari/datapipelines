@@ -8,6 +8,7 @@ import co.datapipelines.typesystem.ColumnSchema
 import co.datapipelines.typesystem.DatapipelinesException
 import co.datapipelines.typesystem.LogicalType
 import io.kotest.assertions.throwables.shouldThrow
+import io.kotest.assertions.withClue
 import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
@@ -79,6 +80,32 @@ class SetEndUserSaveTimeTest {
         failures(document(picker())).single().code shouldBe PipelineErrorCodes.Template.PARAMETER_INTERPOLATED
         templates[kids] = FakeTemplate(binds = listOf("end_user_id"), guards = listOf("end_user_id"))
         failures(document(picker())).single().code shouldBe PipelineErrorCodes.Template.PARAMETER_INTERPOLATED
+    }
+
+    /**
+     * #1135 r3 F2 — the rule over the pinned closure: a library the selector imports that tests or interpolates the name
+     * is refused at save (and the REST/MCP validate, the same call) and at release's and import's recheck, whatever the
+     * sample would render. The reviewed tip scanned the root only, so each library case saved.
+     */
+    @Test
+    fun `a library of the closure testing or interpolating end_user_id is refused at save and at the release and import recheck`() {
+        // The two uses are told apart by the real scan (ClosureInterpolationScanTest); here, the rule's reach.
+        templates[kids] = FakeTemplate(binds = listOf("end_user_id"), inLibraries = listOf("end_user_id"))
+        val refused = failures(document(picker())).single()
+        refused.code shouldBe PipelineErrorCodes.Template.PARAMETER_INTERPOLATED
+        refused.path shouldBe "parameters[0].source.template"
+        refused.message shouldContain "the end user's id is a VALUE"
+        validator().revalidateSources(workspace, document(picker()).body).failures.map { it.code } shouldBe
+            listOf(PipelineErrorCodes.Template.PARAMETER_INTERPOLATED)
+        withClue("refused before any trial statement") { probe.probes.size shouldBe 0 }
+    }
+
+    @Test
+    fun `a library that only binds end_user_id is the legal indirect reader - it saves and its trial binds the STRING sample`() {
+        templates[kids] = FakeTemplate(binds = listOf("end_user_id"))
+        probe[kids.id] = ProbeScript.rows(listOf("k1", "Kid", true))
+        validator().validate(workspace, document(picker())).shouldBeInstanceOf<ParameterSetValidation.Valid>()
+        probe.probes.single().binds[SetEndUser.NAME] shouldBe "sample"
     }
 
     @Test

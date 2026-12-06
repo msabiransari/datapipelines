@@ -96,23 +96,44 @@ binds per statement, each refused with its own code.
 
 A picker inside an embedded dashboard may list only the viewing person's own choices. Its query
 binds the end user's id as `:end_user_id` — the id the embedding application's relay sends
-(`dashboards-end-user`):
+(`dashboards-end-user`). The standing rule, from `dashboards-end-user`: A value chosen in a browser is a request, never proof. When rows depend on the person, the query checks the request against a value the host's backend sets and returns no rows otherwise.
+
+The id arrives as opaque text. Compare each id column's canonical text form with it; never
+convert the id itself. A value that is not a number or a UUID then matches no row, and the
+save-time trial run (which binds the STRING sample `"sample"`) succeeds with zero rows. Return
+the three picker columns and order the rows. Written for PostgreSQL; on MySQL cast to `CHAR`.
+
+A numeric id:
 
 ```sql
-SELECT child_id AS value, child_name AS display_value, FALSE AS is_default
-FROM   enrolments
-WHERE  parent_id = :end_user_id
-ORDER  BY child_name
+SELECT c.child_id AS value, c.child_name AS display_value, FALSE AS is_default
+FROM   children c
+JOIN   guardians g ON g.child_id = c.child_id
+WHERE  CAST(g.guardian_id AS VARCHAR) = :end_user_id
+ORDER  BY c.child_name, c.child_id
 ```
 
+A UUID id:
+
+```sql
+SELECT c.child_id AS value, c.child_name AS display_value, FALSE AS is_default
+FROM   children c
+JOIN   guardians g ON g.child_id = c.child_id
+WHERE  CAST(g.guardian_uuid AS VARCHAR) = :end_user_id
+ORDER  BY c.child_name, c.child_id
+```
+
+- The relay sends the canonical text: digits with no sign, spaces or leading zeros for a number,
+  the lower-case hyphenated form for a UUID. Any other spelling matches no row.
+- Do not write `CAST(:end_user_id AS BIGINT)` or `CAST(:end_user_id AS UUID)`: the trial's
+  `"sample"` fails the conversion, so the save is refused, and at run time an id of another form
+  fails the picker instead of returning no rows.
 - The name is reserved: no parameter of a set may be called `end_user_id`
   (`parameter.validation.name_reserved`), so no selection can fill it — a selection of that
   name is refused `parameter.evaluate.unknown_parameter`.
 - Bind it only. Interpolating it (the `` `${name}` `` shape) or testing it (`<#if end_user_id??>`) is refused at save
-  (`template.validation.parameter_interpolated`): the value is never in the template's context.
-- The id is text. A numeric or UUID column casts it in the query (`CAST(:end_user_id AS BIGINT)`,
-  `CAST(:end_user_id AS UUID)`), on a form agreed with the relay's team.
-- At save the trial run binds the STRING sample `"sample"`, so the query must run for any text.
+  (`template.validation.parameter_interpolated`), in the template and in every library it imports: the value is never
+  in the template's context.
 - Such a set is evaluated through a dashboard only: `parameter_sets_evaluate` and the set's own
   evaluate refuse it `parameter.evaluate.end_user_required` (409, `reason: reads_end_user`; or
   `undecided` when a pinned template or import cannot be read). Check the query alone with

@@ -68,7 +68,7 @@ class ParameterEvaluationStreamControllerTest {
     private val sets =
         mockk<ParameterSetService> {
             // #1135 D4: a set that does not read the end user passes; the refusal has its own cases.
-            every { refuseEvaluatedAlone(any(), any()) } just Runs
+            every { refuseEvaluatedAlone(any(), any()) } returns mockk(relaxed = true)
         }
     private val evaluator = mockk<ParameterEvaluator>()
     private val authority = mockk<ParameterEvaluationStreamAuthority>(relaxed = true)
@@ -316,7 +316,7 @@ class ParameterEvaluationStreamControllerTest {
                 any(),
                 match { it.caller == EvaluationCaller.PAGE && it.evaluationId == minted },
                 any(),
-                null,
+                match { it.endUser == null && it.preflight != null },
             )
         } coAnswers {
             ran.complete(arg<Any>(4))

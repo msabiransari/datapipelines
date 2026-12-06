@@ -13,8 +13,10 @@ import co.datapipelines.datasources.SqlProbeRefusalException
 import co.datapipelines.datasources.SqlProbeTimeoutException
 import co.datapipelines.datasources.isPermissionDenied
 import co.datapipelines.pipeline.PipelineErrorCodes
+import co.datapipelines.pipeline.TemplateReadSession
 import co.datapipelines.pipeline.TemplateRef
 import co.datapipelines.templates.TemplateRenderException
+import co.datapipelines.templates.TemplateSnapshot
 import co.datapipelines.templates.WorkspaceTemplateEngines
 import co.datapipelines.typesystem.ColumnSchema
 import co.datapipelines.typesystem.DatapipelinesException
@@ -92,6 +94,11 @@ data class SelectorRequest(
     val binds: Map<String, Any?>,
     /** `max-options-per-selector + 1` for a `SELECT` (the overflow probe row), 2 for an `INPUT` (§6.2a). */
     val maxRows: Int,
+    /**
+     * #1135 r3 F1 — the request's template session (the preflight's read): the statement renders the pinned versions it
+     * read, so what was classified is what runs. Null renders through the live registry.
+     */
+    val session: TemplateReadSession? = null,
 )
 
 /** The name → datasource read one evaluate shares across its selectors (P31: workspace-visible, live). */
@@ -193,7 +200,7 @@ class SelectorRunner(
             binds = request.binds,
             maxRows = request.maxRows,
             resolver = resolver,
-            render = { renderSql(request.workspaceId, request.template, request.context) },
+            render = { renderSql(request.workspaceId, request.template, request.context, request.session) },
         )
 
     /** A resolved (or absent) datasource — a holder, because a concurrent map cannot store null. */
@@ -215,9 +222,19 @@ class SelectorRunner(
         workspaceId: UUID,
         template: TemplateRef,
         context: Map<String, Any?>,
+        session: TemplateReadSession? = null,
     ): Rendering =
         try {
-            Rendering.Sql(templates.engineFor(workspaceId).render(template, context))
+            val engine = templates.engineFor(workspaceId)
+            // The production session is the preflight's TemplateSnapshot; a test double's session pins nothing to render from.
+            val sql =
+                if (session is TemplateSnapshot) {
+                    require(session.workspaceId == workspaceId) { "the session is another workspace's - the caller wired it wrongly" }
+                    engine.renderFrom(session, template, context)
+                } else {
+                    engine.render(template, context)
+                }
+            Rendering.Sql(sql)
         } catch (e: TemplateRenderException) {
             val detail = (e.details["detail"] as? String) ?: e.message.orEmpty()
             Rendering.Refused(SelectorRun.Failed(e.code, bounded(detail)))
@@ -262,7 +279,7 @@ class SelectorRunner(
                         mapOf("datasource" to datasourceName.safeEcho()),
                     )
             val (positional, values) =
-                when (val translated = SelectorBinds.translate(text, binds, config.maxBindsPerStatement)) {
+                when (val translated = SelectorBinds.translate(text, datasource.dialect, binds, config.maxBindsPerStatement)) {
                     is SelectorBinds.Translation.Translated -> translated.sql to translated.values
                     is SelectorBinds.Translation.Missing -> return missingBind(translated.name)
                     is SelectorBinds.Translation.TooManyBinds -> return tooManyBinds(translated)

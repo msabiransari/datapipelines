@@ -30,4 +30,22 @@ object SelectionKeys {
             details = mapOf("unknown" to unknown.take(MAX_ECHOED_KEYS).map { it.safeEcho() }, "count" to unknown.size),
         )
     }
+
+    /**
+     * #1135 D2 (r3 F5) — the reserved key alone, for a caller with no set to judge against: a dashboard that pins no
+     * parameter set still refuses a selection named `end_user_id`, on its parameters and refresh routes alike, before
+     * any work. The same code and details shape as [refuseUnknown].
+     *
+     * @throws DatapipelinesException `parameter.evaluate.unknown_parameter` when [selections] names `end_user_id`
+     */
+    fun refuseReserved(selections: Map<String, JsonNode?>) {
+        if (SetEndUser.NAME !in selections) return
+        throw DatapipelinesException(
+            code = ParameterErrorCodes.EVALUATE_UNKNOWN_PARAMETER,
+            message =
+                "selections names '${SetEndUser.NAME}', which is never a selection: " +
+                    "only a dashboard's trusted header carries the end user's id.",
+            details = mapOf("unknown" to listOf(SetEndUser.NAME), "count" to 1),
+        )
+    }
 }

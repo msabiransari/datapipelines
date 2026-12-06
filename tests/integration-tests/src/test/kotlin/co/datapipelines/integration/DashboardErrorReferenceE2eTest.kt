@@ -81,6 +81,8 @@ private const val PER_MINUTE = 1_000_000
     properties = [
         "datapipelines.rate-limit.requests-per-second=100000",
         "datapipelines.rate-limit.requests-per-minute=$PER_MINUTE",
+        // #1135 r3 F7: the inline walk's deterministic too_many_values witness (a MULTI of four over this cap).
+        "datapipelines.parameters.max-multi-bind-values=3",
     ],
 )
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
@@ -1673,8 +1675,8 @@ class DashboardErrorReferenceE2eTest {
                 route,
                 409,
                 "parameter.evaluate.end_user_required",
-                "Whether this set's queries bind :end_user_id cannot be decided: a pinned template or one of its imports could " +
-                    "not be read, or a template names it in an expression. Nothing was evaluated.",
+                // #1135 r3 F5: both reasons carry D4's sentence as the message; `details.reason` tells them apart.
+                "This set shows each person their own options. It is evaluated through a dashboard.",
                 "This set shows each person their own options. It is evaluated through a dashboard.",
                 details = mapOf("reason" to "undecided"),
             )
@@ -1690,7 +1692,7 @@ class DashboardErrorReferenceE2eTest {
     @Test
     @Order(8)
     fun `the inline errors table - each inline error a dashboard key reads is its row's, every row provoked or declared`() {
-        val selections = """{"short":"abcdef","num":"not-a-number"}"""
+        val selections = """{"short":"abcdef","num":"not-a-number","many":["a","b","c","d"]}"""
         val answer =
             post(
                 "/api/v1/dashboards/$INLINE/runtime/parameters",
@@ -1702,8 +1704,8 @@ class DashboardErrorReferenceE2eTest {
         val rows = inlineRows()
         val provoked = mutableSetOf<Int>()
         val errors = mapper.readTree(answer.asString()).at("/data/parameters").flatMap { it.at("/state/errors").toList() }
-        withClue("the set's four parameters each fail inline: ${errors.map { it["code"].asText() }}") {
-            errors.map { it["code"].asText() }.toSet().size shouldBe 4
+        withClue("the set's five parameters each fail inline: ${errors.map { it["code"].asText() }}") {
+            errors.map { it["code"].asText() }.toSet().size shouldBe 5
         }
         errors.forEach { error ->
             val code = error["code"].asText()
@@ -2395,7 +2397,8 @@ class DashboardErrorReferenceE2eTest {
 
     /**
      * #1135 — two sets for the inline-errors table and the undecided 409. INLINE: a required input with no default, a
-     * short text, a number, and a picker whose table is dropped after the save (its dry run passed; every evaluation
+     * short text, a number, a multi-value picker sent four values over the cap of three (r3 F7), and a picker whose table
+     * is dropped after the save (its dry run passed; every evaluation
      * then fails in the driver). UNDECIDED: a plain set whose stored body is then given a parameter named `end_user_id`,
      * the shape of a version saved before the name was reserved (no API writes it now).
      */
@@ -2414,6 +2417,15 @@ class DashboardErrorReferenceE2eTest {
                 "constraints" to mapOf("max_length" to 3),
             ),
             mapOf("name" to "num", "label" to "Num", "type" to "INTEGER", "kind" to "INPUT"),
+            // #1135 r3 F7: four values over the walk's configured cap of three.
+            mapOf(
+                "name" to "many",
+                "label" to "Many",
+                "type" to "STRING",
+                "kind" to "SELECT",
+                "cardinality" to "MULTI",
+                "source" to mapOf("constants" to listOf("a", "b", "c", "d").map { mapOf("value" to it, "display_value" to it) }),
+            ),
             mapOf(
                 "name" to "broken",
                 "label" to "Broken",

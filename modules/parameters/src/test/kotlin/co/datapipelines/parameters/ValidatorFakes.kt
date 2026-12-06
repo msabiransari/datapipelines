@@ -28,6 +28,8 @@ internal data class FakeTemplate(
     val guards: List<String> = emptyList(),
     /** #1135 D3: the executable-bind verdict; null derives it from [binds]. */
     val reading: BindReading? = null,
+    /** #1135 r3 F2: names a pinned LIBRARY of the closure tests or interpolates (the root's own uses are the two above). */
+    val inLibraries: List<String> = emptyList(),
 )
 
 /**
@@ -73,6 +75,20 @@ internal class FakeTemplates(
         versions[ref]
             ?.let { version ->
                 version.interpolates.filter { it in declared } + version.guards.filter { it in guarded }
+            }.orEmpty()
+
+    override fun interpolatedParametersInClosure(
+        workspaceId: UUID,
+        ref: TemplateRef,
+        declared: Set<String>,
+        guarded: Set<String>,
+    ): List<String> =
+        versions[ref]
+            ?.let { version ->
+                (
+                    version.interpolates.filter { it in declared } + version.guards.filter { it in guarded } +
+                        version.inLibraries.filter { it in declared || it in guarded }
+                ).distinct()
             }.orEmpty()
 
     override fun boundParameters(

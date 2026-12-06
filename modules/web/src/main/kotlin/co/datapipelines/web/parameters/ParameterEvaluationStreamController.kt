@@ -5,6 +5,7 @@ import co.datapipelines.auth.Permission
 import co.datapipelines.auth.RequiredScope
 import co.datapipelines.parameters.EvaluationAttempt
 import co.datapipelines.parameters.EvaluationCaller
+import co.datapipelines.parameters.EvaluationScope
 import co.datapipelines.parameters.ParameterEvaluationRepository
 import co.datapipelines.parameters.ParameterEvaluator
 import co.datapipelines.parameters.ParameterSetService
@@ -93,15 +94,16 @@ class ParameterEvaluationStreamController(
         val set =
             sets.findVersion(workspaceId, view, id, request.version) ?: throw ApiErrors.parameterNotFound(id.toString(), request.version)
         SelectionKeys.refuseUnknown(set.body, request.selections)
-        // #1135 D4: a set whose queries read the end user is evaluated through a dashboard only — refused before the
-        // stream opens and before any query runs. No end user is accepted here.
-        sets.refuseEvaluatedAlone(workspaceId, set)
         // The id is also the history record's key (#376): an id open on this instance OR already recorded in THIS workspace
         // is reused. The read is the workspace's own — another workspace's id answers as unused (its insert conflict is the backstop).
         if (streams.isOpen(request.evaluationId) || evaluations.exists(workspaceId, request.evaluationId)) {
             throw ParameterEvaluationRequests.bad("evaluation_id", ParameterEvaluationRequests.REUSED)
         }
         if (streams.atStreamLimit(principal.userId)) throw ApiErrors.streamLimitExceeded(streams.maxStreamsPerUser)
+        // #1135 D4, after the transport refusals (r3 F5): a set whose queries read the end user is evaluated through a
+        // dashboard only — refused before the stream opens and before any query runs. No end user is accepted here; the
+        // evaluation renders exactly the template content the preflight read (r3 F1).
+        val preflight = sets.refuseEvaluatedAlone(workspaceId, set)
         val stream = streams.open(request.evaluationId, id, request.version, principal, authority)
         // #376: the client-minted evaluation id is the history record's key; the page is the PAGE caller.
         val attempt = EvaluationAttempt.of(EvaluationCaller.PAGE, principal.userId, principal.keyId, evaluationId = request.evaluationId)
@@ -109,7 +111,14 @@ class ParameterEvaluationStreamController(
         val job =
             scope.launch(start = CoroutineStart.LAZY) {
                 try {
-                    evaluator.evaluate(workspaceId, set, request.selections, attempt = attempt, observation = stream, endUser = null)
+                    evaluator.evaluate(
+                        workspaceId,
+                        set,
+                        request.selections,
+                        attempt = attempt,
+                        observation = stream,
+                        scope = EvaluationScope(preflight),
+                    )
                 } catch (_: CancellationException) {
                     // The grace or the shutdown: the evaluator already wrote Ended(ABORTED) under NonCancellable.
                 } catch (e: DatapipelinesException) {

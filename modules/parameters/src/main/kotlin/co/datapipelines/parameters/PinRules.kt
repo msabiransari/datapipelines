@@ -194,7 +194,13 @@ internal class PinRules(
     ) {
         val ref = checkNotNull(parameter.source?.template)
         // #1135 D1: `end_user_id` is also refused in a conditional's test — it is bound, never structure.
-        templates.interpolatedParameters(workspaceId, ref, parameter.dependsOn.toSet() + tierKeys, setOf(SetEndUser.NAME)).forEach { name ->
+        val guarded = setOf(SetEndUser.NAME)
+        val inRoot = templates.interpolatedParameters(workspaceId, ref, parameter.dependsOn.toSet() + tierKeys, guarded)
+        // #1135 r3 F2: the end user's id over the whole pinned closure — a library macro's text renders inside this
+        // statement, so a test or an interpolation there shapes it even where the save-time sample leaves it dormant.
+        // The parents' and tier keys' rule keeps its root-only scope (042 B2), unchanged by this lane.
+        val inClosure = templates.interpolatedParametersInClosure(workspaceId, ref, guarded, guarded)
+        (inRoot + inClosure).distinct().forEach { name ->
             failures.add(
                 PipelineErrorCodes.Template.PARAMETER_INTERPOLATED,
                 "$at.template",

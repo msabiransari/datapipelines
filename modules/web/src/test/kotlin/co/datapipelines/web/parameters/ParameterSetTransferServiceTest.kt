@@ -13,6 +13,7 @@ import co.datapipelines.parameters.ParameterSetReader
 import co.datapipelines.parameters.ParameterSetRecord
 import co.datapipelines.parameters.ParameterSetRepository
 import co.datapipelines.parameters.ParameterSetService
+import co.datapipelines.parameters.ParameterSetValidationException
 import co.datapipelines.parameters.ParameterSetVersion
 import co.datapipelines.parameters.ParameterSetVersionDetail
 import co.datapipelines.parameters.ParametersConfig
@@ -115,6 +116,33 @@ class ParameterSetTransferServiceTest {
                 createdBy = actor,
             )
         every { templateImport.import(any(), any(), any()) } returns emptyList()
+        // #1135 r3 F4: the real pre-write check (it reads nothing but the body).
+        every { sets.refuseReservedNames(any()) } answers { callOriginal() }
+    }
+
+    /**
+     * #1135 r3 F4 — a body carrying the reserved control is refused BEFORE the bundle's templates are written: the
+     * template import is never called, and neither is the set's. On the reviewed tip the templates landed first and
+     * stayed (§18 C35), so `templateImport wasNot Called` is the assertion that tells the two apart.
+     */
+    @Test
+    fun `a bundle whose set carries the reserved control is refused before any template is written`() {
+        val envelope = service.export(workspaceId, setId)
+        ((envelope["parameter_set"] as ObjectNode)["parameters"][0] as ObjectNode).put("name", "end_user_id")
+        every { sets.import(any(), any(), any()) } answers { throw IllegalStateException("must not be reached") }
+
+        val refusal = shouldThrow<ParameterSetValidationException> { service.import(WIRE.writeValueAsString(envelope), workspaceId, actor) }
+
+        assertAll(
+            { refusal.code shouldBe ParameterErrorCodes.NAME_RESERVED },
+            {
+                refusal.result.failures
+                    .single()
+                    .path shouldBe "parameters[0].name"
+            },
+            { verify { templateImport wasNot Called } },
+            { verify(exactly = 0) { sets.import(any(), any(), any()) } },
+        )
     }
 
     @Test

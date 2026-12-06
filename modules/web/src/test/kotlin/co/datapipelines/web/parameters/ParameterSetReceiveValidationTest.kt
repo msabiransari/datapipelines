@@ -22,6 +22,7 @@ import co.datapipelines.typesystem.Dialect
 import co.datapipelines.typesystem.LogicalType
 import com.fasterxml.jackson.databind.node.JsonNodeFactory
 import io.kotest.assertions.throwables.shouldThrow
+import io.kotest.assertions.withClue
 import io.kotest.matchers.shouldBe
 import io.mockk.Called
 import io.mockk.every
@@ -136,6 +137,31 @@ class ParameterSetReceiveValidationTest {
         interpolated.code shouldBe "template.validation.parameter_interpolated"
     }
 
+    /**
+     * #1135 r3 F2 — the atomic receive judges the selector's whole pinned closure, the batch's own library versions
+     * included: a library payload that tests `end_user_id` in a conditional, and separately one that interpolates it, is
+     * `parameter_interpolated` before any probe — the reviewed tip scanned the selector's own body only, and both saved.
+     */
+    @Test
+    fun `a batch library that tests or interpolates end_user_id refuses the selector that imports it - before any probe`() {
+        mapOf(
+            "conditional" to "<#macro where><#if end_user_id??>1 = 1<#else>1 = 1</#if></#macro>",
+            "interpolation" to "<#macro where>'\${end_user_id}' = '\${end_user_id}'</#macro>",
+        ).forEach { (use, library) ->
+            val refusal =
+                shouldThrow<ParameterSetValidationException> {
+                    validation.validate(workspaceId, listOf(libraryPayload(library), importingPayload()), listOf(entry(DOCUMENT)))
+                }
+            withClue(use) {
+                refusal.result.failures.map { it.code } shouldBe listOf("template.validation.parameter_interpolated")
+                refusal.result.failures
+                    .single()
+                    .details["parameter"] shouldBe "end_user_id"
+            }
+        }
+        verify { probe wasNot Called }
+    }
+
     @Test
     fun `a payload with a forbidden construct refuses before the overlay renders it - the import's scan runs first (302 pass F1)`() {
         // The renderer and the probe are STRICT mocks: a render before the refusal throws, which is
@@ -223,6 +249,32 @@ class ParameterSetReceiveValidationTest {
                 ),
                 listOf(listOf("NY", "New York", false), listOf("CA", "California", false)),
             )
+
+        const val LIBRARY_ID = "promo/lib/where.sql"
+
+        /** #1135 r3 F2: a library the selector payload imports, brought by the same batch. */
+        fun libraryPayload(body: String) =
+            JsonNodeFactory.instance
+                .objectNode()
+                .put("id", LIBRARY_ID)
+                .put("version", 1)
+                .put("type", "sql")
+                .put("dialect", "H2")
+                .put("display_name", "where")
+                .put("description", "a library")
+                .put("is_library", true)
+                .put("body", body)
+
+        /** #1135 r3 F2: the pinned selector, importing [LIBRARY_ID] and calling its macro. */
+        fun importingPayload() =
+            templatePayload("SELECT 'NY' AS value, 'New York' AS display_value, FALSE AS is_default WHERE <@w.where/> ORDER BY 1").also {
+                it
+                    .putArray("imports")
+                    .addObject()
+                    .put("id", LIBRARY_ID)
+                    .put("version", 1)
+                    .put("alias", "w")
+            }
 
         /** The batch's §21.4 template entry, exactly the fields the overlay reads. */
         fun templatePayload(body: String) =

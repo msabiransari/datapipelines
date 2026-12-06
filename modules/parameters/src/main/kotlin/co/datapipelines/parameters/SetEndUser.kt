@@ -3,6 +3,7 @@ package co.datapipelines.parameters
 import co.datapipelines.pipeline.BindReading
 import co.datapipelines.pipeline.EndUserParameter
 import co.datapipelines.pipeline.TemplateDryRenderer
+import co.datapipelines.pipeline.TemplateReadSession
 import co.datapipelines.typesystem.DatapipelinesException
 import java.util.UUID
 
@@ -52,17 +53,15 @@ object SetEndUser {
         mapOf("parameter" to NAME, "reason" to REASON_RESERVED),
     )
 
-    /** D4 (and D3's undecided set) — the refusal before any query runs. */
+    /**
+     * D4 (and D3's undecided set) — the refusal before any query runs. Both reasons carry D4's sentence as the message:
+     * the Parameter Sets page renders the wire `message` in its refusal state (#1135 r3 F5), and an author fixes either
+     * case the same way; `details.reason` says which one it was.
+     */
     fun required(reason: String): DatapipelinesException =
         DatapipelinesException(
             code = ParameterErrorCodes.EVALUATE_END_USER_REQUIRED,
-            message =
-                if (reason == REASON_READS) {
-                    EVALUATED_THROUGH_A_DASHBOARD
-                } else {
-                    "Whether this set's queries bind :$NAME cannot be decided: a pinned template or one of its imports " +
-                        "could not be read, or a template names it in an expression. Nothing was evaluated."
-                },
+            message = EVALUATED_THROUGH_A_DASHBOARD,
             details = mapOf("reason" to reason),
         )
 }
@@ -91,38 +90,84 @@ enum class EndUserReading {
 class EndUserReadings(
     private val templates: TemplateDryRenderer,
 ) {
+    /** The reading of [body] over a fresh read of the workspace's templates. */
     fun of(
         workspaceId: UUID,
         body: ParameterSetBody,
-    ): EndUserReading {
-        if (body.parameters.any { it.name == SetEndUser.NAME }) return EndUserReading.UNDECIDED
+    ): EndUserReading = preflight(workspaceId, body).reading
+
+    /**
+     * #1135 r3 F1 — the reading of [body], with the read it was made over: the evaluation that follows renders every
+     * pinned version from [SetPreflight.session], so what was classified is what runs, mutable drafts included.
+     */
+    fun preflight(
+        workspaceId: UUID,
+        body: ParameterSetBody,
+    ): SetPreflight {
+        val session = templates.session(workspaceId)
+        if (body.parameters.any { it.name == SetEndUser.NAME }) return SetPreflight(EndUserReading.UNDECIDED, session)
         val readings =
-            body.parameters.mapNotNull { parameter ->
-                parameter.source?.template?.let { ref -> templates.bindReading(workspaceId, ref, SetEndUser.NAME) }
+            body.parameters.mapNotNull { parameter -> parameter.source?.template?.let { ref -> session.bindReading(ref, SetEndUser.NAME) } }
+        val reading =
+            when {
+                BindReading.BINDS in readings -> EndUserReading.READS
+                BindReading.UNDECIDED in readings -> EndUserReading.UNDECIDED
+                else -> EndUserReading.DOES_NOT_READ
             }
-        return when {
-            BindReading.BINDS in readings -> EndUserReading.READS
-            BindReading.UNDECIDED in readings -> EndUserReading.UNDECIDED
-            else -> EndUserReading.DOES_NOT_READ
-        }
+        return SetPreflight(reading, session)
     }
 
     /**
      * D4 — a surface that evaluates a set ALONE (the REST evaluate, the observed evaluation stream, MCP
      * `parameter_sets_evaluate`) refuses a set that reads the end user, or whose reading is undecided, before any query
-     * runs. Called after the surface's own authorization, body and visibility checks.
+     * runs. Called after the surface's own authorization, body, visibility and transport checks. Answers the preflight the
+     * surface then evaluates with.
      *
      * @throws DatapipelinesException `parameter.evaluate.end_user_required` (409)
      */
     fun refuseEvaluatedAlone(
         workspaceId: UUID,
         set: ParameterSetVersion,
-    ) {
-        when (of(workspaceId, set.body)) {
+    ): SetPreflight {
+        val preflight = preflight(workspaceId, set.body)
+        when (preflight.reading) {
             EndUserReading.READS -> throw SetEndUser.required(SetEndUser.REASON_READS)
             EndUserReading.UNDECIDED -> throw SetEndUser.required(SetEndUser.REASON_UNDECIDED)
             EndUserReading.DOES_NOT_READ -> Unit
         }
+        return preflight
+    }
+}
+
+/**
+ * One request's decision about a set version (#1135 r3 F1): its [reading] and the template [session] it was read over.
+ * Passed to the evaluator inside an [EvaluationScope], which renders from that session and binds the end user's id only
+ * when the reading is [EndUserReading.READS].
+ */
+class SetPreflight internal constructor(
+    val reading: EndUserReading,
+    val session: TemplateReadSession,
+)
+
+/**
+ * What a caller decided before evaluating (#1135 r3 F1, F3): the [preflight] of the set it resolved and the end user's
+ * id it may pass. The evaluator then holds to it:
+ * - [EndUserReading.READS] binds [endUser] as `:end_user_id` (an identity-safe bind); without one the whole request is
+ *   refused `parameter.evaluate.end_user_required` before any selector — never bound as null;
+ * - [EndUserReading.UNDECIDED] is refused the same way, reason `undecided`;
+ * - [EndUserReading.DOES_NOT_READ] binds nothing for the name, even when [endUser] is given (a dashboard that reads the
+ *   end user through its pipelines): a rendered statement that binds it anyway is refused per statement.
+ *
+ * [UNSCOPED] (no preflight) is the unit suites' shape: the live registry, and [endUser] bound when given.
+ */
+class EvaluationScope(
+    val preflight: SetPreflight?,
+    val endUser: EndUserBind? = null,
+) {
+    override fun toString(): String = "EvaluationScope(reading=${preflight?.reading}, endUser=${endUser != null})"
+
+    companion object {
+        val UNSCOPED = EvaluationScope(preflight = null)
     }
 }
 

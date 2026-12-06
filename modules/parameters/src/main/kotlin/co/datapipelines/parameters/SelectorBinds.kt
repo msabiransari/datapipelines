@@ -1,24 +1,23 @@
 package co.datapipelines.parameters
 
-import org.springframework.dao.InvalidDataAccessApiUsageException
-import org.springframework.jdbc.core.namedparam.AbstractSqlParameterSource
-import org.springframework.jdbc.core.namedparam.NamedParameterUtils
-import org.springframework.jdbc.core.namedparam.ParsedSql
+import co.datapipelines.templates.DialectBindLexer
+import co.datapipelines.typesystem.Dialect
 
 /**
- * The selector runner's `:name` → `?` translation (record §6.2, P29) — Spring's
- * [NamedParameterUtils], the parser every other statement path in the house rides (quote- and
- * comment-aware; its dialect blind spots are pinned in `dag`'s `NamedParameterTranslationTest`),
- * plus the three things a selector needs that those paths do not:
+ * The selector runner's `:name` → `?` translation (record §6.2, P29), read by [DialectBindLexer] — the same reader
+ * the save-time and runtime classification of `:end_user_id` uses (#1135 r3 F1), so a statement binds exactly the names
+ * the classification saw, in the datasource's dialect: what sits inside a quoted string, a quoted name or a comment of
+ * that dialect is never a bind and never becomes a `?` (MySQL `#` comments and backslash escapes, Postgres `E'…'`,
+ * dollar quotes and nested comments, SQL Server and SQLite `[…]` names, Oracle `q'…'` literals). Before #1135 r3 this
+ * delegated to Spring's `NamedParameterUtils`, whose dialect blind spots `dag`'s `NamedParameterTranslationTest` pins for
+ * pipeline SQL; a selector no longer shares them. Spring's other spellings (`&name`, `:{name}`) are not binds here, as
+ * they never were to the save-time bind rule (`SqlBindScanner`). On top of the reading, the three things a selector
+ * needs:
  *
- *  - **List expansion.** A `MULTI` parent binds as its list. The pinned spring-jdbc 6.2.19 ALREADY
- *    expands an `Iterable` value into `?, ?, ?` in the SQL — but its value array keeps the list as
- *    ONE element, so the values are FLATTENED here to match the placeholders (measured on the
- *    pinned jar; `SelectorBindsTest` pins both halves). Each member is its own placeholder: a value
- *    never becomes SQL text.
- *  - **The empty list.** Spring renders `IN ()` for an empty `Iterable` — a syntax error on every
- *    engine. An empty list binds as ONE placeholder holding `NULL` instead (`IN (?)` ⇒ `IN (NULL)`,
- *    which matches no row) — still a placeholder, never a literal.
+ *  - **List expansion.** A `MULTI` parent binds as its list: one `?` per member (`?, ?, ?`), its values flattened in
+ *    order. Each member is its own placeholder: a value never becomes SQL text.
+ *  - **The empty list.** An empty list binds as ONE placeholder holding `NULL` (`IN (?)` ⇒ `IN (NULL)`, which matches
+ *    no row) — still a placeholder, never a literal, and no engine sees `IN ()`.
  *  - **The `in_list` slices (P29).** A `<name>__<k>` reference whose `<name>` is a bound list is a
  *    slice of that list: the list is dealt IN ORDER across the `N` slices the SQL names (`N` = the
  *    highest `k` referenced), `ceil(size / N)` members each — which is at most the macro's `chunk`
@@ -28,7 +27,8 @@ import org.springframework.jdbc.core.namedparam.ParsedSql
  *
  * Every EXPANDED placeholder is counted against `max-binds-per-statement` (P29 — SQL Server's
  * 2,100 floor): the count is the flattened value array's length. A `:name` with no value in the
- * binds is refused, never bound as null — the executor's `sql_parameter_missing` rule.
+ * binds is refused, never bound as null — the executor's `sql_parameter_missing` rule. A statement that carries a bare
+ * `?`, or ends inside a quote or a block comment, is refused before any value is placed.
  */
 internal object SelectorBinds {
     /** What [translate] produced. */
@@ -50,7 +50,7 @@ internal object SelectorBinds {
             val max: Int,
         ) : Translation
 
-        /** The statement carries a bare `?` (a selector binds `:name` only), or Spring refused its placeholders; [detail] says which. */
+        /** The statement carries a bare `?` (a selector binds `:name` only) or ends inside a quote or comment; [detail] says which. */
         data class Refused(
             val detail: String,
         ) : Translation
@@ -62,48 +62,43 @@ internal object SelectorBinds {
     @Suppress("ReturnCount") // one early answer per refusal; the translation is the fall-through
     fun translate(
         sql: String,
+        dialect: Dialect,
         binds: Map<String, Any?>,
         maxBinds: Int,
     ): Translation {
-        val parsed = NamedParameterUtils.parseSqlStatement(sql)
-        return try {
-            val (referenced, occurrences, total) = referencedNames(parsed)
-            if (total > occurrences) {
-                return Translation.Refused("a bare ? placeholder — a selector binds its values by :name only")
-            }
-            val slices = sliceCounts(referenced, binds)
-            val missing = referenced.firstOrNull { it !in binds && sliceOf(it, binds, slices) == null }
-            if (missing != null) return Translation.Missing(missing)
-            val source = BindSource(binds, slices)
-            val positional = NamedParameterUtils.substituteNamedParameters(parsed, source)
-            val values = NamedParameterUtils.buildValueArray(parsed, source, null).flatMap(::flatten)
-            if (values.size > maxBinds) return Translation.TooManyBinds(values.size, maxBinds)
-            Translation.Translated(positional, values)
-        } catch (e: InvalidDataAccessApiUsageException) {
-            Translation.Refused(e.message.orEmpty())
+        val scan = DialectBindLexer.scan(sql, dialect)
+        if (scan.placeholders.isNotEmpty()) {
+            return Translation.Refused("a bare ? placeholder — a selector binds its values by :name only")
         }
+        if (!scan.complete) {
+            return Translation.Refused("the statement ends inside a quoted string, a quoted name or a block comment")
+        }
+        val referenced = scan.binds.map { it.name }.distinct()
+        val slices = sliceCounts(referenced, binds)
+        val missing = referenced.firstOrNull { it !in binds && sliceOf(it, binds, slices) == null }
+        if (missing != null) return Translation.Missing(missing)
+        val positional = StringBuilder(sql.length)
+        val values = ArrayList<Any?>()
+        var copied = 0
+        scan.binds.forEach { bind ->
+            val members = flatten(valueOf(bind.name, binds, slices))
+            positional.append(sql, copied, bind.start).append(List(members.size) { "?" }.joinToString(", "))
+            values.addAll(members)
+            copied = bind.end
+        }
+        positional.append(sql, copied, sql.length)
+        if (values.size > maxBinds) return Translation.TooManyBinds(values.size, maxBinds)
+        return Translation.Translated(positional.toString(), values)
     }
 
-    /**
-     * Every `:name` the parser finds, in order — read through a recording source, because the parse's
-     * own name list is package-private and `buildValueArray` asks the source for each name's value.
-     */
-    private fun referencedNames(parsed: ParsedSql): Triple<List<String>, Int, Int> {
-        val names = LinkedHashSet<String>()
-        var occurrences = 0
-        val recorder =
-            object : AbstractSqlParameterSource() {
-                override fun hasValue(paramName: String): Boolean = true
-
-                override fun getValue(paramName: String): Any? {
-                    names.add(paramName)
-                    occurrences++
-                    return null
-                }
-            }
-        // The array has one slot per placeholder, named or bare; the source is asked only for the named ones.
-        val total = NamedParameterUtils.buildValueArray(parsed, recorder, null).size
-        return Triple(names.toList(), occurrences, total)
+    /** The value [name] binds: its own (an empty list as `[NULL]`), or the slice it names. */
+    private fun valueOf(
+        name: String,
+        binds: Map<String, Any?>,
+        slices: Map<String, Int>,
+    ): Any? {
+        val value = if (name in binds) binds[name] else sliceOf(name, binds, slices)
+        return if (value is List<*> && value.isEmpty()) EMPTY_LIST_BINDS else value
     }
 
     /** For each bound list referenced through slices, how many slices the SQL names (the highest index). */
@@ -139,19 +134,6 @@ internal object SelectorBinds {
             is Iterable<*> -> value.toList()
             else -> listOf(value)
         }
-
-    /** The values Spring's substitution reads: lists (an empty one as `[NULL]`), slices, scalars. */
-    private class BindSource(
-        private val binds: Map<String, Any?>,
-        private val slices: Map<String, Int>,
-    ) : AbstractSqlParameterSource() {
-        override fun hasValue(paramName: String): Boolean = paramName in binds || sliceOf(paramName, binds, slices) != null
-
-        override fun getValue(paramName: String): Any? {
-            val value = if (paramName in binds) binds[paramName] else sliceOf(paramName, binds, slices)
-            return if (value is List<*> && value.isEmpty()) EMPTY_LIST_BINDS else value
-        }
-    }
 
     /** `IN (?)` bound `NULL` — no row matches, and no engine sees `IN ()`. */
     private val EMPTY_LIST_BINDS: List<Any?> = listOf(null)

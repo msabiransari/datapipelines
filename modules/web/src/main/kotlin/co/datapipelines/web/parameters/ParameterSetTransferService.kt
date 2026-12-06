@@ -112,7 +112,9 @@ class ParameterSetTransferService(
         // Templates before sets (record §8.3): a pin the bundle brings must be stored before the
         // set's validation resolves it. Already-present versions are the template import's
         // idempotent no-op. The set's OWN refusal after this point (a pin the bundle did not
-        // bring, a hash mismatch, a taken id) leaves the templates — §18 C35.
+        // bring, a hash mismatch, a taken id) leaves the templates — §18 C35. #1135 r3 F4: the reserved control is
+        // refused before that first write, so a refused set leaves no template behind for it.
+        sets.refuseReservedNames(export)
         importBundledTemplates(envelope, workspaceId, actor)
         return try {
             sets.import(workspaceId, export, actor)

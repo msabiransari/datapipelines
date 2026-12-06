@@ -48,7 +48,7 @@ class ParameterSetsToolsTest {
     private val sets =
         mockk<ParameterSetService> {
             // #1135 D4: a set that does not read the end user passes; the refusal has its own cases.
-            every { refuseEvaluatedAlone(any(), any()) } just Runs
+            every { refuseEvaluatedAlone(any(), any()) } returns mockk(relaxed = true)
         }
     private val repository = mockk<ParameterSetRepository>()
     private val templates = mockk<TemplateRepository>(relaxed = true)

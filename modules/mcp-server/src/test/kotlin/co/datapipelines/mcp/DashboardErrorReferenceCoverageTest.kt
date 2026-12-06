@@ -29,6 +29,7 @@ import java.io.File
  * own module — `visualization`'s catalog, `web`'s client bundle, `pipeline-contract`'s catalog
  * and the `examples` relay.
  */
+@Suppress("LargeClass") // one reference read in every direction (#1127, #1135); every case shares its table and source scanners
 class DashboardErrorReferenceCoverageTest {
     private val root = SpecFiles.root
 
@@ -248,6 +249,8 @@ class DashboardErrorReferenceCoverageTest {
             "SelectionKeys" to
                 "ParameterEvaluator.evaluated -> refuseUnknown: a whole-request 400 on the parameters and refresh routes",
             "SetEndUser" to "DashboardRuntime -> refuseUndecided (#1135 D3): an undecided set is a 409 on both runtime routes",
+            // #1135 r3 F7: no longer stopped — its codes are closed inline codes, each a row of the inline-errors table.
+            "SelectorRows" to "ParameterEvaluator -> a picker's rows: what it raises lands in state.errors of the 200 answer",
         )
 
     private val notTraced: Map<String, String> =
@@ -275,7 +278,6 @@ class DashboardErrorReferenceCoverageTest {
                 "stream's visualization_status reason — an open set the stream table names as the script's own",
             "ReadOnlyPipelineRule" to "returns a verdict; RecordingSourceStarter turns it into source_not_read_only (traced)",
             "LifecycleVerbs" to "DashboardAuditEvents reads its audit event-name table; no refusal",
-            "SelectorRows" to "an evaluation's per-parameter state: what it raises lands in state.errors of the 200 answer",
             "ExpressionParser" to "parses a RELEASED set's expressions, validated at save; per-parameter state otherwise",
             "RecordedEvaluation" to "the evaluation's history record — bookkeeping, not an answer",
             "ParameterSetFailures" to "SetEndUser's save-time failure collector (#1135 D2): authoring only, never the runtime",
@@ -567,6 +569,37 @@ class DashboardErrorReferenceCoverageTest {
         )
     }
 
+    /**
+     * #1135 r3 F7 — the inline-errors table, backward: the closed codes the inline producers write into `state.errors`
+     * (the evaluator, the selector runner and the selector's row reader, read from their own call sites as the route
+     * producers are) each name a row of that table — the codes that share the fallback sentence included. A code the
+     * evaluator raises for the whole request is not inline; it carries its reason here and its row in the HTTP tables.
+     */
+    @Test
+    fun `every closed code the inline producers raise is a row of the inline-errors table`() {
+        val raised =
+            INLINE_PRODUCERS.associateWith { name ->
+                scan.sourcesByName
+                    .getValue(name)
+                    .flatMap { scan.codesOf(it).keys }
+                    .toSortedSet()
+            }
+        val all = raised.values.flatten().toSortedSet()
+        all shouldHaveAtLeastSize INLINE_PRODUCER_FLOOR // non-vacuity: the scan read the real producers
+        val inline = codeColumnCodes(listOf("Inline errors"))
+        val undocumented = raised.mapValues { (_, codes) -> codes - inline - WHOLE_REQUEST.keys }.filterValues { it.isNotEmpty() }
+        withClue("closed inline codes with no row in the inline-errors table (producer -> codes): $undocumented") {
+            undocumented shouldBe emptyMap()
+        }
+        val staleWhole = WHOLE_REQUEST.keys - all
+        withClue("whole-request entries no inline producer raises any more: $staleWhole") { staleWhole shouldBe emptySet() }
+        val wholeAlsoInline = WHOLE_REQUEST.keys intersect inline
+        withClue("whole-request codes that also have an inline row: $wholeAlsoInline") { wholeAlsoInline shouldBe emptySet() }
+        println(
+            "[dashboards-errors inline scan] ${all.size} codes from ${INLINE_PRODUCERS.size} producers; ${inline.size} inline rows' codes",
+        )
+    }
+
     @Test
     fun `every code in the HTTP and stream tables is catalogued`() {
         val codes = codeColumnCodes(sections = HTTP_AND_STREAM_SECTIONS)
@@ -797,6 +830,18 @@ class DashboardErrorReferenceCoverageTest {
             .toList()
 
     private companion object {
+        /** #1135 r3 F7: the files whose codes land in a parameter's `state.errors`. */
+        val INLINE_PRODUCERS = listOf("ParameterEvaluator", "SelectorRunner", "SelectorRows")
+
+        /** The evaluator's whole-request codes: refusals of the request, not a parameter's inline error. */
+        val WHOLE_REQUEST =
+            mapOf(
+                "parameter.evaluate.timeout" to "the evaluation's deadline ends the whole request (the HTTP table's row)",
+                "parameter.evaluate.response_too_large" to "an answer over its cap refuses the whole request (the HTTP table's row)",
+            )
+
+        const val INLINE_PRODUCER_FLOOR = 12
+
         const val DELEGATED_EXECUTION =
             "the delegated execution: RecordingSourceStarter catches every DatapipelinesException and carries its code " +
                 "as source_failed's OPEN code (the stream table names the execution, node, staging and validation families)"

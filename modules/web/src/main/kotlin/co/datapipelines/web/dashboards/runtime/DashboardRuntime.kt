@@ -27,8 +27,11 @@ import co.datapipelines.parameters.EndUserReadings
 import co.datapipelines.parameters.EvaluateResponseJson
 import co.datapipelines.parameters.EvaluationAttempt
 import co.datapipelines.parameters.EvaluationCaller
+import co.datapipelines.parameters.EvaluationScope
 import co.datapipelines.parameters.ParameterEvaluator
+import co.datapipelines.parameters.SelectionKeys
 import co.datapipelines.parameters.SetEndUser
+import co.datapipelines.parameters.SetPreflight
 import co.datapipelines.pipeline.EndUserParameter
 import co.datapipelines.visualization.DashboardErrorCodes
 import co.datapipelines.visualization.DashboardRefreshRepository
@@ -132,13 +135,15 @@ class DashboardRuntime internal constructor(
         endUserHeader: List<String> = emptyList(),
     ): ObjectNode {
         val resolved = resolve(principal, id, version)
-        val setReading = setReading(principal, resolved)
+        val preflight = setPreflight(principal, resolved)
         // #1124: judged here, before the set is evaluated; #1135: the id reaches a picker's query as `:end_user_id`.
-        val endUser = EndUserHeader.decide(principal, endUserHeader, readsEndUser(resolved, setReading))
+        val endUser = EndUserHeader.decide(principal, endUserHeader, readsEndUser(resolved, preflight?.reading))
+        // #1135 r3 F5: with the header's decision, before anything else — and on a dashboard that pins no set too.
+        SelectionKeys.refuseReserved(request.selections)
         requireCurrent(resolved, request.configurationId)
         val revision = revisions.next(request.instanceId)
         val set = resolved.set ?: return emptyEvaluation(revision)
-        refuseUndecided(setReading)
+        refuseUndecided(preflight?.reading)
         // No refresh exists on this route, so the record carries no correlation id (#376).
         val attempt = EvaluationAttempt.of(EvaluationCaller.DASHBOARD, principal.userId, principal.keyId)
         val response =
@@ -147,7 +152,7 @@ class DashboardRuntime internal constructor(
                 set,
                 request.selections,
                 attempt,
-                endUser?.let { EndUserBind(it.value) },
+                EvaluationScope(preflight, endUser?.let { EndUserBind(it.value) }),
             )
         return RuntimeViews.parameters(response, resolved.served.body, revision, embedded = principal.isDashboardKey)
     }
@@ -181,15 +186,17 @@ class DashboardRuntime internal constructor(
         val workspaceId = principal.requireWorkspace().id
         if (refreshes.find(workspaceId, request.refreshId) != null) throw RuntimeRequests.bad("refresh_id", RuntimeRequests.REUSED)
         val resolved = resolve(principal, id, version)
-        val setReading = setReading(principal, resolved)
-        val decided = EndUserHeader.decide(principal, endUserHeader, readsEndUser(resolved, setReading))
+        val preflight = setPreflight(principal, resolved)
+        val decided = EndUserHeader.decide(principal, endUserHeader, readsEndUser(resolved, preflight?.reading))
+        // #1135 r3 F5: with the header's decision, before any refresh work — and on a dashboard that pins no set too.
+        SelectionKeys.refuseReserved(request.selections)
         val endUser = endUserArgument(resolved, decided)
         requireCurrent(resolved, request.configurationId)
         registerStartMarker(principal, workspaceId, resolved, request)
         var opened = false
         var admitted: Admission? = null
         try {
-            val values = evaluatedValues(principal, resolved, request, setReading, decided)
+            val values = evaluatedValues(principal, resolved, request, preflight, decided)
             val plan = planner.plan(resolved.served.body, request.scope, request.targets, values, endUser)
             val granted = admit(workspaceId, resolved, plan)
             admitted = granted
@@ -255,11 +262,15 @@ class DashboardRuntime internal constructor(
         return DashboardValidator.readsEndUser(releases + set) != false
     }
 
-    /** #1135 D3 — the pinned set's reading, or null when the dashboard pins no set. */
-    private fun setReading(
+    /**
+     * #1135 D3 — the pinned set's preflight (its reading and the template read the evaluation renders from, r3 F1), or
+     * null when the dashboard pins no set. Made once per request: the header's decision and every evaluation of the
+     * request use the same one.
+     */
+    private fun setPreflight(
         principal: AuthenticatedPrincipal,
         resolved: ResolvedDashboard,
-    ): EndUserReading? = resolved.set?.let { setReadings.of(principal.requireWorkspace().id, it.body) }
+    ): SetPreflight? = resolved.set?.let { setReadings.preflight(principal.requireWorkspace().id, it.body) }
 
     /** #1135 D3 — a set whose reading is undecided is never evaluated: refused before any selector starts. */
     private fun refuseUndecided(setReading: EndUserReading?) {
@@ -283,11 +294,11 @@ class DashboardRuntime internal constructor(
         principal: AuthenticatedPrincipal,
         resolved: ResolvedDashboard,
         request: RefreshRequest,
-        setReading: EndUserReading?,
+        preflight: SetPreflight?,
         endUser: EndUserId?,
     ): Map<String, JsonNode?> {
         val set = resolved.set ?: return emptyMap()
-        refuseUndecided(setReading)
+        refuseUndecided(preflight?.reading)
         // The refresh's own id is the record's correlation id (#376): the history row and the refresh row join on it.
         val attempt =
             EvaluationAttempt.of(
@@ -302,7 +313,7 @@ class DashboardRuntime internal constructor(
                 set,
                 request.selections,
                 attempt,
-                endUser?.let { EndUserBind(it.value) },
+                EvaluationScope(preflight, endUser?.let { EndUserBind(it.value) }),
             )
         if (!response.valid) {
             val invalid = response.parameters.filter { it.state.errors.isNotEmpty() }.map { it.definition.name }

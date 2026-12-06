@@ -3,43 +3,34 @@ package co.datapipelines.templates
 import co.datapipelines.pipeline.BindReading
 import co.datapipelines.pipeline.TemplateRef
 import co.datapipelines.pipeline.TemplateType
-import co.datapipelines.typesystem.Dialect
-import freemarker.core.TemplateElement
 
 /**
- * #1135 D3 — does a pinned SQL template's executable text bind a name? The one analysis behind
- * [TemplateDryRendererImpl.bindReading], so the dashboard's validate answer, its runtime and the surfaces that evaluate a
- * set alone read the same verdict.
+ * #1135 D3 (r3 F1) — can a pinned SQL template's rendered statement bind a name? The one analysis behind
+ * [TemplateDryRendererImpl.bindReading] and its request-scoped [TemplateSnapshot], so the dashboard's validate answer,
+ * its runtime and the surfaces that evaluate a set alone read the same verdict over the same content.
  *
  * ## What is read
- * The pinned version and, transitively, every library its `imports` pin (the declared closure the engine opens around a
- * render, templates.md §6.3; a body never imports by itself, §4.2). Each body is PARSED ([TemplateBodyParser]) and its
- * parse tree walked with comments left out: the literal text of every branch of every conditional, of every loop and of
- * every macro (a macro's text is what a call emits) is concatenated in source order, and that text is read by
- * [DialectBindLexer] in the root template's dialect, so a `:name` inside a quoted string or a SQL comment is not a bind.
- * No body is rendered: one render follows one path through the conditionals, and a bind on another path would be missed.
+ * The pinned version and its declared import closure (templates.md §6.3: a body never imports by itself, §4.2), every
+ * version through the registry it is given — for a request, the [TemplateSnapshot] its evaluation will render from. The
+ * closure is checked under [LibraryResolver]'s admitted bounds (depth [LibraryResolver.MAX_IMPORT_DEPTH], each library
+ * expanded once per depth, at most [LibraryResolver.MAX_EXPANSIONS] expansions): a closure the save-time rules admit is
+ * never refused here for its size. The statement itself is read by [TemplateOutputWalk]: every branch independently,
+ * every called macro's output composed with the caller's lexical state, values the walk cannot name kept explicit.
  *
- * ## The three answers, and which way each can err
- * - [BindReading.BINDS] as soon as one body's text binds the name — a known reader, even beside an unreadable part.
- * - [BindReading.DOES_NOT_BIND] only when every version of the closure resolved, parsed and lexed and none binds it.
+ * ## The three answers
+ * - [BindReading.BINDS] when a path forms the bind from text alone — a known reader, whatever else is unresolved, in any
+ *   import order — and no path ends inside a quote or a comment (the translation refuses such a statement outright).
+ * - [BindReading.DOES_NOT_BIND] only for a fully resolved closure that parses, ends outside every quote and comment on
+ *   every path, and can form the bind on none.
  * - [BindReading.UNDECIDED] otherwise: a pin or an import without a stored version, a library that is not one, a cycle,
- *   a closure over [MAX_IMPORT_DEPTH] or [MAX_CLOSURE_VERSIONS], a body that does not parse, a body whose expressions
- *   name the name (a bind spelled by an expression is not static text), text that ends inside a quote or a comment.
+ *   a closure past the admitted bounds, a body that does not parse, an unknown construct or call, a value that could
+ *   spell the bind, or text that ends inside a quote or a comment.
  *
- * Text interleaved with directives is read as one piece, so a quote opened in one branch and closed in another reads as
- * balanced. Where that reading differs from a render, the runtime still binds only what the rendered statement names, and
- * an evaluation that carries no value for the name refuses the statement rather than binding null
- * (`pipeline.node.sql_parameter_missing`): a wrong answer here can make the dashboard demand an end user it does not need,
- * or refuse a picker, never bind another person's value.
+ * The runtime translation reads the rendered statement with the same reader ([DialectBindLexer]), and an evaluation
+ * passes the end user's id only to a set this analysis answered BINDS for: a statement that binds the name otherwise is
+ * refused (`pipeline.node.sql_parameter_missing`), never bound with a value.
  */
-@Suppress("DEPRECATION") // FreemarkerAst's deliberate internal-API dependency (see its KDoc)
 internal object ExecutableBindAnalysis {
-    /** The deepest import chain read — the save-time cap ([LibraryResolver.MAX_IMPORT_DEPTH]). */
-    const val MAX_IMPORT_DEPTH = LibraryResolver.MAX_IMPORT_DEPTH
-
-    /** The most distinct versions one answer reads; a larger closure is UNDECIDED. */
-    const val MAX_CLOSURE_VERSIONS = 64
-
     fun reading(
         registry: TemplateRegistry,
         ref: TemplateRef,
@@ -48,50 +39,37 @@ internal object ExecutableBindAnalysis {
         val root = registry.lookup(ref.id, ref.version) ?: return BindReading.UNDECIDED
         val dialect = root.dialect
         if (root.type != TemplateType.SQL || dialect == null) return BindReading.UNDECIDED
-        val closure = Closure(registry).also { it.walk(root) }
-        val readings = closure.versions.map { bodyReading(it.body, dialect, name) }
+        val closureComplete = ClosureCheck(registry).complete(root)
+        val walk = TemplateOutputWalk(registry, dialect, name)
+        val ends = walk.statementEnds(root)
         return when {
-            BindReading.BINDS in readings -> BindReading.BINDS
-            closure.incomplete || BindReading.UNDECIDED in readings -> BindReading.UNDECIDED
+            // A path that ends inside a quote or a comment is a statement the translation refuses: nothing is decided.
+            ends == null || walk.broken(ends) -> BindReading.UNDECIDED
+
+            walk.definite -> BindReading.BINDS
+
+            !closureComplete || walk.possible || !walk.complete(ends) -> BindReading.UNDECIDED
+
             else -> BindReading.DOES_NOT_BIND
         }
     }
 
-    /** One body: its static text across every branch, lexed; UNDECIDED when it does not parse or an expression names [name]. */
-    fun bodyReading(
-        body: String,
-        dialect: Dialect,
-        name: String,
-    ): BindReading {
-        val parsed = TemplateBodyParser.parse(body) as? BodyParse.Parsed ?: return BindReading.UNDECIDED
-        val text = StringBuilder()
-        var named = false
-        val mention = Regex("(?<![A-Za-z0-9_])${Regex.escape(name)}(?![A-Za-z0-9_])")
-        FreemarkerAst.visitExcludingComments(parsed.template.rootTreeNode) { element: TemplateElement ->
-            if (FreemarkerAst.typeOf(element) == FreemarkerAst.TEXT_BLOCK) {
-                text.append(element.canonicalForm)
-            } else if (mention.containsMatchIn(FreemarkerAst.ownText(element))) {
-                named = true
-            }
-        }
-        if (named) return BindReading.UNDECIDED
-        val binds = DialectBindLexer.binds(text.toString(), dialect) ?: return BindReading.UNDECIDED
-        return if (name in binds) BindReading.BINDS else BindReading.DOES_NOT_BIND
-    }
-
-    /** The declared import closure, read once per version; [incomplete] when any part of it could not be read. */
-    private class Closure(
+    /**
+     * The declared closure under [LibraryResolver]'s rules and bounds: every import resolves to a library that parses,
+     * no cycle, no chain deeper than the cap. The walk goes on past a failure, so the answer does not depend on which
+     * import is listed first.
+     */
+    private class ClosureCheck(
         private val registry: TemplateRegistry,
     ) {
-        val versions = mutableListOf<TemplateVersion>()
-        private val seen = mutableSetOf<String>()
-        var incomplete = false
-            private set
+        private val expanded = mutableSetOf<String>()
+        private val parses = HashMap<String, Boolean>()
+        private var expansions = 0
+        private var complete = true
 
-        fun walk(root: TemplateVersion) {
-            seen += "${root.id}@${root.version}"
-            versions += root
-            visit(root.imports, depth = 1, path = setOf("${root.id}@${root.version}"))
+        fun complete(root: TemplateVersion): Boolean {
+            visit(root.imports, depth = 1, path = setOf(root.key()))
+            return complete
         }
 
         private fun visit(
@@ -99,9 +77,9 @@ internal object ExecutableBindAnalysis {
             depth: Int,
             path: Set<String>,
         ) {
-            if (imports.isEmpty() || incomplete) return
-            if (depth > MAX_IMPORT_DEPTH) {
-                incomplete = true
+            if (imports.isEmpty()) return
+            if (depth > LibraryResolver.MAX_IMPORT_DEPTH) {
+                complete = false
                 return
             }
             imports.forEach { imp -> visitOne(imp, depth, path) }
@@ -112,21 +90,24 @@ internal object ExecutableBindAnalysis {
             depth: Int,
             path: Set<String>,
         ) {
-            if (incomplete) return
+            if (!imp.isSafeToSynthesize() || imp.key in path) {
+                complete = false
+                return
+            }
             val library = registry.lookup(imp.id, imp.version)
-            val reachable = imp.isSafeToSynthesize() && imp.key !in path
-            if (!reachable || library == null || !library.isLibrary) {
-                incomplete = true
+            val parsed = library != null && parses.getOrPut(imp.key) { TemplateBodyParser.parse(library.body) is BodyParse.Parsed }
+            if (library == null || !library.isLibrary || !parsed) {
+                complete = false
                 return
             }
-            // A library reached twice (a diamond) is read once: its text and its own imports are already in.
-            if (!seen.add(imp.key)) return
-            if (versions.size >= MAX_CLOSURE_VERSIONS) {
-                incomplete = true
+            if (!expanded.add("${imp.key}#$depth")) return
+            if (++expansions > LibraryResolver.MAX_EXPANSIONS) {
+                complete = false
                 return
             }
-            versions += library
             visit(library.imports, depth + 1, path + imp.key)
         }
+
+        private fun TemplateVersion.key() = "$id@$version"
     }
 }

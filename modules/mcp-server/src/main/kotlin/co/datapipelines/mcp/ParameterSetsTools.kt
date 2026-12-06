@@ -7,6 +7,7 @@ import co.datapipelines.mcp.docs.DocArea
 import co.datapipelines.parameters.EvaluateResponseJson
 import co.datapipelines.parameters.EvaluationAttempt
 import co.datapipelines.parameters.EvaluationCaller
+import co.datapipelines.parameters.EvaluationScope
 import co.datapipelines.parameters.ParameterEvaluator
 import co.datapipelines.parameters.ParameterSetBody
 import co.datapipelines.parameters.ParameterSetImported
@@ -484,11 +485,12 @@ class ParameterSetsEvaluateTool(
                 ?.mapValues { (_, value) -> ParameterSetJson.mapper.valueToTree<JsonNode>(value) }
                 ?: emptyMap()
         // The keys first (a malformed request), then #1135 D4: a set whose queries read the end user is evaluated
-        // through a dashboard only — refused before any query runs. No end user is accepted here.
+        // through a dashboard only — refused before any query runs. No end user is accepted here; the evaluation renders
+        // exactly the template content the preflight read (#1135 r3 F1).
         SelectionKeys.refuseUnknown(loaded.body, selections)
-        sets.refuseEvaluatedAlone(workspaceId, loaded)
+        val preflight = sets.refuseEvaluatedAlone(workspaceId, loaded)
         val attempt = EvaluationAttempt.of(EvaluationCaller.MCP, ctx.principal.userId, ctx.principal.keyId)
-        val response = evaluator.evaluateBlocking(workspaceId, loaded, selections, attempt, endUser = null)
+        val response = evaluator.evaluateBlocking(workspaceId, loaded, selections, attempt, EvaluationScope(preflight))
         return EvaluateResponseJson.write(response)
     }
 

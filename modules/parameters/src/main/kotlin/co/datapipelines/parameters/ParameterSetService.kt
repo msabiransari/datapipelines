@@ -466,6 +466,20 @@ class ParameterSetService(
         )
 
     /**
+     * #1135 D2 (r3 F4) — the reserved control alone, judged BEFORE the REST import writes anything: that import lands
+     * the bundle's templates first and keeps them when the set is refused (§18 C35), so a body carrying a parameter
+     * named `end_user_id` must be refused before the first template write, not after. The same refusal, path and
+     * details the full validation gives ([SetEndUser.reservedNames]); [validateForImport] still judges it again.
+     *
+     * @throws ParameterSetValidationException `parameter.validation.name_reserved` when a parameter carries the name
+     */
+    fun refuseReservedNames(export: ParameterSetExport) {
+        val failures = ParameterSetFailures()
+        SetEndUser.reservedNames(export.body.parameters, failures)
+        if (!failures.isEmpty) throw ParameterSetValidationException(failures.toResult())
+    }
+
+    /**
      * Record §8.3's validation half of [import], alone: the FULL §4 (the selector probe included) against
      * THIS deployment, the import lens on the refusals ([importRefusals]), and the canonical body as the
      * answer. Runs OUTSIDE any transaction — the probe opens a customer-datasource connection; the

@@ -54,7 +54,7 @@ class ParameterSetsControllerTest {
     private val sets =
         mockk<ParameterSetService> {
             // #1135 D4: a set that does not read the end user passes; the refusal has its own cases.
-            every { refuseEvaluatedAlone(any(), any()) } just Runs
+            every { refuseEvaluatedAlone(any(), any()) } returns mockk(relaxed = true)
         }
     private val repository = mockk<ParameterSetRepository>()
     private val evaluator = mockk<ParameterEvaluator>()
@@ -310,7 +310,7 @@ class ParameterSetsControllerTest {
                 parameters = emptyList(),
             )
         // #376: the REST route names itself — the history's caller is REST, the principal the session's person.
-        every { evaluator.evaluateBlocking(workspaceId, loaded, emptyMap(), match { it.caller == EvaluationCaller.REST }, null) } returns
+        every { evaluator.evaluateBlocking(workspaceId, loaded, emptyMap(), match { it.caller == EvaluationCaller.REST }, any()) } returns
             runtime
 
         val response = controller.evaluate(setId, """{"selections":{}}""")

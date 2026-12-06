@@ -127,10 +127,12 @@ that depends on the person"; what changes for the dashboard:
 
 - The dashboard reads the end user as soon as one picker's query binds `:end_user_id`, even when no pipeline declares
   it: `dashboards_validate` answers `reads_end_user: true`, and the two refusals of section 5 apply.
-- Bind it, never interpolate it and never test it in a conditional: both are refused at the set's save. The value is
-  text; compare it as text, or cast it in the query (`WHERE parent_id = CAST(:end_user_id AS BIGINT)` for a numeric
-  account id sent as decimal text, `WHERE parent_uuid = CAST(:end_user_id AS UUID)` for a UUID sent in its canonical
-  lower-case, hyphenated form). Agree on that form first (section 3).
+- Bind it, never interpolate it and never test it in a conditional: both are refused at the set's save, in the picker's
+  template and in every library it imports. The value is opaque text: compare the id column's canonical text form with
+  it (`WHERE CAST(parent_id AS VARCHAR) = :end_user_id` for a numeric account id sent as decimal text, the same for a
+  UUID sent in its canonical lower-case, hyphenated form), never convert the id itself — an id of another form then
+  finds no row instead of failing the picker. `parameters` carries a complete numeric and a complete UUID picker query.
+  Agree on that form first (section 3).
 - A picker still offers only choices; the pipelines check access themselves (section 4). A selection outside the
   person's options is dropped, but a hand-written request can still send any value to a pipeline's bound parameter.
 - Such a set is evaluated through a dashboard only: its own evaluate and `parameter_sets_evaluate` refuse it

@@ -35,7 +35,8 @@ import java.util.concurrent.atomic.AtomicInteger
  *  4. **The statement**: `queryTimeout` = the datasource's `query_timeout_seconds`, clamped to the
  *     caller's ceiling (the record's §6.2 — `selector-query-timeout-seconds`); `maxRows` and
  *     `fetchSize` = the caller's row budget; the positional values bound through Spring's
- *     [StatementCreatorUtils], the binder every other statement path here uses.
+ *     [StatementCreatorUtils], the binder every other statement path here uses — except an [IdentityBind], set as
+ *     text directly so the binder's TRACE line never prints it (#1135 r3 F3).
  *
  * [LeasedStatement.query] then classifies a failure the way the probe does: a connection-family
  * `SQLException` is [DatasourceUnreachableException], a statement timeout
@@ -74,9 +75,7 @@ class ReadOnlyStatementLease(
                 statement.queryTimeout = effectiveTimeoutSeconds(datasource, timeoutCeilingSeconds)
                 statement.fetchSize = maxRows
                 statement.maxRows = maxRows
-                bindValues.forEachIndexed { index, value ->
-                    StatementCreatorUtils.setParameterValue(statement, index + 1, SqlTypeValue.TYPE_UNKNOWN, jdbcForm(value))
-                }
+                bindValues.forEachIndexed { index, value -> bind(statement, index + 1, value) }
             } catch (e: SQLException) {
                 // #336 D2: the statement's close refusal is secondary evidence on the primary
                 // setup failure — never discarded, never replacing it.
@@ -88,6 +87,23 @@ class ReadOnlyStatementLease(
             runCatching { connection.close() }.onFailure { e.addSuppressed(it) }
             if (e.isConnectionFailure()) ConnectionLease.unreachable(datasource.name, e)
             throw SqlProbeExecutionException(datasource.name, e)
+        }
+    }
+
+    /**
+     * One positional value. An [IdentityBind] is set as text directly (#1135 r3 F3): the JDBC call Spring's binder makes
+     * for a String at `TYPE_UNKNOWN`, without the binder's TRACE line that prints the value; everything else rides
+     * [StatementCreatorUtils] as before.
+     */
+    private fun bind(
+        statement: PreparedStatement,
+        position: Int,
+        value: Any?,
+    ) {
+        if (value is IdentityBind) {
+            statement.setString(position, value.value)
+        } else {
+            StatementCreatorUtils.setParameterValue(statement, position, SqlTypeValue.TYPE_UNKNOWN, jdbcForm(value))
         }
     }
 

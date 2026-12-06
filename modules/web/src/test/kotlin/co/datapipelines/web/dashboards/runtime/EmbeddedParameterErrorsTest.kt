@@ -91,6 +91,42 @@ class EmbeddedParameterErrorsTest {
         EmbeddedParameterErrors.sentenceFor("parameter.evaluate.something_new") shouldBe EmbeddedParameterErrors.FALLBACK_SENTENCE
     }
 
+    /**
+     * #1135 r3 F7 — each closed code the served inline-errors table lists, the codes that share the fallback included,
+     * is projected to its own row's sentence: the table is the projection, read from the served `dashboards-errors`.
+     * The last row (codes no row names) is the fallback by its own words.
+     */
+    @Test
+    fun `every code of the served inline-errors table is projected to its own row's sentence`() {
+        val reference =
+            requireNotNull(javaClass.getResourceAsStream("/skill/dashboards-errors.md")) { "the served reference on the classpath" }
+                .bufferedReader()
+                .use { it.readText() }
+                .lines()
+        val header = reference.indexOfFirst { it.startsWith("| code | details members | message") }
+        val rows = reference.drop(header + 2).takeWhile { it.startsWith("|") }
+        val checked =
+            rows.flatMap { row ->
+                val cells = Regex("(?<!\\\\)\\|").split(row.trim().removePrefix("|").removeSuffix("|")).map { it.trim() }
+                val sentence =
+                    Regex("\"([^\"]+)\"")
+                        .find(cells[2])
+                        ?.groupValues
+                        ?.get(1)
+                        .orEmpty()
+                Regex("`([a-z_.]+)`")
+                    .findAll(cells[0])
+                    .map { it.groupValues[1] }
+                    .map { code ->
+                        code to (EmbeddedParameterErrors.sentenceFor(code) to sentence)
+                    }.toList()
+            }
+        checked.filter { (_, pair) -> pair.first != pair.second } shouldBe emptyList()
+        // Non-vacuity: the person-facing five and the closed codes that share the fallback.
+        (checked.size >= CLOSED_INLINE_FLOOR) shouldBe true
+        Regex("\"([^\"]+)\"").find(rows.last())?.groupValues?.get(1) shouldBe EmbeddedParameterErrors.FALLBACK_SENTENCE
+    }
+
     @Test
     fun `the dashboard script's fallback words are the projection's - one sentence in two places, held equal`() {
         val script =
@@ -98,5 +134,9 @@ class EmbeddedParameterErrorsTest {
                 .bufferedReader()
                 .use { it.readText() }
         script shouldContain "\"${EmbeddedParameterErrors.FALLBACK_SENTENCE}\""
+    }
+
+    private companion object {
+        const val CLOSED_INLINE_FLOOR = 15
     }
 }

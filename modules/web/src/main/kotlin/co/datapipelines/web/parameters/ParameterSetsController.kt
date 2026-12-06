@@ -8,6 +8,7 @@ import co.datapipelines.auth.RequiredScope
 import co.datapipelines.parameters.EvaluateResponseJson
 import co.datapipelines.parameters.EvaluationAttempt
 import co.datapipelines.parameters.EvaluationCaller
+import co.datapipelines.parameters.EvaluationScope
 import co.datapipelines.parameters.ParameterErrorCodes
 import co.datapipelines.parameters.ParameterEvaluator
 import co.datapipelines.parameters.ParameterSetImported
@@ -498,11 +499,12 @@ class ParameterSetsController(
                 ?.associate { it.key to it.value as JsonNode }
                 ?: emptyMap()
         // The keys first (a malformed request is the 400), then #1135 D4: a set whose queries read the end user is
-        // evaluated through a dashboard only — refused 409 before any query runs. No end user is accepted here.
+        // evaluated through a dashboard only — refused 409 before any query runs. No end user is accepted here; the evaluation renders
+        // exactly the template content the preflight read (#1135 r3 F1).
         SelectionKeys.refuseUnknown(set.body, selections)
-        sets.refuseEvaluatedAlone(workspaceId, set)
+        val preflight = sets.refuseEvaluatedAlone(workspaceId, set)
         val attempt = EvaluationAttempt.of(EvaluationCaller.REST, principal.userId, principal.keyId)
-        val response = evaluator.evaluateBlocking(workspaceId, set, selections, attempt, endUser = null)
+        val response = evaluator.evaluateBlocking(workspaceId, set, selections, attempt, EvaluationScope(preflight))
         return ApiResponse.of(EvaluateResponseJson.write(response))
     }
 

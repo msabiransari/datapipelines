@@ -1057,16 +1057,95 @@ refresh (§5.5). Send an id, never a name or an email address.
 codes, counts and reason words, never a value or a bind, so the end user's id is not in it. Two evaluations share
 nothing: each binds its own id into its own selectors.
 
-**Operator inventory and rollback (#1135).** From this build, the name `end_user_id` is reserved in a parameter set. Before
-upgrading, list the stored versions that carry it, on the real metadata database:
-`SELECT s.workspace_id, s.name, v.version, v.status FROM parameter_set_versions v JOIN parameter_sets s ON s.id =
-v.parameter_set_id WHERE v.body_json->'parameters' @> '[{"name":"end_user_id"}]'` (the #1124 stored-version inventory
-reports the same versions as `set_control` findings). After the upgrade such a version is not lost and its rows are not
-changed, but it cannot be released or restored (`parameter.validation.name_reserved`, nothing written), a selection of
-that name is refused, and a dashboard that pins it is the `undecided` 409: rename the parameter in a new version and
-re-pin. Rolling the build back needs no data step (there is no schema change); a set saved on this build whose picker
-binds `:end_user_id` then has no value for that bind on the older build, and the older runtime refuses the picker's
-statement (`pipeline.node.sql_parameter_missing`) rather than binding nothing.
+**Operator inventory and rollback (#1135).** From this build, the name `end_user_id` is reserved in a parameter set,
+and a set whose pickers bind it is evaluated only through a dashboard. Before the first dashboard depends on the end
+user, the operator runs the inventory below on an authorized snapshot of the metadata database (a restored backup or a
+read replica the operator is cleared to read), with `psql`. It is read-only: one `READ ONLY` transaction under a
+statement timeout, ended by `ROLLBACK`, with no temporary table and no function. It reads every stored set version,
+current or not, released, draft or discarded, and walks each picker's exact pin (`source.template`, resolved by name
+in the set's own workspace at the pinned version) through every import of every template version it reaches, so a set
+whose own body never names `end_user_id` is still found when a library it imports does.
+
+```sql
+-- #1135 picker inventory: read-only, bounded; run on an authorized metadata snapshot.
+BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY;
+SET LOCAL statement_timeout = '60s';
+WITH RECURSIVE controls AS (
+  SELECT s.workspace_id, s.name AS set_name, v.version, v.status,
+         COALESCE(v.version = s.current_version, FALSE) AS is_current,
+         c.ordinality - 1 AS idx, c.value AS control
+    FROM parameter_set_versions v
+    JOIN parameter_sets s ON s.id = v.parameter_set_id
+   CROSS JOIN LATERAL jsonb_array_elements(
+           CASE WHEN jsonb_typeof(v.body_json->'parameters') = 'array' THEN v.body_json->'parameters' ELSE '[]' END
+         ) WITH ORDINALITY AS c(value, ordinality)
+), walk AS (
+  SELECT c.workspace_id, c.set_name, c.version, c.status, c.is_current, c.idx,
+         c.control->'source'->'template'->>'id' AS template_name,
+         c.control->'source'->'template'->>'version' AS template_version,
+         concat(c.control->'source'->'template'->>'id', '@', c.control->'source'->'template'->>'version') AS pin_path,
+         1 AS depth
+    FROM controls c
+   WHERE jsonb_typeof(c.control->'source'->'template') = 'object'
+  UNION ALL
+  SELECT w.workspace_id, w.set_name, w.version, w.status, w.is_current, w.idx,
+         i.value->>'id', i.value->>'version',
+         concat(w.pin_path, ' > ', i.value->>'id', '@', i.value->>'version'),
+         w.depth + 1
+    FROM walk w
+    JOIN templates t ON t.workspace_id = w.workspace_id AND t.name = w.template_name
+    JOIN template_versions tv ON tv.template_id = t.id AND tv.version::text = w.template_version
+   CROSS JOIN LATERAL jsonb_array_elements(
+           CASE WHEN jsonb_typeof(tv.imports_json) = 'array' THEN tv.imports_json ELSE '[]' END
+         ) AS i(value)
+   WHERE w.depth < 32
+     AND strpos(concat(' > ', w.pin_path, ' > '), concat(' > ', i.value->>'id', '@', i.value->>'version', ' > ')) = 0
+), findings AS (
+  SELECT workspace_id, set_name, version, status, is_current,
+         concat('parameters[', idx, '].name') AS field, '' AS pin_path, 'reserved_control' AS kind
+    FROM controls
+   WHERE control->>'name' = 'end_user_id'
+  UNION ALL
+  SELECT w.workspace_id, w.set_name, w.version, w.status, w.is_current,
+         concat('parameters[', w.idx, '].source.template'), w.pin_path,
+         CASE WHEN tv.template_id IS NULL THEN 'unresolved_pin' ELSE 'names_end_user' END
+    FROM walk w
+    LEFT JOIN templates t ON t.workspace_id = w.workspace_id AND t.name = w.template_name
+    LEFT JOIN template_versions tv ON tv.template_id = t.id AND tv.version::text = w.template_version
+   WHERE tv.template_id IS NULL OR tv.body ~ 'end_user_id'
+)
+SELECT ws.name AS workspace, f.set_name, f.version, f.status, f.is_current, f.field, f.pin_path, f.kind
+  FROM findings f
+  JOIN workspaces ws ON ws.id = f.workspace_id
+ ORDER BY ws.name COLLATE "C", f.set_name COLLATE "C", f.version, f.field COLLATE "C", f.pin_path COLLATE "C", f.kind;
+ROLLBACK;
+```
+
+Each row is one finding: the workspace, the set's name, the version (with its status and whether it is the set's
+current version), the field (`parameters[i].name`, or `parameters[i].source.template` for the picker whose pin it
+walked) and, for a pin, the path from the picker's template to the version that holds the finding
+(`acme/lib/picker.sql@3 > acme/lib/where.sql@1`). No row means nothing stands in the way. The kinds:
+
+- **`reserved_control`** — the version has a control named `end_user_id`. It is not lost and its rows are not changed,
+  but it cannot be released or restored (`parameter.validation.name_reserved`, nothing written), a selection of that
+  name is refused, and a dashboard that pins it is the `undecided` 409. Before activation, rename the control in a new
+  version and re-pin every dashboard that uses it; a noncurrent version with no pinning dashboard needs nothing.
+- **`names_end_user`** — a template version on the pin path mentions `end_user_id`. The text match is deliberately
+  wider than the product's rule (a comment or a string literal counts), so treat it as a candidate: open that template
+  version. A query that binds `:end_user_id` makes the set one that reads the end user (§5.5) — confirm with its owner
+  that its pickers should show each person their own options before a dashboard pins it; one that names it in an
+  expression or an interpolation is refused from this build and is rewritten to bind it.
+- **`unresolved_pin`** — the pin (or an import on its path) names a template or version that does not exist in the
+  set's workspace. The inventory cannot clear what it cannot read, and the product cannot either: such a set is
+  `undecided` and refused before any selector runs. Repair the pin in a new version, or leave the version unpinned by
+  any dashboard, before activation.
+
+The inventory clears a deployment only when every finding has the owner's disposition. Rolling the build back needs
+no data step (there is no schema change); a set saved on this build whose picker binds `:end_user_id` then has no
+value for that bind on the older build, and the older runtime refuses the picker's statement
+(`pipeline.node.sql_parameter_missing`) rather than binding nothing. The rollback has one prerequisite, from
+[the relay document §3.10](dashboard-relay.md#310-the-end-users-id): take every dashboard that reads the end user out
+of service (unbind its folder from the key, or discard its release) before rolling the server back.
 
 **A failed run that received the id (#1124).** An execution that received the end user's id, and every execution it
 starts, reports a failure in the bounded form: the member reading it sees the error's code, and no database or engine
@@ -1763,7 +1842,7 @@ change (#426). The templates workspace adopts the helper after #398's rework lan
 
 | Date | Version | Author | Change |
 |---|---|---|---|
-| 2026-12-06 | v0.106 | 1135 (#1135, a picker that depends on the person) | **§2.2:** validate's `reads_end_user` also counts the pinned set's pickers (a query that binds `:end_user_id`), and is omitted when that cannot be decided. **§5.2:** a `dashboard` key's parameters answer projects each inline error to its code, a fixed sentence and an allowlisted `reason`. **§5.5:** both evaluations bind the decided id as `:end_user_id` (never the render context); a selection of that name is refused `unknown_parameter`; an undecided set demands the header, then is `409 parameter.evaluate.end_user_required` (`undecided`); the set's own surfaces refuse a set that reads the end user (`reads_end_user`). **§5.7:** an evaluation's record carries no value; the operator's inventory and the rollback of the reserved name. |
+| 2026-12-06 | v0.106 | 1135 (#1135, a picker that depends on the person) | **§2.2:** validate's `reads_end_user` also counts the pinned set's pickers (a query that binds `:end_user_id`), and is omitted when that cannot be decided. **§5.2:** a `dashboard` key's parameters answer projects each inline error to its code, a fixed sentence and an allowlisted `reason`. **§5.5:** both evaluations bind the decided id as `:end_user_id` (never the render context); a selection of that name is refused `unknown_parameter`; an undecided set demands the header, then is `409 parameter.evaluate.end_user_required` (`undecided`); the set's own surfaces refuse a set that reads the end user (`reads_end_user`). **§5.7:** an evaluation's record carries no value; the operator's inventory, an executable read-only procedure over every stored set version and each picker's exact pins through transitive imports (`reserved_control`, `names_end_user`, `unresolved_pin`, each with object, version, field and pin path), its interpretation, the findings to clear before activation, and the rollback with the relay document §3.10's prerequisite. |
 | 2026-12-04 | v0.105 | 1124 (#1124, the end user's id) | **§2.2:** a source binding or an outgoing override of the reserved `end_user_id` is refused (`body_invalid`, `end_user_bound` / `end_user_overridden`), a required `end_user_id` is never unbound, an import and a discarded version's restore judge by the same rules, and validate answers `reads_end_user`. **§2.3:** the id's bound lives at the runtime. **§5.2, §5.4, §5.5:** the parameters and refresh routes judge `DP-End-User-Id` after the dashboard resolves — `403 dashboard.end_user.refused` (`caller_may_not_send`) from a signed-in session (an `mcp`, `endpoint` or `server` key is refused by its kind first, `403 endpoint.key_kind_refused`), `400` `repeated`/`empty`/`too_long`/`bad_character`, `400 dashboard.end_user.missing` when the dashboard reads the end user and none came — and the plan gives the id to every source whose release declares it, after bindings and overrides. **§5.7:** the refresh record gains nothing; the id is stored with each execution's parameters, including its own `execution_started` event's parameter list (kept and replayed with its event history), readable by the members who may read that execution and by nobody else, and in no other event, failure or log line; a member may run such a pipeline with any value (not hidden from members). |
 | 2026-11-30 | v0.104 | 1120 (#1120, the relay document) — renumbered at the spec sync after #1126's v0.103 | **§6.5:** the relay's wire contract moves to the new relay document `dashboard-relay.md` (one paragraph and a link); the section keeps the two credential modes as the client sees them, fixture mode and one key one budget (shortened); the reference relay's bullet keeps its settings and points to that document's section 13, which now lists its tests and why the list of refreshes is not relayed. **§6, §6.1, §6.4, the Status line and the v0.83 and v0.102 rows:** the browser library is named the datapipelines-dashboard client (the runtime's quoted sentence "charts are drawn by the datapipelines client library" is unchanged). **§5.8:** the sentence on the `dashboard` key points to the relay document for the wire contract and keeps §6.5 for the two credential modes. **§5.9:** the client's name across a line break. No route, tool or permission row. |
 | 2026-11-29 | v0.103 | 1126 (#1126, the KPI card's currency) | **§2.1.2:** a KPI's `format` gains `currency(XXX)` — three capital letters, an ISO 4217 code the server knows, the chart's form — refused at save at `format` when the code is unknown, naming the code; the bare `currency` stays valid and keeps meaning `currency(USD)` for older documents. **§6.3:** the KPI card reads the code from the format and passes `{ style: "currency", currency }` to the formatter hook, with the bare word's US-dollar meaning in one named constant. No route, tool or permission row. |

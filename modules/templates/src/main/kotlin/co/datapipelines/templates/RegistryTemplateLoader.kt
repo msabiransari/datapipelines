@@ -89,6 +89,25 @@ class RegistryTemplateLoader(
     )
 
     private val pinned = ThreadLocal<Source?>()
+    private val snapshot = ThreadLocal<TemplateRegistry?>()
+
+    /**
+     * #1135 r3 F1 — runs [block] with [registry] answering every lookup on this thread (a request's [TemplateSnapshot]),
+     * restored on exit like [withPinned].
+     */
+    internal fun <T> withRegistry(
+        registry: TemplateRegistry,
+        block: () -> T,
+    ): T {
+        val previous = snapshot.get()
+        snapshot.set(registry)
+        try {
+            return block()
+        } finally {
+            if (previous == null) snapshot.remove() else snapshot.set(previous)
+        }
+    }
+
     private val referenceObserver = ThreadLocal<((TemplateRef, String) -> Unit)?>()
 
     /** Restored on pooled workers, so one execution's lineage never captures another render. */
@@ -135,7 +154,7 @@ class RegistryTemplateLoader(
             scope += source.importKeys
             return source
         }
-        val stored = registry.lookup(key.first, key.second) ?: return null
+        val stored = (snapshot.get() ?: registry).lookup(key.first, key.second) ?: return null
         val result = sourceOf(name, key, stored)
         scope += result.importKeys
         return result

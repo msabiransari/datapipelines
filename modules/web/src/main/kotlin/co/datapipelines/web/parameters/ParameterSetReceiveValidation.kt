@@ -16,6 +16,7 @@ import co.datapipelines.pipeline.TemplateLookup
 import co.datapipelines.pipeline.TemplateRef
 import co.datapipelines.pipeline.TemplateType
 import co.datapipelines.pipeline.TemplateVersionStatuses
+import co.datapipelines.templates.ClosureInterpolationScan
 import co.datapipelines.templates.InterpolatedParameterScanner
 import co.datapipelines.templates.SqlBindScanner
 import co.datapipelines.templates.TemplateDeserializationOutcome
@@ -91,7 +92,7 @@ class ParameterSetReceiveValidation(
             val validator =
                 ParameterSetValidator(
                     config,
-                    OverlayRenderer(payloads, engine, renderer),
+                    OverlayRenderer(payloads, engine, renderer, registry),
                     OverlayStatuses(payloads, statuses),
                     datasources,
                     OverlayProbe(payloads, engine, probe),
@@ -220,6 +221,8 @@ private class OverlayRenderer(
     private val payloads: PayloadTemplates,
     private val engine: TemplateEngine,
     private val stored: TemplateDryRenderer,
+    /** The overlay itself — the batch's payloads over the receiver's registry — for scans over a pinned closure. */
+    private val overlay: TemplateRegistry,
 ) : TemplateDryRenderer {
     override fun lookup(
         workspaceId: UUID,
@@ -257,6 +260,14 @@ private class OverlayRenderer(
     ): List<String> =
         payloads.versionOf(ref.id, ref.version)?.let { InterpolatedParameterScanner.scan(it.body, declared, guarded) }
             ?: stored.interpolatedParameters(workspaceId, ref, declared, guarded)
+
+    /** #1135 r3 F2 — the closure scan reads the batch's own pinned library versions before the receiver's. */
+    override fun interpolatedParametersInClosure(
+        workspaceId: UUID,
+        ref: TemplateRef,
+        declared: Set<String>,
+        guarded: Set<String>,
+    ): List<String> = ClosureInterpolationScan.scan(overlay, ref, declared, guarded)
 
     override fun boundParameters(
         workspaceId: UUID,
