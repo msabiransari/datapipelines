@@ -12,12 +12,12 @@ import co.datapipelines.parameters.ParameterSetJson
 import co.datapipelines.parameters.ParameterSetRecord
 import co.datapipelines.parameters.ParameterSetRepository
 import co.datapipelines.parameters.ParameterSetService
-import co.datapipelines.parameters.SetEndUser
 import co.datapipelines.parameters.ParameterSetVersion
 import co.datapipelines.parameters.ParameterSetVersionDetail
 import co.datapipelines.parameters.ParametersConfig
 import co.datapipelines.parameters.PointerMove
 import co.datapipelines.parameters.Purged
+import co.datapipelines.parameters.SetEndUser
 import co.datapipelines.parameters.Switched
 import co.datapipelines.parameters.VersionMoved
 import co.datapipelines.pipeline.PipelineVersionStatus
@@ -27,8 +27,8 @@ import co.datapipelines.typesystem.DatapipelinesException
 import co.datapipelines.web.api.ApiErrorCatalog
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.matchers.shouldBe
-import io.mockk.every
 import io.mockk.Runs
+import io.mockk.every
 import io.mockk.just
 import io.mockk.mockk
 import io.mockk.slot
@@ -310,7 +310,8 @@ class ParameterSetsControllerTest {
                 parameters = emptyList(),
             )
         // #376: the REST route names itself — the history's caller is REST, the principal the session's person.
-        every { evaluator.evaluateBlocking(workspaceId, loaded, emptyMap(), match { it.caller == EvaluationCaller.REST }, null) } returns runtime
+        every { evaluator.evaluateBlocking(workspaceId, loaded, emptyMap(), match { it.caller == EvaluationCaller.REST }, null) } returns
+            runtime
 
         val response = controller.evaluate(setId, """{"selections":{}}""")
 

@@ -247,9 +247,7 @@ class DashboardErrorReferenceCoverageTest {
             "ParameterEvaluator" to "DashboardRuntime -> evaluateBlocking on the parameters and refresh routes",
             "SelectionKeys" to
                 "ParameterEvaluator.evaluated -> refuseUnknown: a whole-request 400 on the parameters and refresh routes",
-            "SetEndUser" to
-                "DashboardRuntime -> refuseUndecided (#1135 D3): a set whose reading is undecided is a 409 on the parameters " +
-                "and refresh routes; the runtime reads the pinned set through its EndUserReadings",
+            "SetEndUser" to "DashboardRuntime -> refuseUndecided (#1135 D3): an undecided set is a 409 on both runtime routes",
         )
 
     private val notTraced: Map<String, String> =
@@ -280,9 +278,7 @@ class DashboardErrorReferenceCoverageTest {
             "SelectorRows" to "an evaluation's per-parameter state: what it raises lands in state.errors of the 200 answer",
             "ExpressionParser" to "parses a RELEASED set's expressions, validated at save; per-parameter state otherwise",
             "RecordedEvaluation" to "the evaluation's history record — bookkeeping, not an answer",
-            "ParameterSetFailures" to
-                "SetEndUser's save-time failure collector (#1135 D2): a set's save, import, release and restore — the runtime never " +
-                "collects failures",
+            "ParameterSetFailures" to "SetEndUser's save-time failure collector (#1135 D2): authoring only, never the runtime",
             // r3: met once the walk passes through files that raise nothing. The delegated execution first:
             // RecordingSourceStarter.run catches every DatapipelinesException its runner, its binder and its
             // admission throw and hands back the code alone as a source outcome — the stream's source_failed,
@@ -383,8 +379,7 @@ class DashboardErrorReferenceCoverageTest {
             "dashboard.binding.path_invalid" to "DashboardKeyService's binding verb — key creation, not these routes",
             "datasource.validation.properties_invalid" to "ApiExceptionHandler.malformedBodyCodeFor — another route prefix",
             "parameter.validation.body_invalid" to "ApiExceptionHandler.malformedBodyCodeFor — another route prefix",
-            "parameter.validation.name_reserved" to
-                "SetEndUser's save-time failure (#1135 D2): a set's save, import, release and restore — authoring, never the runtime",
+            "parameter.validation.name_reserved" to "SetEndUser's save-time failure (#1135 D2): authoring, never the runtime",
             "pipeline.validation.schema_version_unsupported" to "ApiExceptionHandler.malformedBodyCodeFor — another route prefix",
             "template.validation.schema_version_unsupported" to "ApiExceptionHandler.malformedBodyCodeFor — another route prefix",
             "visualization.validation.body_invalid" to "ApiExceptionHandler.malformedBodyCodeFor — another route prefix",

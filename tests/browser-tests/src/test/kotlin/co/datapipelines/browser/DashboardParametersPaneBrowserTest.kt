@@ -40,7 +40,6 @@ import org.junit.jupiter.api.Test
  * groups report the flex layout - red on exactly what this lane changes.
  */
 class DashboardParametersPaneBrowserTest : ParameterSetBrowserSuite() {
-
     /** #554: these cases assert the filters column, which needs the desktop width (see [desktopBoard]). */
     @BeforeEach
     fun desktopWidth() {

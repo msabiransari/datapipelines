@@ -114,7 +114,8 @@ internal object ExecutableBindAnalysis {
         ) {
             if (incomplete) return
             val library = registry.lookup(imp.id, imp.version)
-            if (!imp.isSafeToSynthesize() || imp.key in path || library == null || !library.isLibrary) {
+            val reachable = imp.isSafeToSynthesize() && imp.key !in path
+            if (!reachable || library == null || !library.isLibrary) {
                 incomplete = true
                 return
             }

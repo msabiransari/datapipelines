@@ -64,8 +64,7 @@ internal object DialectBindLexer {
         private fun wordBefore(index: Int): Boolean = at(index - 1)?.let { it.isLetterOrDigit() || it == '_' } == true
 
         /** POSTGRES `E'…'`: the quote follows a lone `E`. */
-        private fun escapeString(): Boolean =
-            dialect == Dialect.POSTGRES && (at(i - 1) == 'E' || at(i - 1) == 'e') && !wordBefore(i - 1)
+        private fun escapeString(): Boolean = dialect == Dialect.POSTGRES && (at(i - 1) == 'E' || at(i - 1) == 'e') && !wordBefore(i - 1)
 
         /** From the opening character to its close; [open] is the opening character when it differs from [close]. */
         private fun quoted(
@@ -129,7 +128,7 @@ internal object DialectBindLexer {
         private fun oracleQuote(): Boolean {
             val delimiter = at(i + 2) ?: return false
             val close = ORACLE_PAIRS[delimiter] ?: delimiter
-            val end = sql.indexOf("$close'", i + 3)
+            val end = sql.indexOf("$close'", i + ORACLE_OPENING_LENGTH)
             if (end < 0) return false
             i = end + 2
             return true
@@ -156,6 +155,9 @@ internal object DialectBindLexer {
     private val BRACKET_NAMES = setOf(Dialect.MSSQL, Dialect.SQLITE)
 
     private val DOLLAR_QUOTES = setOf(Dialect.POSTGRES, Dialect.DUCKDB, Dialect.LAKE, Dialect.H2)
+
+    /** `q'` and the delimiter: the text a closing delimiter can start after. */
+    private const val ORACLE_OPENING_LENGTH = 3
 
     private val ORACLE_PAIRS = mapOf('[' to ']', '(' to ')', '{' to '}', '<' to '>')
 }

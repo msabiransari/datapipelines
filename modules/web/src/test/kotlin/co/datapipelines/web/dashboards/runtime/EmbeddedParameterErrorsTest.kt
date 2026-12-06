@@ -59,7 +59,12 @@ class EmbeddedParameterErrorsTest {
     @Test
     fun `embedded - code, fixed sentence, allowlisted reason only - neither marker reaches the answer`() {
         val answer = RuntimeViews.parameters(response(failed, constrained), body, revision = 1, embedded = true)
-        val errors = answer.path("parameters").path(0).path("state").path("errors")
+        val errors =
+            answer
+                .path("parameters")
+                .path(0)
+                .path("state")
+                .path("errors")
         errors.size() shouldBe 2
         errors.forEach { error -> error.fieldNames().asSequence().toSet() shouldBe setOf("code", "message", "details") }
         errors[0].path("code").asText() shouldBe PipelineErrorCodes.Execution.DATASOURCE_UNREACHABLE

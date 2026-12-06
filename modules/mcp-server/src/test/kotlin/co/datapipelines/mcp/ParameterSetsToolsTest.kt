@@ -11,10 +11,10 @@ import co.datapipelines.parameters.ParameterSetJson
 import co.datapipelines.parameters.ParameterSetRecord
 import co.datapipelines.parameters.ParameterSetRepository
 import co.datapipelines.parameters.ParameterSetService
-import co.datapipelines.parameters.SetEndUser
 import co.datapipelines.parameters.ParameterSetVersion
 import co.datapipelines.parameters.ParameterSetVersionDetail
 import co.datapipelines.parameters.ParametersConfig
+import co.datapipelines.parameters.SetEndUser
 import co.datapipelines.pipeline.PipelineVersionStatus
 import co.datapipelines.pipeline.ReadLens
 import co.datapipelines.pipeline.WriteSurface
@@ -26,8 +26,8 @@ import io.kotest.matchers.collections.shouldContainExactly
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldNotContain
-import io.mockk.every
 import io.mockk.Runs
+import io.mockk.every
 import io.mockk.just
 import io.mockk.mockk
 import io.mockk.verify

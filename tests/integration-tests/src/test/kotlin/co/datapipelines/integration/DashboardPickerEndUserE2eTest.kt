@@ -201,8 +201,11 @@ class DashboardPickerEndUserE2eTest {
             (evaluationsOf(READER_SET) to queriesOf(READER_SET)) shouldBe before
         }
         // A set that does not read the end user still evaluates on the same surface.
-        val plain = session("viewer")().contentType(ContentType.JSON).body("""{"selections":{}}""")
-            .post("/api/v1/parameter-sets/${setId(PLAIN_SET)}/evaluate")
+        val plain =
+            session("viewer")()
+                .contentType(ContentType.JSON)
+                .body("""{"selections":{}}""")
+                .post("/api/v1/parameter-sets/${setId(PLAIN_SET)}/evaluate")
         withClue(plain.asString().take(EXCERPT)) { plain.statusCode shouldBe 200 }
     }
 
@@ -211,12 +214,19 @@ class DashboardPickerEndUserE2eTest {
     @Test
     @Order(8)
     fun `save time - interpolating end_user_id or testing it is refused by the real scanner, the reserved name too`() {
-        createTemplate(INTERPOLATES, "SELECT child AS value, child AS display_value, FALSE AS is_default FROM kids " +
-            "WHERE parent = '\${end_user_id}' ORDER BY 1")
-        createTemplate(GUARDS, "SELECT child AS value, child AS display_value, FALSE AS is_default FROM kids " +
-            "<#if end_user_id??>WHERE parent = :end_user_id</#if> ORDER BY 1")
+        createTemplate(
+            INTERPOLATES,
+            "SELECT child AS value, child AS display_value, FALSE AS is_default FROM kids " +
+                "WHERE parent = '\${end_user_id}' ORDER BY 1",
+        )
+        createTemplate(
+            GUARDS,
+            "SELECT child AS value, child AS display_value, FALSE AS is_default FROM kids " +
+                "<#if end_user_id??>WHERE parent = :end_user_id</#if> ORDER BY 1",
+        )
         listOf(INTERPOLATES, GUARDS).forEach { template ->
-            val refused = postSet("dpick/sets/refused_${template.substringAfterLast('/').substringBefore('.')}", listOf(picker("c", template)))
+            val refused =
+                postSet("dpick/sets/refused_${template.substringAfterLast('/').substringBefore('.')}", listOf(picker("c", template)))
             withClue("$template ${refused.asString().take(EXCERPT)}") {
                 refused.statusCode shouldBe 400
                 failureCodes(refused) shouldBe listOf("template.validation.parameter_interpolated")
@@ -317,10 +327,11 @@ class DashboardPickerEndUserE2eTest {
         // The same failure, seen by the set's own members on its own evaluate, keeps the engine's diagnostics: the
         // driver's text proves the selector really failed with both markers in it.
         val code = errors[0]["code"].asText()
-        val history = rows(
-            "SELECT q.error_code FROM parameter_evaluation_queries q JOIN parameter_evaluations e ON e.id = q.evaluation_id " +
-                "WHERE e.parameter_set_id = ${setIdSql(FAILS_SET)} ORDER BY q.started_at DESC LIMIT 1",
-        ).single()
+        val history =
+            rows(
+                "SELECT q.error_code FROM parameter_evaluation_queries q JOIN parameter_evaluations e ON e.id = q.evaluation_id " +
+                    "WHERE e.parameter_set_id = ${setIdSql(FAILS_SET)} ORDER BY q.started_at DESC LIMIT 1",
+            ).single()
         history.getValue("error_code") shouldBe code
     }
 
@@ -333,7 +344,11 @@ class DashboardPickerEndUserE2eTest {
         val rest =
             ROLES.map { role ->
                 Triple<String, (String) -> String, String>("REST evaluate $role", { id ->
-                    outcome(session(role)().contentType(ContentType.JSON).body("""{"selections":{}}""").post("/api/v1/parameter-sets/$id/evaluate"))
+                    outcome(
+                        session(
+                            role,
+                        )().contentType(ContentType.JSON).body("""{"selections":{}}""").post("/api/v1/parameter-sets/$id/evaluate"),
+                    )
                 }, if (role == "promoter") promoterDenied else refused)
             }
         val stream =
@@ -342,14 +357,27 @@ class DashboardPickerEndUserE2eTest {
                     val body =
                         """{"version":1,"selections":{},"evaluation_id":"${UUID.randomUUID()}","instance_id":"${UUID.randomUUID()}"}"""
                     outcome(
-                        session(role)().contentType(ContentType.JSON).accept("text/event-stream, application/json").body(body)
+                        session(role)()
+                            .contentType(ContentType.JSON)
+                            .accept("text/event-stream, application/json")
+                            .body(body)
                             .post("/api/v1/parameter-sets/$id/evaluations"),
                     )
                 }, if (role == "promoter") promoterDenied else refused)
             }
         val mcp =
             MCP_ROLES.map { (key, role) ->
-                Triple<String, (String) -> String, String>("MCP $role", { id -> mcpOutcome(key, id) }, if (role == "promoter") "error mcp" else "error $END_USER_REQUIRED")
+                Triple<String, (String) -> String, String>(
+                    "MCP $role",
+                    { id -> mcpOutcome(key, id) },
+                    if (role ==
+                        "promoter"
+                    ) {
+                        "error mcp"
+                    } else {
+                        "error $END_USER_REQUIRED"
+                    },
+                )
             }
         return rest + stream + mcp
     }
@@ -367,7 +395,10 @@ class DashboardPickerEndUserE2eTest {
         id: String,
     ): String {
         val response =
-            request().header("DP-API-Key", key.plaintext).contentType(ContentType.JSON).accept("application/json, text/event-stream")
+            request()
+                .header("DP-API-Key", key.plaintext)
+                .contentType(ContentType.JSON)
+                .accept("application/json, text/event-stream")
                 .body(
                     mapper.writeValueAsString(
                         mapOf(
@@ -451,7 +482,13 @@ class DashboardPickerEndUserE2eTest {
     private fun failureCodes(response: Response): List<String> {
         val error = mapper.readTree(response.asString()).path("error")
         val failures = error.path("details").path("failures")
-        return if (failures.isArray && failures.size() > 0) failures.map { it.path("code").asText() } else listOf(error.path("code").asText())
+        return if (failures.isArray &&
+            failures.size() > 0
+        ) {
+            failures.map { it.path("code").asText() }
+        } else {
+            listOf(error.path("code").asText())
+        }
     }
 
     private infix fun List<String>.shouldContainCode(code: String) = withClue("$this") { (code in this) shouldBe true }
@@ -484,12 +521,14 @@ class DashboardPickerEndUserE2eTest {
 
     private fun setIdSql(name: String) = "(SELECT id FROM parameter_sets WHERE name = '$name' AND workspace_id = '$WORKSPACE_ID')"
 
-    private fun setId(name: String): String = rows("SELECT id::text AS i FROM parameter_sets WHERE name = '$name' AND workspace_id = '$WORKSPACE_ID'").single().getValue("i")
+    private fun setId(name: String): String =
+        rows("SELECT id::text AS i FROM parameter_sets WHERE name = '$name' AND workspace_id = '$WORKSPACE_ID'").single().getValue("i")
 
     private fun status(
         id: String,
         version: Int,
-    ): String = rows("SELECT status FROM parameter_set_versions WHERE parameter_set_id = '$id' AND version = $version").single().getValue("status")
+    ): String =
+        rows("SELECT status FROM parameter_set_versions WHERE parameter_set_id = '$id' AND version = $version").single().getValue("status")
 
     /** Every selector the engine started for [set]'s evaluations — one row per query. */
     private fun queriesOf(set: String): Int =
@@ -498,7 +537,8 @@ class DashboardPickerEndUserE2eTest {
                 "WHERE e.parameter_set_id = ${setIdSql(set)}",
         )
 
-    private fun evaluationsOf(set: String): Int = count("SELECT COUNT(*) FROM parameter_evaluations WHERE parameter_set_id = ${setIdSql(set)}")
+    private fun evaluationsOf(set: String): Int =
+        count("SELECT COUNT(*) FROM parameter_evaluations WHERE parameter_set_id = ${setIdSql(set)}")
 
     // ------------------------------------------------------------------------- seeding
 
@@ -703,7 +743,8 @@ class DashboardPickerEndUserE2eTest {
         private const val PARAMETERS = "parameters"
         private const val REFRESH = "visualizations"
         private const val END_USER_REQUIRED = "parameter.evaluate.end_user_required"
-        private const val FALLBACK_SENTENCE = "This choice couldn't be loaded. Try again; if it keeps happening, tell the application's team."
+        private const val FALLBACK_SENTENCE =
+            "This choice couldn't be loaded. Try again; if it keeps happening, tell the application's team."
         private const val DRIVER_MARKER = "DRIVER-MARK-5e1"
         private const val IDENTITY_MARKER = "IDENTITY-MARK-9c7"
 
@@ -748,7 +789,13 @@ class DashboardPickerEndUserE2eTest {
             )
 
         private val SETS = mapOf(READER_SET to MY_CHILDREN, FAILS_SET to FAILS, PLAIN_SET to REGIONS, LEGACY_SET to REGIONS)
-        private val BOARDS = mapOf(READER_BOARD to READER_SET, FAILS_BOARD to FAILS_SET, PLAIN_BOARD to PLAIN_SET, LEGACY_BOARD to LEGACY_SET)
+        private val BOARDS =
+            mapOf(
+                READER_BOARD to READER_SET,
+                FAILS_BOARD to FAILS_SET,
+                PLAIN_BOARD to PLAIN_SET,
+                LEGACY_BOARD to LEGACY_SET,
+            )
 
         private val ROLES = listOf("viewer", "author", "promoter", "workspace_admin", SUPER_ADMIN)
         private val USERS = ROLES.withIndex().associate { (i, role) -> role to "e1351000-0000-0000-0000-00000000000${i + 1}" }

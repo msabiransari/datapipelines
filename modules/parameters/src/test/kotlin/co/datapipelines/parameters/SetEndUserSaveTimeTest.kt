@@ -32,7 +32,10 @@ class SetEndUserSaveTimeTest {
         ParameterSetReader().readOrThrow(ParameterSetFixtures.tree(ParameterSetFixtures.setJson(*parameters)))
 
     private fun failures(document: ParameterSetDocument): List<ValidationFailure> =
-        validator().validate(workspace, document).shouldBeInstanceOf<ParameterSetValidation.Invalid>().result.failures
+        validator()
+            .validate(workspace, document)
+            .shouldBeInstanceOf<ParameterSetValidation.Invalid>()
+            .result.failures
 
     private fun picker(name: String = "child") =
         """{ "name": "$name", "label": "Child", "type": "STRING", "kind": "SELECT",
@@ -73,12 +76,18 @@ class SetEndUserSaveTimeTest {
         val body = document(input("region"), input("end_user_id")).body
         validator().revalidateSources(workspace, body).failures.map { it.code to it.path } shouldBe
             listOf(ParameterErrorCodes.NAME_RESERVED to "parameters[1].name")
-        validator().validateRestorePins(workspace, body).result.failures.map { it.code to it.path } shouldBe
+        validator()
+            .validateRestorePins(workspace, body)
+            .result.failures
+            .map { it.code to it.path } shouldBe
             listOf(ParameterErrorCodes.NAME_RESERVED to "parameters[1].name")
         // An unaffected body passes both.
         val clean = document(input("region")).body
         validator().revalidateSources(workspace, clean).failures.shouldBeEmpty()
-        validator().validateRestorePins(workspace, clean).result.failures.shouldBeEmpty()
+        validator()
+            .validateRestorePins(workspace, clean)
+            .result.failures
+            .shouldBeEmpty()
     }
 
     @Test

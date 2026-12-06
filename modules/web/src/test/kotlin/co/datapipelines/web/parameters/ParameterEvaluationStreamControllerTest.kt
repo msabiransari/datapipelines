@@ -16,12 +16,12 @@ import co.datapipelines.parameters.ParameterSetJson
 import co.datapipelines.parameters.ParameterSetRecord
 import co.datapipelines.parameters.ParameterSetRepository
 import co.datapipelines.parameters.ParameterSetService
-import co.datapipelines.parameters.SetEndUser
 import co.datapipelines.parameters.ParameterSetVersion
 import co.datapipelines.parameters.ParameterSetVersionDetail
 import co.datapipelines.parameters.ParametersConfig
 import co.datapipelines.parameters.SelectorPool
 import co.datapipelines.parameters.SelectorTasks
+import co.datapipelines.parameters.SetEndUser
 import co.datapipelines.pipeline.PipelineVersionStatus
 import co.datapipelines.typesystem.DatapipelinesException
 import co.datapipelines.web.EVERYTHING_LENS
@@ -38,10 +38,10 @@ import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldNotContain
 import io.kotest.matchers.types.shouldBeSameInstanceAs
+import io.mockk.Runs
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
-import io.mockk.Runs
 import io.mockk.just
 import io.mockk.mockk
 import io.mockk.verify
@@ -310,7 +310,14 @@ class ParameterEvaluationStreamControllerTest {
         // #376: the page is the PAGE caller, and the client-minted evaluation id is the history record's key.
         val minted = UUID.fromString(evaluationId)
         coEvery {
-            evaluator.evaluate(workspaceId, set, any(), match { it.caller == EvaluationCaller.PAGE && it.evaluationId == minted }, any(), null)
+            evaluator.evaluate(
+                workspaceId,
+                set,
+                any(),
+                match { it.caller == EvaluationCaller.PAGE && it.evaluationId == minted },
+                any(),
+                null,
+            )
         } coAnswers {
             ran.complete(arg<Any>(4))
             EvaluateResponse(setId, set.record.name, 4, OrgEcho(null, null), emptyList())

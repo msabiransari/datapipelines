@@ -142,7 +142,13 @@ class DashboardRuntime internal constructor(
         // No refresh exists on this route, so the record carries no correlation id (#376).
         val attempt = EvaluationAttempt.of(EvaluationCaller.DASHBOARD, principal.userId, principal.keyId)
         val response =
-            evaluator.evaluateBlocking(principal.requireWorkspace().id, set, request.selections, attempt, endUser?.let { EndUserBind(it.value) })
+            evaluator.evaluateBlocking(
+                principal.requireWorkspace().id,
+                set,
+                request.selections,
+                attempt,
+                endUser?.let { EndUserBind(it.value) },
+            )
         return RuntimeViews.parameters(response, resolved.served.body, revision, embedded = principal.isDashboardKey)
     }
 
@@ -291,7 +297,13 @@ class DashboardRuntime internal constructor(
                 correlationId = request.refreshId.toString(),
             )
         val response =
-            evaluator.evaluateBlocking(principal.requireWorkspace().id, set, request.selections, attempt, endUser?.let { EndUserBind(it.value) })
+            evaluator.evaluateBlocking(
+                principal.requireWorkspace().id,
+                set,
+                request.selections,
+                attempt,
+                endUser?.let { EndUserBind(it.value) },
+            )
         if (!response.valid) {
             val invalid = response.parameters.filter { it.state.errors.isNotEmpty() }.map { it.definition.name }
             throw ApiException(

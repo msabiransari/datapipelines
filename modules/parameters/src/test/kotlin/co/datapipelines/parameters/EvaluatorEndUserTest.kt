@@ -43,7 +43,8 @@ class EvaluatorEndUserTest {
         val binds = selectors.requests.single().binds
         (SetEndUser.NAME in binds) shouldBe false
         // The runner's own translation of a statement that binds it, over exactly these binds: refused, nothing positional.
-        SelectorBinds.translate("SELECT id AS value FROM kids WHERE parent = :end_user_id ORDER BY 1", binds, 2_100)
+        SelectorBinds
+            .translate("SELECT id AS value FROM kids WHERE parent = :end_user_id ORDER BY 1", binds, 2_100)
             .shouldBeInstanceOf<SelectorBinds.Translation.Missing>()
             .name shouldBe SetEndUser.NAME
     }
@@ -85,7 +86,11 @@ class EvaluatorEndUserTest {
     fun `G2 falsified - a mismatched observation fails the bind assertion, a mismatched option fails the option assertion`() {
         val real = overlap()
         val swappedBinds = real.mapValues { (who, seen) -> seen.copy(bound = real.getValue(other(who)).bound) }
-        shouldThrow<AssertionError> { assertOwn(swappedBinds) }.message.orEmpty().let { withClue(it) { it.contains("bound") shouldBe true } }
+        shouldThrow<AssertionError> {
+            assertOwn(
+                swappedBinds,
+            )
+        }.message.orEmpty().let { withClue(it) { it.contains("bound") shouldBe true } }
         val swappedOptions = real.mapValues { (who, seen) -> seen.copy(options = real.getValue(other(who)).options) }
         shouldThrow<AssertionError> { assertOwn(swappedOptions) }.message.orEmpty().let {
             withClue(it) { it.contains("options") shouldBe true }
@@ -120,14 +125,22 @@ class EvaluatorEndUserTest {
             val futures =
                 listOf(ALICE, BOB).associateWith { who ->
                     pool.submit<EvaluateResponse> {
-                        val set = version(templateSelect("child", template = "acme/school/my_children.sql"), workspace = WORKSPACES.getValue(who))
+                        val set =
+                            version(templateSelect("child", template = "acme/school/my_children.sql"), workspace = WORKSPACES.getValue(who))
                         evaluator().evaluateBlocking(WORKSPACES.getValue(who), set, emptyMap(), attempt(), EndUserBind(who))
                     }
                 }
             val responses = futures.mapValues { (_, future) -> future.get(BARRIER_SECONDS * 2, TimeUnit.SECONDS) }
             withClue("both evaluations were pending at bind time together") { barrier.isBroken shouldBe false }
             return responses.mapValues { (who, response) ->
-                Observed(seen[WORKSPACES.getValue(who)], response.parameters.single().state.options.orEmpty().map { it.value })
+                Observed(
+                    seen[WORKSPACES.getValue(who)],
+                    response.parameters
+                        .single()
+                        .state.options
+                        .orEmpty()
+                        .map { it.value },
+                )
             }
         } finally {
             pool.shutdownNow()

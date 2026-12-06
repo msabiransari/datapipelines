@@ -5,9 +5,10 @@ import com.fasterxml.jackson.databind.JsonNode
 
 /**
  * The selections' key rule (record §5.1): every key names a parameter of the set, or the whole request is
- * refused `parameter.evaluate.unknown_parameter` (400) before any work; a key named `end_user_id` always is (#1135 D2). ONE judge for both callers — the
- * evaluator's own step and the observed route, which applies it before its stream opens (#375 D4: a stream
- * never opens for a refused request) — so the two refusals cannot drift apart.
+ * refused `parameter.evaluate.unknown_parameter` (400) before any work; a key named `end_user_id` always is
+ * (#1135 D2). ONE judge for both callers — the evaluator's own step and the observed route, which applies it
+ * before its stream opens (#375 D4: a stream never opens for a refused request) — so the two refusals cannot
+ * drift apart.
  */
 object SelectionKeys {
     /** At most this many unknown keys are echoed in `details.unknown`; `details.count` says how many there were. */

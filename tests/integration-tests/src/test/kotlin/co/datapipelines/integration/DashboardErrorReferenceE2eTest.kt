@@ -1692,7 +1692,11 @@ class DashboardErrorReferenceE2eTest {
     fun `the inline errors table - each inline error a dashboard key reads is its row's, every row provoked or declared`() {
         val selections = """{"short":"abcdef","num":"not-a-number"}"""
         val answer =
-            post("/api/v1/dashboards/$INLINE/runtime/parameters", parametersBody(configurationId(INLINE, VIEWER), selections), key = KEY.plaintext)
+            post(
+                "/api/v1/dashboards/$INLINE/runtime/parameters",
+                parametersBody(configurationId(INLINE, VIEWER), selections),
+                key = KEY.plaintext,
+            )
         withClue("INLINE parameters: ${answer.asString().take(EXCERPT)}") { answer.statusCode shouldBe 200 }
         answerBodies += "parameters INLINE (a dashboard key)" to answer.asString()
         val rows = inlineRows()
@@ -1707,7 +1711,11 @@ class DashboardErrorReferenceE2eTest {
             withClue("inline $code against line ${row.at}") {
                 error.fieldNames().asSequence().toSet() shouldBe setOf("code", "message", "details")
                 error["message"].asText() shouldBe row.message
-                error["details"].fieldNames().asSequence().toSet().minus("reason") shouldBe emptySet()
+                error["details"]
+                    .fieldNames()
+                    .asSequence()
+                    .toSet()
+                    .minus("reason") shouldBe emptySet()
                 error["details"]["reason"]?.asText()?.let { reason -> (reason in row.reasons.ifEmpty { INLINE_REASONS }) shouldBe true }
             }
             provoked += row.at
@@ -1740,8 +1748,24 @@ class DashboardErrorReferenceE2eTest {
                 InlineRow(
                     at = header + 3 + i,
                     codes = Regex("`([a-z_.]+)`").findAll(c[0]).map { it.groupValues[1] }.toSet(),
-                    reasons = if (c[1].startsWith("`reason:")) c[1].removePrefix("`reason:").trim('`', ' ').split("|").map { it.trim() }.toSet() else emptySet(),
-                    message = Regex("\"([^\"]+)\"").find(c[2])?.groupValues?.get(1).orEmpty(),
+                    reasons =
+                        if (c[1].startsWith("`reason:")) {
+                            c[1]
+                                .removePrefix("`reason:")
+                                .trim('`', ' ')
+                                .split("|")
+                                .map {
+                                    it.trim()
+                                }.toSet()
+                        } else {
+                            emptySet()
+                        },
+                    message =
+                        Regex("\"([^\"]+)\"")
+                            .find(c[2])
+                            ?.groupValues
+                            ?.get(1)
+                            .orEmpty(),
                     declared = NOT_PROVOKED in c[2],
                 )
             }.also { withClue("inline rows parsed") { it.size shouldBeGreaterThanOrEqual INLINE_ROW_FLOOR } }
@@ -2644,7 +2668,20 @@ class DashboardErrorReferenceE2eTest {
         private val INLINE = UUID.randomUUID().toString()
         private const val INLINE_ROW_FLOOR = 6
         private val INLINE_REASONS =
-            setOf("no_options", "no_default", "no_row", "min", "max", "min_length", "max_length", "pattern", "precision", "scale", "columns", "timeout")
+            setOf(
+                "no_options",
+                "no_default",
+                "no_row",
+                "min",
+                "max",
+                "min_length",
+                "max_length",
+                "pattern",
+                "precision",
+                "scale",
+                "columns",
+                "timeout",
+            )
         private val UNDECIDED = UUID.randomUUID().toString()
 
         /** Every frame a refresh stream sends (RefreshEvents) — the D5 scan must have seen each. */

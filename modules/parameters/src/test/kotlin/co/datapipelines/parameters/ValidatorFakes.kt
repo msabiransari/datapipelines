@@ -70,9 +70,10 @@ internal class FakeTemplates(
         declared: Set<String>,
         guarded: Set<String>,
     ): List<String> =
-        versions[ref]?.let { version ->
-            version.interpolates.filter { it in declared } + version.guards.filter { it in guarded }
-        }.orEmpty()
+        versions[ref]
+            ?.let { version ->
+                version.interpolates.filter { it in declared } + version.guards.filter { it in guarded }
+            }.orEmpty()
 
     override fun boundParameters(
         workspaceId: UUID,

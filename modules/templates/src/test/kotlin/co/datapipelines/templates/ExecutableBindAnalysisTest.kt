@@ -57,7 +57,8 @@ class ExecutableBindAnalysisTest {
                 "<#macro where><@d.mine/></#macro>",
                 imports = listOf(TemplateImport("acme/lib/deep.sql", 1, "d")),
             )
-        val root = picker("SELECT id AS value FROM kids WHERE <@m.where/> ORDER BY 1", listOf(TemplateImport("acme/lib/middle.sql", 1, "m")))
+        val root =
+            picker("SELECT id AS value FROM kids WHERE <@m.where/> ORDER BY 1", listOf(TemplateImport("acme/lib/middle.sql", 1, "m")))
         reading(InMemoryTemplateRegistry(listOf(root, middle, deep))) shouldBe BindReading.BINDS
     }
 
