@@ -2007,6 +2007,8 @@ object PipelineErrorCodes {
 
         const val NAME_RESERVED = "parameter.validation.name_reserved"
 
+        const val END_USER_UNSUPPORTED = "parameter.validation.end_user_unsupported"
+
         const val NEW_ROOT_REQUIRES_CONFIRMATION = "parameter.validation.new_root_requires_confirmation"
 
         const val DUPLICATE_NAME = "parameter.validation.duplicate_name"

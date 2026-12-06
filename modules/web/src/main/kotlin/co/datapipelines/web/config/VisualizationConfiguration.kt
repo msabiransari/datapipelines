@@ -99,13 +99,21 @@ class VisualizationConfiguration {
 
     /**
      * The pinned set's facts — #1135 D3: with its end-user reading, from the parameter engine's [EndUserReadings] over the
-     * one dry-renderer bean the set validator reads (no service bean, so no cycle through the set's consumers).
+     * one dry-renderer bean the set validator reads (no service bean, so no cycle through the set's consumers); #1135 r5
+     * F3: with the pickers an H2 datasource cannot serve, over the same bean and the contract's datasource port.
      */
     @Bean
     fun parameterSetFacts(
         sets: ParameterSetRepository,
         renderer: TemplateDryRenderer,
-    ): ParameterSetFacts = ParameterSetFacts.over(sets, EndUserReadings(renderer)::of)
+        datasources: co.datapipelines.pipeline.DatasourceRegistry,
+    ): ParameterSetFacts =
+        ParameterSetFacts.over(sets, EndUserReadings(renderer)::of) { workspaceId, body ->
+            // #1135 r5 F3: each picker's own closure and datasource, read through the same dry-renderer bean.
+            co.datapipelines.parameters.EndUserDatasources.unsupported(workspaceId, body, datasources) { ref ->
+                renderer.bindReading(workspaceId, ref, co.datapipelines.parameters.SetEndUser.NAME)
+            }
+        }
 
     @Bean
     fun dashboardValidator(

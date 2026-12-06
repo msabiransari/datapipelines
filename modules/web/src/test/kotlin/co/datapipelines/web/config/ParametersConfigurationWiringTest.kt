@@ -159,6 +159,10 @@ class ParametersConfigurationWiringTest {
         @Bean
         fun contractDatasources(): co.datapipelines.pipeline.DatasourceRegistry = io.mockk.mockk(relaxed = true)
 
+        /** #1135 r5 F3: the REST import's bundle check judges batch payloads with the production template validator. */
+        @Bean
+        fun templateValidator(): co.datapipelines.templates.TemplateValidator = io.mockk.mockk(relaxed = true)
+
         @Bean
         fun authoringGuard(): co.datapipelines.pipeline.AuthoringGuard = co.datapipelines.pipeline.AuthoringGuard(true)
 

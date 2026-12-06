@@ -55,7 +55,13 @@ class ParameterSetReceiveValidationTest {
             engines,
             renderer,
             statuses,
-            { name, _ -> if (name == DATASOURCE) DatasourceFacts(Dialect.H2) else null },
+            { name, _ ->
+                when (name) {
+                    DATASOURCE -> DatasourceFacts(Dialect.H2)
+                    PG_DATASOURCE -> DatasourceFacts(Dialect.POSTGRES)
+                    else -> null
+                }
+            },
             probe,
             ParametersConfig(),
             TemplateValidator(
@@ -128,8 +134,8 @@ class ParameterSetReceiveValidationTest {
             shouldThrow<ParameterSetValidationException> {
                 validation.validate(
                     workspaceId,
-                    listOf(templatePayload(INTERPOLATING_BODY)),
-                    listOf(entry(DOCUMENT)),
+                    listOf(templatePayload(INTERPOLATING_BODY, POSTGRES)),
+                    listOf(entry(PG_DOCUMENT)),
                 )
             }
 
@@ -157,7 +163,11 @@ class ParameterSetReceiveValidationTest {
         ).forEach { (use, library) ->
             val refusal =
                 shouldThrow<ParameterSetValidationException> {
-                    validation.validate(workspaceId, listOf(libraryPayload(library), importingPayload()), listOf(entry(DOCUMENT)))
+                    validation.validate(
+                        workspaceId,
+                        listOf(libraryPayload(library, POSTGRES), importingPayload(POSTGRES)),
+                        listOf(entry(PG_DOCUMENT)),
+                    )
                 }
             withClue(use) {
                 refusal.result.failures.map { it.code } shouldBe listOf("template.validation.parameter_interpolated")
@@ -206,7 +216,7 @@ class ParameterSetReceiveValidationTest {
 
     @Test
     fun `a pin the receiver already holds validates through the production ports - the delegation arm`() {
-        every { renderer.lookup(workspaceId, TemplateRef(TEMPLATE_ID, 1)) } returns TemplateLookup.Found(Dialect.H2)
+        every { renderer.lookup(workspaceId, TemplateRef(TEMPLATE_ID, 1)) } returns TemplateLookup.Found(Dialect.POSTGRES)
         every { renderer.interpolatedParameters(workspaceId, TemplateRef(TEMPLATE_ID, 1), any(), any()) } returns emptyList()
         every { renderer.boundParameters(workspaceId, TemplateRef(TEMPLATE_ID, 1)) } returns emptyList()
         every { statuses.statusOf(workspaceId, TEMPLATE_ID, 1) } returns
@@ -218,14 +228,14 @@ class ParameterSetReceiveValidationTest {
                 .SelectorRender
                 .Rendered(SELECT_BODY)
         val rendered = slot<String>()
-        every { probe.probe(any(), DATASOURCE, capture(rendered), any(), any()) } returns SELECT_PROBED
+        every { probe.probe(any(), PG_DATASOURCE, capture(rendered), any(), any()) } returns SELECT_PROBED
 
         val validated =
             validation.validate(
                 workspaceId,
                 // The batch brings NO templates — the pin resolves on the receiver's registry.
                 emptyList(),
-                listOf(entry(DOCUMENT)),
+                listOf(entry(PG_DOCUMENT)),
             )
 
         assertAll(
@@ -234,10 +244,56 @@ class ParameterSetReceiveValidationTest {
         )
     }
 
+    /**
+     * #1135 r5 F3 — the atomic receive checks the ARRIVING overlay: a selector on H2 whose batch library only binds
+     * `:end_user_id` (the legal reader form on PostgreSQL) is refused `end_user_unsupported` before any probe; the batch's
+     * own library is read, not the receiver's. A non-reader overlay on the same H2 datasource passes (the first case above).
+     */
+    @Test
+    fun `an H2 selector whose batch library binds end_user_id is refused end_user_unsupported before any probe`() {
+        val refusal =
+            shouldThrow<ParameterSetValidationException> {
+                validation.validate(
+                    workspaceId,
+                    listOf(libraryPayload("<#macro where>parent = :end_user_id</#macro>"), importingPayload()),
+                    listOf(entry(DOCUMENT)),
+                )
+            }
+        val refused = refusal.result.failures.single()
+        assertAll(
+            { refused.code shouldBe ParameterErrorCodes.END_USER_UNSUPPORTED },
+            { refused.path shouldBe "parameters[1].source.datasource" },
+            { refused.details["reason"] shouldBe "reads_end_user" },
+        )
+        verify { probe wasNot Called }
+    }
+
+    /**
+     * #1135 r5 F3 — the overlay's default UNDECIDED is never read as clean: a receiver-held pin whose closure cannot be
+     * read (here, the receiver's registry holds no body for it) on an H2 datasource is refused `undecided`, before any probe.
+     */
+    @Test
+    fun `an H2 pin whose closure cannot be read is refused undecided - the overlay's default is never clean`() {
+        every { renderer.lookup(workspaceId, TemplateRef(TEMPLATE_ID, 1)) } returns TemplateLookup.Found(Dialect.H2)
+        every { renderer.interpolatedParameters(workspaceId, TemplateRef(TEMPLATE_ID, 1), any(), any()) } returns emptyList()
+        every { renderer.boundParameters(workspaceId, TemplateRef(TEMPLATE_ID, 1)) } returns emptyList()
+        every { statuses.statusOf(workspaceId, TEMPLATE_ID, 1) } returns co.datapipelines.pipeline.PipelineVersionStatus.RELEASED
+        val refusal =
+            shouldThrow<ParameterSetValidationException> { validation.validate(workspaceId, emptyList(), listOf(entry(DOCUMENT))) }
+        refusal.result.failures.map { it.code to it.details["reason"] } shouldBe
+            listOf(ParameterErrorCodes.END_USER_UNSUPPORTED to "undecided")
+        verify { probe wasNot Called }
+    }
+
     private companion object {
         const val SET_NAME = "acme/sales/region_filters"
         const val TEMPLATE_ID = "acme/sales/states_of_country.sql"
         const val DATASOURCE = "transfer-e2e"
+
+        /** #1135 r5 F3: a PostgreSQL datasource, for the cases that judge a rule other than the H2 one. */
+        const val PG_DATASOURCE = "transfer-pg"
+        const val H2 = "H2"
+        const val POSTGRES = "POSTGRES"
 
         /** The rendered selector — no Freemarker left, an ORDER BY, `:country` bound as a bind. */
         const val SELECT_BODY =
@@ -260,21 +316,26 @@ class ParameterSetReceiveValidationTest {
         const val LIBRARY_ID = "promo/lib/where.sql"
 
         /** #1135 r3 F2: a library the selector payload imports, brought by the same batch. */
-        fun libraryPayload(body: String) =
-            JsonNodeFactory.instance
-                .objectNode()
-                .put("id", LIBRARY_ID)
-                .put("version", 1)
-                .put("type", "sql")
-                .put("dialect", "H2")
-                .put("display_name", "where")
-                .put("description", "a library")
-                .put("is_library", true)
-                .put("body", body)
+        fun libraryPayload(
+            body: String,
+            dialect: String = H2,
+        ) = JsonNodeFactory.instance
+            .objectNode()
+            .put("id", LIBRARY_ID)
+            .put("version", 1)
+            .put("type", "sql")
+            .put("dialect", dialect)
+            .put("display_name", "where")
+            .put("description", "a library")
+            .put("is_library", true)
+            .put("body", body)
 
         /** #1135 r3 F2: the pinned selector, importing [LIBRARY_ID] and calling its macro. */
-        fun importingPayload() =
-            templatePayload("SELECT 'NY' AS value, 'New York' AS display_value, FALSE AS is_default WHERE <@w.where/> ORDER BY 1").also {
+        fun importingPayload(dialect: String = H2) =
+            templatePayload(
+                "SELECT 'NY' AS value, 'New York' AS display_value, FALSE AS is_default WHERE <@w.where/> ORDER BY 1",
+                dialect,
+            ).also {
                 it
                     .putArray("imports")
                     .addObject()
@@ -284,16 +345,18 @@ class ParameterSetReceiveValidationTest {
             }
 
         /** The batch's §21.4 template entry, exactly the fields the overlay reads. */
-        fun templatePayload(body: String) =
-            JsonNodeFactory.instance
-                .objectNode()
-                .put("id", TEMPLATE_ID)
-                .put("version", 1)
-                .put("type", "sql")
-                .put("dialect", "H2")
-                .put("display_name", "states")
-                .put("description", "the pinned selector")
-                .put("body", body)
+        fun templatePayload(
+            body: String,
+            dialect: String = H2,
+        ) = JsonNodeFactory.instance
+            .objectNode()
+            .put("id", TEMPLATE_ID)
+            .put("version", 1)
+            .put("type", "sql")
+            .put("dialect", dialect)
+            .put("display_name", "states")
+            .put("description", "the pinned selector")
+            .put("body", body)
 
         val DOCUMENT =
             """
@@ -315,6 +378,9 @@ class ParameterSetReceiveValidationTest {
               ]
             }
             """.trimIndent()
+
+        /** [DOCUMENT] with its template picker on [PG_DATASOURCE]. */
+        val PG_DOCUMENT = DOCUMENT.replace("\"datasource\": \"$DATASOURCE\"", "\"datasource\": \"$PG_DATASOURCE\"")
 
         fun entry(document: String) =
             ParameterSetPromotion

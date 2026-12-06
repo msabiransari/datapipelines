@@ -3,6 +3,7 @@ package co.datapipelines.visualization
 import co.datapipelines.parameters.EndUserReading
 import co.datapipelines.parameters.ParameterSetBody
 import co.datapipelines.parameters.ParameterSetRepository
+import co.datapipelines.parameters.UnsupportedPicker
 import co.datapipelines.pipeline.PipelineVersionStatus
 import co.datapipelines.pipeline.ScriptContractView
 import co.datapipelines.pipeline.TemplateDryRenderer
@@ -140,6 +141,11 @@ fun interface ParameterSetFacts {
         fun over(
             repository: ParameterSetRepository,
             readings: ((UUID, ParameterSetBody) -> EndUserReading)? = null,
+            /**
+             * #1135 r5 F3 — the version's template-backed sources the end user's H2 rule refuses (the parameter engine's
+             * `EndUserDatasources`). Without it the fact carries none; the runtime and the JDBC lease still refuse them.
+             */
+            unsupported: ((UUID, ParameterSetBody) -> List<UnsupportedPicker>)? = null,
         ): ParameterSetFacts =
             ParameterSetFacts { workspaceId, ref ->
                 repository.findRecordByName(workspaceId, ref.name)?.let { record ->
@@ -155,6 +161,7 @@ fun interface ParameterSetFacts {
                                     )
                                 },
                             readsEndUser = readings?.invoke(workspaceId, version.body)?.let(::readsEndUser),
+                            endUserUnsupported = unsupported?.invoke(workspaceId, version.body).orEmpty(),
                         )
                     }
                 }
@@ -179,6 +186,12 @@ data class ParameterSetFact(
      * be decided (the default of a fact built without the parameter engine's reading — unknown, never "does not read").
      */
     val readsEndUser: Boolean? = null,
+    /**
+     * #1135 r5 F3 — the pickers of this version an H2 datasource cannot serve: the closure binds `:end_user_id`, or its
+     * reading is undecided. The dashboard's validation reports each one at `parameter_set`; [readsEndUser] keeps its
+     * own true / false / unknown meaning beside it.
+     */
+    val endUserUnsupported: List<UnsupportedPicker> = emptyList(),
 )
 
 /** One set parameter and its direct dependents. */

@@ -45,7 +45,7 @@ class ParameterSetsSearchBoundTest {
                     ParameterSetService(repository, mockk(), mockk(), mockk(), mockk()),
                     repository,
                     mockk<ParameterEvaluator>(),
-                    ParameterSetTransferService(mockk(), mockk(), mockk(), mockk()),
+                    ParameterSetTransferService(mockk(), mockk(), mockk(), mockk(), mockk()),
                     ParametersConfig(),
                     EVERYTHING_LENS,
                     object : AuditEventSink {

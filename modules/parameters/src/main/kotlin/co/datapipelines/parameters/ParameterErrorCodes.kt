@@ -28,6 +28,13 @@ object ParameterErrorCodes {
     /** A parameter name ends in `_count` or `__<digits>` — P29's generated bind namespace (record §3.2). */
     const val NAME_RESERVED = "parameter.validation.name_reserved"
 
+    /**
+     * #1135 r5 F3 (owner ruling 2026-12-06) — a template-backed source on an H2 datasource whose pinned closure binds
+     * `:end_user_id` (`details.reason: reads_end_user`), or whose reading cannot be decided (`undecided`): H2 does not
+     * receive the end user's id. At `parameters[i].source.datasource`, at save, validate, release, restore and import.
+     */
+    const val END_USER_UNSUPPORTED = "parameter.validation.end_user_unsupported"
+
     /** Agent surface only — a new top-level folder without `confirm_new_root: true` (lane D raises it). */
     const val NEW_ROOT_REQUIRES_CONFIRMATION = "parameter.validation.new_root_requires_confirmation"
 

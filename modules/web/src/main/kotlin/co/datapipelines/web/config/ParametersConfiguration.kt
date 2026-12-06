@@ -145,14 +145,31 @@ class ParametersConfiguration {
      * not through this service (C35 keeps the REST import the non-atomic one-call path).
      */
     @Bean
+    // A DI factory's arity is the container's business: the bundle check reads the receive validation's own ports.
+    @Suppress("LongParameterList")
     fun parameterSetTransferService(
         sets: ParameterSetService,
         repository: ParameterSetRepository,
         templates: co.datapipelines.templates.TemplateRepository,
         templateImport: co.datapipelines.web.templates.TemplateImportService,
+        engines: co.datapipelines.templates.WorkspaceTemplateEngines,
+        renderer: co.datapipelines.pipeline.TemplateDryRenderer,
+        statuses: co.datapipelines.pipeline.TemplateVersionStatuses,
+        datasources: co.datapipelines.pipeline.DatasourceRegistry,
+        probe: co.datapipelines.parameters.SelectorProbe,
+        config: ParametersConfig,
+        templateValidator: co.datapipelines.templates.TemplateValidator,
     ): co.datapipelines.web.parameters.ParameterSetTransferService =
         co.datapipelines.web.parameters
-            .ParameterSetTransferService(sets, repository, templates, templateImport)
+            .ParameterSetTransferService(
+                sets,
+                repository,
+                templates,
+                templateImport,
+                // #1135 r5 F3 — the same overlay the promotion receive validates over (the envelope's templates first).
+                co.datapipelines.web.parameters
+                    .ParameterSetReceiveValidation(engines, renderer, statuses, datasources, probe, config, templateValidator),
+            )
 
     /**
      * `datapipelines.parameters.selectors.abandoned` (record §11) — the pool's abandoned-statement count as a

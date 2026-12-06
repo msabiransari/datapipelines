@@ -139,6 +139,12 @@ that depends on the person"; what changes for the dashboard:
   (`parameter.evaluate.end_user_required`, 409). Test it through a relay, or test its query alone with `sql_probe` and
   a value of your own.
 - An embedded dashboard's picker error shows a fixed sentence and its code, never the database's text.
+- Never on H2: a picker whose query reads the end user's id is unsupported on every H2 datasource, whatever its URL
+  settings (H2 writes its own driver trace, which can quote a bound value). The set's create, update, release, restore
+  and import refuse it `parameter.validation.end_user_unsupported` (400, `details.reason` `reads_end_user`, or
+  `undecided` when the query cannot be read), and `dashboards_validate` reports a pinned version that holds one
+  (`dashboard.validation.body_invalid`, `end_user_unsupported`). Put such a picker on a supported datasource; an
+  ordinary picker on H2 is unaffected.
 
 ## 9. Coming with later versions
 

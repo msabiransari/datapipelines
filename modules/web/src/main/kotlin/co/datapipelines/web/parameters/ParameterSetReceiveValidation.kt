@@ -1,5 +1,7 @@
 package co.datapipelines.web.parameters
 
+import co.datapipelines.parameters.EndUserDatasources
+import co.datapipelines.parameters.ParameterSetBody
 import co.datapipelines.parameters.ParameterSetDocument
 import co.datapipelines.parameters.ParameterSetValidation
 import co.datapipelines.parameters.ParameterSetValidationException
@@ -7,7 +9,9 @@ import co.datapipelines.parameters.ParameterSetValidator
 import co.datapipelines.parameters.ParametersConfig
 import co.datapipelines.parameters.SelectorProbe
 import co.datapipelines.parameters.SelectorRender
+import co.datapipelines.parameters.SetEndUser
 import co.datapipelines.parameters.importRefusals
+import co.datapipelines.pipeline.BindReading
 import co.datapipelines.pipeline.DatasourceRegistry
 import co.datapipelines.pipeline.DryRenderOutcome
 import co.datapipelines.pipeline.PipelineVersionStatus
@@ -16,6 +20,7 @@ import co.datapipelines.pipeline.TemplateLookup
 import co.datapipelines.pipeline.TemplateRef
 import co.datapipelines.pipeline.TemplateType
 import co.datapipelines.pipeline.TemplateVersionStatuses
+import co.datapipelines.templates.BindReadings
 import co.datapipelines.templates.ClosureInterpolationScan
 import co.datapipelines.templates.InterpolatedParameterScanner
 import co.datapipelines.templates.SqlBindScanner
@@ -111,6 +116,31 @@ class ParameterSetReceiveValidation(
                 ParameterSetPromotion.Validated(bound, canonical.body)
             }
         }
+    }
+
+    /**
+     * #1135 r5 F3 — the REST import's pre-check, before its first write: that import lands the bundle's templates first and
+     * keeps them when the set is refused (§18 C35), so a set whose H2 picker reads the end user's id must be refused
+     * before the first template write (the original #1135 incompatible-import rule, the r3 F4 precedent). Read over the
+     * same overlay as [validate]: the envelope's own template payloads at their exact versions, then the receiver's stored
+     * versions (an already-present version and a retry read the stored row), each source paired with the RECEIVER's
+     * datasource. The import's full validation still judges the set again after the templates land.
+     *
+     * @throws ParameterSetValidationException `parameter.validation.end_user_unsupported` for each refused source
+     */
+    fun refuseEndUserUnsupported(
+        workspaceId: UUID,
+        bundledTemplates: List<JsonNode>,
+        body: ParameterSetBody,
+    ) {
+        val registry = OverlayRegistry(PayloadTemplates.of(templateValidator, bundledTemplates), engines.registryFor(workspaceId))
+        val result =
+            EndUserDatasources.refusals(
+                workspaceId,
+                body,
+                datasources,
+            ) { ref -> BindReadings.over(registry, ref, SetEndUser.NAME) }
+        if (!result.isValid) throw ParameterSetValidationException(result)
     }
 }
 
@@ -275,6 +305,17 @@ private class OverlayRenderer(
     ): List<String> =
         payloads.versionOf(ref.id, ref.version)?.let { SqlBindScanner.scan(it.body) }
             ?: stored.boundParameters(workspaceId, ref)
+
+    /**
+     * #1135 r5 F3 — the executable reading over the overlay: the batch's own pinned root and libraries before the
+     * receiver's. Without it the port's default answers UNDECIDED for every pin, which clears nothing and refuses every
+     * H2 picker; with it a nonreading H2 picker passes and a bind found only in a batch-supplied library is a reader.
+     */
+    override fun bindReading(
+        workspaceId: UUID,
+        ref: TemplateRef,
+        name: String,
+    ): BindReading = BindReadings.over(overlay, ref, name)
 
     override fun scriptContract(
         workspaceId: UUID,

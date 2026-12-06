@@ -1,5 +1,7 @@
 package co.datapipelines.visualization
 
+import co.datapipelines.parameters.EndUserDatasources
+import co.datapipelines.parameters.UnsupportedPicker
 import co.datapipelines.pipeline.EndUserParameter
 import co.datapipelines.pipeline.PipelineVersionStatus
 import java.util.UUID
@@ -80,8 +82,33 @@ class DashboardValidator(
         val ref = body.parameterSet ?: return null
         val fact = sets.setOf(workspaceId, ref)?.takeUnless { it.status == PipelineVersionStatus.DISCARDED }
         if (fact == null) dependencyNotFound("parameter_set", "parameter_set", ref, failures)
+        fact?.endUserUnsupported?.forEach { picker -> endUserUnsupported(ref, picker, failures) }
         return fact
     }
+
+    /**
+     * #1135 r5 F3 (owner ruling 2026-12-06) — the pinned set version has a picker an H2 datasource cannot serve: its query
+     * reads the end user's id (`reading: reads_end_user`), or that cannot be decided (`undecided`). Reported at
+     * `parameter_set`, so validate shows the incompatible pin; the `reads_end_user` fact is answered separately.
+     */
+    private fun endUserUnsupported(
+        ref: ArtifactRef,
+        picker: UnsupportedPicker,
+        failures: ArtifactFailures,
+    ) = failures.add(
+        DashboardErrorCodes.BODY_INVALID,
+        "parameter_set",
+        "The pinned parameter set ${ref.toString().safeEcho()} has a picker, '${picker.parameter.safeEcho()}', " +
+            (if (picker.reason == EndUserDatasources.REASON_READS) "that reads" else "that may read") +
+            " the end user's id on an H2 datasource. H2 does not support that. Move the picker to a supported datasource " +
+            "and pin a corrected version of the set.",
+        mapOf(
+            "reason" to END_USER_UNSUPPORTED,
+            "parameter" to picker.parameter.safeEcho(),
+            "datasource" to picker.datasource.safeEcho(),
+            "reading" to picker.reason,
+        ),
+    )
 
     /** Each source's release facts by source name (a source whose pin failed is absent — no cascade). */
     private fun sources(
@@ -524,6 +551,9 @@ class DashboardValidator(
 
         /** `body_invalid`'s `details.reason` for an outgoing override of `end_user_id` (#1124 D4b). */
         const val REASON_END_USER_OVERRIDDEN = "end_user_overridden"
+
+        /** #1135 r5 F3 — `details.reason` of a pinned set whose picker an H2 datasource cannot serve. */
+        const val END_USER_UNSUPPORTED = "end_user_unsupported"
 
         /**
          * #1124 D4(d), record U7 — "does this dashboard version read the end user", ONE pure answer the validate surfaces

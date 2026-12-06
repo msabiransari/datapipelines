@@ -149,6 +149,13 @@ Every closed code an evaluation writes into `state.errors` has its row above, ev
 sentence; the last row is kept for codes no row names. The client renders the sentence, never only a code; an error
 that arrives with no sentence shows the last row's words.
 
+A picker that reads the end user's id on an H2 datasource (#1135) reports `pipeline.node.query_execution_failed`
+without running its statement: H2 never receives the id. A signed-in page reads `details.reason`
+`end_user_unsupported` beside the withheld technical detail (the evaluation carries the id); through a dashboard key the
+row above applies unchanged (the fixed sentence, and no `reason`, since the word is not allowlisted). Its siblings keep their options, and a refresh is refused
+`dashboard.validation.body_invalid` (`selections_invalid`) before any source starts. Who fixes: the dashboard's author,
+by moving the picker to a supported datasource in a new set version and re-pinning the dashboard.
+
 ## Inside the stream — the failure frames
 
 A refresh answers `200` and then SSE frames: `refresh_started`, `source_started`,
@@ -252,6 +259,9 @@ Some refusals occur before forwarding, and others report an upstream failure.
   `request.body_too_large`.
 - `parameter.validation.name_reserved` for the name `end_user_id`: a set's save, import, release and restore refuse
   it — authoring, never these routes. A stored set that still carries it is the undecided 409 above.
+- `parameter.validation.end_user_unsupported` (400) for a picker that reads the end user's id, or cannot be read, on an
+  H2 datasource: a set's create, update, import, release and restore refuse it — authoring, never these routes.
+  A stored one is the `query_execution_failed` picker error above.
 
 ## Both directions, held by tests
 

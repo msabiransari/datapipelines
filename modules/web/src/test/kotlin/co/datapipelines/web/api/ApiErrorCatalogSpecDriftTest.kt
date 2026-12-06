@@ -484,8 +484,10 @@ class ApiErrorCatalogSpecDriftTest {
          * `dashboard.end_user.missing` (400), landed in the SAME commit as their constants.
          *
          * 543 → 544 with #1135: §13.20 gains `parameter.evaluate.end_user_required` (409), landed with its constant.
+         *
+         * 544 → 545 with #1135 r5: §13.20 gains `parameter.validation.end_user_unsupported` (400), landed with its constant.
          */
-        const val SECTION_13_ROW_COUNT = 544
+        const val SECTION_13_ROW_COUNT = 545
 
         /**
          * §12's distinct validation codes.

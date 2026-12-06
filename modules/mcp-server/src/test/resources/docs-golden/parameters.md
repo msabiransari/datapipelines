@@ -135,6 +135,13 @@ ORDER  BY c.child_name, c.child_id
   evaluate refuse it `parameter.evaluate.end_user_required` (409, `reason: reads_end_user`; or
   `undecided` when a pinned template or import cannot be read). Check the query alone with
   `sql_probe` and a value of your own.
+- Not on H2. A picker whose query reads it is unsupported on every H2 datasource: the create
+  and update refuse it before any trial (`parameter.validation.end_user_unsupported`
+  at `parameters[i].source.datasource`, `details.reason` `reads_end_user`; `undecided` when
+  the query on H2 cannot be read), and so do release, restore and import. The message:
+  "This picker reads the end user's id. H2 does not support that. Use a supported datasource
+  for this picker." Point the picker at a supported datasource (its template's dialect
+  follows). Other pickers of the same set may stay on H2.
 
 ## The evaluate loop (agent-driven check)
 

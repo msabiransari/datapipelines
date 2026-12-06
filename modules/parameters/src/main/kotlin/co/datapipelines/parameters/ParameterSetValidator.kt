@@ -65,8 +65,10 @@ data class RestorePins(
  * 3. **The expressions' static rules** (§7.2), against the parsed trees and the graph's names.
  * 4. **Template pins** (§6.1, §4 step 4): the pin resolves (`template_not_found` /
  *    `template_version_not_found`, a DISCARDED version included), is `type = 'sql'`, its dialect is
- *    the datasource's, the datasource is visible, no parent is interpolated (`${}` — the existing
- *    `template.validation.parameter_interpolated`), and every `:bind` resolves by namespace (P30).
+ *    the datasource's, the datasource is visible, an H2 source does not read the end user's id
+ *    (`end_user_unsupported`, #1135 r5 — before any trial, so a refused body earns no query), no parent is
+ *    interpolated (`${}` — the existing `template.validation.parameter_interpolated`), and every `:bind`
+ *    resolves by namespace (P30).
  * 5–6. **The dry run** ([SelectorDryRun]) through the [SelectorProbe] port — lane C's
  *    [SelectorRunner]: the real render, binds, read-only gate and metadata execution.
  *
@@ -192,6 +194,8 @@ class ParameterSetValidator(
             body.parameters.mapIndexedNotNull { index, parameter ->
                 val ref = parameter.source?.template
                 val status = pins.restorePin(workspaceId, index, parameter, failures)
+                // #1135 r5 F3: a restore lands RELEASED; a historical H2 reader of the end user never does.
+                if (status != null) pins.endUser(workspaceId, index, parameter, failures)
                 if (ref == null || status != PipelineVersionStatus.DRAFT) {
                     null
                 } else {

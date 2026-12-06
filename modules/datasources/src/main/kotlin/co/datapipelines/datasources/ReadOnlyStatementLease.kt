@@ -41,8 +41,11 @@ import java.util.concurrent.atomic.AtomicInteger
  *
  * #1135 r4 F3: a statement that binds an [IdentityBind] runs every JDBC call — prepare, bind, execute, close, abandon —
  * inside [IdentityStatementScope], so the application's log boundary refuses the driver's and the pool's own diagnostics
- * for its duration; and on H2 it is refused before it binds when the database writes a driver trace
- * ([refuseTracedIdentity]), because H2 writes that trace to its own file or standard output, past every logger.
+ * for its duration. #1135 r5 F3 (owner ruling 2026-12-06): on H2 it is never run at all — refused before any connection
+ * is leased, prepared or bound ([refuseH2Identity]), on every H2 form and whatever its trace settings, because H2 writes
+ * its own trace to a file or standard output, past every logger. This is the last line under the save-time and runtime
+ * rules (`EndUserDatasources` in the parameter engine): it holds for an old stored row, a datasource re-registered
+ * since, and any disagreement between the static reading and the statement actually translated.
  *
  * [LeasedStatement.query] then classifies a failure the way the probe does: a connection-family
  * `SQLException` is [DatasourceUnreachableException], a statement timeout
@@ -75,10 +78,10 @@ class ReadOnlyStatementLease(
         val statementText = SqlStatementClassifier.classify(sql, datasource.dialect)
         ConnectionLease.refuseInsideMetadataTransaction(datasource.name)
         val identity = bindValues.any { it is IdentityBind }
+        if (identity && isH2(datasource)) refuseH2Identity(datasource)
         val (pool, connection) = lease(datasource)
         return IdentityStatementScope.around(identity) {
             try {
-                if (identity && datasource.dialect == Dialect.H2) refuseTracedIdentity(datasource, connection)
                 val statement = prepare(connection, statementText, datasource, bindValues, maxRows, timeoutCeilingSeconds)
                 LeasedStatement(datasource.name, pool, connection, statement, identity)
             } catch (e: SQLException) {
@@ -114,35 +117,14 @@ class ReadOnlyStatementLease(
     }
 
     /**
-     * #1135 r4 F3 — H2 writes its driver trace itself, past every logger: `TRACE_LEVEL_SYSTEM_OUT` to standard output,
-     * `TRACE_LEVEL_FILE` to a persistent database's `.trace.db` file (an in-memory database has no trace file). At its
-     * debug level the trace carries every bound value; at its error level — the FILE default, 1 — it carries each error's
-     * text, and a conversion error quotes the value it could not convert. No log boundary can withhold an identity there,
-     * so an identity-bearing statement is refused before anything is prepared or bound, with SQLState `0A000` (a feature
-     * this database's configuration cannot support), unless the database writes no trace: in memory or
-     * `TRACE_LEVEL_FILE=0`, and `TRACE_LEVEL_SYSTEM_OUT` 0 (its default).
-     *
-     * The levels are not readable over SQL on H2 2.3 (`INFORMATION_SCHEMA.SETTINGS` lists neither) and are not persistent:
-     * they are what the registered URL sets when the pool's admin bootstrap opens the database
-     * ([co.datapipelines.datasources.pooling.H2InProcessPool]; a restricted session cannot set them — H2 refuses the `SET`
-     * with 90040, through the URL or a `properties.jdbc` key alike), so they are read from [Datasource.jdbcUrl]. Whether the
-     * database is persistent is read from `DATABASE_PATH()` on the leased connection; a connection that cannot answer
-     * counts as persistent.
+     * #1135 r5 F3 — an identity-bearing statement on H2 is refused before anything is leased, prepared or bound: H2's own
+     * driver trace (a database file's `.trace.db` or standard output, depending on how the database was opened) is out
+     * of every logger's reach, and no setting is trusted to keep it quiet. SQLState `0A000` (a feature this datasource
+     * does not support); the event names the datasource, never the statement or a value.
      */
-    private fun refuseTracedIdentity(
-        datasource: Datasource,
-        connection: Connection,
-    ) {
-        val levels = H2TraceLevels.of(datasource.jdbcUrl)
-        val persistent =
-            runCatching {
-                connection.createStatement().use { statement ->
-                    statement.executeQuery(H2_PATH_QUERY).use { rows -> !rows.next() || rows.getString(1) != null }
-                }
-            }.getOrDefault(true)
-        if (levels.systemOut == 0 && (!persistent || levels.file == 0)) return
-        LOG.warn("event=datasource.identity_statement_refused reason=driver_trace dialect=H2 datasource={}", datasource.name)
-        throw SQLException(H2_TRACED_MESSAGE, TRACED_SQL_STATE)
+    private fun refuseH2Identity(datasource: Datasource): Nothing {
+        LOG.warn("event=datasource.identity_statement_refused reason=h2_unsupported dialect=H2 datasource={}", datasource.name)
+        throw SqlProbeExecutionException(datasource.name, SQLException(H2_REFUSED_MESSAGE, REFUSED_SQL_STATE))
     }
 
     /**
@@ -177,15 +159,16 @@ class ReadOnlyStatementLease(
     companion object {
         private val LOG = LoggerFactory.getLogger(ReadOnlyStatementLease::class.java)
 
-        /** The database's path: null for an in-memory database, which writes no trace file. */
-        private const val H2_PATH_QUERY = "SELECT DATABASE_PATH()"
+        /** Feature not supported: the datasource's kind, not the statement or the caller, is what refuses. */
+        const val REFUSED_SQL_STATE = "0A000"
 
-        /** Feature not supported: the database's configuration, not the statement or the caller, is what refuses. */
-        const val TRACED_SQL_STATE = "0A000"
+        private const val H2_REFUSED_MESSAGE = "H2 does not receive the end user's id, so a statement that binds it is not run on it."
 
-        private const val H2_TRACED_MESSAGE =
-            "This H2 database writes a driver trace (a persistent database without TRACE_LEVEL_FILE=0, or " +
-                "TRACE_LEVEL_SYSTEM_OUT), so a statement that binds the end user's id is not run on it."
+        /** H2 by its registered dialect, or by its URL's sub-protocol (a registration the dialect field does not describe). */
+        internal fun isH2(datasource: Datasource): Boolean =
+            datasource.dialect == Dialect.H2 || datasource.jdbcUrl.trimStart().startsWith(H2_URL_PREFIX, ignoreCase = true)
+
+        private const val H2_URL_PREFIX = "jdbc:h2:"
 
         /**
          * The statement timeout: the datasource's own `query_timeout_seconds` when it declares one,
