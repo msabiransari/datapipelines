@@ -280,6 +280,9 @@ class DashboardErrorReferenceCoverageTest {
             "SelectorRows" to "an evaluation's per-parameter state: what it raises lands in state.errors of the 200 answer",
             "ExpressionParser" to "parses a RELEASED set's expressions, validated at save; per-parameter state otherwise",
             "RecordedEvaluation" to "the evaluation's history record — bookkeeping, not an answer",
+            "ParameterSetFailures" to
+                "SetEndUser's save-time failure collector (#1135 D2): a set's save, import, release and restore — the runtime never " +
+                "collects failures",
             // r3: met once the walk passes through files that raise nothing. The delegated execution first:
             // RecordingSourceStarter.run catches every DatapipelinesException its runner, its binder and its
             // admission throw and hands back the code alone as a source outcome — the stream's source_failed,
@@ -386,12 +389,6 @@ class DashboardErrorReferenceCoverageTest {
             "template.validation.schema_version_unsupported" to "ApiExceptionHandler.malformedBodyCodeFor — another route prefix",
             "visualization.validation.body_invalid" to "ApiExceptionHandler.malformedBodyCodeFor — another route prefix",
             "endpoint.path_invalid" to "ApiExceptionHandler.malformedBodyCodeFor — another route prefix",
-            "parameter.evaluate.constraint_violation" to PER_PARAMETER,
-            "parameter.evaluate.invalid_value_type" to PER_PARAMETER,
-            "parameter.evaluate.required_missing" to PER_PARAMETER,
-            "parameter.evaluate.selectors_saturated" to PER_PARAMETER,
-            "parameter.evaluate.too_many_values" to PER_PARAMETER,
-            "pipeline.execution.datasource_unreachable" to PER_PARAMETER,
         )
 
     private val classHeader = Regex("""\bclass\s+(\w+)\b""")
@@ -805,10 +802,6 @@ class DashboardErrorReferenceCoverageTest {
             .toList()
 
     private companion object {
-        const val PER_PARAMETER =
-            "not an HTTP row: the parameters route returns it inside a 200 answer (a parameter's state.errors, the " +
-                "note under the per-route table), and a refresh folds it into dashboard.validation.body_invalid " +
-                "(reason selections_invalid)"
         const val DELEGATED_EXECUTION =
             "the delegated execution: RecordingSourceStarter catches every DatapipelinesException and carries its code " +
                 "as source_failed's OPEN code (the stream table names the execution, node, staging and validation families)"
