@@ -1236,12 +1236,19 @@ async function withSlots(n, body, { waitMs = SLOT_RELEASE_WAIT_MS } = {}) {
     failed = true;
     failure = e;
   }
-  // a reason of any kind as text, without ever throwing (an object with no prototype cannot be converted)
+  // ONE conversion of any reason to text, the body's and every cleanup's alike: always a plain string, never a throw. An
+  // Error gives its message, read once, anything else its own text; when the classification, the read or the conversion
+  // throws, the value's tag; when even the tag throws, a fixed text.
   const textOf = (reason) => {
     try {
-      return reason instanceof Error ? reason.message : String(reason);
+      return String(reason instanceof Error ? reason.message : reason);
     } catch {
+      // the tag below
+    }
+    try {
       return Object.prototype.toString.call(reason);
+    } catch {
+      return "[unprintable rejection]";
     }
   };
   // every lease is settled before anything is reported: one slot's failure never strands another. The
@@ -1251,18 +1258,23 @@ async function withSlots(n, body, { waitMs = SLOT_RELEASE_WAIT_MS } = {}) {
   if (failed) {
     // the block's own failure is the one reported, unchanged; when the cleanup failed too, its failures are added to it
     if (!cleanup.length) throw failure;
-    const added = `\n(and at cleanup: ${cleanup.join("; ")})`;
-    if (failure instanceof Error) {
-      let extended = false;
-      try {
-        failure.message += added;
-        extended = true;
-      } catch {
-        // its message cannot be written (a frozen Error): both texts go into a new Error below
+    // ONE combined text, the body's first, joined from plain strings only, and the same text whoever carries it
+    const combined = `${textOf(failure)}\n(and at cleanup: ${cleanup.join("; ")})`;
+    // The body's own Error carries it only when its message is an own, writable string - learned from the descriptor, so no
+    // accessor of the reason runs - and the written text reads back whole. Anything else - another reason, an accessor, a
+    // write that throws, is silently dropped or cannot be read back - goes into a new Error whose own cause is the reason.
+    let carrier = null;
+    try {
+      const before = failure instanceof Error ? Object.getOwnPropertyDescriptor(failure, "message") : undefined;
+      if (before && before.writable === true && typeof before.value === "string") {
+        failure.message = combined;
+        const after = Object.getOwnPropertyDescriptor(failure, "message");
+        if (after && after.value === combined) carrier = failure;
       }
-      if (extended) throw failure;
+    } catch {
+      // the classification, the inspection, the write or its read-back threw: the new Error below carries the text
     }
-    throw new Error(`${textOf(failure)}${added}`, { cause: failure });
+    throw carrier ?? new Error(combined, { cause: failure });
   }
   // a block that returned is judged on its ports: a lease that named none was handed back without
   // the wait, so the block forgot to name the port it used (a block that failed may have had none yet)
@@ -1279,39 +1291,56 @@ function spawnRelay(source, env, logFile, name, startMs = 15000) {
     // The start deadline is terminal: the relay is stopped and the start fails from 'exit' below,
     // never while its child lives (a caller with no handle could not stop it); readiness that
     // arrives after the deadline settles nothing.
-    // ONE outcome, decided once: "started" (readiness delivered before the deadline) or "expired" (the
-    // deadline passed first - whichever callback learns of it, the timer or readiness delivered late).
-    let outcome = null;
+    // ONE startup state, decided once. Every callback checks it before its startup work - before it reads the clock,
+    // decides, kills or settles - and the winner is recorded before any side effect that could run another callback:
+    //   null      nothing decided yet;
+    //   "started" readiness delivered before the deadline;
+    //   "expired" the deadline passed first - whichever callback learns of it, the timer or readiness delivered late; the
+    //             child is being stopped and its exit delivers the deadline's error;
+    //   "exited"  the child exited before it was ready, or after it expired: the start was rejected;
+    //   "failed"  the child could not be started: an error before any decision has no process and no exit to wait for.
+    // Collecting output is not startup work: every chunk of stdout still reaches the log.
+    let state = null;
     let startFailure = null;
     const deadline = performance.now() + startMs;
     const expire = (decidedBy) => {
-      outcome = "expired";
+      state = "expired"; // before the kill: a kill that reports an error at once finds the start decided
       startFailure = Object.assign(new Error(`${name}: the relay did not start within ${startMs / 1000} s\n${err || tail(out)}`), { decidedBy });
       child.kill("SIGKILL");
     };
     const timer = setTimeout(() => {
-      if (outcome === null) expire("timer");
+      if (state === null) expire("timer");
     }, startMs);
     child.stdout.on("data", (d) => {
       const s = d.toString();
       out += s;
       fs.appendFileSync(logFile, s);
-      if (outcome !== null || !s.includes("listening on")) return;
+      if (state !== null || !s.includes("listening on")) return;
       if (performance.now() >= deadline) {
         expire("readiness");
         return;
       }
-      outcome = "started";
+      state = "started";
       clearTimeout(timer);
       resolve({ child, out: () => out + err });
     });
     child.stderr.on("data", (d) => {
       err += d.toString();
     });
-    child.once("exit", (code) => {
+    // Before any decision an error is a spawn that failed (Node emits it instead of an exit): the start fails with it now.
+    // After one it is a kill's error or later: consumed, and the decision stands - a stop still ends only at the exit.
+    child.on("error", (e) => {
+      if (state !== null) return;
+      state = "failed";
       clearTimeout(timer);
-      if (outcome === "started") return;
-      reject(startFailure || new Error(`${name}: the relay exited with code ${code} during startup\n${tail(err || out)}`));
+      reject(e);
+    });
+    child.once("exit", (code) => {
+      if (state !== null && state !== "expired") return;
+      clearTimeout(timer);
+      const expired = state === "expired";
+      state = "exited";
+      reject(expired ? startFailure : new Error(`${name}: the relay exited with code ${code} during startup\n${tail(err || out)}`));
     });
   });
 }
