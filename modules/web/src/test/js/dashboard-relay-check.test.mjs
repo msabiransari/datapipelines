@@ -2151,6 +2151,611 @@ slotGuard("a lease cannot change how its release probes: the block's release is 
   }
 });
 
+// ---- round 4 (#1150): the start is decided once whatever the child does first, and the combined report is one safe text ----
+// Every row below runs the ACTUAL function, built again from its own text in a scope where the guard supplies the names it
+// reads from this module: the guard decides when each event arrives, holds the clock, and sees every call the function makes.
+// Nothing here binds a port or starts a process, and the lease set the rows use is their own.
+
+function rebuildFrom(fns, names) {
+  const source = `"use strict";\n${fns.map((fn) => fn.toString()).join("\n")}\nreturn [${fns.map((fn) => fn.name).join(", ")}];`;
+  return new Function(...Object.keys(names), source)(...Object.values(names));
+}
+
+// What a row says about a value it did not make, without converting it: the oracle never coerces a hostile input.
+const isRealError = (value) => {
+  try {
+    return value instanceof Error;
+  } catch {
+    return false;
+  }
+};
+const messageOf = (value) => {
+  try {
+    const own = Object.getOwnPropertyDescriptor(value, "message");
+    if (own && typeof own.value === "string") return own.value;
+  } catch {
+    // not inspectable: read it below
+  }
+  try {
+    const read = Reflect.get(value, "message");
+    return typeof read === "string" ? read : "<no string message>";
+  } catch {
+    return "<unreadable message>";
+  }
+};
+const ownCauseIs = (value, reason) => {
+  try {
+    return Object.hasOwn(value, "cause") && Object.is(Object.getOwnPropertyDescriptor(value, "cause").value, reason);
+  } catch {
+    return false;
+  }
+};
+
+// A table of independent rows. Each row builds its own double; a row that throws or does not end within its bound fails
+// alone, and every red row is reported with each of its failed checks, never only the first.
+// RELAY_CHECK_SLOT_ROWS=1 prints every row's verdict on stderr, the green ones included.
+const SLOT_ROW_BOUND_MS = 5000;
+async function slotRows(table, rows) {
+  const ledger = [];
+  for (const [label, row] of rows) {
+    const failed = [];
+    const check = (ok, what) => {
+      if (!ok) failed.push(what);
+    };
+    let bound;
+    try {
+      await Promise.race([
+        row(check),
+        new Promise((resolve, reject) => {
+          bound = setTimeout(() => reject(new Error(`the row did not end within ${SLOT_ROW_BOUND_MS} ms`)), SLOT_ROW_BOUND_MS);
+        }),
+      ]);
+    } catch (e) {
+      failed.push(`the row stopped: ${isRealError(e) ? messageOf(e) : "a thrown value that is not an Error"}`);
+    } finally {
+      clearTimeout(bound);
+    }
+    ledger.push({ label, failed });
+  }
+  if (process.env.RELAY_CHECK_SLOT_ROWS) {
+    for (const { label, failed } of ledger) {
+      console.error(`${table} | ${failed.length ? "RED" : "green"} | ${label}${failed.length ? ` | ${failed.join(" / ")}` : ""}`);
+    }
+  }
+  const red = ledger.filter((entry) => entry.failed.length);
+  const report = red.map((entry) => `  ${entry.label}: ${entry.failed.join(" / ")}`).join("\n");
+  assert.equal(red.length, 0, `${table}: ${red.length} of ${ledger.length} rows red\n${report}`);
+}
+
+// The start, driven by hand. The double's clock starts at 0, so the deadline is at 50; its timer runs only when a row fires
+// it, also after it was cleared (a stale timer). Promise is the function's own, with every attempt to settle recorded - also
+// one that a settled promise ignores, which its final value cannot show.
+const ROW_START_MS = 50;
+const ROW_READY = "listening on 127.0.0.1:1\n";
+const rowDeadlineText = (err, out) => `fixture: the relay did not start within ${ROW_START_MS / 1000} s\n${err || tail(out)}`;
+const rowExitText = (code, err, out) => `fixture: the relay exited with code ${code} during startup\n${tail(err || out)}`;
+// Startup work: what only a callback that still decides the start may do. Collecting output is not startup work.
+const startupWork = (events) => events.filter((event) => event === "clock" || event.startsWith("kill") || event === "resolve" || event === "reject");
+const settleAttempts = (events) => events.filter((event) => event === "resolve" || event === "reject");
+const kills = (events) => events.filter((event) => event.startsWith("kill")).length;
+
+async function startupDouble({ spawnThrows = null, onKill = null, logThrows = null } = {}) {
+  const { EventEmitter } = await import("node:events");
+  const d = { now: 0, events: [], log: [], threw: [], result: null, timer: null };
+  const note = (event) => d.events.push(event);
+  const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter() });
+  child.kill = (signal) => {
+    note(`kill ${signal}`);
+    return onKill ? onKill(child) : true;
+  };
+  class RecordedPromise extends Promise {
+    static get [Symbol.species]() {
+      return Promise;
+    }
+    constructor(executor) {
+      super((resolve, reject) => {
+        try {
+          executor(
+            (value) => {
+              note("resolve");
+              resolve(value);
+            },
+            (reason) => {
+              note("reject");
+              reject(reason);
+            },
+          );
+        } catch (e) {
+          note("executor threw");
+          throw e;
+        }
+      });
+    }
+  }
+  const [spawnRelayCopy] = rebuildFrom([spawnRelay], {
+    spawn: () => {
+      note("spawn");
+      if (spawnThrows) throw spawnThrows;
+      return child;
+    },
+    performance: {
+      now: () => {
+        note("clock");
+        return d.now;
+      },
+    },
+    setTimeout: (callback, ms) => {
+      note(`timer armed ${ms}`);
+      d.timer = callback;
+      return "the start timer";
+    },
+    clearTimeout: () => note("timer cleared"),
+    fs: {
+      appendFileSync: (file, text) => {
+        note("log");
+        if (logThrows && logThrows(text)) throw new Error("the log cannot be written");
+        d.log.push(text);
+      },
+    },
+    tail,
+    Promise: RecordedPromise,
+  });
+  const act = (what, fn) => {
+    try {
+      fn();
+    } catch {
+      d.threw.push(what);
+    }
+  };
+  return Object.assign(d, {
+    child,
+    start: () => spawnRelayCopy("fixture.mjs", {}, "fixture.log", "fixture", ROW_START_MS).then(
+      (value) => {
+        d.result = { fulfilled: true, value };
+      },
+      (reason) => {
+        d.result = { fulfilled: false, reason };
+      },
+    ),
+    stdout: (text, at = d.now) => act(`stdout at ${at}`, () => {
+      d.now = at;
+      child.stdout.emit("data", Buffer.from(text));
+    }),
+    stderr: (text) => act("stderr", () => child.stderr.emit("data", Buffer.from(text))),
+    fire: (at = d.now) => act(`the timer at ${at}`, () => {
+      d.now = at;
+      d.timer();
+    }),
+    error: (error) => act("a child error", () => child.emit("error", error)),
+    exit: (code) => act(`exit ${code}`, () => child.emit("exit", code, null)),
+    turn: () => new Promise((resolve) => setImmediate(resolve)),
+    mark: () => d.events.length,
+    since: (mark) => d.events.slice(mark),
+  });
+}
+
+// The start's caller saw one rejection with this deadline error, decided by this callback, after exactly one kill.
+function deadlineDelivered(d, check, decidedBy, text) {
+  check(d.result && !d.result.fulfilled, "the start must reject once its child has exited");
+  if (!d.result || d.result.fulfilled) return;
+  check(isRealError(d.result.reason) && messageOf(d.result.reason) === text, `the start must reject with the deadline's own error - got ${JSON.stringify(messageOf(d.result.reason))}`);
+  check(isRealError(d.result.reason) && d.result.reason.decidedBy === decidedBy, `the deadline must be decided by the ${decidedBy}`);
+  check(settleAttempts(d.events).join() === "reject", `one attempt to settle, a rejection - got ${settleAttempts(d.events).join(", ") || "none"}`);
+  check(kills(d.events) === 1, `one kill - got ${kills(d.events)}`);
+}
+
+// An expiry that waits for its child: one kill, nothing settled, until the row sends the exit.
+function stopping(d, check) {
+  check(d.threw.length === 0, `nothing may throw while the start expires - threw: ${d.threw.join(", ")}`);
+  check(kills(d.events) === 1, `the expiry must request exactly one kill - got ${kills(d.events)}`);
+  check(d.result === null && settleAttempts(d.events).length === 0, "the start must stay pending until its child has exited");
+}
+
+// Every terminal state of the start: how a row reaches it, and what the caller must have seen there. `live` marks an expiry
+// whose child has not exited yet: its exit is the delivery, sent after the late event, never a late event itself.
+function terminalStates() {
+  const expiry = (decidedBy, send, exited) => async (d, check) => {
+    const text = rowDeadlineText("", decidedBy === "timer" ? "" : ROW_READY);
+    send(d);
+    await d.turn();
+    stopping(d, check);
+    const deliver = async () => {
+      d.exit(null);
+      await d.turn();
+      deadlineDelivered(d, check, decidedBy, text);
+    };
+    if (exited) await deliver();
+    return exited ? () => deadlineDelivered(d, check, decidedBy, text) : deliver;
+  };
+  return [
+    ["a spawn error (no process, no exit to wait for)", false, async (d, check) => {
+      const reason = new Error("spawn fixture ENOENT");
+      d.error(reason);
+      await d.turn();
+      check(d.threw.length === 0, "the spawn error was not consumed: emitting it threw (no error listener)");
+      const verdict = () => {
+        check(d.result && !d.result.fulfilled && Object.is(d.result.reason, reason), "the start must reject with the spawn error itself, without waiting for an exit");
+        check(settleAttempts(d.events).join() === "reject", `one attempt to settle, a rejection - got ${settleAttempts(d.events).join(", ") || "none"}`);
+        check(kills(d.events) === 0, "a child that never started has nothing to kill");
+      };
+      verdict();
+      check(d.events.includes("timer cleared"), "the start timer must be cleared");
+      return verdict;
+    }],
+    ["started in time", false, async (d, check) => {
+      d.stdout(ROW_READY, 49);
+      await d.turn();
+      const verdict = () => {
+        check(d.result && d.result.fulfilled && d.result.value.child === d.child, "the start must resolve with its child");
+        check(settleAttempts(d.events).join() === "resolve", `one attempt to settle, a resolution - got ${settleAttempts(d.events).join(", ") || "none"}`);
+        check(kills(d.events) === 0, `a started relay is not killed by its start - got ${kills(d.events)} kills`);
+      };
+      verdict();
+      return verdict;
+    }],
+    ["expired by the timer, its child still alive", true, expiry("timer", (d) => d.fire(50), false)],
+    ["expired by the timer, its child exited", false, expiry("timer", (d) => d.fire(50), true)],
+    ["expired by readiness at the deadline, its child still alive", true, expiry("readiness", (d) => d.stdout(ROW_READY, 50), false)],
+    ["expired by readiness at the deadline, its child exited", false, expiry("readiness", (d) => d.stdout(ROW_READY, 50), true)],
+    ["expired by readiness past the deadline, its child still alive", true, expiry("readiness", (d) => d.stdout(ROW_READY, 71), false)],
+    ["expired by readiness past the deadline, its child exited", false, expiry("readiness", (d) => d.stdout(ROW_READY, 71), true)],
+    ["exited before it was ready", false, async (d, check) => {
+      d.stdout("starting\n", 10);
+      d.exit(7);
+      await d.turn();
+      const verdict = () => {
+        check(d.result && !d.result.fulfilled && isRealError(d.result.reason) && messageOf(d.result.reason) === rowExitText(7, "", "starting\n"), "the start must reject with the exit's own diagnostic");
+        check(settleAttempts(d.events).join() === "reject", `one attempt to settle, a rejection - got ${settleAttempts(d.events).join(", ") || "none"}`);
+        check(kills(d.events) === 0, `an exited child is not killed - got ${kills(d.events)} kills`);
+      };
+      verdict();
+      return verdict;
+    }],
+  ];
+}
+
+// What may still arrive once the start is decided. A chunk of stdout still belongs in the log.
+const LATE_EVENTS = [
+  ["readiness strictly before the deadline", (d) => d.stdout(ROW_READY, 49), ROW_READY],
+  ["readiness exactly at the deadline", (d) => d.stdout(ROW_READY, 50), ROW_READY],
+  ["readiness past the deadline", (d) => d.stdout(ROW_READY, 71), ROW_READY],
+  ["the stale start timer", (d) => d.fire(50), null],
+  ["a child error", (d) => d.error(new Error("a late child error")), null],
+  ["an exit", (d) => d.exit(0), null],
+];
+
+function startupRows() {
+  const rows = [];
+  rows.push(["a spawn that throws: its own rejection once - no timer, no listener, no child, no kill", async (check) => {
+    const reason = new Error("spawn threw");
+    const d = await startupDouble({ spawnThrows: reason });
+    d.start();
+    await d.turn();
+    check(d.result && !d.result.fulfilled && Object.is(d.result.reason, reason), "the start must reject with the spawn's own error");
+    check(d.events.join() === "spawn,executor threw", `nothing may follow a spawn that threw - got ${d.events.join(", ")}`);
+  }]);
+  rows.push(["output, then readiness strictly before the deadline: kept, one resolution with the child and its output, the timer cleared, no kill", async (check) => {
+    const d = await startupDouble();
+    d.start();
+    d.stdout("booting\n", 10);
+    d.stderr("warming\n");
+    const mark = d.mark();
+    d.stdout(ROW_READY, 49);
+    await d.turn();
+    check(d.result && d.result.fulfilled && d.result.value.child === d.child, "the start must resolve with its child");
+    check(d.result && d.result.fulfilled && d.result.value.out() === `booting\n${ROW_READY}warming\n`, "the started relay's output is its stdout and its stderr");
+    check(d.log.join("") === `booting\n${ROW_READY}`, "every chunk of stdout reaches the log");
+    check(settleAttempts(d.events).join() === "resolve", `one attempt to settle, a resolution - got ${settleAttempts(d.events).join(", ") || "none"}`);
+    check(d.since(mark).includes("timer cleared"), "the start timer must be cleared when the relay starts");
+    check(kills(d.events) === 0, "a relay that started is not killed");
+  }]);
+  rows.push(["stderr that says it listens decides nothing: no clock read, no settling, the timer still decides", async (check) => {
+    const d = await startupDouble();
+    d.start();
+    const mark = d.mark();
+    d.stderr(ROW_READY);
+    await d.turn();
+    check(startupWork(d.since(mark)).length === 0, `stderr did startup work: ${startupWork(d.since(mark)).join(", ")}`);
+    check(d.result === null, "stderr must not settle the start");
+    d.fire(50);
+    await d.turn();
+    stopping(d, check);
+    d.exit(null);
+    await d.turn();
+    deadlineDelivered(d, check, "timer", rowDeadlineText(ROW_READY, ""));
+  }]);
+  for (const [name, at] of [["early (its clock before the deadline)", 49], ["at the deadline", 50]]) {
+    rows.push([`the timer fires ${name}: one kill, pending until the exit, then the deadline's error`, async (check) => {
+      const d = await startupDouble();
+      d.start();
+      d.fire(at);
+      await d.turn();
+      stopping(d, check);
+      d.exit(null);
+      await d.turn();
+      deadlineDelivered(d, check, "timer", rowDeadlineText("", ""));
+    }]);
+  }
+  for (const at of [50, 71]) {
+    rows.push([`readiness ${at === 50 ? "exactly at" : "past"} the deadline before the timer: the timer's teardown, decided by readiness`, async (check) => {
+      const d = await startupDouble();
+      d.start();
+      d.stdout(ROW_READY, at);
+      await d.turn();
+      stopping(d, check);
+      d.exit(null);
+      await d.turn();
+      deadlineDelivered(d, check, "readiness", rowDeadlineText("", ROW_READY));
+    }]);
+  }
+  for (const [name, decide] of [["the timer", (d) => d.fire(50)], ["readiness past the deadline", (d) => d.stdout(ROW_READY, 71)]]) {
+    rows.push([`a kill that reports an error at once (${name} decided): consumed, still one kill, the exit delivers the deadline`, async (check) => {
+      const d = await startupDouble({
+        onKill: (child) => {
+          child.emit("error", new Error("kill EPERM"));
+          return false;
+        },
+      });
+      d.start();
+      decide(d);
+      await d.turn();
+      stopping(d, check);
+      d.exit(null);
+      await d.turn();
+      deadlineDelivered(d, check, name === "the timer" ? "timer" : "readiness", rowDeadlineText("", name === "the timer" ? "" : ROW_READY));
+    }]);
+  }
+  rows.push(["a kill that throws (the timer decided): the throw reaches the timer, the expiry stands, nothing decides again", async (check) => {
+    const d = await startupDouble({
+      onKill: () => {
+        throw new Error("kill EINVAL");
+      },
+    });
+    d.start();
+    d.fire(50);
+    check(d.threw.join() === "the timer at 50", `the kill's throw must reach the timer's caller - threw: ${d.threw.join(", ") || "nothing"}`);
+    const mark = d.mark();
+    d.stdout(ROW_READY, 60);
+    d.fire(60);
+    await d.turn();
+    check(startupWork(d.since(mark)).length === 0, `after the expiry something decided again: ${startupWork(d.since(mark)).join(", ")}`);
+    check(d.result === null, "the start must stay pending until its child has exited");
+    d.exit(null);
+    await d.turn();
+    deadlineDelivered(d, check, "timer", rowDeadlineText("", ""));
+  }]);
+  rows.push(["a log write that throws: the throw reaches the stream, no startup work for that chunk, the next readiness decides", async (check) => {
+    const d = await startupDouble({ logThrows: (text) => text.includes("first") });
+    d.start();
+    const mark = d.mark();
+    d.stdout("listening on first\n", 10);
+    check(d.threw.join() === "stdout at 10", `the log's throw must reach the stream - threw: ${d.threw.join(", ") || "nothing"}`);
+    check(startupWork(d.since(mark)).length === 0, `a chunk the log refused did startup work: ${startupWork(d.since(mark)).join(", ")}`);
+    d.stdout(ROW_READY, 20);
+    await d.turn();
+    check(d.result && d.result.fulfilled && d.result.value.out() === `listening on first\n${ROW_READY}`, "the next readiness starts the relay, with all of its output");
+    check(settleAttempts(d.events).join() === "resolve", `one attempt to settle, a resolution - got ${settleAttempts(d.events).join(", ") || "none"}`);
+  }]);
+  for (const [state, live, reach] of terminalStates()) {
+    for (const [late, send, chunk] of LATE_EVENTS) {
+      if (live && late === "an exit") continue;
+      rows.push([`${state}, then ${late}: no startup work`, async (check) => {
+        const d = await startupDouble();
+        d.start();
+        const after = await reach(d, check);
+        const mark = d.mark();
+        const logged = d.log.length;
+        const threw = d.threw.length;
+        send(d);
+        await d.turn();
+        check(d.threw.length === threw, `${late} threw: ${d.threw.slice(threw).join(", ")}`);
+        check(startupWork(d.since(mark)).length === 0, `${late} did startup work after the outcome: ${startupWork(d.since(mark)).join(", ")}`);
+        if (chunk) check(d.log.length === logged + 1 && d.log.at(-1) === chunk, `${late}: the chunk must still reach the log`);
+        await after();
+      }]);
+    }
+  }
+  return rows;
+}
+
+slotGuard("the start is decided once: whatever the child does first, no callback after the outcome reads the clock, kills or settles", { timeout: 60000 }, async () => {
+  await slotRows("start", startupRows());
+});
+
+// The lease's own two functions, built again from their own text over a lease set, a clock and ports of the row's own: port
+// 9001 is always taken, every other port is free, a probe takes no time and each pause between probes moves the clock. A row
+// may put a release of its own in place of the real one, to decide what each lease's cleanup rejects with.
+function leaseDouble(release = null) {
+  const held = new Set();
+  let now = 0;
+  let next = 0;
+  let pauses = 0;
+  const names = {
+    SLOT_RELEASE_WAIT_MS: 100,
+    SLOT_RELEASE_PROBE_MS: 10,
+    killChild: async () => {},
+    performance: { now: () => now },
+    delay: async (ms) => {
+      if (++pauses > 1000) throw new Error("the release kept probing past any budget");
+      now += ms;
+    },
+    slotsHeld: held,
+    slotGuardRunning: true,
+    slotStats: { releases: 0, waited: 0, longestMs: 0 },
+    portFree: async (port) => port !== 9001,
+    acquireSeq: () => {
+      const seq = next++;
+      held.add(seq);
+      return seq;
+    },
+  };
+  if (release) {
+    const [copy] = rebuildFrom([withSlots], { ...names, releaseSlot: (seq) => release(seq, held) });
+    return { withSlots: copy, held };
+  }
+  const [, copy] = rebuildFrom([releaseSlot, withSlots], names);
+  return { withSlots: copy, held };
+}
+
+// Reasons no conversion may be trusted with. Each is made fresh for its row, with counters where a row counts accessor calls.
+const revokedProxy = () => {
+  const { proxy, revoke } = Proxy.revocable({}, {});
+  revoke();
+  return proxy;
+};
+const noCoercion = () => ({
+  [Symbol.toPrimitive]() {
+    throw new TypeError("primitive conversion rejected");
+  },
+  get [Symbol.toStringTag]() {
+    throw new TypeError("tag read rejected");
+  },
+});
+const errorWithMessage = (descriptor) => Object.defineProperty(new Error(), "message", { configurable: true, ...descriptor });
+const symbolMessage = () => errorWithMessage({ value: Symbol("original symbol message") });
+const unreadableMessage = () => errorWithMessage({
+  get() {
+    throw new TypeError("message cannot be read");
+  },
+});
+const proxiedError = (traps) => new Proxy(new Error("proxied body error"), traps);
+const counted = (get, set) => {
+  const calls = { get: 0, set: 0 };
+  const reason = errorWithMessage({
+    get() {
+      calls.get++;
+      return get(calls.get);
+    },
+    set() {
+      calls.set++;
+      set();
+    },
+  });
+  return { reason, calls };
+};
+
+const BUSY_SUFFIX = "\n(and at cleanup: port 9001 could not be bound 100 ms after its holder was stopped - slot 0 stays leased)";
+
+function combinedRows() {
+  const plain = (make) => () => ({ reason: make() });
+  const cases = [
+    ["undefined", plain(() => undefined), "undefined", "a new Error"],
+    ["an ordinary Error", plain(() => new Error("original body error")), "original body error", "the reason"],
+    ["a frozen Error", plain(() => Object.freeze(new Error("original frozen error"))), "original frozen error", "a new Error"],
+    ["an Error whose message getter throws", plain(unreadableMessage), "[object Error]", "a new Error"],
+    ["an object with no prototype", plain(() => Object.create(null)), "[object Object]", "a new Error"],
+    ["a revoked Proxy", plain(revokedProxy), "[unprintable rejection]", "a new Error"],
+    ["an object whose primitive conversion and tag access both throw", plain(noCoercion), "[unprintable rejection]", "a new Error"],
+    ["an Error with a symbol-valued message", plain(symbolMessage), "Symbol(original symbol message)", "a new Error"],
+    ["an Error whose getter returns its text and whose setter silently ignores the write", () => counted(() => "original accessor error", () => {}), "original accessor error", "a new Error"],
+    ["a Symbol", plain(() => Symbol("a symbol reason")), "Symbol(a symbol reason)", "a new Error"],
+    ["a Proxy of an Error whose writes are silently dropped", plain(() => proxiedError({ set: () => true })), "proxied body error", "a new Error"],
+    ["a Proxy of an Error whose write throws", plain(() => proxiedError({
+      set() {
+        throw new TypeError("write refused");
+      },
+    })), "proxied body error", "a new Error"],
+    ["a Proxy of an Error whose own-property inspection throws", plain(() => proxiedError({
+      getOwnPropertyDescriptor() {
+        throw new TypeError("inspection refused");
+      },
+    })), "proxied body error", "either"],
+    ["a Proxy of an Error whose read-back of the written message throws", plain(() => {
+      let reads = 0;
+      return proxiedError({
+        getOwnPropertyDescriptor(target, key) {
+          if (key === "message" && ++reads > 1) throw new TypeError("read-back refused");
+          return Reflect.getOwnPropertyDescriptor(target, key);
+        },
+      });
+    }), "proxied body error", "either"],
+    ["an Error whose getter changes on every read and whose setter throws", () => counted((n) => (n === 1 ? "first read" : "a later read"), () => {
+      throw new TypeError("write refused");
+    }), "first read", "a new Error"],
+    ["an Error whose message is an object that cannot be converted", plain(() => errorWithMessage({ value: Object.create(null), writable: true })), "[object Error]", "a new Error"],
+  ];
+  return cases.map(([label, make, body, carrier]) => [`a body that rejects with ${label}, a cleanup that fails`, async (check) => {
+    const { reason, calls } = make();
+    const lease = leaseDouble();
+    const ended = await settle(lease.withSlots(2, async (busy, free) => {
+      busy.ports.push(9001);
+      free.ports.push(9002);
+      throw reason;
+    }));
+    const accessorCalls = calls && { ...calls };
+    check([...lease.held].join() === "0", `the busy lease must stay held and the free one be handed back - held: ${[...lease.held].join(", ")}`);
+    check(!ended.fulfilled, "the block must reject");
+    if (ended.fulfilled) return;
+    const got = ended.reason;
+    check(isRealError(got), "the block must reject with an Error");
+    check(messageOf(got) === `${body}${BUSY_SUFFIX}`, `the body's text first, the whole cleanup diagnostic after it - got ${JSON.stringify(messageOf(got))}`);
+    const same = Object.is(got, reason);
+    if (carrier === "the reason") check(same, "an ordinary Error with a writable message carries the report itself");
+    if (carrier === "a new Error") check(!same, "a new Error must carry the report");
+    if (!same) check(ownCauseIs(got, reason), "the new Error's own cause must be the body's reason itself");
+    if (accessorCalls) {
+      check(accessorCalls.get === 1, `the message is read once - its getter ran ${accessorCalls.get} times`);
+      check(accessorCalls.set === 0, `no accessor runs to learn whether the message can be extended - its setter ran ${accessorCalls.set} times`);
+    }
+  }]);
+}
+
+slotGuard("the combined report is one safe text for any body reason: the body's text first, the whole cleanup after it, carried by an Error", { timeout: 60000 }, async () => {
+  await slotRows("combined report", combinedRows());
+});
+
+function cleanupRows() {
+  const free = { free: true };
+  const freeUnnamed = { free: true, unnamed: true };
+  const rejects = (make) => ({ make });
+  const cases = [
+    ["a body that rejects with an Error; two cleanups fail with Errors around a free one", () => new Error("the round failed"), [
+      rejects(() => new Error("cleanup of slot 0 failed")), free, rejects(() => new Error("cleanup of slot 2 failed")),
+    ], "the round failed\n(and at cleanup: cleanup of slot 0 failed; cleanup of slot 2 failed)", "0,2", "the reason"],
+    ["a body that rejects with undefined; cleanups reject with a revoked Proxy and an object whose conversion and tag throw", () => undefined, [
+      rejects(revokedProxy), free, rejects(noCoercion),
+    ], "undefined\n(and at cleanup: [unprintable rejection]; [unprintable rejection])", "0,2", "a new Error"],
+    ["a body that rejects with an Error; cleanups reject with undefined, no prototype, a symbol message, a Symbol, an unreadable message", () => new Error("the round failed"), [
+      rejects(() => undefined), rejects(() => Object.create(null)), rejects(symbolMessage), rejects(() => Symbol("cleanup symbol")), rejects(unreadableMessage), free,
+    ], "the round failed\n(and at cleanup: undefined; [object Object]; Symbol(original symbol message); Symbol(cleanup symbol); [object Error])", "0,1,2,3,4", "the reason"],
+    ["a body that returned; cleanups reject with a revoked Proxy and an Error with a symbol message", null, [
+      rejects(revokedProxy), rejects(symbolMessage), free,
+    ], "[unprintable rejection]; Symbol(original symbol message)", "0,1", "a new Error"],
+    ["a body that returned with a lease that named no port; a cleanup rejects with an object with no prototype", null, [
+      rejects(() => Object.create(null)), freeUnnamed,
+    ], "[object Object]; slot 1 was leased and no port was named for it", "0", "a new Error"],
+  ];
+  return cases.map(([label, makeReason, outcomes, text, held, carrier]) => [label, async (check) => {
+    const reason = makeReason ? makeReason() : null;
+    const lease = leaseDouble(async (seq, set) => {
+      if (outcomes[seq].free) {
+        set.delete(seq);
+        return;
+      }
+      throw outcomes[seq].make();
+    });
+    const ended = await settle(lease.withSlots(outcomes.length, async (...leases) => {
+      leases.forEach((one, i) => {
+        if (!outcomes[i].unnamed) one.ports.push(9100 + i);
+      });
+      if (makeReason) throw reason;
+    }));
+    check([...lease.held].join() === held, `every lease is settled: the failed ones stay held, the free ones are handed back - held: ${[...lease.held].join(", ")}`);
+    check(!ended.fulfilled, "the block must reject");
+    if (ended.fulfilled) return;
+    const got = ended.reason;
+    check(isRealError(got), "the block must reject with an Error");
+    check(messageOf(got) === text, `every cleanup's text in lease order - got ${JSON.stringify(messageOf(got))}`);
+    if (carrier === "the reason") check(Object.is(got, reason), "an ordinary Error with a writable message carries the report itself");
+    if (carrier === "a new Error") check(!Object.is(got, reason), "a new Error must carry the report");
+    if (makeReason && !Object.is(got, reason)) check(ownCauseIs(got, reason), "the new Error's own cause must be the body's reason itself");
+  }]);
+}
+
+slotGuard("the combined report converts every cleanup reason the same way, in lease order, after a body that failed or returned", { timeout: 60000 }, async () => {
+  await slotRows("cleanup reasons", cleanupRows());
+});
+
 // ------------------------------------------------------------------------------------------------ A.0 the CLI's own refusals
 
 test("usage refusals: no arguments, a pasted dpk key, an unreachable relay", { timeout: 30000 }, async () => {
