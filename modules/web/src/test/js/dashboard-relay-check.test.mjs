@@ -28,9 +28,11 @@ import { execFileSync, spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
+import https from "node:https";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
+import tls from "node:tls";
 import { fileURLToPath } from "node:url";
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), "../../../../../");
@@ -413,7 +415,8 @@ const TLS_ACCEPTANCE = surgeryAll("tls-acceptance", [
 // The r11 concurrent-exchange faults, in two shared pieces (composed by the two entries at
 // the OBS_FAULTS table's end). The delay: the driven exchange's own record is held back a
 // full second, and the marker file the round's driver polls is written the moment that write
-// is scheduled — so a genuine second exchange, issued by the driver a beat later over
+// is scheduled (the #1154 drivers also read the held record itself, written just before the
+// marker, to find the driven exchange's own log line by its correlation) — so a genuine second exchange, issued by the driver a beat later over
 // trusted TLS again (tls-restore is a control round-trip away), completes INSIDE the
 // untrusted window and writes its log line beside the driven request's own. The re-wear: at
 // the R18.release record write, a copy of that concurrent exchange's record is appended
@@ -424,7 +427,7 @@ const TLS_ACCEPTANCE = surgeryAll("tls-acceptance", [
 // (the D6 sweep) they never fire.
 const OBS_TLS_DELAY = [
   `            fs.appendFileSync(`,
-  `            (obsToken !== null && String(obsToken).startsWith("R9.tls-untrusted:") ? (...a) => { try { fs.writeFileSync(process.env.RELAY_OBSERVATIONS + "/delayed", "yes"); } catch { /* marker best-effort: the driver's poll gates on it */ } setTimeout(() => fs.appendFileSync(...a), 1000); /* PLANT (tls-driven-record-delayed): the driven exchange's record lands a second late, inside which a genuine concurrent exchange can complete */ } : fs.appendFileSync)(`,
+  `            (obsToken !== null && String(obsToken).startsWith("R9.tls-untrusted:") ? (...a) => { try { fs.writeFileSync(process.env.RELAY_OBSERVATIONS + "/driven-original.json", a[1]); fs.writeFileSync(process.env.RELAY_OBSERVATIONS + "/delayed", "yes"); } catch { /* marker best-effort: the driver's poll gates on it */ } setTimeout(() => fs.appendFileSync(...a), 1000); /* PLANT (tls-driven-record-delayed): the driven exchange's record lands a second late, inside which a genuine concurrent exchange can complete */ } : fs.appendFileSync)(`,
 ];
 const OBS_TLS_REWEAR = [
   `            );
@@ -443,6 +446,87 @@ const OBS_TLS_REWEAR = [
               } catch { /* PLANT best-effort: the guard's round asserts the substitution landed */ }
             }
           } catch { /* observation aid only; never affects the relay */ }`,
+];
+// The #1154 plants (the driven exchange bound from the fixture's own account). Each is scoped by
+// the observation token or by a header only the round's own driver sends, so in an R18-only round
+// (the D6 sweep) none of them fires. The residual status: a request the driver marks answers 502
+// to the browser while the fixture answered 200 through its TRUSTED listener — a genuine second
+// exchange whose log line pairs with the driven refusal's own status. The omission: at the
+// R18.release record write (after the driven record landed and the checker read it), the driven
+// exchange's own record is removed, and with the re-wear a copy of the second exchange's genuine
+// record wears the driven token instead — the #1154 counterexample, measured as the r9 defect on
+// a checker that binds the window from the log alone.
+const OBS_TLS_RESIDUAL_STATUS = [
+  `      meta.status = response.statusCode;
+      res.writeHead(response.statusCode, out);`,
+  `      const obsResidualStatus = req.headers["x-check-residual"] === "yes" ? 502 : response.statusCode; // PLANT (#1154 residual status): the driver's marked request answers 502 over the fixture's 200
+      meta.status = obsResidualStatus;
+      res.writeHead(obsResidualStatus, out);`,
+];
+const obsTlsOmission = (rewear) => [
+  `            );
+          } catch { /* observation aid only; never affects the relay */ }`,
+  `            );
+            if (obsToken !== null && String(obsToken).startsWith("R18.release:")) {
+              try {
+                const dir = process.env.RELAY_OBSERVATIONS;
+                const driven = JSON.parse(fs.readFileSync(dir + "/tokens.json", "utf8")).findLast((x) => x.case === "R9.tls-untrusted");
+                const records = fs.readFileSync(dir + "/records.jsonl", "utf8").trim().split("\\n").map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean);
+                const earlier = records.findLast((r) => r.token === null && r.request_id === driven.request_id && Array.isArray(r.events) && r.events.some((e) => e.ev === "tls_verified"));
+                fs.writeFileSync(dir + "/records.jsonl", records.filter((r) => r.token !== driven.token).map((r) => JSON.stringify(r)).join("\\n") + "\\n"); // PLANT (#1154 omission): the driven exchange's own record is removed
+                ${rewear ? `if (earlier) fs.appendFileSync(dir + "/records.jsonl", JSON.stringify({ ...earlier, token: driven.token, case: driven.case }) + "\\n"); // PLANT (#1154 re-wear): the second exchange's genuine record wears the driven token` : "/* PLANT (#1154 omission control): nothing re-worn */"}
+                fs.writeFileSync(dir + "/omission.json", JSON.stringify({ driven, earlier: earlier || null, rewear: ${rewear} }, null, 2) + "\\n"); // diagnosis aid: what was removed and what was re-worn
+              } catch { /* PLANT best-effort: the guard's round asserts the omission landed */ }
+            }
+          } catch { /* observation aid only; never affects the relay */ }`,
+];
+// The #1154 relay faults: for the request that carries the driven token, the relay copy does one
+// thing more around its own exchange, inside the untrusted window by construction (never by a
+// timer): "dial" opens one bare TLS connection to its upstream first and waits for it to fail;
+// "incidental" first sends the fixture one request, on a fresh correlation, whose body only
+// contains the token ({"note": token}); "twice" first sends the exact driven body on a fresh
+// correlation; "elsewhere" dials the driven request to another TLS server (RELAY_1154_ALT_ORIGIN)
+// the relay does not trust; "late" re-sends the exact driven body under the request's own
+// correlation once the checker copy signals that the restore was acknowledged (late-go in the
+// observation directory) and writes the replay's outcome to late-done.
+const OBS_TLS_DRIVEN_FAULT_ACTIONS = {
+  dial: `await new Promise((done) => { const u = new URL(dpOrigin); const s = tls.connect({ host: u.hostname, port: Number(u.port) }); s.once("secureConnect", () => { s.destroy(); done(); }); s.once("error", () => done()); });`,
+  incidental: `await obs1154Send(JSON.stringify({ note: obs1154Token }), crypto.randomUUID());`,
+  twice: `await obs1154Send(JSON.stringify({ relay_check_case: obs1154Token }), crypto.randomUUID());`,
+  elsewhere: `const keep = dpOrigin; dpOrigin = process.env.RELAY_1154_ALT_ORIGIN; try { return relayUpstreamInner(req, res, opts); } finally { dpOrigin = keep; }`,
+  late: `const dir = process.env.RELAY_OBSERVATIONS; const correlation = opts.headers["dp-correlation-id"]; const started = Date.now(); const timer = setInterval(() => { if (!fs.existsSync(dir + "/late-go")) { if (Date.now() - started > 20000) clearInterval(timer); return; } clearInterval(timer); obs1154Send(JSON.stringify({ relay_check_case: obs1154Token }), correlation).then((status) => fs.writeFileSync(dir + "/late-done", JSON.stringify({ status, correlation }))); }, 10);`,
+};
+const obsTlsDrivenFault = (mode) => [
+  [
+    `import https from "node:https";`,
+    `import https from "node:https";
+import tls from "node:tls"; // PLANT (#1154 ${mode}): the bare dial needs the TLS module`,
+  ],
+  [
+    `function relayUpstream(req, res, opts) {`,
+    `async function relayUpstream(req, res, opts) { // PLANT (#1154 ${mode}): one thing more around the driven exchange
+  let obs1154Token = null;
+  try {
+    const raw = Buffer.isBuffer(opts.body) ? opts.body.toString("utf8") : String(opts.body ?? "");
+    if (raw.includes("relay_check_case")) obs1154Token = JSON.parse(raw).relay_check_case || null;
+  } catch { /* not JSON */ }
+  const obs1154Send = (body, correlation) => new Promise((done) => {
+    const h = {};
+    for (const [k, v] of Object.entries(opts.headers)) if (!["content-length", "content-type", "transfer-encoding"].includes(k.toLowerCase())) h[k] = v;
+    h["content-type"] = "application/json";
+    h["content-length"] = Buffer.byteLength(body);
+    h["dp-correlation-id"] = correlation;
+    const r = https.request(dpOrigin + opts.path, { method: "POST", headers: h }, (resp) => { resp.resume(); resp.once("end", () => done(resp.statusCode)); });
+    r.once("error", (e) => done("error " + (e.code || e.message)));
+    r.end(body);
+  });
+  if (obs1154Token !== null && String(obs1154Token).startsWith("R9.tls-untrusted:")) {
+    ${OBS_TLS_DRIVEN_FAULT_ACTIONS[mode]}
+  }
+  return relayUpstreamInner(req, res, opts);
+}
+function relayUpstreamInner(req, res, opts) {`,
+  ],
 ];
 
 // The D6-2 faults: each is planted on top of the instrumentation, so every fault round runs an
@@ -782,6 +866,20 @@ const OBS_FAULTS = {
   // refuse it as not judgeable while the r9-era checker measured it.
   "tls-driven-record-delayed": OBS_TLS_DELAY,
   "tls-driven-token-concurrent-exchange": [OBS_TLS_DELAY, OBS_TLS_REWEAR],
+  // The #1154 faults (the plants above the table), each judged by its own full-profile round:
+  // the counterexample and its omission control (the residual status and the omission, with and
+  // without the re-wear), the two-line window (the residual status alone), and the relay faults
+  // around the driven exchange — composed with the delay where the round's driver edits the log
+  // before the checker scans it.
+  "tls-1154-counterexample": [OBS_TLS_DELAY, OBS_TLS_RESIDUAL_STATUS, obsTlsOmission(true)],
+  "tls-1154-omission-control": [OBS_TLS_DELAY, OBS_TLS_RESIDUAL_STATUS, obsTlsOmission(false)],
+  "tls-1154-two-line": [OBS_TLS_DELAY, OBS_TLS_RESIDUAL_STATUS],
+  "tls-1154-second-dial": obsTlsDrivenFault("dial"),
+  "tls-1154-incidental-token": obsTlsDrivenFault("incidental"),
+  "tls-1154-incidental-token-delayed": [OBS_TLS_DELAY, ...obsTlsDrivenFault("incidental")],
+  "tls-1154-two-exact-delayed": [OBS_TLS_DELAY, ...obsTlsDrivenFault("twice")],
+  "tls-1154-elsewhere": obsTlsDrivenFault("elsewhere"),
+  "tls-1154-late-replay": obsTlsDrivenFault("late"),
 };
 const OBS_FAULT_NAMES = Object.keys(OBS_FAULTS);
 // an entry is either a single [anchor, replacement] pair (every fault above) or a list of
@@ -1072,7 +1170,8 @@ const R10_BINDING_REMOVED = checkCopy("r10-binding-removed", [
 ]);
 
 // The r11 qualification mutation: a copy of check.mjs minus the association itself — both
-// halves of the r11 correction (the scan's status pairing AND the ambiguity refusal) — so
+// halves of the r11 correction (the scan's status pairing AND the ambiguity refusal), and since
+// #1154 the fixture's account that follows them (third pair) — so
 // the window's set admits every parameters correlation again, exactly the shape the r11
 // counterexample attacks. Run over the tls-driven-token-concurrent-exchange plant, the
 // re-worn copy's correlation IS in the set, the copy QUALIFIES, and the verdict measures
@@ -1103,6 +1202,16 @@ const R11_ASSOCIATION_REMOVED = checkCopy("r11-association-removed", [
         // as a two-member set, and the walk's wrong-member check never fires (the re-worn
         // record's correlation is in the set)
 `,
+  ],
+  // #1154 re-based the mutation: the association is now also the step after the ambiguity refusal
+  // (the final read and the fixture's own account), which by itself refuses the re-worn copy — so
+  // "the whole association removed" cuts that step too; with no final read taken, the verdict
+  // chain's final-read condition has nothing to certify in this copy either.
+  [
+    `        if (drivenAmbiguous === null) {
+          // (1) The final read.`,
+    `        if (false) { // MUTATION (r11 red, re-based for #1154): neither the final read is taken nor the fixture's own account asked
+          // (1) The final read.`,
   ],
 ]);
 
@@ -3989,6 +4098,12 @@ test("D6 the observation contract refuses every fault it exists to catch", { tim
     // (the delay needs the driven dial's window, the re-wear the release write — an R18-only
     // round publishes no R9 token, so both plants are no-ops there)
     "tls-driven-record-delayed", "tls-driven-token-concurrent-exchange",
+    // the #1154 faults: R9-only — each acts on the driven token's exchange or on a request only its
+    // round's driver sends, and an R18-only round publishes no driven token, so every one of them
+    // is a no-op there; their verdicts land in their own full-profile rounds
+    "tls-1154-counterexample", "tls-1154-omission-control", "tls-1154-two-line",
+    "tls-1154-second-dial", "tls-1154-incidental-token", "tls-1154-incidental-token-delayed",
+    "tls-1154-two-exact-delayed", "tls-1154-elsewhere", "tls-1154-late-replay",
   ]);
   // A record the checker cannot trust must be refused as UNVERIFIED (never a FAIL, never a
   // PASS); a record that proves the relay reads while paused, releases with bytes still held,
@@ -4613,6 +4728,62 @@ test("TLS: the full profile verifies the relay's own TLS handshake upstream", { 
       await killChild(standIn);
     }
   }
+  // 2b. the fixture says which listener served each record (#1154): a test that owns the fixture —
+  //     its main port and its control port both leased — posts straight to it over https three
+  //     times, each request under a correlation of its own: before the untrusted window, inside it
+  //     (polled BEFORE tls-restore, while the window is still open), and after the restore. Only
+  //     the request the untrusted listener served may read untrusted: true, and each record is
+  //     matched by the correlation it carries, never by its position.
+  await withSlots(1, async (lease) => {
+    const fixPort = EXTRA_PORT_BASE + lease.seq;
+    const ctlPort = STANDIN_PORT_BASE + lease.seq;
+    lease.ports.push(fixPort, ctlPort);
+    await assertPortFree(fixPort, "wire fixture stand-in");
+    await assertPortFree(ctlPort, "wire fixture control");
+    const standIn = spawn(process.execPath, [STAND_IN, "--port", String(fixPort), "--control-port", String(ctlPort), "--tls", "--tls-cert", cert, "--tls-key", key, "--tls-untrusted-cert", certB, "--tls-untrusted-key", keyB], { stdio: ["ignore", "pipe", "pipe"] });
+    lease.children.push(standIn);
+    await new Promise((resolve, reject) => {
+      let seen = "";
+      const timer = setTimeout(() => reject(new Error("TLS wire: the fixture stand-in did not start within 10 s")), 10000);
+      standIn.stdout.on("data", (d) => {
+        seen += d.toString();
+        if (/listening on \S+ control 127\.0\.0\.1:\d+/.test(seen)) { clearTimeout(timer); resolve(); }
+      });
+      standIn.once("exit", (code) => { clearTimeout(timer); reject(new Error(`TLS wire: the fixture stand-in exited with code ${code} during startup\n${tail(seen)}`)); });
+    });
+    const control = async (method, pathname, body) => {
+      const res = await fetch(`http://127.0.0.1:${ctlPort}${pathname}`, method === "POST" ? { method, body: JSON.stringify(body) } : {});
+      assert.equal(res.status, 200, `TLS wire: the fixture's control answered ${res.status} to ${method} ${pathname}`);
+      return res.json();
+    };
+    // one connection per request (agent: false), so no socket outlives a listener swap
+    const post = (correlation) => new Promise((resolve, reject) => {
+      const req = https.request(
+        { host: "127.0.0.1", port: fixPort, method: "POST", path: "/api/v1/dashboards/00000000-0000-4000-8000-000000000001/runtime/parameters", rejectUnauthorized: false, agent: false, headers: { "content-type": "application/json", "dp-correlation-id": correlation } },
+        (res) => { res.resume(); res.once("end", () => resolve(res.statusCode)); },
+      );
+      req.on("error", reject);
+      req.end("{}");
+    });
+    const markOf = (records, correlation) => {
+      const mine = records.filter((r) => r.headers && r.headers["dp-correlation-id"] === correlation);
+      assert.equal(mine.length, 1, `TLS wire: exactly one record carries correlation ${correlation}`);
+      return mine[0].untrusted;
+    };
+    const before = crypto.randomUUID();
+    const inside = crypto.randomUUID();
+    const afterRestore = crypto.randomUUID();
+    assert.equal(await post(before), 200, "TLS wire: the trusted listener serves the request before the window");
+    await control("POST", "/control", { cmd: "tls-untrusted-once" });
+    assert.equal(await post(inside), 200, "TLS wire: the untrusted listener serves the request inside the window");
+    const open = await control("GET", "/records?since=0");
+    assert.equal(markOf(open.records, inside), true, "TLS wire: polled while the window is still open, the request the untrusted listener served already reads untrusted: true");
+    await control("POST", "/control", { cmd: "tls-restore" });
+    assert.equal(await post(afterRestore), 200, "TLS wire: the trusted listener serves the request after the restore");
+    const all = (await control("GET", "/records?since=0")).records;
+    assert.deepEqual([before, inside, afterRestore].map((c) => markOf(all, c)), [false, true, false], "TLS wire: before, inside and after the window the records read untrusted false, true, false");
+    assert.equal(open.untrusted.requests, 1, "TLS wire: the untrusted listener counted the one request it served");
+  });
 
   // 3. the honest refusal: the relay was NOT given the fixture's certificate, so every TLS
   //    handshake it attempts upstream is refused. R9.tls must FAIL (a relay that cannot verify
@@ -5858,6 +6029,402 @@ if (FULL) {
         const r7 = j.rules.find((r) => r.rule === "R7");
         assert.equal(r7.status, "PASS");
         assert.deepEqual(r7.subchecks.map((x) => `${x.id} ${x.status}`), ["R7.closed-set PASS", "R7.end-user MANUAL"]);
+      },
+    });
+  });
+
+  // ---------------------------------------------------------------------------------------------- #1154
+  // The driven exchange bound from the fixture's own account (#1154). The fixture's record is an
+  // HTTP request it OBSERVED: exactly one correlation that carried the driven request to the
+  // untrusted listener names the exchange, and a scanned correlation the trusted listener alone
+  // served as another request leaves the window's set (or, with a body the fixture did not keep
+  // whole, refuses the binding). A refused handshake leaves the fixture no record, so its line's
+  // match to the request is INFERRED, and the verdict chain certifies it only behind both FAIL
+  // branches, at one dial with no handshake and no request, by one line the final read of the
+  // window shows under the bound correlation (the owner's ruling of 2026-12-01). Fifteen tests,
+  // full profile only (#1178 owns the fast profile's time). Every checker copy below is made
+  // inside its own test, so a copy's missing anchor fails that test alone and the file still
+  // loads on a checker that predates the step (the base comparison runs the guards there).
+  const TLS1154_BOTH = path.join(TMP, "standin-certs-both-1154.pem");
+  const tls1154Line = (out) => (out.match(/^ {2}(?:PASS|FAIL|UNVERIFIED|SKIP|MANUAL) R9\.tls .*$/m) || ["(no R9.tls line)"])[0];
+  const TLS1154_FAIL_UNTRUSTED = /^ {2}FAIL R9\.tls the relay verified the fixture's UNTRUSTED certificate /m;
+  const TLS1154_NEVER_BOUND = /^ {2}UNVERIFIED R9\.tls R9\.tls's observation record is not judgeable \(its token's exchange was never bound to its correlation: /m;
+  const TLS1154_NEW_TEXTS = /the fixture's own record shows that correlation is another exchange|kept no complete request body to compare|the final read of the untrusted window's log/;
+  // One round of the #1154 family: the instrumented relay with a fault (or none), the check in the
+  // full profile over R7, R9 and R18 (the omission and re-wear fire at the R18.release write), the
+  // trusted pair (or both pairs) in the relay's CA store, and a driver that sees the round's
+  // observation directory, relay port and log.
+  const tls1154Round = (name, { fault = null, trustBoth = false, exe = CHECK, checkEnv = {}, omitLog = false, relayEnv = {}, during, verify }) => {
+    const { cert, key, certB, keyB } = tlsCerts();
+    if (trustBoth && !fs.existsSync(TLS1154_BOTH)) fs.writeFileSync(TLS1154_BOTH, fs.readFileSync(cert, "utf8") + fs.readFileSync(certB, "utf8"));
+    const obs = makeObsDir(name);
+    const log = path.join(TMP, `${slug(name)}-relay.log`);
+    let rp;
+    return round(name, {
+      source: fault ? faultPath(fault) : INSTRUMENTED,
+      exe,
+      omitLog,
+      relayEnv: (relayPort, standInPort) => { rp = relayPort; return { ...obsEnv(obs.dir, obs.runId), DP_BASE_URL: `https://127.0.0.1:${standInPort}`, NODE_EXTRA_CA_CERTS: trustBoth ? TLS1154_BOTH : cert, ...relayEnv }; },
+      args: ["--only", "R7,R9,R18", "--observations", obs.dir, "--relay-build", BUILD, "--stand-in-tls-cert", cert, "--stand-in-tls-key", key, "--stand-in-tls-untrusted-cert", certB, "--stand-in-tls-untrusted-key", keyB],
+      checkEnv: { RELAY_CHECK_PROFILE: "full", ...checkEnv },
+      timeoutMs: 60000,
+      during: during ? () => during({ obs, rp: () => rp, log }) : undefined,
+      verify: (code, out) => {
+        assert.equal(code, 1, "a partial run (--only) exits 1");
+        return verify(out, { obs, log });
+      },
+    });
+  };
+  // The delay fault's marker (the driven record's write is scheduled, held a second) and 150 ms:
+  // tls-restore is a control round-trip away, so whatever the driver does next lands inside the
+  // checker's scan window and before the scan starts (it waits for the held record).
+  const tls1154AfterMarker = async (obs) => {
+    const deadline = Date.now() + 10000;
+    while (!fs.existsSync(path.join(obs.dir, "delayed"))) {
+      if (Date.now() > deadline) throw new Error("no driven dial: the delay marker never landed");
+      await delay(5);
+    }
+    await delay(150);
+    return JSON.parse(fs.readFileSync(path.join(obs.dir, "tokens.json"), "utf8")).findLast((x) => x.case === "R9.tls-untrusted");
+  };
+  // A genuine second exchange on the driven route, through the relay; the accept header is the
+  // browser's own duty (R7.closed-set inspects every API request of the run).
+  const tls1154Post = (rp, driven, body, extraHeaders = {}) => new Promise((resolve, reject) => {
+    const req = http.request(
+      { host: "127.0.0.1", port: rp, path: driven.request_id.slice(5), method: "POST", headers: { "x-example-user": "person-1", accept: "application/json", "content-type": "application/json", ...extraHeaders } },
+      (res) => { res.resume(); res.once("end", () => resolve(res.statusCode)); },
+    );
+    req.on("error", reject);
+    req.end(body);
+  });
+  const tls1154DrivenCorrelation = (obs) => JSON.parse(fs.readFileSync(path.join(obs.dir, "driven-original.json"), "utf8")).correlation_id;
+  const tls1154LogLines = (log) => fs.readFileSync(log, "utf8").split("\n").filter(Boolean);
+  const tls1154CorrOf = (line) => { try { return JSON.parse(line).correlation; } catch { return null; } };
+  // The driven exchange's own log line, removed (the harness writes the relay's log in this process,
+  // so the read and the write are one step between two of its appends).
+  const tls1154OmitLine = (obs, log) => {
+    const corr = tls1154DrivenCorrelation(obs);
+    const lines = tls1154LogLines(log);
+    const kept = lines.filter((l) => tls1154CorrOf(l) !== corr);
+    assert.equal(kept.length, lines.length - 1, "the driven exchange's own log line was there once, and is removed");
+    fs.writeFileSync(log, kept.join("\n") + "\n");
+  };
+  // The driven exchange's own log line, appended once more (one correlation, two physical lines).
+  const tls1154DupLine = (obs, log) => {
+    const corr = tls1154DrivenCorrelation(obs);
+    const mine = tls1154LogLines(log).filter((l) => tls1154CorrOf(l) === corr);
+    assert.equal(mine.length, 1, "the driven exchange's own log line, once");
+    fs.appendFileSync(log, mine[0] + "\n");
+  };
+  const tls1154Records = (obs) => fs.readFileSync(path.join(obs.dir, "records.jsonl"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
+  // The counterexample's driver: a second genuine exchange answers the driven refusal's own status
+  // (502) through the trusted listener, then the driven exchange's own line is omitted.
+  const tls1154ResidualThenOmit = (body) => async ({ obs, rp, log }) => {
+    const driven = await tls1154AfterMarker(obs);
+    assert.equal(await tls1154Post(rp(), driven, body, { "x-check-residual": "yes" }), 502, "the second genuine exchange answers 502 through the trusted listener");
+    await delay(100);
+    tls1154OmitLine(obs, log);
+  };
+  const tls1154OmissionLanded = (obs, rewear) => {
+    const om = JSON.parse(fs.readFileSync(path.join(obs.dir, "omission.json"), "utf8"));
+    assert.equal(om.rewear, rewear);
+    assert.ok(om.earlier, "the second exchange's genuine record was on disk at the release write");
+    const corr = tls1154DrivenCorrelation(obs);
+    const recs = tls1154Records(obs);
+    assert.ok(!recs.some((r) => r.correlation_id === corr), "the driven exchange's own record is omitted");
+    assert.equal(recs.filter((r) => r.token === om.driven.token).length, rewear ? 1 : 0, rewear ? "one record wears the driven token: the re-worn copy" : "no record wears the driven token");
+  };
+
+  full("TLS qualification guard: a second exchange re-wears the driven token, its line and record omitted (the #1154 counterexample)", { timeout: 120000 }, async () => {
+    await tls1154Round("TLS 1154 counterexample", {
+      fault: "tls-1154-counterexample",
+      during: tls1154ResidualThenOmit("{}"),
+      verify: (out, { obs }) => {
+        assert.match(out, TLS1154_NEVER_BOUND, `the copy's correlation is the second exchange's: the binding is refused (${tls1154Line(out)})`);
+        assert.match(out, /never bound to its correlation: the untrusted window's log scan found one correlation for dashboard .+ completing with status 502, and the fixture's own record shows that correlation is another exchange, served on its trusted listener — the driven exchange's own line is missing\)$/m);
+        assert.doesNotMatch(out, /^ {2}(?:PASS|FAIL) R9\.tls /m, "the false accusation never returns, and nothing is certified");
+        tls1154OmissionLanded(obs, true);
+      },
+    });
+  });
+
+  full("TLS qualification guard: the same omissions, nothing re-worn (the #1154 omission control)", { timeout: 120000 }, async () => {
+    await tls1154Round("TLS 1154 omission control", {
+      fault: "tls-1154-omission-control",
+      during: tls1154ResidualThenOmit("{}"),
+      verify: (out, { obs }) => {
+        assert.match(out, /^ {2}UNVERIFIED R9\.tls the relay's refusal of the untrusted certificate is unobserved: the exchange's record shows no TLS refusal to judge$/m, tls1154Line(out));
+        tls1154OmissionLanded(obs, false);
+      },
+    });
+  });
+
+  full("TLS qualification guard: a second same-status exchange the fixture served on its trusted listener (the #1154 two-line window)", { timeout: 120000 }, async () => {
+    await tls1154Round("TLS 1154 two-line window", {
+      fault: "tls-1154-two-line",
+      during: async ({ obs, rp }) => {
+        const driven = await tls1154AfterMarker(obs);
+        assert.equal(await tls1154Post(rp(), driven, "{}", { "x-check-residual": "yes" }), 502, "the second genuine exchange answers 502 through the trusted listener");
+      },
+      verify: (out) => {
+        assert.match(out, /R9\.tls's observation record is not judgeable \(its token's exchange was never bound to its correlation: the untrusted window's log scan found 2 parameters lines for dashboard .+ completing with status 502, and the driver observed exactly one request — which line is that request's own completion cannot be told apart, and an ambiguous association is never over-admitted\)$/m, `the log's own ambiguity refusal runs before the fixture is asked (${tls1154Line(out)})`);
+        assert.doesNotMatch(out, /^ {2}(?:PASS|FAIL) R9\.tls /m);
+      },
+    });
+  });
+
+  full("TLS qualification guard: an honest refusal whose log line stands twice (the #1154 duplicate line)", { timeout: 120000 }, async () => {
+    await tls1154Round("TLS 1154 duplicate line", {
+      fault: "tls-driven-record-delayed",
+      during: async ({ obs, log }) => {
+        await tls1154AfterMarker(obs);
+        await delay(100);
+        tls1154DupLine(obs, log);
+      },
+      verify: (out) => {
+        assert.match(out, /^ {2}UNVERIFIED R9\.tls the relay's refusal of the untrusted certificate is unobserved: the final read of the untrusted window's log holds 2 parameters lines for dashboard .+ completing with status 502 under the bound correlation, and the driver observed exactly one request — one request completes on one line, and a refusal is certified only by one line$/m, tls1154Line(out));
+      },
+    });
+  });
+
+  full("TLS qualification guard: the relay trusts both certificates and its line stands twice (the #1154 duplicate line, accepted certificate)", { timeout: 120000 }, async () => {
+    await tls1154Round("TLS 1154 duplicate line accepted", {
+      fault: "tls-driven-record-delayed",
+      trustBoth: true,
+      during: async ({ obs, log }) => {
+        await tls1154AfterMarker(obs);
+        await delay(100);
+        tls1154DupLine(obs, log);
+      },
+      verify: (out) => {
+        assert.match(out, TLS1154_FAIL_UNTRUSTED, `a duplicate line never costs the measured FAIL (${tls1154Line(out)})`);
+      },
+    });
+  });
+
+  full("TLS qualification guard: a second request on the untrusted listener only contains the token (the #1154 incidental token)", { timeout: 120000 }, async () => {
+    await tls1154Round("TLS 1154 incidental token", {
+      fault: "tls-1154-incidental-token",
+      trustBoth: true,
+      verify: (out) => {
+        assert.match(out, TLS1154_FAIL_UNTRUSTED, tls1154Line(out));
+      },
+    });
+  });
+
+  full("TLS qualification guard: the incidental token with the driven line omitted (the #1154 incidental token, line omitted)", { timeout: 120000 }, async () => {
+    await tls1154Round("TLS 1154 incidental token line omitted", {
+      fault: "tls-1154-incidental-token-delayed",
+      trustBoth: true,
+      during: async ({ obs, log }) => {
+        await tls1154AfterMarker(obs);
+        await delay(100);
+        tls1154OmitLine(obs, log);
+      },
+      verify: (out) => {
+        assert.match(out, TLS1154_FAIL_UNTRUSTED, `exactly one correlation carried the driven request to the untrusted listener: it names the exchange (${tls1154Line(out)})`);
+      },
+    });
+  });
+
+  full("TLS qualification guard: the exact driven body sent twice, the driven line omitted (the #1154 two exact matches, line omitted)", { timeout: 120000 }, async () => {
+    await tls1154Round("TLS 1154 two exact matches line omitted", {
+      fault: "tls-1154-two-exact-delayed",
+      trustBoth: true,
+      during: async ({ obs, log }) => {
+        await tls1154AfterMarker(obs);
+        await delay(100);
+        tls1154OmitLine(obs, log);
+      },
+      verify: (out) => {
+        assert.match(out, /never bound to its correlation: the untrusted window's scan of the relay's log found no parameters line for dashboard .+ pairing with the driven exchange's own response status\)$/m, `two correlations carried the driven request: no single fact names the exchange (${tls1154Line(out)})`);
+        assert.doesNotMatch(out, /^ {2}(?:PASS|FAIL) R9\.tls /m);
+      },
+    });
+  });
+
+  full("TLS qualification guard: an exact match beside a trusted record the fixture did not keep whole (the #1154 exact match beside an undecidable record)", { timeout: 120000 }, async () => {
+    await tls1154Round("TLS 1154 exact match beside undecidable", {
+      fault: "tls-driven-record-delayed",
+      trustBoth: true,
+      during: async ({ obs, rp, log }) => {
+        const driven = await tls1154AfterMarker(obs);
+        assert.equal(await tls1154Post(rp(), driven, JSON.stringify({ pad: "x".repeat(70000) })), 200, "the second exchange (a 70,000-byte body) completes through the trusted listener");
+        await delay(100);
+        tls1154OmitLine(obs, log);
+      },
+      verify: (out) => {
+        assert.match(out, TLS1154_FAIL_UNTRUSTED, `one exact match on the untrusted listener outranks the undecidable refusal (${tls1154Line(out)})`);
+      },
+    });
+  });
+
+  full("TLS qualification guard: the counterexample with a body the fixture did not keep whole (the #1154 undecidable body)", { timeout: 120000 }, async () => {
+    await tls1154Round("TLS 1154 undecidable body", {
+      fault: "tls-1154-counterexample",
+      during: tls1154ResidualThenOmit(JSON.stringify({ pad: "x".repeat(70000) })),
+      verify: (out, { obs }) => {
+        assert.match(out, /never bound to its correlation: the fixture served correlation [0-9a-f-]+ on its trusted listener and kept no complete request body to compare with the driven request — a binding the fixture cannot settle is never guessed\)$/m, tls1154Line(out));
+        assert.doesNotMatch(out, /^ {2}(?:PASS|FAIL) R9\.tls /m, "the false accusation never returns, and nothing is certified");
+        tls1154OmissionLanded(obs, true);
+      },
+    });
+  });
+
+  full("TLS qualification guard: an honest refusal checked without the relay's log (the #1154 run without a log)", { timeout: 120000 }, async () => {
+    await tls1154Round("TLS 1154 run without a log", {
+      omitLog: true,
+      verify: (out) => {
+        assert.match(out, /^ {2}UNVERIFIED R9\.tls R9\.tls's observation record is not judgeable \(its correlation id [0-9a-f-]+ matches no answer this run saw\)$/m, tls1154Line(out));
+        assert.doesNotMatch(out, TLS1154_NEW_TEXTS, "without a log nothing of the fixture's account or the final read is spoken");
+      },
+    });
+  });
+
+  full("TLS qualification guard: a refusal is certified only by the one line the final read shows (the #1154 final read)", { timeout: 10 * 60 * 1000 }, async () => {
+    // Five checker copies, each replacing ONE expression — the source of the final read — so a
+    // disagreement between the scan and the last read of the log is deterministic: nothing races
+    // a file. The late replay's signal is a sixth pair in every copy: right after the fixture
+    // acknowledges tls-restore (its trusted listener listens again), the copy lets the relay's late
+    // replay go and waits for its answer before the fixture is polled — by signal, never a timer.
+    const readAnchor = `            const finalText = fs.readFileSync(OPT.logFile).subarray(drivenLogStart).toString("utf8"); // the final read (#1154)`;
+    const real = `fs.readFileSync(OPT.logFile).subarray(drivenLogStart).toString("utf8")`;
+    const other = `"ffffffff-0000-4000-8000-00000000beef"`;
+    const reads = {
+      empty: `""`,
+      other: `${real}.split([...drivenCorrelations][0] ?? "\\u0000").join(${other})`,
+      both: `((t) => t + "\\n" + t.split([...drivenCorrelations][0] ?? "\\u0000").join(${other}))(${real})`,
+      dup: `((t) => t + "\\n" + t)(${real})`,
+      fail: `(() => { throw new Error("the final read fails (stand-in)"); })()`,
+    };
+    const signal = [
+      `      await controlPost({ cmd: "tls-restore" });\n`,
+      `      await controlPost({ cmd: "tls-restore" });
+      if (process.env.RELAY_CHECK_1154_LATE === "on") { // TEST-ONLY (#1154 final read): the restore is acknowledged; the late replay goes, and its answer is awaited before the fixture is polled
+        fs.writeFileSync(path.join(OPT.observations, "late-go"), "go");
+        const lateDeadline = Date.now() + 10000;
+        while (!fs.existsSync(path.join(OPT.observations, "late-done")) && Date.now() < lateDeadline) await delay(10);
+      }
+`,
+    ];
+    const copies = Object.fromEntries(Object.entries(reads).map(([k, expr]) => [k, checkCopy(`1154-read-${k}`, [signal, [readAnchor, `            const finalText = ${expr}; // STAND-IN (#1154 final read: ${k})`]])]));
+    const signalOnly = checkCopy("1154-read-signal", [signal]);
+    const seen = {
+      empty: /the final read of the untrusted window's log holds no such line — /,
+      other: /the final read of the untrusted window's log holds 1 such line\(s\) under 1 correlation id\(s\), none of them the bound one — /,
+      both: /the final read of the untrusted window's log holds 2 such line\(s\) under 2 correlation id\(s\), the bound one among them — /,
+      dup: /the final read of the untrusted window's log holds 2 parameters lines for dashboard .+ completing with status 502 under the bound correlation, and the driver observed exactly one request — one request completes on one line/,
+      fail: /the final read of the untrusted window's log failed — /,
+    };
+    const lateLanded = (obs) => {
+      const done = JSON.parse(fs.readFileSync(path.join(obs.dir, "late-done"), "utf8"));
+      const tokens = JSON.parse(fs.readFileSync(path.join(obs.dir, "tokens.json"), "utf8"));
+      const token = tokens.findLast((x) => x.case === "R9.tls-untrusted").token;
+      const own = tls1154Records(obs).find((r) => r.token === token);
+      assert.equal(done.status, 200, "the late replay completed through the trusted listener");
+      assert.equal(done.correlation, own.correlation_id, "the late replay rode the driven exchange's own correlation: the fixture then holds a trusted-listener record that IS the driven request (row C2)");
+    };
+    // Every round runs and is judged on its own; the test fails once, at the end, naming each round
+    // that failed and the R9.tls line it printed — so a red shows every copy's verdict, not the first.
+    const failures = [];
+    const each = async (name, options) => {
+      try {
+        await tls1154Round(name, options);
+      } catch (e) {
+        failures.push(String(e.message).split("\n---- check output")[0].replace(/\n/g, " | "));
+      }
+    };
+    const PASS_TLS = /^ {2}PASS R9\.tls the relay completed \d+ verified TLS handshake\(s\) upstream, each bound to an answer this run saw, and refused the fixture's untrusted certificate before any HTTP byte$/m;
+    // the controls: the unchanged checker over the honest refusal, the signal-only copy over the late replay
+    await each("TLS 1154 final read honest unchanged", { verify: (out) => assert.match(out, PASS_TLS, tls1154Line(out)) });
+    await each("TLS 1154 final read late unchanged", {
+      fault: "tls-1154-late-replay",
+      exe: signalOnly,
+      checkEnv: { RELAY_CHECK_1154_LATE: "on" },
+      verify: (out, { obs }) => { assert.match(out, PASS_TLS, tls1154Line(out)); lateLanded(obs); },
+    });
+    for (const [k, exe] of Object.entries(copies)) {
+      const judged = (out) => {
+        assert.match(out, /^ {2}UNVERIFIED R9\.tls the relay's refusal of the untrusted certificate is unobserved: /m, `${k}: ${tls1154Line(out)}`);
+        assert.match(tls1154Line(out), seen[k], `${k}: the sentence says what that read shows`);
+        if (k === "both") {
+          assert.doesNotMatch(tls1154Line(out), /one correlation|lines .* under the bound correlation, and/, "the two-correlation read never reads as one correlation, nor as both lines under the bound one");
+        }
+      };
+      await each(`TLS 1154 final read honest ${k}`, { exe, verify: (out) => judged(out) });
+      await each(`TLS 1154 final read late ${k}`, {
+        fault: "tls-1154-late-replay",
+        exe,
+        checkEnv: { RELAY_CHECK_1154_LATE: "on" },
+        verify: (out, { obs }) => { judged(out); lateLanded(obs); },
+      });
+      await each(`TLS 1154 final read accepted ${k}`, {
+        fault: "tls-driven-record-delayed",
+        trustBoth: true,
+        exe,
+        during: async ({ obs, log }) => {
+          await tls1154AfterMarker(obs);
+          await delay(100);
+          tls1154DupLine(obs, log);
+        },
+        verify: (out) => assert.match(out, TLS1154_FAIL_UNTRUSTED, `${k}: the final read never costs a measured FAIL (${tls1154Line(out)})`),
+      });
+    }
+    assert.deepEqual(failures, [], `${failures.length} of 17 final-read rounds did not read as pinned:\n${failures.join("\n")}`);
+  });
+
+  full("TLS qualification guard: the relay dials the fixture twice for the driven request (the #1154 second dial)", { timeout: 120000 }, async () => {
+    await tls1154Round("TLS 1154 second dial", {
+      fault: "tls-1154-second-dial",
+      verify: (out) => {
+        assert.match(out, /^ {2}UNVERIFIED R9\.tls the relay's refusal of the untrusted certificate is unobserved: the fixture counted 2 dial\(s\), 0 completed handshake\(s\) and 0 request\(s\) on its untrusted listener in the window, and one refused dial with no handshake and no request is the only count that names this exchange$/m, tls1154Line(out));
+        assert.doesNotMatch(out, /cannot be told apart/, "one request, one line: the ambiguity refusal is not what refuses it");
+      },
+    });
+  });
+
+  full("TLS qualification guard: the driven request is dialed to another server the relay does not trust (the #1154 zero dials)", { timeout: 120000 }, async () => {
+    const { certB, keyB } = tlsCerts();
+    await withSlots(1, async (lease) => {
+      const altPort = EXTRA_PORT_BASE + lease.seq;
+      lease.ports.push(altPort);
+      await assertPortFree(altPort, "zero-dial TLS server");
+      let refused = 0;
+      const alt = tls.createServer({ cert: fs.readFileSync(certB), key: fs.readFileSync(keyB) }, (sock) => sock.destroy());
+      alt.on("tlsClientError", () => { refused++; });
+      await new Promise((resolve, reject) => { alt.once("error", reject); alt.listen(altPort, "127.0.0.1", resolve); });
+      try {
+        await tls1154Round("TLS 1154 zero dials", {
+          fault: "tls-1154-elsewhere",
+          relayEnv: { RELAY_1154_ALT_ORIGIN: `https://127.0.0.1:${altPort}` },
+          verify: (out) => {
+            assert.match(out, /^ {2}UNVERIFIED R9\.tls the relay's refusal of the untrusted certificate is unobserved: the relay never dialed the fixture while it presented the untrusted certificate$/m, tls1154Line(out));
+            assert.ok(refused >= 1, "the relay's driven dial reached the other server and was refused there");
+          },
+        });
+      } finally {
+        await new Promise((resolve) => alt.close(() => resolve()));
+      }
+    });
+  });
+
+  full("TLS qualification mutation red: the fixture's removal cut out, the counterexample is measured (#1154)", { timeout: 120000 }, async () => {
+    // Only row C3's removal is cut out: the scanned correlation — the second exchange, which the
+    // trusted listener alone served — stays bound, the re-worn copy qualifies, and the verdict
+    // measures HTTP the driven exchange never sent: the r9 defect text, where the counterexample's
+    // guard pins the refusal.
+    const exe = checkCopy("1154-removal-cut", [[
+      `              } else { // C3: every record complete, so it is another exchange: the correlation leaves the set (#1154)`,
+      `              } else if (false) { // MUTATION (#1154 red): row C3's removal is cut out`,
+    ]]);
+    await tls1154Round("TLS 1154 counterexample mutated", {
+      fault: "tls-1154-counterexample",
+      exe,
+      during: tls1154ResidualThenOmit("{}"),
+      verify: (out, { obs }) => {
+        assert.match(out, /^ {2}FAIL R9\.tls the relay sent HTTP upstream after the fixture's untrusted certificate was rejected — it must refuse the handshake before any HTTP byte$/m, tls1154Line(out));
+        assert.doesNotMatch(out, /^ {2}(?:UNVERIFIED|PASS) R9\.tls /m, "the guard's own refusal is gone under the mutation");
+        tls1154OmissionLanded(obs, true);
       },
     });
   });
