@@ -67,6 +67,35 @@ ok 'real pregate defers browser coverage and limits every Gradle invocation'
 ok 'every pregate Gradle invocation passes --build-cache (#480)'
 ok 'every pregate Gradle invocation passes -Pdp.test.heap=2g (#1058)'
 
+# Resource selection changes only the common Gradle argv; the launcher must forward
+# the base and mode exactly, and must leave slot ownership to the checkout.
+(
+  source "$ROOT/scripts/pregate-plan-lib.sh"
+  pgplan::resource_args serial 250000
+  [[ " ${PG_COMMON[*]} " == *' --no-parallel --max-workers=1 -Pdp.test.forks=1 -Pdp.test.forks.e2e=1 '* ]] || exit 1
+  for available in 114687 unreadable; do
+    pgplan::resource_args workstation "$available"
+    [[ " ${PG_COMMON[*]} " == *' --no-parallel --max-workers=1 -Pdp.test.forks=1 -Pdp.test.forks.e2e=1 '* ]] || exit 1
+  done
+  pgplan::resource_args workstation 114688
+  [[ " ${PG_COMMON[*]} " == *' --parallel --max-workers=12 -Pdp.test.forks=6 -Pdp.test.forks.e2e=2 '* ]] || exit 1
+  [[ " ${PG_COMMON[*]} " == *' -Pdp.test.heap=2g -PversionLifecycle.sequences=200 --build-cache '* ]] || exit 1
+  if pgplan::resource_args typo 250000 2>/dev/null; then exit 1; fi
+) || fail 'resource profile boundaries'
+cat > "$T/test runner" <<'RUNNER'
+#!/usr/bin/env bash
+[[ $# == 3 && $1 == pregate && $2 == --plan && $3 == HEAD ]] || exit 1
+shift
+export DATAPIPELINES_PREGATE_PROFILE=workstation
+exec ./scripts/pregate.sh "$@"
+RUNNER
+chmod +x "$T/test runner"
+git -C "$F" config --local datapipelines.pregateRunner "$T/test runner"
+(cd "$F" && ./scripts/pregate.sh --plan HEAD) > "$T/launcher-plan" || fail 'checkout launcher'
+grep -Fq -- '--no-daemon -Pkotlin.compiler.execution.strategy=in-process' "$T/launcher-plan" || fail 'profile not applied'
+git -C "$F" config --local --unset datapipelines.pregateRunner
+ok 'workstation launcher preserves arguments, low-memory limit and validation settings'
+
 # #596: console and retained manifest must name the module's actual full-run home.
 for module in browser-tests integration-tests; do
   case "$module" in
@@ -212,6 +241,23 @@ refused_gate() { # case → the gate contender refused before erasing evidence
   grep -q "^kind=pregate pid=.* cwd=$F " "$CACHE/verification-holder.1.txt" || fail 'case 1: second holder record'
 )
 ok 'case 1: two pregate-class holders coexist in different checkouts'
+
+# A web check that runs the fixed-port relay suite refuses to overlap an older lane.
+relay_fixture="$F/modules/web/src/test/js/dashboard-relay-check.test.mjs"
+mkdir -p "$(dirname "$relay_fixture")"
+touch "$relay_fixture"
+(
+  verification::lock fixture "$T/old-lane" || fail 'relay: holder'
+  refused_pregate 'relay suite'
+  grep -q 'pregate-relay needs every verification slot' "$T/refused" || fail 'relay suite did not claim both slots'
+  bash "$F/scripts/pregate.sh" --lint-only HEAD 9>&- 10>&- 11>&- > "$T/refused" 2>&1 || fail 'lint unnecessarily needs both slots'
+)
+(
+  verification::lock pregate-relay "$T/web-lane" || fail 'relay: exclusive holder'
+  refused_pregate 'relay suite holds both slots'
+)
+rm "$relay_fixture"
+ok 'fixed-port relay checks exclude other lanes in both directions; lint can share'
 
 # (2) both slots held: a third pregate-class contender is refused naming both.
 (

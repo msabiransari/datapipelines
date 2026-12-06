@@ -1274,14 +1274,23 @@ bookkeeping and guard decisions; total timing also includes work between stages.
 observed equivalent runs before claiming faster wall time. Retained task statuses describe
 fresh, cached or missing provenance; inventories from different stages are never summed.
 
-**Local resource protection (#472, #485).** Pregate runs serial Gradle tasks with
+**Workstation lane checks.** A checkout can set `git config --local datapipelines.pregateRunner <executable>`.
+The pre-gate passes `pregate` and its original arguments to that executable, which places the run in its
+resource scope and invokes this checkout’s `scripts/pregate.sh` with `DATAPIPELINES_PREGATE_PROFILE=workstation`.
+All worktrees share this local Git setting. With at least 112 GiB of available host memory, one lane
+can use 12 Gradle workers, six ordinary test forks per task, and two end-to-end forks per task.
+Under that floor it uses the serial limits. The stage order, test filters, locks and evidence protocol
+apply to both profiles. A web check that includes the fixed-port dashboard relay suite reserves both
+verification slots to avoid localhost port collisions across worktrees. Lint and other lanes can share. Inspect the effective command for each stage with `--plan <base>`.
+
+**Local resource protection (#472, #485).** By default pregate runs serial Gradle tasks with
 `--no-parallel --max-workers=1 -Pdp.test.forks=1 -Pdp.test.forks.e2e=1 -Pdp.test.heap=2g`: one
 test JVM at a time, so its 2g ceiling is not multiplied by forks (#1058, §9.5). Every wrapper takes a
 nonblocking `flock` under `${XDG_CACHE_HOME:-~/.cache}/datapipelines/` before touching logs or
 starting Gradle, and every refusal exits 75 naming each live holder's slot, kind, PID, checkout
 and start time. Two slot files, `verification.slot.0` and `verification.slot.1`, admit two
-pregate-class holders (a pregate, a lane's focused run, `docsExport` under the lock: every kind but
-`gate`) at once, in different checkouts; a third is refused. A gate takes both slots and the
+ordinary holders (including lint, a focused lane run and `docsExport` under the lock) at once,
+in different checkouts. An exclusive holder (a gate or fixed-port relay pre-gate) takes both slots and the
 pre-#485 `verification.lock`, so it is refused while any holder lives and refuses every contender
 while it runs, older script copies included. A second holder for the SAME checkout is refused even
 with a slot free: one `build/` and one `.pregate-logs/` per checkout. Before taking anything a
