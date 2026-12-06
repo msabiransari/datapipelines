@@ -198,7 +198,11 @@ internal class PinRules(
             failures.add(
                 PipelineErrorCodes.Template.PARAMETER_INTERPOLATED,
                 "$at.template",
-                "The template interpolates '${name.safeEcho()}' with \${}; a parent is a VALUE — bind it as :${name.safeEcho()}.",
+                if (name == SetEndUser.NAME) {
+                    "The template uses '$name' in \${} or a conditional; the end user's id is a VALUE — bind it as :$name."
+                } else {
+                    "The template interpolates '${name.safeEcho()}' with \${}; a parent is a VALUE — bind it as :${name.safeEcho()}."
+                },
                 mapOf("parameter" to name.safeEcho(), "template_id" to ref.id.safeEcho()),
             )
         }

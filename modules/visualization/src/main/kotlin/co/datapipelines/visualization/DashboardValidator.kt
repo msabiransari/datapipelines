@@ -453,7 +453,7 @@ class DashboardValidator(
     private fun setPin(
         workspaceId: UUID,
         ref: ArtifactRef,
-    ): Set<String>? = setPinOf(sets.setOf(workspaceId, ref)?.takeUnless { it.status == PipelineVersionStatus.DISCARDED })
+    ): Set<String>? = setPinOf(sets.setOf(workspaceId, ref)?.takeUnless { it.status == PipelineVersionStatus.DISCARDED }?.readsEndUser)
 
     private fun timeouts(
         body: DashboardBody,
@@ -532,22 +532,22 @@ class DashboardValidator(
          * `end_user_id`, even beside an unresolved one; false only when every pin resolved and none declares it; null
          * (unknown) otherwise — a caller then omits the fact rather than guess.
          */
-        /**
-         * #1135 — the pinned set as one pin of [readsEndUser]: `{end_user_id}` when its queries read the end user, empty
-         * when they do not, null when the set is absent or its reading is undecided.
-         */
-        fun setPinOf(fact: ParameterSetFact?): Set<String>? =
-            when (fact?.readsEndUser) {
-                true -> setOf(EndUserParameter.NAME)
-                false -> emptySet()
-                null -> null
-            }
-
         fun readsEndUser(pins: List<Set<String>?>): Boolean? =
             when {
                 pins.any { it != null && EndUserParameter.NAME in it } -> true
                 pins.all { it != null } -> false
                 else -> null
+            }
+
+        /**
+         * #1135 — the pinned set as one pin of [readsEndUser], from its fact's `readsEndUser`: `{end_user_id}` when its
+         * queries read the end user, empty when they do not, null when the set is absent or its reading is undecided.
+         */
+        fun setPinOf(reads: Boolean?): Set<String>? =
+            when (reads) {
+                true -> setOf(EndUserParameter.NAME)
+                false -> emptySet()
+                null -> null
             }
 
         /**

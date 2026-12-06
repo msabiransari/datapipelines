@@ -245,11 +245,9 @@ class DashboardRuntime internal constructor(
         setReading: EndUserReading?,
     ): Boolean {
         val releases = resolved.sources.values.map { it.executable.pipeline.parameters.keys }
-        val set = if (setReading == null) emptyList() else listOf(ParameterSetFacts.readsEndUser(setReading)?.let(::setPin))
+        val set = if (setReading == null) emptyList() else listOf(DashboardValidator.setPinOf(ParameterSetFacts.readsEndUser(setReading)))
         return DashboardValidator.readsEndUser(releases + set) != false
     }
-
-    private fun setPin(reads: Boolean): Set<String> = if (reads) setOf(EndUserParameter.NAME) else emptySet()
 
     /** #1135 D3 — the pinned set's reading, or null when the dashboard pins no set. */
     private fun setReading(

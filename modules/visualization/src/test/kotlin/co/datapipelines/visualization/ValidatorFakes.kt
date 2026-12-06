@@ -70,6 +70,8 @@ internal object ValidatorFakes {
                     ParameterSetFact(
                         PipelineVersionStatus.RELEASED,
                         listOf(SetParameterFact("year", emptySet()), SetParameterFact("currency", emptySet())),
+                        // #1135: the production adapter always reads the set; this one's pickers do not read the end user.
+                        readsEndUser = false,
                     ),
             )
         val visualizations =

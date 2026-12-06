@@ -247,6 +247,9 @@ class DashboardErrorReferenceCoverageTest {
             "ParameterEvaluator" to "DashboardRuntime -> evaluateBlocking on the parameters and refresh routes",
             "SelectionKeys" to
                 "ParameterEvaluator.evaluated -> refuseUnknown: a whole-request 400 on the parameters and refresh routes",
+            "SetEndUser" to
+                "DashboardRuntime -> refuseUndecided (#1135 D3): a set whose reading is undecided is a 409 on the parameters " +
+                "and refresh routes; the runtime reads the pinned set through its EndUserReadings",
         )
 
     private val notTraced: Map<String, String> =
@@ -377,6 +380,8 @@ class DashboardErrorReferenceCoverageTest {
             "dashboard.binding.path_invalid" to "DashboardKeyService's binding verb — key creation, not these routes",
             "datasource.validation.properties_invalid" to "ApiExceptionHandler.malformedBodyCodeFor — another route prefix",
             "parameter.validation.body_invalid" to "ApiExceptionHandler.malformedBodyCodeFor — another route prefix",
+            "parameter.validation.name_reserved" to
+                "SetEndUser's save-time failure (#1135 D2): a set's save, import, release and restore — authoring, never the runtime",
             "pipeline.validation.schema_version_unsupported" to "ApiExceptionHandler.malformedBodyCodeFor — another route prefix",
             "template.validation.schema_version_unsupported" to "ApiExceptionHandler.malformedBodyCodeFor — another route prefix",
             "visualization.validation.body_invalid" to "ApiExceptionHandler.malformedBodyCodeFor — another route prefix",

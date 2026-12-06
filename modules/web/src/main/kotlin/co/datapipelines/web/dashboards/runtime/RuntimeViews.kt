@@ -283,7 +283,8 @@ internal object EmbeddedParameterErrors {
     }
 
     private fun safe(error: JsonNode): ObjectNode {
-        val code = error.path("code").takeIf { it.isTextual }?.asText() ?: "parameter.error"
+        // The engine's ParameterError.code is never null: its own code passes through unchanged.
+        val code = error.path("code").asText()
         return nodes.objectNode().also { out ->
             out.put("code", code)
             out.put("message", sentenceFor(code))
