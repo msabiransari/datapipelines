@@ -2,6 +2,7 @@ package co.datapipelines.web.config
 
 import co.datapipelines.application.endpoints.ReadOnlyPipelineRule
 import co.datapipelines.application.visualization.PipelineReleaseFactsReader
+import co.datapipelines.parameters.EndUserReadings
 import co.datapipelines.parameters.ParameterSetRepository
 import co.datapipelines.pipeline.AuthoringGuard
 import co.datapipelines.pipeline.PipelineResolver
@@ -96,8 +97,15 @@ class VisualizationConfiguration {
         renderer: TemplateDryRenderer,
     ): PipelineReleaseFacts = PipelineReleaseFactsReader(pipelines, readOnly, renderer::scriptContract)
 
+    /**
+     * The pinned set's facts — #1135 D3: with its end-user reading, from the parameter engine's [EndUserReadings] over the
+     * one dry-renderer bean the set validator reads (no service bean, so no cycle through the set's consumers).
+     */
     @Bean
-    fun parameterSetFacts(sets: ParameterSetRepository): ParameterSetFacts = ParameterSetFacts.over(sets)
+    fun parameterSetFacts(
+        sets: ParameterSetRepository,
+        renderer: TemplateDryRenderer,
+    ): ParameterSetFacts = ParameterSetFacts.over(sets, EndUserReadings(renderer)::of)
 
     @Bean
     fun dashboardValidator(

@@ -44,7 +44,8 @@ import java.util.UUID
  * `version` REQUIRED, `selections` an object, both ids v4 UUIDs), the set AND the explicit version through the caller's
  * lens (a hidden set or a missing version is the ordinary evaluate's IDENTICAL `parameter.not_found` 404 — the same
  * lensed read, never clamped), every selections key against the set (`parameter.evaluate.unknown_parameter` — the
- * evaluator's own judge, #375 D4), a reused `evaluation_id` (`body_invalid`, `reason: reused`, D5 — open on this
+ * evaluator's own judge, #375 D4), a set whose queries read the end user (`parameter.evaluate.end_user_required`, 409,
+ * #1135 D4 — evaluated through a dashboard only), a reused `evaluation_id` (`body_invalid`, `reason: reused`, D5 — open on this
  * instance, or already recorded in the caller's workspace history, #417), then the one per-user SSE cap
  * (`rate_limit.exceeded`, D7).
  *
@@ -92,6 +93,9 @@ class ParameterEvaluationStreamController(
         val set =
             sets.findVersion(workspaceId, view, id, request.version) ?: throw ApiErrors.parameterNotFound(id.toString(), request.version)
         SelectionKeys.refuseUnknown(set.body, request.selections)
+        // #1135 D4: a set whose queries read the end user is evaluated through a dashboard only — refused before the
+        // stream opens and before any query runs. No end user is accepted here.
+        sets.refuseEvaluatedAlone(workspaceId, set)
         // The id is also the history record's key (#376): an id open on this instance OR already recorded in THIS workspace
         // is reused. The read is the workspace's own — another workspace's id answers as unused (its insert conflict is the backstop).
         if (streams.isOpen(request.evaluationId) || evaluations.exists(workspaceId, request.evaluationId)) {
@@ -105,7 +109,7 @@ class ParameterEvaluationStreamController(
         val job =
             scope.launch(start = CoroutineStart.LAZY) {
                 try {
-                    evaluator.evaluate(workspaceId, set, request.selections, attempt = attempt, observation = stream)
+                    evaluator.evaluate(workspaceId, set, request.selections, attempt = attempt, observation = stream, endUser = null)
                 } catch (_: CancellationException) {
                     // The grace or the shutdown: the evaluator already wrote Ended(ABORTED) under NonCancellable.
                 } catch (e: DatapipelinesException) {

@@ -429,7 +429,10 @@ class DashboardValidator(
     /**
      * #1124 D4(d) — does [body] read the end user, judged from its pinned pipeline releases through the same port the
      * rules read: [readsEndUser] over each source's declared parameter names (null for a pin that does not resolve or
-     * is DISCARDED). The validate answers of REST and MCP project it as `reads_end_user`.
+     * is DISCARDED). #1135 D3 adds the pinned parameter set: its fact's `readsEndUser` (the parameter engine's one
+     * reading of every picker's pinned query closure) as one more pin — `end_user_id` when it reads, nothing when it does
+     * not, null when the set does not resolve or its reading is undecided. The validate answers of REST and MCP project
+     * it as `reads_end_user`.
      */
     fun readsEndUser(
         workspaceId: UUID,
@@ -443,8 +446,14 @@ class DashboardValidator(
                     ?.parameters
                     ?.map { it.name }
                     ?.toSet()
-            },
+            } + body.parameterSet.let { ref -> if (ref == null) emptyList() else listOf(setPin(workspaceId, ref)) },
         )
+
+    /** The pinned set as one pin of [readsEndUser] (null when it does not resolve, is DISCARDED or is undecided). */
+    private fun setPin(
+        workspaceId: UUID,
+        ref: ArtifactRef,
+    ): Set<String>? = setPinOf(sets.setOf(workspaceId, ref)?.takeUnless { it.status == PipelineVersionStatus.DISCARDED })
 
     private fun timeouts(
         body: DashboardBody,
@@ -518,11 +527,22 @@ class DashboardValidator(
 
         /**
          * #1124 D4(d), record U7 — "does this dashboard version read the end user", ONE pure answer the validate surfaces
-         * and the runtime share. Each element is one pinned query's parameter names (a pipeline release today; #1135
-         * adds the pinned set's queries), null when that pin did not resolve. True as soon as any resolved pin declares
+         * and the runtime share. Each element is one pinned query's parameter names (a pipeline release, or — #1135 — the
+         * pinned set as [setPinOf] makes it), null when that pin did not resolve. True as soon as any resolved pin declares
          * `end_user_id`, even beside an unresolved one; false only when every pin resolved and none declares it; null
          * (unknown) otherwise — a caller then omits the fact rather than guess.
          */
+        /**
+         * #1135 — the pinned set as one pin of [readsEndUser]: `{end_user_id}` when its queries read the end user, empty
+         * when they do not, null when the set is absent or its reading is undecided.
+         */
+        fun setPinOf(fact: ParameterSetFact?): Set<String>? =
+            when (fact?.readsEndUser) {
+                true -> setOf(EndUserParameter.NAME)
+                false -> emptySet()
+                null -> null
+            }
+
         fun readsEndUser(pins: List<Set<String>?>): Boolean? =
             when {
                 pins.any { it != null && EndUserParameter.NAME in it } -> true

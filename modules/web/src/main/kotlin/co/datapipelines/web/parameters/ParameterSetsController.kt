@@ -15,6 +15,7 @@ import co.datapipelines.parameters.ParameterSetReader
 import co.datapipelines.parameters.ParameterSetRepository
 import co.datapipelines.parameters.ParameterSetService
 import co.datapipelines.parameters.ParametersConfig
+import co.datapipelines.parameters.SelectionKeys
 import co.datapipelines.pipeline.PipelineErrorCodes
 import co.datapipelines.pipeline.RequestLimits
 import co.datapipelines.pipeline.release.ReleaseBounds
@@ -496,8 +497,12 @@ class ParameterSetsController(
                 ?.properties()
                 ?.associate { it.key to it.value as JsonNode }
                 ?: emptyMap()
+        // The keys first (a malformed request is the 400), then #1135 D4: a set whose queries read the end user is
+        // evaluated through a dashboard only — refused 409 before any query runs. No end user is accepted here.
+        SelectionKeys.refuseUnknown(set.body, selections)
+        sets.refuseEvaluatedAlone(workspaceId, set)
         val attempt = EvaluationAttempt.of(EvaluationCaller.REST, principal.userId, principal.keyId)
-        val response = evaluator.evaluateBlocking(workspaceId, set, selections, attempt)
+        val response = evaluator.evaluateBlocking(workspaceId, set, selections, attempt, endUser = null)
         return ApiResponse.of(EvaluateResponseJson.write(response))
     }
 

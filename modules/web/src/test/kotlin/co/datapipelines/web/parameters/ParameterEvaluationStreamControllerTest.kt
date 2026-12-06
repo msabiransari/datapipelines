@@ -16,6 +16,7 @@ import co.datapipelines.parameters.ParameterSetJson
 import co.datapipelines.parameters.ParameterSetRecord
 import co.datapipelines.parameters.ParameterSetRepository
 import co.datapipelines.parameters.ParameterSetService
+import co.datapipelines.parameters.SetEndUser
 import co.datapipelines.parameters.ParameterSetVersion
 import co.datapipelines.parameters.ParameterSetVersionDetail
 import co.datapipelines.parameters.ParametersConfig
@@ -40,6 +41,8 @@ import io.kotest.matchers.types.shouldBeSameInstanceAs
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
+import io.mockk.Runs
+import io.mockk.just
 import io.mockk.mockk
 import io.mockk.verify
 import org.junit.jupiter.api.AfterEach
@@ -62,7 +65,11 @@ import java.util.concurrent.atomic.AtomicInteger
  * 404 and the unknown-key 400 are the ordinary evaluate's own (parity against `ParameterSetsController` on one fixture).
  */
 class ParameterEvaluationStreamControllerTest {
-    private val sets = mockk<ParameterSetService>()
+    private val sets =
+        mockk<ParameterSetService> {
+            // #1135 D4: a set that does not read the end user passes; the refusal has its own cases.
+            every { refuseEvaluatedAlone(any(), any()) } just Runs
+        }
     private val evaluator = mockk<ParameterEvaluator>()
     private val authority = mockk<ParameterEvaluationStreamAuthority>(relaxed = true)
     private val others = AtomicInteger(0)
@@ -136,7 +143,7 @@ class ParameterEvaluationStreamControllerTest {
     /** Nothing opened, nothing started — the assertion every refusal below ends with. */
     private fun nothingStarted() {
         registry.activeStreams shouldBe 0
-        coVerify(exactly = 0) { evaluator.evaluate(any(), any(), any(), any(), any()) }
+        coVerify(exactly = 0) { evaluator.evaluate(any(), any(), any(), any(), any(), any()) }
     }
 
     @Test
@@ -207,6 +214,20 @@ class ParameterEvaluationStreamControllerTest {
     }
 
     @Test
+    fun `#1135 D4 - a set that reads the end user is refused 409 before any stream opens or any selector runs`() {
+        authenticate()
+        every { sets.findVersion(workspaceId, any(), setId, 4) } returns set
+        every { sets.refuseEvaluatedAlone(workspaceId, set) } throws SetEndUser.required(SetEndUser.REASON_READS)
+
+        val error = shouldThrow<DatapipelinesException> { controller.evaluations(setId, body(), response()) }
+
+        error.code shouldBe "parameter.evaluate.end_user_required"
+        ApiErrorCatalog.statusFor(error.code) shouldBe HttpStatus.CONFLICT
+        error.message shouldBe SetEndUser.EVALUATED_THROUGH_A_DASHBOARD
+        nothingStarted()
+    }
+
+    @Test
     fun `an evaluation id already open on this instance is refused reused - no second stream, no evaluation`() {
         authenticate()
         every { sets.findVersion(workspaceId, any(), setId, 4) } returns set
@@ -217,7 +238,7 @@ class ParameterEvaluationStreamControllerTest {
         error.code shouldBe "parameter.validation.body_invalid"
         error.details shouldBe mapOf("path" to "evaluation_id", "reason" to "reused")
         registry.activeStreams shouldBe 1
-        coVerify(exactly = 0) { evaluator.evaluate(any(), any(), any(), any(), any()) }
+        coVerify(exactly = 0) { evaluator.evaluate(any(), any(), any(), any(), any(), any()) }
     }
 
     @Test
@@ -256,7 +277,7 @@ class ParameterEvaluationStreamControllerTest {
         every { sets.findVersion(workspaceId, any(), setId, 4) } returns set
         recorded += UUID.randomUUID() to UUID.fromString(evaluationId)
         val ran = kotlinx.coroutines.CompletableDeferred<Any>()
-        coEvery { evaluator.evaluate(workspaceId, set, any(), any(), any()) } coAnswers {
+        coEvery { evaluator.evaluate(workspaceId, set, any(), any(), any(), any()) } coAnswers {
             ran.complete(arg<Any>(4))
             EvaluateResponse(setId, set.record.name, 4, OrgEcho(null, null), emptyList())
         }
@@ -289,7 +310,7 @@ class ParameterEvaluationStreamControllerTest {
         // #376: the page is the PAGE caller, and the client-minted evaluation id is the history record's key.
         val minted = UUID.fromString(evaluationId)
         coEvery {
-            evaluator.evaluate(workspaceId, set, any(), match { it.caller == EvaluationCaller.PAGE && it.evaluationId == minted }, any())
+            evaluator.evaluate(workspaceId, set, any(), match { it.caller == EvaluationCaller.PAGE && it.evaluationId == minted }, any(), null)
         } coAnswers {
             ran.complete(arg<Any>(4))
             EvaluateResponse(setId, set.record.name, 4, OrgEcho(null, null), emptyList())
@@ -308,7 +329,7 @@ class ParameterEvaluationStreamControllerTest {
     fun `a defect in the evaluation is ONE error line naming class and sql_state - the stack rides a DEBUG line only`() {
         authenticate()
         every { sets.findVersion(workspaceId, any(), setId, 4) } returns set
-        coEvery { evaluator.evaluate(any(), any(), any(), any(), any()) } throws IllegalStateException("SECRET sql text")
+        coEvery { evaluator.evaluate(any(), any(), any(), any(), any(), any()) } throws IllegalStateException("SECRET sql text")
         val logger = LoggerFactory.getLogger(ParameterEvaluationStreamController::class.java) as Logger
         val priorLevel = logger.level
         // The DEBUG line follows the ERROR line, so its arrival proves both are in the list. A snapshot

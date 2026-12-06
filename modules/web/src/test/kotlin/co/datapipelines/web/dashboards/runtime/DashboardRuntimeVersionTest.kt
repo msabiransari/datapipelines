@@ -56,6 +56,7 @@ class DashboardRuntimeVersionTest {
             kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default),
             mockk(),
             mockk(relaxed = true),
+            RuntimeFixtures.nonReadingSets(),
             mockk(),
         )
 
@@ -183,6 +184,7 @@ class DashboardRuntimeVersionTest {
                 kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default),
                 mockk(),
                 mockk(relaxed = true),
+                RuntimeFixtures.nonReadingSets(),
                 mockk(),
             )
         val thrown =
@@ -213,6 +215,7 @@ class DashboardRuntimeVersionTest {
                 kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default),
                 mockk(),
                 mockk(relaxed = true),
+                RuntimeFixtures.nonReadingSets(),
                 mockk(),
             )
         every { dashboards.findServedVersion(workspaceId, ReadLens.NOTHING, dashboardId, 2) } returns null

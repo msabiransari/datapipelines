@@ -21,16 +21,21 @@ import co.datapipelines.executor.RefreshAbortFlags
 import co.datapipelines.executor.RefreshStartMarker
 import co.datapipelines.executor.RefreshStartMarkers
 import co.datapipelines.executor.StartMarkerRegistration
+import co.datapipelines.parameters.EndUserBind
+import co.datapipelines.parameters.EndUserReading
+import co.datapipelines.parameters.EndUserReadings
 import co.datapipelines.parameters.EvaluateResponseJson
 import co.datapipelines.parameters.EvaluationAttempt
 import co.datapipelines.parameters.EvaluationCaller
 import co.datapipelines.parameters.ParameterEvaluator
+import co.datapipelines.parameters.SetEndUser
 import co.datapipelines.pipeline.EndUserParameter
 import co.datapipelines.visualization.DashboardErrorCodes
 import co.datapipelines.visualization.DashboardRefreshRepository
 import co.datapipelines.visualization.DashboardRuntimeConfig
 import co.datapipelines.visualization.DashboardService
 import co.datapipelines.visualization.DashboardValidator
+import co.datapipelines.visualization.ParameterSetFacts
 import co.datapipelines.visualization.RefreshRecord
 import co.datapipelines.visualization.RefreshStatus
 import co.datapipelines.web.api.ApiErrors
@@ -68,6 +73,10 @@ import java.util.UUID
  * served dashboard resolves through the caller's lens — the route's own visibility check — [EndUserHeader.decide]
  * judges who sent it, its form, and whether this version needs one, before anything is evaluated, planned or started.
  * The refresh hands the id to the planner, which gives it to every pinned release that declares `end_user_id`.
+ * Since #1135 the pinned set counts too: a version whose set's queries bind `:end_user_id` reads the end user, and both
+ * evaluations (the parameters route and a refresh's) pass the decided id to the evaluator, which binds it as that key. A
+ * set whose reading is undecided is treated as a reader for the header and its evaluation refused before any selector
+ * (`parameter.evaluate.end_user_required`, `reason: undecided`).
  *
  * ## The delegated act (D50)
  * The refresh's sources, its set evaluation and its transforms run WITHOUT consulting the principal's
@@ -95,6 +104,8 @@ class DashboardRuntime internal constructor(
     private val scope: CoroutineScope,
     private val canceller: ServiceExecutionCanceller,
     private val metrics: DashboardMetrics,
+    /** #1135 D3 — whether the pinned set's queries read the end user: the parameter engine's one reading. */
+    private val setReadings: EndUserReadings,
     private val planner: RefreshPlanner = RefreshPlanner(),
     private val revisions: ParameterRevisions = ParameterRevisions(),
 ) {
@@ -121,15 +132,18 @@ class DashboardRuntime internal constructor(
         endUserHeader: List<String> = emptyList(),
     ): ObjectNode {
         val resolved = resolve(principal, id, version)
-        // #1124: judged here, before the set is evaluated; the id itself reaches a picker's query with #1135.
-        EndUserHeader.decide(principal, endUserHeader, readsEndUser(resolved))
+        val setReading = setReading(principal, resolved)
+        // #1124: judged here, before the set is evaluated; #1135: the id reaches a picker's query as `:end_user_id`.
+        val endUser = EndUserHeader.decide(principal, endUserHeader, readsEndUser(resolved, setReading))
         requireCurrent(resolved, request.configurationId)
         val revision = revisions.next(request.instanceId)
         val set = resolved.set ?: return emptyEvaluation(revision)
+        refuseUndecided(setReading)
         // No refresh exists on this route, so the record carries no correlation id (#376).
         val attempt = EvaluationAttempt.of(EvaluationCaller.DASHBOARD, principal.userId, principal.keyId)
-        val response = evaluator.evaluateBlocking(principal.requireWorkspace().id, set, request.selections, attempt)
-        return RuntimeViews.parameters(response, resolved.served.body, revision)
+        val response =
+            evaluator.evaluateBlocking(principal.requireWorkspace().id, set, request.selections, attempt, endUser?.let { EndUserBind(it.value) })
+        return RuntimeViews.parameters(response, resolved.served.body, revision, embedded = principal.isDashboardKey)
     }
 
     /** A dashboard without a parameter set has nothing to evaluate: the answer has the response's shape and is empty. */
@@ -161,13 +175,15 @@ class DashboardRuntime internal constructor(
         val workspaceId = principal.requireWorkspace().id
         if (refreshes.find(workspaceId, request.refreshId) != null) throw RuntimeRequests.bad("refresh_id", RuntimeRequests.REUSED)
         val resolved = resolve(principal, id, version)
-        val endUser = endUserArgument(resolved, EndUserHeader.decide(principal, endUserHeader, readsEndUser(resolved)))
+        val setReading = setReading(principal, resolved)
+        val decided = EndUserHeader.decide(principal, endUserHeader, readsEndUser(resolved, setReading))
+        val endUser = endUserArgument(resolved, decided)
         requireCurrent(resolved, request.configurationId)
         registerStartMarker(principal, workspaceId, resolved, request)
         var opened = false
         var admitted: Admission? = null
         try {
-            val values = evaluatedValues(principal, resolved, request)
+            val values = evaluatedValues(principal, resolved, request, setReading, decided)
             val plan = planner.plan(resolved.served.body, request.scope, request.targets, values, endUser)
             val granted = admit(workspaceId, resolved, plan)
             admitted = granted
@@ -220,11 +236,31 @@ class DashboardRuntime internal constructor(
 
     /**
      * #1124 D4(d) at runtime — the served version reads the end user when any pinned source's executable release
-     * declares `end_user_id`: the validator's one pure answer over the resolved releases (every pin resolved here, so
-     * the answer is never unknown).
+     * declares `end_user_id`, or (#1135) the pinned set's queries bind it: the validator's one pure answer over the
+     * resolved releases and the set's reading. Every release resolved here; an UNDECIDED set makes the answer unknown,
+     * which demands the header as a reader would (its evaluation is refused by [refuseUndecided]).
      */
-    private fun readsEndUser(resolved: ResolvedDashboard): Boolean =
-        DashboardValidator.readsEndUser(resolved.sources.values.map { it.executable.pipeline.parameters.keys }) == true
+    private fun readsEndUser(
+        resolved: ResolvedDashboard,
+        setReading: EndUserReading?,
+    ): Boolean {
+        val releases = resolved.sources.values.map { it.executable.pipeline.parameters.keys }
+        val set = if (setReading == null) emptyList() else listOf(ParameterSetFacts.readsEndUser(setReading)?.let(::setPin))
+        return DashboardValidator.readsEndUser(releases + set) != false
+    }
+
+    private fun setPin(reads: Boolean): Set<String> = if (reads) setOf(EndUserParameter.NAME) else emptySet()
+
+    /** #1135 D3 — the pinned set's reading, or null when the dashboard pins no set. */
+    private fun setReading(
+        principal: AuthenticatedPrincipal,
+        resolved: ResolvedDashboard,
+    ): EndUserReading? = resolved.set?.let { setReadings.of(principal.requireWorkspace().id, it.body) }
+
+    /** #1135 D3 — a set whose reading is undecided is never evaluated: refused before any selector starts. */
+    private fun refuseUndecided(setReading: EndUserReading?) {
+        if (setReading == EndUserReading.UNDECIDED) throw SetEndUser.required(SetEndUser.REASON_UNDECIDED)
+    }
 
     /** The planner's view of the id: the value and the sources whose pinned release declares `end_user_id`. */
     private fun endUserArgument(
@@ -243,8 +279,11 @@ class DashboardRuntime internal constructor(
         principal: AuthenticatedPrincipal,
         resolved: ResolvedDashboard,
         request: RefreshRequest,
+        setReading: EndUserReading?,
+        endUser: EndUserId?,
     ): Map<String, JsonNode?> {
         val set = resolved.set ?: return emptyMap()
+        refuseUndecided(setReading)
         // The refresh's own id is the record's correlation id (#376): the history row and the refresh row join on it.
         val attempt =
             EvaluationAttempt.of(
@@ -253,7 +292,8 @@ class DashboardRuntime internal constructor(
                 principal.keyId,
                 correlationId = request.refreshId.toString(),
             )
-        val response = evaluator.evaluateBlocking(principal.requireWorkspace().id, set, request.selections, attempt)
+        val response =
+            evaluator.evaluateBlocking(principal.requireWorkspace().id, set, request.selections, attempt, endUser?.let { EndUserBind(it.value) })
         if (!response.valid) {
             val invalid = response.parameters.filter { it.state.errors.isNotEmpty() }.map { it.definition.name }
             throw ApiException(

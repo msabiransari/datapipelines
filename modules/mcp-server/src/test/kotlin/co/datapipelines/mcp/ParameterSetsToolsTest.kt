@@ -11,6 +11,7 @@ import co.datapipelines.parameters.ParameterSetJson
 import co.datapipelines.parameters.ParameterSetRecord
 import co.datapipelines.parameters.ParameterSetRepository
 import co.datapipelines.parameters.ParameterSetService
+import co.datapipelines.parameters.SetEndUser
 import co.datapipelines.parameters.ParameterSetVersion
 import co.datapipelines.parameters.ParameterSetVersionDetail
 import co.datapipelines.parameters.ParametersConfig
@@ -26,6 +27,8 @@ import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldNotContain
 import io.mockk.every
+import io.mockk.Runs
+import io.mockk.just
 import io.mockk.mockk
 import io.mockk.verify
 import io.modelcontextprotocol.spec.McpError
@@ -42,7 +45,11 @@ import java.util.UUID
  * server; this is the module's own coverage of their bodies — the 194d landing gate's koverVerify).
  */
 class ParameterSetsToolsTest {
-    private val sets = mockk<ParameterSetService>()
+    private val sets =
+        mockk<ParameterSetService> {
+            // #1135 D4: a set that does not read the end user passes; the refusal has its own cases.
+            every { refuseEvaluatedAlone(any(), any()) } just Runs
+        }
     private val repository = mockk<ParameterSetRepository>()
     private val templates = mockk<TemplateRepository>(relaxed = true)
     private val ctx = McpFixtures.ctx()
@@ -297,6 +304,33 @@ class ParameterSetsToolsTest {
         ParameterSetsEvaluateTool(sets, repository, evaluator, learnings, templates, lens)
 
     @Test
+    fun `parameter_sets_evaluate - #1135 D4 a set that reads the end user is refused before any query, no end user accepted`() {
+        val loaded = ParameterSetVersion(record, released, body)
+        every { repository.findCurrent(workspaceId, setId) } returns loaded
+        every { sets.refuseEvaluatedAlone(workspaceId, loaded) } throws SetEndUser.required(SetEndUser.REASON_READS)
+
+        val refusal = shouldThrow<DatapipelinesException> { evaluateTool().call(McpArguments(mapOf("id" to setId.toString())), ctx) }
+
+        refusal.code shouldBe ParameterErrorCodes.EVALUATE_END_USER_REQUIRED
+        refusal.details["reason"] shouldBe SetEndUser.REASON_READS
+        verify(exactly = 0) { evaluator.evaluateBlocking(any(), any(), any(), any(), any()) }
+    }
+
+    @Test
+    fun `parameter_sets_evaluate - #1135 D2 a selection named end_user_id is unknown_parameter, never the end user`() {
+        every { repository.findCurrent(workspaceId, setId) } returns ParameterSetVersion(record, released, body)
+
+        val refusal =
+            shouldThrow<DatapipelinesException> {
+                evaluateTool().call(McpArguments(mapOf("id" to setId.toString(), "selections" to mapOf("end_user_id" to "mallory"))), ctx)
+            }
+
+        refusal.code shouldBe ParameterErrorCodes.EVALUATE_UNKNOWN_PARAMETER
+        verify(exactly = 0) { sets.refuseEvaluatedAlone(any(), any()) }
+        verify(exactly = 0) { evaluator.evaluateBlocking(any(), any(), any(), any(), any()) }
+    }
+
+    @Test
     fun `parameter_sets_evaluate - an explicit version never falls back to the served one (C26)`() {
         every { sets.findVersion(workspaceId, any(), setId, 3) } returns null
 
@@ -307,7 +341,7 @@ class ParameterSetsToolsTest {
 
         refusal.code shouldBe ParameterErrorCodes.NOT_FOUND
         refusal.details["version"] shouldBe 3
-        verify(exactly = 0) { evaluator.evaluateBlocking(any(), any(), any(), any()) }
+        verify(exactly = 0) { evaluator.evaluateBlocking(any(), any(), any(), any(), any()) }
     }
 
     @Test
@@ -320,7 +354,7 @@ class ParameterSetsToolsTest {
             }
 
         refusal.code shouldBe ParameterErrorCodes.NOT_FOUND
-        verify(exactly = 0) { evaluator.evaluateBlocking(any(), any(), any(), any()) }
+        verify(exactly = 0) { evaluator.evaluateBlocking(any(), any(), any(), any(), any()) }
     }
 
     @Test
@@ -350,6 +384,6 @@ class ParameterSetsToolsTest {
             }
 
         refusal.code shouldBe ParameterErrorCodes.EVALUATE_TEMPLATE_UNRENDERED
-        verify(exactly = 0) { evaluator.evaluateBlocking(any(), any(), any(), any()) }
+        verify(exactly = 0) { evaluator.evaluateBlocking(any(), any(), any(), any(), any()) }
     }
 }
