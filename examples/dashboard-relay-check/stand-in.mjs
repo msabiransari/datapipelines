@@ -134,6 +134,9 @@ function newRecord(req, id) {
     headers: { ...req.headers }, bodyLen: 0, bodySha: null, answerStatus: null,
     answerHeaders: null, answerBody: null, sentBytes: 0, sentSha: null, drainWaits: 0,
     completed: false, upstreamEnded: false, closedAt: null, closeKind: null,
+    // #1154: which listener served the request — true only for the untrusted window's own listener, so the checker
+    // can tell a request that reached the certificate the relay must refuse from one the trusted listener served
+    untrusted: req.relayCheckUntrusted === true,
   };
   records.push(rec);
   return rec;
@@ -198,11 +201,14 @@ const server = TLS
 // can tell a refused handshake (a client error, no HTTP) from a verified one (a completed
 // handshake, maybe HTTP) and from a dial that never arrived inside the window. A swap on the
 // listener (not SNI-based certificate selection) is the only mechanism that works here: the
-// relay dials 127.0.0.1 by IP, and IP-literal dials send no SNI.
+// relay dials 127.0.0.1 by IP, and IP-literal dials send no SNI. A request that does reach the
+// untrusted listener is marked before it is recorded (#1154): its record says which listener served
+// it, so the driver binds the driven exchange from what the fixture itself observed.
 const untrustedStats = { tlsErrors: 0, handshakes: 0, requests: 0 };
 let untrustedServer = null;
 function untrustedOnRequest(req, res) {
   untrustedStats.requests++;
+  req.relayCheckUntrusted = true; // read by newRecord (#1154)
   onRequest(req, res);
 }
 function wireUntracked(serverLike) {
@@ -689,7 +695,7 @@ function cloneRec(r) {
   // field added to a record later (a timer, a stream handle) can never reach this serialization
   // and crash the control channel — a live Timeout is a circular structure to JSON.stringify.
   const c = {
-    seq: r.seq, id: r.id, ts: r.ts, mono: r.mono, headersMono: r.headersMono,
+    seq: r.seq, id: r.id, ts: r.ts, mono: r.mono, headersMono: r.headersMono, untrusted: r.untrusted === true,
     lastWriteMono: r.lastWriteMono, closedMono: r.closedMono,
     tsEnd: r.tsEnd, method: r.method, path: r.path,
     headers: r.headers, bodyLen: r.bodyLen, bodySha: r.bodySha,

@@ -1198,6 +1198,9 @@ async function main() {
   let drivenToken = null;
   let drivenObs = null;
   let drivenStats = { attempts: 0, handshakes: 0, requests: 0 };
+  // #1154: why the final read of the window's log cannot certify a refused handshake, or null when it shows the one
+  // line the binding stands on. It starts as a reason, so a run that never took that read can never certify one.
+  let drivenFinalReadWhy = "no final read of the untrusted window's log was taken for the bound correlation";
   let drivenConfigured = false;
 
   // R9.port-closed: the upstream port refuses, then the relay keeps serving.
@@ -1262,6 +1265,7 @@ async function main() {
       // judged).
        const drivenLogStart = OPT.logFile ? (() => { try { return fs.statSync(OPT.logFile).size; } catch { return 0; } })() : null;
        await pollRecords(); // fresh: every exchange the stand-in has completed so far, flush-independent
+      const drivenWindowSeq = lastSeq; // #1154: the fixture's records after this seq are the window's own
        const drivenPreWindowCorr = new Set();
       for (const r of seenRecords) {
         const c = r.headers && r.headers["dp-correlation-id"];
@@ -1288,6 +1292,9 @@ async function main() {
       // honestly unbound exchange is one whose own writer never bound it (the S5 file route),
       // not one whose only independent account went unread — and one whose account cannot
       // name its own line (an ambiguous window) is refused just as much, never over-admitted.
+      // #1154: without --log, or without a usable status, the scan, the final read and the fixture's account below are
+      // all skipped and the set stays empty. The observation records are still read; what such a run lacks is the log,
+      // not the observation, and the fixture's account is never made a verdict of its own for it.
       const drivenCorrelations = new Set();
       let drivenAmbiguous = null;
       if (drivenLogStart !== null && typeof driven.status === "number" && driven.status > 0) {
@@ -1314,6 +1321,103 @@ async function main() {
         if (drivenCorrelations.size > 1) {
           drivenAmbiguous = `the untrusted window's log scan found ${drivenCorrelations.size} parameters lines for dashboard ${JSON.stringify(ID.main)} completing with status ${driven.status}, and the driver observed exactly one request — which line is that request's own completion cannot be told apart, and an ambiguous association is never over-admitted`;
           drivenCorrelations.clear();
+        }
+        // #1154: the log was read first — the refusal above runs on the scan's own set before the fixture is asked
+        // anything, so no record the fixture holds can turn an ambiguous window into a bound one. Then two facts of
+        // different kinds are taken, in this order:
+        if (drivenAmbiguous === null) {
+          // (1) The final read. The set above is keyed by correlation and grows across the scan's polls: it cannot
+          // say how many lines the window holds, nor what the log holds now. The window is read ONCE more, after the
+          // polling loop, and every line the scan's own predicate admits is kept as a line with its correlation (one
+          // line seen in many polls is one line). This read refuses nothing here and the fixture's account below never
+          // asks it: it is judged in the verdict chain, at the one place a refused handshake is certified, as the
+          // single source of that line's count and correlation. null: the read failed.
+          let drivenFinalLines = null;
+          try {
+            const finalText = fs.readFileSync(OPT.logFile).subarray(drivenLogStart).toString("utf8"); // the final read (#1154)
+            drivenFinalLines = [];
+            for (const line of finalText.split("\n")) {
+              const trimmed = line.trim();
+              if (!trimmed.startsWith("{")) continue;
+              let g = null;
+              try { g = JSON.parse(trimmed); } catch { continue; /* not JSON */ }
+              // the scan's predicate, unchanged: same route, dashboard and status, a correlation not seen before the window
+              if (g && g.route === "parameters" && g.dashboard === ID.main && typeof g.correlation === "string" && g.correlation
+                && g.status === driven.status && !drivenPreWindowCorr.has(g.correlation)) drivenFinalLines.push(g.correlation);
+            }
+          } catch { drivenFinalLines = null; }
+          // (2) The fixture's own account: an HTTP request the fixture OBSERVED, never a record the relay wrote. Every
+          // record the stand-in holds after the window opened, fresh (a record first polled mid-flight would still
+          // lack its body), grouped by correlation, each classed by the listener that served it and by exact identity.
+          const drivenWindowRecords = (await controlGet(`/records?since=${drivenWindowSeq}`)).records;
+          mergeRecords(drivenWindowRecords);
+          const drivenPath = apiPath("parameters", ID.main).slice(OPT.basePath.length);
+          const drivenIdentity = (r) => {
+            if (r.method !== "POST" || String(r.path).split("?")[0] !== drivenPath) return "other";
+            // the stand-in keeps the first 65,536 bytes: a longer body is only a prefix, and a prefix decides nothing
+            if (typeof r.bodyHead !== "string" || typeof r.bodyLen !== "number" || r.bodyLen > 65536) return "undecidable";
+            let body = null;
+            try { body = JSON.parse(Buffer.from(r.bodyHead, "base64").toString("utf8")); } catch { return "other"; }
+            // exact identity: the driven token as the case member itself — inside another field, or inside a longer
+            // value, it is another request
+            const exact = body !== null && typeof body === "object" && !Array.isArray(body) && body.relay_check_case === drivenToken;
+            return exact ? "driven" : "other";
+          };
+          const drivenRowsByCorr = new Map();
+          for (const r of drivenWindowRecords) {
+            const corr = r.headers && r.headers["dp-correlation-id"];
+            if (typeof corr !== "string" || !corr || drivenPreWindowCorr.has(corr)) continue;
+            if (!drivenRowsByCorr.has(corr)) drivenRowsByCorr.set(corr, new Set());
+            drivenRowsByCorr.get(corr).add(`${r.untrusted === true ? "untrusted" : "trusted"}-${drivenIdentity(r)}`);
+          }
+          // Row A: the fixture names the exchange only when exactly ONE correlation carried the driven request to the
+          // untrusted listener — that correlation alone is the scope, whether the scan found it or not. None, or more
+          // than one (no single fact names the exchange), and the scan's set stands for row C to judge.
+          const drivenExact = [...drivenRowsByCorr].filter(([, rows]) => rows.has("untrusted-driven")).map(([corr]) => corr);
+          if (drivenExact.length === 1) {
+            drivenCorrelations.clear();
+            drivenCorrelations.add(drivenExact[0]);
+          } else {
+            let undecidable = null;
+            let removed = false;
+            for (const corr of [...drivenCorrelations]) { // one at most: more than one was refused above
+              const rows = drivenRowsByCorr.get(corr);
+              // C1: no record (the refused dial): the line's match to the request is INFERRED; the final read decides
+              if (rows === undefined) continue;
+              // C2: the untrusted listener served something under it, or the fixture saw the driven request itself:
+              // judged as before. A driven request the TRUSTED listener served is an HTTP request the fixture observed,
+              // not the dial that was refused — that dial left no record, and its match is as inferred as in C1.
+              if ([...rows].some((row) => row.startsWith("untrusted-")) || rows.has("trusted-driven")) continue;
+              // C3: the trusted listener alone served it, and none of it is the driven request
+              if (rows.has("trusted-undecidable")) {
+                undecidable = corr;
+              } else { // C3: every record complete, so it is another exchange: the correlation leaves the set (#1154)
+                drivenCorrelations.delete(corr);
+                removed = true;
+              }
+            }
+            if (undecidable !== null) {
+              drivenAmbiguous = `the fixture served correlation ${undecidable} on its trusted listener and kept no complete request body to compare with the driven request — a binding the fixture cannot settle is never guessed`;
+              drivenCorrelations.clear();
+            } else if (removed && drivenCorrelations.size === 0) {
+              drivenAmbiguous = `the untrusted window's log scan found one correlation for dashboard ${JSON.stringify(ID.main)} completing with status ${driven.status}, and the fixture's own record shows that correlation is another exchange, served on its trusted listener — the driven exchange's own line is missing`;
+            }
+          }
+          // What the final read shows for the ONE correlation left bound, kept for the place a refusal is certified.
+          if (drivenAmbiguous === null && drivenCorrelations.size === 1) {
+            const bound = [...drivenCorrelations][0];
+            const what = `for dashboard ${JSON.stringify(ID.main)} completing with status ${driven.status}`;
+            if (drivenFinalLines !== null && drivenFinalLines.length === 1 && drivenFinalLines[0] === bound) {
+              drivenFinalReadWhy = null;
+            } else if (drivenFinalLines !== null && drivenFinalLines.length > 1 && drivenFinalLines.every((c) => c === bound)) {
+              drivenFinalReadWhy = `the final read of the untrusted window's log holds ${drivenFinalLines.length} parameters lines ${what} under the bound correlation, and the driver observed exactly one request — one request completes on one line, and a refusal is certified only by one line`;
+            } else {
+              const seen = drivenFinalLines === null ? "failed"
+                : drivenFinalLines.length === 0 ? "holds no such line"
+                  : `holds ${drivenFinalLines.length} such line(s) under ${new Set(drivenFinalLines).size} correlation id(s)${drivenFinalLines.includes(bound) ? ", the bound one among them" : ", none of them the bound one"}`;
+              drivenFinalReadWhy = `the exchange was bound to correlation ${bound}, and the final read of the untrusted window's log ${seen} — a refusal is certified only by one parameters line ${what} that the final read shows under the bound correlation`;
+            }
+          }
         }
       }
       const drivenScope = obsTokensRun.get(drivenToken);
@@ -2276,7 +2380,11 @@ async function main() {
             // cannot be told apart, and an ambiguous association is never over-admitted (the
             // r11 counterexample: a genuine concurrent exchange completing inside the window,
             // whose correlation a set-binding would have admitted as the driven dial's own);
-            // an empty set means the scan paired the status and found no line at all. All
+            // an empty set means the scan paired the status and found no line at all. Since
+            // #1154 the ambiguous marker also carries the fixture's two refusals of the scan's
+            // one correlation: the fixture's own record shows it is another exchange, served on
+            // the trusted listener (the driven exchange's own line is missing), or the fixture
+            // served it on the trusted listener and kept no complete body to compare. All
             // three are records whose particular-exchange identity the run cannot vouch for,
             // so they are refused as unbound — never a silent skip, which was the r9 shape:
             // null skipped qualification, and a substituted record (the r10 counterexample,
@@ -2359,6 +2467,18 @@ async function main() {
       } else if (drivenHttp) {
         sub("R9", "R9.tls", "FAIL", "the relay sent HTTP upstream after the fixture's untrusted certificate was rejected — it must refuse the handshake before any HTTP byte");
         incompleteReason("R9.tls failed: HTTP reached the fixture after the untrusted certificate was rejected");
+      } else if (drivenToken && drivenRefused && (drivenStats.attempts > 1 || drivenStats.handshakes > 0 || drivenStats.requests > 0)) {
+        // #1154: below both FAIL branches, a refusal is certified only when the untrusted listener counted this one
+        // dial and nothing else. Zero dials is not this branch: it keeps the sentence of the branch below.
+        sub("R9", "R9.tls", "UNVERIFIED", `the relay's refusal of the untrusted certificate is unobserved: the fixture counted ${drivenStats.attempts} dial(s), ${drivenStats.handshakes} completed handshake(s) and ${drivenStats.requests} request(s) on its untrusted listener in the window, and one refused dial with no handshake and no request is the only count that names this exchange`);
+        incompleteReason("R9.tls's untrusted-certificate half is unobserved: the untrusted listener counted more than this exchange's one refused dial");
+      } else if (drivenToken && drivenRefused && drivenStats.attempts > 0 && drivenFinalReadWhy !== null) {
+        // #1154 (the owner's ruling of 2026-12-01): a refused handshake leaves the fixture no record, so the log line's
+        // match to the request is INFERRED, and it is certified only by one line that the final read of the window
+        // shows under the bound correlation — whichever fixture record, or none, stood behind the binding. Every PASS
+        // for a refused handshake passes here; a measured FAIL above never does.
+        sub("R9", "R9.tls", "UNVERIFIED", `the relay's refusal of the untrusted certificate is unobserved: ${drivenFinalReadWhy}`);
+        incompleteReason("R9.tls's untrusted-certificate half is unobserved: the final read of the relay's log does not show the one line the refusal is bound by");
       } else if (drivenToken && !(drivenRefused && drivenStats.attempts > 0)) {
         let why;
         if (drivenObs && drivenVerified) why = "the relay's dial missed the untrusted-certificate window (it verified the trusted certificate after the fixture was restored)";
@@ -2468,7 +2588,11 @@ const obsCasesRun = new Set();
 // a set to bind. The identity members are minted once, at publish time, from the exchange
 // the checker is about to drive; the later writers of correlations are
 // bindTokenCorrelations (the observed exchanges) and the driven window's own binding
-// (correlationRequired marks which; correlationAmbiguous carries the refusal reason).
+// (correlationRequired marks which; correlationAmbiguous carries the refusal reason). #1154:
+// that binding also asks the fixture's own records — one correlation that carried the driven
+// request to the untrusted listener names the exchange; a scanned correlation the trusted
+// listener alone served, as another request, leaves the set or refuses it — and never moves
+// the log's own ambiguity refusal, which runs first.
 const obsTokensRun = new Map();
 function publishToken(dir, caseName, scope = {}) {
   // C3: the token carries its case name before the colon, so the record's own `case` member
