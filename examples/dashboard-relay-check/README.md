@@ -448,18 +448,45 @@ with `--relay-build`:
     window or a completed stream without its one terminal pull makes the record not
     judgeable (`UNVERIFIED`) — only a provable violation FAILs.
 
-**Known R9.tls binding limitation (2026-11-28, round-11 review).** The driven
-untrusted-certificate request has no independently observed correlation in its browser
-response. Its binding still depends on finding one same-status completion in the relay's
-log window; response status alone does not establish that request's identity. If its own
-log entry is omitted and its observation record disappears after the checker has consumed
-it, another parameters exchange for the same dashboard can supply that sole matching
-completion. A copy of that other exchange's record wearing only the driven token and case
-can then be measured as the driven request's evidence. A local countercheck with two real
-502 responses reproduced a false `FAIL R9.tls` about HTTP sent after certificate rejection;
-the HTTP belonged to the other request. Without the substituted record, the same omissions
-remain `UNVERIFIED`. This is a limitation of exchange binding in trusted local evidence;
-the checker does not establish universal particular-request identity from the log window.
+**R9.tls binding: what the fixture observed, and what is inferred (#1154; the round-11 limitation, 2026-11-28).**
+The driven untrusted-certificate request's browser response carries no correlation of its own,
+so the check binds that exchange from two sources and says which one it used. Where HTTP
+reached the stand-in, its own record is the binding: each record says which listener served
+it, and when exactly one correlation carried the driven request — `POST` to the main
+dashboard's parameters route with a complete body whose `relay_check_case` is exactly the
+driven token — to the untrusted listener, that correlation alone names the exchange (a relay
+that verified the untrusted certificate then reads `FAIL R9.tls`, also with its own log line
+missing, beside a request that only contains the token, or beside a body the stand-in kept
+only in part). A refused handshake leaves the stand-in no record and no correlation, so there
+the match of the one relay log line to the driven request is **inferred**, never observed. It
+earns `PASS` only when the relay's log is read first and its window holds one same-status
+correlation (two are refused as ambiguous before the stand-in is asked anything), no stand-in
+record shows that correlation to be another exchange, the untrusted listener counted exactly
+one dial, no completed handshake and no request, and a final read of the window, taken after
+the scan, holds exactly one such line and it carries the bound correlation. This holds also
+when the stand-in saw the driven request again on its trusted listener under that correlation:
+a request the stand-in observed is not the dial that was refused. Everything else reads
+`UNVERIFIED R9.tls`, inside "its token's exchange was never bound to its correlation: …" — no
+same-status line in the window; more than one; the one correlation found that the stand-in's
+own record shows to be another exchange, served on its trusted listener; or a correlation the
+trusted listener served whose body the stand-in did not keep whole (it keeps 65,536 bytes),
+which is never guessed — or inside "the relay's refusal of the untrusted certificate is
+unobserved: …", naming the three counts when the untrusted listener counted more than this one
+dial, a handshake or a request, saying the relay never dialed it when it counted none, or saying
+what the final read shows (it failed, holds no such line, holds lines under other or several
+correlation ids, or holds the bound correlation's line more than once — one request completes
+on one line). A measured `FAIL` keeps its place ahead of those last two: a duplicate log line
+never costs it. Without `--log` the scan and the final read are skipped and nothing binds the
+driven exchange; the observation records are still read, and an honest refusal reads
+`UNVERIFIED R9.tls R9.tls's observation record is not judgeable (its correlation id <uuid>
+matches no answer this run saw)`. All of this is the stand-in fixture's own local evidence for
+the run that started it: it identifies that fixture and qualifies no other endpoint or build.
+The self-test's `#1154` guards (full profile only) pin each case; the round-11
+counterexample — the driven record and log line omitted, another exchange's record re-wearing
+the token — now reads `UNVERIFIED` where it read a false `FAIL`. Where several correlations
+carried the driven request to the untrusted listener and the driven line is missing, no single
+fact names the exchange and the verdict stays `UNVERIFIED`; the relay is never asked to prove
+the pairing itself.
 
 The reference instrumentation is the surgery in the self-test
 (`modules/web/src/test/js/dashboard-relay-check.test.mjs`): it instruments the reference relay's
