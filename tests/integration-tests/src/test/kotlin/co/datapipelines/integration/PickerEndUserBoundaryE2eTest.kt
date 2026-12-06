@@ -2,11 +2,10 @@ package co.datapipelines.integration
 
 import ch.qos.logback.classic.Level
 import ch.qos.logback.classic.Logger
-import ch.qos.logback.classic.spi.ILoggingEvent
 import ch.qos.logback.classic.spi.ThrowableProxyUtil
-import ch.qos.logback.core.read.ListAppender
 import co.datapipelines.DatapipelinesApplication
 import co.datapipelines.integration.E2eSession.asSession
+import co.datapipelines.logcapture.SnapshotListAppender
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.fasterxml.jackson.databind.node.ArrayNode
 import com.fasterxml.jackson.databind.node.ObjectNode
@@ -788,7 +787,7 @@ class PickerEndUserBoundaryE2eTest {
 
     /** Every line logged while open, binder TRACE and the application's own loggers at TRACE included. */
     private class LogCapture private constructor(
-        private val appender: ListAppender<ILoggingEvent>,
+        private val appender: SnapshotListAppender,
         private val previous: Map<Logger, Level?>,
     ) {
         fun stop() {
@@ -798,7 +797,7 @@ class PickerEndUserBoundaryE2eTest {
         }
 
         fun text(): String =
-            appender.list.joinToString("\n") { event ->
+            appender.events().joinToString("\n") { event ->
                 event.formattedMessage + (event.throwableProxy?.let { "\n" + ThrowableProxyUtil.asString(it) } ?: "")
             }
 
@@ -809,7 +808,7 @@ class PickerEndUserBoundaryE2eTest {
             fun start(): LogCapture {
                 val previous = TRACED.associate { name -> (LoggerFactory.getLogger(name) as Logger).let { it to it.level } }
                 previous.keys.forEach { it.level = Level.TRACE }
-                val appender = ListAppender<ILoggingEvent>().apply { start() }
+                val appender = SnapshotListAppender()
                 root.addAppender(appender)
                 return LogCapture(appender, previous)
             }

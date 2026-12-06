@@ -124,10 +124,7 @@ class ReadOnlyStatementLeaseTest {
                 "org.springframework.jdbc.core.StatementCreatorUtils",
             ) as ch.qos.logback.classic.Logger
         val previous = logger.level
-        val appender =
-            ch.qos.logback.core.read
-                .ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>()
-                .apply { start() }
+        val appender = co.datapipelines.logcapture.SnapshotListAppender()
         logger.level = ch.qos.logback.classic.Level.TRACE
         logger.addAppender(appender)
         val rows =
@@ -146,7 +143,7 @@ class ReadOnlyStatementLeaseTest {
                 logger.level = previous
             }
         rows shouldContainExactly listOf("IDENTITY-LEASE-71|ORDINARY-LEASE-29")
-        val logged = appender.list.joinToString("\n") { it.formattedMessage }
+        val logged = appender.messages().joinToString("\n")
         logged shouldContain "ORDINARY-LEASE-29"
         logged shouldNotContain "IDENTITY-LEASE-71"
         IdentityBind("IDENTITY-LEASE-71").toString() shouldNotContain "IDENTITY"
