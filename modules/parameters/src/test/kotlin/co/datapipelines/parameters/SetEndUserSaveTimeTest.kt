@@ -4,7 +4,9 @@ import co.datapipelines.pipeline.BindReading
 import co.datapipelines.pipeline.PipelineErrorCodes
 import co.datapipelines.pipeline.TemplateRef
 import co.datapipelines.pipeline.ValidationFailure
+import co.datapipelines.typesystem.ColumnSchema
 import co.datapipelines.typesystem.DatapipelinesException
+import co.datapipelines.typesystem.LogicalType
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.shouldBe
@@ -43,6 +45,10 @@ class SetEndUserSaveTimeTest {
 
     private fun input(name: String) = """{ "name": "$name", "label": "L", "type": "STRING", "kind": "INPUT" }"""
 
+    private fun sourcedInput() =
+        """{ "name": "nickname", "label": "Nickname", "type": "STRING", "kind": "INPUT",
+             "source": { "template": { "id": "${kids.id}", "version": ${kids.version} }, "datasource": "warehouse" } }"""
+
     @Test
     fun `a picker whose query binds end_user_id saves, and its trial run binds the STRING sample - never the render context`() {
         probe[kids.id] = ProbeScript.rows(listOf("k1", "Kid", true))
@@ -50,6 +56,21 @@ class SetEndUserSaveTimeTest {
         val statement = probe.probes.single()
         statement.binds[SetEndUser.NAME] shouldBe "sample"
         (SetEndUser.NAME in probe.renders.single().context) shouldBe false
+    }
+
+    @Test
+    fun `an INPUT whose sourced initial value binds end_user_id is admitted by the same rule, and its set reads the end user`() {
+        // The brief's NOT-list: "if the same rule admits it for free, say so and test it" — PinRules and the reading judge
+        // every template-backed source, an INPUT's included; nothing was added for it.
+        probe[kids.id] =
+            ProbeScript(
+                render = SelectorRender.Rendered("SELECT nickname AS value FROM kids WHERE parent_id = :end_user_id"),
+                outcome = SelectorProbeOutcome.Probed(listOf(ColumnSchema("value", LogicalType.STRING)), listOf(listOf("Kid"))),
+            )
+        val document = document(sourcedInput())
+        validator().validate(workspace, document).shouldBeInstanceOf<ParameterSetValidation.Valid>()
+        probe.probes.single().binds[SetEndUser.NAME] shouldBe "sample"
+        EndUserReadings(templates).of(workspace, document.body) shouldBe EndUserReading.READS
     }
 
     @Test
