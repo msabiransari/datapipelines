@@ -6,7 +6,6 @@ import io.kotest.matchers.string.shouldContain
 import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
-import java.io.File
 import java.lang.reflect.InvocationTargetException
 import java.sql.Connection
 import java.sql.DriverManager
@@ -17,7 +16,8 @@ import java.sql.SQLException
  * **The operator's pre-activation picker inventory, executed as documented (#1135 r3 F8).**
  *
  * The procedure is the `sql` block of `docs/dashboards.md` §5.7 that opens with `-- #1135 picker inventory`; this class
- * extracts it from the document (never a copy) and runs it, as one script, on a metadata database it owns — a scratch
+ * extracts it from the copy the application jar packages (the web module's processResources copies the document
+ * verbatim to `docs/dashboards.md`; never a copy kept here) and runs it, as one script, on a metadata database it owns — a scratch
  * database migrated by the application's shipped Flyway scripts (Flyway is driven by reflection: it is a runtime-only
  * dependency of the app module, the [PublishedMethodDowngradeBarrierIntegrationTest] precedent) and seeded with history
  * written past every validator:
@@ -77,9 +77,9 @@ class PickerInventoryProcedureTest {
 
     // ------------------------------------------------------------------------- the procedure
 
-    /** The §5.7 block, read from the document every run. */
+    /** The §5.7 block, read every run from the document the application jar ships (`classpath:docs/dashboards.md`). */
     private fun procedure(): String {
-        val text = File(repoRoot(), "docs/dashboards.md").readText()
+        val text = requireNotNull(javaClass.classLoader.getResource(PACKAGED_DOC)) { "$PACKAGED_DOC is not on the classpath" }.readText()
         val blocks = Regex("```sql\\n(.*?)```", RegexOption.DOT_MATCHES_ALL).findAll(text).map { it.groupValues[1] }
         return blocks.filter { it.startsWith(MARKER) }.toList().single()
     }
@@ -243,14 +243,9 @@ class PickerInventoryProcedureTest {
 
     private fun connection() = DriverManager.getConnection(db.jdbcUrl, db.username, db.password)
 
-    private fun repoRoot(): File =
-        requireNotNull(
-            generateSequence(File(System.getProperty("user.dir")).absoluteFile) { it.parentFile }
-                .firstOrNull { File(it, "settings.gradle.kts").exists() },
-        ) { "no settings.gradle.kts above ${System.getProperty("user.dir")}" }
-
     private companion object {
         const val MARKER = "-- #1135 picker inventory"
+        const val PACKAGED_DOC = "docs/dashboards.md"
         const val ROLLBACK = "ROLLBACK;"
         const val READ_ONLY_SQL_STATE = "25006"
         val TABLES = listOf("parameter_sets", "parameter_set_versions", "templates", "template_versions", "workspaces")
