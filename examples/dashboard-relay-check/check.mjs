@@ -1378,6 +1378,8 @@ async function main() {
             drivenCorrelations.clear();
             drivenCorrelations.add(drivenExact[0]);
           } else {
+            let undecidable = null;
+            let removed = false;
             for (const corr of [...drivenCorrelations]) { // one at most: more than one was refused above
               const rows = drivenRowsByCorr.get(corr);
               // C1: no record (the refused dial): the line's match to the request is INFERRED; the final read decides
@@ -1388,12 +1390,17 @@ async function main() {
               if ([...rows].some((row) => row.startsWith("untrusted-")) || rows.has("trusted-driven")) continue;
               // C3: the trusted listener alone served it, and none of it is the driven request
               if (rows.has("trusted-undecidable")) {
-                drivenAmbiguous = `the fixture served correlation ${corr} on its trusted listener and kept no complete request body to compare with the driven request — a binding the fixture cannot settle is never guessed`;
-                drivenCorrelations.clear();
+                undecidable = corr;
               } else { // C3: every record complete, so it is another exchange: the correlation leaves the set (#1154)
                 drivenCorrelations.delete(corr);
-                drivenAmbiguous = `the untrusted window's log scan found one correlation for dashboard ${JSON.stringify(ID.main)} completing with status ${driven.status}, and the fixture's own record shows that correlation is another exchange, served on its trusted listener — the driven exchange's own line is missing`;
+                removed = true;
               }
+            }
+            if (undecidable !== null) {
+              drivenAmbiguous = `the fixture served correlation ${undecidable} on its trusted listener and kept no complete request body to compare with the driven request — a binding the fixture cannot settle is never guessed`;
+              drivenCorrelations.clear();
+            } else if (removed && drivenCorrelations.size === 0) {
+              drivenAmbiguous = `the untrusted window's log scan found one correlation for dashboard ${JSON.stringify(ID.main)} completing with status ${driven.status}, and the fixture's own record shows that correlation is another exchange, served on its trusted listener — the driven exchange's own line is missing`;
             }
           }
           // What the final read shows for the ONE correlation left bound, kept for the place a refusal is certified.
