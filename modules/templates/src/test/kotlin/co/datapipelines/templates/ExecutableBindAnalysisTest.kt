@@ -155,17 +155,19 @@ class ExecutableBindAnalysisTest {
         val bodies =
             listOf(
                 "SELECT 1 AS value <#if end_user_id??>WHERE 1 = 1</#if> ORDER BY 1",
-                "SELECT 1 AS value WHERE p = \${\":end_user_id\"} ORDER BY 1",
                 "SELECT 1 AS value WHERE p = :\${suffix} ORDER BY 1",
                 "SELECT 1 AS value WHERE p = :end_\${suffix} ORDER BY 1",
-                "<#assign q>WHERE p = :end_user_id</#assign>SELECT 1 AS value \${q} ORDER BY 1",
                 "SELECT 1 AS value <@nowhere.m/> ORDER BY 1",
                 "SELECT 'unterminated AS value ORDER BY 1",
             )
         bodies.forEach { body -> withClue(body) { readingOf(body) shouldBe BindReading.UNDECIDED } }
         readingOf("SELECT 1 AS value <@rec.r/> ORDER BY 1", libraries = arrayOf(recursive)) shouldBe BindReading.UNDECIDED
-        withClue("an opaque value away from any bind is structure, not uncertainty") {
-            readingOf("SELECT \${column} AS value FROM t ORDER BY 1") shouldBe BindReading.DOES_NOT_BIND
+        withClue("r4 F1: an unknown value can open a quote or form a bind wherever it lands - it is never structure alone") {
+            readingOf("SELECT \${column} AS value FROM t ORDER BY 1") shouldBe BindReading.UNDECIDED
+        }
+        withClue("r4 F1: a value the walk knows is its text - a literal that spells the bind, a captured body") {
+            readingOf("SELECT 1 AS value WHERE p = \${\":end_user_id\"} ORDER BY 1") shouldBe BindReading.BINDS
+            readingOf("<#assign q>WHERE p = :end_user_id</#assign>SELECT 1 AS value \${q} ORDER BY 1") shouldBe BindReading.BINDS
         }
     }
 

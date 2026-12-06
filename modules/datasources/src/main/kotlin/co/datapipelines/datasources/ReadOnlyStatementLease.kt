@@ -2,6 +2,7 @@ package co.datapipelines.datasources
 
 import co.datapipelines.datasources.pooling.ConnectionPool
 import co.datapipelines.persistence.FailureShape
+import co.datapipelines.typesystem.Dialect
 import org.slf4j.LoggerFactory
 import org.springframework.jdbc.core.SqlTypeValue
 import org.springframework.jdbc.core.StatementCreatorUtils
@@ -38,6 +39,11 @@ import java.util.concurrent.atomic.AtomicInteger
  *     [StatementCreatorUtils], the binder every other statement path here uses — except an [IdentityBind], set as
  *     text directly so the binder's TRACE line never prints it (#1135 r3 F3).
  *
+ * #1135 r4 F3: a statement that binds an [IdentityBind] runs every JDBC call — prepare, bind, execute, close, abandon —
+ * inside [IdentityStatementScope], so the application's log boundary refuses the driver's and the pool's own diagnostics
+ * for its duration; and on H2 it is refused before it binds when the database writes a driver trace
+ * ([refuseTracedIdentity]), because H2 writes that trace to its own file or standard output, past every logger.
+ *
  * [LeasedStatement.query] then classifies a failure the way the probe does: a connection-family
  * `SQLException` is [DatasourceUnreachableException], a statement timeout
  * [SqlProbeTimeoutException], anything else the database said [SqlProbeExecutionException].
@@ -68,26 +74,75 @@ class ReadOnlyStatementLease(
         require(timeoutCeilingSeconds > 0) { "timeoutCeilingSeconds must be positive, was $timeoutCeilingSeconds" }
         val statementText = SqlStatementClassifier.classify(sql, datasource.dialect)
         ConnectionLease.refuseInsideMetadataTransaction(datasource.name)
+        val identity = bindValues.any { it is IdentityBind }
         val (pool, connection) = lease(datasource)
-        return try {
-            val statement = connection.prepareStatement(statementText)
+        return IdentityStatementScope.around(identity) {
             try {
-                statement.queryTimeout = effectiveTimeoutSeconds(datasource, timeoutCeilingSeconds)
-                statement.fetchSize = maxRows
-                statement.maxRows = maxRows
-                bindValues.forEachIndexed { index, value -> bind(statement, index + 1, value) }
+                if (identity && datasource.dialect == Dialect.H2) refuseTracedIdentity(datasource, connection)
+                val statement = prepare(connection, statementText, datasource, bindValues, maxRows, timeoutCeilingSeconds)
+                LeasedStatement(datasource.name, pool, connection, statement, identity)
             } catch (e: SQLException) {
-                // #336 D2: the statement's close refusal is secondary evidence on the primary
-                // setup failure — never discarded, never replacing it.
-                runCatching { statement.close() }.onFailure { e.addSuppressed(it) }
-                throw e
+                runCatching { connection.close() }.onFailure { e.addSuppressed(it) }
+                if (e.isConnectionFailure()) ConnectionLease.unreachable(datasource.name, e)
+                throw SqlProbeExecutionException(datasource.name, e)
             }
-            LeasedStatement(datasource.name, pool, connection, statement)
-        } catch (e: SQLException) {
-            runCatching { connection.close() }.onFailure { e.addSuppressed(it) }
-            if (e.isConnectionFailure()) ConnectionLease.unreachable(datasource.name, e)
-            throw SqlProbeExecutionException(datasource.name, e)
         }
+    }
+
+    @Suppress("LongParameterList") // open()'s own inputs, handed down unchanged
+    private fun prepare(
+        connection: Connection,
+        statementText: String,
+        datasource: Datasource,
+        bindValues: List<Any?>,
+        maxRows: Int,
+        timeoutCeilingSeconds: Int,
+    ): PreparedStatement {
+        val statement = connection.prepareStatement(statementText)
+        try {
+            statement.queryTimeout = effectiveTimeoutSeconds(datasource, timeoutCeilingSeconds)
+            statement.fetchSize = maxRows
+            statement.maxRows = maxRows
+            bindValues.forEachIndexed { index, value -> bind(statement, index + 1, value) }
+        } catch (e: SQLException) {
+            // #336 D2: the statement's close refusal is secondary evidence on the primary
+            // setup failure — never discarded, never replacing it.
+            runCatching { statement.close() }.onFailure { e.addSuppressed(it) }
+            throw e
+        }
+        return statement
+    }
+
+    /**
+     * #1135 r4 F3 — H2 writes its driver trace itself, past every logger: `TRACE_LEVEL_SYSTEM_OUT` to standard output,
+     * `TRACE_LEVEL_FILE` to a persistent database's `.trace.db` file (an in-memory database has no trace file). At its
+     * debug level the trace carries every bound value; at its error level — the FILE default, 1 — it carries each error's
+     * text, and a conversion error quotes the value it could not convert. No log boundary can withhold an identity there,
+     * so an identity-bearing statement is refused before anything is prepared or bound, with SQLState `0A000` (a feature
+     * this database's configuration cannot support), unless the database writes no trace: in memory or
+     * `TRACE_LEVEL_FILE=0`, and `TRACE_LEVEL_SYSTEM_OUT` 0 (its default).
+     *
+     * The levels are not readable over SQL on H2 2.3 (`INFORMATION_SCHEMA.SETTINGS` lists neither) and are not persistent:
+     * they are what the registered URL sets when the pool's admin bootstrap opens the database
+     * ([co.datapipelines.datasources.pooling.H2InProcessPool]; a restricted session cannot set them — H2 refuses the `SET`
+     * with 90040, through the URL or a `properties.jdbc` key alike), so they are read from [Datasource.jdbcUrl]. Whether the
+     * database is persistent is read from `DATABASE_PATH()` on the leased connection; a connection that cannot answer
+     * counts as persistent.
+     */
+    private fun refuseTracedIdentity(
+        datasource: Datasource,
+        connection: Connection,
+    ) {
+        val levels = H2TraceLevels.of(datasource.jdbcUrl)
+        val persistent =
+            runCatching {
+                connection.createStatement().use { statement ->
+                    statement.executeQuery(H2_PATH_QUERY).use { rows -> !rows.next() || rows.getString(1) != null }
+                }
+            }.getOrDefault(true)
+        if (levels.systemOut == 0 && (!persistent || levels.file == 0)) return
+        LOG.warn("event=datasource.identity_statement_refused reason=driver_trace dialect=H2 datasource={}", datasource.name)
+        throw SQLException(H2_TRACED_MESSAGE, TRACED_SQL_STATE)
     }
 
     /**
@@ -120,6 +175,18 @@ class ReadOnlyStatementLease(
         }
 
     companion object {
+        private val LOG = LoggerFactory.getLogger(ReadOnlyStatementLease::class.java)
+
+        /** The database's path: null for an in-memory database, which writes no trace file. */
+        private const val H2_PATH_QUERY = "SELECT DATABASE_PATH()"
+
+        /** Feature not supported: the database's configuration, not the statement or the caller, is what refuses. */
+        const val TRACED_SQL_STATE = "0A000"
+
+        private const val H2_TRACED_MESSAGE =
+            "This H2 database writes a driver trace (a persistent database without TRACE_LEVEL_FILE=0, or " +
+                "TRACE_LEVEL_SYSTEM_OUT), so a statement that binds the end user's id is not run on it."
+
         /**
          * The statement timeout: the datasource's own `query_timeout_seconds` when it declares one,
          * never above [ceilingSeconds] (the record's §6.2 clamp); the ceiling itself when it declares none.
@@ -147,6 +214,8 @@ class LeasedStatement internal constructor(
     private val pool: ConnectionPool,
     private val connection: Connection,
     private val statement: PreparedStatement,
+    /** Whether the statement binds an [IdentityBind]: every ending then runs inside [IdentityStatementScope] (#1135 r4 F3). */
+    private val identity: Boolean = false,
 ) : AutoCloseable {
     /** [OPEN] until the first of [close] / [abandon] claims it. */
     private val ending = AtomicInteger(OPEN)
@@ -160,7 +229,9 @@ class LeasedStatement internal constructor(
      * timeout (`SQLTimeoutException`, pgjdbc's `57014`) [SqlProbeTimeoutException] with the time the
      * statement ran, any other `SQLException` [SqlProbeExecutionException] with the bounded driver text.
      */
-    fun <T> query(read: (ResultSet) -> T): T {
+    fun <T> query(read: (ResultSet) -> T): T = IdentityStatementScope.around(identity) { execute(read) }
+
+    private fun <T> execute(read: (ResultSet) -> T): T {
         val startedAt = System.nanoTime()
         return try {
             statement.executeQuery().use(read)
@@ -187,7 +258,10 @@ class LeasedStatement internal constructor(
      * not a reason to skip the discard, which runs unconditionally.
      */
     @Suppress("TooGenericExceptionCaught") // a cleanup ending refuses in ANY shape; the WARN is the evidence (§5.3)
-    fun abandon() {
+    fun abandon() = IdentityStatementScope.around(identity) { discard() }
+
+    @Suppress("TooGenericExceptionCaught") // see abandon()
+    private fun discard() {
         if (!ending.compareAndSet(OPEN, ABANDONED)) return
         try {
             statement.cancel()
@@ -210,7 +284,10 @@ class LeasedStatement internal constructor(
      * `discard` is the disposition (for Hikari, `evictConnection`; the interface default closes).
      */
     @Suppress("TooGenericExceptionCaught") // a cleanup ending refuses in ANY shape; the WARN is the evidence (§5.3)
-    override fun close() {
+    override fun close() = IdentityStatementScope.around(identity) { end() }
+
+    @Suppress("TooGenericExceptionCaught") // see close()
+    private fun end() {
         if (ending.compareAndSet(OPEN, CLOSED)) {
             try {
                 statement.close()

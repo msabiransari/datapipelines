@@ -143,4 +143,28 @@ class SelectorBindsTest {
         // Inside a literal it is text, not a placeholder.
         translate("SELECT '?' AS q WHERE b = :country", mapOf("country" to "US")).shouldBeInstanceOf<SelectorBinds.Translation.Translated>()
     }
+
+    /**
+     * #1135 r4 F1 — PostgreSQL JDBC's escape for a literal `?` operator: `??`, `??|` and `??&` reach the driver as written
+     * (it sends `?`, `?|`, `?&`) and take no bind position, as Spring's parser left them before r3. A neighbouring named
+     * bind keeps its position; a single bare `?` is still refused, and a `???` is the escape followed by a bare `?`. The
+     * escape belongs to the PostgreSQL driver alone.
+     */
+    @Test
+    fun `the three escaped JSON operators are operators with no position - a neighbouring named bind keeps its own`() {
+        listOf("??", "??|", "??&").forEach { operator ->
+            val right = if (operator == "??") "'k'" else "array['k']"
+            withClue(operator) {
+                translate("SELECT v FROM t WHERE doc $operator $right AND r = :region ORDER BY 1", mapOf("region" to "north")) shouldBe
+                    SelectorBinds.Translation.Translated("SELECT v FROM t WHERE doc $operator $right AND r = ? ORDER BY 1", listOf("north"))
+                translate("SELECT v FROM t WHERE r = :region AND doc $operator $right", mapOf("region" to "north")) shouldBe
+                    SelectorBinds.Translation.Translated("SELECT v FROM t WHERE r = ? AND doc $operator $right", listOf("north"))
+            }
+        }
+        translate("SELECT v FROM t WHERE doc ??? 'k'", emptyMap()).shouldBeInstanceOf<SelectorBinds.Translation.Refused>()
+        translate("SELECT v FROM t WHERE doc ? 'k'", emptyMap()).shouldBeInstanceOf<SelectorBinds.Translation.Refused>()
+        // The escape is the PostgreSQL driver's: another dialect's driver reads `??` as two placeholders, refused here.
+        translate("SELECT v FROM t WHERE doc ?? 'k'", emptyMap(), dialect = Dialect.MYSQL)
+            .shouldBeInstanceOf<SelectorBinds.Translation.Refused>()
+    }
 }

@@ -3,38 +3,45 @@ package co.datapipelines.templates
 import co.datapipelines.templates.DialectBindLexer.Prev
 import co.datapipelines.templates.DialectBindLexer.State
 import co.datapipelines.templates.DialectBindLexer.isComplete
+import co.datapipelines.templates.TemplateExpression.Value
 import co.datapipelines.typesystem.Dialect
 import freemarker.core.Macro
 import freemarker.core.TemplateElement
 
 /**
- * #1135 r3 F1 — what the rendered statement of a pinned SQL template can bind, read without rendering it: the parse
- * tree is walked as the engine would run it, with the [DialectBindLexer] state carried through every path. The walk is
- * an abstract interpretation over the reader's finite states:
+ * #1135 r3 F1, r4 F1 — what the rendered statement of a pinned SQL template can bind, read without rendering it: the parse
+ * tree is walked as the engine runs it, over [WalkPath]s that carry the [DialectBindLexer] state, the compression around
+ * the output, the values the walk knows and the conditions each path already decided.
  *
- * - **Text** is read from each state the walk can be in at that point, so a quote, a comment or a bind's name that
- *   spans a directive boundary reads as the concatenated statement does.
- * - **Branches** (`#if`/`#elseif`/`#else`, `#switch` with its fall-through, `#attempt`/`#recover`, `#sep`) are read
- *   independently from the same entry states and their exits joined; a branch with no `#else` joins its entry.
- * - **Loops** (`#list`, `#items`) are read to a fixpoint over zero or more iterations; `#break`, `#continue`, `#return`
- *   and `#stop` route their states to the construct they leave.
+ * - **Text** is read from each path's state, so a quote, a comment or a bind's name that spans a directive boundary reads
+ *   as the concatenated statement does. Inside `<#compress>` the output is collapsed first ([Squeeze]), as the engine's
+ *   compress writer does, and the lexer reads what remains.
+ * - **Values**: an author's `<#assign>`/`<#local>`/`<#global>` (a captured body of plain text included), a macro's
+ *   argument or default and a numeric loop variable are tracked per path when [TemplateExpression] can evaluate them; an
+ *   interpolation of a known string is that text, of a numeric value digits. An interpolation whose value is not known
+ *   is UNKNOWN output: text that could open or close a quote or a comment, form a bind or change one, so the path's
+ *   statement is no longer read ([State.Unknown]). So is any value inside an escaping or output-format block.
+ * - **Branches** (`#if`/`#elseif`/`#else`, `#switch`, `#attempt`/`#recover`, `#sep`): an arm whose condition is known
+ *   false on a path is not taken, an arm known true takes every path that reaches it, and an undecided arm splits the
+ *   path, each side remembering the condition's truth — so a later identical condition on that path takes the same arm.
+ *   An assignment to a variable forgets every fact that read it.
+ * - **Loops** (`#list`, `#items`) run their body zero or more times to a fixpoint; each iteration starts with the loop
+ *   variables and every variable the body assigns unknown, so the fixpoint is finite. `#break`, `#continue`, `#return` and
+ *   `#stop` route their paths to the construct they leave.
  * - **Macros**: a call (`<@m/>`, `<@alias.m/>`) runs the macro's body — in the library its alias names in the calling
- *   template's pinned `imports`, or the calling template itself — from the caller's states, `#nested` running the call's
- *   own body in the caller's frame. A library's top-level text is never output (an import discards it), and a macro
- *   nobody calls emits nothing. A call that does not resolve, or that recurses, is unknown output.
- * - **Interpolations** are values, never read as text unless their value is known: a macro parameter bound to a string
- *   literal at the call site (or a default) is that text; a numeric range's loop variable is digits; anything else is
- *   *opaque structure*: text of name characters and neutral punctuation that opens no quote or comment and holds no
- *   `:` (templates.md §4.4: `${}` is for structure; a parent or a tier key inside one is refused at save). An opaque or
- *   digit value that can spell part of a bind's name makes that bind possible, never certain.
- * - **A mention** of the looked-for name in any directive or interpolation that runs (`<#if end_user_id??>`,
- *   `${":end_user_id"}`, a captured `<#assign x>` body) is a possible bind: a value an expression builds is not text.
+ *   template's pinned `imports`, or the calling template itself — from the caller's output, with only its arguments and
+ *   defaults known and no facts; `#nested` runs the call's own body in the caller's values. After the call the caller
+ *   forgets every variable any loaded macro, or the call's body, may assign outside its own locals. A library's
+ *   top-level text is never output, and a macro nobody calls emits nothing. A call that does not resolve, or recurses,
+ *   is unknown output.
+ * - **A mention** of the looked-for name in a directive or an interpolation that runs (`<#if end_user_id??>`, an
+ *   unevaluated assignment, a captured body the walk cannot read) is a possible bind.
  * - Any other construct is unknown output.
  *
- * [definite] is set when a path forms the bind from text alone; [possible] when an unknown or a dynamic part could form
- * it. A work bound ([MAX_STEPS]) far above any template's text ends the walk as unknown output.
+ * [definite] is set when a path forms the bind from text alone; [possible] when an unknown part could form it. A work
+ * bound ([MAX_STEPS], [MAX_PATHS]) far above any template's needs ends the walk as unknown output.
  */
-@Suppress("DEPRECATION", "TooManyFunctions") // FreemarkerAst's deliberate internal-API dependency; one reader per node kind
+@Suppress("DEPRECATION", "TooManyFunctions", "LargeClass") // FreemarkerAst's internal-API dependency; one reader per node kind
 internal class TemplateOutputWalk(
     private val registry: TemplateRegistry,
     dialect: Dialect,
@@ -45,6 +52,9 @@ internal class TemplateOutputWalk(
     private val units = HashMap<String, Unit?>()
     private val memo = HashMap<CallKey, CallResult>()
     private val active = ArrayList<String>()
+
+    /** Every name a loaded macro may assign outside its own locals — forgotten by a caller after any call. */
+    private val namespaceAssigned = LinkedHashSet<String>()
     private var steps = 0L
 
     /** A path formed the bind from text alone. */
@@ -62,42 +72,36 @@ internal class TemplateOutputWalk(
         val macros: Map<String, Macro>,
     )
 
-    /** A value the walk can name: known text, digits, or opaque structure (null). */
-    private sealed interface Value {
-        data class Text(
-            val text: String,
-        ) : Value
-
-        data object Digits : Value
-    }
-
-    /** Where a body runs: its template, its known values, and the call body `#nested` runs. */
+    /** Where a body runs: its template, the call body `#nested` runs, and whether interpolations are escaped. */
     private class Frame(
         val unit: Unit,
-        val values: Map<String, Value>,
         val nested: Nested?,
+        val escaping: Boolean = false,
     )
 
+    /** A call's body, the frame it was written in, and the caller's values and facts it runs with. */
     private class Nested(
         val body: List<TemplateElement>,
         val caller: Frame,
+        val env: Map<String, Value>,
+        val facts: Map<String, Boolean>,
     )
 
-    /** Where `#break`, `#continue` and `#return` send their states. */
+    /** Where `#break`, `#continue` and `#return` send their paths. */
     private class Flow(
-        val breakTo: MutableSet<State>?,
-        val continueTo: MutableSet<State>?,
-        val returnTo: MutableSet<State>,
+        val breakTo: MutableSet<WalkPath>?,
+        val continueTo: MutableSet<WalkPath>?,
+        val returnTo: MutableSet<WalkPath>,
     )
 
     private data class CallKey(
         val macro: String,
         val values: Map<String, Value>,
-        val entry: Set<State>,
+        val entry: Set<Out>,
     )
 
     private class CallResult(
-        val exit: Set<State>,
+        val exit: Set<Out>,
         val definite: Boolean,
         val possible: Boolean,
     )
@@ -112,16 +116,16 @@ internal class TemplateOutputWalk(
      */
     fun statementEnds(root: TemplateVersion): Set<State>? {
         val unit = unitOf(root) ?: return null
-        val stopped = mutableSetOf<State>()
+        val stopped = LinkedHashSet<WalkPath>()
         val ends =
             try {
-                val flow = Flow(breakTo = null, continueTo = null, returnTo = stopped)
-                run(FreemarkerAst.topLevelOf(unit.root), setOf(DialectBindLexer.START), Frame(unit, emptyMap(), null), flow) + stopped
+                val start = setOf(WalkPath(DialectBindLexer.START, null, emptyMap(), emptyMap()))
+                run(FreemarkerAst.topLevelOf(unit.root), start, Frame(unit, null), Flow(null, null, stopped)) + stopped
             } catch (_: OutOfBudget) {
                 possible = true
-                setOf(State.Unknown)
+                setOf(WalkPath(State.Unknown, null, emptyMap(), emptyMap()))
             }
-        return ends.mapTo(LinkedHashSet()) { endName(it) }
+        return ends.mapTo(LinkedHashSet()) { endName(it.lex) }
     }
 
     /** The statement ends: a name still being read ends here. */
@@ -150,28 +154,32 @@ internal class TemplateOutputWalk(
             val root = parsed.template.rootTreeNode
             val macros = LinkedHashMap<String, Macro>()
             FreemarkerAst.visitExcludingComments(root) { element ->
-                if (element is Macro && !element.isFunction) macros.putIfAbsent(element.name, element)
+                if (element is Macro && !element.isFunction) {
+                    macros.putIfAbsent(element.name, element)
+                    namespaceAssigned += Assignments.targets(FreemarkerAst.childrenOf(element), includeLocals = false)
+                }
             }
             Unit(version, root, macros)
         }
 
     private fun run(
         elements: List<TemplateElement>,
-        entry: Set<State>,
+        entry: Set<WalkPath>,
         frame: Frame,
         flow: Flow,
-    ): Set<State> = elements.fold(entry) { states, element -> if (states.isEmpty()) states else one(element, states, frame, flow) }
+    ): Set<WalkPath> = elements.fold(entry) { paths, element -> if (paths.isEmpty()) paths else one(element, paths, frame, flow) }
 
     private fun one(
         element: TemplateElement,
-        states: Set<State>,
+        paths: Set<WalkPath>,
         frame: Frame,
         flow: Flow,
-    ): Set<State> {
-        charge(1)
+    ): Set<WalkPath> {
+        charge(paths.size.toLong())
+        if (paths.size > MAX_PATHS) throw OutOfBudget()
         val kind = FreemarkerAst.typeOf(element)
         if (kind !in SILENT) noteMention(element)
-        return structure(kind, element, states, frame, flow) ?: leaf(kind, element, states, frame, flow)
+        return structure(kind, element, paths, frame, flow) ?: leaf(kind, element, paths, frame, flow)
     }
 
     /** The arms that descend: text, the silent nodes, blocks, conditionals and loops — null for any other kind. */
@@ -179,58 +187,27 @@ internal class TemplateOutputWalk(
     private fun structure(
         kind: String,
         element: TemplateElement,
-        states: Set<State>,
+        paths: Set<WalkPath>,
         frame: Frame,
         flow: Flow,
-    ): Set<State>? =
+    ): Set<WalkPath>? =
         when (kind) {
-            FreemarkerAst.TEXT_BLOCK -> {
-                feed(states, element.canonicalForm)
-            }
-
-            FreemarkerAst.COMMENT, FreemarkerAst.MACRO, FreemarkerAst.ASSIGNMENT, ASSIGNMENTS, SETTING, FLUSH -> {
-                states
-            }
-
-            FreemarkerAst.MIXED_CONTENT, COMPRESS, ESCAPE, NO_ESCAPE, AUTO_ESC, NO_AUTO_ESC, OUTPUT_FORMAT -> {
-                run(FreemarkerAst.childrenOf(element), states, frame, flow)
-            }
-
-            FreemarkerAst.IF_BLOCK -> {
-                branches(FreemarkerAst.childrenOf(element), states, frame, flow)
-            }
-
-            FreemarkerAst.CONDITIONAL_BLOCK -> {
-                branches(listOf(element), states, frame, flow)
-            }
-
-            SWITCH -> {
-                switch(element, states, frame, flow)
-            }
-
-            FreemarkerAst.ITERATOR_BLOCK -> {
-                list(element, states, frame, flow)
-            }
-
-            LIST_ELSE -> {
-                FreemarkerAst.childrenOf(element).flatMapTo(LinkedHashSet()) { one(it, states, frame, flow) }
-            }
-
-            ELSE_OF_LIST -> {
-                run(FreemarkerAst.childrenOf(element), states, frame, flow)
-            }
-
-            ITEMS -> {
-                loop(FreemarkerAst.childrenOf(element), states, frame, flow.returnTo)
-            }
-
-            SEP -> {
-                states + run(FreemarkerAst.childrenOf(element), states, frame, flow)
-            }
-
-            else -> {
-                null
-            }
+            FreemarkerAst.TEXT_BLOCK -> feed(paths, element.canonicalForm)
+            FreemarkerAst.COMMENT, FreemarkerAst.MACRO, SETTING, FLUSH -> paths
+            FreemarkerAst.ASSIGNMENT -> assign(element, paths)
+            ASSIGNMENTS -> assignAll(element, paths)
+            FreemarkerAst.MIXED_CONTENT, NO_ESCAPE, NO_AUTO_ESC -> run(FreemarkerAst.childrenOf(element), paths, frame, flow)
+            ESCAPE, AUTO_ESC, OUTPUT_FORMAT -> run(FreemarkerAst.childrenOf(element), paths, Frame(frame.unit, frame.nested, true), flow)
+            COMPRESS -> compress(element, paths, frame, flow)
+            FreemarkerAst.IF_BLOCK -> branches(FreemarkerAst.childrenOf(element), paths, frame, flow)
+            FreemarkerAst.CONDITIONAL_BLOCK -> branches(listOf(element), paths, frame, flow)
+            SWITCH -> switch(element, paths, frame, flow)
+            FreemarkerAst.ITERATOR_BLOCK -> list(element, paths, frame, flow)
+            LIST_ELSE -> FreemarkerAst.childrenOf(element).flatMapTo(LinkedHashSet()) { one(it, paths, frame, flow) }
+            ELSE_OF_LIST -> run(FreemarkerAst.childrenOf(element), paths, frame, flow)
+            ITEMS -> loop(FreemarkerAst.childrenOf(element), paths, frame, flow.returnTo, loopVariables(element), null)
+            SEP -> paths + run(FreemarkerAst.childrenOf(element), paths, frame, flow)
+            else -> null
         }
 
     /** The arms that emit, call or route: interpolations, calls, the flow directives — any other kind is unknown output. */
@@ -238,66 +215,88 @@ internal class TemplateOutputWalk(
     private fun leaf(
         kind: String,
         element: TemplateElement,
-        states: Set<State>,
+        paths: Set<WalkPath>,
         frame: Frame,
         flow: Flow,
-    ): Set<State> =
+    ): Set<WalkPath> =
         when (kind) {
-            ATTEMPT -> {
-                attempt(element, states, frame, flow)
-            }
-
-            BREAK -> {
-                route(states, flow.breakTo ?: flow.returnTo)
-            }
-
-            CONTINUE -> {
-                route(states, flow.continueTo ?: flow.returnTo)
-            }
-
-            RETURN, STOP -> {
-                route(states, flow.returnTo)
-            }
-
-            CAPTURE -> {
-                states.also { captured(element) }
-            }
-
-            FreemarkerAst.DOLLAR_VARIABLE -> {
-                interpolate(states, valueOf(element, frame))
-            }
-
-            NUMERICAL_OUTPUT -> {
-                interpolate(states, null)
-            }
-
-            FreemarkerAst.UNIFIED_CALL -> {
-                call(element, states, frame)
-            }
-
-            MACRO_BODY_CALL -> {
-                nested(states, frame)
-            }
-
-            else -> {
-                unknown()
-            }
+            ATTEMPT -> attempt(element, paths, frame, flow)
+            BREAK -> route(paths, flow.breakTo ?: flow.returnTo)
+            CONTINUE -> route(paths, flow.continueTo ?: flow.returnTo)
+            RETURN, STOP -> route(paths, flow.returnTo)
+            CAPTURE -> capture(element, paths)
+            FreemarkerAst.DOLLAR_VARIABLE -> paths.flatMapTo(LinkedHashSet()) { interpolate(it, element, frame) }
+            NUMERICAL_OUTPUT -> paths.mapTo(LinkedHashSet()) { unknownOutput(it) }
+            FreemarkerAst.UNIFIED_CALL -> call(element, paths, frame)
+            MACRO_BODY_CALL -> nested(paths, frame)
+            else -> paths.mapTo(LinkedHashSet()) { unknownOutput(it) }
         }
 
-    /** [states] leave by `#break`, `#continue`, `#return` or `#stop`: nothing falls through. */
+    /** [paths] leave by `#break`, `#continue`, `#return` or `#stop`: nothing falls through. */
     private fun route(
-        states: Set<State>,
-        target: MutableSet<State>,
-    ): Set<State> {
-        target += states
+        paths: Set<WalkPath>,
+        target: MutableSet<WalkPath>,
+    ): Set<WalkPath> {
+        target += paths
         return emptySet()
     }
 
     private fun noteMention(element: TemplateElement) {
+        val kind = FreemarkerAst.typeOf(element)
+        if (kind == FreemarkerAst.ASSIGNMENT || kind == CAPTURE) return // judged where the value is (not) evaluated
         if (mention.containsMatchIn(FreemarkerAst.ownText(element))) possible = true
     }
 
-    /** A captured `<#assign x>…</#assign>` body is output later, through an interpolation: a mention in it is possible. */
+    private fun unknownOutput(path: WalkPath): WalkPath {
+        possible = true
+        return path.copy(lex = State.Unknown)
+    }
+
+    // ---- values ----------------------------------------------------------------------------------------------------
+
+    private fun assign(
+        element: TemplateElement,
+        paths: Set<WalkPath>,
+    ): Set<WalkPath> {
+        val text = FreemarkerAst.ownText(element)
+        val assignment = Assignments.parse(text) ?: return paths.mapTo(LinkedHashSet()) { it.forget(TemplateExpression.variables(text)) }
+        return paths.mapTo(LinkedHashSet()) { path ->
+            val value = assignment.valueOn(path.env, path.facts)
+            if (value == null && mention.containsMatchIn(assignment.expression)) possible = true
+            path.assign(assignment.target, value)
+        }
+    }
+
+    /** `<#assign a = 1 b = 2>` (and `in ns`): each child in order; a namespace target makes every target unknown. */
+    private fun assignAll(
+        element: TemplateElement,
+        paths: Set<WalkPath>,
+    ): Set<WalkPath> {
+        val children = FreemarkerAst.childrenOf(element)
+        val texts = children.map { FreemarkerAst.ownText(it) }
+        if (texts.any { text -> Assignments.parse(text)?.target in Assignments.KEYWORD_TARGETS }) {
+            val targets = texts.mapNotNull { Assignments.parse(it)?.target }.toSet()
+            texts.forEach { if (mention.containsMatchIn(it)) possible = true }
+            return paths.mapTo(LinkedHashSet()) { it.forget(targets) }
+        }
+        return children.fold(paths) { acc, child -> assign(child, acc) }
+    }
+
+    /** `<#assign x>…</#assign>`: plain text is a known value; anything else is unknown, and a mention in it possible. */
+    private fun capture(
+        element: TemplateElement,
+        paths: Set<WalkPath>,
+    ): Set<WalkPath> {
+        val target = CAPTURE_TARGET.find(FreemarkerAst.ownText(element))?.groupValues?.get(1) ?: return paths.also { captured(element) }
+        val children = FreemarkerAst.childrenOf(element)
+        val text =
+            children
+                .takeIf { all -> all.all { FreemarkerAst.typeOf(it) == FreemarkerAst.TEXT_BLOCK } }
+                ?.joinToString("") { it.canonicalForm }
+        if (text == null) captured(element)
+        return paths.mapTo(LinkedHashSet()) { it.assign(target, text?.let(Value::Text)) }
+    }
+
     private fun captured(element: TemplateElement) {
         FreemarkerAst.visitExcludingComments(element) { inner ->
             val text = if (FreemarkerAst.typeOf(inner) == FreemarkerAst.TEXT_BLOCK) inner.canonicalForm else FreemarkerAst.ownText(inner)
@@ -305,72 +304,165 @@ internal class TemplateOutputWalk(
         }
     }
 
-    private fun unknown(): Set<State> {
-        possible = true
-        return setOf(State.Unknown)
+    private fun interpolate(
+        path: WalkPath,
+        element: TemplateElement,
+        frame: Frame,
+    ): Set<WalkPath> {
+        if (frame.escaping) return setOf(unknownOutput(path))
+        val expression = INTERPOLATION.matchEntire(FreemarkerAst.ownText(element))?.groupValues?.get(1) ?: return setOf(unknownOutput(path))
+        val computer = expression.endsWith(COMPUTER_FORMAT)
+        val value = TemplateExpression.evaluate(expression.removeSuffix(COMPUTER_FORMAT), path.env, path.facts)
+        return when {
+            value is Value.Text && !computer -> feed(setOf(path), value.text)
+            value is Value.Number -> feed(setOf(path), value.digits)
+            value == Value.Digits -> digits(path)
+            else -> setOf(unknownOutput(path))
+        }
     }
+
+    // ---- branches --------------------------------------------------------------------------------------------------
 
     private fun branches(
         blocks: List<TemplateElement>,
-        states: Set<State>,
+        paths: Set<WalkPath>,
         frame: Frame,
         flow: Flow,
-    ): Set<State> {
-        val out = LinkedHashSet<State>()
-        blocks.forEach { block ->
+    ): Set<WalkPath> {
+        val out = LinkedHashSet<WalkPath>()
+        var remaining: Set<WalkPath> = paths
+        for (block in blocks) {
+            if (remaining.isEmpty()) break
             noteMention(block)
-            out += run(FreemarkerAst.childrenOf(block), states, frame, flow)
+            val condition = CONDITION.matchEntire(FreemarkerAst.ownText(block))?.groupValues?.get(2)
+            val (taken, passed) = if (condition == null) remaining to emptySet() else split(remaining, condition.trim())
+            out += run(FreemarkerAst.childrenOf(block), taken, frame, flow)
+            remaining = passed
         }
-        val exhaustive = blocks.lastOrNull()?.let { FreemarkerAst.ownText(it).startsWith("#else") } == true
-        if (!exhaustive) out += states
-        return out
+        return out + remaining
+    }
+
+    /** The paths that take an arm guarded by [condition], and those that go on to the next arm. */
+    private fun split(
+        paths: Set<WalkPath>,
+        condition: String,
+    ): Pair<Set<WalkPath>, Set<WalkPath>> {
+        val taken = LinkedHashSet<WalkPath>()
+        val passed = LinkedHashSet<WalkPath>()
+        paths.forEach { path ->
+            val truth = path.facts[condition] ?: TemplateExpression.truth(condition, path.env, path.facts)
+            if (truth != false) taken += path.assume(condition, holds = true)
+            if (truth != true) passed += path.assume(condition, holds = false)
+        }
+        return taken to passed
     }
 
     private fun switch(
         element: TemplateElement,
-        states: Set<State>,
+        paths: Set<WalkPath>,
         frame: Frame,
         flow: Flow,
-    ): Set<State> {
+    ): Set<WalkPath> {
+        val subject = FreemarkerAst.ownText(element).removePrefix("#switch").trim()
         val cases = FreemarkerAst.childrenOf(element)
-        val exit = LinkedHashSet<State>()
+        val exit = LinkedHashSet<WalkPath>()
         val caseFlow = Flow(breakTo = exit, continueTo = flow.continueTo, returnTo = flow.returnTo)
         val fallsThrough = cases.none { FreemarkerAst.ownText(it).startsWith("#on") }
-        var carried = emptySet<State>()
-        cases.forEach { case ->
+        val starts = cases.map { LinkedHashSet<WalkPath>() }
+        paths.forEach { path ->
+            caseStarts(subject, cases, path).forEach { index -> if (index == NO_CASE) exit += path else starts[index] += path }
+        }
+        var carried = emptySet<WalkPath>()
+        cases.forEachIndexed { index, case ->
             noteMention(case)
-            carried = run(FreemarkerAst.childrenOf(case), states + if (fallsThrough) carried else emptySet(), frame, caseFlow)
+            carried = run(FreemarkerAst.childrenOf(case), starts[index] + if (fallsThrough) carried else emptySet(), frame, caseFlow)
             if (!fallsThrough) exit += carried
         }
-        exit += carried
-        if (cases.none { FreemarkerAst.ownText(it).startsWith("#default") }) exit += states
-        return exit
+        return exit + carried
+    }
+
+    /**
+     * Where [path] enters the switch: the first case whose value equals the subject when both are known (else the
+     * `#default`, else past the switch, [NO_CASE]); every case, and past the switch when it has no `#default`, otherwise.
+     */
+    private fun caseStarts(
+        subject: String,
+        cases: List<TemplateElement>,
+        path: WalkPath,
+    ): List<Int> {
+        val defaultAt = cases.indexOfFirst { FreemarkerAst.ownText(it).startsWith("#default") }
+        val every = cases.indices.toList() + listOfNotNull(NO_CASE.takeIf { defaultAt < 0 })
+        val value = TemplateExpression.evaluate(subject, path.env, path.facts) ?: return every
+        val values =
+            cases.mapIndexed { index, case ->
+                if (index == defaultAt) {
+                    emptyList()
+                } else {
+                    CallArguments.positional(FreemarkerAst.ownText(case).substringAfter(' ', "")).orEmpty().map {
+                        TemplateExpression.evaluate(it, path.env, path.facts)
+                    }
+                }
+            }
+        if (values.flatten().any { it == null }) return every
+        val first = values.indexOfFirst { value in it }
+        return listOf(
+            if (first >= 0) {
+                first
+            } else if (defaultAt >= 0) {
+                defaultAt
+            } else {
+                NO_CASE
+            },
+        )
     }
 
     private fun attempt(
         element: TemplateElement,
-        states: Set<State>,
+        paths: Set<WalkPath>,
         frame: Frame,
         flow: Flow,
-    ): Set<State> {
+    ): Set<WalkPath> {
         val (recovery, body) = FreemarkerAst.childrenOf(element).partition { FreemarkerAst.typeOf(it) == RECOVERY }
-        return run(body, states, frame, flow) +
-            recovery.flatMapTo(LinkedHashSet()) { run(FreemarkerAst.childrenOf(it), states, frame, flow) }
+        // An #attempt buffers its output and discards it on failure: the recovery starts from the entry paths.
+        return run(body, paths, frame, flow) + recovery.flatMapTo(LinkedHashSet()) { run(FreemarkerAst.childrenOf(it), paths, frame, flow) }
     }
+
+    private fun compress(
+        element: TemplateElement,
+        paths: Set<WalkPath>,
+        frame: Frame,
+        flow: Flow,
+    ): Set<WalkPath> {
+        // A compress inside a compress collapses already-collapsed text in a way this walk does not model.
+        if (paths.any { it.squeeze != null }) return paths.mapTo(LinkedHashSet()) { unknownOutput(it) }
+        val inside = run(FreemarkerAst.childrenOf(element), paths.mapTo(LinkedHashSet()) { it.copy(squeeze = Squeeze.OPENED) }, frame, flow)
+        return inside.mapTo(LinkedHashSet()) { it.copy(squeeze = null) }
+    }
+
+    // ---- loops -----------------------------------------------------------------------------------------------------
 
     /** `#list … as x` loops its body; a `#list` wrapping `#items` runs its body at most once (`#items` loops). */
     private fun list(
         element: TemplateElement,
-        states: Set<State>,
+        paths: Set<WalkPath>,
         frame: Frame,
         flow: Flow,
-    ): Set<State> {
+    ): Set<WalkPath> {
         val body = FreemarkerAst.childrenOf(element)
-        if (hasItems(body)) return states + run(body, states, frame, Flow(flow.breakTo, flow.continueTo, flow.returnTo))
-        val loopVariable = RANGE_LOOP.matchEntire(FreemarkerAst.ownText(element))?.groupValues?.get(1)
-        val inner = if (loopVariable == null) frame else Frame(frame.unit, frame.values + (loopVariable to Value.Digits), frame.nested)
-        return loop(body, states, inner, flow.returnTo)
+        if (hasItems(body)) return paths + run(body, paths, frame, flow)
+        val text = FreemarkerAst.ownText(element)
+        val range = RANGE_LOOP.matchEntire(text)?.groupValues?.get(1)
+        return loop(body, paths, frame, flow.returnTo, loopVariables(element), range)
     }
+
+    private fun loopVariables(element: TemplateElement): Set<String> =
+        LOOP_VARIABLES
+            .find(FreemarkerAst.ownText(element))
+            ?.groupValues
+            ?.drop(1)
+            ?.filter { it.isNotEmpty() }
+            ?.toSet()
+            .orEmpty()
 
     private fun hasItems(body: List<TemplateElement>): Boolean =
         body.any { child ->
@@ -381,148 +473,72 @@ internal class TemplateOutputWalk(
             }
         }
 
-    /** Zero or more runs of [body] from [entry], to a fixpoint. */
+    /**
+     * Zero or more runs of [body] from [entry], to a fixpoint. Each iteration starts with the loop [variables] (the
+     * numeric [range] variable as digits) and every variable the body assigns unknown; after the loop they are unknown.
+     */
+    @Suppress("LongParameterList") // the loop's frame, its exits and its variables
     private fun loop(
         body: List<TemplateElement>,
-        entry: Set<State>,
+        entry: Set<WalkPath>,
         frame: Frame,
-        returnTo: MutableSet<State>,
-    ): Set<State> {
-        val seen = LinkedHashSet(entry)
-        val breaks = LinkedHashSet<State>()
-        var frontier: Set<State> = entry
+        returnTo: MutableSet<WalkPath>,
+        variables: Set<String>,
+        range: String?,
+    ): Set<WalkPath> {
+        val varying = variables + Assignments.targets(body, includeLocals = true)
+        val seen = LinkedHashSet<WalkPath>()
+        val breaks = LinkedHashSet<WalkPath>()
+        val outputs = LinkedHashSet<WalkPath>()
+        var frontier: Set<WalkPath> =
+            entry.mapTo(LinkedHashSet()) { iteration(it, varying, range) }.filterTo(LinkedHashSet()) { seen.add(it) }
         while (frontier.isNotEmpty()) {
-            val continues = LinkedHashSet<State>()
+            val continues = LinkedHashSet<WalkPath>()
             val out = run(body, frontier, frame, Flow(breakTo = breaks, continueTo = continues, returnTo = returnTo)) + continues
-            frontier = out.filterTo(LinkedHashSet()) { seen.add(it) }
+            outputs += out
+            frontier = out.mapTo(LinkedHashSet()) { iteration(it, varying, range) }.filterTo(LinkedHashSet()) { seen.add(it) }
         }
-        return seen + breaks
+        return (entry + outputs + breaks).mapTo(LinkedHashSet()) { it.forget(variables) }
     }
 
-    // ---- values ----------------------------------------------------------------------------------------------------
-
-    private fun valueOf(
-        element: TemplateElement,
-        frame: Frame,
-    ): Value? {
-        val expression = INTERPOLATION.matchEntire(FreemarkerAst.ownText(element))?.groupValues ?: return null
-        val value = frame.values[expression[1]] ?: return null
-        return if (expression[2].isEmpty() || value == Value.Digits) value else null
-    }
-
-    private fun interpolate(
-        states: Set<State>,
-        value: Value?,
-    ): Set<State> =
-        when (value) {
-            is Value.Text -> feed(states, value.text)
-            Value.Digits -> states.flatMapTo(LinkedHashSet()) { digits(it) }
-            null -> states.flatMapTo(LinkedHashSet()) { opaque(it) }
-        }
-
-    /** Every state ordinary text can leave after a non-empty run of name characters and neutral punctuation. */
-    private fun afterStructure(): List<State> =
-        listOf(
-            State.Normal(Prev.NONE),
-            State.Normal(Prev.WORD),
-            State.Normal(machine.lookBehind(Prev.NONE, 'E')),
-            State.Normal(machine.lookBehind(Prev.NONE, 'q')),
-        )
-
-    /** The positions a name can reach from [match] through any run of name characters. */
-    private fun anyNameRun(match: Long): Long {
-        if (match == 0L) return 0L
-        val lowest = java.lang.Long.numberOfTrailingZeros(match)
-        var all = 0L
-        for (k in lowest..name.length) all = all or (1L shl k)
-        return all
-    }
-
-    @Suppress("CyclomaticComplexMethod") // one arm per lexical context
-    private fun opaque(state: State): List<State> =
-        when (state) {
-            is State.Normal -> {
-                if (state.prev == Prev.COLON) {
-                    possible = true
-                    listOf(state, State.BindName(anyNameRun(machine.freshMatch), dynamic = true)) + afterStructure()
-                } else {
-                    listOf(state) + afterStructure()
-                }
-            }
-
-            is State.BindName -> {
-                if (state.match != 0L) possible = true
-                listOf(state, State.BindName(anyNameRun(state.match), dynamic = true)) + afterStructure()
-            }
-
-            is State.Quoted -> {
-                listOf(state, state.copy(escaping = false))
-            }
-
-            is State.Bracket -> {
-                if (state.closing) listOf(state) + afterStructure() else listOf(state)
-            }
-
-            State.LineComment -> {
-                listOf(state) + afterStructure()
-            }
-
-            is State.BlockComment -> {
-                listOf(state, state.copy(star = false, slash = false))
-            }
-
-            is State.DollarBody -> {
-                listOf(state, state.copy(matched = 0))
-            }
-
-            is State.OracleBody -> {
-                listOf(state, state.copy(closing = false), state.copy(closing = true))
-            }
-
-            is State.DollarTag, State.OracleOpen, State.Unknown -> {
-                unknown().toList()
-            }
-        }
-
-    @Suppress("CyclomaticComplexMethod") // one arm per lexical context
-    private fun digits(state: State): List<State> =
-        when (state) {
-            is State.Normal -> listOf(state, State.Normal(machine.lookBehind(state.prev, '0')))
-            is State.BindName -> listOf(state, State.BindName(digitRun(state.match), dynamic = true))
-            is State.Quoted -> listOf(state, state.copy(escaping = false))
-            is State.Bracket -> if (state.closing) listOf(state, State.Normal(Prev.WORD)) else listOf(state)
-            State.LineComment -> listOf(state)
-            is State.BlockComment -> listOf(state, state.copy(star = false, slash = false))
-            is State.DollarBody -> listOf(state, state.copy(matched = 0))
-            is State.OracleBody -> listOf(state, state.copy(closing = false), state.copy(closing = true))
-            is State.DollarTag -> if (state.tag.isEmpty()) listOf(state, State.Normal(Prev.WORD)) else unknown().toList()
-            State.OracleOpen, State.Unknown -> unknown().toList()
-        }
-
-    /** The positions a name can reach from [match] through any run of digits. */
-    private fun digitRun(match: Long): Long {
-        var all = match
-        var frontier = match
-        while (frontier != 0L) {
-            var next = 0L
-            for (k in name.indices) {
-                if ((frontier ushr k) and 1L == 1L && name[k].isDigit()) next = next or (1L shl (k + 1))
-            }
-            frontier = next and all.inv()
-            all = all or next
-        }
-        return all
-    }
+    private fun iteration(
+        path: WalkPath,
+        varying: Set<String>,
+        range: String?,
+    ): WalkPath = path.forget(varying).let { if (range == null) it else it.assign(range, Value.Digits) }
 
     // ---- text ------------------------------------------------------------------------------------------------------
 
-    /** [text] read from each of [states]. */
+    /** [text] written on each of [paths], through the compression around it. */
     private fun feed(
-        states: Set<State>,
+        paths: Set<WalkPath>,
         text: String,
-    ): Set<State> {
-        charge(text.length.toLong() * states.size)
-        return states.mapTo(LinkedHashSet()) { start -> read(start, text) }
+    ): Set<WalkPath> {
+        charge(text.length.toLong() * paths.size)
+        return paths.mapTo(LinkedHashSet()) { path -> write(path, text) }
+    }
+
+    private fun write(
+        path: WalkPath,
+        text: String,
+    ): WalkPath {
+        if (path.lex == State.Unknown) return path
+        val squeeze = path.squeeze ?: return path.copy(lex = read(path.lex, text))
+        var lex = path.lex
+        var start = squeeze.start
+        var pending = squeeze.pending
+        text.forEach { c ->
+            if (Character.isWhitespace(c)) {
+                pending = Squeeze.extend(pending, c)
+            } else {
+                val run = pending
+                if (!start && run != null) lex = read(lex, run.toString())
+                lex = read(lex, c.toString())
+                start = false
+                pending = null
+            }
+        }
+        return path.copy(lex = lex, squeeze = Squeeze(start, if (start) null else pending))
     }
 
     private fun read(
@@ -541,34 +557,109 @@ internal class TemplateOutputWalk(
         return state
     }
 
+    /** A non-empty run of digits of unknown length written on [path] (a numeric loop variable). */
+    @Suppress("CyclomaticComplexMethod") // one arm per lexical context
+    private fun digits(path: WalkPath): Set<WalkPath> {
+        val held = path.squeeze?.takeIf { !it.start }?.pending
+        val lex = if (held != null) read(path.lex, held.toString()) else path.lex
+        val squeeze = path.squeeze?.let { Squeeze(start = false, pending = null) }
+        val states =
+            when (lex) {
+                is State.Normal -> {
+                    listOf(State.Normal(machine.lookBehind(lex.prev, '0')))
+                }
+
+                is State.BindName -> {
+                    listOf(State.BindName(digitRun(lex.match), dynamic = true).also { if (it.match != 0L) possible = true })
+                }
+
+                is State.Quoted -> {
+                    listOf(lex.copy(escaping = false))
+                }
+
+                is State.Bracket -> {
+                    if (lex.closing) listOf(State.Normal(Prev.WORD)) else listOf(lex)
+                }
+
+                State.LineComment -> {
+                    listOf(lex)
+                }
+
+                is State.BlockComment -> {
+                    listOf(lex.copy(star = false, slash = false))
+                }
+
+                is State.DollarBody -> {
+                    listOf(lex.copy(matched = 0))
+                }
+
+                is State.OracleBody -> {
+                    listOf(lex.copy(closing = false), lex.copy(closing = true))
+                }
+
+                is State.DollarTag -> {
+                    if (lex.tag.isEmpty()) listOf(State.Normal(Prev.WORD)) else listOf(State.Unknown)
+                }
+
+                State.OracleOpen, State.Unknown -> {
+                    listOf(State.Unknown)
+                }
+            }
+        if (State.Unknown in states) possible = true
+        return states.mapTo(LinkedHashSet()) { path.copy(lex = it, squeeze = squeeze) }
+    }
+
+    /** The positions a name can reach from [match] through a non-empty run of digits. */
+    private fun digitRun(match: Long): Long {
+        var all = 0L
+        var frontier = match
+        while (frontier != 0L) {
+            var next = 0L
+            for (k in name.indices) {
+                if ((frontier ushr k) and 1L == 1L && name[k].isDigit()) next = next or (1L shl (k + 1))
+            }
+            frontier = next and all.inv()
+            all = all or next
+        }
+        return all
+    }
+
     // ---- calls -----------------------------------------------------------------------------------------------------
 
     private fun call(
         element: TemplateElement,
-        states: Set<State>,
+        paths: Set<WalkPath>,
         frame: Frame,
-    ): Set<State> {
+    ): Set<WalkPath> {
         val description = FreemarkerAst.ownText(element)
-        val callee = CALLEE.find(description)?.groupValues ?: return unknown()
-        val target = resolve(frame.unit, callee[1], callee[2])
-        val key = target?.let { (unit, macro) -> "${unit.version.id}@${unit.version.version}#${macro.name}" }
-        if (target == null || key == null || key in active) return unknown()
-        val values = bindArguments(target.second, description.substring(callee[0].length), frame)
-        return enter(element, target, key, values, states, frame)
+        val callee = CALLEE.find(description)?.groupValues
+        val target = callee?.let { resolve(frame.unit, it[1], it[2]) }
+        if (callee == null || target == null) return paths.mapTo(LinkedHashSet()) { unknownOutput(it) }
+        val key = target.let { (unit, macro) -> "${unit.version.id}@${unit.version.version}#${macro.name}" }
+        if (key in active) return paths.mapTo(LinkedHashSet()) { unknownOutput(it) }
+        val body = FreemarkerAst.childrenOf(element)
+        val forgotten = namespaceAssigned + Assignments.targets(body, includeLocals = false)
+        val out = LinkedHashSet<WalkPath>()
+        paths.groupBy { it.env to it.facts }.forEach { (scope, group) ->
+            val (env, facts) = scope
+            val values = bindArguments(target.second, description.substring(callee[0].length), env, facts)
+            val nested = Nested(body, frame, env, facts).takeIf { body.isNotEmpty() }
+            val exits = enter(target, key, values, group.mapTo(LinkedHashSet()) { it.out }, nested)
+            exits.forEach { exit -> out += WalkPath(exit.lex, exit.squeeze, env, facts).forget(forgotten + namespaceAssigned) }
+        }
+        return out
     }
 
     /** Runs the resolved macro's body for one call, memoized when the call has no nested body. */
     private fun enter(
-        element: TemplateElement,
         target: Pair<Unit, Macro>,
         key: String,
         values: Map<String, Value>,
-        states: Set<State>,
-        frame: Frame,
-    ): Set<State> {
+        entry: Set<Out>,
+        nested: Nested?,
+    ): Set<Out> {
         val (unit, macro) = target
-        val body = FreemarkerAst.childrenOf(element)
-        val memoKey = CallKey(key, values, states).takeIf { body.isEmpty() }
+        val memoKey = CallKey(key, values, entry).takeIf { nested == null }
         val cached = memoKey?.let { memo[it] }
         if (cached != null) {
             if (cached.definite) definite = true
@@ -579,12 +670,12 @@ internal class TemplateOutputWalk(
         definite = false
         possible = false
         active += key
-        val returned = LinkedHashSet<State>()
+        val returned = LinkedHashSet<WalkPath>()
         try {
-            val callFrame = Frame(unit, values, Nested(body, frame).takeIf { body.isNotEmpty() })
+            val start = entry.mapTo(LinkedHashSet()) { WalkPath(it.lex, it.squeeze, values, emptyMap()) }
             val exit =
-                run(FreemarkerAst.childrenOf(macro), states, callFrame, Flow(breakTo = null, continueTo = null, returnTo = returned)) +
-                    returned
+                (run(FreemarkerAst.childrenOf(macro), start, Frame(unit, nested), Flow(null, null, returned)) + returned)
+                    .mapTo(LinkedHashSet()) { it.out }
             memoKey?.let { memo[it] = CallResult(exit, definite, possible) }
             return exit
         } finally {
@@ -594,13 +685,21 @@ internal class TemplateOutputWalk(
         }
     }
 
+    /** `#nested`: the call's body runs in the caller's frame and values; the macro's own values resume after it. */
     private fun nested(
-        states: Set<State>,
+        paths: Set<WalkPath>,
         frame: Frame,
-    ): Set<State> {
-        val nested = frame.nested ?: return states
-        val returned = LinkedHashSet<State>()
-        return run(nested.body, states, nested.caller, Flow(breakTo = null, continueTo = null, returnTo = returned)) + returned
+    ): Set<WalkPath> {
+        val nested = frame.nested ?: return paths
+        val forgotten = Assignments.targets(nested.body, includeLocals = true) + namespaceAssigned
+        val out = LinkedHashSet<WalkPath>()
+        paths.groupBy { it.env to it.facts }.forEach { (scope, group) ->
+            val returned = LinkedHashSet<WalkPath>()
+            val start = group.mapTo(LinkedHashSet()) { WalkPath(it.lex, it.squeeze, nested.env, nested.facts) }
+            val exits = run(nested.body, start, nested.caller, Flow(null, null, returned)) + returned
+            exits.forEach { out += WalkPath(it.lex, it.squeeze, scope.first, scope.second).forget(forgotten) }
+        }
+        return out
     }
 
     /** `m` in [unit] itself, or `alias.m` in the library [unit]'s pinned `imports` names by that alias. */
@@ -619,11 +718,12 @@ internal class TemplateOutputWalk(
         return libraryUnit?.macros?.get(second)?.let { libraryUnit to it }
     }
 
-    /** The macro's parameters with a value the walk can name: a string literal argument or default, or a known variable. */
+    /** The macro's parameters with a value the walk can name: an argument evaluated in the caller's values, or a default. */
     private fun bindArguments(
         macro: Macro,
         arguments: String,
-        frame: Frame,
+        env: Map<String, Value>,
+        facts: Map<String, Boolean>,
     ): Map<String, Value> {
         val parameters = macro.argumentNames.toList()
         val defaults = CallArguments.named(FreemarkerAst.ownText(macro).substringAfter(macro.name, "")).orEmpty()
@@ -632,9 +732,10 @@ internal class TemplateOutputWalk(
             .mapNotNull { parameter ->
                 val argument = supplied[parameter]
                 val value =
-                    when {
-                        argument != null -> CallArguments.literal(argument)?.let(Value::Text) ?: frame.values[argument.trim()]
-                        else -> defaults[parameter]?.let(CallArguments::literal)?.let(Value::Text)
+                    if (argument != null) {
+                        TemplateExpression.evaluate(argument, env, facts)
+                    } else {
+                        defaults[parameter]?.let { TemplateExpression.evaluate(it, emptyMap()) }
                     }
                 value?.let { parameter to it }
             }.toMap()
@@ -648,6 +749,12 @@ internal class TemplateOutputWalk(
     companion object {
         /** The most character-state steps one walk spends before it ends as unknown output. */
         const val MAX_STEPS = 20_000_000L
+
+        /** The most paths one point of a walk may hold before it ends as unknown output. */
+        const val MAX_PATHS = 4_096
+
+        /** [caseStarts]' answer for a path that enters no case. */
+        private const val NO_CASE = -1
 
         private const val SWITCH = "freemarker.core.SwitchBlock"
         private const val LIST_ELSE = "freemarker.core.ListElseContainer"
@@ -679,10 +786,21 @@ internal class TemplateOutputWalk(
         /** `@m` or `@alias.m`, then the arguments. */
         private val CALLEE = Regex("^@([A-Za-z_][A-Za-z0-9_]*)(?:\\.([A-Za-z_][A-Za-z0-9_]*))?(?=\\s|$)")
 
-        /** `${x}` or `${x?c}`: a plain variable, the one shape whose value the walk can name. */
-        private val INTERPOLATION = Regex("^\\$\\{([A-Za-z_][A-Za-z0-9_]*)(\\?c)?}$")
+        /** `${expression}`. */
+        private val INTERPOLATION = Regex("^\\$\\{(.*)}$", RegexOption.DOT_MATCHES_ALL)
+
+        private const val COMPUTER_FORMAT = "?c"
+
+        /** `#if c` / `#elseif c` — the condition; `#else` carries none. */
+        private val CONDITION = Regex("^#(if|elseif) (.*)$", RegexOption.DOT_MATCHES_ALL)
+
+        /** `#assign x` (a captured body) — the target. */
+        private val CAPTURE_TARGET = Regex("^#(?:assign|local|global) ([A-Za-z_][A-Za-z0-9_]*)")
 
         /** `#list 1..N as K` (any range from a non-negative literal): `K` is digits. */
         private val RANGE_LOOP = Regex("^#list [0-9]+\\s*\\.\\.[^ ]*(?: [^ ]+)* as ([A-Za-z_][A-Za-z0-9_]*)$")
+
+        /** `as k` or `as k, v` — one or two loop variables. */
+        private val LOOP_VARIABLES = Regex("""\bas\s+([A-Za-z_][A-Za-z0-9_]*)(?:\s*,\s*([A-Za-z_][A-Za-z0-9_]*))?""")
     }
 }

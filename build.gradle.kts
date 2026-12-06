@@ -313,8 +313,9 @@ val allowedInternalDependencies: Map<String, Set<String>> = mapOf(
         // #756 — test-only: the shared log capture (module-structure §5.23).
         ":modules:log-capture",
     ),
-    // #756 — test-only `log-capture` on both (module-structure §5.23).
-    ":modules:app" to setOf(":modules:web", ":modules:log-capture"),
+    // #756 — test-only `log-capture` on both (module-structure §5.23). #1135 r4: `datasources` for the log boundary's
+    // identity-statement filter, and test-only `typesystem` for its boundary test's datasource (module-structure §5.10).
+    ":modules:app" to setOf(":modules:web", ":modules:datasources", ":modules:typesystem", ":modules:log-capture"),
     ":tests:integration-tests" to setOf(":modules:app", ":modules:log-capture"),
     // #987 — test-only `js-rendered` (module-structure §5.12): the page's engine files compared with the module's own bytes,
     // and Node's emitted results for the identity guard on the page (its `jsRenderedTestData` configuration).

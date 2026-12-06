@@ -1060,71 +1060,136 @@ nothing: each binds its own id into its own selectors.
 **Operator inventory and rollback (#1135).** From this build, the name `end_user_id` is reserved in a parameter set,
 and a set whose pickers bind it is evaluated only through a dashboard. Before the first dashboard depends on the end
 user, the operator runs the inventory below on an authorized snapshot of the metadata database (a restored backup or a
-read replica the operator is cleared to read), with `psql`. It is read-only: one `READ ONLY` transaction under a
-statement timeout, ended by `ROLLBACK`, with no temporary table and no function. It reads every stored set version,
-current or not, released, draft or discarded, and walks each picker's exact pin (`source.template`, resolved by name
-in the set's own workspace at the pinned version) through every import of every template version it reaches, so a set
-whose own body never names `end_user_id` is still found when a library it imports does.
+read replica the operator is cleared to read). It is read-only: one `READ ONLY` transaction under a statement timeout,
+ended by `ROLLBACK`, with no temporary table and no function. It reads every stored set version, current or not,
+released, draft or discarded, and walks each picker's exact pin (`source.template`, resolved by name in the set's own
+workspace at the pinned version) through every import of every template version it reaches.
+
+It is conservative: it clears only what it inspected completely and found to be plain text. A template body that holds
+any template syntax (a directive, a macro call or an interpolation) can assemble `:end_user_id` from pieces no text
+search finds, so such a body is never cleared by the inventory; it is a finding for the product's own reading (below).
+A pin or import it cannot follow (missing, ineligible, malformed, cyclic or past the product's limits) is a finding too,
+reported at the edge where the walk stopped, before that edge is pruned.
+
+Run it with `psql`, failing fast, and save its output:
+
+```
+psql -X -A -F '|' -v ON_ERROR_STOP=1 -f picker-inventory.sql "<snapshot connection>" > inventory.out
+```
+
+Interpret the rows only when **both** hold: `psql` exited with status 0, and the last row of the report has the kind
+`inventory_complete` (its field counts the set versions, controls, pins and imports it read, and the findings). Any
+other exit status, a timeout (`canceling statement due to statement timeout`), or output without that last row is a
+failed run — an empty or partial report then clears nothing; fix the cause and run it again.
 
 ```sql
--- #1135 picker inventory: read-only, bounded; run on an authorized metadata snapshot.
+-- #1135 picker inventory: read-only, bounded and conservative; run on an authorized metadata snapshot with
+--   psql -X -A -F '|' -v ON_ERROR_STOP=1 -f picker-inventory.sql "<snapshot connection>"
 BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY;
 SET LOCAL statement_timeout = '60s';
-WITH RECURSIVE controls AS (
+WITH RECURSIVE versions AS (
   SELECT s.workspace_id, s.name AS set_name, v.version, v.status,
-         COALESCE(v.version = s.current_version, FALSE) AS is_current,
-         c.ordinality - 1 AS idx, c.value AS control
+         COALESCE(v.version = s.current_version, FALSE) AS is_current, v.body_json
     FROM parameter_set_versions v
     JOIN parameter_sets s ON s.id = v.parameter_set_id
+), controls AS (
+  SELECT x.workspace_id, x.set_name, x.version, x.status, x.is_current, c.ordinality - 1 AS idx, c.value AS control
+    FROM versions x
    CROSS JOIN LATERAL jsonb_array_elements(
-           CASE WHEN jsonb_typeof(v.body_json->'parameters') = 'array' THEN v.body_json->'parameters' ELSE '[]' END
+           CASE WHEN jsonb_typeof(x.body_json->'parameters') = 'array' THEN x.body_json->'parameters' ELSE '[]' END
          ) WITH ORDINALITY AS c(value, ordinality)
 ), walk AS (
   SELECT c.workspace_id, c.set_name, c.version, c.status, c.is_current, c.idx,
          c.control->'source'->'template'->>'id' AS template_name,
          c.control->'source'->'template'->>'version' AS template_version,
-         concat(c.control->'source'->'template'->>'id', '@', c.control->'source'->'template'->>'version') AS pin_path,
-         1 AS depth
+         ARRAY[concat(c.control->'source'->'template'->>'id', '@', c.control->'source'->'template'->>'version')] AS path,
+         0 AS depth, FALSE AS is_cycle, FALSE AS is_cutoff,
+         COALESCE(c.control->'source'->'template'->>'id', '') = ''
+           OR COALESCE(c.control->'source'->'template'->>'version', '') !~ '^[0-9]+$' AS is_malformed
     FROM controls c
    WHERE jsonb_typeof(c.control->'source'->'template') = 'object'
   UNION ALL
   SELECT w.workspace_id, w.set_name, w.version, w.status, w.is_current, w.idx,
          i.value->>'id', i.value->>'version',
-         concat(w.pin_path, ' > ', i.value->>'id', '@', i.value->>'version'),
-         w.depth + 1
+         w.path || concat(i.value->>'id', '@', i.value->>'version'),
+         w.depth + 1,
+         concat(i.value->>'id', '@', i.value->>'version') = ANY (w.path),
+         w.depth + 1 > 10,
+         jsonb_typeof(i.value) IS DISTINCT FROM 'object'
+           OR COALESCE(i.value->>'id', '') = '' OR COALESCE(i.value->>'version', '') !~ '^[0-9]+$'
     FROM walk w
     JOIN templates t ON t.workspace_id = w.workspace_id AND t.name = w.template_name
     JOIN template_versions tv ON tv.template_id = t.id AND tv.version::text = w.template_version
    CROSS JOIN LATERAL jsonb_array_elements(
            CASE WHEN jsonb_typeof(tv.imports_json) = 'array' THEN tv.imports_json ELSE '[]' END
          ) AS i(value)
-   WHERE w.depth < 32
-     AND strpos(concat(' > ', w.pin_path, ' > '), concat(' > ', i.value->>'id', '@', i.value->>'version', ' > ')) = 0
-), findings AS (
-  SELECT workspace_id, set_name, version, status, is_current,
-         concat('parameters[', idx, '].name') AS field, '' AS pin_path, 'reserved_control' AS kind
-    FROM controls
-   WHERE control->>'name' = 'end_user_id'
-  UNION ALL
-  SELECT w.workspace_id, w.set_name, w.version, w.status, w.is_current,
-         concat('parameters[', w.idx, '].source.template'), w.pin_path,
-         CASE WHEN tv.template_id IS NULL THEN 'unresolved_pin' ELSE 'names_end_user' END
+   WHERE NOT (w.is_cycle OR w.is_cutoff OR w.is_malformed)
+), nodes AS (
+  SELECT w.*, tv.template_id IS NOT NULL AS resolved, tv.body, tv.is_library, tv.type, tv.imports_json
     FROM walk w
     LEFT JOIN templates t ON t.workspace_id = w.workspace_id AND t.name = w.template_name
     LEFT JOIN template_versions tv ON tv.template_id = t.id AND tv.version::text = w.template_version
-   WHERE tv.template_id IS NULL OR tv.body ~ 'end_user_id'
+), findings AS (
+  SELECT workspace_id, set_name, version, status, is_current, 'parameters' AS field, '' AS pin_path,
+         'malformed_set' AS kind
+    FROM versions
+   WHERE jsonb_typeof(body_json->'parameters') IS DISTINCT FROM 'array'
+  UNION ALL
+  SELECT workspace_id, set_name, version, status, is_current, concat('parameters[', idx, '].name'), '', 'reserved_control'
+    FROM controls
+   WHERE control->>'name' = 'end_user_id'
+  UNION ALL
+  SELECT workspace_id, set_name, version, status, is_current, concat('parameters[', idx, '].source.template'), '',
+         'malformed_dependency'
+    FROM controls
+   WHERE jsonb_typeof(control->'source'->'template') IS NOT NULL
+     AND jsonb_typeof(control->'source'->'template') <> 'object'
+  UNION ALL
+  SELECT n.workspace_id, n.set_name, n.version, n.status, n.is_current, concat('parameters[', n.idx, '].source.template'),
+         array_to_string(n.path, ' > '), k.kind
+    FROM nodes n
+   CROSS JOIN LATERAL (VALUES
+           ('cycle', n.is_cycle),
+           ('cutoff', n.is_cutoff AND NOT n.is_cycle),
+           ('malformed_dependency', n.is_malformed AND NOT n.is_cycle AND NOT n.is_cutoff),
+           ('unresolved_pin', NOT (n.is_cycle OR n.is_cutoff OR n.is_malformed) AND NOT n.resolved),
+           ('ineligible_dependency', n.resolved AND NOT (n.is_cycle OR n.is_cutoff OR n.is_malformed)
+              AND (n.type IS DISTINCT FROM 'sql' OR (n.depth > 0 AND NOT n.is_library))),
+           ('malformed_dependency', n.resolved AND NOT (n.is_cycle OR n.is_cutoff OR n.is_malformed)
+              AND jsonb_typeof(n.imports_json) IS DISTINCT FROM 'array'),
+           ('names_end_user', n.resolved AND NOT (n.is_cycle OR n.is_cutoff OR n.is_malformed)
+              AND strpos(n.body, 'end_user_id') > 0),
+           ('dynamic_template', n.resolved AND NOT (n.is_cycle OR n.is_cutoff OR n.is_malformed)
+              AND strpos(n.body, 'end_user_id') = 0 AND n.body ~ '<#|<@|\$\{|#\{|\[#|\[@|\[=')
+         ) AS k(kind, applies)
+   WHERE k.applies
+  UNION ALL
+  SELECT workspace_id, set_name, version, status, is_current, concat('parameters[', idx, '].source.template'),
+         concat(count(*), ' templates walked'), 'cutoff'
+    FROM walk
+   GROUP BY workspace_id, set_name, version, status, is_current, idx
+  HAVING count(*) > 10000
 )
-SELECT ws.name AS workspace, f.set_name, f.version, f.status, f.is_current, f.field, f.pin_path, f.kind
-  FROM findings f
-  JOIN workspaces ws ON ws.id = f.workspace_id
- ORDER BY ws.name COLLATE "C", f.set_name COLLATE "C", f.version, f.field COLLATE "C", f.pin_path COLLATE "C", f.kind;
+SELECT workspace, set_name, version, status, is_current, field, pin_path, kind
+  FROM (
+    SELECT ws.name AS workspace, f.set_name, f.version, f.status, f.is_current, f.field, f.pin_path, f.kind, 0 AS part
+      FROM findings f
+      JOIN workspaces ws ON ws.id = f.workspace_id
+    UNION ALL
+    SELECT '', '', NULL, '', NULL,
+           concat((SELECT count(*) FROM versions), ' set versions, ', (SELECT count(*) FROM controls), ' controls, ',
+                  (SELECT count(*) FROM walk), ' pins and imports, ', (SELECT count(*) FROM findings), ' findings'),
+           '', 'inventory_complete', 1
+  ) report
+ ORDER BY part, workspace COLLATE "C", set_name COLLATE "C", version, field COLLATE "C", pin_path COLLATE "C", kind;
 ROLLBACK;
 ```
 
-Each row is one finding: the workspace, the set's name, the version (with its status and whether it is the set's
-current version), the field (`parameters[i].name`, or `parameters[i].source.template` for the picker whose pin it
-walked) and, for a pin, the path from the picker's template to the version that holds the finding
-(`acme/lib/picker.sql@3 > acme/lib/where.sql@1`). No row means nothing stands in the way. The kinds:
+Each row before the last is one finding: the workspace, the set's name, the version (with its status and whether it
+is the set's current version), the field (`parameters[i].name`, `parameters[i].source.template` for the picker whose
+pin it walked, or `parameters` for the version itself) and, for a pin, the path from the picker's template to the
+version that holds the finding (`acme/lib/picker.sql@3 > acme/lib/where.sql@1`). A complete report whose only row is
+`inventory_complete` with `0 findings` means nothing stands in the way. The kinds:
 
 - **`reserved_control`** — the version has a control named `end_user_id`. It is not lost and its rows are not changed,
   but it cannot be released or restored (`parameter.validation.name_reserved`, nothing written), a selection of that
@@ -1135,10 +1200,24 @@ walked) and, for a pin, the path from the picker's template to the version that 
   version. A query that binds `:end_user_id` makes the set one that reads the end user (§5.5) — confirm with its owner
   that its pickers should show each person their own options before a dashboard pins it; one that names it in an
   expression or an interpolation is refused from this build and is rewritten to bind it.
+- **`dynamic_template`** — a template version on the pin path holds template syntax and does not name `end_user_id`
+  as text. It may still bind it (`<#assign a = ":end_"><#assign b = "user_id">${a}${b}`), so the inventory does not
+  clear it. Ask the product: validate each dashboard that pins the set version on this build (`POST
+  /api/v1/dashboards/{id}/validate` or `dashboards_validate`) and read its `reads_end_user` fact — `false` clears it,
+  `true` makes it a reader as above, and no fact means `undecided`.
 - **`unresolved_pin`** — the pin (or an import on its path) names a template or version that does not exist in the
   set's workspace. The inventory cannot clear what it cannot read, and the product cannot either: such a set is
   `undecided` and refused before any selector runs. Repair the pin in a new version, or leave the version unpinned by
   any dashboard, before activation.
+- **`ineligible_dependency`** — the pin names a template version that is not a SQL template, or an import names one
+  that is not a SQL library. The product refuses to read such a closure; repair the pin in a new version.
+- **`malformed_dependency`** / **`malformed_set`** — a pin or an import without a template name and a whole-number
+  version, an `imports` value that is not a list, or a set version whose `parameters` is not a list. Nothing past it
+  was read; repair it in a new version.
+- **`cycle`** — an import that leads back to a template version already on its path. The walk stops there; the product
+  refuses a cyclic closure as `undecided`. Break the cycle in a new library version and re-pin.
+- **`cutoff`** — an import deeper than ten levels below the picker's template, or a picker whose walk reached more than
+  10 000 template versions: the product's own limits, past which it answers `undecided`. Nothing beyond was read.
 
 The inventory clears a deployment only when every finding has the owner's disposition. Rolling the build back needs
 no data step (there is no schema change); a set saved on this build whose picker binds `:end_user_id` then has no
@@ -1842,7 +1921,7 @@ change (#426). The templates workspace adopts the helper after #398's rework lan
 
 | Date | Version | Author | Change |
 |---|---|---|---|
-| 2026-12-06 | v0.106 | 1135 (#1135, a picker that depends on the person) | **§2.2:** validate's `reads_end_user` also counts the pinned set's pickers (a query that binds `:end_user_id`), and is omitted when that cannot be decided. **§5.2:** a `dashboard` key's parameters answer projects each inline error to its code, a fixed sentence and an allowlisted `reason`. **§5.5:** both evaluations bind the decided id as `:end_user_id` (never the render context); a selection of that name is refused `unknown_parameter`; an undecided set demands the header, then is `409 parameter.evaluate.end_user_required` (`undecided`); the set's own surfaces refuse a set that reads the end user (`reads_end_user`). **§5.7:** an evaluation's record carries no value; the operator's inventory, an executable read-only procedure over every stored set version and each picker's exact pins through transitive imports (`reserved_control`, `names_end_user`, `unresolved_pin`, each with object, version, field and pin path), its interpretation, the findings to clear before activation, and the rollback with the relay document §3.10's prerequisite. |
+| 2026-12-06 | v0.106 | 1135 (#1135, a picker that depends on the person) | **§2.2:** validate's `reads_end_user` also counts the pinned set's pickers (a query that binds `:end_user_id`), and is omitted when that cannot be decided. **§5.2:** a `dashboard` key's parameters answer projects each inline error to its code, a fixed sentence and an allowlisted `reason`. **§5.5:** both evaluations bind the decided id as `:end_user_id` (never the render context); a selection of that name is refused `unknown_parameter`; an undecided set demands the header, then is `409 parameter.evaluate.end_user_required` (`undecided`); the set's own surfaces refuse a set that reads the end user (`reads_end_user`). **§5.7:** an evaluation's record carries no value; the operator's inventory, an executable read-only procedure over every stored set version and each picker's exact pins through transitive imports, conservative (it clears only plain-text bodies it read completely; `reserved_control`, `names_end_user`, `dynamic_template`, `unresolved_pin`, `ineligible_dependency`, `malformed_dependency`, `malformed_set`, `cycle` and `cutoff`, each with object, version, field and pin path, reported before the edge is pruned), its fail-fast `psql` invocation and the exit-status and `inventory_complete` checks before any row is read, its interpretation, the findings to clear before activation, and the rollback with the relay document §3.10's prerequisite. |
 | 2026-12-04 | v0.105 | 1124 (#1124, the end user's id) | **§2.2:** a source binding or an outgoing override of the reserved `end_user_id` is refused (`body_invalid`, `end_user_bound` / `end_user_overridden`), a required `end_user_id` is never unbound, an import and a discarded version's restore judge by the same rules, and validate answers `reads_end_user`. **§2.3:** the id's bound lives at the runtime. **§5.2, §5.4, §5.5:** the parameters and refresh routes judge `DP-End-User-Id` after the dashboard resolves — `403 dashboard.end_user.refused` (`caller_may_not_send`) from a signed-in session (an `mcp`, `endpoint` or `server` key is refused by its kind first, `403 endpoint.key_kind_refused`), `400` `repeated`/`empty`/`too_long`/`bad_character`, `400 dashboard.end_user.missing` when the dashboard reads the end user and none came — and the plan gives the id to every source whose release declares it, after bindings and overrides. **§5.7:** the refresh record gains nothing; the id is stored with each execution's parameters, including its own `execution_started` event's parameter list (kept and replayed with its event history), readable by the members who may read that execution and by nobody else, and in no other event, failure or log line; a member may run such a pipeline with any value (not hidden from members). |
 | 2026-11-30 | v0.104 | 1120 (#1120, the relay document) — renumbered at the spec sync after #1126's v0.103 | **§6.5:** the relay's wire contract moves to the new relay document `dashboard-relay.md` (one paragraph and a link); the section keeps the two credential modes as the client sees them, fixture mode and one key one budget (shortened); the reference relay's bullet keeps its settings and points to that document's section 13, which now lists its tests and why the list of refreshes is not relayed. **§6, §6.1, §6.4, the Status line and the v0.83 and v0.102 rows:** the browser library is named the datapipelines-dashboard client (the runtime's quoted sentence "charts are drawn by the datapipelines client library" is unchanged). **§5.8:** the sentence on the `dashboard` key points to the relay document for the wire contract and keeps §6.5 for the two credential modes. **§5.9:** the client's name across a line break. No route, tool or permission row. |
 | 2026-11-29 | v0.103 | 1126 (#1126, the KPI card's currency) | **§2.1.2:** a KPI's `format` gains `currency(XXX)` — three capital letters, an ISO 4217 code the server knows, the chart's form — refused at save at `format` when the code is unknown, naming the code; the bare `currency` stays valid and keeps meaning `currency(USD)` for older documents. **§6.3:** the KPI card reads the code from the format and passes `{ style: "currency", currency }` to the formatter hook, with the bare word's US-dollar meaning in one named constant. No route, tool or permission row. |

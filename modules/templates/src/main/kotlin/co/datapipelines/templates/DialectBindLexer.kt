@@ -24,8 +24,9 @@ import co.datapipelines.typesystem.Dialect
  *
  * A bind is a `:` that neither starts nor ends a cast (`::`), follows no word character, and is followed by a name
  * (`[A-Za-z_][A-Za-z0-9_]*`). A `?` outside every quote and comment is a bare positional placeholder, which a selector
- * never writes. Text that ends inside a quote, a quoted name or a block comment is incomplete: the structure cannot say
- * where the SQL resumes.
+ * never writes — except POSTGRES `??`, the PostgreSQL JDBC driver's escape for a literal `?` operator (`??`, `??|`,
+ * `??&`, the JSON key operators), which reaches the driver as written and takes no position (#1135 r4 F1). Text that
+ * ends inside a quote, a quoted name or a block comment is incomplete: the structure cannot say where the SQL resumes.
  */
 object DialectBindLexer {
     /** One bind of [scan]: [name], from its `:` at [start] to [end] (exclusive). */
@@ -64,13 +65,14 @@ object DialectBindLexer {
             when (step.event) {
                 Event.BIND_STARTED -> bindStart = i - 1
                 Event.BIND_ENDED -> binds += Bind(sql.substring(bindStart + 1, i), bindStart, i)
-                Event.PLACEHOLDER -> placeholders += i
+                Event.PLACEHOLDER -> placeholders += if (step.consumed) i else i - 1
                 null -> Unit
             }
             state = step.state
             if (step.consumed) i++
         }
         if (state is State.BindName) binds += Bind(sql.substring(bindStart + 1), bindStart, sql.length)
+        if (state == State.Normal(Prev.QUESTION)) placeholders += sql.length - 1
         return Scan(binds, placeholders, state.isComplete())
     }
 
@@ -121,6 +123,9 @@ object DialectBindLexer {
 
         /** A `/` (a `*` next starts a block comment). */
         SLASH,
+
+        /** A POSTGRES `?`: a second `?` makes the driver's escaped operator, anything else leaves a bare placeholder. */
+        QUESTION,
     }
 
     /** The reader's memory between two characters. Value-equal, so a set of them is a finite abstract state. */
@@ -255,6 +260,11 @@ object DialectBindLexer {
             prev: Prev,
             c: Char,
         ): Step {
+            if (prev == Prev.QUESTION) {
+                // PostgreSQL JDBC's escape: `??` (and so `??|`, `??&`) reaches the driver as written and is sent as the
+                // operator, taking no bind position; a lone `?` is a bare placeholder, and this character is read again.
+                return if (c == '?') consumed(State.Normal(Prev.NONE)) else Step(START, consumed = false, event = Event.PLACEHOLDER)
+            }
             val afterWord = prev == Prev.WORD || prev == Prev.LONE_E || prev == Prev.LONE_Q
             return when {
                 c == '\'' && prev == Prev.LONE_Q && dialect == Dialect.ORACLE -> consumed(State.OracleOpen)
@@ -288,6 +298,8 @@ object DialectBindLexer {
                         c,
                     )
                 -> Step(State.BindName(advance(freshMatch, c), dynamic = false), true, Event.BIND_STARTED)
+
+                c == '?' && dialect == Dialect.POSTGRES -> consumed(State.Normal(Prev.QUESTION))
 
                 c == '?' -> Step(START, consumed = true, event = Event.PLACEHOLDER)
 

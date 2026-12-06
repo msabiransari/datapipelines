@@ -1291,6 +1291,22 @@ class DashboardErrorReferenceE2eTest {
             vars = mapOf("n" to "1"),
             details = mapOf("unknown" to listOf("nope"), "count" to 1),
         )
+        // #1135 r4 F7 — the reserved key, sent with another unknown key: the reserved message, and details naming it alone
+        refuse(
+            "parameters reserved selection key",
+            post(
+                "/api/v1/dashboards/$PARAMS/runtime/parameters",
+                parametersBody(configurationId(PARAMS, VIEWER), selections = RESERVED_SELECTIONS),
+                session = VIEWER,
+            ),
+            "route",
+            "parameters",
+            400,
+            "parameter.evaluate.unknown_parameter",
+            RESERVED_MESSAGE,
+            "These parameter values couldn't be evaluated. The details say why.",
+            details = mapOf("unknown" to listOf("end_user_id"), "count" to 1),
+        )
         // 413 — the set's selector answers more than the instance's evaluate response budget
         val oversized =
             post("/api/v1/dashboards/$BIGOPTS/runtime/parameters", parametersBody(configurationId(BIGOPTS, VIEWER)), session = VIEWER)
@@ -1498,6 +1514,22 @@ class DashboardErrorReferenceE2eTest {
             vars = mapOf("n" to "1"),
             details = mapOf("unknown" to listOf("nope"), "count" to 1),
         )
+        // #1135 r4 F7 — the reserved key on the refresh route: the same reserved refusal as the parameters route
+        refuse(
+            "refresh reserved selection key",
+            post(
+                "/api/v1/dashboards/$PARAMS/runtime/visualizations",
+                refreshBody(configurationId(PARAMS, VIEWER), uuid(), selections = RESERVED_SELECTIONS),
+                session = VIEWER,
+            ),
+            "route",
+            "refresh",
+            400,
+            "parameter.evaluate.unknown_parameter",
+            RESERVED_MESSAGE,
+            "These parameter values couldn't be evaluated. The details say why.",
+            details = mapOf("unknown" to listOf("end_user_id"), "count" to 1),
+        )
         // 413 — a refresh of the board whose selector overruns the evaluate budget
         val oversized =
             post(
@@ -1704,8 +1736,9 @@ class DashboardErrorReferenceE2eTest {
         val rows = inlineRows()
         val provoked = mutableSetOf<Int>()
         val errors = mapper.readTree(answer.asString()).at("/data/parameters").flatMap { it.at("/state/errors").toList() }
-        withClue("the set's five parameters each fail inline: ${errors.map { it["code"].asText() }}") {
-            errors.map { it["code"].asText() }.toSet().size shouldBe 5
+        withClue("the set's six parameters each fail inline: ${errors.map { it["code"].asText() }}") {
+            errors.map { it["code"].asText() }.toSet().size shouldBe 6
+            errors.map { it["code"].asText() } shouldContain "datasource.not_found"
         }
         errors.forEach { error ->
             val code = error["code"].asText()
@@ -1722,12 +1755,31 @@ class DashboardErrorReferenceE2eTest {
             }
             provoked += row.at
         }
+        provoked += siblingWitnessedRows(rows)
         val stale = rows.filter { it.declared && it.at in provoked }.map { it.at }
         val unaccounted = rows.filter { !it.declared && it.at !in provoked }.map { it.at }
         withClue("inline rows declared not provoked that the walk provoked: $stale") { stale shouldBe emptyList() }
         withClue("inline rows neither provoked nor declared: $unaccounted") { unaccounted shouldBe emptyList() }
         println("[dashboards-errors walk] inline: provoked ${provoked.size} / ${rows.size} rows, declared ${rows.count { it.declared }}")
     }
+
+    /**
+     * #1135 r4 F7 — the rows a sibling class observes because staging them needs an instance configured otherwise than
+     * this walk's (saturation: one running selector slot, none waiting, which would refuse this walk's own concurrent
+     * pickers). A row counts as observed only while its witness asserts the row's code AND its sentence, read from the
+     * witness's source; the witness runs in the same suite.
+     */
+    private fun siblingWitnessedRows(rows: List<InlineRow>): Set<Int> =
+        SIBLING_WITNESSES
+            .flatMap { (code, witness) ->
+                val row = rows.firstOrNull { code in it.codes } ?: return@flatMap emptyList()
+                val text = java.io.File(SIBLING_SOURCES, "$witness.kt").readText()
+                withClue("$witness asserts $code and its row's sentence (line ${row.at})") {
+                    text shouldContain "\"$code\""
+                    text shouldContain "\"${row.message}\""
+                }
+                listOf(row.at)
+            }.toSet()
 
     /** One row of the inline-errors table: its codes, its `reason` words (empty: the allowlist), its sentence. */
     private data class InlineRow(
@@ -2110,13 +2162,22 @@ class DashboardErrorReferenceE2eTest {
     }
 
     private fun registerDatasource() {
+        register("dberr-src", "Error reference source")
+        // #1135 r4 F7: a second registration of the same database, granted now and withdrawn after INLINE saves.
+        register(GONE_DATASOURCE, "Withdrawn source")
+    }
+
+    private fun register(
+        name: String,
+        displayName: String,
+    ) {
         val created =
             given()
                 .port(port)
                 .asSession(ADMIN)
                 .contentType(ContentType.JSON)
                 .body(
-                    """{"name":"dberr-src","display_name":"Error reference source","dialect":"POSTGRES","jdbc_url":"${source.jdbcUrl}",""" +
+                    """{"name":"$name","display_name":"$displayName","dialect":"POSTGRES","jdbc_url":"${source.jdbcUrl}",""" +
                         """"username":"${source.username}","password":"${source.password}"}""",
                 ).post("/api/v1/datasources")
         withClue(created.asString().take(EXCERPT)) { created.statusCode shouldBe 201 }
@@ -2398,9 +2459,10 @@ class DashboardErrorReferenceE2eTest {
     /**
      * #1135 — two sets for the inline-errors table and the undecided 409. INLINE: a required input with no default, a
      * short text, a number, a multi-value picker sent four values over the cap of three (r3 F7), and a picker whose table
-     * is dropped after the save (its dry run passed; every evaluation
-     * then fails in the driver). UNDECIDED: a plain set whose stored body is then given a parameter named `end_user_id`,
-     * the shape of a version saved before the name was reserved (no API writes it now).
+     * is dropped after the save (its dry run passed; every evaluation then fails in the driver), and (r4 F7) a picker
+     * whose datasource's grant to the workspace is withdrawn after the save (its dry run passed; every evaluation then
+     * finds no visible datasource). UNDECIDED: a plain set whose stored body is then given a parameter named
+     * `end_user_id`, the shape of a version saved before the name was reserved (no API writes it now).
      */
     private fun seedInlineAndUndecidedSets() {
         sourceSql("CREATE TABLE dberr_inline_probe (v TEXT NOT NULL)")
@@ -2434,8 +2496,17 @@ class DashboardErrorReferenceE2eTest {
                 "cardinality" to "SINGLE",
                 "source" to mapOf("template" to mapOf("id" to TEMPLATE_INLINE_PROBE, "version" to 1), "datasource" to "dberr-src"),
             ),
+            mapOf(
+                "name" to "gone",
+                "label" to "Gone",
+                "type" to "STRING",
+                "kind" to "SELECT",
+                "cardinality" to "SINGLE",
+                "source" to mapOf("template" to mapOf("id" to TEMPLATE_INLINE_PROBE, "version" to 1), "datasource" to GONE_DATASOURCE),
+            ),
         )
         sourceSql("DROP TABLE dberr_inline_probe")
+        sql("DELETE FROM datasource_workspaces WHERE datasource_name = '$GONE_DATASOURCE'")
         createParameterSet(PARAMETER_SET_UNDECIDED, "Undecided", countryParameter())
         sql(
             "UPDATE parameter_set_versions SET body_json = jsonb_set(body_json, '{parameters}', body_json->'parameters' || " +
@@ -2591,6 +2662,10 @@ class DashboardErrorReferenceE2eTest {
         private const val HOUR = 3600L
         private const val CLUE_CHARS = 600
         private const val NOT_PROVOKED = "(not provoked:"
+
+        /** Inline codes observed by a sibling class with its own instance configuration (#1135 r4 F7): code to class. */
+        private val SIBLING_WITNESSES = mapOf("parameter.evaluate.selectors_saturated" to "SelectorSaturationE2eTest")
+        private const val SIBLING_SOURCES = "src/test/kotlin/co/datapipelines/integration"
         private val PLACEHOLDER = Regex("<([A-Za-z_]+)>")
 
         // The walk's own floor: four of every five HTTP rows provoked by the walk itself (brief D4)
@@ -2624,6 +2699,7 @@ class DashboardErrorReferenceE2eTest {
         private const val TEMPLATE_MANY_OPTIONS = "dberr/templates/many_options.sql"
         private const val PARAMETER_SET_MANY = "dberr/sets/many"
         private const val PARAMETER_SET_INLINE = "dberr/sets/inline"
+        private const val GONE_DATASOURCE = "dberr-gone"
         private const val PARAMETER_SET_UNDECIDED = "dberr/sets/undecided"
         private const val TEMPLATE_INLINE_PROBE = "dberr/templates/inline_probe.sql"
         private const val PIPELINE_OK = "dberr/pipelines/ok"
@@ -2650,6 +2726,13 @@ class DashboardErrorReferenceE2eTest {
         // D5 — the markers: a row cell, a selection value, and the keys' own plaintext
         private const val ROW_MARKER = "DBR-ROW-MARKER"
         private const val SELECTION_MARKER = "DBR-SELECTION-MARKER"
+
+        /** #1135 r4 F7: the reserved key beside another unknown key; its value never echoes. */
+        private const val RESERVED_SELECTIONS =
+            """{"country":{"value":"USA"},"end_user_id":{"value":"$SELECTION_MARKER"},"nope":{"value":"x"}}"""
+        private const val RESERVED_MESSAGE =
+            "selections names 'end_user_id', which is never a selection: " +
+                "only a dashboard's trusted header carries the end user's id."
 
         private val WORKSPACE_ID = UUID.randomUUID().toString()
         private val ADMIN_ID = UUID.randomUUID().toString()

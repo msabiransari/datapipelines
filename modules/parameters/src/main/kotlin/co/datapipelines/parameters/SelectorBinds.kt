@@ -28,7 +28,9 @@ import co.datapipelines.typesystem.Dialect
  * Every EXPANDED placeholder is counted against `max-binds-per-statement` (P29 — SQL Server's
  * 2,100 floor): the count is the flattened value array's length. A `:name` with no value in the
  * binds is refused, never bound as null — the executor's `sql_parameter_missing` rule. A statement that carries a bare
- * `?`, or ends inside a quote or a block comment, is refused before any value is placed.
+ * `?`, or ends inside a quote or a block comment, is refused before any value is placed. On POSTGRES a doubled `??`
+ * (`??`, `??|`, `??&`, the JSON key operators in the PostgreSQL JDBC driver's escape) is not a bare `?`: it passes
+ * through as written and takes no position (#1135 r4 F1).
  */
 internal object SelectorBinds {
     /** What [translate] produced. */

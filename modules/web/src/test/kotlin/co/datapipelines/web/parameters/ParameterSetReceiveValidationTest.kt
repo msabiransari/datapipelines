@@ -141,12 +141,19 @@ class ParameterSetReceiveValidationTest {
      * #1135 r3 F2 — the atomic receive judges the selector's whole pinned closure, the batch's own library versions
      * included: a library payload that tests `end_user_id` in a conditional, and separately one that interpolates it, is
      * `parameter_interpolated` before any probe — the reviewed tip scanned the selector's own body only, and both saved.
+     *
+     * #1135 r4 F2 — the same for the structural forms the r3 scanner missed: a switch on the name, a condition over an
+     * alias of it, a macro parameter defaulted from it, and a list driven by it. On a69a5e30c each passed the batch.
      */
     @Test
     fun `a batch library that tests or interpolates end_user_id refuses the selector that imports it - before any probe`() {
         mapOf(
             "conditional" to "<#macro where><#if end_user_id??>1 = 1<#else>1 = 1</#if></#macro>",
             "interpolation" to "<#macro where>'\${end_user_id}' = '\${end_user_id}'</#macro>",
+            "switch" to "<#macro where><#switch end_user_id!\"\"><#case \"x\">1 = 1<#break><#default>1 = 1</#switch></#macro>",
+            "alias" to "<#macro where><#assign who = end_user_id!\"\"><#if who?has_content>1 = 1<#else>1 = 1</#if></#macro>",
+            "macro default" to "<#macro where who=end_user_id!\"\"><#if who?has_content>1 = 1<#else>1 = 1</#if></#macro>",
+            "list driver" to "<#macro where><#list (end_user_id!\"\")?split(\",\") as p>1 = 1<#sep> OR </#list></#macro>",
         ).forEach { (use, library) ->
             val refusal =
                 shouldThrow<ParameterSetValidationException> {

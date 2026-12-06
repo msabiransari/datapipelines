@@ -101,7 +101,7 @@ binds the end user's id as `:end_user_id` — the id the embedding application's
 The id arrives as opaque text. Compare each id column's canonical text form with it; never
 convert the id itself. A value that is not a number or a UUID then matches no row, and the
 save-time trial run (which binds the STRING sample `"sample"`) succeeds with zero rows. Return
-the three picker columns and order the rows. Written for PostgreSQL; on MySQL cast to `CHAR`.
+the three picker columns and order the rows. Both queries are written for PostgreSQL.
 
 A numeric id:
 
@@ -123,8 +123,10 @@ WHERE  CAST(g.guardian_uuid AS VARCHAR) = :end_user_id
 ORDER  BY c.child_name, c.child_id
 ```
 
-- The relay sends the canonical text: digits with no sign, spaces or leading zeros for a number,
-  the lower-case hyphenated form for a UUID. Any other spelling matches no row.
+- The comparison matches PostgreSQL's canonical text of the column: for a number, its digits with
+  no spaces, `+` or leading zeros, and a leading `-` when it is negative; for a UUID, the
+  lower-case hyphenated form. The relay passes the id as the host sent it, so any other spelling
+  matches no row.
 - Do not write `CAST(:end_user_id AS BIGINT)` or `CAST(:end_user_id AS UUID)`: the trial's
   `"sample"` fails the conversion, so the save is refused, and at run time an id of another form
   fails the picker instead of returning no rows.

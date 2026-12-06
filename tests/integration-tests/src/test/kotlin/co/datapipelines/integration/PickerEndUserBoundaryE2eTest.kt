@@ -94,7 +94,15 @@ class PickerEndUserBoundaryE2eTest {
         createSet(READER_SET, listOf(picker("child", MY_CHILDREN), picker("region", REGIONS)))
         createSet(PLAIN_SET, listOf(picker("region", REGIONS), picker("regions", REGIONS, multi = true)))
         createSet(LEGACY_SET, listOf(picker("region", REGIONS)))
-        createSet(TRACE_SET, listOf(input("region"), picker("child", TRACE_FAILS, dependsOn = listOf("region"))))
+        // #1135 r4 F3: `echo` binds the region alone, so the driver's protocol line for it is the capture's positive control.
+        createSet(
+            TRACE_SET,
+            listOf(
+                input("region"),
+                picker("child", TRACE_FAILS, dependsOn = listOf("region")),
+                picker("echo", ECHO_REGION, dependsOn = listOf("region")),
+            ),
+        )
         createSet(HOLD_SET, listOf(picker("held", HOLD_TEMPLATE)))
         createSet(DRAFT_SET, listOf(picker("draft", DRAFT_TEMPLATE)))
         listOf(READER_SET, PLAIN_SET, LEGACY_SET, TRACE_SET, HOLD_SET).forEach(::releaseSetBySql)
@@ -329,7 +337,12 @@ class PickerEndUserBoundaryE2eTest {
             text shouldContain "Setting SQL statement parameter value"
             text shouldContain REGION_MARKER
         }
-        withClue("no diagnostic line carries the identity") { text shouldNotContain IDENTITY_MARKER }
+        withClue("the capture is active for the driver (#1135 r4 F3): its JUL FINEST protocol line names the region") {
+            capture.driverLines().any { "FE=> Bind" in it && REGION_MARKER in it } shouldBe true
+        }
+        withClue("no diagnostic line carries the identity — the binder's, the driver's, the pool's or the product's") {
+            text shouldNotContain IDENTITY_MARKER
+        }
         // The datasource received the identity as a typed varchar bind and failed on it.
         val failing = selectorStatements(mark).single { DRIVER_MARKER in it.sql }
         failing.values.count { it == IDENTITY_MARKER } shouldBe 2
@@ -347,7 +360,7 @@ class PickerEndUserBoundaryE2eTest {
             rows(
                 "SELECT q.error_code, e.outcomes_json::text AS outcomes FROM parameter_evaluation_queries q " +
                     "JOIN parameter_evaluations e ON e.id = q.evaluation_id WHERE e.parameter_set_id = ${setIdSql(TRACE_SET)}",
-            ).single()
+            ).single { it.getValue("error_code") != "NULL" }
         history.getValue("error_code") shouldBe "pipeline.node.query_execution_failed"
         history.getValue("outcomes") shouldNotContain IDENTITY_MARKER
     }
@@ -401,9 +414,19 @@ class PickerEndUserBoundaryE2eTest {
             errors[0]["message"].asText() shouldBe "Too many values are selected."
             errors[0]["details"].size() shouldBe 0
         }
-        // Control: three values, the cap, are not refused for their count.
-        val atCap = send(PARAMETERS, PLAIN_BOARD, keyed(), emptyList(), selections = """{"regions":["north"]}""")
-        mapper.readTree(atCap.asString()).toString() shouldNotContain "too_many_values"
+        // Control (#1135 r4 F7): three values, exactly the cap, are not refused for their count — the field's own errors.
+        val atCap = send(PARAMETERS, PLAIN_BOARD, keyed(), emptyList(), selections = """{"regions":["a","b","c"]}""")
+        withClue(atCap.asString().take(EXCERPT)) { atCap.statusCode shouldBe 200 }
+        val atCapErrors =
+            mapper
+                .readTree(atCap.asString())
+                .path("data")
+                .path("parameters")
+                .single { it["name"].asText() == "regions" }
+                .at("/state/errors")
+        withClue("the field at the cap: $atCapErrors") {
+            atCapErrors.map { it["code"].asText() }.contains("parameter.evaluate.too_many_values") shouldBe false
+        }
     }
 
     // ------------------------------------------------------------------------- F2: the closure, at every write
@@ -413,6 +436,9 @@ class PickerEndUserBoundaryE2eTest {
      * branch the save-time sample leaves dormant (`region` is never in the trial's context) — refuses the selector that
      * imports it at save, at release's recheck of a stored draft and at import's recheck against the target's own
      * templates. On the reviewed tip each saved: the scan read the selector's own body only.
+     *
+     * #1135 r4 F2 — the same walk for the structural forms (a switch on the name, a condition over an alias of it, a macro
+     * parameter defaulted from it, a list it drives); on a69a5e30c each saved, released and imported.
      */
     @Test
     @Order(12)
@@ -551,6 +577,162 @@ class PickerEndUserBoundaryE2eTest {
                 )
             }
         }
+    }
+
+    // ------------------------------------------------------------------------- r4 F1: corrected readings, on the routes
+
+    /**
+     * #1135 r4 F1 — an author's captured fragment that spells the bind (`<#assign f>parent = :end_user_id</#assign>`
+     * then `\${f}`) is a READER: the reviewed tip read the interpolation as unknown output. The trusted header binds the id
+     * as a varchar on both routes, a request without it is refused before any statement, and both validate facts say true.
+     */
+    @Test
+    @Order(14)
+    fun `an assigned fragment that binds the end user is a reader on both routes - the fact says true`() {
+        val board = r4Board(ASSIGNED_SET, ASSIGNED_BOARD, listOf(picker("child", ASSIGNED_READER), picker("region", REGIONS)))
+        listOf(PARAMETERS, REFRESH).forEach { route ->
+            val mark = observer.mark()
+            val answer = settled { send(route, board, keyed(), listOf("alice")) }
+            withClue("$route ${answer.asString().take(EXCERPT)}") { answer.statusCode shouldBe 200 }
+            if (route == PARAMETERS) optionsOf(answer, "child") shouldBe listOf("k-a1", "k-a2")
+            val reader = selectorStatements(mark).first { "FROM kids" in it.sql }
+            reader.values shouldBe listOf("alice")
+            reader.parameterTypes shouldBe listOf(PgWireObserver.VARCHAR_OID)
+        }
+        val mark = observer.mark()
+        val missing = send(PARAMETERS, board, keyed(), emptyList())
+        withClue(missing.asString().take(EXCERPT)) {
+            missing.statusCode shouldBe 400
+            missing.jsonPath().getString("error.code") shouldBe "dashboard.end_user.missing"
+        }
+        observer.since(mark) shouldBe emptyList()
+        validateFact(board) shouldBe true
+    }
+
+    /**
+     * #1135 r4 F1 — a bind only in a statically disabled arm (`<#if false>`) is a resolved NONREADER: the reviewed tip
+     * counted it. Without any header the board serves its ordinary options on both routes, the three standalone
+     * surfaces evaluate it, no statement binds a value, and both validate facts say false.
+     */
+    @Test
+    @Order(15)
+    fun `a bind in a disabled arm is a nonreader - ordinary options on both routes and the standalone surfaces`() {
+        val board = r4Board(DISABLED_SET, DISABLED_BOARD, listOf(picker("child", DISABLED_NONREADER), picker("region", REGIONS)))
+        val mark = observer.mark()
+        listOf(PARAMETERS, REFRESH).forEach { route ->
+            val answer = settled { send(route, board, keyed(), emptyList()) }
+            withClue("$route ${answer.asString().take(EXCERPT)}") { answer.statusCode shouldBe 200 }
+            if (route == PARAMETERS) optionsOf(answer, "child") shouldBe listOf("k-a1", "k-a2")
+        }
+        val id = setId(DISABLED_SET)
+        withClue("standalone REST") { outcome(evaluateRest(session("viewer")(), id, version = null)).substringBefore(' ') shouldBe "200" }
+        withClue("observed REST") { stream(session("viewer")(), id, UUID.randomUUID().toString()).statusCode shouldBe 200 }
+        withClue("MCP") { mcpTool(MCP_AUTHOR, "parameter_sets_evaluate", mapOf("id" to id)).toString() shouldContain "k-a1" }
+        val readers = selectorStatements(mark).filter { "FROM kids" in it.sql }
+        withClue("every run of the picker bound nothing: $readers") {
+            readers.isNotEmpty() shouldBe true
+            readers.all { it.values.isEmpty() } shouldBe true
+        }
+        validateFact(board) shouldBe false
+    }
+
+    /**
+     * #1135 r4 F1 — output the walk cannot name (`\${column!"child"}`, a variable no parameter declares) is UNDECIDED:
+     * the reviewed tip read it as text that cannot form SQL. With an authorized header both routes answer D4's 409
+     * `undecided` and the datasource sees no statement — the set's independent plain picker included; standalone
+     * evaluation is refused the same way, and validate states no fact.
+     */
+    @Test
+    @Order(16)
+    fun `unconstrained output is undecided - 409 on both routes with a header, no statement, no fact`() {
+        val board = r4Board(UNCONSTRAINED_SET, UNCONSTRAINED_BOARD, listOf(picker("child", UNCONSTRAINED), picker("region", REGIONS)))
+        val mark = observer.mark()
+        listOf(PARAMETERS, REFRESH).forEach { route ->
+            val refused = settled { send(route, board, keyed(), listOf("alice")) }
+            withClue("$route ${refused.asString().take(EXCERPT)}") {
+                refused.statusCode shouldBe 409
+                refused.jsonPath().getString("error.code") shouldBe END_USER_REQUIRED
+                refused.jsonPath().getString("error.details.reason") shouldBe "undecided"
+            }
+        }
+        outcome(evaluateRest(session("viewer")(), setId(UNCONSTRAINED_SET), version = null)) shouldBe "409 $END_USER_REQUIRED undecided"
+        withClue("the datasource saw no statement, the plain picker's included") { observer.since(mark) shouldBe emptyList() }
+        validateFact(board) shouldBe null
+        withClue("control: the plain picker's own board still runs it") {
+            send(PARAMETERS, PLAIN_BOARD, keyed(), emptyList()).statusCode shouldBe 200
+            selectorStatements(mark).count { REGIONS_MARK in it.sql } shouldBe 2
+        }
+    }
+
+    /**
+     * #1135 r4 F1 — PostgreSQL JDBC's escaped JSON operators (`??`, `??|`, `??&`) consume no bind position: the
+     * reviewed tip refused them as bare placeholders, at the save-time trial and at runtime. The set saves, and the
+     * runtime statement reaches the locked driver with the three operators unescaped and the neighbouring `:region` as
+     * its one bound value.
+     */
+    @Test
+    @Order(17)
+    fun `the three escaped JSON operators save and run beside a named bind`() {
+        createTemplate(JSON_OPERATORS, R4_TEMPLATES.getValue(JSON_OPERATORS))
+        releaseTemplateBySql(JSON_OPERATORS)
+        val created = postSet(JSON_SET, listOf(input("region"), picker("json", JSON_OPERATORS, dependsOn = listOf("region"))))
+        withClue("the save-time trial translates the operators: ${created.asString().take(EXCERPT)}") { created.statusCode shouldBe 201 }
+        releaseSetBySql(JSON_SET)
+        seedBoard(JSON_BOARD, JSON_SET, 1)
+        val mark = observer.mark()
+        val answer = send(PARAMETERS, JSON_BOARD, keyed(), emptyList(), selections = """{"region":"north"}""")
+        withClue(answer.asString().take(EXCERPT)) { answer.statusCode shouldBe 200 }
+        optionsOf(answer, "json") shouldBe listOf("json-ok")
+        val statement = selectorStatements(mark).single { "jsonb" in it.sql }
+        withClue(statement.sql) {
+            statement.values shouldBe listOf("north")
+            statement.sql shouldContain "doc ? 'k' AND doc ?| array['k'] AND doc ?& array['k']"
+        }
+    }
+
+    /**
+     * [call], repeated while it is refused only because the key's previous refresh stream has not yet released its one
+     * slot (`datapipelines.sse.max-streams-per-user=1` here): the stream ends before its slot is returned. Polls the
+     * condition, bounded by [WAIT_SECONDS]; any other answer is returned at once.
+     */
+    private fun settled(call: () -> Response): Response {
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(WAIT_SECONDS)
+        while (true) {
+            val answer = call()
+            val busy = answer.statusCode == 429 && "concurrent_streams" in answer.asString()
+            if (!busy || System.nanoTime() > deadline) return answer
+            Thread.sleep(POLL_MILLIS)
+        }
+    }
+
+    /** Creates and releases [set] over the r4 templates it names, and seeds [board] pinning it. */
+    private fun r4Board(
+        set: String,
+        board: String,
+        parameters: List<Map<String, Any?>>,
+    ): String {
+        parameters
+            .mapNotNull { (it["source"] as? Map<*, *>)?.let { s -> (s["template"] as Map<*, *>)["id"] as String } }
+            .filter { it in R4_TEMPLATES }
+            .forEach { template ->
+                createTemplate(template, R4_TEMPLATES.getValue(template))
+                releaseTemplateBySql(template)
+            }
+        createSet(set, parameters)
+        releaseSetBySql(set)
+        seedBoard(board, set, 1)
+        return board
+    }
+
+    /** The validate fact on REST, checked equal on MCP: true, false, or null when the answer states none. */
+    private fun validateFact(board: String): Boolean? {
+        val rest = session("author")().post("/api/v1/dashboards/$board/validate")
+        withClue(rest.asString().take(EXCERPT)) { rest.statusCode shouldBe 200 }
+        val data = mapper.readTree(rest.asString()).path("data")
+        val fact = if (data.has("reads_end_user")) data["reads_end_user"].asBoolean() else null
+        val mcp = mcpTool(MCP_AUTHOR, "dashboards_validate", mapOf("id" to board))
+        withClue("MCP agrees: $mcp") { (if (mcp.has("reads_end_user")) mcp["reads_end_user"].asBoolean() else null) shouldBe fact }
+        return fact
     }
 
     // ------------------------------------------------------------------------- harness: surfaces
@@ -785,16 +967,25 @@ class PickerEndUserBoundaryE2eTest {
 
     // ------------------------------------------------------------------------- harness: logs
 
-    /** Every line logged while open, binder TRACE and the application's own loggers at TRACE included. */
+    /**
+     * Every line logged while open: spring-jdbc's binder, the application's own loggers and the pool at TRACE, and the
+     * PostgreSQL driver at JUL FINEST (its protocol trace, bridged into the application's Logback).
+     */
     private class LogCapture private constructor(
         private val appender: SnapshotListAppender,
         private val previous: Map<Logger, Level?>,
+        private val julPrevious: java.util.logging.Level?,
     ) {
         fun stop() {
             root.detachAppender(appender)
             appender.stop()
             previous.forEach { (logger, level) -> logger.level = level }
+            JUL_DRIVER.level = julPrevious
         }
+
+        /** The PostgreSQL driver's own lines, bridged from JUL (#1135 r4 F3). */
+        fun driverLines(): List<String> =
+            appender.events().filter { it.loggerName.startsWith("org.postgresql") }.map { it.formattedMessage }
 
         fun text(): String =
             appender.events().joinToString("\n") { event ->
@@ -803,14 +994,23 @@ class PickerEndUserBoundaryE2eTest {
 
         companion object {
             private val root = LoggerFactory.getLogger(org.slf4j.Logger.ROOT_LOGGER_NAME) as Logger
-            private val TRACED = listOf("org.springframework.jdbc", "co.datapipelines")
+
+            // #1135 r4 F3: the driver (through the JUL bridge) and the pool join the binder and the product.
+            private val TRACED = listOf("org.springframework.jdbc", "co.datapipelines", "org.postgresql", "com.zaxxer.hikari")
+
+            /** Held strongly: JUL keeps loggers weakly, and a collected logger forgets the level set on it. */
+            private val JUL_DRIVER =
+                java.util.logging.Logger
+                    .getLogger("org.postgresql")
 
             fun start(): LogCapture {
                 val previous = TRACED.associate { name -> (LoggerFactory.getLogger(name) as Logger).let { it to it.level } }
                 previous.keys.forEach { it.level = Level.TRACE }
+                val julPrevious = JUL_DRIVER.level
+                JUL_DRIVER.level = java.util.logging.Level.FINEST
                 val appender = SnapshotListAppender()
                 root.addAppender(appender)
-                return LogCapture(appender, previous)
+                return LogCapture(appender, previous, julPrevious)
             }
         }
     }
@@ -1133,6 +1333,37 @@ class PickerEndUserBoundaryE2eTest {
         private const val REGIONS = "dbound/templates/regions.sql"
         private const val TRACE_FAILS = "dbound/templates/trace_fails.sql"
         private const val HOLD_TEMPLATE = "dbound/templates/held.sql"
+        private const val ECHO_REGION = "dbound/templates/echo_region.sql"
+
+        // #1135 r4 F1: the corrected readings, each a template the route, the trial and the translator all agree on.
+        private const val ASSIGNED_READER = "dbound/templates/assigned_reader.sql"
+        private const val DISABLED_NONREADER = "dbound/templates/disabled_nonreader.sql"
+        private const val UNCONSTRAINED = "dbound/templates/unconstrained.sql"
+        private const val JSON_OPERATORS = "dbound/templates/json_operators.sql"
+        private val R4_TEMPLATES =
+            mapOf(
+                // A captured fragment: the save-time rule refuses `<#assign f = "...end_user_id...">` then `\${f}` (a
+                // literal assignment naming the guarded key taints its target), and admits the captured block.
+                ASSIGNED_READER to
+                    "<#assign f>parent = :end_user_id</#assign>" +
+                    "SELECT child AS value, child AS display_value, FALSE AS is_default FROM kids WHERE \${f} ORDER BY 1",
+                DISABLED_NONREADER to
+                    "SELECT child AS value, child AS display_value, FALSE AS is_default FROM kids WHERE parent = 'alice'" +
+                    "<#if false> AND parent = :end_user_id</#if> ORDER BY 1",
+                UNCONSTRAINED to "SELECT \${column!\"child\"} AS value, child AS display_value, FALSE AS is_default FROM kids ORDER BY 1",
+                JSON_OPERATORS to
+                    "SELECT 'json-ok' AS value, 'ok' AS display_value, FALSE AS is_default " +
+                    "FROM (SELECT CAST('{\"k\":1}' AS jsonb) AS doc) d " +
+                    "WHERE doc ?? 'k' AND doc ??| array['k'] AND doc ??& array['k'] AND CAST(:region AS TEXT) IS NOT NULL ORDER BY 1",
+            )
+        private const val ASSIGNED_SET = "dbound/sets/assigned"
+        private const val DISABLED_SET = "dbound/sets/disabled"
+        private const val UNCONSTRAINED_SET = "dbound/sets/unconstrained"
+        private const val JSON_SET = "dbound/sets/json"
+        private const val ASSIGNED_BOARD = "e1356200-0000-0000-0000-000000000006"
+        private const val DISABLED_BOARD = "e1356200-0000-0000-0000-000000000007"
+        private const val UNCONSTRAINED_BOARD = "e1356200-0000-0000-0000-000000000008"
+        private const val JSON_BOARD = "e1356200-0000-0000-0000-000000000009"
         private const val DRAFT_TEMPLATE = "dbound/templates/draft.sql"
 
         private const val READER_SET = "dbound/sets/children"
@@ -1160,6 +1391,7 @@ class PickerEndUserBoundaryE2eTest {
                     "ELSE CAST(CAST(CAST(:end_user_id AS TEXT) || '-$DRIVER_MARKER' AS INTEGER) AS TEXT) END AS value, " +
                     "CAST(:region AS TEXT) AS display_value, FALSE AS is_default ORDER BY 1",
                 HOLD_TEMPLATE to "SELECT '$HOLD_MARK' AS value, 'Held' AS display_value, FALSE AS is_default ORDER BY 1",
+                ECHO_REGION to "SELECT CAST(:region AS TEXT) AS value, 'echo' AS display_value, FALSE AS is_default ORDER BY 1",
             )
 
         private const val INTERPOLATED = "template.validation.parameter_interpolated"
@@ -1177,6 +1409,19 @@ class PickerEndUserBoundaryE2eTest {
             mapOf(
                 "conditional" to "<#macro where><#if region?? && end_user_id??>parent = :end_user_id<#else>1 = 1</#if></#macro>",
                 "interpolation" to "<#macro where><#if region??>parent = '\${end_user_id}'<#else>1 = 1</#if></#macro>",
+                // #1135 r4 F2 — the structural forms the r3 scanner missed, each dormant behind `region??` as above.
+                "switch" to
+                    "<#macro where><#if region??><#switch end_user_id!\"\"><#case \"x\">parent = :end_user_id<#break>" +
+                    "<#default>1 = 1</#switch><#else>1 = 1</#if></#macro>",
+                "alias" to
+                    "<#macro where><#assign who = end_user_id!\"\"><#if region?? && who?has_content>parent = :end_user_id" +
+                    "<#else>1 = 1</#if></#macro>",
+                "macro_default" to
+                    "<#macro where who=end_user_id!\"\"><#if region?? && who?has_content>parent = :end_user_id" +
+                    "<#else>1 = 1</#if></#macro>",
+                "list_driver" to
+                    "<#macro where><#if region??><#list (end_user_id!\"\")?split(\",\") as p>parent = :end_user_id" +
+                    "<#sep> OR </#list><#else>1 = 1</#if></#macro>",
             )
 
         private val ROLES = listOf("viewer", "author", "promoter", "workspace_admin", SUPER_ADMIN)

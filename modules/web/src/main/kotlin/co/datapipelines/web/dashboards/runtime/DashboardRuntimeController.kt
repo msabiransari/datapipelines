@@ -46,8 +46,12 @@ import java.util.UUID
  *
  * ## The stream
  * `POST …/runtime/visualizations` produces the execution stream's framing (`event:`, `id:`, `data:`, heartbeats).
- * `produces` lists `application/json` beside `text/event-stream` (gate C, B6) so a pre-stream refusal — the 429 with
- * its `Retry-After`, a 409, a 400 — renders the §4.2 envelope for a client that sent only `Accept: text/event-stream`.
+ * `produces` lists `application/json` beside `text/event-stream` (gate C, B6) so every pre-stream refusal renders the
+ * §4.2 envelope for a client that sent only `Accept: text/event-stream`. [DashboardRuntime] decides them in this order
+ * (#1135 r4 F5): the body's 400 here, then the per-user stream cap's 429 with its `Retry-After`, a reused `refresh_id`'s
+ * 400, the dashboard's 404, the end user's header decision (`dashboard.end_user.*`), a reserved `end_user_id` selection's
+ * 400, a stale configuration's 409, then the parameters' evaluation (D4's 409 for a set that reads the end user or is
+ * undecided) and the refresh's admission (its 429) — all before the stream opens.
  *
  * ## The end user's id (#1124)
  * The parameters and refresh handlers pass every occurrence of `DP-End-User-Id` to the runtime unread

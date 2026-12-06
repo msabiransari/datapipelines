@@ -107,10 +107,11 @@ object InterpolatedParameterScanner {
                 return // the interpolation's expression subtree is not template elements
             }
 
-            FreemarkerAst.IF_BLOCK, FreemarkerAst.CONDITIONAL_BLOCK -> {
-                // The branch's own text prints its condition (`#if x??`, `#elseif x`); children
-                // are walked normally below, so nested conditionals report for themselves.
-                reportMatches(FreemarkerAst.ownText(element), guarded, shadowed, found)
+            FreemarkerAst.IF_BLOCK, FreemarkerAst.CONDITIONAL_BLOCK, SWITCH, CASE -> {
+                // The branch's own text prints its condition (`#if x??`, `#elseif x`, `#switch x`, `#case x`); children
+                // are walked normally below, so nested conditionals report for themselves. #1135 r4 F2: a guarded value
+                // reached through an alias (`<#assign o = x!0><#if o == 1>`) gates structure exactly as the name does.
+                found += guardedIn(FreemarkerAst.ownText(element), guarded, shadowed, tainted)
             }
 
             FreemarkerAst.ASSIGNMENT -> {
@@ -118,7 +119,7 @@ object InterpolatedParameterScanner {
             }
 
             FreemarkerAst.MACRO -> {
-                walkChildren(element, declared, guarded, shadowed + macroParameters(FreemarkerAst.ownText(element)), tainted, found)
+                walkMacro(element, declared, guarded, shadowed, tainted, found)
                 return
             }
 
@@ -132,6 +133,52 @@ object InterpolatedParameterScanner {
             }
         }
         walkChildren(element, declared, guarded, shadowed, tainted, found)
+    }
+
+    /**
+     * A macro's parameters shadow an outer meaning inside its body — except one whose DEFAULT reads a guarded value
+     * (#1135 r4 F2: `<#macro m flag=x??><#if flag>`): a call that omits it runs the body with the guarded value, so the
+     * parameter is tainted with the guarded names its default carries. A default over a declared-only name keeps the
+     * parameter shadowed (the ordinary rule, unchanged).
+     */
+    @Suppress("LongParameterList") // the walk's state, passed in — as walk() and walkChildren() take it
+    private fun walkMacro(
+        element: TemplateElement,
+        declared: Set<String>,
+        guarded: Set<String>,
+        shadowed: Set<String>,
+        tainted: MutableMap<String, Set<String>>,
+        found: MutableSet<String>,
+    ) {
+        val description = FreemarkerAst.ownText(element)
+        val parameters = macroParameters(description)
+        val defaults = CallArguments.named(description.substringAfter(' ').substringAfter(' ', "")).orEmpty()
+        val carrying =
+            parameters
+                .associateWith { parameter ->
+                    defaults[parameter]?.let { guardedIn(it, guarded, shadowed, tainted) }.orEmpty()
+                }.filterValues { it.isNotEmpty() }
+        val scoped = LinkedHashMap(tainted)
+        carrying.forEach { (parameter, sources) -> scoped[parameter] = sources }
+        walkChildren(element, declared, guarded, shadowed + parameters - carrying.keys, scoped, found)
+    }
+
+    /**
+     * The guarded names [expression] reads in a structural position: directly, or through a tainted alias whose
+     * sources include one (an alias of a declared-only name stays legal in a test, 042 B1).
+     */
+    private fun guardedIn(
+        expression: String,
+        guarded: Set<String>,
+        shadowed: Set<String>,
+        tainted: Map<String, Set<String>>,
+    ): Set<String> {
+        val out = LinkedHashSet<String>()
+        reportMatches(expression, guarded, shadowed, out)
+        tainted.forEach { (alias, sources) ->
+            if (alias !in shadowed && isReferencedIn(expression, alias)) out += sources intersect guarded
+        }
+        return out
     }
 
     /**
@@ -150,7 +197,10 @@ object InterpolatedParameterScanner {
     ) {
         val description = FreemarkerAst.ownText(element)
         val loopVariables = loopVariablesOf(description)
-        val sources = taintSources(listExpressionOf(description), declared + guarded, shadowed, tainted)
+        val listed = listExpressionOf(description)
+        // #1135 r4 F2: a guarded value driving a list decides how often its body renders — structure, as a test is.
+        found += guardedIn(listed, guarded, shadowed, tainted)
+        val sources = taintSources(listed, declared + guarded, shadowed, tainted)
         if (sources.isEmpty()) {
             walkChildren(element, declared, guarded, shadowed + loopVariables, tainted, found)
         } else {
@@ -305,6 +355,10 @@ object InterpolatedParameterScanner {
 
     /** [text] with every string literal blanked, so a quoted column name never reads as a parameter reference. */
     private fun withoutStringLiterals(text: String): String = STRING_LITERAL.replace(text, "\"\"")
+
+    /** `<#switch x>` and its `<#case v>`/`<#on v>`/`<#default>` children: their descriptions print the expressions. */
+    private const val SWITCH = "freemarker.core.SwitchBlock"
+    private const val CASE = "freemarker.core.Case"
 
     /** FreeMarker's special variables that resolve a name against the data model (`.vars.x` is `x`). */
     private const val SPECIAL_VARIABLES = "vars|data_model|globals|main|namespace|locals"

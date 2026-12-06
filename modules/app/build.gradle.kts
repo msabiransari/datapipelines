@@ -14,6 +14,9 @@ plugins {
 
 dependencies {
     implementation(project(":modules:web"))
+    // #1135 r4 F3 — the log boundary's TurboFilter (co.datapipelines.logging.IdentityStatementLogFilter) reads the
+    // lease's IdentityStatementScope; logging configuration only, no domain code (module-structure §5.10).
+    implementation(project(":modules:datasources"))
 
     implementation(libs.spring.boot.starter)
     implementation(libs.spring.boot.starter.actuator)
@@ -43,6 +46,8 @@ dependencies {
 
     // #756 — the shared snapshot log capture (module-structure §5.23); test-only, testImplementation alone.
     testImplementation(project(":modules:log-capture"))
+    // #1135 r4 F3 — the pool-warning boundary test builds a datasource, whose dialect is a typesystem type.
+    testImplementation(project(":modules:typesystem"))
     testImplementation(libs.spring.boot.starter.test)
     // The @SpringBootTest smoke test brings its own Postgres and Redis so it is
     // self-contained — it must not depend on deploy/compose.laptop-infra.yml being up.
