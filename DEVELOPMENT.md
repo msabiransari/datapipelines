@@ -1094,10 +1094,12 @@ a busy lock exits 75, so wait for scheduling instead of bypassing it. For an exi
 test, substitute its exact class and `:tests:browser-tests:test` task and exclusion, and add
 `-Pdp.browser.ciPatience=true` when reproducing gate action patience. Keep the selected XML
 and task log together; an XML file left by a previous run cannot establish this run's result.
-A focused result is iteration evidence. A fresh complete pregate on the final committed tip
-is required for handback; the whole-batch check is `scripts/gate.sh` on the batch tip (every test
-but the browser suite, §9.0) and then CI on `next` (its `browser` job is the browser suite's only
-full run: the lander pushes the landed batch as `main:next` and fast-forwards `main` when it is green).
+A focused result is iteration evidence. In a review-first lane, submit the committed tip with its
+focused checks and lint, then run the complete pre-gate on the source-approved tip before merging.
+An older gate-first lane keeps its recorded handback order. Under the develop workflow, the final
+gate runs on the integrated commit, including the full browser suite locally. A passing commit goes
+to `origin/develop` for CI. The owner promotes a release to `main`. During migration, existing lanes
+can finish under their saved `next` policy.
 
 **`verifyTestsExecuted` and filtered runs.** The zero-test guard compares result files with
 all of a module's `*Test.kt` sources. Exclude that module's exact `verifyTestsExecuted` task

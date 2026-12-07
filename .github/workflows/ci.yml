@@ -168,22 +168,16 @@
 # every SHA on main; #669 adds `browser-verdict` (owner ruling 2026-10-24 — the owner edits
 # the ruleset; until then a browser-red SHA could reach main).
 #
-# PROMOTION FLOW (owner ruling 2026-10-09) — `next` is the gate, `main` is what passed it.
-# The lander merges every delivered handback onto local main, runs scripts/gate.sh on the
-# batch tip (every test but the browser suite, which that script excludes), pushes `main:next`,
-# and this workflow — its `browser` job — is the browser suite's only full run, and the
-# whole-batch check on a cold runner. On a green run the lander fast-forwards
-# `origin/main` to the SAME SHA, so a `main` run repeats a verdict `next` already gave.
-# A red run on `next` is read from `gh run view <id> --log-failed` plus the `gate-reports`
-# and `browser-reports-<i>` artifacts; the fix lands as its own commit on main and `next` is
-# pushed again (a red `browser` leg alone: `gh run rerun <id> --failed` first, if it may be a
-# flake — the other legs keep their verdicts).
+# The develop workflow publishes the exact reviewed commit after the complete local gate,
+# including the browser suite. This workflow independently verifies it on a cold runner.
+# main is the release branch. During migration next still receives checks for older lanes.
+# Inspect a red run with `gh run view <id> --log-failed` and the gate and browser artifacts.
 
 name: ci
 
 on:
   push:
-    branches: [main, next]
+    branches: [main, develop, next]
   pull_request:
 
 # A newer push to the same ref cancels EVERY job of the older run, the browser legs included.
