@@ -1284,7 +1284,7 @@ independent JUnit tasks can start while Node runs. The workstation runs up to fo
 Under that floor it uses the serial limits. On the wide profile, selected browser and integration tests run in the same Gradle invocation as
 the touched modules. The manifest records a shared exit status and stage 2 records their combined wall time.
 Each group retains its own XML under `2/` or `2b/` before the guard stage decides what remains to run. A web check that includes the fixed-port dashboard relay suite reserves both
-verification slots to avoid localhost port collisions across worktrees. Lint and other lanes can share. Inspect the effective command for each stage with `--plan <base>`.
+verification slots to avoid localhost port collisions across worktrees. On the wide profile that suite runs first; its timing assertions are sensitive to JVM load. After it finishes, ordinary JavaScript files and the selected JVM tests can run together. Both JavaScript groups share one whole-suite deadline and TAP total. Lint and other lanes can share. Inspect the effective command for each stage with `--plan <base>`.
 
 **Local resource protection (#472, #485).** By default pregate runs serial Gradle tasks with
 `--no-parallel --max-workers=1 -Pdp.test.forks=1 -Pdp.test.forks.e2e=1 -Pdp.test.heap=2g`: one
