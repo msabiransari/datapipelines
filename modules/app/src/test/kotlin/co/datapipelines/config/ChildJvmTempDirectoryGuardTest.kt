@@ -146,7 +146,12 @@ class ChildJvmTempDirectoryGuardTest {
         offenders(dir, property) shouldContainExactly listOf("$PROBE:5")
         val built = fn("""ProcessBuilder().command(java, "-Djava.io.tmpdir=/t/a").start()""")
         offenders(dir, built) shouldContainExactly listOf("$PROBE:4")
-        val program = fn("""ProcessBuilder(tool, "--version").start()""", """ProcessBuilder("git", "status").start()""")
+        val program =
+            fn(
+                """ProcessBuilder(tool, "--version").start()""",
+                """ProcessBuilder("git", "status").start()""",
+                """ProcessBuilder("sh", script, status, output).start()""",
+            )
         offenders(dir, program) shouldContainExactly listOf("$PROBE:4")
         val unclosed = fn("""ProcessBuilder("git", "status").start()""", "val s = \"open")
         offenders(dir, unclosed) shouldContainExactly listOf("$PROBE:4")
@@ -361,7 +366,7 @@ private object ChildJvmLaunches {
      */
     const val NON_JVM_FLOOR = 11
 
-    private val NON_JVM_PROGRAMS = setOf("git", "bash", "node")
+    private val NON_JVM_PROGRAMS = setOf("git", "bash", "node", "sh")
 
     /** Builder calls that answer the same builder and leave its command alone. */
     private val BUILDER_CALLS = setOf("directory", "redirectErrorStream", "redirectOutput", "redirectError", "redirectInput", "inheritIO")
