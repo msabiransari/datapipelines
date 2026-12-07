@@ -1278,7 +1278,9 @@ fresh, cached or missing provenance; inventories from different stages are never
 The pre-gate passes `pregate` and its original arguments to that executable, which places the run in its
 resource scope and invokes this checkout’s `scripts/pregate.sh` with `DATAPIPELINES_PREGATE_PROFILE=workstation`.
 All worktrees share this local Git setting. With at least 112 GiB of available host memory, one lane
-can use 12 Gradle workers, six ordinary test forks per task, and two end-to-end forks per task.
+can use 12 Gradle workers, six ordinary test forks per task, and two end-to-end JVM forks per task. The web JavaScript task submits its work to Gradle so that
+independent JUnit tasks can start while Node runs. The workstation runs up to four JS files at once
+(`dp.test.js.forks`) and retains a process, time limit, TAP log and completeness check for each file.
 Under that floor it uses the serial limits. The stage order, test filters, locks and evidence protocol
 apply to both profiles. A web check that includes the fixed-port dashboard relay suite reserves both
 verification slots to avoid localhost port collisions across worktrees. Lint and other lanes can share. Inspect the effective command for each stage with `--plan <base>`.

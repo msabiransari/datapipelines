@@ -80,6 +80,7 @@ ok 'every pregate Gradle invocation passes -Pdp.test.heap=2g (#1058)'
   pgplan::resource_args workstation 114688
   [[ " ${PG_COMMON[*]} " == *' --parallel --max-workers=12 -Pdp.test.forks=6 -Pdp.test.forks.e2e=2 '* ]] || exit 1
   [[ " ${PG_COMMON[*]} " == *' -Pdp.test.heap=2g -PversionLifecycle.sequences=200 --build-cache '* ]] || exit 1
+  [[ " ${PG_COMMON[*]} " == *' -Pdp.test.js.forks=4 '* ]] || exit 1
   if pgplan::resource_args typo 250000 2>/dev/null; then exit 1; fi
 ) || fail 'resource profile boundaries'
 cat > "$T/test runner" <<'RUNNER'

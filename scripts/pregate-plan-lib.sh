@@ -14,7 +14,7 @@ pgplan::resource_args() { # profile, available MiB
       jvm=(--no-daemon -Pkotlin.compiler.execution.strategy=in-process)
       if [[ "$available" =~ ^[0-9]+$ ]] && (( available >= 112 * 1024 )); then
         width=(--parallel --max-workers=12 -Pdp.test.forks=6 -Pdp.test.forks.e2e=2)
-        jvm+=(-Dorg.gradle.jvmargs=-Xmx5g)
+        jvm+=(-Dorg.gradle.jvmargs=-Xmx5g -Pdp.test.js.forks=4)
       fi
       ;;
     *) echo "Unknown pregate resource profile: $profile" >&2; return 2 ;;
