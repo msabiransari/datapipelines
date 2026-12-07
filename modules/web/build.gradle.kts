@@ -210,7 +210,6 @@ abstract class EditorJsTask : DefaultTask() {
 }
 
 interface EditorJsParameters : WorkParameters {
-    val relayCpus: Property<String>
     val files: ConfigurableFileCollection
     val nodePath: Property<String>
     val tapDirectory: DirectoryProperty
@@ -262,15 +261,8 @@ abstract class EditorJsWork : WorkAction<EditorJsParameters> {
         // were never counted, whatever dropped them.
         val floor = Regex("^\\s*test\\(", RegexOption.MULTILINE).findAll(file.readText()).count()
         val tapFile = File(tapDir, file.name + ".tap")
-        val argv = listOf(node.absolutePath, "--test", "--test-reporter=tap", file.absolutePath)
-        val relayCpus = parameters.relayCpus.get()
-        val command = if (file.name == "dashboard-relay-check.test.mjs" && relayCpus.isNotEmpty()) {
-            listOf("taskset", "-c", relayCpus) + argv
-        } else {
-            argv
-        }
         val proc =
-            ProcessBuilder(command)
+            ProcessBuilder(node.absolutePath, "--test", "--test-reporter=tap", file.absolutePath)
                 .redirectErrorStream(true)
                 .redirectOutput(ProcessBuilder.Redirect.to(tapFile))
                 .start()
@@ -391,7 +383,6 @@ tasks.register<EditorJsTask>("editorJsTest") {
         val tapOutput = layout.buildDirectory.dir("editor-js-test")
         workerExecutor.noIsolation().submit(EditorJsWork::class) {
             files.from(editorJsTests)
-            relayCpus.set(providers.gradleProperty("dp.test.relay.cpus").orElse(""))
             nodePath.set(node.absolutePath)
             tapDirectory.set(tapOutput)
             this.fileWorkers.set(limit)
