@@ -41,6 +41,7 @@ internal class PinRules(
     ) {
         if (checkMetadata(workspaceId, index, parameter, failures)) {
             val at = "parameters[$index].source"
+            endUser(workspaceId, index, parameter, failures)
             interpolation(workspaceId, at, parameter, failures)
             binds(workspaceId, at, parameter, byName, failures)
         }
@@ -185,6 +186,22 @@ internal class PinRules(
         return false
     }
 
+    /**
+     * #1135 r5 F3 — [EndUserDatasources] on one source: on an H2 datasource, a closure that binds `:end_user_id`, or whose
+     * reading cannot be decided, is refused at the source's datasource field. Reads only metadata (the datasource's
+     * registration and the pinned template versions), so the restore recheck runs it under the writer guard too.
+     */
+    fun endUser(
+        workspaceId: UUID,
+        index: Int,
+        parameter: ParameterDefinition,
+        failures: ParameterSetFailures,
+    ) {
+        EndUserDatasources
+            .unsupportedAt(workspaceId, index, parameter, datasources) { ref -> templates.bindReading(workspaceId, ref, SetEndUser.NAME) }
+            ?.let { EndUserDatasources.add(it, failures) }
+    }
+
     /** §4 step 4: a parent (or a tier key) inside `${}` is refused with the existing template code (042 B2's rule). */
     private fun interpolation(
         workspaceId: UUID,
@@ -193,11 +210,22 @@ internal class PinRules(
         failures: ParameterSetFailures,
     ) {
         val ref = checkNotNull(parameter.source?.template)
-        templates.interpolatedParameters(workspaceId, ref, parameter.dependsOn.toSet() + tierKeys).forEach { name ->
+        // #1135 D1: `end_user_id` is also refused in a conditional's test — it is bound, never structure.
+        val guarded = setOf(SetEndUser.NAME)
+        val inRoot = templates.interpolatedParameters(workspaceId, ref, parameter.dependsOn.toSet() + tierKeys, guarded)
+        // #1135 r3 F2: the end user's id over the whole pinned closure — a library macro's text renders inside this
+        // statement, so a test or an interpolation there shapes it even where the save-time sample leaves it dormant.
+        // The parents' and tier keys' rule keeps its root-only scope (042 B2), unchanged by this lane.
+        val inClosure = templates.interpolatedParametersInClosure(workspaceId, ref, guarded, guarded)
+        (inRoot + inClosure).distinct().forEach { name ->
             failures.add(
                 PipelineErrorCodes.Template.PARAMETER_INTERPOLATED,
                 "$at.template",
-                "The template interpolates '${name.safeEcho()}' with \${}; a parent is a VALUE — bind it as :${name.safeEcho()}.",
+                if (name == SetEndUser.NAME) {
+                    "The template uses '$name' in \${} or a conditional; the end user's id is a VALUE — bind it as :$name."
+                } else {
+                    "The template interpolates '${name.safeEcho()}' with \${}; a parent is a VALUE — bind it as :${name.safeEcho()}."
+                },
                 mapOf("parameter" to name.safeEcho(), "template_id" to ref.id.safeEcho()),
             )
         }

@@ -2007,6 +2007,8 @@ object PipelineErrorCodes {
 
         const val NAME_RESERVED = "parameter.validation.name_reserved"
 
+        const val END_USER_UNSUPPORTED = "parameter.validation.end_user_unsupported"
+
         const val NEW_ROOT_REQUIRES_CONFIRMATION = "parameter.validation.new_root_requires_confirmation"
 
         const val DUPLICATE_NAME = "parameter.validation.duplicate_name"
@@ -2140,6 +2142,8 @@ object PipelineErrorCodes {
         const val EVALUATE_TIMEOUT = "parameter.evaluate.timeout"
 
         const val EVALUATE_SELECTORS_SATURATED = "parameter.evaluate.selectors_saturated"
+
+        const val EVALUATE_END_USER_REQUIRED = "parameter.evaluate.end_user_required"
 
         const val NOT_FOUND = "parameter.not_found"
 

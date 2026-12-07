@@ -107,6 +107,10 @@ class VisualizationTestConfigurationWiringTest {
         @Bean
         fun templateDryRenderer(): co.datapipelines.pipeline.TemplateDryRenderer = io.mockk.mockk(relaxed = true)
 
+        /** #1135 r5 F3: the set facts' H2 rule reads each picker's datasource through the contract port. */
+        @Bean
+        fun contractDatasources(): co.datapipelines.pipeline.DatasourceRegistry = io.mockk.mockk(relaxed = true)
+
         @Bean
         fun templateVersionStatuses(): co.datapipelines.pipeline.TemplateVersionStatuses =
             co.datapipelines.pipeline.TemplateVersionStatuses { _, _, _ -> null }

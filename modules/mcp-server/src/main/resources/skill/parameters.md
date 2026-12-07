@@ -92,6 +92,62 @@ SQL names in order and binds each slice. Keep the slices numbered from 1: the hi
 the SQL names decides how the list is dealt. Caps: 1,000 values per `MULTI` parameter and 2,000
 binds per statement, each refused with its own code.
 
+## A picker that depends on the person
+
+A picker inside an embedded dashboard may list only the viewing person's own choices. Its query
+binds the end user's id as `:end_user_id` — the id the embedding application's relay sends
+(`dashboards-end-user`). The standing rule, from `dashboards-end-user`: A value chosen in a browser is a request, never proof. When rows depend on the person, the query checks the request against a value the host's backend sets and returns no rows otherwise.
+
+The id arrives as opaque text. Compare each id column's canonical text form with it; never
+convert the id itself. A value that is not a number or a UUID then matches no row, and the
+save-time trial run (which binds the STRING sample `"sample"`) succeeds with zero rows. Return
+the three picker columns and order the rows. Both queries are written for PostgreSQL.
+
+A numeric id:
+
+```sql
+SELECT c.child_id AS value, c.child_name AS display_value, FALSE AS is_default
+FROM   children c
+JOIN   guardians g ON g.child_id = c.child_id
+WHERE  CAST(g.guardian_id AS VARCHAR) = :end_user_id
+ORDER  BY c.child_name, c.child_id
+```
+
+A UUID id:
+
+```sql
+SELECT c.child_id AS value, c.child_name AS display_value, FALSE AS is_default
+FROM   children c
+JOIN   guardians g ON g.child_id = c.child_id
+WHERE  CAST(g.guardian_uuid AS VARCHAR) = :end_user_id
+ORDER  BY c.child_name, c.child_id
+```
+
+- The comparison matches PostgreSQL's canonical text of the column: for a number, its digits with
+  no spaces, `+` or leading zeros, and a leading `-` when it is negative; for a UUID, the
+  lower-case hyphenated form. The relay passes the id as the host sent it, so any other spelling
+  matches no row.
+- Do not write `CAST(:end_user_id AS BIGINT)` or `CAST(:end_user_id AS UUID)`: the trial's
+  `"sample"` fails the conversion, so the save is refused, and at run time an id of another form
+  fails the picker instead of returning no rows.
+- The name is reserved: no parameter of a set may be called `end_user_id`
+  (`parameter.validation.name_reserved`), so no selection can fill it — a selection of that
+  name is refused `parameter.evaluate.unknown_parameter`.
+- Bind it only. Interpolating it (the `` `${name}` `` shape) or testing it (`<#if end_user_id??>`) is refused at save
+  (`template.validation.parameter_interpolated`), in the template and in every library it imports: the value is never
+  in the template's context.
+- Such a set is evaluated through a dashboard only: `parameter_sets_evaluate` and the set's own
+  evaluate refuse it `parameter.evaluate.end_user_required` (409, `reason: reads_end_user`; or
+  `undecided` when a pinned template or import cannot be read). Check the query alone with
+  `sql_probe` and a value of your own.
+- Not on H2. A picker whose query reads it is unsupported on every H2 datasource: the create
+  and update refuse it before any trial (`parameter.validation.end_user_unsupported`
+  at `parameters[i].source.datasource`, `details.reason` `reads_end_user`; `undecided` when
+  the query on H2 cannot be read), and so do release, restore and import. The message:
+  "This picker reads the end user's id. H2 does not support that. Use a supported datasource
+  for this picker." Point the picker at a supported datasource (its template's dialect
+  follows). Other pickers of the same set may stay on H2.
+
 ## The evaluate loop (agent-driven check)
 
 `parameter_sets_evaluate` takes the set id, optional `version` (absent = the SERVED version; a

@@ -1,9 +1,9 @@
 # Datasources Specification
 
-**Status:** v2.81 (frozen contract — additive-only changes after this point)
+**Status:** v2.82 (frozen contract — additive-only changes after this point)
 **Owner:** datapipelines.co core
 **Depends on:** [Type System spec](type-system.md) · [Enums](enums.md) · [Configuration](configuration.md) · [Metadata DB](metadata-db.md) · [Pipeline Contract](pipeline-contract.md)
-**Last updated:** 2026-11-21
+**Last updated:** 2026-12-06
 
 ---
 
@@ -359,6 +359,14 @@ against the URL with them stripped (#186b — before it, only `DB_CLOSE_DELAY` w
 datasource carrying any other admin-gated setting could not open a pooled connection); and a
 rotation over a pre-existing file database clears the ADMIN flag a stored `DP_H2_RESTRICTED` may
 carry (`ALTER USER … ADMIN FALSE`), not merely re-passwords it.
+
+**H2 never receives a dashboard end user's id (#1135).** H2 writes its own driver trace, to a file or to standard
+output, outside the application's logging, and that trace can quote a bound value. So the statement lease refuses
+every statement that binds the end user's id on any H2 datasource (by its dialect or a `jdbc:h2:` URL; memory, file,
+bare path or network, traced or quiet) before it leases a connection, with SQLState `0A000` and the log line
+`datasource.identity_statement_refused` ([Observability §3.4](observability.md)). No URL setting enables it. A
+parameter set's picker that reads the id is refused on an H2 datasource long before that point
+([Dashboards §2.2](dashboards.md)).
 
 The file-roots rule is a fact of the pool's whole life, not only of registration (#204): every
 pool build re-checks the declared roots against the URL's path — the FILE itself resolved, so a
@@ -1836,6 +1844,7 @@ checks only that every path they name still exists.
 | `modules/typesystem/src/main/kotlin/co/datapipelines/typesystem/DmlInsertQualification.kt` | whether a DML `insert` may run on the engine (#1034, [Pipeline Contract §4.4](pipeline-contract.md#44-json-structure-dml-node)): an exhaustive `when` — a new dialect is a compile error until it gets a row — that is `true` only after the pinned driver was measured to return the named key column from its generated-key cursor, with a generated and a supplied value; otherwise the insert is refused `pipeline.node.dml_insert_unqualified` before anything executes. #1036 measured MySQL and SQL Server: both stay refused, because the driver labels the key `GENERATED_KEY`/`GENERATED_KEYS` rather than the column (#1086). Oracle has no test environment (#1085) |
 | `modules/datasources/src/main/kotlin/co/datapipelines/datasources/LocalWriteQualification.kt` | the qualification matrix of the single-database transaction (#1036, [DAG Executor §16.6](dag-executor.md#166-engine-qualification-1036)): an exhaustive `when` (a new dialect is a compile error until it gets a decision) giving per engine the pinned driver, server, storage, operation, key mode, the declared key type an insert row was measured with (`insertStatus`/`qualifiedKeyTypes`; a type no row covers is refused) and `qualified`/`refused`/`unavailable` status. A row becomes `qualified` only from `LocalTransactionDialectQualificationTest` evidence against a real server; `LocalWriteQualificationSpecDriftTest` holds the §16.6 table to it. An engine with no rows stays outside the transaction |
 | `modules/web/src/main/kotlin/co/datapipelines/web/ui/site/SitePages.kt` | the engine list derives from `Dialect.entries`; a new dialect needs its `EngineFacts` entry and page — `SiteEngineFactsGuardTest` refuses the build without it |
+| `modules/templates/src/main/kotlin/co/datapipelines/templates/DialectBindLexer.kt` | how the engine quotes and comments its SQL text, so a `:name` inside a string, a quoted name or a comment is never read as a bind (#1135: whether a parameter set's pickers bind `:end_user_id`). A dialect it does not name gets only the common rules (`'…'`, `"…"`, backticks, `--`, block comments) — add its own quoting (escapes, bracket names, dollar or `q'` quotes, line-comment marks) and a case in `ExecutableBindAnalysisTest` |
 
 Also code, but guarded by the compiler rather than by this list: every exhaustive `when (dialect)`
 (`modules/dag` `NodeRunner`, staging, the H2 mappers) goes red on a new enum value — add the branch
@@ -1873,6 +1882,8 @@ fixture) get their Testcontainers twin.
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-06 | v2.83 | 1135 r5 (#1135) | The H2 section gains "H2 never receives a dashboard end user's id": the statement lease refuses every statement that binds it on any H2 datasource, before a connection, and no URL setting enables it (the owner's ruling of 2026-12-06). Behavioural for H2 datasources only. |
+| 2026-12-06 | v2.82 | 1135 (#1135) | §15.1 gains the `DialectBindLexer.kt` row: the per-engine quoting and comment rules that decide whether a parameter set's pickers bind `:end_user_id`. A new engine gets only the common rules until it has its own. Additive. |
 | 2026-11-21 | v2.81 | 1036 r2 (#1036) | §15.1 `LocalWriteQualification.kt` row: the matrix also carries the declared key type an insert row was measured with, so an insert is admitted per key type (PostgreSQL `INTEGER`, `BIGINTEGER`, `STRING`) and an unmeasured type is refused before any business statement. Additive. |
 | 2026-11-21 | v2.80 | 1036 (#1036) | §15.1 gains the `LocalWriteQualification.kt` row: the per-engine qualification matrix of the single-database transaction, read at run admission. The `LocalWritePlanner.kt` row now says `ELIGIBLE_DIALECTS` derives from it and that admission refuses unqualified targets and operations. The `DmlInsertQualification.kt` row records #1036's MySQL/SQL Server measurement (refused, #1086) and the missing Oracle environment (#1085). Additive. |
 | 2026-11-20 | v2.79 | #1034 DML operation results | §15.1 gains the `DmlInsertQualification.kt` row: the exhaustive per-dialect decision whether a DML `insert` may run — qualified only where the pinned driver was measured to return the named key column (PostgreSQL, H2, DuckDB); every other engine is refused `pipeline.node.dml_insert_unqualified` before anything executes until #1036 qualifies it. Additive. |

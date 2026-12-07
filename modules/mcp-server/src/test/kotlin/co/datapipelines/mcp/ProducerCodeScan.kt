@@ -140,6 +140,9 @@ internal class ProducerCodeScan(
             .filter { it in sourcesByName && it != file.nameWithoutExtension }
             .toSet()
 
+    /** The code a qualified constant (`PipelineErrorCodes.Node.X`) or a quoted literal names, or null. */
+    fun resolveRef(ref: String): String? = resolve(ref)
+
     private fun resolve(ref: String): String? {
         if (ref.startsWith("\"")) return ref.trim('"').takeIf { CODE_VALUE.matches(it) }
         val parts = ref.split('.')
@@ -205,6 +208,9 @@ internal class ProducerCodeScan(
                 "modules/visualization/src/main/kotlin/co/datapipelines/visualization/DashboardErrorCodes.kt",
                 "modules/visualization/src/main/kotlin/co/datapipelines/visualization/VisualizationErrorCodes.kt",
                 "modules/parameters/src/main/kotlin/co/datapipelines/parameters/ParameterErrorCodes.kt",
+                // #1135 r4 F7: the datasource catalogue — the selector runner raises its `not_found` for a picker whose
+                // datasource is no longer visible.
+                "modules/datasources/src/main/kotlin/co/datapipelines/datasources/DatasourceErrorCodes.kt",
                 "modules/auth/src/main/kotlin/co/datapipelines/auth/AuthErrors.kt",
                 "modules/auth/src/main/kotlin/co/datapipelines/auth/WorkspaceErrors.kt",
             )

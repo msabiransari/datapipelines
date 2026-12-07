@@ -224,12 +224,14 @@ class ArchitectureGuardTest {
      * **The ordinary evaluate attaches no observer** (the parameter-set workspace spec §4.5, R1; #375).
      * The observed evaluation is exclusive to the Parameter Sets page's stream: the three ordinary
      * call sites — the REST evaluate, the dashboard runtime and the MCP tool — never name the observer
-     * or its events, and every production `evaluateBlocking(` call passes exactly its four arguments
-     * (`workspaceId, set, selections, attempt`), so an observer cannot ride in positionally either. Grep-able
+     * or its events, and every production `evaluateBlocking(` call passes exactly its five arguments
+     * (`workspaceId, set, selections, attempt, scope`), so an observer cannot ride in positionally either. Grep-able
      * by TYPE: a leak is red, never a silent trace on every evaluate.
      *
      * S3 (#376) landed the REQUIRED `attempt: EvaluationAttempt` (the durable history's caller and principal)
-     * and rewrote [ORDINARY_EVALUATE_ARGUMENTS] from three to four in the same commit.
+     * and rewrote [ORDINARY_EVALUATE_ARGUMENTS] from three to four in the same commit; #1135 (the end user's id, a
+     * bind only) rewrote it from four to five the same way. #1135 r3 kept the count: the fifth argument became the
+     * `EvaluationScope` (the caller's set preflight and the end user's id), never an observer.
      */
     @Test
     fun `the ordinary evaluate call sites attach no observer`() {
@@ -543,8 +545,12 @@ class ArchitectureGuardTest {
         const val OPENERS = "([{"
         const val CLOSERS = ")]}"
 
-        /** `workspaceId, set, selections, attempt` — three until S3 (#376) landed the required `attempt`. */
-        const val ORDINARY_EVALUATE_ARGUMENTS = 4
+        /**
+         * `workspaceId, set, selections, attempt, scope` — three until S3 (#376) landed the required `attempt`, four until
+         * #1135 D3 added the end user's id; since #1135 r3 the fifth is the `EvaluationScope` every caller names (its set
+         * preflight and, on a dashboard, the decided header).
+         */
+        const val ORDINARY_EVALUATE_ARGUMENTS = 5
 
         /** The four calls on this base: the REST route, the dashboard runtime's two, the MCP tool. */
         const val ORDINARY_EVALUATE_CALL_FLOOR = 4

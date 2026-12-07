@@ -14,6 +14,7 @@ import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.collections.shouldNotContain
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
+import io.kotest.matchers.string.shouldNotContain
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
@@ -108,6 +109,44 @@ class ReadOnlyStatementLeaseTest {
         rows shouldContainExactly listOf(3, 4)
         pool.leased.single().isClosed shouldBe true
         pool.discarded shouldBe emptyList()
+    }
+
+    /**
+     * #1135 r3 F3 — an [IdentityBind] is bound as text (the database receives and compares it) without passing spring-jdbc's
+     * binder, whose TRACE line prints every value it sets: with that logger at TRACE, the ordinary value in the same
+     * statement is logged (the capture is live) and the identity is not. On the reviewed tip every argument took the
+     * binder and its value was in that line.
+     */
+    @Test
+    fun `an identity bind reaches the database as text and never the binder's TRACE line`() {
+        val logger =
+            org.slf4j.LoggerFactory.getLogger(
+                "org.springframework.jdbc.core.StatementCreatorUtils",
+            ) as ch.qos.logback.classic.Logger
+        val previous = logger.level
+        val appender = co.datapipelines.logcapture.SnapshotListAppender()
+        logger.level = ch.qos.logback.classic.Level.TRACE
+        logger.addAppender(appender)
+        val rows =
+            try {
+                val lease = ReadOnlyStatementLease(registryOver(RecordingPool()))
+                lease
+                    .open(
+                        datasource(),
+                        "SELECT CAST(? AS TEXT) || '|' || CAST(? AS TEXT)",
+                        listOf(IdentityBind("IDENTITY-LEASE-71"), "ORDINARY-LEASE-29"),
+                        2,
+                        10,
+                    ).use { it.query { rs -> generateSequence { if (rs.next()) rs.getString(1) else null }.toList() } }
+            } finally {
+                logger.detachAppender(appender)
+                logger.level = previous
+            }
+        rows shouldContainExactly listOf("IDENTITY-LEASE-71|ORDINARY-LEASE-29")
+        val logged = appender.messages().joinToString("\n")
+        logged shouldContain "ORDINARY-LEASE-29"
+        logged shouldNotContain "IDENTITY-LEASE-71"
+        IdentityBind("IDENTITY-LEASE-71").toString() shouldNotContain "IDENTITY"
     }
 
     @Test

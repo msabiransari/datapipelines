@@ -76,6 +76,24 @@ class TemplateDryRendererImpl(
         return SqlBindScanner.scan(version.body)
     }
 
+    /** #1135 r3 F2 — the guarded/declared scan over the pinned closure ([ClosureInterpolationScan]). */
+    override fun interpolatedParametersInClosure(
+        workspaceId: java.util.UUID,
+        ref: TemplateRef,
+        declared: Set<String>,
+        guarded: Set<String>,
+    ): List<String> = ClosureInterpolationScan.scan(engines.registryFor(workspaceId), ref, declared, guarded)
+
+    /** #1135 r3 F1 — one request's pinned read: classification and render consume the same versions ([TemplateSnapshot]). */
+    override fun session(workspaceId: java.util.UUID): TemplateSnapshot = TemplateSnapshot(workspaceId, engines.registryFor(workspaceId))
+
+    /** #1135 D3 — the executable-bind verdict over the pinned closure ([ExecutableBindAnalysis]), read live. */
+    override fun bindReading(
+        workspaceId: java.util.UUID,
+        ref: TemplateRef,
+        name: String,
+    ): co.datapipelines.pipeline.BindReading = ExecutableBindAnalysis.reading(engines.registryFor(workspaceId), ref, name)
+
     override fun scriptContract(
         workspaceId: java.util.UUID,
         ref: TemplateRef,

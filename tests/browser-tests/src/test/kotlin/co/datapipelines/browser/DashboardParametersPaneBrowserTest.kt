@@ -1,5 +1,9 @@
 package co.datapipelines.browser
 
+import com.google.gson.JsonArray
+import com.google.gson.JsonObject
+import com.google.gson.JsonParser
+import com.microsoft.playwright.Route
 import com.microsoft.playwright.options.SelectOption
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.shouldNotBe
@@ -207,6 +211,58 @@ class DashboardParametersPaneBrowserTest : ParameterSetBrowserSuite() {
         }
     }
 
+    /**
+     * #1135 — the field a person sees for an embedded caller's inline error: the server's projection leaves a code and a
+     * fixed sentence (EmbeddedParameterErrorsTest and DashboardPickerEndUserE2eTest hold the wire); the row renders that
+     * sentence beside the code, and an error that arrives with no sentence renders the fixed fallback, never a bare code.
+     * The board's own parameters answer is fetched and only its `limit` parameter's errors are replaced.
+     */
+    @Test
+    fun `an embedded caller's projected inline error renders its sentence, and one without a sentence the fallback`() {
+        startTrace()
+        val board = seedAcceptanceBoard(ready("dpp1135"))
+        val errors =
+            JsonArray().apply {
+                add(
+                    JsonObject().apply {
+                        addProperty("code", "pipeline.node.query_execution_failed")
+                        addProperty("message", "These choices are busy right now. Try again in a moment.")
+                        add("details", JsonObject())
+                    },
+                )
+                add(
+                    JsonObject().apply {
+                        addProperty("code", "parameter.evaluate.something_new")
+                        add("details", JsonObject())
+                    },
+                )
+            }
+        page.route("**/runtime/parameters") { route ->
+            val response = route.fetch()
+            val answer = JsonParser.parseString(response.text()).asJsonObject
+            val data = answer.getAsJsonObject("data")
+            data.getAsJsonArray("parameters").map { it.asJsonObject }.forEach { parameter ->
+                val name = parameter.get("name") ?: parameter.getAsJsonObject("definition")?.get("name")
+                if (name?.asString == "limit") {
+                    parameter.getAsJsonObject("state").add("errors", errors)
+                }
+            }
+            data.addProperty("valid", false)
+            route.fulfill(Route.FulfillOptions().setResponse(response).setBody(answer.toString()))
+        }
+        try {
+            openBoard(board)
+            page.waitForSelector("$limitRow .dp-dashboard-parameter-error[role=alert]")
+            val text = page.textContent("$limitRow .dp-dashboard-parameter-error").orEmpty()
+            text shouldContain "These choices are busy right now. Try again in a moment."
+            text shouldContain FALLBACK
+            page.getAttribute("$limitRow .dp-dashboard-parameter-error", "data-dp-code") shouldBe
+                "pipeline.node.query_execution_failed parameter.evaluate.something_new"
+        } finally {
+            page.unroute("**/runtime/parameters")
+        }
+    }
+
     @Test
     fun `every checkbox and radio option shares one row - box and label centred, the boxes on one left edge`() {
         startTrace()
@@ -330,6 +386,9 @@ class DashboardParametersPaneBrowserTest : ParameterSetBrowserSuite() {
     }
 
     private companion object {
+        /** The dashboard script's fixed words for a row error with no sentence (the projection's fallback). */
+        const val FALLBACK = "This choice couldn't be loaded. Try again; if it keeps happening, tell the application's team."
+
         const val WIDE_WIDTH = 1440
         const val WIDE_HEIGHT = 900
         const val NARROW_HEIGHT = 800

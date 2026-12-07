@@ -466,6 +466,20 @@ class ParameterSetService(
         )
 
     /**
+     * #1135 D2 (r3 F4) — the reserved control alone, judged BEFORE the REST import writes anything: that import lands
+     * the bundle's templates first and keeps them when the set is refused (§18 C35), so a body carrying a parameter
+     * named `end_user_id` must be refused before the first template write, not after. The same refusal, path and
+     * details the full validation gives ([SetEndUser.reservedNames]); [validateForImport] still judges it again.
+     *
+     * @throws ParameterSetValidationException `parameter.validation.name_reserved` when a parameter carries the name
+     */
+    fun refuseReservedNames(export: ParameterSetExport) {
+        val failures = ParameterSetFailures()
+        SetEndUser.reservedNames(export.body.parameters, failures)
+        if (!failures.isEmpty) throw ParameterSetValidationException(failures.toResult())
+    }
+
+    /**
      * Record §8.3's validation half of [import], alone: the FULL §4 (the selector probe included) against
      * THIS deployment, the import lens on the refusals ([importRefusals]), and the canonical body as the
      * answer. Runs OUTSIDE any transaction — the probe opens a customer-datasource connection; the
@@ -627,6 +641,25 @@ class ParameterSetService(
                     it.detail.status == PipelineVersionStatus.RELEASED
             }
         }
+
+    /**
+     * #1135 D3 — whether [body]'s queries read the end user ([EndUserReadings], over the validator's dry-renderer port):
+     * the one answer the dashboard's fact adapter, its runtime and the surfaces that evaluate a set alone share.
+     */
+    fun endUserReading(
+        workspaceId: UUID,
+        body: ParameterSetBody,
+    ): EndUserReading = validator.endUserReadings.of(workspaceId, body)
+
+    /**
+     * #1135 D4 — called by the REST evaluate, the observed evaluation stream and MCP `parameter_sets_evaluate` after their
+     * own authorization, body and visibility checks: a set that reads the end user, or whose reading is undecided, is
+     * refused `parameter.evaluate.end_user_required` (409) before any query runs.
+     */
+    fun refuseEvaluatedAlone(
+        workspaceId: UUID,
+        set: ParameterSetVersion,
+    ) = validator.endUserReadings.refuseEvaluatedAlone(workspaceId, set)
 
     /** One stored version, or null — a version other than RELEASED is null under a narrowing lens. */
     fun findVersion(

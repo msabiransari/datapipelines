@@ -9,6 +9,12 @@
 <configuration>
     <include resource="org/springframework/boot/logging/logback/defaults.xml"/>
 
+    <!--
+      #1135: while the read-only lease runs a statement that binds an end user's id, every event from a logger outside
+      the product (the JDBC driver through the JUL bridge, the pool) is refused before it is formatted, at any level.
+    -->
+    <turboFilter class="co.datapipelines.logging.IdentityStatementLogFilter"/>
+
     <springProperty scope="context" name="DP_LOG_FORMAT" source="datapipelines.observability.logging.format" defaultValue="console"/>
 
     <appender name="CONSOLE" class="ch.qos.logback.core.ConsoleAppender">

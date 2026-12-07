@@ -56,6 +56,8 @@ class ParameterSetTransferService(
     private val repository: ParameterSetRepository,
     private val templates: co.datapipelines.templates.TemplateRepository,
     private val templateImport: TemplateImportService,
+    /** #1135 r5 F3 — the end user's H2 rule over the envelope's own templates, judged before the first write. */
+    private val bundleCheck: ParameterSetReceiveValidation,
 ) {
     /**
      * The export bundle for [id]'s CURRENT release (a set with no release has nothing to export). The bundle's
@@ -112,7 +114,12 @@ class ParameterSetTransferService(
         // Templates before sets (record §8.3): a pin the bundle brings must be stored before the
         // set's validation resolves it. Already-present versions are the template import's
         // idempotent no-op. The set's OWN refusal after this point (a pin the bundle did not
-        // bring, a hash mismatch, a taken id) leaves the templates — §18 C35.
+        // bring, a hash mismatch, a taken id) leaves the templates — §18 C35. #1135 r3 F4: the reserved control is
+        // refused before that first write, so a refused set leaves no template behind for it; r5 F3 adds an H2
+        // picker that reads the end user's id, judged over the envelope's own templates and the stored ones.
+        sets.refuseReservedNames(export)
+        // #1135 r5 F3: an H2 picker that reads the end user's id is refused before that first write too.
+        bundleCheck.refuseEndUserUnsupported(workspaceId, bundledTemplatesOf(envelope), export.body)
         importBundledTemplates(envelope, workspaceId, actor)
         return try {
             sets.import(workspaceId, export, actor)
@@ -122,6 +129,14 @@ class ParameterSetTransferService(
             throw idTaken(export.id, e)
         }
     }
+
+    /** The envelope's root `templates` array as its entries; none when it is absent or not an array. */
+    private fun bundledTemplatesOf(envelope: ObjectNode): List<JsonNode> =
+        envelope
+            .get("templates")
+            ?.takeIf(JsonNode::isArray)
+            ?.toList()
+            .orEmpty()
 
     /** The envelope's `parameter_set` object — every miss is the same malformed-envelope refusal. */
     private fun parameterSetOf(envelope: ObjectNode): ObjectNode =

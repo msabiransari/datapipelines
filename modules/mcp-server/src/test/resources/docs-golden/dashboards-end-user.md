@@ -118,8 +118,35 @@ The third is the one that proves the check. A query that answers it with rows is
 - **What you compute from it is yours.** A result column that projects the id, or a node output that copies it, is
   recorded as your pipeline wrote it, readable by the members who may read that execution's parameters.
 
-## 8. Coming with later versions
+## 8. Pickers whose options depend on the person
 
-- Pickers whose options depend on the end user: not in this version.
+A picker of the dashboard's parameter set may list only the person's own choices — a parent picks among their own
+children. Its query binds `:end_user_id`, exactly as a pipeline does; the set declares no parameter of that name (the
+name is reserved in a set, `parameter.validation.name_reserved`). The full rules are `parameters`, section "A picker
+that depends on the person"; what changes for the dashboard:
+
+- The dashboard reads the end user as soon as one picker's query binds `:end_user_id`, even when no pipeline declares
+  it: `dashboards_validate` answers `reads_end_user: true`, and the two refusals of section 5 apply.
+- Bind it, never interpolate it and never test it in a conditional: both are refused at the set's save, in the picker's
+  template and in every library it imports. The value is opaque text: compare the id column's canonical text form with
+  it (`WHERE CAST(parent_id AS VARCHAR) = :end_user_id` for a numeric account id sent as decimal text, the same for a
+  UUID sent in its canonical lower-case, hyphenated form), never convert the id itself — an id of another form then
+  finds no row instead of failing the picker. `parameters` carries a complete numeric and a complete UUID picker query.
+  Agree on that form first (section 3).
+- A picker still offers only choices; the pipelines check access themselves (section 4). A selection outside the
+  person's options is dropped, but a hand-written request can still send any value to a pipeline's bound parameter.
+- Such a set is evaluated through a dashboard only: its own evaluate and `parameter_sets_evaluate` refuse it
+  (`parameter.evaluate.end_user_required`, 409). Test it through a relay, or test its query alone with `sql_probe` and
+  a value of your own.
+- An embedded dashboard's picker error shows a fixed sentence and its code, never the database's text.
+- Never on H2: a picker whose query reads the end user's id is unsupported on every H2 datasource, whatever its URL
+  settings (H2 writes its own driver trace, which can quote a bound value). The set's create, update, release, restore
+  and import refuse it `parameter.validation.end_user_unsupported` (400, `details.reason` `reads_end_user`, or
+  `undecided` when the query cannot be read), and `dashboards_validate` reports a pinned version that holds one
+  (`dashboard.validation.body_invalid`, `end_user_unsupported`). Put such a picker on a supported datasource; an
+  ordinary picker on H2 is unaffected.
+
+## 9. Coming with later versions
+
 - "View as": a member reviewing such a dashboard as one end user: not in this version; review it through a relay.
 - Running a dashboard as an end user from an agent: not in this version.

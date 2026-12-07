@@ -129,13 +129,19 @@ internal object RuntimeViews {
      * `parameter_state` (D20): a dimension set to `force_true`/`force_false` wins over the engine's hidden/disabled,
      * per-parameter beating dashboard-wide; a parameter appears in `overrides_applied` only when an override CHANGED
      * something, with both effective dimensions.
+     *
+     * [embedded] (a `dashboard` key's call, the embedding application's relay) projects every inline error before the
+     * answer is serialized ([EmbeddedParameterErrors], #1135): the code, an allowlisted `details.reason` and a fixed
+     * sentence — never a driver's text, a bind's value or a datasource's name. A session caller keeps the engine's form.
      */
     fun parameters(
         response: EvaluateResponse,
         body: DashboardBody,
         revision: Int,
+        embedded: Boolean = false,
     ): ObjectNode {
         val out = EvaluateResponseJson.write(response)
+        if (embedded) EmbeddedParameterErrors.project(out)
         val applied = out.putObject("overrides_applied")
         response.parameters.forEach { parameter ->
             val name = parameter.definition.name
@@ -219,4 +225,73 @@ internal object RuntimeViews {
                 }
             }
         }
+}
+
+/**
+ * #1135, record §4.6 "Inline errors in successful parameter answers" — what a `dashboard` key's caller may read of a
+ * parameter's inline error. The engine's error carries the failing subsystem's own text (a driver's message, which can
+ * quote a bound value such as the end user's id) and `details` naming the datasource; through a relay none of it is the
+ * embedding application's business. Each error keeps exactly three members: `code`; `message`, a FIXED sentence chosen by
+ * the code ([sentenceFor]); `details`, holding only `reason` when its word is on [REASONS]. Privileged diagnostics stay on
+ * the existing authorized paths (the set's own evaluate and history for its members).
+ */
+internal object EmbeddedParameterErrors {
+    private val nodes = JsonNodeFactory.instance
+
+    /** The `details.reason` words a relay's caller may read — closed: a word not listed is dropped. */
+    val REASONS: Set<String> =
+        setOf(
+            "no_options",
+            "no_default",
+            "no_row",
+            "min",
+            "max",
+            "min_length",
+            "max_length",
+            "pattern",
+            "precision",
+            "scale",
+            "columns",
+            "timeout",
+        )
+
+    /** The sentence every code without its own shows. */
+    const val FALLBACK_SENTENCE = "This choice couldn't be loaded. Try again; if it keeps happening, tell the application's team."
+
+    private val SENTENCES: Map<String, String> =
+        mapOf(
+            "parameter.evaluate.required_missing" to "Choose a value to continue.",
+            "parameter.evaluate.invalid_value_type" to "This value isn't accepted here.",
+            "parameter.evaluate.constraint_violation" to "This value isn't accepted here.",
+            "parameter.evaluate.too_many_values" to "Too many values are selected.",
+            "parameter.evaluate.selectors_saturated" to "These choices are busy right now. Try again in a moment.",
+        )
+
+    /** The fixed sentence for [code] — its own, or [FALLBACK_SENTENCE]. */
+    fun sentenceFor(code: String): String = SENTENCES[code] ?: FALLBACK_SENTENCE
+
+    /** Rewrites every `parameters[].state.errors[]` of [answer] in place, before it is serialized. */
+    fun project(answer: ObjectNode) {
+        answer.path("parameters").forEach { parameter ->
+            val state = parameter.path("state") as? ObjectNode ?: return@forEach
+            val errors = state.path("errors")
+            if (!errors.isArray) return@forEach
+            val projected = nodes.arrayNode()
+            errors.forEach { error -> projected.add(safe(error)) }
+            state.set<JsonNode>("errors", projected)
+        }
+    }
+
+    private fun safe(error: JsonNode): ObjectNode {
+        // The engine's ParameterError.code is never null: its own code passes through unchanged.
+        val code = error.path("code").asText()
+        return nodes.objectNode().also { out ->
+            out.put("code", code)
+            out.put("message", sentenceFor(code))
+            val details = out.putObject("details")
+            error.path("details").path("reason").takeIf { it.isTextual && it.asText() in REASONS }?.let {
+                details.put("reason", it.asText())
+            }
+        }
+    }
 }

@@ -65,8 +65,10 @@ data class RestorePins(
  * 3. **The expressions' static rules** (§7.2), against the parsed trees and the graph's names.
  * 4. **Template pins** (§6.1, §4 step 4): the pin resolves (`template_not_found` /
  *    `template_version_not_found`, a DISCARDED version included), is `type = 'sql'`, its dialect is
- *    the datasource's, the datasource is visible, no parent is interpolated (`${}` — the existing
- *    `template.validation.parameter_interpolated`), and every `:bind` resolves by namespace (P30).
+ *    the datasource's, the datasource is visible, an H2 source does not read the end user's id
+ *    (`end_user_unsupported`, #1135 r5 — before any trial, so a refused body earns no query), no parent is
+ *    interpolated (`${}` — the existing `template.validation.parameter_interpolated`), and every `:bind`
+ *    resolves by namespace (P30).
  * 5–6. **The dry run** ([SelectorDryRun]) through the [SelectorProbe] port — lane C's
  *    [SelectorRunner]: the real render, binds, read-only gate and metadata execution.
  *
@@ -101,8 +103,21 @@ class ParameterSetValidator(
             expressionParser = ExpressionParser(config),
         )
 
+    /**
+     * P30 as amended by #1135 D1: a selector may bind the org and platform keys (minus `execution_id`) and the end user's
+     * id, `end_user_id` (STRING), which only a dashboard's evaluation fills.
+     */
     private val pins =
-        PinRules(templates, templateStatuses, datasources, org.keys + (ContextKeys.PLATFORM - ContextKeys.EXECUTION_ID), templateIds)
+        PinRules(
+            templates,
+            templateStatuses,
+            datasources,
+            org.keys + (ContextKeys.PLATFORM - ContextKeys.EXECUTION_ID) + SetEndUser.NAME,
+            templateIds,
+        )
+
+    /** #1135 D3 — whether a set's queries read the end user, over the same dry-renderer port the pin rules read. */
+    val endUserReadings = EndUserReadings(templates)
 
     /**
      * Record §4 in order. With [dryRun] false, steps 5–6 are left to the caller — the write path skips
@@ -161,6 +176,8 @@ class ParameterSetValidator(
         below: List<RestoreReach> = emptyList(),
     ): RestorePins {
         val failures = ParameterSetFailures()
+        // #1135 D2: a discarded version stored before the name was reserved never lands RELEASED again.
+        SetEndUser.reservedNames(body.parameters, failures)
         below.filter { it.dangling }.forEach { reach ->
             val name = reach.identity.entityId.safeEcho()
             failures.add(
@@ -177,6 +194,8 @@ class ParameterSetValidator(
             body.parameters.mapIndexedNotNull { index, parameter ->
                 val ref = parameter.source?.template
                 val status = pins.restorePin(workspaceId, index, parameter, failures)
+                // #1135 r5 F3: a restore lands RELEASED; a historical H2 reader of the end user never does.
+                if (status != null) pins.endUser(workspaceId, index, parameter, failures)
                 if (ref == null || status != PipelineVersionStatus.DRAFT) {
                     null
                 } else {
@@ -212,6 +231,8 @@ class ParameterSetValidator(
         body: ParameterSetBody,
     ): ValidationResult {
         val failures = ParameterSetFailures()
+        // #1135 D2: a body stored before the name was reserved is refused at release and at import's recheck alike.
+        SetEndUser.reservedNames(body.parameters, failures)
         val byName = firstByName(body)
         body.parameters.forEachIndexed { index, parameter -> pins.check(workspaceId, index, parameter, byName, failures) }
         if (failures.isEmpty) SelectorDryRun(probe, inputValidator, org).run(workspaceId, body, ParameterSetGraph.of(body), failures)

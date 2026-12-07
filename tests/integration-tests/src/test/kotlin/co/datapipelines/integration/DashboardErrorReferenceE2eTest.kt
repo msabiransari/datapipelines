@@ -81,6 +81,8 @@ private const val PER_MINUTE = 1_000_000
     properties = [
         "datapipelines.rate-limit.requests-per-second=100000",
         "datapipelines.rate-limit.requests-per-minute=$PER_MINUTE",
+        // #1135 r3 F7: the inline walk's deterministic too_many_values witness (a MULTI of four over this cap).
+        "datapipelines.parameters.max-multi-bind-values=3",
     ],
 )
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
@@ -1289,6 +1291,22 @@ class DashboardErrorReferenceE2eTest {
             vars = mapOf("n" to "1"),
             details = mapOf("unknown" to listOf("nope"), "count" to 1),
         )
+        // #1135 r4 F7 — the reserved key, sent with another unknown key: the reserved message, and details naming it alone
+        refuse(
+            "parameters reserved selection key",
+            post(
+                "/api/v1/dashboards/$PARAMS/runtime/parameters",
+                parametersBody(configurationId(PARAMS, VIEWER), selections = RESERVED_SELECTIONS),
+                session = VIEWER,
+            ),
+            "route",
+            "parameters",
+            400,
+            "parameter.evaluate.unknown_parameter",
+            RESERVED_MESSAGE,
+            "These parameter values couldn't be evaluated. The details say why.",
+            details = mapOf("unknown" to listOf("end_user_id"), "count" to 1),
+        )
         // 413 — the set's selector answers more than the instance's evaluate response budget
         val oversized =
             post("/api/v1/dashboards/$BIGOPTS/runtime/parameters", parametersBody(configurationId(BIGOPTS, VIEWER)), session = VIEWER)
@@ -1496,6 +1514,22 @@ class DashboardErrorReferenceE2eTest {
             vars = mapOf("n" to "1"),
             details = mapOf("unknown" to listOf("nope"), "count" to 1),
         )
+        // #1135 r4 F7 — the reserved key on the refresh route: the same reserved refusal as the parameters route
+        refuse(
+            "refresh reserved selection key",
+            post(
+                "/api/v1/dashboards/$PARAMS/runtime/visualizations",
+                refreshBody(configurationId(PARAMS, VIEWER), uuid(), selections = RESERVED_SELECTIONS),
+                session = VIEWER,
+            ),
+            "route",
+            "refresh",
+            400,
+            "parameter.evaluate.unknown_parameter",
+            RESERVED_MESSAGE,
+            "These parameter values couldn't be evaluated. The details say why.",
+            details = mapOf("unknown" to listOf("end_user_id"), "count" to 1),
+        )
         // 413 — a refresh of the board whose selector overruns the evaluate budget
         val oversized =
             post(
@@ -1655,6 +1689,140 @@ class DashboardErrorReferenceE2eTest {
                 missing,
             )
         }
+    }
+
+    @Test
+    @Order(8)
+    fun `the undecided set rows - a set whose reading is undecided is the 409 on both routes (#1135)`() {
+        val cid = configurationId(UNDECIDED, VIEWER)
+        mapOf(
+            "parameters" to { parametersBody(configurationId = cid) },
+            "refresh" to { refreshBody(cid, uuid()) },
+        ).forEach { (route, body) ->
+            val path = "/api/v1/dashboards/$UNDECIDED/runtime/" + if (route == "parameters") "parameters" else "visualizations"
+            refuse(
+                "$route end_user_required undecided (the relay's key, a stored set carrying end_user_id)",
+                post(path, body(), key = KEY.plaintext, endUser = listOf("u-1")),
+                "route",
+                route,
+                409,
+                "parameter.evaluate.end_user_required",
+                // #1135 r3 F5: both reasons carry D4's sentence as the message; `details.reason` tells them apart.
+                "This set shows each person their own options. It is evaluated through a dashboard.",
+                "This set shows each person their own options. It is evaluated through a dashboard.",
+                details = mapOf("reason" to "undecided"),
+            )
+        }
+    }
+
+    /**
+     * #1135, record §4.6 — the inline-errors table, forward: a `dashboard` key's parameters answer on INLINE, each inline
+     * error compared with its row (the row naming its code, else the last row, which names every other code): exactly the
+     * three members, the row's fixed sentence, a `reason` only from the row's words (or the allowlist the section names).
+     * Every row is provoked here or declares `(not provoked: …)`, and a declared row the walk provoked is stale.
+     */
+    @Test
+    @Order(8)
+    fun `the inline errors table - each inline error a dashboard key reads is its row's, every row provoked or declared`() {
+        val selections = """{"short":"abcdef","num":"not-a-number","many":["a","b","c","d"]}"""
+        val answer =
+            post(
+                "/api/v1/dashboards/$INLINE/runtime/parameters",
+                parametersBody(configurationId(INLINE, VIEWER), selections),
+                key = KEY.plaintext,
+            )
+        withClue("INLINE parameters: ${answer.asString().take(EXCERPT)}") { answer.statusCode shouldBe 200 }
+        answerBodies += "parameters INLINE (a dashboard key)" to answer.asString()
+        val rows = inlineRows()
+        val provoked = mutableSetOf<Int>()
+        val errors = mapper.readTree(answer.asString()).at("/data/parameters").flatMap { it.at("/state/errors").toList() }
+        withClue("the set's six parameters each fail inline: ${errors.map { it["code"].asText() }}") {
+            errors.map { it["code"].asText() }.toSet().size shouldBe 6
+            errors.map { it["code"].asText() } shouldContain "datasource.not_found"
+        }
+        errors.forEach { error ->
+            val code = error["code"].asText()
+            val row = rows.firstOrNull { code in it.codes } ?: rows.last()
+            withClue("inline $code against line ${row.at}") {
+                error.fieldNames().asSequence().toSet() shouldBe setOf("code", "message", "details")
+                error["message"].asText() shouldBe row.message
+                error["details"]
+                    .fieldNames()
+                    .asSequence()
+                    .toSet()
+                    .minus("reason") shouldBe emptySet()
+                error["details"]["reason"]?.asText()?.let { reason -> (reason in row.reasons.ifEmpty { INLINE_REASONS }) shouldBe true }
+            }
+            provoked += row.at
+        }
+        provoked += siblingWitnessedRows(rows)
+        val stale = rows.filter { it.declared && it.at in provoked }.map { it.at }
+        val unaccounted = rows.filter { !it.declared && it.at !in provoked }.map { it.at }
+        withClue("inline rows declared not provoked that the walk provoked: $stale") { stale shouldBe emptyList() }
+        withClue("inline rows neither provoked nor declared: $unaccounted") { unaccounted shouldBe emptyList() }
+        println("[dashboards-errors walk] inline: provoked ${provoked.size} / ${rows.size} rows, declared ${rows.count { it.declared }}")
+    }
+
+    /**
+     * #1135 r4 F7 — the rows a sibling class observes because staging them needs an instance configured otherwise than
+     * this walk's (saturation: one running selector slot, none waiting, which would refuse this walk's own concurrent
+     * pickers). A row counts as observed only while its witness asserts the row's code AND its sentence, read from the
+     * witness's source; the witness runs in the same suite.
+     */
+    private fun siblingWitnessedRows(rows: List<InlineRow>): Set<Int> =
+        SIBLING_WITNESSES
+            .flatMap { (code, witness) ->
+                val row = rows.firstOrNull { code in it.codes } ?: return@flatMap emptyList()
+                val text = java.io.File(SIBLING_SOURCES, "$witness.kt").readText()
+                withClue("$witness asserts $code and its row's sentence (line ${row.at})") {
+                    text shouldContain "\"$code\""
+                    text shouldContain "\"${row.message}\""
+                }
+                listOf(row.at)
+            }.toSet()
+
+    /** One row of the inline-errors table: its codes, its `reason` words (empty: the allowlist), its sentence. */
+    private data class InlineRow(
+        val at: Int,
+        val codes: Set<String>,
+        val reasons: Set<String>,
+        val message: String,
+        val declared: Boolean,
+    )
+
+    private fun inlineRows(): List<InlineRow> {
+        val lines = reference().lines()
+        val header = lines.indexOfFirst { it.startsWith("| code | details members | message") }
+        withClue("the reference has the inline-errors table") { (header >= 0) shouldBe true }
+        return lines
+            .drop(header + 2)
+            .takeWhile { it.startsWith("|") }
+            .mapIndexed { i, line ->
+                val c = cells(line)
+                InlineRow(
+                    at = header + 3 + i,
+                    codes = Regex("`([a-z_.]+)`").findAll(c[0]).map { it.groupValues[1] }.toSet(),
+                    reasons =
+                        if (c[1].startsWith("`reason:")) {
+                            c[1]
+                                .removePrefix("`reason:")
+                                .trim('`', ' ')
+                                .split("|")
+                                .map {
+                                    it.trim()
+                                }.toSet()
+                        } else {
+                            emptySet()
+                        },
+                    message =
+                        Regex("\"([^\"]+)\"")
+                            .find(c[2])
+                            ?.groupValues
+                            ?.get(1)
+                            .orEmpty(),
+                    declared = NOT_PROVOKED in c[2],
+                )
+            }.also { withClue("inline rows parsed") { it.size shouldBeGreaterThanOrEqual INLINE_ROW_FLOOR } }
     }
 
     @Test
@@ -1994,13 +2162,22 @@ class DashboardErrorReferenceE2eTest {
     }
 
     private fun registerDatasource() {
+        register("dberr-src", "Error reference source")
+        // #1135 r4 F7: a second registration of the same database, granted now and withdrawn after INLINE saves.
+        register(GONE_DATASOURCE, "Withdrawn source")
+    }
+
+    private fun register(
+        name: String,
+        displayName: String,
+    ) {
         val created =
             given()
                 .port(port)
                 .asSession(ADMIN)
                 .contentType(ContentType.JSON)
                 .body(
-                    """{"name":"dberr-src","display_name":"Error reference source","dialect":"POSTGRES","jdbc_url":"${source.jdbcUrl}",""" +
+                    """{"name":"$name","display_name":"$displayName","dialect":"POSTGRES","jdbc_url":"${source.jdbcUrl}",""" +
                         """"username":"${source.username}","password":"${source.password}"}""",
                 ).post("/api/v1/datasources")
         withClue(created.asString().take(EXCERPT)) { created.statusCode shouldBe 201 }
@@ -2020,7 +2197,7 @@ class DashboardErrorReferenceE2eTest {
             withClue("template $id: ${response.asString().take(EXCERPT)}") { response.statusCode shouldBe 201 }
         }
         // the selector's template and the pinned one are read by an evaluation, which runs RELEASED templates only
-        listOf(TEMPLATE_MANY_OPTIONS, TEMPLATE_OK).forEach { name ->
+        listOf(TEMPLATE_MANY_OPTIONS, TEMPLATE_OK, TEMPLATE_INLINE_PROBE).forEach { name ->
             sql(
                 "UPDATE template_versions SET status = 'RELEASED', released_at = NOW(), released_by = '$ADMIN_ID' " +
                     "WHERE version = 1 AND template_id = (SELECT id FROM templates WHERE workspace_id = '$WORKSPACE_ID' " +
@@ -2146,6 +2323,7 @@ class DashboardErrorReferenceE2eTest {
         createParameterSet(PARAMETER_SET, "Country", countryParameter())
         createParameterSet(PARAMETER_SET_MANY, "Many options", manyOptionsParameter())
         createParameterSet(PARAMETER_SET_MARKED, "Marked", markedParameter())
+        seedInlineAndUndecidedSets()
         board(ERROR, listOf(src("s1", PIPELINE_OK)), listOf(occ("v1", VIZ_X, "s1")))
         board(ECHO, listOf(src("s1", PIPELINE_ECHO)), listOf(occ("v1", VIZ_C, "s1")))
         board(
@@ -2185,6 +2363,9 @@ class DashboardErrorReferenceE2eTest {
         // READER's one source declares end_user_id: it is served only with the relay's DP-End-User-Id (#1124)
         board(READER, listOf(src("s1", PIPELINE_READER)), listOf(occ("v1", VIZ_X, "s1")))
         board(PINNED, listOf(src("s1", PIPELINE_OK)), listOf(occ("vt", VIZ_T, "s1")))
+        // #1135 — INLINE pins a set whose parameters fail inline; UNDECIDED one whose stored body carries end_user_id
+        board(INLINE, listOf(src("s1", PIPELINE_OK)), listOf(occ("v1", VIZ_X, "s1")), set = PARAMETER_SET_INLINE)
+        board(UNDECIDED, listOf(src("s1", PIPELINE_OK)), listOf(occ("v1", VIZ_X, "s1")), set = PARAMETER_SET_UNDECIDED)
         board(LATE, listOf(src("s1", PIPELINE_HANG)), listOf(occ("vl", VIZ_X, "s1", timeout = 20)), refreshSeconds = 3)
         // MARKED pins the set whose options carry the selection marker: one card reads the selection, one fails
         board(
@@ -2275,15 +2456,81 @@ class DashboardErrorReferenceE2eTest {
             "presentation" to mapOf("control" to "dropdown"),
         )
 
+    /**
+     * #1135 — two sets for the inline-errors table and the undecided 409. INLINE: a required input with no default, a
+     * short text, a number, a multi-value picker sent four values over the cap of three (r3 F7), and a picker whose table
+     * is dropped after the save (its dry run passed; every evaluation then fails in the driver), and (r4 F7) a picker
+     * whose datasource's grant to the workspace is withdrawn after the save (its dry run passed; every evaluation then
+     * finds no visible datasource). UNDECIDED: a plain set whose stored body is then given a parameter named
+     * `end_user_id`, the shape of a version saved before the name was reserved (no API writes it now).
+     */
+    private fun seedInlineAndUndecidedSets() {
+        sourceSql("CREATE TABLE dberr_inline_probe (v TEXT NOT NULL)")
+        sourceSql("INSERT INTO dberr_inline_probe VALUES ('a')")
+        createParameterSet(
+            PARAMETER_SET_INLINE,
+            "Inline errors",
+            mapOf("name" to "need", "label" to "Need", "type" to "STRING", "kind" to "INPUT", "required" to true),
+            mapOf(
+                "name" to "short",
+                "label" to "Short",
+                "type" to "STRING",
+                "kind" to "INPUT",
+                "constraints" to mapOf("max_length" to 3),
+            ),
+            mapOf("name" to "num", "label" to "Num", "type" to "INTEGER", "kind" to "INPUT"),
+            // #1135 r3 F7: four values over the walk's configured cap of three.
+            mapOf(
+                "name" to "many",
+                "label" to "Many",
+                "type" to "STRING",
+                "kind" to "SELECT",
+                "cardinality" to "MULTI",
+                "source" to mapOf("constants" to listOf("a", "b", "c", "d").map { mapOf("value" to it, "display_value" to it) }),
+            ),
+            mapOf(
+                "name" to "broken",
+                "label" to "Broken",
+                "type" to "STRING",
+                "kind" to "SELECT",
+                "cardinality" to "SINGLE",
+                "source" to mapOf("template" to mapOf("id" to TEMPLATE_INLINE_PROBE, "version" to 1), "datasource" to "dberr-src"),
+            ),
+            mapOf(
+                "name" to "gone",
+                "label" to "Gone",
+                "type" to "STRING",
+                "kind" to "SELECT",
+                "cardinality" to "SINGLE",
+                "source" to mapOf("template" to mapOf("id" to TEMPLATE_INLINE_PROBE, "version" to 1), "datasource" to GONE_DATASOURCE),
+            ),
+        )
+        sourceSql("DROP TABLE dberr_inline_probe")
+        sql("DELETE FROM datasource_workspaces WHERE datasource_name = '$GONE_DATASOURCE'")
+        createParameterSet(PARAMETER_SET_UNDECIDED, "Undecided", countryParameter())
+        sql(
+            "UPDATE parameter_set_versions SET body_json = jsonb_set(body_json, '{parameters}', body_json->'parameters' || " +
+                "'[{\"name\":\"end_user_id\",\"label\":\"Old\",\"type\":\"STRING\",\"kind\":\"INPUT\"}]'::jsonb) " +
+                "WHERE version = 1 AND parameter_set_id = (SELECT id FROM parameter_sets WHERE name = '$PARAMETER_SET_UNDECIDED' " +
+                "AND workspace_id = '$WORKSPACE_ID')",
+        )
+    }
+
+    private fun sourceSql(statement: String) {
+        java.sql.DriverManager.getConnection(source.jdbcUrl, source.username, source.password).use { connection ->
+            connection.createStatement().use { it.execute(statement) }
+        }
+    }
+
     /** Creates the set through the API (so the save-time validation runs) and releases its version 1. */
     private fun createParameterSet(
         name: String,
         displayName: String,
-        parameter: Map<String, Any?>,
+        vararg parameters: Map<String, Any?>,
     ) {
         val body =
             mapper.writeValueAsString(
-                mapOf("name" to name, "display_name" to displayName, "description" to "", "parameters" to listOf(parameter)),
+                mapOf("name" to name, "display_name" to displayName, "description" to "", "parameters" to parameters.toList()),
             )
         val created =
             given()
@@ -2415,6 +2662,10 @@ class DashboardErrorReferenceE2eTest {
         private const val HOUR = 3600L
         private const val CLUE_CHARS = 600
         private const val NOT_PROVOKED = "(not provoked:"
+
+        /** Inline codes observed by a sibling class with its own instance configuration (#1135 r4 F7): code to class. */
+        private val SIBLING_WITNESSES = mapOf("parameter.evaluate.selectors_saturated" to "SelectorSaturationE2eTest")
+        private const val SIBLING_SOURCES = "src/test/kotlin/co/datapipelines/integration"
         private val PLACEHOLDER = Regex("<([A-Za-z_]+)>")
 
         // The walk's own floor: four of every five HTTP rows provoked by the walk itself (brief D4)
@@ -2447,6 +2698,10 @@ class DashboardErrorReferenceE2eTest {
         private const val INACTIVE_WORKSPACE = "dberr-closed"
         private const val TEMPLATE_MANY_OPTIONS = "dberr/templates/many_options.sql"
         private const val PARAMETER_SET_MANY = "dberr/sets/many"
+        private const val PARAMETER_SET_INLINE = "dberr/sets/inline"
+        private const val GONE_DATASOURCE = "dberr-gone"
+        private const val PARAMETER_SET_UNDECIDED = "dberr/sets/undecided"
+        private const val TEMPLATE_INLINE_PROBE = "dberr/templates/inline_probe.sql"
         private const val PIPELINE_OK = "dberr/pipelines/ok"
         private const val PIPELINE_ECHO = "dberr/pipelines/echo"
         private const val PIPELINE_BOOM = "dberr/pipelines/boom"
@@ -2471,6 +2726,13 @@ class DashboardErrorReferenceE2eTest {
         // D5 — the markers: a row cell, a selection value, and the keys' own plaintext
         private const val ROW_MARKER = "DBR-ROW-MARKER"
         private const val SELECTION_MARKER = "DBR-SELECTION-MARKER"
+
+        /** #1135 r4 F7: the reserved key beside another unknown key; its value never echoes. */
+        private const val RESERVED_SELECTIONS =
+            """{"country":{"value":"USA"},"end_user_id":{"value":"$SELECTION_MARKER"},"nope":{"value":"x"}}"""
+        private const val RESERVED_MESSAGE =
+            "selections names 'end_user_id', which is never a selection: " +
+                "only a dashboard's trusted header carries the end user's id."
 
         private val WORKSPACE_ID = UUID.randomUUID().toString()
         private val ADMIN_ID = UUID.randomUUID().toString()
@@ -2498,6 +2760,24 @@ class DashboardErrorReferenceE2eTest {
         private val PINNED = UUID.randomUUID().toString()
         private val LATE = UUID.randomUUID().toString()
         private val MARKED = UUID.randomUUID().toString()
+        private val INLINE = UUID.randomUUID().toString()
+        private const val INLINE_ROW_FLOOR = 6
+        private val INLINE_REASONS =
+            setOf(
+                "no_options",
+                "no_default",
+                "no_row",
+                "min",
+                "max",
+                "min_length",
+                "max_length",
+                "pattern",
+                "precision",
+                "scale",
+                "columns",
+                "timeout",
+            )
+        private val UNDECIDED = UUID.randomUUID().toString()
 
         /** Every frame a refresh stream sends (RefreshEvents) — the D5 scan must have seen each. */
         private val STREAM_EVENTS =
@@ -2533,6 +2813,7 @@ class DashboardErrorReferenceE2eTest {
                 TEMPLATE_MANY_OPTIONS to
                     "SELECT repeat('o', 300) || g AS value, repeat('d', 200) || g AS display_value, (g = 1) AS is_default " +
                     "FROM generate_series(1, 200) g ORDER BY g",
+                TEMPLATE_INLINE_PROBE to "SELECT v AS value, v AS display_value, FALSE AS is_default FROM dberr_inline_probe ORDER BY 1",
             )
 
         /**

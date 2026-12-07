@@ -1,5 +1,7 @@
 package co.datapipelines.visualization
 
+import co.datapipelines.parameters.EndUserDatasources
+import co.datapipelines.parameters.UnsupportedPicker
 import co.datapipelines.pipeline.EndUserParameter
 import co.datapipelines.pipeline.PipelineVersionStatus
 import java.util.UUID
@@ -80,8 +82,33 @@ class DashboardValidator(
         val ref = body.parameterSet ?: return null
         val fact = sets.setOf(workspaceId, ref)?.takeUnless { it.status == PipelineVersionStatus.DISCARDED }
         if (fact == null) dependencyNotFound("parameter_set", "parameter_set", ref, failures)
+        fact?.endUserUnsupported?.forEach { picker -> endUserUnsupported(ref, picker, failures) }
         return fact
     }
+
+    /**
+     * #1135 r5 F3 (owner ruling 2026-12-06) — the pinned set version has a picker an H2 datasource cannot serve: its query
+     * reads the end user's id (`reading: reads_end_user`), or that cannot be decided (`undecided`). Reported at
+     * `parameter_set`, so validate shows the incompatible pin; the `reads_end_user` fact is answered separately.
+     */
+    private fun endUserUnsupported(
+        ref: ArtifactRef,
+        picker: UnsupportedPicker,
+        failures: ArtifactFailures,
+    ) = failures.add(
+        DashboardErrorCodes.BODY_INVALID,
+        "parameter_set",
+        "The pinned parameter set ${ref.toString().safeEcho()} has a picker, '${picker.parameter.safeEcho()}', " +
+            (if (picker.reason == EndUserDatasources.REASON_READS) "that reads" else "that may read") +
+            " the end user's id on an H2 datasource. H2 does not support that. Move the picker to a supported datasource " +
+            "and pin a corrected version of the set.",
+        mapOf(
+            "reason" to END_USER_UNSUPPORTED,
+            "parameter" to picker.parameter.safeEcho(),
+            "datasource" to picker.datasource.safeEcho(),
+            "reading" to picker.reason,
+        ),
+    )
 
     /** Each source's release facts by source name (a source whose pin failed is absent — no cascade). */
     private fun sources(
@@ -429,7 +456,10 @@ class DashboardValidator(
     /**
      * #1124 D4(d) — does [body] read the end user, judged from its pinned pipeline releases through the same port the
      * rules read: [readsEndUser] over each source's declared parameter names (null for a pin that does not resolve or
-     * is DISCARDED). The validate answers of REST and MCP project it as `reads_end_user`.
+     * is DISCARDED). #1135 D3 adds the pinned parameter set: its fact's `readsEndUser` (the parameter engine's one
+     * reading of every picker's pinned query closure) as one more pin — `end_user_id` when it reads, nothing when it does
+     * not, null when the set does not resolve or its reading is undecided. The validate answers of REST and MCP project
+     * it as `reads_end_user`.
      */
     fun readsEndUser(
         workspaceId: UUID,
@@ -443,8 +473,14 @@ class DashboardValidator(
                     ?.parameters
                     ?.map { it.name }
                     ?.toSet()
-            },
+            } + body.parameterSet.let { ref -> if (ref == null) emptyList() else listOf(setPin(workspaceId, ref)) },
         )
+
+    /** The pinned set as one pin of [readsEndUser] (null when it does not resolve, is DISCARDED or is undecided). */
+    private fun setPin(
+        workspaceId: UUID,
+        ref: ArtifactRef,
+    ): Set<String>? = setPinOf(sets.setOf(workspaceId, ref)?.takeUnless { it.status == PipelineVersionStatus.DISCARDED }?.readsEndUser)
 
     private fun timeouts(
         body: DashboardBody,
@@ -516,10 +552,13 @@ class DashboardValidator(
         /** `body_invalid`'s `details.reason` for an outgoing override of `end_user_id` (#1124 D4b). */
         const val REASON_END_USER_OVERRIDDEN = "end_user_overridden"
 
+        /** #1135 r5 F3 — `details.reason` of a pinned set whose picker an H2 datasource cannot serve. */
+        const val END_USER_UNSUPPORTED = "end_user_unsupported"
+
         /**
          * #1124 D4(d), record U7 — "does this dashboard version read the end user", ONE pure answer the validate surfaces
-         * and the runtime share. Each element is one pinned query's parameter names (a pipeline release today; #1135
-         * adds the pinned set's queries), null when that pin did not resolve. True as soon as any resolved pin declares
+         * and the runtime share. Each element is one pinned query's parameter names (a pipeline release, or — #1135 — the
+         * pinned set as [setPinOf] makes it), null when that pin did not resolve. True as soon as any resolved pin declares
          * `end_user_id`, even beside an unresolved one; false only when every pin resolved and none declares it; null
          * (unknown) otherwise — a caller then omits the fact rather than guess.
          */
@@ -528,6 +567,17 @@ class DashboardValidator(
                 pins.any { it != null && EndUserParameter.NAME in it } -> true
                 pins.all { it != null } -> false
                 else -> null
+            }
+
+        /**
+         * #1135 — the pinned set as one pin of [readsEndUser], from its fact's `readsEndUser`: `{end_user_id}` when its
+         * queries read the end user, empty when they do not, null when the set is absent or its reading is undecided.
+         */
+        fun setPinOf(reads: Boolean?): Set<String>? =
+            when (reads) {
+                true -> setOf(EndUserParameter.NAME)
+                false -> emptySet()
+                null -> null
             }
 
         /**

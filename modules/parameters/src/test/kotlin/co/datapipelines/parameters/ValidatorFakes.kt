@@ -1,5 +1,6 @@
 package co.datapipelines.parameters
 
+import co.datapipelines.pipeline.BindReading
 import co.datapipelines.pipeline.DatasourceFacts
 import co.datapipelines.pipeline.DatasourceRegistry
 import co.datapipelines.pipeline.DryRenderOutcome
@@ -23,6 +24,12 @@ internal data class FakeTemplate(
     val binds: List<String> = emptyList(),
     /** Names the body interpolates with `${}` — reported only when also declared (the scanner's contract). */
     val interpolates: List<String> = emptyList(),
+    /** Names a conditional's test reads (`<#if x??>`) — reported only when guarded (the scanner's contract). */
+    val guards: List<String> = emptyList(),
+    /** #1135 D3: the executable-bind verdict; null derives it from [binds]. */
+    val reading: BindReading? = null,
+    /** #1135 r3 F2: names a pinned LIBRARY of the closure tests or interpolates (the root's own uses are the two above). */
+    val inLibraries: List<String> = emptyList(),
 )
 
 /**
@@ -64,12 +71,39 @@ internal class FakeTemplates(
         ref: TemplateRef,
         declared: Set<String>,
         guarded: Set<String>,
-    ): List<String> = versions[ref]?.interpolates.orEmpty().filter { it in declared }
+    ): List<String> =
+        versions[ref]
+            ?.let { version ->
+                version.interpolates.filter { it in declared } + version.guards.filter { it in guarded }
+            }.orEmpty()
+
+    override fun interpolatedParametersInClosure(
+        workspaceId: UUID,
+        ref: TemplateRef,
+        declared: Set<String>,
+        guarded: Set<String>,
+    ): List<String> =
+        versions[ref]
+            ?.let { version ->
+                (
+                    version.interpolates.filter { it in declared } + version.guards.filter { it in guarded } +
+                        version.inLibraries.filter { it in declared || it in guarded }
+                ).distinct()
+            }.orEmpty()
 
     override fun boundParameters(
         workspaceId: UUID,
         ref: TemplateRef,
     ): List<String> = versions[ref]?.binds.orEmpty()
+
+    override fun bindReading(
+        workspaceId: UUID,
+        ref: TemplateRef,
+        name: String,
+    ): BindReading {
+        val version = versions[ref] ?: return BindReading.UNDECIDED
+        return version.reading ?: if (name in version.binds) BindReading.BINDS else BindReading.DOES_NOT_BIND
+    }
 
     override fun statusOf(
         workspaceId: UUID,

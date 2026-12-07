@@ -29,6 +29,7 @@ import java.io.File
  * own module — `visualization`'s catalog, `web`'s client bundle, `pipeline-contract`'s catalog
  * and the `examples` relay.
  */
+@Suppress("LargeClass") // one reference read in every direction (#1127, #1135); every case shares its table and source scanners
 class DashboardErrorReferenceCoverageTest {
     private val root = SpecFiles.root
 
@@ -247,6 +248,9 @@ class DashboardErrorReferenceCoverageTest {
             "ParameterEvaluator" to "DashboardRuntime -> evaluateBlocking on the parameters and refresh routes",
             "SelectionKeys" to
                 "ParameterEvaluator.evaluated -> refuseUnknown: a whole-request 400 on the parameters and refresh routes",
+            "SetEndUser" to "DashboardRuntime -> refuseUndecided (#1135 D3): an undecided set is a 409 on both runtime routes",
+            // #1135 r3 F7: no longer stopped — its codes are closed inline codes, each a row of the inline-errors table.
+            "SelectorRows" to "ParameterEvaluator -> a picker's rows: what it raises lands in state.errors of the 200 answer",
         )
 
     private val notTraced: Map<String, String> =
@@ -274,9 +278,9 @@ class DashboardErrorReferenceCoverageTest {
                 "stream's visualization_status reason — an open set the stream table names as the script's own",
             "ReadOnlyPipelineRule" to "returns a verdict; RecordingSourceStarter turns it into source_not_read_only (traced)",
             "LifecycleVerbs" to "DashboardAuditEvents reads its audit event-name table; no refusal",
-            "SelectorRows" to "an evaluation's per-parameter state: what it raises lands in state.errors of the 200 answer",
             "ExpressionParser" to "parses a RELEASED set's expressions, validated at save; per-parameter state otherwise",
             "RecordedEvaluation" to "the evaluation's history record — bookkeeping, not an answer",
+            "ParameterSetFailures" to "SetEndUser's save-time failure collector (#1135 D2): authoring only, never the runtime",
             // r3: met once the walk passes through files that raise nothing. The delegated execution first:
             // RecordingSourceStarter.run catches every DatapipelinesException its runner, its binder and its
             // admission throw and hands back the code alone as a source outcome — the stream's source_failed,
@@ -377,16 +381,11 @@ class DashboardErrorReferenceCoverageTest {
             "dashboard.binding.path_invalid" to "DashboardKeyService's binding verb — key creation, not these routes",
             "datasource.validation.properties_invalid" to "ApiExceptionHandler.malformedBodyCodeFor — another route prefix",
             "parameter.validation.body_invalid" to "ApiExceptionHandler.malformedBodyCodeFor — another route prefix",
+            "parameter.validation.name_reserved" to "SetEndUser's save-time failure (#1135 D2): authoring, never the runtime",
             "pipeline.validation.schema_version_unsupported" to "ApiExceptionHandler.malformedBodyCodeFor — another route prefix",
             "template.validation.schema_version_unsupported" to "ApiExceptionHandler.malformedBodyCodeFor — another route prefix",
             "visualization.validation.body_invalid" to "ApiExceptionHandler.malformedBodyCodeFor — another route prefix",
             "endpoint.path_invalid" to "ApiExceptionHandler.malformedBodyCodeFor — another route prefix",
-            "parameter.evaluate.constraint_violation" to PER_PARAMETER,
-            "parameter.evaluate.invalid_value_type" to PER_PARAMETER,
-            "parameter.evaluate.required_missing" to PER_PARAMETER,
-            "parameter.evaluate.selectors_saturated" to PER_PARAMETER,
-            "parameter.evaluate.too_many_values" to PER_PARAMETER,
-            "pipeline.execution.datasource_unreachable" to PER_PARAMETER,
         )
 
     private val classHeader = Regex("""\bclass\s+(\w+)\b""")
@@ -568,6 +567,116 @@ class DashboardErrorReferenceCoverageTest {
                 "(${producerCannotReach.size} reasons); ${notCodes.size} literals that are not codes; " +
                 "${notTraced.size} not traced, ${traced.size} traced, ${stopped.size} stopped",
         )
+    }
+
+    /**
+     * #1135 r3 F7 — the inline-errors table, backward: the closed codes the inline producers write into `state.errors`
+     * (the evaluator, the selector runner and the selector's row reader, read from their own call sites as the route
+     * producers are) each name a row of that table — the codes that share the fallback sentence included. A code the
+     * evaluator raises for the whole request is not inline; it carries its reason here and its row in the HTTP tables.
+     */
+    @Test
+    fun `every closed code the inline producers raise is a row of the inline-errors table`() {
+        val raised =
+            INLINE_PRODUCERS.associateWith { name ->
+                scan.sourcesByName
+                    .getValue(name)
+                    .flatMap { scan.codesOf(it).keys }
+                    .toSortedSet()
+            }
+        val all = raised.values.flatten().toSortedSet()
+        all shouldHaveAtLeastSize INLINE_PRODUCER_FLOOR // non-vacuity: the scan read the real producers
+        val inline = codeColumnCodes(listOf("Inline errors"))
+        val undocumented = raised.mapValues { (_, codes) -> codes - inline - WHOLE_REQUEST.keys }.filterValues { it.isNotEmpty() }
+        withClue("closed inline codes with no row in the inline-errors table (producer -> codes): $undocumented") {
+            undocumented shouldBe emptyMap()
+        }
+        val staleWhole = WHOLE_REQUEST.keys - all
+        withClue("whole-request entries no inline producer raises any more: $staleWhole") { staleWhole shouldBe emptySet() }
+        val wholeAlsoInline = WHOLE_REQUEST.keys intersect inline
+        withClue("whole-request codes that also have an inline row: $wholeAlsoInline") { wholeAlsoInline shouldBe emptySet() }
+        println(
+            "[dashboards-errors inline scan] ${all.size} codes from ${INLINE_PRODUCERS.size} producers; ${inline.size} inline rows' codes",
+        )
+    }
+
+    /**
+     * #1135 r4 F7 — the codes an inline producer FORWARDS: a failure built from another value's `code`
+     * (`SelectorRun.Failed(e.code, …)`) carries whatever that value's producers chose, which no constant at the call site
+     * names. Every such forwarding path is found in the producers' own source and must be classified: TRACED to the type
+     * whose constructions choose the code (its constructor's default and every explicit code passed where it is built,
+     * each needing a row of the inline-errors table), INLINE when the value is another inline producer's (scanned above),
+     * or OPEN with the reason no finite set exists. A new forwarding path, or a type no classification names, is red.
+     */
+    @Test
+    fun `every code an inline producer forwards is traced to its producers and named by the inline-errors table`() {
+        val paths =
+            INLINE_PRODUCERS
+                .flatMap { name ->
+                    scan.sourcesByName.getValue(name).flatMap { file ->
+                        val text = ProducerCodeScan.code(file)
+                        FORWARD.findAll(text).map { m -> "$name: ${receiverType(text, m.groupValues[1], m.range.first)}" }.toList()
+                    }
+                }.toSortedSet()
+        paths shouldHaveAtLeastSize FORWARD_FLOOR // non-vacuity: the producers do forward codes
+        val unclassified = paths - FORWARDS.keys
+        withClue("forwarding paths with no classification (producer: receiver type): $unclassified") { unclassified shouldBe emptySet() }
+        val stale = FORWARDS.keys - paths
+        withClue("classified forwarding paths no producer has any more: $stale") { stale shouldBe emptySet() }
+        val traced =
+            FORWARDS
+                .filterValues { it.startsWith(TRACED) }
+                .mapValues { (_, how) -> forwardedCodes(how.removePrefix(TRACED)) }
+        traced.forEach { (path, codes) -> withClue("$path traced no code") { codes shouldHaveAtLeastSize 2 } }
+        val inline = codeColumnCodes(listOf("Inline errors"))
+        val undocumented = traced.mapValues { (_, codes) -> codes - inline }.filterValues { it.isNotEmpty() }
+        withClue("forwarded closed codes with no row in the inline-errors table (path -> codes): $undocumented") {
+            undocumented shouldBe emptyMap()
+        }
+        println("[dashboards-errors forward scan] ${paths.size} forwarding paths; traced ${traced.mapValues { it.value.sorted() }}")
+    }
+
+    /** The declared type of [receiver] at [at]: the nearest earlier `catch (receiver: T)`, `receiver: T` or `is T ->` smart cast. */
+    private fun receiverType(
+        text: String,
+        receiver: String,
+        at: Int,
+    ): String {
+        val before = text.substring(0, at)
+        val declared =
+            Regex("""\b${Regex.escape(receiver)}\s*:\s*([A-Z][\w.]*)""")
+                .findAll(before)
+                .lastOrNull()
+                ?.groupValues
+                ?.get(1)
+        val smartCast = Regex("""\bis\s+([A-Z][\w.]*)\s*->""").findAll(before).lastOrNull()
+        val castAfterDeclaration = smartCast != null && (declared == null || smartCast.groupValues[1].startsWith(declared))
+        return (if (castAfterDeclaration) smartCast.groupValues[1] else declared)?.substringAfterLast('.') ?: "?"
+    }
+
+    /**
+     * The codes the constructions of [type] choose: its primary constructor's `code` default, and every code constant
+     * passed where it is built in any module's main source.
+     */
+    private fun forwardedCodes(type: String): Set<String> {
+        val sources = scan.sourcesByName.values.flatten()
+        val codes = mutableSetOf<String>()
+        sources.forEach { file ->
+            val text = ProducerCodeScan.code(file)
+            Regex("""\bclass\s+${Regex.escape(type)}\s*\(([^{]*?)\)\s*:""", RegexOption.DOT_MATCHES_ALL).find(text)?.let { m ->
+                Regex("""\bcode\s*:\s*String\s*=\s*([\w.]+)""").find(m.groupValues[1])?.let { d ->
+                    codes +=
+                        requireNotNull(scan.resolveRef(d.groupValues[1])) { "$type's default code ${d.groupValues[1]} resolves to nothing" }
+                }
+            }
+            Regex("""\b${Regex.escape(type)}\(([^\n]*)""").findAll(text).forEach { call ->
+                Regex("""\b[A-Z][A-Za-z0-9]*(?:\.[A-Z][A-Za-z0-9_]*)*\.[A-Z][A-Z0-9_]+\b""")
+                    .findAll(call.groupValues[1])
+                    .mapNotNull { scan.resolveRef(it.value) }
+                    .forEach { codes += it }
+            }
+        }
+        return codes
     }
 
     @Test
@@ -800,10 +909,39 @@ class DashboardErrorReferenceCoverageTest {
             .toList()
 
     private companion object {
-        const val PER_PARAMETER =
-            "not an HTTP row: the parameters route returns it inside a 200 answer (a parameter's state.errors, the " +
-                "note under the per-route table), and a refresh folds it into dashboard.validation.body_invalid " +
-                "(reason selections_invalid)"
+        /** #1135 r3 F7: the files whose codes land in a parameter's `state.errors`. */
+        val INLINE_PRODUCERS = listOf("ParameterEvaluator", "SelectorRunner", "SelectorRows")
+
+        /** The evaluator's whole-request codes: refusals of the request, not a parameter's inline error. */
+        val WHOLE_REQUEST =
+            mapOf(
+                "parameter.evaluate.timeout" to "the evaluation's deadline ends the whole request (the HTTP table's row)",
+                "parameter.evaluate.response_too_large" to "an answer over its cap refuses the whole request (the HTTP table's row)",
+            )
+
+        const val INLINE_PRODUCER_FLOOR = 12
+
+        /** A failure built from another value's code, as its first argument: `Failed(e.code, …)`. */
+        val FORWARD = Regex("""\(\s*([a-z]\w*)\.code\s*[,)]""")
+
+        const val FORWARD_FLOOR = 3
+        const val TRACED = "traced:"
+
+        /**
+         * #1135 r4 F7 — every forwarding path of the inline producers (producer: the receiver's type), classified: `traced:T`
+         * follows the constructions of `T`; anything else is the reason the path is not traced here.
+         */
+        val FORWARDS =
+            mapOf(
+                "SelectorRunner: TemplateRenderException" to "${TRACED}TemplateRenderException",
+                "SelectorRunner: DatapipelinesException" to
+                    "OPEN — the selector lease's refusal inside a metadata transaction (a defect in the caller) carries the " +
+                    "platform exception's code; any code a future lease refusal chooses lands on the inline table's last row",
+                "SelectorRunner: Failed" to "INLINE — the runner's own failure, re-wrapped for the save-time probe",
+                "ParameterEvaluator: Failed" to
+                    "INLINE — the selector runner's own failure, whose codes the runner's scan above already names",
+            )
+
         const val DELEGATED_EXECUTION =
             "the delegated execution: RecordingSourceStarter catches every DatapipelinesException and carries its code " +
                 "as source_failed's OPEN code (the stream table names the execution, node, staging and validation families)"

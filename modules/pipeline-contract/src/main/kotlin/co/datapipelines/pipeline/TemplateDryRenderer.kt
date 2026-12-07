@@ -81,6 +81,52 @@ interface TemplateDryRenderer {
     ): List<String>
 
     /**
+     * #1135 D3 — can the referenced template's EXECUTABLE SQL bind `:`[name]? Unlike [boundParameters] (a text scan of
+     * one body, which reports a `:word` in a comment and misses a bind inside an imported macro), the answer is read from
+     * the parsed structure of the pinned closure, every branch independently and every called macro's output composed
+     * with the caller's lexical state, through the dialect reader the selector runner's translation also uses.
+     *
+     * [BindReading.UNDECIDED] whenever the closure is not completely resolved or the structure cannot decide it: a pin or an
+     * import that resolves to no stored version, a body that does not parse, an unknown construct, a value that could
+     * spell the bind, an unterminated quote or comment. The default answers UNDECIDED for every pin, so an implementation
+     * that does not analyse never claims a template is free of the bind (fail closed).
+     */
+    fun bindReading(
+        workspaceId: UUID,
+        ref: TemplateRef,
+        name: String,
+    ): BindReading = BindReading.UNDECIDED
+
+    /**
+     * #1135 r3 F1 — one request's read of the pinned templates: every version it reads is read once and kept, so the
+     * classification a preflight makes and the render its evaluation then runs consume the same content, a mutable
+     * DRAFT included (an edit landing between the two reaches the NEXT request). The default reads through
+     * [bindReading] on every call and pins nothing — a fake's shape; the production implementation pins.
+     */
+    fun session(workspaceId: UUID): TemplateReadSession =
+        object : TemplateReadSession {
+            override val workspaceId: UUID = workspaceId
+
+            override fun bindReading(
+                ref: TemplateRef,
+                name: String,
+            ): BindReading = this@TemplateDryRenderer.bindReading(workspaceId, ref, name)
+        }
+
+    /**
+     * #1135 r3 F2 — [interpolatedParameters] over the referenced template's whole pinned import closure: the root and every
+     * library its `imports` pin, transitively. A library's macro text runs in the caller's render, so a guarded name tested
+     * or interpolated there shapes the statement exactly as it would in the root. An overlay of a batch's unstored pins
+     * (the atomic receive) reads its own versions. The default scans the root only.
+     */
+    fun interpolatedParametersInClosure(
+        workspaceId: UUID,
+        ref: TemplateRef,
+        declared: Set<String>,
+        guarded: Set<String>,
+    ): List<String> = interpolatedParameters(workspaceId, ref, declared, guarded)
+
+    /**
      * 7c (#7, §12.13) — the pinned version's script contract, as [ScriptContractView].
      *
      * Null when the reference resolves to no stored version ([lookup] owns the
@@ -93,6 +139,31 @@ interface TemplateDryRenderer {
         workspaceId: UUID,
         ref: TemplateRef,
     ): ScriptContractView? = null
+}
+
+/**
+ * One request's pinned read of a workspace's templates ([TemplateDryRenderer.session]). The selector runner renders from
+ * the production implementation's pinned versions, so what was classified is what runs.
+ */
+interface TemplateReadSession {
+    val workspaceId: UUID
+
+    fun bindReading(
+        ref: TemplateRef,
+        name: String,
+    ): BindReading
+}
+
+/** [TemplateDryRenderer.bindReading]'s three answers (#1135 D3). */
+enum class BindReading {
+    /** A path of the rendered statement forms the bind from text alone: a known reader. */
+    BINDS,
+
+    /** The closure resolved completely and no path of the rendered statement can form the bind. */
+    DOES_NOT_BIND,
+
+    /** The closure did not resolve completely, or its structure cannot decide; a caller omits the fact and refuses. */
+    UNDECIDED,
 }
 
 /** What the registry knows about a `{id, version}` reference. */

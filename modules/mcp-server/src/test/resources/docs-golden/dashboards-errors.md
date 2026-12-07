@@ -82,7 +82,8 @@ refreshes is `refresh_not_found` without `execution.read_all`.
 | parameters | 403 | `dashboard.end_user.refused` | `reason: caller_may_not_send` | no | "This caller may not send DP-End-User-Id; only a dashboard key (the host's relay) may name an end user." | "The application showing this dashboard sent who is viewing it in a way this server refuses. Ask that application's team to check how it sends the viewer's id." | host's team — only the relay's `dashboard` key may send `DP-End-User-Id`; a signed-in session never sends it, malformed or not (judged before the value is read); another key kind is refused by kind first |
 | parameters | 400 | `dashboard.end_user.refused` | `reason: empty \| too_long \| bad_character \| repeated` | no | "The DP-End-User-Id header must be sent once, 1 to 256 visible ASCII characters (! to ~)." | "The application showing this dashboard sent who is viewing it in a way this server refuses. Ask that application's team to check how it sends the viewer's id." | host's team — the relay builds the id from its own sign-in record, once, in that form; the value is never echoed in a message, `details` or a log line |
 | parameters | 400 | `dashboard.end_user.missing` | — | no | "This dashboard shows each person their own data. It shows data when it is opened in the application that embeds it." | "This dashboard shows each person their own data. It shows data when it is opened in the application that embeds it." | host's team — a dashboard that reads the end user was called with no `DP-End-User-Id`; or the dashboard was opened where no end user exists (the application's own page). Nothing is evaluated or started |
-| parameters | 400 | `parameter.evaluate.unknown_parameter` | `unknown` (≤20 of the keys, each ≤64 characters), `count` | no | "selections names <n> key(s) that are no parameter of this set — send exactly the set's parameters." | "These parameter values couldn't be evaluated. The details say why." | host's team — the `unknown` member echoes the selection KEYS the caller sent (never their values); send exactly the set's parameters |
+| parameters | 400 | `parameter.evaluate.unknown_parameter` | `unknown` (≤20 of the keys, each ≤64 characters), `count` | no | "selections names <n> key(s) that are no parameter of this set — send exactly the set's parameters." or, when a key is `end_user_id`, "selections names 'end_user_id', which is never a selection: only a dashboard's trusted header carries the end user's id." | "These parameter values couldn't be evaluated. The details say why." | host's team — the `unknown` member echoes the selection KEYS the caller sent (never their values); send exactly the set's parameters. A key named `end_user_id` is always refused, before the set is read and whether or not the dashboard pins one: the end user comes from the relay's header, never from a selection. That refusal carries the second message, and its details are exactly `unknown` = [end_user_id] and `count` = 1, even when other unknown keys were sent with it |
+| parameters | 409 | `parameter.evaluate.end_user_required` | `reason: undecided` | no | "This set shows each person their own options. It is evaluated through a dashboard." (both reasons send this message; `details.reason` tells them apart) | "This set shows each person their own options. It is evaluated through a dashboard." | the dashboard's author — the set's pickers cannot be read to know whether they show each person their own options (a stored parameter carries the reserved name, or a pin no longer resolves); re-pin a set version that saves today. The header was judged first: a missing one is `dashboard.end_user.missing` |
 | parameters | 413 | `parameter.evaluate.response_too_large` | `bytes`, `max_bytes` | no | "The evaluate response would be <bytes> bytes; the limit is <max_bytes> (datapipelines.parameters.max-evaluate-response-bytes) — lower the selectors' rows or the option caps." | "These parameter values couldn't be evaluated. The details say why." | the dashboard's author — the set's selectors answer more than the instance's response budget; lower their rows or option caps (or the operator raises the key). Nothing is truncated |
 | parameters | 504 | `parameter.evaluate.timeout` | `timeout_seconds` | no | "The evaluate did not finish within <timeout_seconds> s (datapipelines.parameters.evaluate-timeout-seconds)." | "These parameter values couldn't be evaluated. The details say why." | operator or author — a selector outlived the evaluate deadline (not provoked: the deadline is reached only by a selector queue held past it, a race against the selector's own statement timeout, and the key is instance-wide) |
 | refresh | 403 | `dashboard.key.kind_refused` | `reason: version_is_session_only` | no | (as config) | "This key can't be used here." | host's team |
@@ -95,6 +96,7 @@ refreshes is `refresh_not_found` without `execution.read_all`.
 | refresh | 409 | `dashboard.runtime.configuration_stale` | `configuration_id` | no | (as parameters) | (same sentence) | reload |
 | refresh | 400 | `dashboard.validation.body_invalid` | `path: selections`, `reason: selections_invalid`, `parameters` (≤20 names) | no | "The selections are not valid for this dashboard's parameters." | "This dashboard isn't valid yet. Every problem is listed with the field it concerns." | host's team — re-fetch the parameter state and re-validate |
 | refresh | 400 | `parameter.evaluate.unknown_parameter` | `unknown` (≤20 of the keys, each ≤64 characters), `count` | no | (as parameters) | (as parameters) | host's team — a refresh evaluates its selections first; the same refusal as the parameters route |
+| refresh | 409 | `parameter.evaluate.end_user_required` | `reason: undecided` | no | (as parameters) | (as parameters) | the dashboard's author — a refresh evaluates its selections first; the same refusal as the parameters route, before any source starts |
 | refresh | 413 | `parameter.evaluate.response_too_large` | `bytes`, `max_bytes` | no | "The evaluate response would be <bytes> bytes; the limit is <max_bytes> (datapipelines.parameters.max-evaluate-response-bytes) — lower the selectors' rows or the option caps." | "These parameter values couldn't be evaluated. The details say why." | the author — a refresh evaluates the selections first; same budget as the parameters route |
 | refresh | 504 | `parameter.evaluate.timeout` | `timeout_seconds` | no | "The evaluate did not finish within <timeout_seconds> s (datapipelines.parameters.evaluate-timeout-seconds)." | "These parameter values couldn't be evaluated. The details say why." | operator or author (not provoked: as the parameters row) |
 | refresh | 400 | `dashboard.validation.body_invalid` | `path: $ \| parameter_revision \| scope \| selections \| configuration_id \| instance_id \| targets`, `reason: missing \| wrong_type \| malformed \| too_large \| unknown_value \| unexpected` | no | "The request's '<path>' is not acceptable." | "This dashboard isn't valid yet. Every problem is listed with the field it concerns." | host's team — the body is judged whole, field by field in this order, before anything is looked up; `targets` must be empty when `scope` is `all` (`$` — the body is not an object) |
@@ -108,9 +110,51 @@ refreshes is `refresh_not_found` without `execution.read_all`.
 | abort | 404 | `dashboard.not_found` | `id`, `version` | no | "The dashboard '<id>' has no version <version>." | "We couldn't find that dashboard." | host's team — the preview page named a version that no longer serves; re-open it from the list |
 
 
-A parameter that fails to evaluate is not an HTTP error on `POST /runtime/parameters`: the answer is `200` with `valid: false` and each parameter's own `state.errors` (`parameter.evaluate.*` codes such as `required_missing` or `selectors_saturated`, and `pipeline.execution.datasource_unreachable`) — the client renders those inline. Only the WHOLE evaluation fails as HTTP: the unknown-key 400, the 413 and the 504 rows above. The 400 above is the route's BODY shape refusals (`intent`, `configuration_id`, `instance_id`, `selections`).
+A parameter that fails to evaluate is not an HTTP error on `POST /runtime/parameters`: the answer is `200` with `valid: false` and each parameter's own `state.errors` — the client renders those inline (the table below). Only the WHOLE evaluation fails as HTTP: the unknown-key 400, the undecided 409, the 413 and the 504 rows above. The 400 above is the route's BODY shape refusals (`intent`, `configuration_id`, `instance_id`, `selections`).
 The refresh reads (`GET /refreshes`, `GET /refreshes/{id}`) answer only the 404s and the
 pre-handler table above.
+
+## Inline errors — a parameter's own `state.errors`
+
+Through a `dashboard` key (the relay), each inline error carries exactly three members: `code`; `message`, a fixed
+sentence chosen by the code; and `details`, holding only `reason` when its word is one of `no_options`, `no_default`,
+`no_row`, `min`, `max`, `min_length`, `max_length`, `pattern`, `precision`, `scale`, `columns` or `timeout`. Nothing
+else crosses: no driver text, no datasource name, no bound value (the end user's id included). A signed-in page
+receives the engine's error as it is, with one exception: when the evaluation carries an end user's id, a failed
+picker's technical detail (the driver's text) is withheld from every answer, keyed or signed in, and only the code and
+the fixed sentence remain. A set's members read the engine's own message and details by evaluating the set themselves
+only for a set that does not read the end user: an identity-dependent set is never evaluated alone, a member included
+(the 409 `parameter.evaluate.end_user_required` above). The set's evaluation history keeps each failed picker's code and
+`reason`, never a value or the driver's text.
+
+| code | details members | message (as sent through a dashboard key) | who fixes |
+| ---- | ---- | ---- | ---- |
+| `parameter.evaluate.required_missing` | `reason` when allowlisted | "Choose a value to continue." | the person — choose a value |
+| `parameter.evaluate.invalid_value_type` | `reason` when allowlisted | "This value isn't accepted here." | the person — the value is not of the parameter's type |
+| `parameter.evaluate.constraint_violation` | `reason: min \| max \| min_length \| max_length \| pattern \| precision \| scale` | "This value isn't accepted here." | the person — the value breaks one of the parameter's rules |
+| `parameter.evaluate.too_many_values` | — | "Too many values are selected." | the person — select fewer (a multi-value picker over `datapipelines.parameters.max-multi-bind-values`) |
+| `parameter.evaluate.selectors_saturated` | — | "These choices are busy right now. Try again in a moment." | the operator — the instance's selector queue was full; the person retries |
+| `pipeline.execution.datasource_unreachable` | — | "This choice couldn't be loaded. Try again; if it keeps happening, tell the application's team." (not provoked: the walk's one datasource stays reachable; the projection of this code is checked where it is built) | the operator — the picker's datasource could not be reached |
+| `datasource.not_found` | — | "This choice couldn't be loaded. Try again; if it keeps happening, tell the application's team." | the operator — the picker's datasource is no longer visible from the dashboard's workspace (its grant was withdrawn, or it was deleted, after the set saved) |
+| `pipeline.node.query_execution_failed` | `reason` when allowlisted | "This choice couldn't be loaded. Try again; if it keeps happening, tell the application's team." | the dashboard's author — the picker's query failed in the database (or is not one read-only statement); its members read the cause on the set's own evaluate |
+| `pipeline.node.query_timeout` | `reason: timeout` | "This choice couldn't be loaded. Try again; if it keeps happening, tell the application's team." (not provoked: no walk query is held past its timeout; the projection is checked where it is built) | the dashboard's author or the operator — the picker's query ran past its timeout |
+| `datasource.table_forbidden` | — | "This choice couldn't be loaded. Try again; if it keeps happening, tell the application's team." (not provoked: the walk's datasource account reads every table; the projection is checked where it is built) | the operator — the datasource's account may not read a table the picker's query names |
+| `pipeline.node.sql_parameter_missing` | — | "This choice couldn't be loaded. Try again; if it keeps happening, tell the application's team." (not provoked: a request supplies every name a saved query binds — the end user's id included, or the dashboard refuses first; the selector translation's refusal is checked where it is built) | the dashboard's author — the query binds a name the evaluation does not supply |
+| `parameter.evaluate.too_many_binds` | — | "This choice couldn't be loaded. Try again; if it keeps happening, tell the application's team." (not provoked: the walk's queries bind few values; the translation's refusal is checked where it is built) | the dashboard's author — the query binds more values than the datasource accepts |
+| `pipeline.node.template_render_failed`, `pipeline.node.template_not_found` | — | "This choice couldn't be loaded. Try again; if it keeps happening, tell the application's team." (not provoked: the walk's templates render; the runner's refusal is checked where it is built) | the dashboard's author — the picker's template could not be rendered |
+| `parameter.evaluate.selector_rows_invalid`, `parameter.evaluate.selector_value_type_mismatch`, `parameter.evaluate.too_many_options`, `parameter.evaluate.input_source_multiple_rows` | `reason` when allowlisted | "This choice couldn't be loaded. Try again; if it keeps happening, tell the application's team." (not provoked: the walk's pickers return well-formed rows; the row reader's refusals are checked where they are built) | the dashboard's author — the picker's rows are not the picker's columns, type or size |
+| every other code a failed picker reports | `reason` when allowlisted | "This choice couldn't be loaded. Try again; if it keeps happening, tell the application's team." (not provoked: only a defect raises a code outside the rows above — the selector lease's own refusal inside a metadata transaction — and no request can stage one) | the operator — report it with the request's correlation id |
+
+Every closed code an evaluation writes into `state.errors` has its row above, even where rows share the last row's
+sentence; the last row is kept for codes no row names. The client renders the sentence, never only a code; an error
+that arrives with no sentence shows the last row's words.
+
+A picker that reads the end user's id on an H2 datasource (#1135) reports `pipeline.node.query_execution_failed`
+without running its statement: H2 never receives the id. A signed-in page reads `details.reason`
+`end_user_unsupported` beside the withheld technical detail (the evaluation carries the id); through a dashboard key the
+row above applies unchanged (the fixed sentence, and no `reason`, since the word is not allowlisted). Its siblings keep their options, and a refresh is refused
+`dashboard.validation.body_invalid` (`selections_invalid`) before any source starts. Who fixes: the dashboard's author,
+by moving the picker to a supported datasource in a new set version and re-pinning the dashboard.
 
 ## Inside the stream — the failure frames
 
@@ -213,16 +257,24 @@ Some refusals occur before forwarding, and others report an upstream failure.
   (`visualization.test.screenshot_too_large`): the same filter and advice answer them only under
   their own route prefixes; these four routes get `dashboard.validation.body_invalid` and
   `request.body_too_large`.
+- `parameter.validation.name_reserved` for the name `end_user_id`: a set's save, import, release and restore refuse
+  it — authoring, never these routes. A stored set that still carries it is the undecided 409 above.
+- `parameter.validation.end_user_unsupported` (400) for a picker that reads the end user's id, or cannot be read, on an
+  H2 datasource: a set's create, update, import, release and restore refuse it — authoring, never these routes.
+  A stored one is the `query_execution_failed` picker error above.
 
 ## Both directions, held by tests
 
 Forward: `DashboardErrorReferenceE2eTest` walks the Datapipelines HTTP and stream tables against
 a running instance. It compares each observed HTTP refusal's status, code, `details` members,
 `Retry-After` and both texts with its own row, and compares observed failure frames with the stream
-table. A marker-bearing board checks for data and credential disclosure outside the intended fields.
+table, and each inline error a `dashboard` key observes with its row of the inline-errors table. A marker-bearing
+board checks for data and credential disclosure outside the intended fields.
 The tables explain which cases the walk cannot reliably stage. At least four HTTP rows in five
 must be provoked.
 Backward: `DashboardErrorReferenceCoverageTest` derives the codes the routes' filters, entry
 point, interceptors, handlers and stream code can produce from their own call sites, plus the
 client's script and the example relay — each has a row here or a reason in the list above; a
-code added later without either fails by its name.
+code added later without either fails by its name. The inline producers (the evaluator, the
+selector runner and the selector's row reader) are read the same way: each closed code they write
+into `state.errors` names its row in the inline-errors table.

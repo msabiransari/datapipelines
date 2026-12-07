@@ -1,6 +1,9 @@
 package co.datapipelines.visualization
 
+import co.datapipelines.parameters.EndUserReading
+import co.datapipelines.parameters.ParameterSetBody
 import co.datapipelines.parameters.ParameterSetRepository
+import co.datapipelines.parameters.UnsupportedPicker
 import co.datapipelines.pipeline.PipelineVersionStatus
 import co.datapipelines.pipeline.ScriptContractView
 import co.datapipelines.pipeline.TemplateDryRenderer
@@ -130,8 +133,20 @@ fun interface ParameterSetFacts {
     ): ParameterSetFact?
 
     companion object {
-        /** The production adapter: the set by name in the workspace, the pinned version's body, its dependents. */
-        fun over(repository: ParameterSetRepository): ParameterSetFacts =
+        /**
+         * The production adapter: the set by name in the workspace, the pinned version's body, its dependents, and —
+         * #1135 D3 — whether its queries read the end user, from [readings] (the parameter engine's one answer,
+         * `ParameterSetService.endUserReading`). Without [readings] the fact is unknown (null), never "does not read".
+         */
+        fun over(
+            repository: ParameterSetRepository,
+            readings: ((UUID, ParameterSetBody) -> EndUserReading)? = null,
+            /**
+             * #1135 r5 F3 — the version's template-backed sources the end user's H2 rule refuses (the parameter engine's
+             * `EndUserDatasources`). Without it the fact carries none; the runtime and the JDBC lease still refuse them.
+             */
+            unsupported: ((UUID, ParameterSetBody) -> List<UnsupportedPicker>)? = null,
+        ): ParameterSetFacts =
             ParameterSetFacts { workspaceId, ref ->
                 repository.findRecordByName(workspaceId, ref.name)?.let { record ->
                     repository.findVersion(workspaceId, record.id, ref.version)?.let { version ->
@@ -145,9 +160,19 @@ fun interface ParameterSetFacts {
                                         parameters.filter { parameter.name in it.dependsOn }.map { it.name }.toSet(),
                                     )
                                 },
+                            readsEndUser = readings?.invoke(workspaceId, version.body)?.let(::readsEndUser),
+                            endUserUnsupported = unsupported?.invoke(workspaceId, version.body).orEmpty(),
                         )
                     }
                 }
+            }
+
+        /** [EndUserReading] as the dashboard's fact: true, false, or null for UNDECIDED. */
+        fun readsEndUser(reading: EndUserReading): Boolean? =
+            when (reading) {
+                EndUserReading.READS -> true
+                EndUserReading.DOES_NOT_READ -> false
+                EndUserReading.UNDECIDED -> null
             }
     }
 }
@@ -156,6 +181,17 @@ fun interface ParameterSetFacts {
 data class ParameterSetFact(
     val status: PipelineVersionStatus,
     val parameters: List<SetParameterFact>,
+    /**
+     * #1135 D3, record U7 — whether any query of this version binds `:end_user_id`: true, false, or null when that cannot
+     * be decided (the default of a fact built without the parameter engine's reading — unknown, never "does not read").
+     */
+    val readsEndUser: Boolean? = null,
+    /**
+     * #1135 r5 F3 — the pickers of this version an H2 datasource cannot serve: the closure binds `:end_user_id`, or its
+     * reading is undecided. The dashboard's validation reports each one at `parameter_set`; [readsEndUser] keeps its
+     * own true / false / unknown meaning beside it.
+     */
+    val endUserUnsupported: List<UnsupportedPicker> = emptyList(),
 )
 
 /** One set parameter and its direct dependents. */

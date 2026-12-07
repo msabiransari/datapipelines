@@ -13,8 +13,11 @@ import co.datapipelines.datasources.SqlProbeRefusalException
 import co.datapipelines.datasources.SqlProbeTimeoutException
 import co.datapipelines.datasources.isPermissionDenied
 import co.datapipelines.pipeline.PipelineErrorCodes
+import co.datapipelines.pipeline.TemplateReadSession
 import co.datapipelines.pipeline.TemplateRef
+import co.datapipelines.templates.BindReadings
 import co.datapipelines.templates.TemplateRenderException
+import co.datapipelines.templates.TemplateSnapshot
 import co.datapipelines.templates.WorkspaceTemplateEngines
 import co.datapipelines.typesystem.ColumnSchema
 import co.datapipelines.typesystem.DatapipelinesException
@@ -92,6 +95,11 @@ data class SelectorRequest(
     val binds: Map<String, Any?>,
     /** `max-options-per-selector + 1` for a `SELECT` (the overflow probe row), 2 for an `INPUT` (§6.2a). */
     val maxRows: Int,
+    /**
+     * #1135 r3 F1 — the request's template session (the preflight's read): the statement renders the pinned versions it
+     * read, so what was classified is what runs. Null renders through the live registry.
+     */
+    val session: TemplateReadSession? = null,
 )
 
 /** The name → datasource read one evaluate shares across its selectors (P31: workspace-visible, live). */
@@ -123,7 +131,10 @@ interface SelectorTasks {
  *    bounded render pool) apply; its `TemplateRenderException` becomes data with its own code.
  * 2. **Resolve** the datasource by its workspace-VISIBLE live read on every evaluate (P31): a grant
  *    revoked since release is `datasource.not_found` on the parameter, and nothing about the
- *    datasource's existence elsewhere is said.
+ *    datasource's existence elsewhere is said. #1135 r5 F3: on an H2 datasource, a pin whose closure binds
+ *    `:end_user_id` (or whose reading is undecided) is refused here, whatever the selections choose today and
+ *    before any bind or lease ([EndUserDatasources]) — `pipeline.node.query_execution_failed`, `details.reason =
+ *    end_user_unsupported`, no options and no sourced row from it; the request's other pickers run as usual.
  * 3. **Bind** ([SelectorBinds]): `:name` → `?` with list expansion, the empty list as `IN (NULL)`,
  *    P29's slices; every expanded placeholder counted against `max-binds-per-statement`.
  * 4. **Gate, lease, prepare** ([ReadOnlyStatementLease]): datasources.md §7D's read-only gate on
@@ -193,8 +204,29 @@ class SelectorRunner(
             binds = request.binds,
             maxRows = request.maxRows,
             resolver = resolver,
-            render = { renderSql(request.workspaceId, request.template, request.context) },
+            render = { renderSql(request.workspaceId, request.template, request.context, request.session) },
+            endUser = { datasource -> endUserRefusal(request, datasource) },
         )
+
+    /**
+     * #1135 r5 F3 — the stored pin on an unsupported datasource ([EndUserDatasources]): read from the request's pinned
+     * session (what was classified is what would run), or the live registry when it carries none. Null when supported.
+     */
+    private fun endUserRefusal(
+        request: SelectorRequest,
+        datasource: Datasource,
+    ): SelectorRun.Failed? {
+        val reason =
+            EndUserDatasources.refusal(datasource.dialect) {
+                request.session?.bindReading(request.template, SetEndUser.NAME)
+                    ?: BindReadings.over(templates.registryFor(request.workspaceId), request.template, SetEndUser.NAME)
+            } ?: return null
+        return SelectorRun.Failed(
+            PipelineErrorCodes.Node.QUERY_EXECUTION_FAILED,
+            if (reason == EndUserDatasources.REASON_READS) EndUserDatasources.MESSAGE_READS else EndUserDatasources.MESSAGE_UNDECIDED,
+            mapOf("reason" to END_USER_UNSUPPORTED),
+        )
+    }
 
     /** A resolved (or absent) datasource — a holder, because a concurrent map cannot store null. */
     private class Resolution(
@@ -215,9 +247,19 @@ class SelectorRunner(
         workspaceId: UUID,
         template: TemplateRef,
         context: Map<String, Any?>,
+        session: TemplateReadSession? = null,
     ): Rendering =
         try {
-            Rendering.Sql(templates.engineFor(workspaceId).render(template, context))
+            val engine = templates.engineFor(workspaceId)
+            // The production session is the preflight's TemplateSnapshot; a test double's session pins nothing to render from.
+            val sql =
+                if (session is TemplateSnapshot) {
+                    require(session.workspaceId == workspaceId) { "the session is another workspace's - the caller wired it wrongly" }
+                    engine.renderFrom(session, template, context)
+                } else {
+                    engine.render(template, context)
+                }
+            Rendering.Sql(sql)
         } catch (e: TemplateRenderException) {
             val detail = (e.details["detail"] as? String) ?: e.message.orEmpty()
             Rendering.Refused(SelectorRun.Failed(e.code, bounded(detail)))
@@ -235,6 +277,8 @@ class SelectorRunner(
         private val maxRows: Int,
         private val resolver: DatasourceResolver,
         private val render: (() -> Rendering)? = null,
+        /** #1135 r5 F3 — an evaluate's statement's refusal on its resolved datasource; the save-time probe has none. */
+        private val endUser: (Datasource) -> SelectorRun.Failed? = { null },
     ) : SelectorTask {
         private val abandoned = AtomicBoolean(false)
         private val leased = AtomicReference<LeasedStatement?>()
@@ -261,8 +305,9 @@ class SelectorRunner(
                         "Datasource '${datasourceName.safeEcho()}' is not visible from this workspace.",
                         mapOf("datasource" to datasourceName.safeEcho()),
                     )
+            endUser(datasource)?.let { return it }
             val (positional, values) =
-                when (val translated = SelectorBinds.translate(text, binds, config.maxBindsPerStatement)) {
+                when (val translated = SelectorBinds.translate(text, datasource.dialect, binds, config.maxBindsPerStatement)) {
                     is SelectorBinds.Translation.Translated -> translated.sql to translated.values
                     is SelectorBinds.Translation.Missing -> return missingBind(translated.name)
                     is SelectorBinds.Translation.TooManyBinds -> return tooManyBinds(translated)
@@ -351,6 +396,9 @@ class SelectorRunner(
     private companion object {
         /** `details.reason` of a statement the read-only gate refused (§7D) — nothing ran. */
         const val READ_ONLY_GATE = "read_only_gate"
+
+        /** `details.reason` of an H2 picker that reads the end user's id (#1135 r5 F3) — nothing was bound or leased. */
+        const val END_USER_UNSUPPORTED = "end_user_unsupported"
 
         /** Driver and engine text reaching a refusal — bounded here; every consumer clips again for its echo. */
         const val MAX_DETAIL_CHARS = 500

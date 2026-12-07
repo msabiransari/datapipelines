@@ -1,5 +1,6 @@
 package co.datapipelines.visualization
 
+import co.datapipelines.parameters.EndUserReading
 import co.datapipelines.pipeline.EndUserParameter
 import co.datapipelines.pipeline.PipelineVersionStatus
 import co.datapipelines.pipeline.ValidationFailure
@@ -75,6 +76,43 @@ class DashboardEndUserValidatorTest {
         // A DISCARDED pin is not resolved either.
         plain.pipelines[SECOND_REF] = declaringRelease().copy(status = PipelineVersionStatus.DISCARDED)
         plain.dashboardValidator().readsEndUser(ValidatorFakes.WORKSPACE, body(tree)) shouldBe null
+    }
+
+    @Test
+    fun `#1135 reads the end user - a set whose pickers read it makes a dashboard of non-declaring releases a reader`() {
+        val fakes = fakes(declaring = false)
+        val tree = DocumentFixtures.dashboard()
+        fakes.dashboardValidator().readsEndUser(ValidatorFakes.WORKSPACE, body(tree)) shouldBe false
+        fakes.sets[ValidatorFakes.SET_REF] = fakes.sets.getValue(ValidatorFakes.SET_REF).copy(readsEndUser = true)
+        fakes.dashboardValidator().readsEndUser(ValidatorFakes.WORKSPACE, body(tree)) shouldBe true
+    }
+
+    @Test
+    fun `#1135 reads the end user - an undecided, missing or DISCARDED set makes the answer unknown unless a release declares it`() {
+        val tree = DocumentFixtures.dashboard()
+        val undecided = fakes(declaring = false)
+        undecided.sets[ValidatorFakes.SET_REF] = undecided.sets.getValue(ValidatorFakes.SET_REF).copy(readsEndUser = null)
+        undecided.dashboardValidator().readsEndUser(ValidatorFakes.WORKSPACE, body(tree)) shouldBe null
+        val missing = fakes(declaring = false).also { it.sets.clear() }
+        missing.dashboardValidator().readsEndUser(ValidatorFakes.WORKSPACE, body(tree)) shouldBe null
+        val discarded = fakes(declaring = false)
+        discarded.sets[ValidatorFakes.SET_REF] =
+            discarded.sets.getValue(ValidatorFakes.SET_REF).copy(status = PipelineVersionStatus.DISCARDED, readsEndUser = false)
+        discarded.dashboardValidator().readsEndUser(ValidatorFakes.WORKSPACE, body(tree)) shouldBe null
+        // A declaring release still decides it.
+        val declaring = fakes(declaring = true)
+        declaring.sets[ValidatorFakes.SET_REF] = declaring.sets.getValue(ValidatorFakes.SET_REF).copy(readsEndUser = null)
+        declaring.dashboardValidator().readsEndUser(ValidatorFakes.WORKSPACE, body(tree)) shouldBe true
+    }
+
+    @Test
+    fun `#1135 the set as a pin, and the production adapter's projection of the engine's reading`() {
+        DashboardValidator.setPinOf(true) shouldBe setOf(END_USER)
+        DashboardValidator.setPinOf(false) shouldBe emptySet()
+        DashboardValidator.setPinOf(null) shouldBe null
+        ParameterSetFacts.readsEndUser(EndUserReading.READS) shouldBe true
+        ParameterSetFacts.readsEndUser(EndUserReading.DOES_NOT_READ) shouldBe false
+        ParameterSetFacts.readsEndUser(EndUserReading.UNDECIDED) shouldBe null
     }
 
     @Test

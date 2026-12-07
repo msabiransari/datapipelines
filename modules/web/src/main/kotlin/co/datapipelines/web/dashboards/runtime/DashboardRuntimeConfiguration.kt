@@ -23,6 +23,7 @@ import co.datapipelines.executor.RedisRefreshAbortFlags
 import co.datapipelines.executor.RedisRefreshStartMarkers
 import co.datapipelines.executor.RefreshAbortFlags
 import co.datapipelines.executor.RefreshStartMarkers
+import co.datapipelines.parameters.EndUserReadings
 import co.datapipelines.parameters.ParameterEvaluator
 import co.datapipelines.parameters.ParameterSetRepository
 import co.datapipelines.pipeline.PipelineRepository
@@ -197,6 +198,7 @@ class DashboardRuntimeConfiguration {
         config: DashboardRuntimeConfig,
         scope: WebSurfaceConfiguration.ExecutionCoroutineScope,
         metrics: DashboardMetrics,
+        renderer: TemplateDryRenderer,
     ): DashboardRuntime =
         DashboardRuntime(
             resolver,
@@ -217,6 +219,7 @@ class DashboardRuntimeConfiguration {
             scope,
             ServiceExecutionCanceller(cancellation),
             metrics,
+            EndUserReadings(renderer),
         )
 
     /**

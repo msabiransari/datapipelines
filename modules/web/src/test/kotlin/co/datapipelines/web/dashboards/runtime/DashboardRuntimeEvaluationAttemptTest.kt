@@ -50,7 +50,7 @@ class DashboardRuntimeEvaluationAttemptTest {
     private val refreshes = mockk<DashboardRefreshRepository>()
     private val streams = mockk<RefreshStreamRegistry>()
     private val startMarkers = mockk<RefreshStartMarkers>(relaxed = true)
-    private val set = mockk<ParameterSetVersion>()
+    private val set = mockk<ParameterSetVersion> { every { body } returns mockk() }
     private val captured = slot<EvaluationAttempt>()
 
     private val runtime =
@@ -73,6 +73,7 @@ class DashboardRuntimeEvaluationAttemptTest {
             CoroutineScope(Dispatchers.Default),
             mockk(),
             mockk(relaxed = true),
+            RuntimeFixtures.nonReadingSets(),
             mockk<RefreshPlanner>(),
         )
 
@@ -94,7 +95,7 @@ class DashboardRuntimeEvaluationAttemptTest {
         every { resolved.sources } returns emptyMap() // #1124: no pinned release reads the end user
         every { resolved.set } returns set
         every { resolver.resolve(workspaceId, any(), dashboardId, null) } returns resolved
-        every { evaluator.evaluateBlocking(workspaceId, set, any(), capture(captured)) } throws IllegalStateException(CAPTURED)
+        every { evaluator.evaluateBlocking(workspaceId, set, any(), capture(captured), any()) } throws IllegalStateException(CAPTURED)
     }
 
     @Test

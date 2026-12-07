@@ -13,6 +13,7 @@ import co.datapipelines.parameters.ParameterSetReader
 import co.datapipelines.parameters.ParameterSetRecord
 import co.datapipelines.parameters.ParameterSetRepository
 import co.datapipelines.parameters.ParameterSetService
+import co.datapipelines.parameters.ParameterSetValidationException
 import co.datapipelines.parameters.ParameterSetVersion
 import co.datapipelines.parameters.ParameterSetVersionDetail
 import co.datapipelines.parameters.ParametersConfig
@@ -54,7 +55,10 @@ class ParameterSetTransferServiceTest {
     private val templates = mockk<co.datapipelines.templates.TemplateRepository>()
     private val templateImport = mockk<TemplateImportService>()
 
-    private val service = ParameterSetTransferService(sets, repository, templates, templateImport)
+    /** #1135 r5 F3 — the H2 end-user pre-check; relaxed (passes) except where a test makes it refuse. */
+    private val bundleCheck = mockk<ParameterSetReceiveValidation>(relaxed = true)
+
+    private val service = ParameterSetTransferService(sets, repository, templates, templateImport, bundleCheck)
 
     private val workspaceId = UUID.randomUUID()
     private val actor = UUID.randomUUID()
@@ -115,6 +119,70 @@ class ParameterSetTransferServiceTest {
                 createdBy = actor,
             )
         every { templateImport.import(any(), any(), any()) } returns emptyList()
+        // #1135 r3 F4: the real pre-write check (it reads nothing but the body).
+        every { sets.refuseReservedNames(any()) } answers { callOriginal() }
+    }
+
+    /**
+     * #1135 r3 F4 — a body carrying the reserved control is refused BEFORE the bundle's templates are written: the
+     * template import is never called, and neither is the set's. On the reviewed tip the templates landed first and
+     * stayed (§18 C35), so `templateImport wasNot Called` is the assertion that tells the two apart.
+     */
+    @Test
+    fun `a bundle whose set carries the reserved control is refused before any template is written`() {
+        val envelope = service.export(workspaceId, setId)
+        ((envelope["parameter_set"] as ObjectNode)["parameters"][0] as ObjectNode).put("name", "end_user_id")
+        every { sets.import(any(), any(), any()) } answers { throw IllegalStateException("must not be reached") }
+
+        val refusal = shouldThrow<ParameterSetValidationException> { service.import(WIRE.writeValueAsString(envelope), workspaceId, actor) }
+
+        assertAll(
+            { refusal.code shouldBe ParameterErrorCodes.NAME_RESERVED },
+            {
+                refusal.result.failures
+                    .single()
+                    .path shouldBe "parameters[0].name"
+            },
+            { verify { templateImport wasNot Called } },
+            { verify(exactly = 0) { sets.import(any(), any(), any()) } },
+        )
+    }
+
+    /**
+     * #1135 r5 F3 — the H2 end-user pre-check runs over the envelope's OWN templates and the bound body BEFORE the bundle's
+     * templates are written; its refusal writes nothing (`templateImport wasNot Called`, the set's import never reached).
+     */
+    @Test
+    fun `an H2 picker that reads the end user is refused over the bundle before any template is written`() {
+        val envelope = service.export(workspaceId, setId)
+        val refused =
+            ParameterSetValidationException(
+                co.datapipelines.pipeline.ValidationResult(
+                    listOf(
+                        co.datapipelines.pipeline.ValidationFailure(
+                            ParameterErrorCodes.END_USER_UNSUPPORTED,
+                            "parameters[1].source.datasource",
+                            "This picker reads the end user's id. H2 does not support that. Use a supported datasource for this picker.",
+                            mapOf("reason" to "reads_end_user"),
+                        ),
+                    ),
+                ),
+            )
+        var seenTemplates: List<JsonNode>? = null
+        every { bundleCheck.refuseEndUserUnsupported(workspaceId, any(), any()) } answers {
+            seenTemplates = secondArg()
+            throw refused
+        }
+        every { sets.import(any(), any(), any()) } answers { throw IllegalStateException("must not be reached") }
+
+        val refusal = shouldThrow<ParameterSetValidationException> { service.import(WIRE.writeValueAsString(envelope), workspaceId, actor) }
+
+        assertAll(
+            { refusal.code shouldBe ParameterErrorCodes.END_USER_UNSUPPORTED },
+            { checkNotNull(seenTemplates).map { it["id"].asText() } shouldContainExactly listOf(TEMPLATE_ID) },
+            { verify { templateImport wasNot Called } },
+            { verify(exactly = 0) { sets.import(any(), any(), any()) } },
+        )
     }
 
     @Test

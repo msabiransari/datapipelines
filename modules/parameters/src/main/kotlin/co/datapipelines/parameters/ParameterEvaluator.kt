@@ -1,9 +1,11 @@
 package co.datapipelines.parameters
 
 import co.datapipelines.dag.Dag
+import co.datapipelines.datasources.IdentityBind
 import co.datapipelines.pipeline.ContextKeys
 import co.datapipelines.pipeline.OrgContext
 import co.datapipelines.pipeline.PipelineErrorCodes
+import co.datapipelines.pipeline.TemplateReadSession
 import co.datapipelines.pipeline.TemplateRef
 import co.datapipelines.typesystem.DatapipelinesException
 import co.datapipelines.typesystem.LogicalType
@@ -108,7 +110,8 @@ class ParameterEvaluator(
         set: ParameterSetVersion,
         selections: Map<String, JsonNode?>,
         attempt: EvaluationAttempt,
-    ): EvaluateResponse = runBlocking { evaluate(workspaceId, set, selections, attempt) }
+        scope: EvaluationScope = EvaluationScope.UNSCOPED,
+    ): EvaluateResponse = runBlocking { evaluate(workspaceId, set, selections, attempt, scope = scope) }
 
     /**
      * Evaluates [set] (a stored version the caller resolved and may read — lane D's route and tool)
@@ -123,6 +126,15 @@ class ParameterEvaluator(
      * evaluation (decision D2). Every ordinary caller passes nothing: no event is built, no task wrapped,
      * no pool callback handed over — the response is byte-for-byte what it was.
      *
+     * [scope] is what the caller decided before evaluating (#1135 D3, r3 F1/F3; see [EvaluationScope]): the set's preflight
+     * — its end-user reading and the template session every selector renders from — and the end user's id a dashboard's
+     * two evaluations pass from the trusted header. The id joins THIS evaluation's binds as `:end_user_id` (never the render
+     * context, never another evaluation's map), after the parents, so nothing a set or a browser supplies can shadow it,
+     * and only for a set read as a reader; a reader without an id, or an undecided set, refuses the whole request
+     * `parameter.evaluate.end_user_required` before any selector — never bound as null. A selection named `end_user_id`
+     * refuses the whole request first ([SelectionKeys]). The failures of an evaluation that carries the id keep their
+     * codes and platform details but never a driver's text (it can quote a bound value).
+     *
      * @throws DatapipelinesException `parameter.evaluate.unknown_parameter` (400),
      *   `parameter.evaluate.timeout` (504), `parameter.evaluate.response_too_large` (413) — the three
      *   whole-request refusals; everything else is per parameter, in `state.errors`.
@@ -134,6 +146,7 @@ class ParameterEvaluator(
         selections: Map<String, JsonNode?>,
         attempt: EvaluationAttempt,
         observation: ParameterEvaluationObserver = ParameterEvaluationObserver.NONE,
+        scope: EvaluationScope = EvaluationScope.UNSCOPED,
     ): EvaluateResponse {
         require(set.record.workspaceId == workspaceId) { "the set is not this workspace's — the caller resolved it wrongly" }
         val events = if (observation === ParameterEvaluationObserver.NONE) null else ObservedEvaluation(observation)
@@ -149,7 +162,7 @@ class ParameterEvaluator(
         var code: String? = null
         var completed: EvaluateResponse? = null
         try {
-            return evaluated(workspaceId, set, selections, events, record).also {
+            return evaluated(workspaceId, set, selections, events, record, scope).also {
                 outcome = EvaluationOutcome.COMPLETED
                 completed = it
             }
@@ -183,14 +196,17 @@ class ParameterEvaluator(
         selections: Map<String, JsonNode?>,
         events: ObservedEvaluation?,
         record: RecordedEvaluation,
+        scope: EvaluationScope,
     ): EvaluateResponse {
         val body = set.body
         SelectionKeys.refuseUnknown(body, selections)
+        val endUser = endUserOf(scope)
         // Admitted: a request refused above (an unknown key) records nothing — "refused at admission writes no row".
         record.open()
         val submissions = body.parameters.associate { it.name to judge(it, selections[it.name]) }
         val graph = ParameterSetGraph.of(body)
-        val evaluation = Evaluation(workspaceId, set.record.name, body, graph, submissions, events, record)
+        val evaluation =
+            Evaluation(workspaceId, set.record.name, body, graph, submissions, events, record, endUser, scope.preflight?.session)
         val states = underDeadline { evaluation.cascade() }
         val order = body.parameters.withIndex().associate { it.value.name to it.index }
         val response =
@@ -204,6 +220,19 @@ class ParameterEvaluator(
         refuseOversized(response)
         return response
     }
+
+    /**
+     * #1135 r3 F1 — the end user's id this evaluation binds, by its preflight's reading ([EvaluationScope]): a reader
+     * binds the given id and refuses without one, an undecided set refuses, a non-reader binds none. Refused here, before
+     * the record opens and before any selector — the callers already refused both cases; this is the engine's own floor.
+     */
+    private fun endUserOf(scope: EvaluationScope): EndUserBind? =
+        when (scope.preflight?.reading) {
+            null -> scope.endUser
+            EndUserReading.READS -> scope.endUser ?: throw SetEndUser.required(SetEndUser.REASON_READS)
+            EndUserReading.UNDECIDED -> throw SetEndUser.required(SetEndUser.REASON_UNDECIDED)
+            EndUserReading.DOES_NOT_READ -> null
+        }
 
     // ---- step 1 --------------------------------------------------------------------------------------
 
@@ -285,6 +314,10 @@ class ParameterEvaluator(
         private val events: ObservedEvaluation?,
         /** The durable record (#376) — a no-op for an unrecorded evaluation. */
         private val record: RecordedEvaluation,
+        /** #1135 D3 — this evaluation's end user, or null; read only by [run]'s per-statement binds and [failure]. */
+        private val endUser: EndUserBind?,
+        /** #1135 r3 F1 — the preflight's template session every statement renders from, or null (the live registry). */
+        private val session: TemplateReadSession?,
     ) {
         private val types: Map<String, LogicalType> = body.parameters.associate { it.name to it.type }
 
@@ -424,10 +457,13 @@ class ParameterEvaluator(
                     binds[dependency] = value
                 }
             }
+            // #1135 D3: after the parents, so no parent can shadow it; a bind only, so it never shapes the SQL text.
+            // r3 F3: an identity bind, set as text at the statement without passing through a value-logging binder.
+            endUser?.let { binds[SetEndUser.NAME] = IdentityBind(it.value) }
             val label = SelectorLabel(setName, parameter.name, datasource)
             // The statement attempt's row (#376) — null for an unrecorded evaluation, which then hands the pool the bare task.
             val query = record.queued(parameter.name, datasource, template)
-            val produced = selectors.task(SelectorRequest(workspaceId, template, datasource, context, binds, maxRows), resolver)
+            val produced = selectors.task(SelectorRequest(workspaceId, template, datasource, context, binds, maxRows, session), resolver)
             val task = query?.stamping(produced) ?: produced
             val admission =
                 try {
@@ -529,13 +565,13 @@ class ParameterEvaluator(
                 is SelectorRun.Unreachable -> {
                     ParameterError(
                         PipelineErrorCodes.Execution.DATASOURCE_UNREACHABLE,
-                        "Datasource '$datasource' could not be reached: ${run.detail.safeEcho(MAX_DETAIL_CHARS)}",
+                        "Datasource '$datasource' could not be reached: ${technical(run.detail)}",
                         base,
                     )
                 }
 
                 is SelectorRun.Failed -> {
-                    ParameterError(run.code, run.detail.safeEcho(MAX_DETAIL_CHARS), base + run.details)
+                    ParameterError(run.code, technical(run.detail), base + run.details)
                 }
 
                 is SelectorRun.Rows -> {
@@ -543,6 +579,14 @@ class ParameterEvaluator(
                 }
             }
         }
+
+        /**
+         * #1135 r3 F3 — a driver's or an engine's text as this evaluation may show it: bounded, and withheld entirely when
+         * the evaluation carries the end user's id (a driver error can quote a bound value, `invalid input syntax for
+         * type integer: "…"`). The code and the platform's own details stay; every projection — the session's answer, the
+         * embedded one, the stream and the history — then has nothing identity-bearing to show.
+         */
+        private fun technical(detail: String): String = if (endUser == null) detail.safeEcho(MAX_DETAIL_CHARS) else WITHHELD
 
         private fun parse(node: JsonNode?): Expr? {
             if (node == null || node.isNull) return null
@@ -733,6 +777,9 @@ class ParameterEvaluator(
         const val NO_DEFAULT = "no_default"
         const val NO_ROW = "no_row"
         const val MAX_DETAIL_CHARS = 200
+
+        /** What an identity-carrying evaluation shows in place of a driver's or an engine's text (#1135 r3 F3). */
+        const val WITHHELD = "The technical detail is withheld: this evaluation carried the end user's id."
 
         /** A stored wire value (a constant option, a `default_value`) as its canonical value — it passed the validator at save. */
         fun coerce(

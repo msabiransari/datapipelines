@@ -191,6 +191,24 @@ class TemplateEngine(
         }
 
     /**
+     * #1135 r3 F1 — [render], with every version the render resolves (the root and each import the prologue loads) read
+     * from [snapshot] instead of this engine's registry: the request that classified the pinned closure renders exactly
+     * the content it classified. [snapshot] is this engine's workspace's ([WorkspaceTemplateEngines.engineFor]); the
+     * parsed-template cache is keyed by content hash, so a snapshot's draft never serves another request's.
+     */
+    fun renderFrom(
+        snapshot: TemplateSnapshot,
+        ref: TemplateRef,
+        context: Map<String, Any?>,
+    ): String =
+        when (val outcome = execute(ref, context, maxOutputChars, { _, _ -> }, snapshot)) {
+            is RenderOutcome.Success -> outcome.sql
+            is RenderOutcome.UndefinedVariable -> throw TemplateRenderException(outcome.detail, ref)
+            is RenderOutcome.NotFound -> throw TemplateRenderException(outcome.detail, ref, PipelineErrorCodes.Node.TEMPLATE_NOT_FOUND)
+            is RenderOutcome.Failed -> throw TemplateRenderException(outcome.detail, ref)
+        }
+
+    /**
      * Renders [ref] against [context] and classifies the result **without throwing** — the
      * primitive [TemplateDryRendererImpl] needs so a broken template is one collected failure
      * rather than an escaped exception (pipeline-contract §17.2).
@@ -200,6 +218,7 @@ class TemplateEngine(
         context: Map<String, Any?>,
         maxOutputChars: Long = this.maxOutputChars,
         onReference: (TemplateRef, String) -> Unit = { _, _ -> },
+        snapshot: TemplateRegistry? = null,
     ): RenderOutcome {
         val normalized = RenderContextNormalizer.normalize(context)
         // #337 (observability §3.3): the render runs on a template-render-N thread; it carries the
@@ -208,7 +227,7 @@ class TemplateEngine(
         val submitted = MdcTask.capture()
         val future: Future<String> =
             try {
-                workers.submit(MdcTask.wrap(submitted, Callable { renderNow(ref, normalized, maxOutputChars, onReference) }))
+                workers.submit(MdcTask.wrap(submitted, Callable { renderNow(ref, normalized, maxOutputChars, onReference, snapshot) }))
             } catch (e: RejectedExecutionException) {
                 return RenderOutcome.Failed(
                     "render capacity exhausted ($MAX_CONCURRENT_RENDERS concurrent, " +
@@ -233,12 +252,21 @@ class TemplateEngine(
         normalizedContext: Map<String, Any?>,
         maxOutputChars: Long,
         onReference: (TemplateRef, String) -> Unit,
-    ): String = loader.withReferenceObserver(onReference) { renderResolved(ref, normalizedContext, maxOutputChars) }
+        snapshot: TemplateRegistry?,
+    ): String =
+        loader.withReferenceObserver(onReference) {
+            if (snapshot == null) {
+                renderResolved(ref, normalizedContext, maxOutputChars, registry)
+            } else {
+                loader.withRegistry(snapshot) { renderResolved(ref, normalizedContext, maxOutputChars, snapshot) }
+            }
+        }
 
     private fun renderResolved(
         ref: TemplateRef,
         normalizedContext: Map<String, Any?>,
         maxOutputChars: Long,
+        registry: TemplateRegistry,
     ): String {
         // 046 §6: the version's type picks the configuration. The lookup rides the registry's
         // resolved-version LRU (one map hit once warm; a DRAFT is a row read, 132), and a null

@@ -1,6 +1,6 @@
 # Dashboards
 
-**Status:** v0.105 — a dashboard whose pipelines declare `end_user_id` reads the end user's id from the relay's `DP-End-User-Id` header, refuses it from a signed-in session (every other key kind is refused by kind first), a malformed value and a missing one, and never lets a document bind or override it (§2.2, §5.2, §5.4, §5.5, §5.7, #1124), beside the relay's wire contract lives in the relay document (§6.5, #1120), a KPI card accepts an ISO currency code (§2.1.2, #1126), the dashboard runtime has a served error reference (§5.9, #1127), the client exposes host hooks (§6.1, #1123), and the reference proxy implements the relay rules (§6.5, #1119) beside a chart refuses a draw whose occupied category-band marks run under one CSS pixel, naming the axis and counts, recoverable in a larger frame (§2.1.2, #1117) beside a gauge's bands and target are checked at save (§2.1.2, #1103) beside radar compares series over category spokes with one zero-based scale (#1077) beside sparkline draws one trend on a bare frame with a fitted last value and selected-point card (#1076) beside histogram distributions use nice bins and whole count ticks (#1071) beside combo layers share a category axis with one or two value axes (#1069) beside a count value axis on a linear scale marks whole numbers only (#1102) beside a line or area's number x writes its unit after the axis title and the tooltip's x value, never a tick (#1094) beside treemap draws nested rectangles sized by value (#1078) beside gauge draws one aggregate on a required range with optional tone bands and a target (#1075) beside waterfall draws running changes and a closing total (#1073) beside box draws quartiles and whiskers per category (#1072) beside heatmap draws one shaded cell per pair of categories (#1070) beside pie and donut draw parts of a whole (#1068) beside a scatter draws one point per row over two continuous axes, coloured by series or by value, with an optional bubble size (§2.1.2, §6.3, #1062) beside an embedding host loads the datapipelines-dashboard client, one script `/js/datapipelines.js` and one stylesheet `/css/datapipelines.css` that the application joins from the source files the product's pages load, and the font files allow any origin (§6, §6.4, #1064) beside a bar's shade may be two-sided, `scale: "diverging"` around `mid` with the same distance on both sides and the legend's two numbers (§2.1.2, #1053) beside a bar may be coloured by value (`color` as a `shade`: a seven-step sequential ramp and its legend), and the skeleton defines the `size`, `count` and `level` shapes for types that come later (§2.1.2, #1050) beside a chart that carries a legend switch is a group for assistive technology, its switches buttons that answer a press, and a chart without one stays an image (§6.3, #1010) beside every render warning code the chart engine has carries its own fixed sentence on the page (§6.1, #1008) beside a chart answers the pointer, a legend click and the keyboard through one shared interaction layer (the tooltip card that shows what fits, hover dimming, the crosshair, the legend switch, one tab stop and a focus ring, the cut-text card), and the picture carries its own accessible description (§6.3, §6.4, §6.6, #990) beside the line and area chart families, a continuous position axis, and `fields`, `unit`, `tooltip`, `scale.type: "log"` and `scale.zero` on the shapes (§2.1.2, §6.1, #989) beside §6.6 no longer describes the removed vendored bundles' source patches and no line above the Change Log names a chart library (§2.1, §2.1.2, §6.6, #988) beside the pages draw charts with the product's own chart engine, its files loaded from one list, `init` refuses a `charts` option and the chart tokens are the look contract's, set once in `app.css` (§6.1–§6.4, §6.6, §7, #987) beside the mechanical check judges a chart case from the chart engine's canonical render at 640 × 400, a chart save has two layers and never draws, its write answers no `warnings`, and the retired kind is refused as any unknown kind (§2.1, §2.1.2, §3.4, §6.1, #986) beside the Release dialogs render the shared release plan and a bare `release_pinned_*` is refused 428 (§3.1, §3.2, §7, #876) beside the dashboards and visualizations workspaces gain a Dependencies tab (§7, #876) beside the explicit action buttons are unavailable while the action gate is closed, `aria-disabled` and described by one sentence per refusal (visible for invalid parameters only), through the optional `renderActionAvailability` hook, and an in-flight refresh does not close the gate (§6.2, #548) beside a 2-row chart with both axis titles is held to a 40% plot-area floor, #386's half kept for untitled axes (§6.3, #870) beside `renderData` has one signature, the mounted handle's `(occurrenceRef, rows, bindings)`, and the composite's adapter-level function forwards exactly those three (§6.2, #852) beside the activity dock's toggle reads Expand while the dock is collapsed and Collapse while it is open (§7, #842) beside a refresh and a draft preview send a read-only request, so each source's DQL runs in the per-lease read-only mode where the database enforces it (§5.1, #463) beside the `chart` kind (the chart document v1, its served schema and three save layers) replaces the retired kind, a chart occurrence's configuration carries its encoded fields' `columns`, `init` takes `charts`, and the runtime's mount refusals are tabled (§2.1, §3.4, §5.2, §5.3, §6.1–§6.4, §7, #860) beside the activity dock starts collapsed on short windows until a first gesture, and both docks use one handle class (§7, #800/#801) beside a never-admissible refresh refusal is published with no Retry offer and a fixed sentence naming the configuration key to raise, while a busy refusal keeps its Retry offer (§5.5, #771) beside a board taller than its region scrolls inside it with the activity dock kept in main, and the dock's height is the shared splitter's, remembered across tab switches, Back and reload (§7, #783) beside a refresh needing more distinct executions than the instance can ever admit is refused at once with `details.reason = never_admissible`, and startup refuses or warns on the ceilings that would cause it (§5.5, #762) beside a refresh sent for an older selection may render its result but never clears a later commit's stale mark (§6.6, #550) beside the Board tab flexes its panes into a full-height column so the activity dock stays visible without scrolling main (§7, #612) beside a 1280 px window with the resource browser shown already puts the board region under the filters' 820 px drawer threshold, and a resize of the browser at a fixed viewport crosses it (§7, #573) beside small chart cards keep a drawable body and renderer rejections leave a bounded browser diagnostic (§6.6, #536); committed parameter changes mark their affected cards stale after parent re-evaluation or immediately for leaves, and retain the mark through success settling (§6.6, #542) beside a stale card's border is the warning accent, not #536's gray (§6.6, #544) beside the card's border carries every state and the status chip is never shown: one class vocabulary shared by the runtime and the sheet, an animated loading edge, green success for three seconds, a stale border, red error and abort in both phases (§6.2, §6.6, #536) beside explicit action-control buttons in the filters pane (§6.2/§7, #543) beside a draft-only workspace opens its admitted draft directly, labelled (§7, #537) beside the default heatmap’s pixelated rendering hint is a CSSOM write under the enforced policy (§6.6, #531) beside the colorbar fills are reset by removing the style attribute, so a colorbar draws under the enforced policy and the collector has no exception left (§6.4, §6.6, #525) beside the missing-marker fallback creates a CSP-compliant template marker (§6.6, #526) beside the host marker precedes bundle load and CSP refusals are collected by provenance (§6.6, #456) beside the parameters pane's error row wraps its sentence as prose and its code chip stays inside the panel (§6.2, §7, #507) beside the drawer's Close heads the form and a rejected typed value stays in its field beside its error while the last valid value travels (§6.2, §7, #496/#497) beside the parameters pane's error row speaks the design system's field error and every checkbox or radio option is one row (§6.2, §7, #498/#499) beside the KPI has no label of its own and its card heading titles it (§2.1.2, §6.3, #475, owner ruling) beside the filters drawer follows the board region at 820 px (§7, #492) beside the compact chart card: the chip on the heading line, the message over the body's lower edge (§6.2, §6.6, #501) beside the board presentation's filters panel, chart cards and activity dock (§6.1's `parametersContainer`, §6.2's card wrap and pane mount target, §6.6's border-speaks-the-state, §7's Board tab, #473) beside renderer-aware binding types and nullable transform output (§3.4, #458/#457) beside the board-width breakpoint on the composite host, with a 640 px default (#412) beside a target the refresh's own abort cancelled reports `abort` whichever side of the race wins (§6.6, #435) beside the declarative read-only rule (§5.1, #463), then draft dashboard dependencies (#459), then the Release dialogs post the draft hash they read (§7, #416) beside numeric bound-value assertion feasibility (§3.4, #377) beside the visualizations workspace's tab switches on the shared history helper, the parameter-set decision (§7, #426) beside the pipeline editor runs the shared tab core (§7, #420) beside the Versions tables' created/released relative with the UTC stamp on hover (§7, #422) beside Back/Forward across the dashboards workspace's tab switches (§7, #402) beside the visualizations workspace (§7, #399) beside the dashboards workspace (§5.2's `version`, §7's workspace, #400; #409 closes with it) beside the
+**Status:** v0.106 — a picker of the pinned set may bind the end user's id as `:end_user_id`, so a dashboard whose set reads it demands the relay's header, and an embedded caller's inline parameter errors carry only a code, a fixed sentence and an allowlisted reason (§2.2, §5.2, §5.5, §5.7, #1135), beside v0.105 — a dashboard whose pipelines declare `end_user_id` reads the end user's id from the relay's `DP-End-User-Id` header, refuses it from a signed-in session (every other key kind is refused by kind first), a malformed value and a missing one, and never lets a document bind or override it (§2.2, §5.2, §5.4, §5.5, §5.7, #1124), beside the relay's wire contract lives in the relay document (§6.5, #1120), a KPI card accepts an ISO currency code (§2.1.2, #1126), the dashboard runtime has a served error reference (§5.9, #1127), the client exposes host hooks (§6.1, #1123), and the reference proxy implements the relay rules (§6.5, #1119) beside a chart refuses a draw whose occupied category-band marks run under one CSS pixel, naming the axis and counts, recoverable in a larger frame (§2.1.2, #1117) beside a gauge's bands and target are checked at save (§2.1.2, #1103) beside radar compares series over category spokes with one zero-based scale (#1077) beside sparkline draws one trend on a bare frame with a fitted last value and selected-point card (#1076) beside histogram distributions use nice bins and whole count ticks (#1071) beside combo layers share a category axis with one or two value axes (#1069) beside a count value axis on a linear scale marks whole numbers only (#1102) beside a line or area's number x writes its unit after the axis title and the tooltip's x value, never a tick (#1094) beside treemap draws nested rectangles sized by value (#1078) beside gauge draws one aggregate on a required range with optional tone bands and a target (#1075) beside waterfall draws running changes and a closing total (#1073) beside box draws quartiles and whiskers per category (#1072) beside heatmap draws one shaded cell per pair of categories (#1070) beside pie and donut draw parts of a whole (#1068) beside a scatter draws one point per row over two continuous axes, coloured by series or by value, with an optional bubble size (§2.1.2, §6.3, #1062) beside an embedding host loads the datapipelines-dashboard client, one script `/js/datapipelines.js` and one stylesheet `/css/datapipelines.css` that the application joins from the source files the product's pages load, and the font files allow any origin (§6, §6.4, #1064) beside a bar's shade may be two-sided, `scale: "diverging"` around `mid` with the same distance on both sides and the legend's two numbers (§2.1.2, #1053) beside a bar may be coloured by value (`color` as a `shade`: a seven-step sequential ramp and its legend), and the skeleton defines the `size`, `count` and `level` shapes for types that come later (§2.1.2, #1050) beside a chart that carries a legend switch is a group for assistive technology, its switches buttons that answer a press, and a chart without one stays an image (§6.3, #1010) beside every render warning code the chart engine has carries its own fixed sentence on the page (§6.1, #1008) beside a chart answers the pointer, a legend click and the keyboard through one shared interaction layer (the tooltip card that shows what fits, hover dimming, the crosshair, the legend switch, one tab stop and a focus ring, the cut-text card), and the picture carries its own accessible description (§6.3, §6.4, §6.6, #990) beside the line and area chart families, a continuous position axis, and `fields`, `unit`, `tooltip`, `scale.type: "log"` and `scale.zero` on the shapes (§2.1.2, §6.1, #989) beside §6.6 no longer describes the removed vendored bundles' source patches and no line above the Change Log names a chart library (§2.1, §2.1.2, §6.6, #988) beside the pages draw charts with the product's own chart engine, its files loaded from one list, `init` refuses a `charts` option and the chart tokens are the look contract's, set once in `app.css` (§6.1–§6.4, §6.6, §7, #987) beside the mechanical check judges a chart case from the chart engine's canonical render at 640 × 400, a chart save has two layers and never draws, its write answers no `warnings`, and the retired kind is refused as any unknown kind (§2.1, §2.1.2, §3.4, §6.1, #986) beside the Release dialogs render the shared release plan and a bare `release_pinned_*` is refused 428 (§3.1, §3.2, §7, #876) beside the dashboards and visualizations workspaces gain a Dependencies tab (§7, #876) beside the explicit action buttons are unavailable while the action gate is closed, `aria-disabled` and described by one sentence per refusal (visible for invalid parameters only), through the optional `renderActionAvailability` hook, and an in-flight refresh does not close the gate (§6.2, #548) beside a 2-row chart with both axis titles is held to a 40% plot-area floor, #386's half kept for untitled axes (§6.3, #870) beside `renderData` has one signature, the mounted handle's `(occurrenceRef, rows, bindings)`, and the composite's adapter-level function forwards exactly those three (§6.2, #852) beside the activity dock's toggle reads Expand while the dock is collapsed and Collapse while it is open (§7, #842) beside a refresh and a draft preview send a read-only request, so each source's DQL runs in the per-lease read-only mode where the database enforces it (§5.1, #463) beside the `chart` kind (the chart document v1, its served schema and three save layers) replaces the retired kind, a chart occurrence's configuration carries its encoded fields' `columns`, `init` takes `charts`, and the runtime's mount refusals are tabled (§2.1, §3.4, §5.2, §5.3, §6.1–§6.4, §7, #860) beside the activity dock starts collapsed on short windows until a first gesture, and both docks use one handle class (§7, #800/#801) beside a never-admissible refresh refusal is published with no Retry offer and a fixed sentence naming the configuration key to raise, while a busy refusal keeps its Retry offer (§5.5, #771) beside a board taller than its region scrolls inside it with the activity dock kept in main, and the dock's height is the shared splitter's, remembered across tab switches, Back and reload (§7, #783) beside a refresh needing more distinct executions than the instance can ever admit is refused at once with `details.reason = never_admissible`, and startup refuses or warns on the ceilings that would cause it (§5.5, #762) beside a refresh sent for an older selection may render its result but never clears a later commit's stale mark (§6.6, #550) beside the Board tab flexes its panes into a full-height column so the activity dock stays visible without scrolling main (§7, #612) beside a 1280 px window with the resource browser shown already puts the board region under the filters' 820 px drawer threshold, and a resize of the browser at a fixed viewport crosses it (§7, #573) beside small chart cards keep a drawable body and renderer rejections leave a bounded browser diagnostic (§6.6, #536); committed parameter changes mark their affected cards stale after parent re-evaluation or immediately for leaves, and retain the mark through success settling (§6.6, #542) beside a stale card's border is the warning accent, not #536's gray (§6.6, #544) beside the card's border carries every state and the status chip is never shown: one class vocabulary shared by the runtime and the sheet, an animated loading edge, green success for three seconds, a stale border, red error and abort in both phases (§6.2, §6.6, #536) beside explicit action-control buttons in the filters pane (§6.2/§7, #543) beside a draft-only workspace opens its admitted draft directly, labelled (§7, #537) beside the default heatmap’s pixelated rendering hint is a CSSOM write under the enforced policy (§6.6, #531) beside the colorbar fills are reset by removing the style attribute, so a colorbar draws under the enforced policy and the collector has no exception left (§6.4, §6.6, #525) beside the missing-marker fallback creates a CSP-compliant template marker (§6.6, #526) beside the host marker precedes bundle load and CSP refusals are collected by provenance (§6.6, #456) beside the parameters pane's error row wraps its sentence as prose and its code chip stays inside the panel (§6.2, §7, #507) beside the drawer's Close heads the form and a rejected typed value stays in its field beside its error while the last valid value travels (§6.2, §7, #496/#497) beside the parameters pane's error row speaks the design system's field error and every checkbox or radio option is one row (§6.2, §7, #498/#499) beside the KPI has no label of its own and its card heading titles it (§2.1.2, §6.3, #475, owner ruling) beside the filters drawer follows the board region at 820 px (§7, #492) beside the compact chart card: the chip on the heading line, the message over the body's lower edge (§6.2, §6.6, #501) beside the board presentation's filters panel, chart cards and activity dock (§6.1's `parametersContainer`, §6.2's card wrap and pane mount target, §6.6's border-speaks-the-state, §7's Board tab, #473) beside renderer-aware binding types and nullable transform output (§3.4, #458/#457) beside the board-width breakpoint on the composite host, with a 640 px default (#412) beside a target the refresh's own abort cancelled reports `abort` whichever side of the race wins (§6.6, #435) beside the declarative read-only rule (§5.1, #463), then draft dashboard dependencies (#459), then the Release dialogs post the draft hash they read (§7, #416) beside numeric bound-value assertion feasibility (§3.4, #377) beside the visualizations workspace's tab switches on the shared history helper, the parameter-set decision (§7, #426) beside the pipeline editor runs the shared tab core (§7, #420) beside the Versions tables' created/released relative with the UTC stamp on hover (§7, #422) beside Back/Forward across the dashboards workspace's tab switches (§7, #402) beside the visualizations workspace (§7, #399) beside the dashboards workspace (§5.2's `version`, §7's workspace, #400; #409 closes with it) beside the
 board's small-slot margins and its breakpoint collapse (§6.2, §6.3, #386/#387), 328's release-record judgement (§4.3)
 permissions (§4, lane L1b); the transfer routes and their limits' honest contract (§3.3, lanes L1c/L1c-b/L1c-c: the
 import's atomicity, the RELEASE rules on a landing, the aggregate count ceiling, the wire's per-family arms); the server
@@ -511,7 +511,7 @@ the case runs; a `DECIMAL` is a JSON number on the wire (type-system §3), so wr
 | Field | Rule |
 |---|---|
 | names | The occurrences', groups', actions' and action controls' names and the pinned set's parameter names share ONE namespace (D15): an object name is `[a-z][a-z0-9_]{0,63}`, and no two share a name across kinds (`dashboard.validation.duplicate_name`). Sources are unique among themselves. Every object carries a `type` that matches its list ([Enumerations §34](enums.md)) |
-| `parameter_set` | Optional: at most one pinned set version (D40); a DRAFT is accepted here, the release requires it RELEASED |
+| `parameter_set` | Optional: at most one pinned set version (D40); a DRAFT is accepted here, the release requires it RELEASED. A pinned version whose picker reads the end user's id on an H2 datasource, or cannot be read there, is refused (`dashboard.validation.body_invalid`, `details.reason` `end_user_unsupported`, naming the parameter and the datasource; #1135) |
 | `sources[]` | A pinned live pipeline version (DRAFT or RELEASED during authoring; RELEASED at release/import, `dashboard.validation.source_not_released`) that must pass the read-only rule, child pipelines included (`dashboard.validation.source_not_read_only`, D38). `parameters` binds each pipeline parameter EITHER to a set parameter (`{"parameter": …}`) OR to a literal (`{"value": …}` — a scalar or a list of scalars); every REQUIRED pipeline parameter is bound, here or by an outgoing override (`dashboard.validation.parameter_unbound`). The reserved name `end_user_id` is never bound here: the runtime supplies it (§5.5, #1124), so a binding is refused (`dashboard.validation.body_invalid`, `details.reason` `end_user_bound`) and a required `end_user_id` is never reported unbound |
 | `visualizations[]` | An occurrence of a pinned visualization version (a DRAFT is accepted here); `inputs` maps EVERY input of that visualization to a source (`dashboard.validation.input_unbound`), whose caller output columns must supply each input column by name and type (`dashboard.validation.input_contract_mismatch`, naming the column). `timeout_seconds` is 1–900 |
 | `groups[]` | Containers for composition and action scope, never a name or evaluation scope (D47). A member is an occurrence, a group, an action control or a set parameter; nothing belongs to two groups and no group contains itself |
@@ -531,7 +531,33 @@ the dashboard. An import, and the restore of a DISCARDED version, judge a docume
 #1124 that binds or overrides `end_user_id` is refused with the same two reasons (the restore names the dashboard and
 the version) and nothing lands.
 `dashboards_validate` and the REST validate route answer `reads_end_user: true` when a source's pinned release
-declares `end_user_id` ([REST §23.2](rest-api.md)).
+declares `end_user_id`, or (#1135) a picker of the pinned set binds `:end_user_id` in its query
+([REST §23.2](rest-api.md)). When the set's queries cannot be read — a pin or an import that does not resolve, a
+template that names the key in an expression — and no release declares the name, the answer is unknown and the member
+is omitted.
+
+**H2 does not receive the end user's id (#1135).** A picker whose query reads the end user's id is unsupported on
+every H2 datasource. H2 writes its own driver trace, outside the application's logging, and that trace can quote a
+bound value; whether it traces depends on how the database was opened, so no H2 form (memory, file, bare path or
+network) receives the id, and no URL setting or operator switch enables it. The rule is read per template-backed
+source, over that source's exact pinned closure and its own datasource: one PostgreSQL reader does not make an ordinary
+H2 sibling unsupported, and a constants or unsourced control needs no check. A source on H2 whose query cannot be read
+is refused too, with its own reason, because it cannot be shown not to read the id.
+
+- Creating or updating the set (REST and MCP) refuses such a picker before any trial query:
+  `parameter.validation.end_user_unsupported` at `parameters[i].source.datasource`, `details.reason` `reads_end_user` or
+  `undecided`, with the sentence "This picker reads the end user's id. H2 does not support that. Use a supported
+  datasource for this picker." The same refusal stops the set's release, the restore of a discarded version, the REST
+  import (before any bundled template is written) and a promotion's receive; nothing is written.
+- The dashboard's validate reports a pinned set version that holds such a picker (above), and its `reads_end_user`
+  fact keeps its own meaning: a reader is still a reader.
+- A version stored before this build still serves its other pickers. The affected picker fails its own field with
+  `pipeline.node.query_execution_failed` and no options, without running its statement, and the dashboard's refresh
+  is refused (`dashboard.validation.body_invalid`, `selections_invalid`). The database layer refuses any H2
+  statement that carries the id as a last line of defence ([Observability §3.4](observability.md)).
+
+Move the picker to a supported datasource in a new set version and re-pin the dashboard. §5.7's inventory lists the
+stored versions this affects.
 
 ### 2.3 Bounds
 
@@ -891,6 +917,14 @@ from the default released runtime read; its explicitly selected draft remains av
 The parameters and refresh routes read one more request header, `DP-End-User-Id` — the end user's id, sent only by a
 host's relay holding a `dashboard` key (§5.5, #1124). The configuration and abort routes ignore it.
 
+Through a `dashboard` key, a parameters answer's inline errors (each parameter's `state.errors`) are projected before
+they are written (#1135, relay design record §4.6): each keeps its `code`, a fixed sentence for its `message` chosen by
+the code, and `details.reason` only when the word is on a closed list (`no_options`, `no_default`, `no_row`, `min`,
+`max`, `min_length`, `max_length`, `pattern`, `precision`, `scale`, `columns`, `timeout`). A driver's text, a
+datasource's name and a bound value never cross. A signed-in page receives the engine's error as it is; the set's own
+members read the cause on the set's own evaluate and its history. The served table is `dashboards-errors`'s inline-errors
+section.
+
 ### 5.3 The configuration
 
 `configuration_id` is `sha256(dashboard id | version | body_hash | every pinned dependency's kind, name, version and
@@ -948,6 +982,20 @@ evaluated — an invalid selection is a 400 before anything is held; then the pl
   ignores a well-formed header from a `dashboard` key. The plan gives the id, unchanged, to every source whose release
   declares the name, AFTER its bindings and outgoing overrides; a source whose release does not declare it never
   receives the name. No refusal, log line or stream frame carries the value.
+- **A picker that depends on the person (#1135).** A dashboard also reads the end user when a picker of its pinned set
+  binds `:end_user_id` in its query — read over every template-backed picker's pinned template and its declared imports,
+  every branch of every conditional included, never by rendering one path. Both evaluations of the set — the parameters
+  route and a refresh's — bind the decided id as `:end_user_id`, and only as a bind: it is never in the template's render
+  context, so a template cannot interpolate it or branch on it (both refused at the set's save). A selection named
+  `end_user_id` is `400 parameter.evaluate.unknown_parameter` before any picker runs. A set whose queries cannot be read
+  (`undecided`: a pin or an import that does not resolve, a template that names the key in an expression, or a stored
+  version that still carries a parameter of the reserved name) demands the header as a reader does, then is
+  `409 parameter.evaluate.end_user_required` (`details.reason` `undecided`) before any picker or source starts. A set
+  that reads the end user is evaluated through a dashboard only: the set's own evaluate, its observed evaluation and MCP
+  `parameter_sets_evaluate` refuse it `409` (`reads_end_user`).
+  On an H2 datasource such a picker is unsupported (§2.2): a stored one fails its own field
+  (`pipeline.node.query_execution_failed`, no options, its statement never run) while its siblings keep their options,
+  and a refresh is refused (`dashboard.validation.body_invalid`, `selections_invalid`) before any source starts.
 - **Sharing.** Two sources whose pinned release AND resolved parameters — after the outgoing overrides — are identical are
   ONE execution, fed to every consumer. Sharing is within one refresh; nothing is ever aliased across refreshes.
 - **Admission (D53).** A refresh reserves one instance slot per distinct execution, all or none, plus one of the
@@ -1030,6 +1078,379 @@ The platform puts the id in no other event, no failure and no log line, and noth
 stream or sends to a browser carries it; only a result column the pipeline itself selects does, and that is the
 author's (below). Two end users' refreshes of one dashboard share nothing: an execution is shared only within one
 refresh (§5.5). Send an id, never a name or an email address.
+
+**A set's pickers and the end user's id (#1135).** An evaluation's record (the set's history) stores ids, names,
+codes, counts and reason words, never a value or a bind, so the end user's id is not in it. Two evaluations share
+nothing: each binds its own id into its own selectors.
+
+**Operator inventory and rollback (#1135).** From this build, the name `end_user_id` is reserved in a parameter set,
+and a set whose pickers bind it is evaluated only through a dashboard. Before the first dashboard depends on the end
+user, the operator runs the inventory below on an authorized snapshot of the metadata database (a restored backup or a
+read replica the operator is cleared to read). It is read-only: one `READ ONLY` transaction under a statement timeout,
+ended by `ROLLBACK`, with no temporary table and no function. It reads every stored set version, current or not,
+released, draft or discarded, and walks each picker's exact pin (`source.template`, resolved by name in the set's own
+workspace at the pinned version) through every import of every template version it reaches.
+
+It is conservative: it clears a path only on positive proof that nothing on it can read the end user's id. A picker's
+pin, and every import below it, is cleared only when that template version exists in the set's own workspace, is an
+eligible SQL template (a SQL library below the picker's own template), lists its imports as a well-formed list with
+one alias per name, and has a body that is plain text which cannot form the bind: no template syntax, no mention of
+`end_user_id`, and nothing but ordinary characters and complete `'...'` literals (no double-quoted or back-quoted
+text, no comment, no backslash, no dollar or square-bracket form and no Oracle `q'...'` literal, which a dialect reads
+as something else; the product reads every version of a picker's closure in the picker's own dialect, so these forms
+are refused whatever dialect a library names). A body with
+template syntax can assemble `:end_user_id` from pieces no text search finds, and a body with an open quote or a
+comment can hide where a literal ends, so neither is ever cleared. A control is read only in the shapes the product
+stores: no source, constants, or one exact template pin on a named datasource. Anything it cannot inspect or prove
+(another shape, a missing, ineligible or malformed pin or import, a cycle, including an import that leads back to the
+picker's own template) is a finding, reported at the edge where the walk stopped. The walk checks the product's own
+limits before it expands a level: at most ten levels below the picker's template, and at most 10 000 template versions
+reached from one picker. Past either, it stops and reports.
+
+Run it with `psql`, failing fast, and save its output and its exit status:
+
+```
+psql -X -A -F '|' -v ON_ERROR_STOP=1 -f picker-inventory.sql "<snapshot connection>" > inventory.out; echo $? > inventory.status
+```
+
+Read the result with the verdict below, never by eye. It takes the exit status and the saved output and prints one
+word:
+
+- **`CLEAR`** (exit 0): `psql` exited with status 0, the output ends with the report's row count and `ROLLBACK`, the
+  report's last row has the kind `inventory_complete`, and that row counts zero findings, as many as the rows before
+  it. Nothing stands in the way.
+- **`REVIEW`** (exit 1): the run completed and reported findings. Each finding needs the owner's disposition (below)
+  before activation. A completed run with findings never clears activation by itself.
+- **`FAILED`** (exit 2): anything else. A non-zero exit, a timeout (`canceling statement due to statement timeout`),
+  an empty or partial output, a completion row that is not the last row, or one whose count disagrees with the rows
+  above it is a failed run. It clears nothing; fix the cause and run the inventory again.
+
+```sh
+# #1135 inventory verdict: sh inventory-verdict.sh "$(cat inventory.status)" inventory.out
+[ "$1" = 0 ] && [ -s "$2" ] || { echo FAILED; exit 2; }
+awk -F'|' '
+  $0 == "workspace|set_name|version|status|is_current|field|pin_path|kind" { next }
+  /^\([0-9]+ rows?\)$/ { footer = substr($0, 2) + 0 }
+  /\|/ { rows++; if ($NF == "inventory_complete") { at = rows; summary = $6 } }
+  { final = $0 }
+  END {
+    claimed = -1
+    if (match(summary, /[0-9]+ findings$/)) claimed = substr(summary, RSTART) + 0
+    if (at == 0 || at != rows || footer != rows || final != "ROLLBACK" || claimed != rows - 1) { print "FAILED"; exit 2 }
+    if (claimed == 0) { print "CLEAR"; exit 0 }
+    print "REVIEW"; exit 1
+  }' "$2"
+```
+
+The inventory itself:
+```sql
+-- #1135 picker inventory: read-only, bounded and conservative; run on an authorized metadata snapshot with
+--   psql -X -A -F '|' -v ON_ERROR_STOP=1 -f picker-inventory.sql "<snapshot connection>"
+BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY;
+SET LOCAL statement_timeout = '60s';
+-- The text tests below read a backslash as an ordinary character; pin that reading for this transaction.
+SET LOCAL standard_conforming_strings = on;
+-- The walk joins each level's versions to their imports; the planner's fixed guess for an array's size would choose
+-- nested loops that grow with the square of a wide import graph. Hash joins keep a wide graph linear.
+SET LOCAL enable_nestloop = off;
+WITH RECURSIVE versions AS (
+  SELECT s.workspace_id, s.name AS set_name, v.version, v.status,
+         COALESCE(v.version = s.current_version, FALSE) AS is_current, v.body_json
+    FROM parameter_set_versions v
+    JOIN parameter_sets s ON s.id = v.parameter_set_id
+), controls AS (
+  SELECT x.workspace_id, x.set_name, x.version, x.status, x.is_current, c.ordinality - 1 AS idx, c.value AS control
+    FROM versions x
+   CROSS JOIN LATERAL jsonb_array_elements(
+           CASE WHEN jsonb_typeof(x.body_json->'parameters') = 'array' THEN x.body_json->'parameters' ELSE '[]' END
+         ) WITH ORDINALITY AS c(value, ordinality)
+), shaped AS (
+  -- A control is read only in the shapes the product stores: no source, constants, or one exact template pin on a
+  -- named datasource. Anything else (a datasource without a pin, a pin without a datasource, both or neither of
+  -- constants and a pin, an unknown key, a version that is not a whole number) is a finding, never skipped.
+  SELECT c.*,
+         CASE
+           WHEN jsonb_typeof(c.control) IS DISTINCT FROM 'object'
+             OR jsonb_typeof(c.control->'name') IS DISTINCT FROM 'string' THEN 'malformed_control'
+           WHEN COALESCE(jsonb_typeof(c.control->'source'), 'null') = 'null' THEN 'unsourced'
+           WHEN jsonb_typeof(c.control->'source') <> 'object' THEN 'malformed_source'
+           WHEN EXISTS (SELECT 1 FROM jsonb_object_keys(c.control->'source') AS k(key)
+                         WHERE k.key NOT IN ('constants', 'template', 'datasource')) THEN 'malformed_source'
+           WHEN jsonb_typeof(c.control->'source'->'constants') = 'array'
+            AND COALESCE(jsonb_typeof(c.control->'source'->'template'), 'null') = 'null'
+            AND COALESCE(jsonb_typeof(c.control->'source'->'datasource'), 'null') = 'null' THEN 'constants'
+           WHEN COALESCE(jsonb_typeof(c.control->'source'->'constants'), 'null') = 'null'
+            AND jsonb_typeof(c.control->'source'->'template') = 'object'
+            AND jsonb_typeof(c.control->'source'->'template'->'id') = 'string'
+            AND c.control->'source'->'template'->>'id' <> ''
+            AND jsonb_typeof(c.control->'source'->'template'->'version') = 'number'
+            AND c.control->'source'->'template'->>'version' ~ '^[1-9][0-9]{0,8}$'
+            AND jsonb_typeof(c.control->'source'->'datasource') = 'string'
+            AND c.control->'source'->>'datasource' <> '' THEN 'template'
+           ELSE 'malformed_source'
+         END AS shape
+    FROM controls c
+), pickers AS (
+  SELECT s.workspace_id, s.set_name, s.version, s.status, s.is_current, s.idx,
+         concat(s.control->'source'->'template'->>'id', '@', s.control->'source'->'template'->>'version') AS root,
+         s.control->'source'->>'datasource' AS datasource
+    FROM shaped s
+   WHERE s.shape = 'template'
+), stored AS (
+  -- Every stored template version, keyed as a pin names it inside its own workspace: name@version.
+  SELECT t.workspace_id, concat(t.name, '@', tv.version) AS node, tv.body, tv.is_library, tv.type, tv.dialect,
+         tv.imports_json
+    FROM templates t
+    JOIN template_versions tv ON tv.template_id = t.id
+), entries AS (
+  SELECT st.workspace_id, st.node AS parent, i.ordinality - 1 AS position, i.value AS entry,
+         COALESCE(jsonb_typeof(i.value) = 'object'
+           AND jsonb_typeof(i.value->'id') = 'string' AND i.value->>'id' <> ''
+           AND jsonb_typeof(i.value->'version') = 'number' AND i.value->>'version' ~ '^[1-9][0-9]{0,8}$'
+           AND jsonb_typeof(i.value->'alias') = 'string' AND i.value->>'alias' ~ '^[a-zA-Z_][a-zA-Z0-9_]*$',
+           FALSE) AS well_formed
+    FROM stored st
+   CROSS JOIN LATERAL jsonb_array_elements(
+           CASE WHEN jsonb_typeof(st.imports_json) = 'array' THEN st.imports_json ELSE '[]' END
+         ) WITH ORDINALITY AS i(value, ordinality)
+), edges AS (
+  -- An import is followed only when it is well formed and its alias is the only one of that name in its list.
+  SELECT e.workspace_id, e.parent, e.position, concat(e.entry->>'id', '@', e.entry->>'version') AS child,
+         e.well_formed AND count(*) OVER (PARTITION BY e.workspace_id, e.parent, e.entry->>'alias') = 1 AS valid
+    FROM entries e
+), roots AS (
+  SELECT DISTINCT workspace_id, root FROM pickers
+), walk AS (
+  -- One row per root and depth: the distinct template versions reached at that depth (each library once per depth,
+  -- as the product expands it) and the running count of versions reached below the root. A depth past ten, or a
+  -- count past 10 000, stops that root's walk BEFORE the next level is expanded; the report names where it stopped.
+  SELECT r.workspace_id, r.root, 0 AS depth, ARRAY[r.root] AS frontier, 0 AS reached
+    FROM roots r
+  UNION ALL
+  SELECT w.workspace_id, w.root, w.depth + 1, n.frontier, w.reached + cardinality(n.frontier)
+    FROM walk w
+   CROSS JOIN LATERAL (
+           SELECT ARRAY(
+                    SELECT DISTINCT e.child
+                      FROM unnest(w.frontier) AS f(node)
+                      JOIN stored st ON st.workspace_id = w.workspace_id AND st.node = f.node
+                      JOIN edges e ON e.workspace_id = w.workspace_id AND e.parent = f.node AND e.valid
+                     WHERE st.type = 'sql' AND (w.depth = 0 OR st.is_library)
+                     ORDER BY 1
+                  ) AS frontier
+         ) n
+   WHERE w.depth <= 10 AND w.reached <= 10000 AND cardinality(n.frontier) > 0
+), steps AS (
+  SELECT w.workspace_id, w.root, w.depth + 1 AS depth, f.node AS parent, e.child
+    FROM walk w
+   CROSS JOIN LATERAL unnest(w.frontier) AS f(node)
+    JOIN stored st ON st.workspace_id = w.workspace_id AND st.node = f.node
+    JOIN edges e ON e.workspace_id = w.workspace_id AND e.parent = f.node AND e.valid
+   WHERE st.type = 'sql' AND (w.depth = 0 OR st.is_library) AND w.depth <= 10 AND w.reached <= 10000
+), reentry AS (
+  -- An import back to the picker's own template, directly or through libraries: the product's path starts at that
+  -- template, so this is a cycle, and an import of a template that is not a library is ineligible besides. The walk
+  -- does not expand a non-library past depth 0 and `reached` keeps only the first depth, so neither sees this edge.
+  SELECT DISTINCT ON (s.workspace_id, s.root) s.workspace_id, s.root, s.depth
+    FROM steps s
+   WHERE s.child = s.root
+   ORDER BY s.workspace_id, s.root, s.depth
+), reached AS (
+  -- Each version a root reaches within the limits, once, at the first depth it is reached.
+  SELECT DISTINCT ON (w.workspace_id, w.root, f.node) w.workspace_id, w.root, w.depth, f.node
+    FROM walk w
+   CROSS JOIN LATERAL unnest(w.frontier) AS f(node)
+   WHERE w.depth <= 10
+   ORDER BY w.workspace_id, w.root, f.node, w.depth
+), classified AS (
+  -- A version is cleared only as plain text that cannot form the bind: no template syntax, no mention of the name,
+  -- and only characters and complete '...' literals outside every quote, comment and escape form any dialect reads.
+  -- An Oracle q'...' literal (q or Q after the start or a character that is not a letter, digit or underscore) ends
+  -- at its own delimiter, not at the next quote; the product reads every version of a closure in the picker's
+  -- dialect, so it is never cleared, whatever dialect the version itself names.
+  SELECT r.workspace_id, r.root, r.depth, r.node, k.kind, '' AS suffix
+    FROM reached r
+    LEFT JOIN stored st ON st.workspace_id = r.workspace_id AND st.node = r.node
+   CROSS JOIN LATERAL (SELECT st.node IS NOT NULL
+                          AND (st.type IS DISTINCT FROM 'sql' OR st.dialect IS NULL OR (r.depth > 0 AND NOT st.is_library))
+                          AS ineligible,
+                          st.body ~ '<#|</#|<@|</@|\$\{|#\{|\[#|\[/#|\[@|\[/@|\[=' AS templated) AS x
+   CROSS JOIN LATERAL (VALUES
+           ('unresolved_pin', st.node IS NULL),
+           ('ineligible_dependency', x.ineligible),
+           ('malformed_dependency', st.node IS NOT NULL AND jsonb_typeof(st.imports_json) IS DISTINCT FROM 'array'),
+           ('names_end_user', NOT x.ineligible AND strpos(st.body, 'end_user_id') > 0),
+           ('dynamic_template', NOT x.ineligible AND strpos(st.body, 'end_user_id') = 0 AND x.templated),
+           ('unproven_text', NOT x.ineligible AND strpos(st.body, 'end_user_id') = 0 AND NOT x.templated
+              AND (st.body !~ '^([^''"`\\$#\[\]/-]|''[^''\\]*''|-(?!-)|/(?!\*))*$'
+                   OR st.body ~ '(^|[^A-Za-z0-9_])[qQ]'''))
+         ) AS k(kind, applies)
+   WHERE k.applies
+  UNION ALL
+  SELECT r.workspace_id, r.root, r.depth, r.node, 'malformed_dependency', concat(' > imports[', e.position, ']')
+    FROM reached r
+    JOIN edges e ON e.workspace_id = r.workspace_id AND e.parent = r.node AND NOT e.valid
+), limits AS (
+  SELECT DISTINCT ON (w.workspace_id, w.root) w.workspace_id, w.root, w.depth,
+         concat(' (stopped at depth ', w.depth, ' after ', w.reached, ' template versions)') AS suffix
+    FROM walk w
+   WHERE w.depth <= 10 AND w.reached > 10000
+   ORDER BY w.workspace_id, w.root, w.depth
+), deep AS (
+  SELECT w.workspace_id, w.root, w.depth, (SELECT min(f.node) FROM unnest(w.frontier) AS f(node)) AS node
+    FROM walk w
+   WHERE w.depth = 11
+), targets AS (
+  SELECT workspace_id, root, depth, node, kind, suffix FROM classified
+  UNION ALL
+  SELECT workspace_id, root, depth, node, 'deep', '' FROM deep
+  UNION ALL
+  SELECT workspace_id, root, depth, root, 'cycle', '' FROM reentry
+  UNION ALL
+  SELECT r.workspace_id, r.root, r.depth, r.root, 'ineligible_dependency', ''
+    FROM reentry r
+    JOIN stored st ON st.workspace_id = r.workspace_id AND st.node = r.root
+   WHERE NOT st.is_library
+), chain AS (
+  -- The path to each finding: from the version up to the root, through the least-named parent at each depth.
+  SELECT t.workspace_id, t.root, t.kind, t.suffix, t.node AS head, t.depth, ARRAY[t.node] AS path
+    FROM targets t
+  UNION ALL
+  SELECT c.workspace_id, c.root, c.kind, c.suffix, p.parent, c.depth - 1, p.parent || c.path
+    FROM chain c
+   CROSS JOIN LATERAL (
+           SELECT min(s.parent) AS parent
+             FROM steps s
+            WHERE s.workspace_id = c.workspace_id AND s.root = c.root AND s.depth = c.depth AND s.child = c.head
+         ) p
+   WHERE c.depth > 0 AND p.parent IS NOT NULL
+), located AS (
+  SELECT c.workspace_id, c.root, c.kind, c.path, c.suffix,
+         (SELECT min(j) FROM generate_subscripts(c.path, 1) AS j WHERE c.path[j] = ANY (c.path[1:j - 1])) AS repeat
+    FROM chain c
+   WHERE c.depth = 0
+), root_findings AS (
+  -- UNION, not UNION ALL: a library picker template that imports itself is reported once as a cycle, whether the
+  -- re-entry or the depth limit found it first.
+  SELECT workspace_id, root, kind, array_to_string(path, ' > ') || suffix AS pin_path
+    FROM located
+   WHERE kind <> 'deep'
+  UNION
+  SELECT workspace_id, root, CASE WHEN repeat IS NULL THEN 'cutoff' ELSE 'cycle' END,
+         array_to_string(CASE WHEN repeat IS NULL THEN path ELSE path[1:repeat] END, ' > ')
+    FROM located
+   WHERE kind = 'deep'
+  UNION ALL
+  SELECT workspace_id, root, 'cutoff', root || suffix FROM limits
+), picker_findings AS (
+  SELECT p.workspace_id, p.set_name, p.version, p.status, p.is_current, p.idx, p.datasource, f.pin_path, f.kind
+    FROM pickers p
+    JOIN root_findings f ON f.workspace_id = p.workspace_id AND f.root = p.root
+), findings AS (
+  SELECT workspace_id, set_name, version, status, is_current, 'parameters' AS field, '' AS pin_path,
+         'malformed_set' AS kind
+    FROM versions
+   WHERE jsonb_typeof(body_json->'parameters') IS DISTINCT FROM 'array'
+  UNION ALL
+  SELECT workspace_id, set_name, version, status, is_current, concat('parameters[', idx, ']'), '', shape
+    FROM shaped
+   WHERE shape IN ('malformed_control', 'malformed_source')
+  UNION ALL
+  SELECT workspace_id, set_name, version, status, is_current, concat('parameters[', idx, '].name'), '', 'reserved_control'
+    FROM shaped
+   WHERE shape <> 'malformed_control' AND control->>'name' = 'end_user_id'
+  UNION ALL
+  SELECT workspace_id, set_name, version, status, is_current, concat('parameters[', idx, '].source.template'), pin_path,
+         kind
+    FROM picker_findings
+  UNION ALL
+  SELECT DISTINCT p.workspace_id, p.set_name, p.version, p.status, p.is_current,
+         concat('parameters[', p.idx, '].source.datasource'), p.datasource, 'h2_datasource'
+    FROM picker_findings p
+    JOIN datasources d ON d.name = p.datasource
+   WHERE d.dialect = 'H2' OR d.jdbc_url ~* '^\s*jdbc:h2:'
+)
+SELECT workspace, set_name, version, status, is_current, field, pin_path, kind
+  FROM (
+    SELECT COALESCE(ws.name, f.workspace_id::text) AS workspace, f.set_name, f.version, f.status, f.is_current, f.field, f.pin_path, f.kind, 0 AS part
+      FROM findings f
+      LEFT JOIN workspaces ws ON ws.id = f.workspace_id
+    UNION ALL
+    SELECT '', '', NULL, '', NULL,
+           concat((SELECT count(*) FROM versions), ' set versions, ', (SELECT count(*) FROM controls), ' controls, ',
+                  (SELECT count(*) FROM pickers), ' template pins, ',
+                  (SELECT count(*) FROM reached), ' template versions reached, ',
+                  (SELECT count(*) FROM findings), ' findings'),
+           '', 'inventory_complete', 1
+  ) report
+ ORDER BY part, workspace COLLATE "C", set_name COLLATE "C", version, field COLLATE "C", pin_path COLLATE "C", kind;
+ROLLBACK;
+```
+
+Each row before the last is one finding: the workspace, the set's name, the version (with its status and whether it
+is the set's current version), the field (`parameters[i].name`, `parameters[i]` for a control it could not read,
+`parameters[i].source.template` for the picker whose pin it walked, `parameters[i].source.datasource` for that
+picker's datasource, or `parameters` for the version itself) and, for a pin, the path from the picker's template to
+the version that holds the finding (`acme/lib/picker.sql@3 > acme/lib/where.sql@1`; `> imports[k]` names an import
+entry it could not follow). Every row names one exact set version. The kinds:
+
+- **`reserved_control`**: the version has a control named `end_user_id`. It is not lost and its rows are not changed,
+  but it cannot be released or restored (`parameter.validation.name_reserved`, nothing written), a selection of that
+  name is refused, and a dashboard that pins it is the `undecided` 409. Before activation, rename the control in a new
+  version and re-pin every dashboard that uses it; a noncurrent version with no pinning dashboard needs nothing.
+- **`names_end_user`**: a template version on the pin path mentions `end_user_id`. The text match is deliberately
+  wider than the product's rule (a comment or a string literal counts), so treat it as a candidate: open that template
+  version. A query that binds `:end_user_id` makes the set one that reads the end user (§5.5). Confirm with its owner
+  that its pickers should show each person their own options before a dashboard pins it. One that names it in an
+  expression or an interpolation is refused from this build and is rewritten to bind it. On an H2 datasource, see
+  `h2_datasource`.
+- **`dynamic_template`**: a template version on the pin path holds template syntax and does not name `end_user_id`
+  as text. It may still bind it (`<#assign a = ":end_"><#assign b = "user_id">${a}${b}`), so the inventory does not
+  clear it. A dashboard's validate does not clear it either: it reads the set version the dashboard pins today, and a
+  `reads_end_user` of `false` there says nothing about another version of the same set. Open the exact template
+  versions the row's path names and decide with their owner, or leave the set version unpinned by any dashboard.
+- **`unproven_text`**: a template version on the pin path is plain text that does not name `end_user_id`, but is not
+  complete ordinary text: an unclosed quote, double-quoted or back-quoted text, a comment, a backslash, a dollar
+  or square-bracket form, or an Oracle `q'...'` literal (`q` or `Q` then a quote, after the start or a character that is
+  not a letter, digit or underscore), whose end is its own delimiter, not the next quote. Such text can end or hide a
+  literal in a way no text search follows. Open the version and confirm by reading it.
+- **`unresolved_pin`**: the pin (or an import on its path) names a template or version that does not exist in the
+  set's workspace (a pin to another workspace's template included). The inventory cannot clear what it cannot read,
+  and the product cannot either: such a set is `undecided` and refused before any selector runs. Repair the pin in a
+  new version, or leave the version unpinned by any dashboard, before activation.
+- **`ineligible_dependency`**: the pin names a template version that is not a SQL template, or an import names one
+  that is not a SQL library (an import back to the picker's own template, when that template is not a library,
+  included; it is also a `cycle`). The product refuses to read such a closure; repair the pin in a new version.
+- **`malformed_dependency`** / **`malformed_set`**: an import without a template name, a whole-number version or an
+  alias, an alias that is not a name, an alias used twice in one list, an `imports` value that is not a list, or a set
+  version whose `parameters` is not a list. Nothing past it was read; repair it in a new version.
+- **`malformed_control`** / **`malformed_source`**: a control that is not an object with a name, or a source that is
+  not one of the shapes the product stores: a datasource without a pin, a pin without a datasource, constants
+  together with a pin, an unknown key, or a version that is not a whole number written as a number. Nothing of that
+  control was read; repair it in a new version.
+- **`cycle`**: an import that leads back to a template version already on its path, the picker's own template
+  included (`acme/picker.sql@1 > acme/lib/a.sql@1 > acme/picker.sql@1`); the path ends at the first repeated
+  version. The walk stops there; the product refuses a cyclic closure as `undecided`. Break the cycle in a
+  new library version and re-pin.
+- **`cutoff`**: an import chain deeper than ten levels below the picker's template (the path runs to the version at
+  depth eleven), or a picker whose walk reached more than 10 000 template versions (the row says at which depth it
+  stopped and how many it had reached). These are the product's own limits, past which it answers `undecided`.
+  Nothing beyond was read.
+- **`h2_datasource`**: an extra row for a picker that has any finding above and whose datasource is H2, by its dialect
+  or by a `jdbc:h2:` URL. From this build a picker that reads the end user's id is unsupported on H2 (§2.2): the
+  product refuses to save, release, restore or import it (`parameter.validation.end_user_unsupported`), the runtime
+  fails that picker's field without running its statement, and no operator setting or disposition enables it. For a
+  dashboard that still pins such a set version, move the picker to a supported datasource in a new version and re-pin
+  the dashboard, or take the dashboard out of service. A noncurrent version that no dashboard pins needs nothing.
+
+The inventory clears a deployment only when its verdict is `CLEAR`, or when every finding of a `REVIEW` has the
+owner's disposition. A disposition covers the exact set version its row names: a working version that validates clean
+does not dispose of the historical version it replaced. Rolling the build back needs
+no data step (there is no schema change); a set saved on this build whose picker binds `:end_user_id` then has no
+value for that bind on the older build, and the older runtime refuses the picker's statement
+(`pipeline.node.sql_parameter_missing`) rather than binding nothing. The rollback has one prerequisite, from
+[the relay document §3.10](dashboard-relay.md#310-the-end-users-id): take every dashboard that reads the end user out
+of service (unbind its folder from the key, or discard its release) before rolling the server back.
 
 **A failed run that received the id (#1124).** An execution that received the end user's id, and every execution it
 starts, reports a failure in the bounded form: the member reading it sees the error's code, and no database or engine
@@ -1726,6 +2147,7 @@ change (#426). The templates workspace adopts the helper after #398's rework lan
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-06 | v0.106 | 1135 (#1135, a picker that depends on the person) | **§2.2:** validate's `reads_end_user` also counts the pinned set's pickers (a query that binds `:end_user_id`), and is omitted when that cannot be decided. **§5.2:** a `dashboard` key's parameters answer projects each inline error to its code, a fixed sentence and an allowlisted `reason`. **§5.5:** both evaluations bind the decided id as `:end_user_id` (never the render context); a selection of that name is refused `unknown_parameter`; an undecided set demands the header, then is `409 parameter.evaluate.end_user_required` (`undecided`); the set's own surfaces refuse a set that reads the end user (`reads_end_user`). **§5.7:** an evaluation's record carries no value; the operator's inventory, an executable read-only procedure over every stored set version and each picker's exact pins through transitive imports, conservative (it clears only plain-text bodies it read completely; `reserved_control`, `names_end_user`, `dynamic_template`, `unresolved_pin`, `ineligible_dependency`, `malformed_dependency`, `malformed_set`, `cycle` and `cutoff`, each with object, version, field and pin path, reported before the edge is pruned), its fail-fast `psql` invocation and the exit-status and `inventory_complete` checks before any row is read, its interpretation, the findings to clear before activation, and the rollback with the relay document §3.10's prerequisite. |
 | 2026-12-04 | v0.105 | 1124 (#1124, the end user's id) | **§2.2:** a source binding or an outgoing override of the reserved `end_user_id` is refused (`body_invalid`, `end_user_bound` / `end_user_overridden`), a required `end_user_id` is never unbound, an import and a discarded version's restore judge by the same rules, and validate answers `reads_end_user`. **§2.3:** the id's bound lives at the runtime. **§5.2, §5.4, §5.5:** the parameters and refresh routes judge `DP-End-User-Id` after the dashboard resolves — `403 dashboard.end_user.refused` (`caller_may_not_send`) from a signed-in session (an `mcp`, `endpoint` or `server` key is refused by its kind first, `403 endpoint.key_kind_refused`), `400` `repeated`/`empty`/`too_long`/`bad_character`, `400 dashboard.end_user.missing` when the dashboard reads the end user and none came — and the plan gives the id to every source whose release declares it, after bindings and overrides. **§5.7:** the refresh record gains nothing; the id is stored with each execution's parameters, including its own `execution_started` event's parameter list (kept and replayed with its event history), readable by the members who may read that execution and by nobody else, and in no other event, failure or log line; a member may run such a pipeline with any value (not hidden from members). |
 | 2026-11-30 | v0.104 | 1120 (#1120, the relay document) — renumbered at the spec sync after #1126's v0.103 | **§6.5:** the relay's wire contract moves to the new relay document `dashboard-relay.md` (one paragraph and a link); the section keeps the two credential modes as the client sees them, fixture mode and one key one budget (shortened); the reference relay's bullet keeps its settings and points to that document's section 13, which now lists its tests and why the list of refreshes is not relayed. **§6, §6.1, §6.4, the Status line and the v0.83 and v0.102 rows:** the browser library is named the datapipelines-dashboard client (the runtime's quoted sentence "charts are drawn by the datapipelines client library" is unchanged). **§5.8:** the sentence on the `dashboard` key points to the relay document for the wire contract and keeps §6.5 for the two credential modes. **§5.9:** the client's name across a line break. No route, tool or permission row. |
 | 2026-11-29 | v0.103 | 1126 (#1126, the KPI card's currency) | **§2.1.2:** a KPI's `format` gains `currency(XXX)` — three capital letters, an ISO 4217 code the server knows, the chart's form — refused at save at `format` when the code is unknown, naming the code; the bare `currency` stays valid and keeps meaning `currency(USD)` for older documents. **§6.3:** the KPI card reads the code from the format and passes `{ style: "currency", currency }` to the formatter hook, with the bare word's US-dollar meaning in one named constant. No route, tool or permission row. |

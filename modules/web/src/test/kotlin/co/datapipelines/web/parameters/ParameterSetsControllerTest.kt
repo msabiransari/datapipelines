@@ -17,6 +17,7 @@ import co.datapipelines.parameters.ParameterSetVersionDetail
 import co.datapipelines.parameters.ParametersConfig
 import co.datapipelines.parameters.PointerMove
 import co.datapipelines.parameters.Purged
+import co.datapipelines.parameters.SetEndUser
 import co.datapipelines.parameters.Switched
 import co.datapipelines.parameters.VersionMoved
 import co.datapipelines.pipeline.PipelineVersionStatus
@@ -26,7 +27,9 @@ import co.datapipelines.typesystem.DatapipelinesException
 import co.datapipelines.web.api.ApiErrorCatalog
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.matchers.shouldBe
+import io.mockk.Runs
 import io.mockk.every
+import io.mockk.just
 import io.mockk.mockk
 import io.mockk.slot
 import io.mockk.verify
@@ -48,7 +51,11 @@ import java.util.UUID
  * envelope with no echo of the request.
  */
 class ParameterSetsControllerTest {
-    private val sets = mockk<ParameterSetService>()
+    private val sets =
+        mockk<ParameterSetService> {
+            // #1135 D4: a set that does not read the end user passes; the refusal has its own cases.
+            every { refuseEvaluatedAlone(any(), any()) } returns mockk(relaxed = true)
+        }
     private val repository = mockk<ParameterSetRepository>()
     private val evaluator = mockk<ParameterEvaluator>()
     private val transfer = mockk<ParameterSetTransferService>()
@@ -303,7 +310,8 @@ class ParameterSetsControllerTest {
                 parameters = emptyList(),
             )
         // #376: the REST route names itself — the history's caller is REST, the principal the session's person.
-        every { evaluator.evaluateBlocking(workspaceId, loaded, emptyMap(), match { it.caller == EvaluationCaller.REST }) } returns runtime
+        every { evaluator.evaluateBlocking(workspaceId, loaded, emptyMap(), match { it.caller == EvaluationCaller.REST }, any()) } returns
+            runtime
 
         val response = controller.evaluate(setId, """{"selections":{}}""")
 
@@ -311,6 +319,31 @@ class ParameterSetsControllerTest {
         response.data.has("version") shouldBe true
         response.data.get("valid").asBoolean() shouldBe true
         response.data.get("values").size() shouldBe 0
+    }
+
+    @Test
+    fun `#1135 D4 - a set that reads the end user is refused 409 on the REST evaluate before any selector`() {
+        authenticate()
+        every { repository.findCurrent(workspaceId, setId) } returns loaded
+        every { sets.refuseEvaluatedAlone(workspaceId, loaded) } throws SetEndUser.required(SetEndUser.REASON_READS)
+
+        val error = shouldThrow<DatapipelinesException> { controller.evaluate(setId, """{"selections":{}}""") }
+
+        error.code shouldBe "parameter.evaluate.end_user_required"
+        error.details["reason"] shouldBe SetEndUser.REASON_READS
+        verify(exactly = 0) { evaluator.evaluateBlocking(any(), any(), any(), any(), any()) }
+    }
+
+    @Test
+    fun `#1135 D2 - a selection named end_user_id is the whole-request unknown_parameter, judged before D4`() {
+        authenticate()
+        every { repository.findCurrent(workspaceId, setId) } returns loaded
+
+        val error = shouldThrow<DatapipelinesException> { controller.evaluate(setId, """{"selections":{"end_user_id":"mallory"}}""") }
+
+        error.code shouldBe "parameter.evaluate.unknown_parameter"
+        verify(exactly = 0) { sets.refuseEvaluatedAlone(any(), any()) }
+        verify(exactly = 0) { evaluator.evaluateBlocking(any(), any(), any(), any(), any()) }
     }
 
     @Test
@@ -323,7 +356,7 @@ class ParameterSetsControllerTest {
         error.code shouldBe "request.body_too_large"
         statusOf(error.code) shouldBe HttpStatus.PAYLOAD_TOO_LARGE
         error.details["limit_bytes"] shouldBe MAX_EVALUATE_REQUEST_BYTES
-        verify(exactly = 0) { evaluator.evaluateBlocking(any(), any(), any(), any()) }
+        verify(exactly = 0) { evaluator.evaluateBlocking(any(), any(), any(), any(), any()) }
     }
 
     @Test
@@ -370,7 +403,7 @@ class ParameterSetsControllerTest {
         error.code shouldBe "parameter.validation.body_invalid"
         error.details["path"] shouldBe "version"
         error.details["reason"] shouldBe "wrong_type"
-        verify(exactly = 0) { evaluator.evaluateBlocking(any(), any(), any(), any()) }
+        verify(exactly = 0) { evaluator.evaluateBlocking(any(), any(), any(), any(), any()) }
         verify(exactly = 0) { repository.findCurrent(any(), any()) }
     }
 
@@ -386,7 +419,7 @@ class ParameterSetsControllerTest {
         error.code shouldBe "parameter.validation.body_invalid"
         error.details["path"] shouldBe "selections"
         error.details["reason"] shouldBe "wrong_type"
-        verify(exactly = 0) { evaluator.evaluateBlocking(any(), any(), any(), any()) }
+        verify(exactly = 0) { evaluator.evaluateBlocking(any(), any(), any(), any(), any()) }
     }
 
     @Test

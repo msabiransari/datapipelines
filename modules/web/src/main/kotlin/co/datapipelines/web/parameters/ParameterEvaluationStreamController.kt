@@ -5,6 +5,7 @@ import co.datapipelines.auth.Permission
 import co.datapipelines.auth.RequiredScope
 import co.datapipelines.parameters.EvaluationAttempt
 import co.datapipelines.parameters.EvaluationCaller
+import co.datapipelines.parameters.EvaluationScope
 import co.datapipelines.parameters.ParameterEvaluationRepository
 import co.datapipelines.parameters.ParameterEvaluator
 import co.datapipelines.parameters.ParameterSetService
@@ -44,7 +45,8 @@ import java.util.UUID
  * `version` REQUIRED, `selections` an object, both ids v4 UUIDs), the set AND the explicit version through the caller's
  * lens (a hidden set or a missing version is the ordinary evaluate's IDENTICAL `parameter.not_found` 404 — the same
  * lensed read, never clamped), every selections key against the set (`parameter.evaluate.unknown_parameter` — the
- * evaluator's own judge, #375 D4), a reused `evaluation_id` (`body_invalid`, `reason: reused`, D5 — open on this
+ * evaluator's own judge, #375 D4), a set whose queries read the end user (`parameter.evaluate.end_user_required`, 409,
+ * #1135 D4 — evaluated through a dashboard only), a reused `evaluation_id` (`body_invalid`, `reason: reused`, D5 — open on this
  * instance, or already recorded in the caller's workspace history, #417), then the one per-user SSE cap
  * (`rate_limit.exceeded`, D7).
  *
@@ -98,6 +100,10 @@ class ParameterEvaluationStreamController(
             throw ParameterEvaluationRequests.bad("evaluation_id", ParameterEvaluationRequests.REUSED)
         }
         if (streams.atStreamLimit(principal.userId)) throw ApiErrors.streamLimitExceeded(streams.maxStreamsPerUser)
+        // #1135 D4, after the transport refusals (r3 F5): a set whose queries read the end user is evaluated through a
+        // dashboard only — refused before the stream opens and before any query runs. No end user is accepted here; the
+        // evaluation renders exactly the template content the preflight read (r3 F1).
+        val preflight = sets.refuseEvaluatedAlone(workspaceId, set)
         val stream = streams.open(request.evaluationId, id, request.version, principal, authority)
         // #376: the client-minted evaluation id is the history record's key; the page is the PAGE caller.
         val attempt = EvaluationAttempt.of(EvaluationCaller.PAGE, principal.userId, principal.keyId, evaluationId = request.evaluationId)
@@ -105,7 +111,14 @@ class ParameterEvaluationStreamController(
         val job =
             scope.launch(start = CoroutineStart.LAZY) {
                 try {
-                    evaluator.evaluate(workspaceId, set, request.selections, attempt = attempt, observation = stream)
+                    evaluator.evaluate(
+                        workspaceId,
+                        set,
+                        request.selections,
+                        attempt = attempt,
+                        observation = stream,
+                        scope = EvaluationScope(preflight),
+                    )
                 } catch (_: CancellationException) {
                     // The grace or the shutdown: the evaluator already wrote Ended(ABORTED) under NonCancellable.
                 } catch (e: DatapipelinesException) {

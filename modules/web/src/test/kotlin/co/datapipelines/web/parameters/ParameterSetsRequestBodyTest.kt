@@ -52,7 +52,7 @@ class ParameterSetsRequestBodyTest {
                     mockk<ParameterEvaluator>(),
                     // The REAL transfer service (its collaborators strict): the import reads the
                     // envelope inside it, so the import case must reach its parse.
-                    ParameterSetTransferService(mockk(), mockk(), mockk(), mockk()),
+                    ParameterSetTransferService(mockk(), mockk(), mockk(), mockk(), mockk()),
                     ParametersConfig(),
                     EVERYTHING_LENS,
                     // The body-shape refusals under test throw before any audit row could exist.

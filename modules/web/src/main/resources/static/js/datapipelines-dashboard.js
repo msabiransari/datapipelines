@@ -86,6 +86,13 @@
   };
 
   /**
+   * #1135 — a picker row error that carries no sentence: the embedded projection's fallback words
+   * (RuntimeViews' EmbeddedParameterErrors.FALLBACK_SENTENCE), so a person never sees a bare code.
+   */
+  var PARAMETER_ERROR_FALLBACK =
+    "This choice couldn't be loaded. Try again; if it keeps happening, tell the application's team.";
+
+  /**
    * #473 — the card's failure sentences: fixed words for the wire's refresh-reason codes
    * (the runtime's reason catalogue), falling back to the code itself. A reason's raw
    * `message` is never rendered — the same rule the chip's text has always followed.
@@ -4289,7 +4296,9 @@
               let code = one.code || "parameter.error";
               codes.push(code);
               if (e > 0) problem.appendChild(ownerDoc.createTextNode(" "));
-              if (one.message) problem.appendChild(ownerDoc.createTextNode(one.message));
+              // #1135 — an embedded dashboard's errors arrive projected (a fixed sentence per code); a row error with
+              // no sentence still says something a person can act on, never only a code.
+              problem.appendChild(ownerDoc.createTextNode(one.message ? String(one.message) : PARAMETER_ERROR_FALLBACK));
               let codeSpan = ownerDoc.createElement("code");
               codeSpan.textContent = code;
               problem.appendChild(codeSpan);

@@ -1,5 +1,6 @@
 package co.datapipelines.web.api
 
+import co.datapipelines.parameters.SetEndUser
 import co.datapipelines.pipeline.PipelineErrorCodes
 import co.datapipelines.pipeline.SearchNeedle
 import co.datapipelines.scheduler.ScheduleErrorCodes
@@ -387,6 +388,9 @@ object ApiErrorCatalog {
             // pins the set, so the purge or discard is refused like `template.in_use` and `pipeline.version.pinned`.
             PipelineErrorCodes.Parameters.IN_USE to HttpStatus.CONFLICT,
             PipelineErrorCodes.Parameters.EVALUATE_UNKNOWN_PARAMETER to HttpStatus.BAD_REQUEST,
+            // #1135 D4 — a set whose pickers read the end user, evaluated where no end user exists: the set's state
+            // refuses the surface (409, against the evaluate family's 400), not the caller's input.
+            PipelineErrorCodes.Parameters.EVALUATE_END_USER_REQUIRED to HttpStatus.CONFLICT,
             PipelineErrorCodes.Parameters.EVALUATE_RESPONSE_TOO_LARGE to HttpStatus.PAYLOAD_TOO_LARGE,
             PipelineErrorCodes.Parameters.EVALUATE_TIMEOUT to HttpStatus.GATEWAY_TIMEOUT,
             PipelineErrorCodes.Parameters.DUPLICATE_NAME to HttpStatus.CONFLICT,
@@ -883,6 +887,8 @@ object ApiErrorCatalog {
                 "The application showing this dashboard sent who is viewing it in a way this server refuses. " +
                 "Ask that application's team to check how it sends the viewer's id.",
             PipelineErrorCodes.Dashboard.END_USER_MISSING to END_USER_MISSING_SENTENCE,
+            // #1135 D4 — the person's sentence, the engine's one wording.
+            PipelineErrorCodes.Parameters.EVALUATE_END_USER_REQUIRED to SetEndUser.EVALUATED_THROUGH_A_DASHBOARD,
             PipelineErrorCodes.Validation.CYCLE_DETECTED to
                 "Your pipeline has a circular dependency. Remove one of the arrows.",
             PipelineErrorCodes.Execution.NOT_FOUND to

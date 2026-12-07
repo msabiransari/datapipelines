@@ -204,6 +204,7 @@ GUARDS[":modules:parameters"]="co.datapipelines.parameters.ParameterEnumsSpecDri
 GUARDS[":modules:parameters"]+=" co.datapipelines.parameters.ParameterErrorCodesSpecDriftTest"  # inventory 995: reads docs/pipeline-contract.md
 GUARDS[":modules:parameters"]+=" co.datapipelines.parameters.ParametersConfigKeysSpecDriftTest"  # inventory 995: reads docs/configuration.md modules/app/src/main/kotlin/co/datapipelines/config/ParametersRules.kt
 GUARDS[":modules:parameters"]+=" co.datapipelines.parameters.SampleDataParameterSetsContentTest"  # inventory 995: reads deploy/sample-data/bootstrap-datasources-nyc.yml scripts/sample-data/content/examples.json
+GUARDS[":modules:parameters"]+=" co.datapipelines.parameters.SelectorRunnerEndUserH2Test"  # reads modules/app/src/main/resources/db/migration/V1__initial_schema.sql
 GUARDS[":modules:scheduler"]="co.datapipelines.scheduler.SchedulerConfigKeysSpecDriftTest"  # inventory 995: reads docs/configuration.md modules/app/src/main/resources/application.yml
 GUARDS[":modules:scripting"]="co.datapipelines.scripting.DockerfileGraalJsPinTest"  # inventory 995: reads Dockerfile gradle/libs.versions.toml
 GUARDS[":modules:visualization"]="co.datapipelines.visualization.ChartTypeTest"  # reads docs/enums.md

@@ -94,6 +94,7 @@ class DashboardRuntimeAbortTest {
             CoroutineScope(Dispatchers.Default),
             mockk(),
             metrics,
+            RuntimeFixtures.nonReadingSets(),
             planner,
         )
 
