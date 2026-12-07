@@ -519,17 +519,19 @@ class ParameterEvaluationHistoryE2eTest {
 
         private val SERVER_KEY = "pe376-" + UUID.randomUUID()
 
-        /** The stub higher environment: an inventory that holds no parameter set — a released set is visible, a draft is not. */
+        /**
+         * The stub higher environment: an inventory that holds no parameter set — a released set is visible, a draft is
+         * not. A level-1 inventory (#523) whose `stored_releases` arms are all empty: the hidden set is a draft, never a row.
+         */
         private val stubRequests = CopyOnWriteArrayList<String>()
         private val stub: HttpServer by lazy {
             HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).also { server ->
                 server.createContext("/api/v1/promotion/inventory") { exchange ->
                     stubRequests += exchange.requestURI.toString()
                     val bytes =
-                        (
-                            """{"schema_version":1,"correlation_id":"stub","data":{"deployment":"uat","authoring_enabled":false,""" +
-                                """"workspace":"$WORKSPACE","pipelines":[],"templates":[],"datasources":[]}}"""
-                        ).toByteArray(Charsets.UTF_8)
+                        PromotionStubInventory
+                            .document(WORKSPACE, """"pipelines":[],"templates":[],"datasources":[]""", emptyList())
+                            .toByteArray(Charsets.UTF_8)
                     exchange.responseHeaders.add("Content-Type", "application/json")
                     exchange.sendResponseHeaders(HTTP_OK, bytes.size.toLong())
                     exchange.responseBody.use { it.write(bytes) }

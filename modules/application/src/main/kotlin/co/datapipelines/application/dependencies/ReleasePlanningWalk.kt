@@ -13,8 +13,10 @@ import co.datapipelines.dependencies.MetadataSnapshot
 import co.datapipelines.dependencies.Purpose
 import co.datapipelines.dependencies.ReadIsolation
 import co.datapipelines.dependencies.ResolveContext
+import co.datapipelines.dependencies.WorkMeter
 import co.datapipelines.pipeline.release.ReleaseBounds
 import co.datapipelines.pipeline.release.ReleaseClosure
+import co.datapipelines.pipeline.release.ReleaseFamily
 import co.datapipelines.pipeline.release.ReleaseNodeIdentity
 import co.datapipelines.pipeline.release.ReleasePrerequisite
 import co.datapipelines.pipeline.release.ReleaseRefusal
@@ -107,7 +109,7 @@ class ReleasePlanningWalk(
     private val planningTransactions: TransactionOperations,
     private val speculativeReads: ReadIsolation,
     private val deadline: ReleasePlanningDeadline,
-    clock: Clock = Clock.systemUTC(),
+    private val clock: Clock = Clock.systemUTC(),
     private val planning: ReleasePlanningLimits = ReleasePlanningLimits.DEFAULT,
 ) {
     /** Stops at the first cycle, as `ReleaseGraph` refused there: no read after the refusal can overtake it (#868 R1). */
@@ -136,6 +138,63 @@ class ReleasePlanningWalk(
         root: ReleaseNodeIdentity,
         actor: UUID,
     ): ReleaseClosure? = walk(root, actor, MetadataSnapshot.READ_COMMITTED)?.closure
+
+    /**
+     * #523 (promotion-tree-walk R1; brief §B) — the RAW tree of one exact release, for the promotion planner: `planned`'s
+     * walk (same walker, registry, planning transaction, speculative reads, purpose and member authority) with three
+     * differences. (1) Its time: it runs under the EARLIER of its configured deadline ([deadline] `.open()`) and the
+     * caller's [deadline] — the two expiries as they were opened ([Deadline.earlierOf], #523 r16 D67: the time left is
+     * never measured into a new deadline, so the walk can never outlive the press) — and each statement is bounded by the
+     * smaller of the configured statement limit and the time left under both. (2) Its result: the [GraphSnapshot]
+     * itself — no closure is built, so nothing is refused inside it; a draft dependency is a node. (3) Its two endings by
+     * time: when a bound is reached, the CALLER's deadline is asked — expired: [DeadlineExceeded] propagates (the
+     * planner's `plan_limit_exceeded`); not expired: it was the walk's own bound, and the walk answers what [planned]
+     * answers, [metadataUnavailable].
+     *
+     * #523 r11 (R11): that earlier deadline also bounds the walk's IN-MEMORY work — the references followed from the memo,
+     * the requests queued and grouped, the snapshot's post-order and its fingerprint — read every
+     * [co.datapipelines.dependencies.WorkMeter.INTERVAL] units ([WorkMeter.reading]), so work between and after the
+     * metadata reads ends in progress with the same [DeadlineExceeded] and the same two endings. No other walk is metered.
+     */
+    fun snapshot(
+        root: ReleaseNodeIdentity,
+        actor: UUID,
+        deadline: Deadline,
+    ): GraphSnapshot =
+        checkNotNull(
+            planningTransactions.execute {
+                val bounded =
+                    this.deadline
+                        .open()
+                        .earlierOf(deadline)
+                        .withStatementLimit(planning.statementTimeout)
+                val context =
+                    ResolveContext(
+                        root.workspaceId,
+                        MetadataSnapshot.SINGLE_REPEATABLE_READ,
+                        Purpose.RELEASE_PLANNING,
+                        Authority.Member(actor),
+                        bounded,
+                        speculativeReads,
+                    )
+                val work = WorkMeter.reading(bounded, ReleaseDependencyFamilies.keyOf(root.family))
+                val graph =
+                    try {
+                        walker.walk(listOf(ReleaseDependencyFamilies.request(root)), context, work)
+                    } catch (expired: DeadlineExceeded) {
+                        throw timedOut(root, deadline, expired)
+                    }
+                if (bounded.expired()) throw timedOut(root, deadline, expiredAt(root))
+                graph
+            },
+        )
+
+    /** (3) above: the caller's deadline decides which of the two bounds ended the walk. */
+    private fun timedOut(
+        root: ReleaseNodeIdentity,
+        caller: Deadline,
+        expired: DeadlineExceeded,
+    ): RuntimeException = if (caller.expired()) expired else metadataUnavailable(root, expired)
 
     private fun walk(
         root: ReleaseNodeIdentity,
@@ -200,9 +259,18 @@ class ReleasePlanningWalk(
         fun metadataUnavailable(
             root: ReleaseNodeIdentity,
             cause: DeadlineExceeded,
+        ): DatapipelinesException = metadataUnavailable(root.family, cause)
+
+        /**
+         * The same refusal for a planning read of [family] outside a walk (#523 R1 (1): the promotion planner's reads of
+         * an object's RELEASED numbers and of a name), when a statement bound ended it and the caller's deadline did not.
+         */
+        fun metadataUnavailable(
+            family: ReleaseFamily,
+            cause: DeadlineExceeded,
         ): DatapipelinesException =
             DatapipelinesException(
-                code = root.family.code(ReleaseRefusal.METADATA_UNAVAILABLE),
+                code = family.code(ReleaseRefusal.METADATA_UNAVAILABLE),
                 message = "The release plan couldn't be read in time. Nothing was released; try again in a moment.",
                 details = emptyMap(),
                 cause = cause,

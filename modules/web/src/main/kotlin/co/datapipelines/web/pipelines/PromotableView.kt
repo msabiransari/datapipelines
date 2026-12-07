@@ -1,123 +1,98 @@
 package co.datapipelines.web.pipelines
 
-import co.datapipelines.pipeline.CurrentPipelineVersion
-import co.datapipelines.pipeline.PipelineVersionStatus
+import co.datapipelines.application.endpoints.ApiRoute
+import co.datapipelines.application.endpoints.StoredEndpointReleaseRow
+import co.datapipelines.dependencies.FamilyKey
 import co.datapipelines.pipeline.ReadLens
-import co.datapipelines.templates.CurrentTemplateVersion
-import co.datapipelines.visualization.CurrentArtifactVersion
-import co.datapipelines.visualization.DashboardCurrentPins
+import co.datapipelines.pipeline.release.StoredReleaseRow
 
 /**
- * §10.2's ONE computation — the promotion page's rows, the promoter lens and the family
- * inventory's factory all read it — built per request over the current-version readers and
- * the #330 dashboard projection, against the wire inventory read off the target.
+ * The listing rule (promotion-tree-walk R2a, #523 §E), computed by ONE function — [of] — that three callers share: the
+ * page (`plan`, the cached inventory), the lens (`viewFor`, the cached inventory) and the selection guard of `promote`
+ * (the FRESH inventory). No caller has a second copy of the rule.
  *
- * ## The rule, four lines, the same for a pipeline and a template
- * A local object is promotable iff
- * 1. it HAS a current version whose STATUS is RELEASED — a never-released object has no row in
- *    either `findCurrentVersions` (D55), and since D60 a development-posture pointer CAN name
- *    the DRAFT (the discard/purge fallback or a manual switch): a draft-pointer row is dropped
- *    here (#563), so a draft-pointer object is invisible to a promoter whatever releases it
- *    holds, and
- * 2. the target LACKS the name (a pipeline the target does not have counts as version 0), or
- * 3. the content hash DIFFERS from the target's (same hash ⇒ nothing to push, whatever the
- *    numbers say — version is for humans and hash is for machines) AND
- * 4. the local version is strictly GREATER than the target's.
+ * ## The rule, the same for the six families (the API arm at level 2 only)
+ * X is a row when N(X) > T(X) and X's pointer on the source names a RELEASE (pointer word `release`):
+ * - N, the row's name, its identity and the source pointer come from the SOURCE projection (§A's stored-release read
+ *   on this server: one row per object with at least one RELEASED version). `other` (the pointer names a draft) and
+ *   `none` (no pointer) are never a row; an object with no RELEASED version has no projection row.
+ * - T comes from the target's `stored_releases`, matched by `id`; 0 when the target has no row for that `id`. A target
+ *   row of ANOTHER `id` with the same name changes nothing.
+ * - Neither pointer's NUMBER is compared with anything, and no hash is: equal content at a higher number is a row (O6).
  *
- * ## The name lenses
- * [pipelineLens], [templateLens] and [parameterSetLens] are the admitted candidates' names,
- * computed once in the constructor from the same lists the page renders, so the page rows and
- * the lens names cannot diverge; the dashboard and visualization arms live on [DashboardArms]
- * and are reached through [visualizationsLens] and [dashboardsLens]. A hidden object answers
- * a promoter exactly as an absent one (the 404 rule, auth.md §11A.1); when the target cannot
- * be read the caller builds nothing at all and the screens say why (fail closed,
- * [PromotableViews]).
- *
- * ## The lens arms, stated once more
- * [visualizationsLens] is the admitted dashboards' pins — the pin of a hidden dashboard is not
- * admitted either (the 404 rule holds through the arm; the lens test pins both readings). The
- * pins arm admits only RELEASED pins: a draft visualization is not promotable, so its pin name
- * is not a lens name either (#563 — the caller passes the RELEASED visualization names, which
- * both readers answer directly).
- *
- * ## The pins projection (#330)
- * The dashboard arms read a [DashboardCurrentPins] projection — per current RELEASED dashboard
- * its identity plus the two NAME lists the derivation needs (its source pipelines, its pins) —
- * in ONE statement; the bodies are never loaded. The derivation itself lives in ONE function,
- * [dashboardArms]: the page's full view and the lens's first use run the same rule over the
- * same projection, so they cannot disagree.
+ * ## The lenses
+ * Each family's lens is its rows' names. The two artifact arms ([DashboardArms]) are derived together, from their two
+ * projection lists, so the lens can read them lazily (#330: one thunk, evaluated once, on the first read of either).
  */
 class PromotableView private constructor(
-    /** §10.2's set for pipelines, name-ordered. */
+    /** The pipeline rows, name-ordered. */
     val pipelines: List<Candidate>,
-    /** §10.2's set for templates, id-ordered (the id is the candidate's name). */
+    /** The template rows, name-ordered (a template's name is its identity). */
     val templates: List<Candidate>,
-    /** §10.2's set for parameter sets, name-ordered. */
+    /** The parameter-set rows, name-ordered. */
     val parameterSets: List<Candidate>,
-    /** §10.2's set for dashboard-pinned RELEASED visualizations, name-ordered. */
-    val visualizations: List<Candidate>,
-    /** §10.2's set for dashboards whose every source pipeline the pipeline lens admits, name-ordered. */
-    val dashboards: List<Candidate>,
     private val arms: DashboardArms,
-    /**
-     * How many live pipelines held a current version — so an empty listing reads as "in sync",
-     * not "broken". #563: the count is over POINTER rows, taken before the RELEASED filter — a
-     * draft-pointer pipeline IS examined (it exists; it is just not promotable).
-     */
+    /** How many pipelines this server stores with a RELEASED version — so an empty listing reads as "in sync", not "broken". */
     val examinedPipelines: Int,
-    /** The same count for templates, over pointer rows (a draft-pointer template IS examined). */
+    /** The same count for templates. */
     val examinedTemplates: Int,
+    /**
+     * The API rows (level 2 only), in the object key's order: the stored path, then the method, as UTF-8 bytes. A
+     * candidate's name and id are the route key.
+     */
+    val endpoints: List<Candidate> = emptyList(),
 ) {
-    /** One row of §10.2's listing: what the target has, what this deployment would send. */
+    /** One row (R2a): the object's name and display name, N, T, and the hash of the source's release N. */
     data class Candidate(
         val name: String,
         val displayName: String,
-        /** The local current version's number. */
+        /** N: the highest RELEASED number on the source. */
         val localVersion: Int,
-        /** The version the target serves; a target that lacks the name counts as version 0. */
+        /** T: the highest RELEASED number the target stores, 0 when it stores none. */
         val targetVersion: Int,
         val bodyHash: String,
+        /** The promotion identity: a template's name, an API's route key, every other family's entity id. */
+        val id: String = name,
+        /** An API row's typed route, as the source stores it; null for the five families. */
+        val route: ApiRoute? = null,
     )
 
-    /**
-     * The two dashboard arms (#330): the admitted RELEASED dashboards, and the pin names their
-     * lenses read — kept only when a RELEASED visualization carries the name (#563).
-     */
+    /** The two artifact arms, derived together (#330). */
     data class DashboardArms(
+        val visualizations: List<Candidate>,
         val dashboards: List<Candidate>,
-        val pinNames: Set<String>,
     ) {
-        /** The pins of the admitted dashboards that are also RELEASED visualizations. */
         val visualizationsLens: ReadLens
-            get() = ReadLens.Only(pinNames)
+            get() = ReadLens.Only(visualizations.mapTo(LinkedHashSet()) { it.name })
 
-        /** The admitted dashboards' names. */
         val dashboardsLens: ReadLens
             get() = ReadLens.Only(dashboards.mapTo(LinkedHashSet()) { it.name })
     }
 
-    /** The name lens the reads of pipelines run through (auth.md §11A.1's 404 rule). */
-    val pipelineLens: ReadLens
+    /** The visualization rows, name-ordered. */
+    val visualizations: List<Candidate> get() = arms.visualizations
+
+    /** The dashboard rows, name-ordered. */
+    val dashboards: List<Candidate> get() = arms.dashboards
+
+    /**
+     * The name lens the reads of pipelines run through (auth.md §11A.1's 404 rule). #523 r10: built on its first read, so
+     * a press — which reads rows, never a lens — does no work for it under its planning deadline.
+     */
+    val pipelineLens: ReadLens by lazy { ReadLens.Only(pipelines.mapTo(LinkedHashSet()) { it.name }) }
 
     /** The name lens for templates. */
-    val templateLens: ReadLens
+    val templateLens: ReadLens by lazy { ReadLens.Only(templates.mapTo(LinkedHashSet()) { it.name }) }
 
     /** The name lens for parameter sets. */
-    val parameterSetLens: ReadLens
+    val parameterSetLens: ReadLens by lazy { ReadLens.Only(parameterSets.mapTo(LinkedHashSet()) { it.name }) }
 
-    /** The visualization arm — the admitted dashboards' RELEASED pins. */
-    val visualizationsLens: ReadLens
-        get() = arms.visualizationsLens
+    val visualizationsLens: ReadLens get() = arms.visualizationsLens
 
-    /** §10.2's dashboard row set, through the arms. */
-    val dashboardsLens: ReadLens
-        get() = arms.dashboardsLens
+    val dashboardsLens: ReadLens get() = arms.dashboardsLens
 
-    init {
-        pipelineLens = ReadLens.Only(pipelines.mapTo(LinkedHashSet()) { it.name })
-        templateLens = ReadLens.Only(templates.mapTo(LinkedHashSet()) { it.name })
-        parameterSetLens = ReadLens.Only(parameterSets.mapTo(LinkedHashSet()) { it.name })
-    }
+    /** The route-key lens for APIs (built on its first read, as the pipelines' lens is). */
+    val endpointLens: ReadLens by lazy { ReadLens.Only(endpoints.mapTo(LinkedHashSet()) { it.name }) }
 
     /** The pipeline row the lens admits by name, or null when it is hidden (the 404 rule). */
     fun pipeline(name: String): Candidate? = pipelines.firstOrNull { it.name == name }
@@ -125,130 +100,138 @@ class PromotableView private constructor(
     /** The parameter-set row the lens admits by name, or null when it is hidden. */
     fun parameterSet(name: String): Candidate? = parameterSets.firstOrNull { it.name == name }
 
+    /** The rows of [family], as the planner reads them; #523 r10: each row one unit of the press's [clock] (R11). */
+    fun rows(
+        family: FamilyKey,
+        clock: PromotionPlanDeadline = PromotionPlanDeadline.UNBOUNDED,
+    ): List<PromotionRow> =
+        candidates(family).map {
+            clock.tick(PromotionPlanDeadline.Phase.ROWS)
+            PromotionRow(family, it.id, it.name, it.displayName, it.localVersion, it.targetVersion, it.route)
+        }
+
+    private fun candidates(family: FamilyKey): List<Candidate> =
+        when (family) {
+            FamilyKey.TEMPLATE -> templates
+            FamilyKey.PARAMETER_SET -> parameterSets
+            FamilyKey.PIPELINE -> pipelines
+            FamilyKey.VISUALIZATION -> visualizations
+            FamilyKey.DASHBOARD -> dashboards
+            FamilyKey.API_ENDPOINT -> endpoints
+            else -> throw IllegalArgumentException("not a promotion family: $family")
+        }
+
     companion object {
         /**
-         * The dashboard arms' derivation, the ONE function (#330): a current dashboard is admitted when
-         * every source pipeline the [pipelineLens] admits, then §10.2's rules 2–4 against the target's
-         * entry decide whether it is a [Candidate]; the visualization arm reads the ADMITTED dashboards'
-         * pins — kept only when the RELEASED visualizations carry the name ([releasedVisualizationNames],
-         * #563: a draft visualization's pin is not promotable, so it is not a lens name). The page's
-         * [of] and the lens's lazy first use both run this, over the same projection.
+         * The rule over one family's projection rows against [inventory] (R2a). #523 r10: the press passes its deadline
+         * [clock] (R11) — each projection row, target row read and comparison of the name sort is one unit of it, so an
+         * expired deadline ends the derivation in progress; the page and the lens keep the unbounded default.
          */
-        fun dashboardArms(
-            pipelineLens: ReadLens,
+        fun rowsOf(
+            family: FamilyKey,
+            projection: List<StoredReleaseRow>,
             inventory: PromotionWire.Inventory,
-            releasedVisualizationNames: Set<String>,
-            currentDashboards: List<DashboardCurrentPins>,
-        ): DashboardArms {
-            val dashboardsOnTarget = inventory.dashboardByName()
-            // A dashboard whose projection is missing is not admitted — the body-unread fail-closed
-            // rule, now "projection-missing" (the projection read answers every current dashboard).
-            val admitted =
-                currentDashboards
-                    .filter { pins -> pins.status == PipelineVersionStatus.RELEASED }
-                    .filter { pins -> pins.sourcePipelineNames.all(pipelineLens::admits) }
-                    .associateBy { it.name }
-            val dashboards =
-                admitted.values
-                    .mapNotNull { local ->
-                        candidate(
-                            local.name,
-                            local.displayName,
-                            local.version,
-                            local.bodyHash,
-                            dashboardsOnTarget[local.name],
-                        )
-                    }.sortedBy { it.name }
-            val pinNames =
-                dashboards
-                    .mapNotNull { admitted[it.name] }
-                    .flatMapTo(LinkedHashSet()) { it.pinnedVisualizationNames }
-                    .intersect(releasedVisualizationNames)
-            return DashboardArms(dashboards, pinNames)
-        }
+            clock: PromotionPlanDeadline = PromotionPlanDeadline.UNBOUNDED,
+        ): List<Candidate> =
+            listed(projection, { it.pointer }, { it.newestVersion }, compareBy { it.name }, clock) { row ->
+                val target = PromotionPlanner.targetVersion(inventory, family, row.id, clock, PromotionPlanDeadline.Phase.ROWS)
+                Candidate(row.name, row.displayName ?: row.name, row.newestVersion, target, row.newestHash, row.id)
+            }
 
         /**
-         * The full §10.2 view for the promotion page and the plan: the five candidate sets and the
-         * examined counts, from the four current-version readers and the #330 projection. The last
-         * three parameters are defaulted so every earlier caller keeps compiling; a family left at its
-         * default contributes no candidates.
+         * The API arm by the SAME rule (R2a): only against a target that reports level 2 or more (an empty arm against
+         * level 1), a legacy route never a row, T matched by the stored path and method; ordered by the route's path and
+         * then its method as UTF-8 bytes ([ApiRoute.ORDER]), never by the route key.
          */
-        fun of(
-            localPipelines: List<CurrentPipelineVersion>,
-            localTemplates: List<CurrentTemplateVersion>,
+        fun endpointRowsOf(
+            projection: List<StoredEndpointReleaseRow>,
             inventory: PromotionWire.Inventory,
-            localParameterSets: List<co.datapipelines.parameters.CurrentParameterSetVersion> = emptyList(),
-            localVisualizations: List<CurrentArtifactVersion> = emptyList(),
-            currentDashboards: List<DashboardCurrentPins> = emptyList(),
-        ): PromotableView {
-            val pipelinesOnTarget = inventory.pipelineByName()
-            val templatesOnTarget = inventory.templateById()
-            val setsOnTarget = inventory.parameterSetByName()
-            val dashboardsOnTarget = inventory.dashboardByName()
-            val visualizationsOnTarget = inventory.visualizationByName()
-            val pipelines =
-                localPipelines
-                    .mapNotNull { local ->
-                        if (local.status != PipelineVersionStatus.RELEASED) return@mapNotNull null
-                        candidate(local.name, local.displayName, local.version, local.bodyHash, pipelinesOnTarget[local.name])
-                    }.sortedBy { it.name }
-            val pipelineLens = ReadLens.Only(pipelines.mapTo(LinkedHashSet()) { it.name })
-            val arms =
-                dashboardArms(
-                    pipelineLens,
-                    inventory,
-                    localVisualizations.filter { it.status == PipelineVersionStatus.RELEASED }.mapTo(LinkedHashSet()) { it.name },
-                    currentDashboards,
-                )
-            val visualizations =
-                localVisualizations
-                    .mapNotNull { local ->
-                        if (local.status != PipelineVersionStatus.RELEASED) return@mapNotNull null
-                        if (local.name !in arms.pinNames) return@mapNotNull null
-                        candidate(local.name, local.displayName, local.version, local.bodyHash, visualizationsOnTarget[local.name])
-                    }.sortedBy { it.name }
-            val templates =
-                localTemplates
-                    .mapNotNull { local ->
-                        if (local.status != PipelineVersionStatus.RELEASED) return@mapNotNull null
-                        candidate(local.id, local.displayName, local.version, local.bodyHash, templatesOnTarget[local.id])
-                    }.sortedBy { it.name }
-            val parameterSets =
-                localParameterSets
-                    .mapNotNull { local ->
-                        if (local.status != PipelineVersionStatus.RELEASED) return@mapNotNull null
-                        candidate(local.name, local.displayName, local.version, local.bodyHash, setsOnTarget[local.name])
-                    }.sortedBy { it.name }
-            return PromotableView(
-                pipelines,
-                templates,
-                parameterSets,
-                visualizations,
-                arms.dashboards,
-                arms,
-                examinedPipelines = localPipelines.size,
-                examinedTemplates = localTemplates.size,
-            )
+            clock: PromotionPlanDeadline = PromotionPlanDeadline.UNBOUNDED,
+        ): List<Candidate> {
+            if ((inventory.promotionSteps ?: 0) < PromotionWire.API_PROMOTION_STEPS) return emptyList()
+            return listed(
+                projection,
+                { if (it.legacy) LEGACY else it.pointer },
+                { it.newestVersion },
+                compareBy(ApiRoute.ORDER) { requireNotNull(it.route) { "an API candidate holds its route" } },
+                clock,
+            ) { row ->
+                val phase = PromotionPlanDeadline.Phase.ROWS
+                val target = PromotionPlanner.targetVersion(inventory, FamilyKey.API_ENDPOINT, row.routeKey, clock, phase, row.route)
+                Candidate(row.routeKey, row.routeKey, row.newestVersion, target, row.newestHash, row.routeKey, row.route)
+            }
         }
 
-        /** §10.2's rules 2–4 against one target entry: absent, hash-differing and strictly newer. */
-        fun isNewer(
-            localVersion: Int,
-            localHash: String,
-            target: PromotionWire.Entry?,
-        ): Boolean = target == null || (target.bodyHash != localHash && localVersion > target.currentVersion)
+        /** A legacy route's pointer as the rule reads it: never [StoredReleaseRow.POINTER_RELEASE], so never a row (§E). */
+        private const val LEGACY = "legacy"
 
-        private fun candidate(
-            name: String,
-            displayName: String,
-            version: Int,
-            bodyHash: String,
-            target: PromotionWire.Entry?,
-        ): Candidate? =
-            if (isNewer(version, bodyHash, target)) {
-                Candidate(name, displayName, version, target?.currentVersion ?: 0, bodyHash)
-            } else {
-                null
+        /**
+         * THE rule, one function for the six families: a row is a projection row whose pointer names a RELEASE and whose N
+         * is above T; [candidateOf] reads T and builds the candidate, [order] orders them. #523 r10: each projection row,
+         * each candidate and each comparison of the sort is one unit of [clock].
+         */
+        private fun <R> listed(
+            projection: List<R>,
+            pointerOf: (R) -> String,
+            newestOf: (R) -> Int,
+            order: Comparator<Candidate>,
+            clock: PromotionPlanDeadline,
+            candidateOf: (R) -> Candidate,
+        ): List<Candidate> =
+            projection
+                .filter {
+                    clock.tick(PromotionPlanDeadline.Phase.ROWS)
+                    pointerOf(it) == StoredReleaseRow.POINTER_RELEASE
+                }.mapNotNull { row ->
+                    clock.tick(PromotionPlanDeadline.Phase.ROWS)
+                    candidateOf(row).takeIf { newestOf(row) > it.targetVersion }
+                }.let { candidates ->
+                    clock.whole { candidates.sortedWith(clock.ticking(PromotionPlanDeadline.Phase.ROWS, order)) }
+                }
+
+        /** The two artifact arms from their projection lists (#330's one derivation, page and lens). */
+        fun dashboardArms(
+            inventory: PromotionWire.Inventory,
+            visualizations: List<StoredReleaseRow>,
+            dashboards: List<StoredReleaseRow>,
+            clock: PromotionPlanDeadline = PromotionPlanDeadline.UNBOUNDED,
+        ): DashboardArms =
+            DashboardArms(
+                rowsOf(FamilyKey.VISUALIZATION, visualizations, inventory, clock),
+                rowsOf(FamilyKey.DASHBOARD, dashboards, inventory, clock),
+            )
+
+        /**
+         * The whole view over the source [projection] against [inventory]: the page's, the lens's, the guard's. The press
+         * passes its deadline [clock] (#523 r10, R11); the page and the lens read unbounded.
+         */
+        fun of(
+            projection: PromotionStoredReleases.Projection,
+            inventory: PromotionWire.Inventory,
+            clock: PromotionPlanDeadline = PromotionPlanDeadline.UNBOUNDED,
+        ): PromotableView =
+            of(projection.templates, projection.parameterSets, projection.pipelines, projection.endpoints, inventory, clock) {
+                dashboardArms(inventory, projection.visualizations, projection.dashboards, clock)
             }
+
+        /** As [of], with the artifact arms supplied by [arms] — read eagerly here; the lens reads them lazily. */
+        fun of(
+            templates: List<StoredReleaseRow>,
+            parameterSets: List<StoredReleaseRow>,
+            pipelines: List<StoredReleaseRow>,
+            endpoints: List<StoredEndpointReleaseRow>,
+            inventory: PromotionWire.Inventory,
+            clock: PromotionPlanDeadline = PromotionPlanDeadline.UNBOUNDED,
+            arms: () -> DashboardArms,
+        ): PromotableView =
+            PromotableView(
+                rowsOf(FamilyKey.PIPELINE, pipelines, inventory, clock),
+                rowsOf(FamilyKey.TEMPLATE, templates, inventory, clock),
+                rowsOf(FamilyKey.PARAMETER_SET, parameterSets, inventory, clock),
+                arms(),
+                examinedPipelines = pipelines.size,
+                examinedTemplates = templates.size,
+                endpoints = endpointRowsOf(endpoints, inventory, clock),
+            )
     }
 }

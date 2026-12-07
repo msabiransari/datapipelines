@@ -12,6 +12,7 @@ import co.datapipelines.dependencies.Outcome
 import co.datapipelines.dependencies.Reference
 import co.datapipelines.dependencies.ResolveContext
 import co.datapipelines.dependencies.SelectorKind
+import co.datapipelines.dependencies.WorkMeter
 import co.datapipelines.pipeline.PipelineDeserializer
 import co.datapipelines.pipeline.PipelineRepository
 import co.datapipelines.pipeline.PipelineVersionNode
@@ -19,6 +20,7 @@ import co.datapipelines.pipeline.release.PipelineDependencySource
 import co.datapipelines.pipeline.release.ReleaseFamily
 import co.datapipelines.pipeline.release.ReleaseNodeIdentity
 import co.datapipelines.pipeline.release.ResolvedNode
+import java.util.UUID
 
 /**
  * A pipeline version as the pipeline arm resolves it (#873 §F.1): the release [node] G1's adapter has always produced —
@@ -97,23 +99,45 @@ internal class PipelineReleaseProvider(
     override fun resolveMany(
         requests: List<ObjectRequest>,
         context: ResolveContext,
+    ): Map<ObjectRequest, Outcome<PipelineReleaseNode>> = resolveMany(requests, context, WorkMeter.NONE)
+
+    /**
+     * #523 r12 (owner ruling 2026-12-03) — the same read with the walk's [work] meter: each request, identity, key, row
+     * and answer is one unit; each row's body column read (inside the statement's row mapping) and each body's decode
+     * ([PipelineDeserializer.readOrThrow]: its parse, wire-value scan and binding) finish as a unit between two clock reads
+     * ([WorkMeter.check]); each node the pin and datasource extractions visit is one unit. Unmetered, it is the read it was.
+     */
+    override fun resolveMany(
+        requests: List<ObjectRequest>,
+        context: ResolveContext,
+        work: WorkMeter,
     ): Map<ObjectRequest, Outcome<PipelineReleaseNode>> {
-        val identities = requests.associateWith(::pipelineIdentityOf)
+        val identities = HashMap<ObjectRequest, ReleaseNodeIdentity?>()
+        val byWorkspace = LinkedHashMap<UUID, LinkedHashSet<ReleaseNodeIdentity>>()
+        requests.forEach { request ->
+            work.unit()
+            val identity = pipelineIdentityOf(request)
+            identities[request] = identity
+            if (identity != null) byWorkspace.getOrPut(identity.workspaceId, ::LinkedHashSet) += identity
+        }
+        val progress = work.progress()
         val found = HashMap<ReleaseNodeIdentity, PipelineReleaseNode>()
-        identities.values
-            .filterNotNull()
-            .distinct()
-            .groupBy { it.workspaceId }
-            .forEach { (workspaceId, wanted) ->
-                val keys = wanted.map { it.entityId to it.version }
-                BoundedGraphRead
-                    .run(KEY, requests, context, ceiling) { pipelines.findVersionNodesByName(workspaceId, keys) }
-                    .forEach { row ->
-                        val identity = ReleaseNodeIdentity(workspaceId, ReleaseFamily.PIPELINE, row.name, row.version)
-                        found[identity] = node(identity, row)
-                    }
+        byWorkspace.forEach { (workspaceId, wanted) ->
+            val keys = ArrayList<Pair<String, Int>>()
+            wanted.forEach {
+                work.unit()
+                keys += it.entityId to it.version
             }
+            BoundedGraphRead
+                .run(KEY, requests, context, ceiling) { pipelines.findVersionNodesByName(workspaceId, keys, progress) }
+                .forEach { row ->
+                    work.unit()
+                    val identity = ReleaseNodeIdentity(workspaceId, ReleaseFamily.PIPELINE, row.name, row.version)
+                    found[identity] = node(identity, row, work)
+                }
+        }
         return requests.associateWith { request ->
+            work.unit()
             when (val identity = identities[request]) {
                 null -> Outcome.Unsupported
                 else -> found[identity]?.let { ReleaseDependencyFamilies.resolved(identity, it.node, body = it) } ?: Outcome.Missing
@@ -123,15 +147,21 @@ internal class PipelineReleaseProvider(
 
     /**
      * The node [PipelineDependencySource.resolve] builds from its three reads, built from their one row: a DISCARDED
-     * version carries no body, so no pin and no datasource reference.
+     * version carries no body, so no pin and no datasource reference. #523 r12: the decode sits between two reads of
+     * [work]'s deadline, and the extractions count each node on it.
      */
     private fun node(
         identity: ReleaseNodeIdentity,
         row: PipelineVersionNode,
+        work: WorkMeter,
     ): PipelineReleaseNode {
-        val body = row.bodyJson?.let(deserializer::readOrThrow)
-        val pins = body?.let { PipelineDependencySource.pinsOf(identity.workspaceId, it) }.orEmpty()
-        val datasources = body?.let { DatasourceEdges.ofPipeline(identity.workspaceId, it) }.orEmpty()
+        val body =
+            row.bodyJson?.let { json ->
+                work.check()
+                deserializer.readOrThrow(json).also { work.check() }
+            }
+        val pins = body?.let { PipelineDependencySource.pinsOf(identity.workspaceId, it, work.progress()) }.orEmpty()
+        val datasources = body?.let { DatasourceEdges.ofPipeline(identity.workspaceId, it, work) }.orEmpty()
         val status = PipelineDependencySource.statusOf(row.status)
         return PipelineReleaseNode(
             ResolvedNode(identity, row.name, status, row.bodyHash, row.currentVersion, pins, row.pipelineId),
@@ -170,8 +200,24 @@ internal class PipelineReleaseProvider(
             .toMap()
     }
 
-    override fun outgoing(resolved: Outcome.Resolved<PipelineReleaseNode>): List<Reference> =
-        ReleaseDependencyFamilies.pinReferences(ReleaseFamily.PIPELINE, resolved.body.node.pins) + resolved.body.datasources
+    override fun outgoing(resolved: Outcome.Resolved<PipelineReleaseNode>): List<Reference> = outgoing(resolved, WorkMeter.NONE)
+
+    /** #523 r12: each pin mapped and each reference collected is one unit of [work]; the same list whatever the meter. */
+    override fun outgoing(
+        resolved: Outcome.Resolved<PipelineReleaseNode>,
+        work: WorkMeter,
+    ): List<Reference> {
+        val references = ArrayList<Reference>()
+        ReleaseDependencyFamilies.pinReferences(ReleaseFamily.PIPELINE, resolved.body.node.pins, work).forEach {
+            work.unit()
+            references += it
+        }
+        resolved.body.datasources.forEach {
+            work.unit()
+            references += it
+        }
+        return references
+    }
 
     private companion object {
         val KEY = ReleaseDependencyFamilies.keyOf(ReleaseFamily.PIPELINE)

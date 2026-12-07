@@ -4,6 +4,7 @@ import co.datapipelines.dependencies.FamilyKey.Companion.DASHBOARD
 import co.datapipelines.dependencies.FamilyKey.Companion.PIPELINE
 import co.datapipelines.dependencies.FamilyKey.Companion.TEMPLATE
 import io.kotest.assertions.throwables.shouldThrow
+import io.kotest.assertions.withClue
 import io.kotest.matchers.collections.shouldContainExactly
 import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.collections.shouldNotContain
@@ -13,6 +14,62 @@ import org.junit.jupiter.api.Test
 
 /** The §7.2 walk: memoization (A02), longest path (A03), the bounds (A04), leaves (A05), cycles and determinism. */
 class DependencyWalkerTest {
+    /**
+     * #523 r11 — a metered walk is the same walk: over a diamond, a cycle (both cycle handlings), a missing leaf, repeated
+     * occurrences and the depth and edge bounds, the snapshot with a counting [WorkMeter] equals the unmetered one, field
+     * for field, with the same provider reads; and a meter that ends the walk throws out of it — no snapshot, partial or not.
+     */
+    @Test
+    fun `r11 a metered walk reads and answers exactly what the unmetered walk does, and a meter that ends it leaves no snapshot`() {
+        fun graph(): Pair<TestGraph, ObjectRequest> {
+            val g = TestGraph()
+            val c = g.node(exact(TEMPLATE, "c", 1), Lifecycle.RELEASED)
+            val missing = exact(TEMPLATE, "gone", 1)
+            g.family(TEMPLATE)
+            val a = g.node(exact(TEMPLATE, "a", 1), Lifecycle.DRAFT, pin(TEMPLATE, c, "imports[0]"), pin(TEMPLATE, missing, "imports[1]"))
+            val loopB = exact(TEMPLATE, "loop_b", 1)
+            val loopA = g.node(exact(TEMPLATE, "loop_a", 1), Lifecycle.RELEASED, pin(TEMPLATE, loopB, "imports[0]"))
+            g.node(loopB, Lifecycle.RELEASED, pin(TEMPLATE, loopA, "imports[0]"))
+            val repeated = (0 until 40).map { pin(PIPELINE, c, "nodes[$it].template") }
+            val p =
+                g.node(
+                    exact(PIPELINE, "p", 1),
+                    Lifecycle.DRAFT,
+                    pin(PIPELINE, a, "n"),
+                    pin(PIPELINE, loopA, "l"),
+                    *repeated.toTypedArray(),
+                )
+            return g to p
+        }
+        val shapes =
+            listOf(
+                "diagnose" to { g: TestGraph -> DependencyWalker(g.registry(), TestGraph.LIMITS, FIXED_CLOCK) },
+                "stop" to { g: TestGraph -> DependencyWalker(g.registry(), TestGraph.LIMITS, FIXED_CLOCK, CycleHandling.STOP) },
+                "depth 2" to { g: TestGraph -> DependencyWalker(g.registry(), TestGraph.LIMITS.copy(depth = 2), FIXED_CLOCK) },
+                "edges 10" to { g: TestGraph -> DependencyWalker(g.registry(), TestGraph.LIMITS.copy(edges = 10), FIXED_CLOCK) },
+            )
+        shapes.forEach { (name, walker) ->
+            val (plainGraph, plainRoot) = graph()
+            val plain = walker(plainGraph).walk(listOf(plainRoot), context())
+            val (meteredGraph, meteredRoot) = graph()
+            var units = 0
+            val metered = walker(meteredGraph).walk(listOf(meteredRoot), context()) { units++ }
+            withClue(name) {
+                metered shouldBe plain
+                meteredGraph.families.mapValues { it.value.requested() } shouldBe plainGraph.families.mapValues { it.value.requested() }
+                (units > 0) shouldBe true
+            }
+        }
+        val (g, root) = graph()
+        var counted = 0
+        shouldThrow<DeadlineExceeded> {
+            DependencyWalker(g.registry(), TestGraph.LIMITS, FIXED_CLOCK).walk(listOf(root), context()) {
+                if (++counted == 30) throw DeadlineExceeded(PIPELINE)
+            }
+        }
+        counted shouldBe 30
+    }
+
     @Test
     fun `A02 a diamond loads its shared node once, keeps every edge occurrence and orders dependencies first`() {
         val g = TestGraph()

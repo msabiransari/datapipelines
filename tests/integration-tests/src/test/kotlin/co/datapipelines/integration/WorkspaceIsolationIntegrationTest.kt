@@ -417,6 +417,21 @@ class WorkspaceIsolationIntegrationTest {
         const val FACT_GLOBEX = "fac00000-0000-0000-0000-000000000002"
 
         /**
+         * A DATASOURCE-scope learned fact on globex's own datasource, recorded in globex — visible only where
+         * `globex-only-db` is (D-S1), so `semantics_retire` from acme must answer it as an id that exists nowhere.
+         */
+        const val FACT_GLOBEX_DATASOURCE = "fac00000-0000-0000-0000-000000000003"
+
+        /**
+         * A datasource of acme, granted to acme until the one test that uses it withdraws the grant — seeded by that
+         * test alone ([seedAcmeThenWithdrawnDatasource]), never by [ensureSeeded], so no other test sees it in acme.
+         */
+        const val ACME_THEN_WITHDRAWN_DB = "acme-then-withdrawn-db"
+
+        /** A DATASOURCE-scope fact on [ACME_THEN_WITHDRAWN_DB], recorded in acme. */
+        const val FACT_ACME_THEN_WITHDRAWN = "fac00000-0000-0000-0000-000000000004"
+
+        /**
          * #10 L2: a RELEASED dashboard of globex and one COMPLETED refresh of it — the foreign ids the sweep substitutes
          * into every dashboard runtime, refresh and abort route under `/api/v1/dashboards/{id}`. Before L2 the sweep's
          * `{id}` there was a PIPELINE id, so the whole family read "no such dashboard" in every workspace and the
@@ -688,8 +703,71 @@ class WorkspaceIsolationIntegrationTest {
                     ON CONFLICT (id) DO NOTHING
                     """.trimIndent(),
                 )
+                // D-S1: a DATASOURCE fact is visible where its datasource is — this one on globex's datasource alone.
+                statement.execute(
+                    """
+                    INSERT INTO learned_facts (id, scope, workspace_id, datasource_name, kind, fact, refs_json, trust,
+                                               schema_fingerprint, recorded_by, recorded_via, recorded_in)
+                    VALUES ('$FACT_GLOBEX_DATASOURCE', 'DATASOURCE', NULL, 'globex-only-db', 'unit',
+                            'amount is in cents', '[{"schema": null, "table": "orders", "column": "amount"}]',
+                            'asserted', 'orders=seed', '$BOB', 'session', '$WS_GLOBEX')
+                    ON CONFLICT (id) DO NOTHING
+                    """.trimIndent(),
+                )
             }
         }
+
+        /**
+         * [ACME_THEN_WITHDRAWN_DB] granted to acme, with [FACT_ACME_THEN_WITHDRAWN] on it — the row shapes of
+         * `globex-only-db` and its DATASOURCE fact. Idempotent; not part of [ensureSeeded].
+         */
+        fun seedAcmeThenWithdrawnDatasource() {
+            DriverManager.getConnection(postgres.jdbcUrl, postgres.username, postgres.password).use { connection ->
+                connection.createStatement().use { statement ->
+                    statement.execute(
+                        """
+                        INSERT INTO datasources (name, display_name, dialect, jdbc_url, username,
+                                                 credential_encrypted, created_by, owner_workspace_id)
+                        VALUES ('$ACME_THEN_WITHDRAWN_DB', 'Acme then withdrawn', 'H2', 'jdbc:h2:mem:acme_then_withdrawn', 'sa',
+                                'x'::bytea, '$ALICE', '$WS_ACME')
+                        ON CONFLICT (name) DO NOTHING
+                        """.trimIndent(),
+                    )
+                    statement.execute(
+                        """
+                        INSERT INTO datasource_workspaces (datasource_name, workspace_id, granted_by)
+                        VALUES ('$ACME_THEN_WITHDRAWN_DB', '$WS_ACME', '$ALICE')
+                        ON CONFLICT DO NOTHING
+                        """.trimIndent(),
+                    )
+                    statement.execute(
+                        """
+                        INSERT INTO learned_facts (id, scope, workspace_id, datasource_name, kind, fact, refs_json, trust,
+                                                   schema_fingerprint, recorded_by, recorded_via, recorded_in)
+                        VALUES ('$FACT_ACME_THEN_WITHDRAWN', 'DATASOURCE', NULL, '$ACME_THEN_WITHDRAWN_DB', 'unit',
+                                'amount is in cents', '[{"schema": null, "table": "orders", "column": "amount"}]',
+                                'asserted', 'orders=seed', '$ALICE', 'session', '$WS_ACME')
+                        ON CONFLICT (id) DO NOTHING
+                        """.trimIndent(),
+                    )
+                }
+            }
+        }
+
+        /**
+         * Withdraws acme's grant of [ACME_THEN_WITHDRAWN_DB] with the statement the grant writer runs, and touches no
+         * registry entry, as the writer does not. Answers the number of grant rows deleted.
+         */
+        fun withdrawAcmeGrant(): Int =
+            DriverManager.getConnection(postgres.jdbcUrl, postgres.username, postgres.password).use { connection ->
+                connection
+                    .prepareStatement("DELETE FROM datasource_workspaces WHERE datasource_name = ? AND workspace_id = ?::uuid")
+                    .use { ps ->
+                        ps.setString(1, ACME_THEN_WITHDRAWN_DB)
+                        ps.setString(2, WS_ACME)
+                        ps.executeUpdate()
+                    }
+            }
 
         private fun seedKeys(connection: java.sql.Connection) {
             // Both identities FIRST (the api_keys rows FK to them): acme's api_caller key acts as

@@ -198,6 +198,14 @@ class RoleVisibilityRenderTest {
         promoterMain shouldContain "<form"
         promoterMain shouldContain "type=\"checkbox\""
         promoterMain shouldContain ">Send<"
+
+        // #523 (§F) — the fifth table, templates: a promoter ticks a template row inside the same form (its CSRF token);
+        // an author reads the same row in the read-only table, with no box.
+        promoterMain shouldContain "data-promotion-templates=\"send\""
+        promoterMain shouldContain "name=\"template\" value=\"acme/lib/zones.sql\""
+        main shouldContain "data-promotion-plan-templates=\"read-only\""
+        main shouldContain "acme/lib/zones.sql"
+        main shouldNotContain "data-promotion-templates=\"send\""
     }
 
     // ------------------------------------------------------------------ workspaces
@@ -573,6 +581,8 @@ class RoleVisibilityRenderTest {
         admin shouldContain "data-verb=\"key-create\""
         admin shouldContain "data-verb=\"key-revoke\""
         admin shouldContain "data-verb=\"key-bind\""
+        // #1137 — the namespace-writes box rides api_key.bind's admins-only editor; the reader below draws no verb at all.
+        admin shouldContain "data-verb=\"key-namespace-writes\""
 
         // The page's own route refuses this render; what is pinned here is that the TEMPLATE
         // would not leak the verbs if it ever rendered off its route. Keys v2: a viewer's
@@ -610,6 +620,21 @@ class RoleVisibilityRenderTest {
                     expiresAbsolute = null,
                     isRevoked = false,
                     isExpired = false,
+                    associationNodes =
+                        ApiKeyForm.associationNodes(
+                            listOf("/", "/nyc"),
+                            listOf(
+                                co.datapipelines.application.endpoints.EndpointKeyBinding(
+                                    "/nyc",
+                                    "dpk_A7QxKF2MPLQR",
+                                    java.util.UUID.randomUUID(),
+                                    java.util.UUID.randomUUID(),
+                                    java.time.Instant.parse("2026-09-05T09:00:00Z"),
+                                    allowNamespaceWrites = true,
+                                ),
+                            ),
+                            emptyMap(),
+                        ),
                 ),
             ),
         )
@@ -1020,6 +1045,7 @@ class RoleVisibilityRenderTest {
                 targetBaseUrl = "https://prod.example",
                 targetDeployment = "prod",
                 targetAuthoringEnabled = false,
+                targetPromotionSteps = 2,
                 workspace = "acme",
                 promotable =
                     listOf(
@@ -1034,6 +1060,15 @@ class RoleVisibilityRenderTest {
                 promotableVisualizations = emptyList(),
                 promotableDashboards = emptyList(),
                 examined = 4,
+                promotableTemplates =
+                    listOf(
+                        PromotionService.Candidate(
+                            name = "acme/lib/zones.sql",
+                            displayName = "Zones",
+                            localVersion = 3,
+                            targetVersion = 0,
+                        ),
+                    ),
             )
     }
 

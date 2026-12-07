@@ -133,6 +133,23 @@ class PublishedEndpointRepository(
         ).validEndpoints()
 
     /**
+     * level 2 — of the endpoints [findByPipeline] answers, the ids of those with a RELEASED version pinning any version of
+     * the pipeline [pipelineId]: what a lensed reader's usage keeps (a draft is nothing a promoter reads).
+     */
+    fun findReleasedPinning(pipelineId: UUID): Set<UUID> =
+        jdbc
+            .query(
+                """
+                SELECT DISTINCT pv.endpoint_id FROM published_endpoint_versions pv
+                  JOIN published_endpoints e ON e.id = pv.endpoint_id
+                  JOIN pipelines p ON p.workspace_id = e.workspace_id AND p.name = pv.pipeline_name
+                 WHERE pv.status = 'RELEASED' AND p.id = :pipelineId
+                """.trimIndent(),
+                mapOf("pipelineId" to pipelineId),
+            ) { rs, _ -> rs.getObject("endpoint_id", UUID::class.java) }
+            .toSet()
+
+    /**
      * Publishes [endpoint], refusing a pattern that could match the same URL as an existing one on
      * the terms of the method era (#1037): the SAME method in the SAME workspace conflicts with a
      * refusal that may name the other path; ANY method in ANOTHER workspace conflicts with a

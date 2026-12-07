@@ -117,6 +117,7 @@ class ServerKeyConfinementTest {
         assertAll(
             { ScopeInterceptor.reachableBy(ApiKeyKind.SERVER, "/api/v1/promotion/inventory") shouldBe true },
             { ScopeInterceptor.reachableBy(ApiKeyKind.SERVER, "/api/v1/promotion/push") shouldBe true },
+            { ScopeInterceptor.reachableBy(ApiKeyKind.SERVER, "/api/v1/promotion/lake-table-states") shouldBe true },
             // Not a prefix match on the SEGMENT: `/api/v1/promotions` is a different route.
             { ScopeInterceptor.reachableBy(ApiKeyKind.SERVER, "/api/v1/promotions") shouldBe false },
             { ScopeInterceptor.reachableBy(ApiKeyKind.SERVER, "/api/nyc/v1/revenue") shouldBe false },
@@ -186,11 +187,12 @@ class ServerKeyConfinementTest {
          */
         val ANNOTATED_PREFIXES = listOf("/api/", "/partials/", "/mcp")
 
-        /** The whole of a server key's reach (rest-api.md §18's two operations). */
+        /** The whole of a server key's reach (rest-api.md §18's three operations; #792 added the lake question). */
         val REACHABLE =
             listOf(
                 "/api/v1/promotion/inventory",
                 "/api/v1/promotion/push",
+                "/api/v1/promotion/lake-table-states",
             )
 
         /** Every one of these would be open to a server key without the central allowlist. */

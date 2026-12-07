@@ -750,7 +750,8 @@ class DraftPointerPromotabilityE2eTest {
 
         /**
          * The stub higher environment: an EMPTY inventory, so every released row here is newer
-         * than anything the target holds and the only narrowing under test is the rule itself.
+         * than anything the target holds and the only narrowing under test is the rule itself. It
+         * answers a level-1 inventory (#523): `promotion_steps` 1 and five empty `stored_releases` arms.
          */
         private val stub: HttpServer by lazy {
             HttpServer
@@ -758,9 +759,12 @@ class DraftPointerPromotabilityE2eTest {
                 .also { server ->
                     server.createContext("/api/v1/promotion/inventory") { exchange ->
                         val body =
-                            """{"schema_version":1,"correlation_id":"stub","data":{"deployment":"uat",""" +
-                                """"authoring_enabled":false,"workspace":"$WORKSPACE","templates":[],"datasources":[],""" +
-                                """"parameter_sets":[],"pipelines":[],"visualizations":[],"dashboards":[]}}"""
+                            PromotionStubInventory.document(
+                                WORKSPACE,
+                                """"templates":[],"datasources":[],"parameter_sets":[],""" +
+                                    """"pipelines":[],"visualizations":[],"dashboards":[]""",
+                                emptyList(),
+                            )
                         val bytes = body.toByteArray(Charsets.UTF_8)
                         exchange.responseHeaders.add("Content-Type", "application/json")
                         exchange.sendResponseHeaders(200, bytes.size.toLong())

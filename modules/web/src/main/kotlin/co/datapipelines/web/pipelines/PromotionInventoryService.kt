@@ -22,6 +22,14 @@ import java.util.UUID
  * not promotable until the pointer names a release. The wire therefore ships only RELEASED
  * pointer rows: what a promoter may promote, never a draft's version or hash.
  *
+ * ## The stepped promotion (#523)
+ * `promotion_steps` says which steps this receiver accepts (level 2: 2 — one object, or one group, per step, and an API as a
+ * row of its own; a level-1 server said 1), and
+ * `stored_releases` gives, per object that stores a RELEASED version, T (the highest stored RELEASED number), its hash and
+ * the pointer word — the only member a sender on this version plans against (R10). The older lists above stay as they
+ * were for an older sender; this version's sender does not read them. `lake_table_states` (#792) says this server answers
+ * the lake question, always `true`.
+ *
  * ## Workspace by NAME
  * Workspace names are a global namespace (§13.12 `duplicate_name`), so a name is the one
  * identifier that means the same thing on both deployments — the ids do not. An unknown name
@@ -29,6 +37,7 @@ import java.util.UUID
  * probing for existence, so the no-oracle rule that hides unknown workspaces from ordinary
  * callers does not apply to it.
  */
+@Suppress("LongParameterList") // one constructor-injected read per family the inventory reports, plus #523's stored releases
 class PromotionInventoryService(
     private val workspaces: WorkspaceRepository,
     private val pipelines: PipelineRepository,
@@ -41,6 +50,8 @@ class PromotionInventoryService(
     /** #10 L1c — the two transfer families' current releases, the sender's delta input for them. */
     private val visualizations: co.datapipelines.visualization.VisualizationService,
     private val dashboards: co.datapipelines.visualization.DashboardService,
+    /** #523 (R10), level 2 — the six grouped stored-release reads behind `stored_releases`. */
+    private val storedReleases: PromotionStoredReleases,
 ) {
     /** The inventory of [workspaceName], or [WorkspaceNotFoundException] when this deployment has no such workspace. */
     fun inventoryOf(workspaceName: String): PromotionWire.Inventory {
@@ -58,6 +69,11 @@ class PromotionInventoryService(
             // #1040 — this build imports method-bearing routes exactly pinned; the advertisement is a property of
             // the binary (what it can store faithfully), never of the mutations-enabled serving switch.
             endpointCapabilities = EndpointPromotion.CAPABILITIES,
+            // #523 (R10), level 2: one object, or one group, per step; an API is a row and a step of its own.
+            promotionSteps = PromotionWire.PROMOTION_STEPS,
+            storedReleases = storedReleases.projection(workspaceId).toWire(),
+            // #792: this build answers the lake question (rest-api §18.3).
+            lakeTableStates = true,
         )
     }
 

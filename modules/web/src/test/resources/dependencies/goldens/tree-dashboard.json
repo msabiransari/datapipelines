@@ -26,7 +26,8 @@
         "capabilities": {
           "release": "ARTIFACT_RELEASE",
           "promotion": "VERSIONED_ARTIFACT"
-        }
+        },
+        "target": null
       },
       {
         "node_id": "n1",
@@ -47,7 +48,8 @@
         "capabilities": {
           "release": "ARTIFACT_RELEASE",
           "promotion": "VERSIONED_ARTIFACT"
-        }
+        },
+        "target": null
       },
       {
         "node_id": "n2",
@@ -68,7 +70,8 @@
         "capabilities": {
           "release": "ARTIFACT_RELEASE",
           "promotion": "VERSIONED_ARTIFACT"
-        }
+        },
+        "target": null
       },
       {
         "node_id": "n3",
@@ -91,7 +94,8 @@
         "capabilities": {
           "release": "NONE",
           "promotion": "NONE"
-        }
+        },
+        "target": null
       },
       {
         "node_id": "n4",
@@ -112,7 +116,8 @@
         "capabilities": {
           "release": "ARTIFACT_RELEASE",
           "promotion": "VERSIONED_ARTIFACT"
-        }
+        },
+        "target": null
       },
       {
         "node_id": "n5",
@@ -133,7 +138,8 @@
         "capabilities": {
           "release": "ARTIFACT_RELEASE",
           "promotion": "VERSIONED_ARTIFACT"
-        }
+        },
+        "target": null
       },
       {
         "node_id": "n6",
@@ -156,7 +162,8 @@
         "capabilities": {
           "release": "ARTIFACT_RELEASE",
           "promotion": "VERSIONED_ARTIFACT"
-        }
+        },
+        "target": null
       },
       {
         "node_id": "n7",
@@ -177,7 +184,8 @@
         "capabilities": {
           "release": "ARTIFACT_RELEASE",
           "promotion": "VERSIONED_ARTIFACT"
-        }
+        },
+        "target": null
       }
     ],
     "edges": [

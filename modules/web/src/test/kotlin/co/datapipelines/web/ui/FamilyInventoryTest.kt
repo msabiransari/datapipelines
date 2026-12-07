@@ -81,6 +81,7 @@ class FamilyInventoryTest {
                 ReadLens.Everything,
                 ReadLens.Everything,
                 ReadLens.Everything,
+                ReadLens.Everything,
             ) { error("lens read failed") }
         every { pipelines.inventory(workspace, ReadLens.Everything) } returns Inventory(0, 0, 0, 0)
         service.forFamily(NavigationFamily.PIPELINES, workspace, view) shouldBe InventoryResult.Available(Inventory(0, 0, 0, 0))
@@ -147,7 +148,7 @@ class FamilyInventoryTest {
     fun `a lazy lens failure makes the artifact charts unavailable and other families do not derive the arms`() {
         var derived = 0
         val view =
-            LensedView.withLazyDashboardArms(ReadLens.Everything, ReadLens.Everything, ReadLens.Everything) {
+            LensedView.withLazyDashboardArms(ReadLens.Everything, ReadLens.Everything, ReadLens.Everything, ReadLens.Everything) {
                 derived++
                 error("lens read failed")
             }

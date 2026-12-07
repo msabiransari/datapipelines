@@ -557,36 +557,15 @@ class ArtifactLifecycle<B : Any>(
     private fun renamed(
         stored: String,
         asked: String,
-    ) = ArtifactValidationException(
-        ValidationResult(
-            listOf(
-                ValidationFailure(
-                    codes.nameInvalid,
-                    "name",
-                    "A ${kind.noun} is never renamed: this one is '${stored.safeEcho()}', the document names '${asked.safeEcho()}'.",
-                    mapOf("reason" to "immutable", "name" to asked.safeEcho()),
-                ),
-            ),
-        ),
-        codes.nameInvalid,
-    )
+    ) = artifactRenamed(kind, stored, asked)
 
-    private fun nameTaken(name: String) =
-        DatapipelinesException(
-            codes.nameTaken,
-            "A ${kind.noun} named '${name.safeEcho()}' already exists here.",
-            mapOf("name" to name.safeEcho()),
-        )
+    private fun nameTaken(name: String) = artifactNameTaken(kind, name)
 
     private fun hashRefused(
         reason: String,
         declared: String?,
         actual: String?,
-    ) = DatapipelinesException(
-        codes.versionConflict,
-        "The export's body_hash does not prove its body (${reason.replace('_', ' ')}).",
-        mapOf("reason" to reason, "declared_body_hash" to declared?.safeEcho(), "computed_body_hash" to actual),
-    )
+    ) = artifactHashRefused(kind, reason, declared, actual)
 
     private fun visible(
         lens: ReadLens,
@@ -622,4 +601,132 @@ class ArtifactLifecycle<B : Any>(
 
         private fun scope(prefix: String?): String = if (prefix.isNullOrEmpty()) "" else "$prefix/"
     }
+}
+
+/** An artifact is never renamed: the family's `name_invalid` with `reason` `immutable` (the import's and the step's answer). */
+internal fun artifactRenamed(
+    kind: ArtifactKind,
+    stored: String,
+    asked: String,
+) = ArtifactValidationException(
+    ValidationResult(
+        listOf(
+            ValidationFailure(
+                kind.codes.nameInvalid,
+                "name",
+                "A ${kind.noun} is never renamed: this one is '${stored.safeEcho()}', the document names '${asked.safeEcho()}'.",
+                mapOf("reason" to "immutable", "name" to asked.safeEcho()),
+            ),
+        ),
+    ),
+    kind.codes.nameInvalid,
+)
+
+/** A name another artifact of the family holds here: the family's native `name_taken`. */
+internal fun artifactNameTaken(
+    kind: ArtifactKind,
+    name: String,
+) = DatapipelinesException(
+    kind.codes.nameTaken,
+    "A ${kind.noun} named '${name.safeEcho()}' already exists here.",
+    mapOf("name" to name.safeEcho()),
+)
+
+/** The export's declared hash does not prove its body: the family's version conflict. */
+internal fun artifactHashRefused(
+    kind: ArtifactKind,
+    reason: String,
+    declared: String?,
+    actual: String?,
+) = DatapipelinesException(
+    kind.codes.versionConflict,
+    "The export's body_hash does not prove its body (${reason.replace('_', ' ')}).",
+    mapOf("reason" to reason, "declared_body_hash" to declared?.safeEcho(), "computed_body_hash" to actual),
+)
+
+/**
+ * #523 (promotion-tree-walk R7) — the promotion STEP's half of an artifact family's import, over the family's own
+ * repository: the hash recompute, the one-name rule, the object row, the version row and the pointer. The family's
+ * validation stays the family service's (`validateForImport`) and the release rules' (`ArtifactImportReleaseRules`); the
+ * import ROUTE ([ArtifactLifecycle.importValidated]) is unchanged.
+ */
+class ArtifactStepImport<B : Any>(
+    private val repository: ArtifactRepository<B>,
+) {
+    private val kind = repository.kind
+
+    /** R7.2 — the hash of [body] as this deployment computes it; a declared hash that differs is the import's refusal. */
+    fun stepHash(
+        body: B,
+        declared: String?,
+    ): String {
+        val actual = repository.computeBodyHash(body)
+        if (declared == null) throw artifactHashRefused(kind, "body_hash_missing", null, null)
+        if (declared != actual) throw artifactHashRefused(kind, "hash_mismatch", declared, actual)
+        return actual
+    }
+
+    /**
+     * R7.2, R7.4 (i) — one name per object: [names] (the step's entries of [id], in order) bear one name, the stored one when
+     * [id] is stored, else a name no other artifact holds.
+     */
+    @Suppress("ThrowsCount") // a rename inside the step, a rename of the stored row and a taken name are three distinct refusals
+    fun checkStepName(
+        workspaceId: UUID,
+        id: UUID,
+        names: List<String>,
+    ) {
+        val name = names.first()
+        names.firstOrNull { it != name }?.let { throw artifactRenamed(kind, name, it) }
+        val existing = repository.findRecord(workspaceId, id)
+        if (existing != null) {
+            if (existing.name != name) throw artifactRenamed(kind, existing.name, name)
+            return
+        }
+        if (repository.findRecordByName(workspaceId, name) != null) throw artifactNameTaken(kind, name)
+    }
+
+    /** R7.4 — an artifact the step will create: its row with the exported id, no pointer and no version yet. */
+    fun prepareStepRow(
+        workspaceId: UUID,
+        id: UUID,
+        name: String,
+        body: B,
+        actor: UUID,
+    ) = repository.createStepObject(workspaceId, id, name, body, actor)
+
+    /** R7.4 (iii) — ONE version row at its exact number, in the caller's transaction; no pointer (O13). */
+    @Suppress("LongParameterList") // the version row's identity, body and stamps
+    fun landStep(
+        workspaceId: UUID,
+        id: UUID,
+        version: Int,
+        body: B,
+        releasedAt: Instant?,
+        actor: UUID,
+    ) {
+        repository.insertStepVersion(workspaceId, id, body, version, releasedAt, actor) ?: throw stepConflict(workspaceId, id, version)
+    }
+
+    /** The import's own `version_taken` conflict for [id] at [version]. */
+    fun stepConflict(
+        workspaceId: UUID,
+        id: UUID,
+        version: Int,
+    ): DatapipelinesException {
+        val occupant = repository.findVersionDetail(workspaceId, id, version)
+        return DatapipelinesException(
+            kind.codes.versionConflict,
+            "Version $version is already taken here by different content or a ${occupant?.status?.name ?: "concurrent"} row; " +
+                "it is never overwritten.",
+            repository.conflictDetails(occupant) + mapOf("reason" to "version_taken", "version" to version),
+        )
+    }
+
+    /** O13 — the step's pointer: [version] served, when the artifact has none. */
+    fun setStepPointer(
+        workspaceId: UUID,
+        id: UUID,
+        version: Int,
+    ): Boolean = repository.setStepPointer(workspaceId, id, version)
 }

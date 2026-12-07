@@ -1,9 +1,9 @@
 # MCP Server Specification
 
-**Status:** v1.100 (frozen contract — additive-only changes after this point)
+**Status:** v1.105 (frozen contract — additive-only changes after this point)
 **Owner:** datapipelines.co core
 **Depends on:** [Type System spec](type-system.md), [Pipeline Contract spec](pipeline-contract.md), [REST API spec](rest-api.md), [Auth spec](auth.md), [Templates spec](templates.md)
-**Last updated:** 2026-11-30
+**Last updated:** 2026-12-07
 
 ---
 
@@ -1056,7 +1056,7 @@ The published endpoints of the key's pinned workspace.
 ```json
 {
   "name": "endpoints_list",
-  "description": "List the published endpoints of the key's workspace: path, pipeline name, timeout, whether it is enabled, and the path variables it binds. A disabled endpoint answers 404 exactly like an unpublished one, so this listing is the only way to see that it exists. A promoter's key lists only the endpoints of pipelines it can see (the promoter lens: released, newer than the promotion target's). Legacy rows (#274) are listed last with \"legacy\": true and their \"reason\": a stored path saved before the current grammar that is retired — never served, never a conflict partner; endpoints_delete removes one.",
+  "description": "List the published endpoints of the key's workspace: path, pipeline name, timeout, whether it is enabled, and the path variables it binds. A disabled endpoint answers 404 exactly like an unpublished one, so this listing is the only way to see that it exists. A promoter's key sees only the APIs whose current version is released and that have a released version newer than the newest one the promotion target stores. Legacy rows (#274) are listed last with \"legacy\": true and their \"reason\": a stored path saved before the current grammar that is retired — never served, never a conflict partner; endpoints_delete removes one.",
   "inputSchema": {
     "type": "object",
     "additionalProperties": false,
@@ -1074,7 +1074,7 @@ One published endpoint, by its path PATTERN and method (absent meaning `GET`, th
 ```json
 {
   "name": "endpoints_get",
-  "description": "One published endpoint by its path (the pattern, not a request URL — '/finance/v1/revenue/{region}') and method (absent meaning GET, the pre-#1037 shape). A GET and a POST at one pattern are two routes, each with its own versions. For a promoter's key an endpoint over a pipeline it cannot see resolves as not-found.",
+  "description": "One published endpoint by its path (the pattern, not a request URL — '/finance/v1/revenue/{region}') and method (absent meaning GET, the pre-#1037 shape). A GET and a POST at one pattern are two routes, each with its own versions. For a promoter's key an API the promoter lens hides resolves as not-found.",
   "inputSchema": {
   "type": "object",
   "required": [
@@ -1732,7 +1732,7 @@ Retire one fact with a reason — the D-S11 verb: a state, never a delete.
 }
 ```
 
-Returns: the retired fact in the full shape (`trust: "retired"`, `retired_at`, `retired_reason`). A fact this workspace cannot see is `semantics.not_found` (D-R5, identical for an id that exists nowhere); a DATASOURCE fact recorded from ANOTHER workspace needs `ws_admin` — `auth.role_required` otherwise (you do not silently retire what someone else established). Audited as `semantics.retired`. Prefer `semantics_record` with `supersedes` when the correct fact is known: one call retires the old and records the new.
+Returns: the retired fact in the full shape (`trust: "retired"`, `retired_at`, `retired_reason`). A fact this workspace cannot see — a WORKSPACE fact of another workspace, or a DATASOURCE fact on a datasource this workspace cannot see (D-S1) — is `semantics.not_found` (D-R5, identical for an id that exists nowhere); a DATASOURCE fact recorded from ANOTHER workspace needs `ws_admin` — `auth.role_required` otherwise (you do not silently retire what someone else established). Audited as `semantics.retired`. Prefer `semantics_record` with `supersedes` when the correct fact is known: one call retires the old and records the new.
 
 **Permission:** `semantic.retire`. **Mutating.**
 
@@ -1990,12 +1990,12 @@ Hard-delete a set's DRAFT by id (versioning §5.4): the draft row is deleted, ne
 
 #### 6.2.50 `visualizations_list`
 
-Browse ONE level of the key's pinned workspace's visualization tree (`prefix` — the `parameter_sets_list` shape; names are folder paths, P24; an absent or empty `prefix` is the roots). Every row carries the visualization's `id` (what the other `visualizations_*` tools take), `name`, `display_name`, `version`, `status`, `current_version` and `used_by` — the dashboards that pin it, as `name@version` (D30): every live one under the whole view, only the dashboards the key's lens admits for a promoter. A promoter's key sees only the visualizations a released dashboard its lens admits pins (rest-api §23.1).
+Browse ONE level of the key's pinned workspace's visualization tree (`prefix` — the `parameter_sets_list` shape; names are folder paths, P24; an absent or empty `prefix` is the roots). Every row carries the visualization's `id` (what the other `visualizations_*` tools take), `name`, `display_name`, `version`, `status`, `current_version` and `used_by` — the dashboards that pin it, as `name@version` (D30): every live one under the whole view, only the dashboards the key's lens admits for a promoter. A promoter's key sees only the visualizations whose current version is released and that have a released version newer than the newest one the promotion target stores (R2a, versioning §10.2; rest-api §22.1).
 
 ```json
 {
   "name": "visualizations_list",
-  "description": "List the visualizations of the key's pinned workspace by BROWSING one level of the name tree. A visualization is a versioned chart, table or KPI bound to named inputs, reusable across dashboards; every row carries the id the other visualizations_* tools take, and used_by — the dashboards that pin it (name@version). Names are FOLDER PATHS (acme/visualizations/monthly_revenue): prefix:\"\" lists the roots, prefix:\"acme\" what is directly under acme; folders and visualizations are answered apart. A promoter's key sees only the visualizations a released dashboard its lens admits pins.",
+  "description": "List the visualizations of the key's pinned workspace by BROWSING one level of the name tree. A visualization is a versioned chart, table or KPI bound to named inputs, reusable across dashboards; every row carries the id the other visualizations_* tools take, and used_by — the dashboards that pin it (name@version). Names are FOLDER PATHS (acme/visualizations/monthly_revenue): prefix:\"\" lists the roots, prefix:\"acme\" what is directly under acme; folders and visualizations are answered apart. A promoter's key sees only the visualizations whose current version is released and that have a released version newer than the newest one the promotion target stores.",
   "inputSchema": {
     "type": "object",
     "properties": {
@@ -2222,12 +2222,12 @@ Hard-delete a visualization's DRAFT by id (versioning §5.4): never restorable; 
 
 #### 6.2.55 `dashboards_list`
 
-Browse ONE level of the dashboard tree, the `visualizations_list` shape. A promoter's key sees only RELEASED dashboards whose every source pipeline its pipeline lens admits (rest-api §23.1).
+Browse ONE level of the dashboard tree, the `visualizations_list` shape. A promoter's key sees only the dashboards whose current version is released and that have a released version newer than the newest one the promotion target stores (R2a, versioning §10.2; rest-api §23.1).
 
 ```json
 {
   "name": "dashboards_list",
-  "description": "List the dashboards of the key's pinned workspace by BROWSING one level of the name tree. A dashboard pins exact pipeline versions as sources, maps their results onto pinned visualizations' inputs and lays them out; every row carries the id the other dashboards_* tools take. Names are FOLDER PATHS (acme/dashboards/revenue_overview): prefix:\"\" lists the roots. A promoter's key sees only released dashboards whose every source pipeline its lens admits.",
+  "description": "List the dashboards of the key's pinned workspace by BROWSING one level of the name tree. A dashboard pins exact pipeline versions as sources, maps their results onto pinned visualizations' inputs and lays them out; every row carries the id the other dashboards_* tools take. Names are FOLDER PATHS (acme/dashboards/revenue_overview): prefix:\"\" lists the roots. A promoter's key sees only the dashboards whose current version is released and that have a released version newer than the newest one the promotion target stores.",
   "inputSchema": {
     "type": "object",
     "properties": {
@@ -3177,10 +3177,12 @@ the audit green over the exported set.
 
 | Date | Version | Author | Change |
 |---|---|---|---|
-| 2026-12-06 | v1.103 | 1135 r5 (#1135, H2 pickers never read the end user) | `parameter_sets_create` and `parameter_sets_update` refuse a picker that reads the end user's id, or cannot be read, on an H2 datasource (`parameter.validation.end_user_unsupported`, pipeline-contract §13.20); `dashboards_validate` reports a pinned version holding one (`dashboard.validation.body_invalid`, `end_user_unsupported`). The served manual: `parameters`, `dashboards-end-user` and `dashboards-errors` say so. No tool, permission or field. |
-| 2026-12-06 | v1.102 | 1135 (#1135, a picker that reads the end user) | `parameter_sets_evaluate` refuses a set whose pickers read the end user (`parameter.evaluate.end_user_required`, after the selections keys). The served manual: `parameters` gains "A picker that depends on the person", `dashboards-end-user` gains its pickers section, `dashboards-errors` gains the undecided 409 and the inline-errors table (every closed code the inline producers raise, each provoked or declared with its reason; one message for both 409 reasons); `parameters` shows a numeric and a UUID picker that compare the id in its canonical text form, and the bind-only rule over imported libraries. No tool, input or permission. |
-| 2026-12-04 | v1.101 | 1124 (#1124, the end user's id) | **§6.2.60** `dashboards_validate`'s answer gains `reads_end_user` (omitted when unknown). The served manual gains the `dashboards-end-user` reference (a dashboard that shows each person their own data: the reserved `end_user_id` parameter, the query that checks access, the two refusals, testing, what it does not hide); `dashboards-relay`'s R7 and algorithm set `DP-End-User-Id`; `dashboards-errors` gains the end user's rows; `dashboards`, `dashboards-embedding`, `dashboards-relay` and `pipelines` point to the new reference. No tool, input or permission. |
-| 2026-11-30 | v1.100 | 1120 (#1120, the relay document) — renumbered at the spec sync after #1077's v1.99 | **§5.1, §15 Delivery 1 (additive):** the handshake gains the standing rule on who is asking (`WHO IS ASKING: a value chosen in a browser is a request, never proof …`) after the datasources rule; the other blocks are tightened without dropping a fact or a required phrase, so the trimmed text is 1,831 characters and 1,831 UTF-8 bytes, inside the 1,843 budget (`McpClientCapTest`). The served manual gains the `dashboards-relay` reference (the relay a host builds in its own backend), the core's who-is-asking rule, and `dashboards-embedding` narrowed to the page side. No tool, input, permission or refusal code. |
+| 2026-12-06 | v1.105 | 1135 r5 (#1135, H2 pickers never read the end user) | `parameter_sets_create` and `parameter_sets_update` refuse a picker that reads the end user's id, or cannot be read, on an H2 datasource (`parameter.validation.end_user_unsupported`, pipeline-contract §13.20); `dashboards_validate` reports a pinned version holding one (`dashboard.validation.body_invalid`, `end_user_unsupported`). The served manual: `parameters`, `dashboards-end-user` and `dashboards-errors` say so. No tool, permission or field. |
+| 2026-12-06 | v1.104 | 1135 (#1135, a picker that reads the end user) | `parameter_sets_evaluate` refuses a set whose pickers read the end user (`parameter.evaluate.end_user_required`, after the selections keys). The served manual: `parameters` gains "A picker that depends on the person", `dashboards-end-user` gains its pickers section, `dashboards-errors` gains the undecided 409 and the inline-errors table (every closed code the inline producers raise, each provoked or declared with its reason; one message for both 409 reasons); `parameters` shows a numeric and a UUID picker that compare the id in its canonical text form, and the bind-only rule over imported libraries. No tool, input or permission. |
+| 2026-12-04 | v1.103 | 1124 (#1124, the end user's id) | **§6.2.60** `dashboards_validate`'s answer gains `reads_end_user` (omitted when unknown). The served manual gains the `dashboards-end-user` reference (a dashboard that shows each person their own data: the reserved `end_user_id` parameter, the query that checks access, the two refusals, testing, what it does not hide); `dashboards-relay`'s R7 and algorithm set `DP-End-User-Id`; `dashboards-errors` gains the end user's rows; `dashboards`, `dashboards-embedding`, `dashboards-relay` and `pipelines` point to the new reference. No tool, input or permission. |
+| 2026-11-30 | v1.102 | 1120 (#1120, the relay document) — renumbered at the spec sync after #1077's v1.99 | **§5.1, §15 Delivery 1 (additive):** the handshake gains the standing rule on who is asking (`WHO IS ASKING: a value chosen in a browser is a request, never proof …`) after the datasources rule; the other blocks are tightened without dropping a fact or a required phrase, so the trimmed text is 1,831 characters and 1,831 UTF-8 bytes, inside the 1,843 budget (`McpClientCapTest`). The served manual gains the `dashboards-relay` reference (the relay a host builds in its own backend), the core's who-is-asking rule, and `dashboards-embedding` narrowed to the page side. No tool, input, permission or refusal code. |
+| 2026-12-04 | v1.101 | promotion-tree-walk, APIs as rows | `endpoints_list` and `endpoints_get` (§6.2.24, §6.2.25) and their tool descriptions: a promoter's key sees the APIs of R2a's rule at a level-2 target — current version released and a released version newer than the newest one the promotion target stores — by the API's own row; an API no longer follows its pipeline's admission, and a legacy row is not listed to a promoter. |
+| 2026-12-02 | v1.100 | 523 (#523, promotion walks the tree) | `visualizations_list` and `dashboards_list` (§6.2.50, §6.2.55) and their tool descriptions: a promoter's key sees the objects of R2a's rule — current version released and a released version newer than the newest one the promotion target stores — each family by its own row; a dashboard no longer needs its source pipelines admitted, a visualization no longer needs an admitted dashboard. |
 | 2026-11-27 | v1.99 | 1077 (#1077) | Chart configuration and mark counts include radar points. |
 | 2026-11-27 | v1.98 | 1076 (#1076) | Chart configuration includes sparkline without a title; mark counts include its non-null data points. |
 | 2026-11-27 | v1.97 | 1069 (#1069) | Chart configuration and mark counts include combo cells with a value. |

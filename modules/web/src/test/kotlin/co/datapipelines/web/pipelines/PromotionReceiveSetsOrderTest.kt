@@ -1,166 +1,116 @@
 package co.datapipelines.web.pipelines
 
-import co.datapipelines.application.checks.PipelineCheckRunner
 import co.datapipelines.auth.ApiKeyKind
 import co.datapipelines.auth.AuditLogger
 import co.datapipelines.auth.AuthMethod
 import co.datapipelines.auth.AuthenticatedPrincipal
 import co.datapipelines.auth.KeyRole
+import co.datapipelines.dependencies.FamilyKey
+import co.datapipelines.parameters.ParameterSetBody
+import co.datapipelines.parameters.ParameterSetRepository
+import co.datapipelines.parameters.ParameterSetService
 import co.datapipelines.web.parameters.ParameterSetPromotion
-import co.datapipelines.web.templates.TemplateImportService
-import com.fasterxml.jackson.databind.JsonNode
-import io.kotest.assertions.throwables.shouldThrow
-import io.kotest.assertions.withClue
+import com.fasterxml.jackson.databind.node.JsonNodeFactory
 import io.kotest.matchers.shouldBe
 import io.mockk.every
 import io.mockk.mockk
-import io.mockk.verify
 import org.junit.jupiter.api.Test
 import org.springframework.transaction.PlatformTransactionManager
 import org.springframework.transaction.TransactionDefinition
 import org.springframework.transaction.TransactionStatus
 import org.springframework.transaction.support.SimpleTransactionStatus
-import org.springframework.transaction.support.TransactionCallback
-import org.springframework.transaction.support.TransactionOperations
 import org.springframework.transaction.support.TransactionTemplate
 
 /**
- * The §8.3 push ORDER on the receiver (the record's, #194 lane D): templates, then parameter
- * sets, then pipelines — a set's pins must be stored before the set's landing resolves them,
- * and a set import that ran before the templates would refuse `parameter.import.missing_template`
- * on a pin the SAME batch brings. Since #302 (C36) the sets' §4 VALIDATION also has a place in
- * the order: BEFORE the transaction opens (the selector probe leases a customer connection),
- * with the landing inside it. #10 L1c extends the landing order by the two transfer families —
- * templates → sets → pipelines → endpoints → visualizations → dashboards (D61), the families'
- * bind AND land inside the transaction (no customer datasource is opened, so there is no wall).
- * The order is the guard; this test is its falsification lever.
+ * #302 (record §18 C36), kept by #523 on ONE set step: a set's §4 VALIDATION — its selector probe leases a customer
+ * connection — runs BEFORE the step's transaction opens, and the set's landing inside it. The landing order of families
+ * inside one batch left with the batch (a step carries one family); the arm's entry count (the second test this class
+ * had) is retired by O19: no count of entries refuses a step.
  */
 class PromotionReceiveSetsOrderTest {
     private val calls = mutableListOf<String>()
     private val inventory = mockk<PromotionInventoryService>()
-    private val pipelineImportService = mockk<PipelineImportService>()
-    private val templateImportService = mockk<TemplateImportService>()
-    private val parameterSetPromotion = mockk<ParameterSetPromotion>()
-    private val visualizationPromotion = mockk<co.datapipelines.web.visualizations.VisualizationPromotion>()
-    private val dashboardPromotion = mockk<co.datapipelines.web.visualizations.DashboardPromotion>()
+    private val promotion = mockk<ParameterSetPromotion>()
+    private val sets = mockk<ParameterSetService>(relaxed = true)
+    private val repository = mockk<ParameterSetRepository>()
     private val peer =
         AuthenticatedPrincipal(
             userId = UUID,
-            email = "dpk_peer@keys.invalid",
+            email = "peer@keys.invalid",
             displayName = "peer",
             authMethod = AuthMethod.PROMOTION,
-            keyId = "dpk_PEER00000001",
+            keyId = "PEER00000001",
             keyKind = ApiKeyKind.SERVER,
             keyRole = KeyRole.PROMOTION_RECEIVER,
+        )
+
+    /** The real set port over doubles of the set family's code; the other five ports are strict: a set step never reaches them. */
+    private val families =
+        PromotionStepFamilies(
+            listOf(ParameterSetStepPort(promotion, sets, repository)) +
+                listOf(
+                    FamilyKey.TEMPLATE,
+                    FamilyKey.PIPELINE,
+                    FamilyKey.VISUALIZATION,
+                    FamilyKey.DASHBOARD,
+                    FamilyKey.API_ENDPOINT,
+                ).map { key ->
+                    mockk<PromotionStepPort> { every { family } returns key }
+                },
         )
 
     private val service =
         PromotionReceiveService(
             inventory,
-            pipelineImportService,
-            templateImportService,
+            families,
             mockk<AuditLogger>(relaxed = true),
             // Run the callback directly; the ORDER is what this suite pins.
             TransactionTemplate(NoopTransactionManager(calls)),
             authoringEnabled = false,
-            endpointPromotion = mockk<EndpointPromotion>(relaxed = true),
-            checkRunner = mockk<PipelineCheckRunner>(relaxed = true),
-            parameterSetPromotion,
-            visualizationPromotion,
-            dashboardPromotion,
-            visualizationConfig = co.datapipelines.visualization.VisualizationConfig(),
         )
 
     @Test
-    fun `a batch validates its sets, then lands templates, sets, pipelines and the transfer families in one transaction`() {
-        every { inventory.contextFor("acme") } returns
-            co.datapipelines.auth.WorkspaceContext(UUID, "acme")
-        every { parameterSetPromotion.validate(any(), any(), UUID) } answers {
-            calls += "validate"
-            listOf(mockk<ParameterSetPromotion.Validated>())
-        }
-        every { templateImportService.import(any(), UUID, UUID) } answers {
-            calls += "templates"
-            emptyList()
-        }
-        every { parameterSetPromotion.land(any(), UUID, UUID) } answers {
-            calls += "sets"
-            mockk()
-        }
-        every { pipelineImportService.import(any(), UUID, UUID) } answers {
-            calls += "pipelines"
-            mockk()
-        }
-        every { visualizationPromotion.bind(any()) } returns mockk()
-        every { visualizationPromotion.land(any(), UUID, UUID) } answers {
-            calls += "visualizations"
-            mockk()
-        }
-        every { dashboardPromotion.bind(any()) } returns mockk()
-        every { dashboardPromotion.land(any(), UUID, UUID) } answers {
-            calls += "dashboards"
-            mockk()
-        }
-
-        val batch =
-            PromotionWire.Batch(
-                sourceEnv = "dev",
-                keyFingerprint = "fp",
-                workspace = "acme",
-                templates = listOf(NODE),
-                parameterSets = listOf(NODE),
-                pipelines = listOf(NODE),
-                visualizations = listOf(NODE),
-                dashboards = listOf(NODE),
-            )
-        service.apply(batch, peer)
-
-        // `validate` (the probe — a customer connection) BEFORE the transaction opens; the
-        // landing inside it, in the §8.3 + D61 order. With the validation moved back inside the
-        // transaction (#302's wall) the first entry is "transaction" — this pin is red; with a
-        // family landing moved outside it (or before the rows its validation reads) the tail is red.
-        calls shouldBe listOf("validate", "transaction", "templates", "sets", "pipelines", "visualizations", "dashboards")
-    }
-
-    /**
-     * O7 of the L1c pass: the batch's two family arms are count-bounded BEFORE the transaction opens and
-     * before any member binds — `max-visualizations-per-dashboard`, the families' one envelope ceiling.
-     * The refusal is the arm family's `body_invalid` with the reader's `too_many` shape, and it costs one
-     * size comparison, not 51 binds.
-     */
-    @Test
-    fun `a batch whose visualization arm exceeds the count bound refuses BEFORE the transaction opens`() {
+    fun `a set step validates its set before the transaction opens, then lands it inside`() {
         every { inventory.contextFor("acme") } returns co.datapipelines.auth.WorkspaceContext(UUID, "acme")
+        val body = ParameterSetBody(displayName = "Set")
+        val bound = ParameterSetPromotion.Bound(SET_ID, "acme/set", 1, "h1", null, body)
+        every { promotion.bind(any()) } returns bound
+        every { sets.stepHash(any(), any()) } returns "h1"
+        every { repository.findVersionDetail(UUID, SET_ID, 1) } returns null
+        every { repository.findRecord(UUID, SET_ID) } returns null
+        every { promotion.validateBound(listOf(bound), UUID) } answers {
+            calls += "validate"
+            listOf(ParameterSetPromotion.Validated(bound, body))
+        }
+        every { sets.landStepValidated(UUID, any(), UUID) } answers { calls += "sets" }
 
-        val batch =
+        val entry =
+            JsonNodeFactory.instance.objectNode().apply {
+                put("id", SET_ID.toString())
+                put("name", "acme/set")
+                put("version", 1)
+                put("body_hash", "h1")
+                putArray("pins")
+            }
+        val step =
             PromotionWire.Batch(
                 sourceEnv = "dev",
                 keyFingerprint = "fp",
                 workspace = "acme",
-                visualizations = List(51) { NODE },
+                parameterSets = listOf(entry),
+                runId = RUN_ID,
             )
+        service.apply(step, peer)
 
-        val refused = shouldThrow<co.datapipelines.web.api.ApiException> { service.apply(batch, peer) }
-
-        withClue("the refusal must be the count bound: ${refused.details}") {
-            refused.code shouldBe co.datapipelines.visualization.VisualizationErrorCodes.BODY_INVALID
-            refused.details["reason"] shouldBe "too_many"
-            refused.details["count"] shouldBe 51
-            refused.details["max"] shouldBe 50
-        }
-        // Nothing opened, nothing bound: one size comparison refused the batch.
-        calls shouldBe emptyList()
-        verify(exactly = 0) { visualizationPromotion.bind(any()) }
+        // `validate` (the probe — a customer connection) BEFORE the transaction opens; the landing inside it. With the
+        // validation moved back inside the transaction (#302's wall) the first entry is "transaction" — this pin is red.
+        calls shouldBe listOf("validate", "transaction", "sets")
     }
 
     private companion object {
         val UUID: java.util.UUID = java.util.UUID.fromString("11111111-2222-3333-4444-555555555555")
-
-        /** A real empty node — the receiver's pipeline gate parses each entry. */
-        val NODE: JsonNode =
-            com.fasterxml.jackson.databind.node.JsonNodeFactory
-                .instance
-                .objectNode()
+        val SET_ID: java.util.UUID = java.util.UUID.fromString("5e7a0000-0000-4000-8000-000000000001")
+        const val RUN_ID = "0b6c2f4e-1d3a-4c5b-8e7f-9a0b1c2d3e4f"
 
         /** No real transaction: the callback runs inline, the ORDER is what this suite pins. */
         private class NoopTransactionManager(

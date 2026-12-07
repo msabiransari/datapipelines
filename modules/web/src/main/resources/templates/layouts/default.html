@@ -708,7 +708,7 @@
          higher precedence and DISCARDS the host before the condition is evaluated —
          so the condition wraps a th:block and the replace lives on the inner div. -->
     <div id="toast-flash" data-toast-flash hidden>
-      <th:block th:if="${param.error}" th:with="code=${param.error[0]}">
+      <th:block th:if="${pageOwnsFlash != true and param.error != null}" th:with="code=${param.error[0]}">
         <th:block th:if="${code == 'duplicate_name'}"><div th:replace="~{partials/toast :: toast('danger', 'Workspace action refused', 'A workspace with that name already exists.')}"></div></th:block>
         <th:block th:if="${code == 'name_invalid'}"><div th:replace="~{partials/toast :: toast('danger', 'Workspace action refused', 'Workspace names use lowercase letters, digits, dashes and underscores — 1 to 63 characters.')}"></div></th:block>
         <th:block th:if="${code == 'in_use'}"><div th:replace="~{partials/toast :: toast('danger', 'Workspace action refused', 'This workspace still owns content (pipelines, templates or datasources), or still needs its owner.')}"></div></th:block>
@@ -725,7 +725,7 @@
         <th:block th:if="${code == 'role_required'}"><div th:replace="~{partials/toast :: toast('danger', 'Workspace action refused', 'You do not have the role needed for this action in this workspace.')}"></div></th:block>
         <th:block th:if="${code == 'inactive'}"><div th:replace="~{partials/toast :: toast('danger', 'Workspace action refused', 'That workspace is deactivated. Reactivate it first.')}"></div></th:block>
       </th:block>
-      <th:block th:if="${param.ok}" th:with="code=${param.ok[0]}">
+      <th:block th:if="${pageOwnsFlash != true and param.ok != null}" th:with="code=${param.ok[0]}">
         <th:block th:if="${code == 'created'}"><div th:replace="~{partials/toast :: toast('success', 'Done', 'The workspace was created.')}"></div></th:block>
         <th:block th:if="${code == 'display_name'}"><div th:replace="~{partials/toast :: toast('success', 'Done', 'The display name was saved.')}"></div></th:block>
         <th:block th:if="${code == 'deactivated'}"><div th:replace="~{partials/toast :: toast('success', 'Deactivated', 'The workspace is no longer selectable. Nothing was deleted — Reactivate brings it back.')}"></div></th:block>

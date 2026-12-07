@@ -71,6 +71,7 @@ class OverviewVisualizationsBrowserTest : VisualizationBrowserSuite() {
         page.locator("[data-overview-view-all]").click()
         page.waitForURL("**/visualizations")
         page.waitForSelector("#viz-list-wrapper")
+        page.waitForFunction("() => !document.getElementById('app-main').classList.contains('htmx-settling')")
         page.selectOption("#visualization-filter-lifecycle", "released")
         page.waitForFunction(
             "() => document.querySelector('#viz-list-wrapper')?.textContent.includes('No visualizations match: Released only')",

@@ -17,10 +17,9 @@ class DashboardErrorCodesTest {
         /**
          * §13.23's rows — the spec's 24, the ten L1a added (pipeline-contract v1.44), L2's
          * `too_many_invocations` (v1.45), L5's `binding.path_invalid` (v1.49) and the seven release-plan codes #517
-         * added (`plan_conflict`, `plan_required`, `plan_invalid`, `dependency_cycle`, `dependency_limit`, `busy`,
-         * `bundle_unsupported`), #786's `metadata_unavailable` (503, record §25.4 erratum (6)) and #1156's
-         * `disposed` (client-side, `—`, v1.115) and #1124's `end_user.refused` and `end_user.missing` (v1.116).
+         * added. #523 retired their full-closure refusal. #786 added `metadata_unavailable` (503),
+         * #1156 added the client-side `disposed` and #1124 added `end_user.refused` and `end_user.missing`.
          */
-        const val EXPECTED_DASHBOARD_CODES = 47
+        const val EXPECTED_DASHBOARD_CODES = 46
     }
 }

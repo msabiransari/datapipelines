@@ -475,19 +475,29 @@ class ApiErrorCatalogSpecDriftTest {
          * `execution.capture.invalid` (400), each an explicit catalog row landed in the SAME commit
          * as its constant.
          *
-         * 540 → 541 with #1127 r2: §13.23 gains `dashboard.disposed` (HTTP `—`, the embedded
+         * 540 → 539 with #1153: §13.14 retires `endpoint.promotion.key_missing` (409) — a promotion
+         * carries no key name — its constant, catalog row and document row removed in the SAME commit.
+         *
+         * 539 → 542 with #523 (promotion-tree-walk): §13.13 gains nine `pipeline.promotion.*` codes and §13.9, §13.13,
+         * §13.14, §13.20, §13.22 and §13.23 each lose the promotion peer's full-closure refusal (six rows): 9 − 6 = 3.
+         *
+         * 542 → 543 with promotion-tree-walk's APIs as rows: §13.14 gains `endpoint.promotion.hash_mismatch` (400) and
+         * `endpoint.promotion.timeout_out_of_bounds` (409) and retires `endpoint.promotion.method_unsupported` (409):
+         * 2 − 1 = 1, each in the SAME commit as its constant and catalog row.
+         *
+         * 543 → 544 with #1127 r2: §13.23 gains `dashboard.disposed` (HTTP `—`, the embedded
          * client's action-gate refusal, listed in NEVER_RETURNED_LIVE; #1156), landed in the SAME
          * commit as its constants.
          *
-         * 541 → 543 with #1124: §13.23 gains `dashboard.end_user.refused` (`400 / 403` — 403 for
+         * 544 → 546 with #1124: §13.23 gains `dashboard.end_user.refused` (`400 / 403` — 403 for
          * `caller_may_not_send`, 400 for a malformed value; the one row with two statuses) and
          * `dashboard.end_user.missing` (400), landed in the SAME commit as their constants.
          *
-         * 543 → 544 with #1135: §13.20 gains `parameter.evaluate.end_user_required` (409), landed with its constant.
+         * 546 → 547 with #1135: §13.20 gains `parameter.evaluate.end_user_required` (409), landed with its constant.
          *
-         * 544 → 545 with #1135 r5: §13.20 gains `parameter.validation.end_user_unsupported` (400), landed with its constant.
+         * 547 → 548 with #1135 r5: §13.20 gains `parameter.validation.end_user_unsupported` (400), landed with its constant.
          */
-        const val SECTION_13_ROW_COUNT = 545
+        const val SECTION_13_ROW_COUNT = 548
 
         /**
          * §12's distinct validation codes.

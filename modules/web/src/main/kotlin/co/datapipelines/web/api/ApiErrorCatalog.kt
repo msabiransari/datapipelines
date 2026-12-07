@@ -371,6 +371,18 @@ object ApiErrorCatalog {
             // §13.13 (#778) — the receiver's lake-table check: 409 like its sibling, its own row (025 A2).
             PipelineErrorCodes.Versioning.PROMOTION_LAKE_TABLE_UNAVAILABLE to HttpStatus.CONFLICT,
             PipelineErrorCodes.Versioning.PROMOTION_TARGET_IS_AUTHORING to HttpStatus.CONFLICT,
+            // §13.13 (#523, promotion-tree-walk) — nine codes of the stepped promotion, each its own row (025 A2): eight
+            // 409 refusals like the family default, and step_malformed a 400 — a step that cannot be read is a bad
+            // request, and no state of the target would make it valid.
+            PipelineErrorCodes.Versioning.PROMOTION_STEPS_UNSUPPORTED to HttpStatus.CONFLICT,
+            PipelineErrorCodes.Versioning.PROMOTION_SENDER_OUTDATED to HttpStatus.CONFLICT,
+            PipelineErrorCodes.Versioning.PROMOTION_STEP_MALFORMED to HttpStatus.BAD_REQUEST,
+            PipelineErrorCodes.Versioning.PROMOTION_TARGET_CHANGED to HttpStatus.CONFLICT,
+            PipelineErrorCodes.Versioning.PROMOTION_PLAN_LIMIT_EXCEEDED to HttpStatus.CONFLICT,
+            PipelineErrorCodes.Versioning.PROMOTION_CANNOT_BE_ORDERED to HttpStatus.CONFLICT,
+            PipelineErrorCodes.Versioning.PROMOTION_NAME_HELD to HttpStatus.CONFLICT,
+            PipelineErrorCodes.Versioning.PROMOTION_PIN_NAME_UNKNOWN to HttpStatus.CONFLICT,
+            PipelineErrorCodes.Versioning.PROMOTION_PIN_IDENTITY_MISMATCH to HttpStatus.CONFLICT,
             // §13.13 (055) — a transport failure reaching the target: 502, against the
             // promotion family's 409. It is the one promotion code that is not a refusal.
             PipelineErrorCodes.Versioning.PROMOTION_TARGET_UNREACHABLE to HttpStatus.BAD_GATEWAY,
@@ -524,15 +536,16 @@ object ApiErrorCatalog {
             PipelineErrorCodes.Endpoint.NOT_ACCEPTABLE to HttpStatus.NOT_ACCEPTABLE,
             PipelineErrorCodes.Endpoint.KEY_NOT_BOUND to HttpStatus.FORBIDDEN,
             PipelineErrorCodes.Endpoint.KEY_KIND_REFUSED to HttpStatus.FORBIDDEN,
-            PipelineErrorCodes.Endpoint.PROMOTION_KEY_MISSING to HttpStatus.CONFLICT,
             // #1037 §13.14 — the method era. A publish naming a method the surface does not
             // publish is the caller's request (400, the family default, stated here because §13
-            // states it); the mutations gate is a withhold, not the caller's fault (503); a
-            // promotion covering a non-GET route or grant is a batch state conflict like its
-            // key_missing sibling (409).
+            // states it); the mutations gate is a withhold, not the caller's fault (503).
             PipelineErrorCodes.Endpoint.METHOD_INVALID to HttpStatus.BAD_REQUEST,
             PipelineErrorCodes.Endpoint.MUTATIONS_DISABLED to HttpStatus.SERVICE_UNAVAILABLE,
-            PipelineErrorCodes.Endpoint.PROMOTION_METHOD_UNSUPPORTED to HttpStatus.CONFLICT,
+            // level 2 §13.14 — an API promoted as its own row: a release whose hash is not the receiver's recomputation is
+            // the sender's malformed request (400); a release the target's timeout bounds refuse is a state conflict of
+            // the target (409).
+            PipelineErrorCodes.Endpoint.PROMOTION_HASH_MISMATCH to HttpStatus.BAD_REQUEST,
+            PipelineErrorCodes.Endpoint.PROMOTION_TIMEOUT_OUT_OF_BOUNDS to HttpStatus.CONFLICT,
             // #1038 §13.14 — the structured request body. A GET pin of a body-requiring pipeline is a state conflict
             // like its read-only sibling (409); the transport refusals carry their own HTTP meanings (413, 415); the
             // per-defect body code takes the request family's 400.
@@ -882,6 +895,10 @@ object ApiErrorCatalog {
                 "This API key isn't bound to this part of the endpoint tree.",
             PipelineErrorCodes.Endpoint.KEY_KIND_REFUSED to
                 "This kind of API key can't be used here.",
+            PipelineErrorCodes.Endpoint.PROMOTION_HASH_MISMATCH to
+                "An API release arrived with content that does not match its hash. Promote it again from the source.",
+            PipelineErrorCodes.Endpoint.PROMOTION_TIMEOUT_OUT_OF_BOUNDS to
+                "This API's timeout is outside the limits this server allows, so the release was not stored.",
             // #1124 — the end user's id. Neither sentence carries the value the header held.
             PipelineErrorCodes.Dashboard.END_USER_REFUSED to
                 "The application showing this dashboard sent who is viewing it in a way this server refuses. " +

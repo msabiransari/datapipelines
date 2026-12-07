@@ -168,11 +168,13 @@ Appendix B).
 
 ## The seeded example pipelines (`content/examples.json`)
 
-The file seeds **17 templates and 6 pipelines** into every personal workspace at first
-login, through the same `ExampleContentSeeder` → import-service path a REST caller uses
-(sample-data design §6.1). `SampleDataExamplesContentTest` runs every entry through the
-app's own save-time validation in `./gradlew build`, so a broken example fails the build
-rather than somebody's first login.
+The file seeds **20 templates, 1 parameter set and 6 pipelines** into the `demo` workspace
+when startup creates it, as the system actor ([Configuration §3.18](../../docs/configuration.md#318-bootstrap)),
+through the same `ExampleContentSeeder` → import-service path a REST caller uses
+(sample-data design §6.1). Like a REST import, each entry is held to
+`datapipelines.web.max-request-bytes`: an entry over it refuses startup (#523).
+`SampleDataExamplesContentTest` runs every entry through the app's own save-time validation
+in `./gradlew build`, so a broken example fails the build rather than a deployment's start.
 
 Two of them (`nyc/mobility/revenue_by_borough`, `nyc/mobility/rainy_vs_dry_ridership`) are
 the original pair. The other four are the **showcase set** (070): they exist to be recognisable as real work —

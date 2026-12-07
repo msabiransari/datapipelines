@@ -67,6 +67,12 @@ class AuthoringNamespaceKeyIntegrationTest {
     /** The run admitted on the recreated POST entity; the posture cases replay and poll it. */
     private lateinit var postureRun: String
 
+    /** #1137 — the receiver context (authoring off) of the posture cases; the Keys page cases save through it too. */
+    private var receiverPort: Int = 0
+
+    /** #1137 — the key the Keys page cases drive, bound at [PARENT] and later at the root. */
+    private lateinit var ui: Key
+
     @BeforeAll
     fun seed() {
         E2eClean.beforeSeeding()
@@ -395,6 +401,7 @@ class AuthoringNamespaceKeyIntegrationTest {
     @Order(20)
     fun `with authoring off the stored opt-in is dormant - listed, unusable, withdrawable - and exact grants still work`() {
         val receiver = boot("--datapipelines.deployment.authoring-enabled=false", "--datapipelines.endpoints.mutations-enabled=true")
+        receiverPort = receiver
 
         withClue("the operator inventory lists the dormant opt-in") {
             inventory() shouldContain listOf(DEFAULT_WORKSPACE, NS, dev.id, "ns-dev")
@@ -650,6 +657,126 @@ class AuthoringNamespaceKeyIntegrationTest {
         markedAt(dev, NS) shouldBe true
     }
 
+    // -----------------------------------------------------------------------------------------
+    // #1137 — the Keys page's "Allow namespace writes" box, driven through the rendered form
+    // -----------------------------------------------------------------------------------------
+
+    @Test
+    @Order(37)
+    fun `the Keys page reads a REST-set marker, an unrelated save after the last route is gone keeps it, a new child inherits it`() {
+        ui = mint("ns-ui", "[]")
+        routes["parent gone"] = publish("$PARENT/gone", "GET", READ_PIPELINE)
+        allow(ui, PARENT, true).statusCode() shouldBe 201
+
+        withClue("the editor shows the REST-set marker, checked and editable") {
+            val node = editor(ui).single { it["name"] == "namespaceWrites" && it["value"] == PARENT }
+            ("checked" in node) shouldBe true
+            ("disabled" in node) shouldBe false
+        }
+
+        // The parent's last route is purged (a released route has no delete verb, #786 R1 — Order 11's stand-in).
+        sql("DELETE FROM published_endpoints WHERE id = '${routes.getValue("parent gone")}'")
+        val retained = editor(ui)
+        withClue("the retained parent is still drawn: offered, bound, marked, clearable") {
+            retained.any { it["name"] == "bindingsOffered" && it["value"] == PARENT } shouldBe true
+            retained.single { it["name"] == "bindings" && it["value"] == PARENT }.containsKey("checked") shouldBe true
+            retained.single { it["name"] == "namespaceWrites" && it["value"] == PARENT }.containsKey("checked") shouldBe true
+            retained.any { it["name"] == "namespaceWritesOffered" && it["value"] == PARENT } shouldBe true
+        }
+        val markerEvents = auditCount(ui)
+
+        // An unrelated save: tick the root's association, change nothing else.
+        save(ui, submitted(retained).with("bindings", "/")).statusCode() shouldBe 200
+        bindingRows(ui) shouldBe listOf("GET / false", "GET $PARENT true")
+        auditCount(ui) shouldBe markerEvents
+
+        // A child published under the retained parent afterwards inherits its opt-in under the nearest-node rule.
+        routes["parent again GET"] = publish("$PARENT/again", "GET", READ_PIPELINE)
+        routes["parent again POST"] = publish("$PARENT/again", "POST", HIT_PIPELINE)
+        val inherited = mutate(ui, "POST", "$PARENT/again?tag=ui-inherited", "ui-inherited-1")
+        withClue(inherited.asString()) { inherited.statusCode() shouldBe 200 }
+        hits("ui-inherited") shouldBe 1
+    }
+
+    @Test
+    @Order(38)
+    fun `clearing the box on a receiver withdraws the opt-in - next fresh call refused, GET, sibling and exact grant survive`() {
+        grant(ui, INBOX, "POST")
+        val form = submitted(editor(ui, receiverPort))
+        withClue("authoring off: the stored marker is suspended but its box is still offered, so it can be cleared") {
+            form shouldContain ("namespaceWritesOffered" to PARENT)
+            form shouldContain ("namespaceWrites" to PARENT)
+        }
+        val events = auditCount(ui)
+
+        val cleared = save(ui, form.without("namespaceWrites", PARENT), receiverPort)
+        withClue(cleared.asString()) { cleared.statusCode() shouldBe 200 }
+
+        bindingRows(ui) shouldBe listOf("GET / false", "GET $PARENT false", "POST $INBOX false")
+        auditCount(ui) shouldBe events + 1
+        val refused = mutate(ui, "POST", "$PARENT/again?tag=ui-cleared", "ui-cleared-1")
+        withClue(refused.asString()) {
+            refused.statusCode() shouldBe 405
+            allowOf(refused) shouldBe setOf("GET")
+        }
+        get(ui, "$PARENT/again").statusCode() shouldBe 200
+        mutate(ui, "POST", "$INBOX?tag=ui-exact", "ui-exact-1").statusCode() shouldBe 200
+        hits("ui-cleared") shouldBe 0
+        hits("ui-exact") shouldBe 1
+    }
+
+    @Test
+    @Order(39)
+    fun `a refused Keys page save confers nothing - receiver enable, managed key, foreign workspace, author - rows and audit kept`() {
+        val before = bindingRows(ui)
+        val events = allAuditRows(ui)
+        val foreignBefore = bindingRows(foreign)
+        val rootTick = listOf("bindingsOffered" to "/", "bindings" to "/", "namespaceWritesOffered" to "/", "namespaceWrites" to "/")
+
+        // A valid bind of an unticked node and a valid unbind (the root) beside an enable the receiver refuses, in ONE save:
+        // nothing of it is applied. The bind is the write the service would apply BEFORE reaching the refused enable, so
+        // this case fails if the save is not validated whole and is not one transaction.
+        val drawn = submitted(editor(ui, receiverPort))
+        withClue("the posts carry the drawn state (#1137 r2), so the bind and the unbind below are real changes") {
+            drawn shouldContain ("bindingsDrawn" to "/")
+            drawn shouldContain ("bindingsDrawn" to PARENT)
+        }
+        val spare = drawn.filter { it.first == "bindingsOffered" }.map { it.second }.first { ("bindings" to it) !in drawn }
+        val forged = drawn.without("bindings", "/").with("bindings", spare).with("namespaceWritesOffered", PARENT)
+        val compound = save(ui, forged.with("namespaceWrites", PARENT), receiverPort)
+        withClue(compound.asString()) {
+            compound.statusCode() shouldBe 409
+            compound.asString() shouldContain "endpoint.authoring_disabled"
+        }
+        bindingRows(ui) shouldBe before
+        allAuditRows(ui) shouldBe events
+
+        // The demo workspace's managed public key: its box is drawn disabled with the reason, and a forged tick is 403.
+        val demo = demoManagedKey()
+        val demoBefore = bindingRows(demo)
+        val demoEditor = editor(demo, workspace = DEMO_WORKSPACE)
+        demoEditor.filter { it["name"] == "namespaceWrites" }.all { "disabled" in it } shouldBe true
+        demoEditor.none { it["name"] == "namespaceWritesOffered" } shouldBe true
+        val managed = save(demo, rootTick, workspace = DEMO_WORKSPACE)
+        withClue(managed.asString()) {
+            managed.statusCode() shouldBe 403
+            managed.asString() shouldContain "endpoint.key_kind_refused"
+        }
+        bindingRows(demo) shouldBe demoBefore
+
+        // A key of another workspace, addressed from this one: not found, nothing written.
+        val crossing = save(foreign, rootTick)
+        withClue(crossing.asString()) { crossing.statusCode() shouldBe 404 }
+
+        // A direct request from a member without api_key.bind: refused before anything resolves.
+        val author = save(ui, forged.with("namespaceWrites", PARENT), session = AUTHOR_SESSION)
+        withClue(author.asString()) { author.statusCode() shouldBe 403 }
+
+        bindingRows(ui) shouldBe before
+        allAuditRows(ui) shouldBe events
+        bindingRows(foreign) shouldBe foreignBefore
+    }
+
     @Test
     @Order(40)
     fun `a deactivated workspace's routes are not admitted by the opt-in, and reactivation restores it`() {
@@ -681,6 +808,55 @@ class AuthoringNamespaceKeyIntegrationTest {
         hits("reactivated") shouldBe 1
     }
 
+    @Test
+    @Order(41)
+    fun `a stale Keys page save neither withdraws nor restores the opt-in changed elsewhere since the drawing`() {
+        // An unrelated node: offered, not bound, and not at or under PARENT (a binding there would shadow its opt-in).
+        fun unrelated(form: List<Pair<String, String>>) =
+            form
+                .filter { it.first == "bindingsOffered" }
+                .map { it.second }
+                .first { ("bindings" to it) !in form && !it.startsWith(PARENT) }
+
+        // 1. Drawn with PARENT bound and unmarked; the opt-in is then set over REST; the old drawing is saved with one
+        //    unrelated tick. The newer opt-in stays, the save writes no marker event, and a fresh child call is admitted.
+        val unmarkedDrawing = submitted(editor(ui))
+        withClue("drawn bound and unmarked") {
+            unmarkedDrawing shouldContain ("bindingsDrawn" to PARENT)
+            (("namespaceWritesDrawn" to PARENT) in unmarkedDrawing) shouldBe false
+        }
+        val spare = unrelated(unmarkedDrawing)
+        allow(ui, PARENT, true).statusCode() shouldBe 201
+        val afterAllow = auditCount(ui)
+        val kept = save(ui, unmarkedDrawing.with("bindings", spare))
+        withClue(kept.asString()) { kept.statusCode() shouldBe 200 }
+        withClue("rows after the stale save") { markedAt(ui, PARENT) shouldBe true }
+        withClue("marker audit count unchanged by the stale save") { auditCount(ui) shouldBe afterAllow }
+        val admitted = mutate(ui, "POST", "$PARENT/again?tag=ui-stale-kept", "ui-stale-kept-1")
+        withClue("fresh child call after the stale save: ${admitted.asString()}") { admitted.statusCode() shouldBe 200 }
+        hits("ui-stale-kept") shouldBe 1
+
+        // 2. Drawn with PARENT bound and marked; the opt-in is then cleared over REST; the old drawing is saved with one
+        //    unrelated change (the spare node unticked). The withdrawal stays and a fresh child call is refused.
+        val markedDrawing = submitted(editor(ui))
+        withClue("drawn bound and marked") { markedDrawing shouldContain ("namespaceWritesDrawn" to PARENT) }
+        allow(ui, PARENT, false).statusCode() shouldBe 201
+        val afterClear = auditCount(ui)
+        val notRestored = save(ui, markedDrawing.without("bindings", spare))
+        withClue(notRestored.asString()) { notRestored.statusCode() shouldBe 200 }
+        withClue("rows after the stale save") {
+            markedAt(ui, PARENT) shouldBe false
+            bindingRows(ui).none { it.startsWith("GET $spare ") } shouldBe true
+        }
+        withClue("marker audit count unchanged by the stale save") { auditCount(ui) shouldBe afterClear }
+        val refused = mutate(ui, "POST", "$PARENT/again?tag=ui-stale-cleared", "ui-stale-cleared-1")
+        withClue("fresh child call after the stale save: ${refused.asString()}") {
+            refused.statusCode() shouldBe 405
+            allowOf(refused) shouldBe setOf("GET")
+        }
+        hits("ui-stale-cleared") shouldBe 0
+    }
+
     // ---------------------------------------------------------------------------------- helpers
 
     /** The fresh call, the admitted retry and both polls of [admitted] all refused; nothing runs. */
@@ -699,6 +875,90 @@ class AuthoringNamespaceKeyIntegrationTest {
         poll(dev, "/api$ORDERS/executions/$admitted").statusCode() shouldBe 404
         poll(dev, "/api$ORDERS/executions/$admitted/result").statusCode() shouldBe 404
     }
+
+    /**
+     * #1137 — every `<input>` of [key]'s association form as the Keys page renders it, each as its attributes (a bare
+     * attribute such as `checked` maps to its own value). The integration module has no HTML parser; the form's inputs
+     * are flat, single-line tags the template writes, which a tag pattern reads exactly.
+     */
+    private fun editor(
+        key: Key,
+        onPort: Int = port,
+        workspace: String? = null,
+    ): List<Map<String, String>> {
+        val spec = given().port(onPort).asSession(ADMIN_SESSION)
+        workspace?.let { spec.header(WORKSPACE_HEADER, it) }
+        val page = spec.`when`().get("/api-keys").thenReturn()
+        withClue("GET /api-keys") { page.statusCode() shouldBe 200 }
+        val html = page.asString()
+        val start = html.indexOf("hx-post=\"/partials/api-keys/${key.id}/bindings\"")
+        withClue("no association form for ${key.id}") { (start >= 0) shouldBe true }
+        val form = html.substring(start, html.indexOf("</form>", start))
+        return INPUT_TAG
+            .findAll(form)
+            .map { tag -> ATTRIBUTE.findAll(tag.groupValues[1]).associate { it.groupValues[1] to it.groupValues[2] } }
+            .toList()
+    }
+
+    /** What a browser submits from [inputs]: every hidden field, and every checked box that is not disabled. */
+    private fun submitted(inputs: List<Map<String, String>>): List<Pair<String, String>> =
+        inputs
+            .filter { it["type"] == "hidden" || ("checked" in it && "disabled" !in it) }
+            .mapNotNull { input -> input["name"]?.let { it to input["value"].orEmpty() } }
+
+    private fun List<Pair<String, String>>.with(
+        name: String,
+        value: String,
+    ) = if (contains(name to value)) this else this + (name to value)
+
+    private fun List<Pair<String, String>>.without(
+        name: String,
+        value: String,
+    ) = this - (name to value)
+
+    /** One save of the association partial, as htmx sends it (the toast refusal answers an htmx request). */
+    private fun save(
+        key: Key,
+        fields: List<Pair<String, String>>,
+        onPort: Int = port,
+        workspace: String? = null,
+        session: String = ADMIN_SESSION,
+    ): Response {
+        val spec = given().port(onPort).asSession(session).header("HX-Request", "true")
+        workspace?.let { spec.header(WORKSPACE_HEADER, it) }
+        spec.contentType(ContentType.URLENC)
+        fields.forEach { (name, value) -> spec.formParam(name, value) }
+        return spec.`when`().post("/partials/api-keys/${key.id}/bindings").thenReturn()
+    }
+
+    /**
+     * The demo workspace's managed public read key (DemoManagedEndpointKey: the oldest live `demo-public-key` there). The
+     * deployment may already carry a `demo` workspace, so it is created only when absent and the admin joins it only when
+     * not yet a member.
+     */
+    private fun demoManagedKey(): Key {
+        sql(
+            "INSERT INTO workspaces (id, name, display_name, created_by) " +
+                "SELECT '$DEMO_WORKSPACE_ID', '$DEMO_WORKSPACE', 'Demo', '$ADMIN_USER' " +
+                "WHERE NOT EXISTS (SELECT 1 FROM workspaces WHERE name = '$DEMO_WORKSPACE')",
+        )
+        sql(
+            "INSERT INTO workspace_members (workspace_id, user_id, role) " +
+                "SELECT w.id, '$ADMIN_USER', 'workspace_admin' FROM workspaces w WHERE w.name = '$DEMO_WORKSPACE' " +
+                "AND NOT EXISTS (SELECT 1 FROM workspace_members m WHERE m.workspace_id = w.id AND m.user_id = '$ADMIN_USER')",
+        )
+        val seeded =
+            rows(
+                "SELECT k.id FROM api_keys k JOIN workspaces w ON w.id = k.workspace_id WHERE w.name = '$DEMO_WORKSPACE' " +
+                    "AND k.name = 'demo-public-key' AND k.kind = 'endpoint' AND k.is_revoked = FALSE ORDER BY k.created_at LIMIT 1",
+            ).firstOrNull()?.first()
+        // A seeded managed key is the oldest, so it is the managed one; its plaintext is never needed here (page saves only).
+        return seeded?.let { Key(it, "") } ?: mint("demo-public-key", "[]", workspace = DEMO_WORKSPACE)
+    }
+
+    /** Every audit row naming [key], in order — the "no success audit row was written" comparator. */
+    private fun allAuditRows(key: Key): List<String> =
+        rows("SELECT event || ' ' || details_json::text FROM audit_log WHERE key_id = '${key.id}' ORDER BY id").map { it.first().orEmpty() }
 
     private fun allowOf(response: Response): Set<String> =
         response
@@ -1115,6 +1375,11 @@ class AuthoringNamespaceKeyIntegrationTest {
         private const val NS = "/school/v1"
         private const val ORDERS = "$NS/orders"
         private const val INBOX = "$NS/inbox"
+        private const val PARENT = "/school/v2"
+        private const val DEMO_WORKSPACE = "demo"
+        private const val DEMO_WORKSPACE_ID = "defa0000-0000-0000-0000-000000001137"
+        private val INPUT_TAG = Regex("<input\\b([^>]*)>")
+        private val ATTRIBUTE = Regex("""([\w-]+)(?:="([^"]*)")?""")
         private const val LIFE_KEY = "life-1"
         private const val POSTURE_KEY = "posture-1"
 

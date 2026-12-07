@@ -35,7 +35,10 @@ class VisualizationErrorCodesTest {
     }
 
     private companion object {
-        /** §13.22's rows — the spec's 21, L1a's nine lifecycle rows (v1.44), #517's seven release-plan codes and #786's 503. */
-        const val EXPECTED_VISUALIZATION_CODES = 38
+        /**
+         * §13.22's rows — the spec's 21, L1a's nine lifecycle rows (v1.44), #517's seven release-plan codes and #786's 503,
+         * less the full-closure refusal (#523, promotion-tree-walk O8).
+         */
+        const val EXPECTED_VISUALIZATION_CODES = 37
     }
 }

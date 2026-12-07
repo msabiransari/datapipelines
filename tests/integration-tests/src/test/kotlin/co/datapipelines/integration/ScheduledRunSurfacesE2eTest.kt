@@ -420,16 +420,21 @@ class ScheduledRunSurfacesE2eTest {
 
         private val oidc = OidcDiscoveryStub()
 
-        /** The stub higher environment: it holds nothing, so every released entity here is newer. */
+        /**
+         * The stub higher environment: it holds nothing, so every released entity here is newer. A level-1 inventory
+         * (#523) whose `stored_releases` arms are all empty: no row, so every released object is listed.
+         */
         private val stub: HttpServer by lazy {
             HttpServer
                 .create(InetSocketAddress("127.0.0.1", 0), 0)
                 .also { server ->
                     server.createContext("/api/v1/promotion/inventory") { exchange ->
                         val body =
-                            """{"schema_version":1,"correlation_id":"stub","data":{"deployment":"uat",""" +
-                                """"authoring_enabled":false,"workspace":"acme",""" +
-                                """"pipelines":[],"templates":[],"datasources":[]}}"""
+                            PromotionStubInventory.document(
+                                "acme",
+                                """"pipelines":[],"templates":[],"datasources":[]""",
+                                emptyList(),
+                            )
                         val bytes = body.toByteArray(Charsets.UTF_8)
                         exchange.responseHeaders.add("Content-Type", "application/json")
                         exchange.sendResponseHeaders(200, bytes.size.toLong())

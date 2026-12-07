@@ -4,194 +4,108 @@ import co.datapipelines.application.dashboards.DashboardKeyBindingRepository
 import co.datapipelines.application.lens.LensedView
 import co.datapipelines.auth.AuthMethod
 import co.datapipelines.auth.AuthenticatedPrincipal
+import co.datapipelines.auth.PromotionProperties
 import co.datapipelines.auth.WorkspaceContext
 import co.datapipelines.auth.WorkspaceRole
-import co.datapipelines.pipeline.CurrentPipelineVersion
-import co.datapipelines.pipeline.PipelineRepository
-import co.datapipelines.pipeline.PipelineVersionStatus
+import co.datapipelines.dependencies.FamilyKey
+import co.datapipelines.pipeline.PipelineJson
 import co.datapipelines.pipeline.ReadLens
-import co.datapipelines.templates.TemplateRepository
-import co.datapipelines.visualization.ArtifactRecord
-import co.datapipelines.visualization.ArtifactRef
-import co.datapipelines.visualization.ArtifactVersion
-import co.datapipelines.visualization.ArtifactVersionDetail
-import co.datapipelines.visualization.CurrentArtifactVersion
-import co.datapipelines.visualization.DashboardBody
-import co.datapipelines.visualization.DashboardLayout
-import co.datapipelines.visualization.DashboardObjectType
+import co.datapipelines.pipeline.release.StoredReleaseRow
 import co.datapipelines.visualization.DashboardService
-import co.datapipelines.visualization.DashboardSource
-import co.datapipelines.visualization.VisualizationOccurrence
-import co.datapipelines.visualization.VisualizationService
+import com.sun.net.httpserver.HttpServer
 import io.kotest.matchers.shouldBe
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertAll
-import java.time.Instant
+import java.net.InetSocketAddress
 import java.util.UUID
 
 /**
- * The dashboard and visualization arms of the promoter lens (#10 L1b, D50): a promoter sees a RELEASED dashboard only
- * when her pipeline lens admits EVERY pipeline it sources, and a visualization only when such a dashboard pins it —
- * so her dashboards can never outrun her pipelines. The fail-closed branch admits nothing on either arm.
- * #10 L1c adds the arm the wire could not carry before: a dashboard the TARGET already holds at the same version and
- * hash is HIDDEN (§10.2's "newer than the target", finally load-bearing on the read).
+ * The dashboard and visualization arms of the promoter lens under R2a (#523 §E, A22): each arm is its family's ROWS —
+ * newer than the target and on a released pointer — and nothing else. The two conditions the arms carried before
+ * (a dashboard admitted only when every pipeline it sources is; a visualization only when an admitted dashboard pins
+ * it) are deleted: a promoter can promote a dashboard whose pipelines are already on the target, and the walk sends
+ * what the dashboard uses first. The fail-closed branch still admits nothing; the arms still derive lazily (#330).
  */
 class PromotableViewDashboardLensTest {
     @Test
-    fun `a dashboard is admitted only when every source pipeline is - and admits exactly the visualizations it pins`() {
-        val view =
-            view(
-                pipelines = listOf("ops/pipelines/a", "ops/pipelines/b"),
-                dashboards =
-                    listOf(
-                        Triple("ops/dashboards/visible", listOf("ops/pipelines/a", "ops/pipelines/b"), listOf("ops/visualizations/one")),
-                        Triple("ops/dashboards/half", listOf("ops/pipelines/a", "ops/pipelines/hidden"), listOf("ops/visualizations/two")),
-                        Triple("ops/dashboards/none", listOf("ops/pipelines/hidden"), listOf("ops/visualizations/one")),
-                    ),
-                // #563 — the pin arm admits a name only when a RELEASED visualization carries it; both
-                // pins must exist so the differential below is about PINNING, not existence.
-                visualizations = listOf("ops/visualizations/one", "ops/visualizations/two"),
-            )
-
-        assertAll(
-            { view.dashboardsLens shouldBe ReadLens.Only(setOf("ops/dashboards/visible")) },
-            // `one` is pinned by the admitted dashboard; `two` only by a hidden one.
-            { view.visualizationsLens shouldBe ReadLens.Only(setOf("ops/visualizations/one")) },
-        )
-    }
-
-    @Test
-    fun `a pipeline lens that admits nothing admits no dashboard and no visualization - 0 of N`() {
+    fun `A22 - a dashboard whose pipelines are not listed is still a row, and so is a visualization no listed dashboard pins`() {
         val view =
             view(
                 pipelines = emptyList(),
-                dashboards = (1..5).map { Triple("ops/dashboards/d$it", listOf("ops/pipelines/p$it"), listOf("ops/visualizations/v$it")) },
-            )
-
-        view.dashboardsLens shouldBe ReadLens.Only(emptySet())
-        view.visualizationsLens shouldBe ReadLens.Only(emptySet())
-    }
-
-    @Test
-    fun `a dashboard the target holds at the same version and hash is HIDDEN - the newer-than-target arm`() {
-        val name = "ops/dashboards/already_there"
-        val view =
-            view(
-                pipelines = listOf("ops/pipelines/a"),
-                dashboards = listOf(Triple(name, listOf("ops/pipelines/a"), listOf("ops/visualizations/one"))),
-                dashboardsOnTarget = listOf(PromotionWire.Entry(name, 3, "d-hash-$name")),
+                visualizations = listOf(row("ops/visualizations/unpinned", "v1", 1)),
+                dashboards = listOf(row("ops/dashboards/pipelines_elsewhere", "d1", 1)),
             )
 
         assertAll(
-            { view.dashboardsLens shouldBe ReadLens.Only(emptySet()) },
-            // The pin of a hidden dashboard is not admitted either — the 404 rule holds through the arm.
-            { view.visualizationsLens shouldBe ReadLens.Only(emptySet()) },
+            { view.dashboardsLens shouldBe ReadLens.Only(setOf("ops/dashboards/pipelines_elsewhere")) },
+            { view.visualizationsLens shouldBe ReadLens.Only(setOf("ops/visualizations/unpinned")) },
+            { view.pipelineLens shouldBe ReadLens.Only(emptySet()) },
         )
     }
 
     @Test
-    fun `a dashboard the target holds at a LOWER version stays admitted - the promotion is real`() {
-        val name = "ops/dashboards/ahead"
+    fun `a dashboard the target stores at the same number is not a row - N equal to T`() {
         val view =
             view(
-                pipelines = listOf("ops/pipelines/a"),
-                dashboards = listOf(Triple(name, listOf("ops/pipelines/a"), listOf("ops/visualizations/one"))),
-                dashboardsOnTarget = listOf(PromotionWire.Entry(name, 2, "older-$name")),
+                pipelines = emptyList(),
+                visualizations = emptyList(),
+                dashboards = listOf(row("ops/dashboards/already_there", "d1", 3)),
+                dashboardsOnTarget = listOf(stored("d1", "ops/dashboards/already_there", 3)),
+            )
+
+        view.dashboardsLens shouldBe ReadLens.Only(emptySet())
+    }
+
+    @Test
+    fun `a dashboard the target stores at a LOWER number stays a row with that T`() {
+        val view =
+            view(
+                pipelines = emptyList(),
+                visualizations = emptyList(),
+                dashboards = listOf(row("ops/dashboards/ahead", "d1", 3)),
+                dashboardsOnTarget = listOf(stored("d1", "ops/dashboards/ahead", 2)),
             )
 
         assertAll(
-            { view.dashboardsLens shouldBe ReadLens.Only(setOf(name)) },
+            { view.dashboardsLens shouldBe ReadLens.Only(setOf("ops/dashboards/ahead")) },
             { view.dashboards.single().targetVersion shouldBe 2 },
         )
     }
 
     @Test
-    fun `the lensed view reads the current released dashboards and hands both arms to the promoter's view`() {
+    fun `the lensed view reads the five families' rows and hands both artifact arms to the promoter's view`() {
         val workspace = UUID.randomUUID()
-        val pipelines = mockk<PipelineRepository>()
-        val templates = mockk<TemplateRepository>()
-        val client = mockk<PromotionTargetClient>()
-        val sets = mockk<co.datapipelines.parameters.ParameterSetRepository>()
-        val visualizations = mockk<VisualizationService>()
-        val dashboards = mockk<DashboardService>()
-        every { client.cachedInventory("ops") } returns
-            PromotionTargetClient.CachedInventory.Present(PromotionWire.Inventory("uat", false, "ops"))
-        every { pipelines.findCurrentVersions(workspace) } returns
-            listOf(CurrentPipelineVersion(UUID.randomUUID(), "ops/pipelines/a", "A", 1, "h", PipelineVersionStatus.RELEASED))
-        every { templates.findCurrentVersions(workspace) } returns emptyList()
-        every { sets.findCurrentVersions(workspace) } returns emptyList()
-        val shown = UUID.randomUUID()
-        val hidden = UUID.randomUUID()
-        // #330 — the lens reads the pins-and-sources projection (ONE statement), never the bodies;
-        // and it reads it on FIRST USE of a dashboard arm, which this test's reads force.
-        every { dashboards.findCurrentPinsAndSources(workspace) } returns
-            listOf(
-                projection(shown, "ops/dashboards/shown", 1, "h1", listOf("ops/pipelines/a"), listOf("ops/visualizations/shown")),
-                projection(
-                    hidden,
-                    "ops/dashboards/hidden",
-                    2,
-                    "h2",
-                    listOf("ops/pipelines/elsewhere"),
-                    listOf("ops/visualizations/hidden"),
-                ),
-            )
-        // #563 — the pin arm sees only the RELEASED visualizations' names; the reader answers them.
-        every { visualizations.currentVersions(workspace) } returns
-            listOf(CurrentArtifactVersion(UUID.randomUUID(), "ops/visualizations/shown", "Shown", 1, "vh", PipelineVersionStatus.RELEASED))
+        val (views, stored) = views(workspace)
 
-        val view =
-            PromotableViews(pipelines, templates, client, sets, dashboards, visualizations, mockk(relaxed = true))
-                .viewFor(promoter(workspace))
+        val view = views.viewFor(promoter(workspace))
 
         assertAll(
+            { view.pipelines shouldBe ReadLens.Only(setOf("ops/pipelines/a")) },
             { view.dashboards shouldBe ReadLens.Only(setOf("ops/dashboards/shown")) },
             { view.visualizations shouldBe ReadLens.Only(setOf("ops/visualizations/shown")) },
             { view.isLensed shouldBe true },
         )
+        verify(exactly = 1) { stored.rowsOf(workspace, FamilyKey.DASHBOARD) }
     }
 
     @Test
-    fun `a view that never reads a dashboard arm runs no dashboard read - the arms are lazy (#330)`() {
+    fun `a view that never reads a dashboard arm runs no artifact read - the arms are lazy (#330)`() {
         val workspace = UUID.randomUUID()
-        val pipelines = mockk<PipelineRepository>()
-        val client = mockk<PromotionTargetClient>()
-        val dashboards = mockk<DashboardService>()
-        val visualizations = mockk<VisualizationService>()
-        every { client.cachedInventory("ops") } returns
-            PromotionTargetClient.CachedInventory.Present(PromotionWire.Inventory("uat", false, "ops"))
-        every { pipelines.findCurrentVersions(workspace) } returns
-            listOf(CurrentPipelineVersion(UUID.randomUUID(), "ops/pipelines/a", "A", 1, "h", PipelineVersionStatus.RELEASED))
+        val (views, stored) = views(workspace)
 
-        val view =
-            PromotableViews(
-                pipelines,
-                mockk<TemplateRepository>().also { every { it.findCurrentVersions(workspace) } returns emptyList() },
-                client,
-                mockk<co.datapipelines.parameters.ParameterSetRepository>()
-                    .also { every { it.findCurrentVersions(workspace) } returns emptyList() },
-                dashboards,
-                visualizations,
-                // a promoter never reaches the key arm (L5): a strict mock proves no binding read runs
-                mockk<DashboardKeyBindingRepository>(),
-            ).viewFor(promoter(workspace))
+        val view = views.viewFor(promoter(workspace))
 
-        // The pipelines-shaped request: the pipeline lens only, so no dashboard statement may run —
-        // the released-pins narrowing read is INSIDE the lazy window too (#563).
         view.pipelines shouldBe ReadLens.Only(setOf("ops/pipelines/a"))
-        verify(exactly = 0) { dashboards.findCurrentPinsAndSources(any()) }
-        verify(exactly = 0) { visualizations.currentVersions(any()) }
-        // A request that DOES touch the families derives both arms from the ONE projection read
-        // plus the ONE released-pins read.
-        every { dashboards.findCurrentPinsAndSources(workspace) } returns emptyList()
-        every { visualizations.currentVersions(workspace) } returns emptyList()
-        view.dashboards shouldBe ReadLens.Only(emptySet())
-        view.visualizations shouldBe ReadLens.Only(emptySet())
-        verify(exactly = 1) { dashboards.findCurrentPinsAndSources(workspace) }
-        verify(exactly = 1) { visualizations.currentVersions(workspace) }
+        verify(exactly = 0) { stored.rowsOf(any(), FamilyKey.VISUALIZATION) }
+        verify(exactly = 0) { stored.rowsOf(any(), FamilyKey.DASHBOARD) }
+        view.dashboards shouldBe ReadLens.Only(setOf("ops/dashboards/shown"))
+        view.visualizations shouldBe ReadLens.Only(setOf("ops/visualizations/shown"))
+        verify(exactly = 1) { stored.rowsOf(workspace, FamilyKey.VISUALIZATION) }
+        verify(exactly = 1) { stored.rowsOf(workspace, FamilyKey.DASHBOARD) }
     }
 
     @Test
@@ -202,6 +116,7 @@ class PromotableViewDashboardLensTest {
                 pipelines = ReadLens.Only(setOf("ops/pipelines/a")),
                 templates = ReadLens.Everything,
                 parameterSets = ReadLens.Everything,
+                endpoints = ReadLens.Everything,
             ) {
                 derivations++
                 ReadLens.Only(emptySet<String>()) to ReadLens.Only(emptySet<String>())
@@ -210,9 +125,8 @@ class PromotableViewDashboardLensTest {
         narrowed.isLensed shouldBe true
         derivations shouldBe 0
 
-        // Only a view whose three eager arms are all everything pays for the derivation — once.
         val wide =
-            LensedView.withLazyDashboardArms(ReadLens.Everything, ReadLens.Everything, ReadLens.Everything) {
+            LensedView.withLazyDashboardArms(ReadLens.Everything, ReadLens.Everything, ReadLens.Everything, ReadLens.Everything) {
                 derivations++
                 ReadLens.Only(setOf("ops/visualizations/one")) to ReadLens.Only(setOf("ops/dashboards/one"))
             }
@@ -224,101 +138,195 @@ class PromotableViewDashboardLensTest {
     @Test
     fun `fail closed - an unreachable target admits NOTHING on the dashboard and visualization arms too`() {
         val client = mockk<PromotionTargetClient>()
-        val dashboards = mockk<DashboardService>()
+        val stored = mockk<PromotionStoredReleases>()
         every { client.cachedInventory("ops") } returns PromotionTargetClient.CachedInventory.Unreachable("connect_refused", "x")
         every { client.targetBaseUrl } returns "https://uat.example.test"
 
-        val view =
-            PromotableViews(mockk(), mockk(), client, mockk(), dashboards, mockk(), mockk(relaxed = true))
-                .viewFor(promoter(UUID.randomUUID()))
+        val view = PromotableViews(stored, client, mockk(), mockk(relaxed = true)).viewFor(promoter(UUID.randomUUID()))
 
         assertAll(
             { view.dashboards shouldBe ReadLens.NOTHING },
             { view.visualizations shouldBe ReadLens.NOTHING },
             { view.unavailable?.reason shouldBe "connect_refused" },
         )
-        verify(exactly = 0) { dashboards.findCurrentPinsAndSources(any()) }
+        PromotionFamilies.RANKED.forEach { family -> verify(exactly = 0) { stored.rowsOf(any(), family) } }
+    }
+
+    /**
+     * #1167 L1 — through a REAL client: the target answers the promoter's `ops` with a VALID step-capable document
+     * whose `workspace` is `other`. The client refuses it, so the view fails closed — the mocked `Unreachable` above
+     * cannot see that comparison.
+     */
+    @Test
+    fun `L1 - a real client answered for another workspace admits NOTHING on every arm - workspace_mismatch`() {
+        val workspace = UUID.randomUUID()
+        realViews(workspace, answeredWorkspace = "other") { views, stored ->
+            val view = views.viewFor(promoter(workspace))
+
+            assertAll(
+                { view.pipelines shouldBe ReadLens.NOTHING },
+                { view.dashboards shouldBe ReadLens.NOTHING },
+                { view.visualizations shouldBe ReadLens.NOTHING },
+                { view.unavailable?.reason shouldBe "workspace_mismatch" },
+            )
+            PromotionFamilies.RANKED.forEach { family -> verify(exactly = 0) { stored.rowsOf(any(), family) } }
+        }
+    }
+
+    /** #1167 L2 — L1's control: the same document answered for `ops` through the same real client admits the rows. */
+    @Test
+    fun `L2 - the same document answered for the promoter's workspace through a real client admits the rows`() {
+        val workspace = UUID.randomUUID()
+        realViews(workspace, answeredWorkspace = "ops") { views, _ ->
+            val view = views.viewFor(promoter(workspace))
+
+            assertAll(
+                { view.pipelines shouldBe ReadLens.Only(setOf("ops/pipelines/a")) },
+                { view.dashboards shouldBe ReadLens.Only(setOf("ops/dashboards/shown")) },
+                { view.visualizations shouldBe ReadLens.Only(setOf("ops/visualizations/shown")) },
+                { view.unavailable shouldBe null },
+            )
+        }
     }
 
     @Test
-    fun `a non-lensed principal sees EVERYTHING and pays no read - #563 changes the lensed answer only`() {
-        val workspace = UUID.randomUUID()
-        val pipelines = mockk<PipelineRepository>()
-        val templates = mockk<TemplateRepository>()
-        val sets = mockk<co.datapipelines.parameters.ParameterSetRepository>()
-        val dashboards = mockk<DashboardService>()
-        val visualizations = mockk<VisualizationService>()
+    fun `an older target - no promotion_steps - admits nothing, with the reason steps_unsupported, and reads no row`() {
+        val client = mockk<PromotionTargetClient>()
+        val stored = mockk<PromotionStoredReleases>()
+        every { client.cachedInventory("ops") } returns
+            PromotionTargetClient.CachedInventory.Present(PromotionWire.Inventory("uat", false, "ops"))
+        every { client.targetBaseUrl } returns "https://uat.example.test"
 
-        val view =
-            PromotableViews(pipelines, templates, mockk(), sets, dashboards, visualizations, mockk(relaxed = true))
-                .viewFor(author(workspace))
+        val view = PromotableViews(stored, client, mockk(), mockk(relaxed = true)).viewFor(promoter(UUID.randomUUID()))
+
+        assertAll(
+            { view.pipelines shouldBe ReadLens.NOTHING },
+            { view.dashboards shouldBe ReadLens.NOTHING },
+            { view.unavailable?.reason shouldBe "steps_unsupported" },
+        )
+        PromotionFamilies.RANKED.forEach { family -> verify(exactly = 0) { stored.rowsOf(any(), family) } }
+    }
+
+    @Test
+    fun `a non-lensed principal sees EVERYTHING and pays no read`() {
+        val stored = mockk<PromotionStoredReleases>()
+        val client = mockk<PromotionTargetClient>()
+
+        val view = PromotableViews(stored, client, mockk(), mockk(relaxed = true)).viewFor(author(UUID.randomUUID()))
 
         view shouldBe LensedView.EVERYTHING
-        verify(exactly = 0) { pipelines.findCurrentVersions(any()) }
-        verify(exactly = 0) { templates.findCurrentVersions(any()) }
-        verify(exactly = 0) { sets.findCurrentVersions(any()) }
-        verify(exactly = 0) { dashboards.findCurrentPinsAndSources(any()) }
-        verify(exactly = 0) { visualizations.currentVersions(any()) }
+        PromotionFamilies.RANKED.forEach { family -> verify(exactly = 0) { stored.rowsOf(any(), family) } }
+        verify(exactly = 0) { client.cachedInventory(any()) }
     }
 
     // ---- fixtures -------------------------------------------------------------------------------------
 
-    /**
-     * The view over promotable [pipelines] (no target entries → all newer) and the given dashboards.
-     * [visualizations] are the workspace's RELEASED visualization rows (#563): a pin is admitted only
-     * when a name passed here carries it.
-     */
     private fun view(
-        pipelines: List<String>,
-        dashboards: List<Triple<String, List<String>, List<String>>>,
-        dashboardsOnTarget: List<PromotionWire.Entry> = emptyList(),
-        visualizations: List<String> = emptyList(),
-    ): PromotableView {
-        val localPipelines =
-            pipelines.map { CurrentPipelineVersion(UUID.randomUUID(), it, "P", 1, "p-hash-$it", PipelineVersionStatus.RELEASED) }
-        val localVisualizations =
-            visualizations.map { name ->
-                CurrentArtifactVersion(
-                    UUID.randomUUID(),
-                    name,
-                    name.substringAfterLast('/'),
-                    1,
-                    "v-hash-$name",
-                    PipelineVersionStatus.RELEASED,
-                )
-            }
-        val currentDashboards =
-            dashboards.mapIndexed { index, (name, sources, pins) ->
-                projection(UUID.randomUUID(), name, 3, "d-hash-$name", sources, pins)
-            }
-        val inventory =
+        pipelines: List<StoredReleaseRow>,
+        visualizations: List<StoredReleaseRow>,
+        dashboards: List<StoredReleaseRow>,
+        dashboardsOnTarget: List<PromotionWire.StoredRelease> = emptyList(),
+    ): PromotableView =
+        PromotableView.of(
+            PromotionStoredReleases.Projection(emptyList(), emptyList(), pipelines, visualizations, dashboards),
             PromotionWire.Inventory(
                 "uat",
                 false,
                 "ops",
-                dashboards = dashboardsOnTarget,
+                promotionSteps = 1,
+                storedReleases = PromotionWire.StoredReleases(emptyList(), emptyList(), emptyList(), emptyList(), dashboardsOnTarget),
+            ),
+        )
+
+    /** Views over a mocked projection: pipeline `a`, visualization `shown`, dashboard `shown`; an empty target. */
+    private fun views(workspace: UUID): Pair<PromotableViews, PromotionStoredReleases> {
+        val client = mockk<PromotionTargetClient>()
+        val stored = mockk<PromotionStoredReleases>()
+        every { client.cachedInventory("ops") } returns
+            PromotionTargetClient.CachedInventory.Present(
+                PromotionWire.Inventory(
+                    "uat",
+                    false,
+                    "ops",
+                    promotionSteps = 1,
+                    storedReleases = PromotionWire.StoredReleases(emptyList(), emptyList(), emptyList(), emptyList(), emptyList()),
+                ),
             )
-        return PromotableView.of(localPipelines, emptyList(), inventory, emptyList(), localVisualizations, currentDashboards)
+        every { stored.rowsOf(workspace, FamilyKey.TEMPLATE) } returns emptyList()
+        every { stored.rowsOf(workspace, FamilyKey.PARAMETER_SET) } returns emptyList()
+        every { stored.rowsOf(workspace, FamilyKey.PIPELINE) } returns listOf(row("ops/pipelines/a", "p1", 1))
+        every { stored.rowsOf(workspace, FamilyKey.VISUALIZATION) } returns listOf(row("ops/visualizations/shown", "v1", 1))
+        every { stored.rowsOf(workspace, FamilyKey.DASHBOARD) } returns listOf(row("ops/dashboards/shown", "d1", 1))
+        every { stored.endpointRows(workspace) } returns emptyList()
+        // a promoter never reaches the key arm (L5): a strict mock proves no binding read runs
+        return PromotableViews(stored, client, mockk<DashboardService>(), mockk<DashboardKeyBindingRepository>()) to stored
     }
 
-    /** The #330 projection row: the identity plus the two name lists, no body. */
-    private fun projection(
-        id: UUID,
+    /**
+     * #1167 — [views]'s projection with a REAL client over a loopback target that answers the inventory GET with [views]'s
+     * document — level 1, all five stored-release lists — for [answeredWorkspace]. The client is closed and the server
+     * stopped in a `finally`.
+     */
+    private fun realViews(
+        workspace: UUID,
+        answeredWorkspace: String,
+        block: (PromotableViews, PromotionStoredReleases) -> Unit,
+    ) {
+        val document =
+            PipelineJson.objectMapper().writeValueAsString(
+                mapOf(
+                    "schema_version" to 1,
+                    "correlation_id" to "c",
+                    "data" to
+                        PromotionWire.Inventory(
+                            "uat",
+                            false,
+                            answeredWorkspace,
+                            promotionSteps = 1,
+                            storedReleases = PromotionWire.StoredReleases(emptyList(), emptyList(), emptyList(), emptyList(), emptyList()),
+                        ),
+                ),
+            )
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/api/v1/promotion/inventory") { exchange ->
+            val bytes = document.toByteArray(Charsets.UTF_8)
+            exchange.responseHeaders.add("Content-Type", "application/json")
+            exchange.sendResponseHeaders(200, bytes.size.toLong())
+            exchange.responseBody.use { it.write(bytes) }
+        }
+        server.start()
+        val client =
+            PromotionTargetClient(
+                PromotionProperties(
+                    target =
+                        PromotionProperties.Target(
+                            baseUrl = "http://127.0.0.1:${server.address.port}",
+                            serverKey = "sender-side-secret",
+                        ),
+                ),
+                meterRegistry = SimpleMeterRegistry(),
+            )
+        try {
+            // [views]'s projection mocks; its mocked client is not used — the real one answers instead
+            val stored = views(workspace).second
+            block(PromotableViews(stored, client, mockk<DashboardService>(), mockk<DashboardKeyBindingRepository>()), stored)
+        } finally {
+            client.close()
+            server.stop(0)
+        }
+    }
+
+    private fun row(
         name: String,
-        version: Int,
-        bodyHash: String,
-        sources: List<String>,
-        pins: List<String>,
-    ) = co.datapipelines.visualization.DashboardCurrentPins(
-        id,
-        name,
-        "D",
-        version,
-        bodyHash,
-        PipelineVersionStatus.RELEASED,
-        sources,
-        pins,
-    )
+        id: String,
+        newest: Int,
+    ) = StoredReleaseRow(id, name, "D", newest, "h-$id-$newest", StoredReleaseRow.POINTER_RELEASE, newest)
+
+    private fun stored(
+        id: String,
+        name: String,
+        newest: Int,
+    ) = PromotionWire.StoredRelease(id, name, newest, "h-$id-$newest", PromotionWire.Pointer.RELEASE, newest)
 
     private fun promoter(workspace: UUID) =
         AuthenticatedPrincipal(

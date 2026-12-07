@@ -1,9 +1,9 @@
 # UI Screens Inventory
 
-**Status:** v1.247
+**Status:** v1.255
 **Owner:** datapipelines.co core
 **Depends on:** [Pipeline Editor](pipeline-editor.md), [Design System](pipeline-editor.md#34-design-system-acmedesign-tokens), [REST API](rest-api.md), [Auth & Security](auth.md), [Templates](templates.md), [Configuration Reference](configuration.md)
-**Last updated:** 2026-12-02
+**Last updated:** 2026-12-05
 ---
 
 ## 1. Purpose
@@ -172,7 +172,7 @@ never a row inside the menu, and both live outside the boosted swap.
 
 **Path ownership (#659).** A section or family owns `/<section>` and `/<section>/…`, the same under `/overview/`; nothing else. `AppNav.owns` defines the segment boundary for the server, including off-rail breadcrumbs; the layout computes the active section once through `AppNav.activeFor` and compares by equality. `shell.js`, `sidebar-state.mjs` and `persistent-navigation.mjs` mirror that boundary after navigation. `/pipelinesx` activates no item, names no crumb and opens no browser; `/dashboards` belongs only to Dashboards. Guards: `AppNavTest`, `ShellRenderTest`, `shell.test.mjs` and `sidebar-state.test.mjs`.
 
-**The shell model fills for every shell page (`ShellPage`, #652).** The four `@ControllerAdvice`s — `UiWorkspaceAdvice` (theme, switcher, `currentPath`), `AppShellAdvice` (the avatar, the breadcrumb, the browser header's counts), `ReleaseFlashAdvice` (the `?ok=` flash bin, §4.13) and `SiteOriginAdvice` — select on `assignableTypes = [ShellPage]`, the marker every shell-page controller implements; a `@RestController` never does, so its handlers pay none of the shell's reads. That reverses the regression #652 fixed: the old `annotations = [Controller]` selector matched REST through its meta-annotation, so every JSON request paid two `users` reads and a `workspaces` list it never rendered. The named exceptions: `SkillController`, `SitemapController` and `LlmsTxtController` serve text (every handler `@ResponseBody`), and `VisualizationPreviewController` is the session-less, capability-authenticated preview page that supplies its own `activeTheme`. Selection is per bean: the `@ResponseBody` methods on `DocsController` (`/docs/{slug}.md`), `ApiKeysPartialController` (`/partials/mcp-key/secret`) and `TemplateEditorController` (`POST /partials/templates/editor/edit`) still run the advices, including one-shot flash consumption when the release code is supplied. Guards: `ShellPageGuardTest` (the partition over the module's sources) and `ShellAdviceSelectionTest` (the selector, as Spring resolves it — zero shell reads for REST, exactly one round for a page).
+**The shell model fills for every shell page (`ShellPage`, #652).** The four `@ControllerAdvice`s — `UiWorkspaceAdvice` (theme, switcher, `currentPath`), `AppShellAdvice` (the avatar, the breadcrumb, the browser header's counts), `ReleaseFlashAdvice` (the `?ok=` flash bin, §4.13) and `SiteOriginAdvice` — select on `assignableTypes = [ShellPage]`, the marker every shell-page controller implements; a `@RestController` never does, so its handlers pay none of the shell's reads. That reverses the regression #652 fixed: the old `annotations = [Controller]` selector matched REST through its meta-annotation, so every JSON request paid two `users` reads and a `workspaces` list it never rendered. The named exceptions: `SkillController`, `SitemapController` and `LlmsTxtController` serve text (every handler `@ResponseBody`), and `VisualizationPreviewController` is the session-less, capability-authenticated preview page that supplies its own `activeTheme`. Selection is per bean: the `@ResponseBody` methods on `DocsController` (`/docs/{slug}.md`), `ApiKeysPartialController` (`/partials/mcp-key/secret`) and `TemplateEditorController` (`POST /partials/templates/editor/edit`) still run the advices, including one-shot flash consumption when the release code is supplied. Guards: `ShellPageGuardTest` (the partition over the module's sources) and `ShellAdviceSelectionTest` (the selector, as Spring resolves it — zero shell reads for REST, exactly one round for a page; a redirecting shell POST asks the promoter lens zero times and a view reading two counts asks it once, #1190).
 
 **The shell is the viewport (2026-09-11, owner).** `.app-shell` is exactly `100dvh` tall and
 `<main>` is the one scroll container under the bar; the document never scrolls. A screen built
@@ -370,7 +370,9 @@ foreign responses refuse admission, and a changed view clears cached levels befo
   #574 a 60-second TTL with no eviction let the header say "Pipelines 0" above a new row). The read
   waits for the first count the page renders, once per request — the shell's model is built for JSON
   API requests too, and those read none. A count that cannot be read — including a lens whose higher
-  environment is unavailable — renders **no count**, never a zero.
+  environment is unavailable — renders **no count**, never a zero. The lens behind a lensed
+  principal's counts is asked when a view first reads a count, so a handler that renders no view — a
+  redirect — asks no lens and makes no read of the promotion target (#1190).
 - **The Admin item follows the reader's authority (143, T315).** It leads only where its
   reader may go, or it is absent: a **super admin** gets `/admin/users` (instance user
   administration, `user.manage`, boosted like every item); a **workspace admin** gets
@@ -983,7 +985,8 @@ workspace's runs, a viewer or author her OWN runs plus every SCHEDULED run (R3, 
 `findVisible` read), and a promoter — who reaches this `pipeline.read` pane without
 `execution.read` — her own only. The template workspace's Runs tab (§4.7) and the search palette's
 executions group read the same way. A second surface over the same rows is not a wider
-one. **Usage** is the published endpoints serving the pipeline and the live pipeline versions
+one. **Usage** is the published endpoints serving the pipeline (a lensed reader sees there the listed APIs that pin
+the pipeline with a release) and the live pipeline versions
 pinning it, and it runs the **same query 101's discard refusal runs**
 (`PipelineRepository.findLiveParentsPinningVersion`, the evidence behind
 `pipeline.version.pinned`), so what the user reads before pressing Discard is what the server
@@ -1172,7 +1175,7 @@ Each boolean narrows for an API-key principal by the key's SCOPE as well as its 
 | Datasources (§4.5) | Register, Edit, Delete | `canAdminWorkspace` | `datasource.manage` |
 | Datasources | **Test** | `canExecute` — the connection test **follows execute** (ratified 2026-09-20) | `datasource.test` |
 | Datasource grants (§4.5a) | Grants, Grant, Revoke | `isSuperAdmin` | `datasource.grant` |
-| API keys (§4.19) | New API key / Delete / Edit associations / Edit dashboard folders (L5) — a `server` key's Delete: `isSuperAdmin` only (#215) | `canAdminWorkspace` or `isSuperAdmin` | `api_key.create` / `api_key.revoke` (+ `server_key.revoke` for a server key) / `api_key.bind` (179, D17) / `dashboard.key.bind` (L5) |
+| API keys (§4.19) | New API key / Delete / Edit associations (with each GET node's **Allow namespace writes** box, #1137) / Edit dashboard folders (L5) — a `server` key's Delete: `isSuperAdmin` only (#215) | `canAdminWorkspace` or `isSuperAdmin` | `api_key.create` / `api_key.revoke` (+ `server_key.revoke` for a server key) / `api_key.bind` (179, D17) / `dashboard.key.bind` (L5) |
 | Top bar (§4.3e) | MCP key copy / delete-to-rotate | every role, own key (`mcpKey != null`) | `mcp_key.own` (179, D16) |
 | Promotion (§4.17) | the page itself | `canReadPromotion` — author, promoter, admins (owner rule 13) | `promotion.read` |
 | Promotion (§4.17) | Promote — and, since 143, the whole submission form (Send column, selection boxes) | `canPromote` in the SOURCE workspace; an author gets the plan as a plain table | `promotion.promote` |
@@ -1220,7 +1223,7 @@ Fully specified in [Pipeline Editor spec](pipeline-editor.md). Only the rows tha
 
 - **The route is the version-explicit read page (#348), composed by #349:** `GET /pipelines/{id}?version=N&tab=flow|overview|parameters|runs|usage|dependencies|versions`, floored at `pipeline.read` — the page renders the caller's lens, so a promoter reads admitted RELEASED content and never a draft. An explicit version is shown exactly or answered with the house 404 (never clamped, never re-resolved); invalid version syntax is the house 400. The default is the ACTUAL current pointer (a development-posture current draft shows as the draft it is), then an accessible draft, then a **Choose a version** state over the admitted history — never "latest release", never a hidden pointer. The old `/pipelines/{id}/editor` URL is a compatibility redirect into this page. Entry links preserve the rail through prepared main-content swaps.
 - **Seven tabs, one page (#349, spec §4.1; #876 adds Dependencies):** Flow (the graph + the dock) is the default; Overview, Parameters, Runs, Usage, Dependencies and Versions are the reading surfaces. A tab change is NAVIGATION ONLY — it swaps no execution state and cancels no run; the URL carries `tab=` (absent for Flow), and since #402 each user tab change PUSHES an entry of the workspace's own (`workspace/history.js`, §3.2) — Back/Forward re-select the tab in page; re-selecting the active tab mints nothing. The tab set is the closed set the server resolves (unknown → flow; `runs` without the execution read → flow BEFORE any runs read), mirrored client-side in `tabs.js`. **Runs renders — and lazily fetches — only for a caller with the execution read**, and its absence costs nothing: a promoter's strip is six tabs and their dock is Node Details alone, proven on the wire (zero execution requests across every tab). Runs and Usage load ONCE, on the tab's first open, generation-stamped. The Overview pane is client-rendered from the page's ONE lens-filtered workspace block (the admitted history, the record facts, the datasource dialect map across every admitted body); the Parameters tab composes the viewed version's declared schema in the house table with the RUN OVERRIDES as a separate section, reachable beside Execute through the topbar's Run parameters button; the Versions tab composes the explorer's fragment (per-row verbs, dialogs into `#pe-dialog` with `from=editor` — a success reloads the whole workspace). The settings sidebar is GONE — its description and parameters moved to Overview and Parameters, and no second sidebar renders (§4.1's "no duplicate full description/settings sidebar").
-- **Dependencies (#876 G6, dependency-graph record §13):** what the VIEWED version pins, transitively — its nodes' templates with their imports, its child pipelines and its datasources — drawn as a graph (Cytoscape + dagre, already vendored) with a List view of the same nodes and edges, every status in text. The pane is a `dependencies/mount.js` mount (`[data-dp-deps]`, `data-family="pipeline"`), never `ensureTabLoaded`'s partial path: ONE `GET /api/v1/dependencies/pipeline?name=…&version=N` on the tab's first activation, again only when the viewed version changes (the in-page version switch rewrites the pane's `data-version`; an answer for a superseded version is dropped, never drawn). It is the opposite direction from **Usage** (who pins THIS pipeline) and a different graph from **Flow** (the nodes and `depends_on` orderings inside one body). An edge's constraints are text in both views (the List view's Constraints columns and the graph's selection panel); where a dashboard's parameter-set edge carries `unmet_names` (#892), both views show the bound names the set version does not declare as a second constraint, `unmet parameters <names>`, after the met names — never as a diagnostic, so the pane's state and notes do not change (#908, `DependenciesUnmetNamesBrowserTest`). Guards: `DependenciesPipelineBrowserTest`, `DependencyTreeRendererBrowserTest`, `tabs.test.mjs`.
+- **Dependencies (#876 G6, dependency-graph record §13):** what the VIEWED version pins, transitively — its nodes' templates with their imports, its child pipelines and its datasources — drawn as a graph (Cytoscape + dagre, already vendored) with a List view of the same nodes and edges, every status in text. The pane is a `dependencies/mount.js` mount (`[data-dp-deps]`, `data-family="pipeline"`), never `ensureTabLoaded`'s partial path: ONE `GET /api/v1/dependencies/pipeline?name=…&version=N` on the tab's first activation, again only when the viewed version changes (the in-page version switch rewrites the pane's `data-version`; an answer for a superseded version is dropped, never drawn). It is the opposite direction from **Usage** (who pins THIS pipeline) and a different graph from **Flow** (the nodes and `depends_on` orderings inside one body). An edge's constraints are text in both views (the List view's Constraints columns and the graph's selection panel); where a dashboard's parameter-set edge carries `unmet_names` (#892), both views show the bound names the set version does not declare as a second constraint, `unmet parameters <names>`, after the met names — never as a diagnostic, so the pane's state and notes do not change (#908, `DependenciesUnmetNamesBrowserTest`). **What the promotion target holds (#888, [REST §25](rest-api.md#25-dependency-trees)):** for a holder of `promotion.read` — an author, a promoter, a workspace admin, a super admin — on a deployment with a promotion target, each released node of a promoted family and each datasource carries the node's `target` mark; a viewer's pane, and every pane on a deployment with no target, is exactly the unmarked one. The mark is shown in text, never by colour alone: `On target` (`same`, and `present` for a datasource), `Target has v<N>` (`behind` and `ahead`, N the target's newest release), `Not on target` (`absent`), `Differs on target` (`differs`) and `Target state unknown` (`unknown`). The List view gains a `Target` column after `Status`, only when at least one node is marked, each mark a badge of the list's tones with `data-dp-deps-target` naming the word (so `same` and `present`, `behind` and `ahead` are told apart); an unmarked node's cell is empty, and a view with no valid mark has today's six columns. The graph adds a third, short label line to a marked node — `On target`, `Target v<N>`, `Not on target`, `Differs on target` or `Target unknown` — under today's two lines, which are unchanged; when any node is marked, every box of that graph is taller (79 model pixels instead of 64, one measured label line more), and the release dialog's graph never carries marks and draws as before. The selection panel repeats the mark's list text. `unknown` means the target could not tell, never that the object is missing; a mark that is malformed or on a node that cannot carry one is not drawn. Guards: `DependenciesPipelineBrowserTest`, `DependencyTreeRendererBrowserTest`, `DependencyTargetMarksBrowserTest`, `tabs.test.mjs`, `dependencies-tree-view.test.mjs`.
 - **Overview last run visibility (#392):** Last run is the latest run visible to the caller under the Runs tab's #275 rule; a promoter sees only their own.
 - **The viewed version moves IN PAGE (#349, spec §4.3):** the header selector and the Versions tab's Open links apply a version through the admitted REST version read without a document reload — URL (a pushed entry of the workspace's own once the body lands, #402; a refused read pushes nothing), chip, body block, workspace pin, selector marks and Versions-tab marks move as one transition, and the active run keeps its stream and identity. The page/view state key is workspace + pipeline + viewed version + request generation: every in-page read (node SQL, checks, runs, usage) carries the token it was issued under and a stale response — success OR failure — is cancelled at `htmx:beforeSwap` and never paints (A→B→A included; the token rides the REQUEST, since a newer request re-stamps any sink-carried copy). A superseded in-flight read is ABORTED by the one `hx-sync="this:replace"` requester — htmx's default drops a request while one is in flight, and this build's `abort` mode aborts without issuing (both verified in the vendored 2.0.10 source). Run input drafts are PER VERSION within the page: switching schemas cannot reuse another version's fields, revisit restores compatible overrides, and nothing persists (no localStorage, no navigation URL).
 - **Back/Forward replay the in-page switches (#402, spec A12):** v1 → v2 → Overview, then Back twice, lands on v2/Flow and then v1/Flow, and Forward replays both — on the LIVE instance (no reload, the same runtime epoch and activation count, one component), without touching an active run's stream or identity. A replay re-issues the SAME lensed version read (a version the read refuses is the house banner, never a body) and never mints an entry. The page's workspace block and the root's `data-active-tab` are kept truthful on every switch (the pin fields, the rows' viewed mark and the active tab; the admitted rows, the Overview facts and the dialect map kept), because they are what a cached restore re-reads: a boosted leave after a switch restores from the cache with its selector intact, and Back from there replays the workspace's entries in the restored instance. An entry carries `version` and `tab` only — never a parameter value.
@@ -1990,9 +1993,9 @@ The signed-in index's page header carries the app's second **Report a problem** 
 | htmx | No — a plain form POST with a redirect flash. A promotion is a whole-environment action, not a fragment swap |
 
 **#194 lane D — parameter-set rows.** The plan carries the workspace's parameter sets in the
-same `PromotableView` computation (the record's §8.3): a released set newer than the target's
-is one more row (Name / Here / On target), pushed AFTER the templates and BEFORE the pipelines
-when selected. The rows ride the model (`Plan.promotableParameterSets`); the table markup is
+same `PromotableView` computation (the record's §8.3): a set by R2a's rule (§10.2, since #523) is
+one more row (Name / Here / On target), sent as its own step after the templates it pins and before
+the pipelines and charts that pin it. The rows ride the model (`Plan.promotableParameterSets`); the table markup is
 owned by the 282 round. **Since 313 the rows are their own table** — the pipelines table's
 frame, Send column and role guard, heading "Parameter sets", checkboxes `name="parameter_set"`
 — rendered whenever the plan carries set candidates, for the promoter inside the form and for
@@ -2005,20 +2008,111 @@ BOTH lists arrive empty.
 and "Dashboards", checkboxes `name="visualization"` / `name="dashboard"` (`value` = the
 artifact's NAME, the address the promotion travels by), the same Send column and role guard —
 inside the form for a promoter, read-only tables (`data-promotion-plan-visualizations` /
-`-dashboards`) for a reader. A dashboard row brings its pinned visualizations with it: the
-sender derives their entries (§10.4's skip rule — already on the target at the same version and
-hash is omitted, idempotent) and the receiver lands the batch's visualizations before any
-dashboard (D61). The plan's lists are the LENS: the dashboards whose every source pipeline the
-pipeline lens admits AND that are newer than the target's entry — a dashboard the target already
-holds at the same version and hash is hidden — and the pins of admitted dashboards that are
-newer. The empty state and the form's condition now cover ALL FOUR lists; the flash carries
-`visualizations=N dashboards=N`; the action reads the two new fields and calls the sender's
-six-argument `promote`. Guards: `PromotionUiControllerTest` (the six-argument call, the counts
-in the flash), `PromotionTwoDeploymentE2eTest` Orders 60–61 (the sender's promote; the form post
+`-dashboards`) for a reader. A ticked dashboard brings what it pins: the sender plans each
+pinned visualization, template and parameter set the target does not store as a step of its own,
+sent before the dashboard ([Versioning §10.4](versioning.md#104-promotion-as-steps)). The plan's lists
+are the LENS, R2a since #523: the dashboards whose current version is released and that have a
+released version newer than the newest one the promotion target stores, and the visualizations of
+the same rule — each family by its own row, whatever a dashboard sources or pins. The empty state
+and the form's condition cover every list (five since #523, below). Guards:
+`PromotionTwoDeploymentE2eTest` Orders 60–61 (the sender's promote; the form post
 promotes both families to uat, version and hash equal, read from uat's database),
 `PromotionTransferBrowserTest` (the family tables inside the form for a promoter, light and
 dark screens; the reader arm with no input anywhere — against a stub target, the browser harness
 boots one app).
+
+**#791 — the lake toasts** (since #523 the values below come from the HELD result, not from the URL: the redirect parameters this paragraph names were retired — see the #523 paragraph and its toast table)**.** The bin renders exactly ONE of three states. `error` present → the
+danger toast of its code and nothing else, even when `ok` is also present. `ok` alone → today's
+success toast, unchanged. `ok` with `lake_warnings` → ONE toast of the `warning` variant, title
+"Promoted with warnings", and no success toast: today's counts sentence, then "`<lake_warnings>`
+lake table name(s) resolve to a different table on the target: `<samples joined by "; ">`. This
+deployment’s log lists `<lake_warnings_listed>` of them (pipeline.promotion.lake_warnings)." — the
+page never calls the log complete (51 differences: it says 51, and that the log lists 50), and
+without `lake_warnings_listed` (a typed URL) the sentence about the log is not rendered. The
+redirect appends `&lake_warnings=<total>&lake_warnings_listed=<rows in the reply>` and one
+`&lake_warning=<sample>` for each of the reply's first three rows only when the target reported a
+total above 0 — otherwise the redirect is byte for byte the earlier one. A sample is
+`<written> in <name> v<version>: <sender> here, <target> on the target` (dotted parts), ISO control
+characters replaced by a space, cut to 200 characters, percent-encoded as a UTF-8 query value. Every
+parameter is untrusted text rendered through the partial's `th:text`, never arithmetic. A new danger
+case `lake_table_unavailable` ("Nothing was promoted — the target cannot serve a lake table these
+objects read: the table is not registered there, or its name is written without a namespace and
+cannot be resolved there…") ends the silence that refusal had on this page. The sender logs one line
+`event=pipeline.promotion.lake_warnings` carrying the reply's rows as one JSON string. Guards:
+`PromotionUiControllerTest` (the redirect strings), `PromotionTransferBrowserTest` (the warning
+toast with 51 differences and a `<b>` name shown as text, light and dark; the danger toast; a reply
+without the member shows the success toast).
+
+**#523 — the tree walk, five tables, the held result.** The listing is [Versioning §10.2](versioning.md#102-the-listing-rule-what-the-ui-shows)'s
+R2a rule for five families, each table by its own rows: Pipelines, Parameter sets, Visualizations,
+Dashboards and — new, after Dashboards, a copy of the Parameter sets table with checkboxes
+`name="template"` — Templates. Each row shows N here and T, the newest release the target stores
+(`absent` when it stores none). The empty state, the promoter's form and the read-only block each
+test all five lists; the empty state reads "Nothing in this workspace is newer than what the target
+stores." One line, outside those wrappers, shows whenever the plan was computed against a level-1
+target: "APIs are not listed: this target does not accept API promotion yet"
+(`data-promotion-apis-note`), and never beside the APIs table. At level 2 a sixth table, **APIs**
+(`data-promotion-endpoints`, read-only `data-promotion-plan-endpoints`), lists the API rows, each
+with its method and path in their own elements; the empty state tests all six lists. In the result
+block an API object shows its method and path, and a route the step CREATED shows exactly one
+sentence from its two numbers (`data-promotion-api-keys`, `data-case`): "N key(s) there can call
+this API now" (or "call at least one of its paths now" for a path with a variable), "No key can call
+it yet: nothing is bound at or above it. An administrator there binds a key.", or "No key can call
+it yet: the folder that decides is bound, but none of its keys is live. An administrator there binds
+a live key.". Beside the Promote button
+(`data-promotion-steps-note`): "Objects are sent one step at a time, each after the objects it
+uses. A step is one object; objects whose releases need each other travel together in one step. If
+a step cannot be saved, nothing of that step is stored, the steps already saved stay on the target,
+and the rest is not sent."
+
+**The result is HELD, the redirect carries a token.** What a press did — per step, per release —
+does not fit a query string, so `POST /promotion/promote` holds it in the session
+(`PromotionRunFlash`: one entry per session, a random token, the actor, the workspace, 60 s; a new
+press replaces it; a take that does not match removes nothing) and redirects with `result=<token>`:
+`?ok=promoted&result=…` for a `completed` run, `?ok=paused&result=…` for `paused`,
+`?error=stopped&result=…` for `stopped`, and `?error=<the code's last segment>&result=…` for a
+refusal before the first push. `nothing_selected` and `session_required` carry no token. The count
+parameters and #791's `lake_warnings`, `lake_warnings_listed` and `lake_warning` samples left the URL:
+their values are in the held result. `GET /promotion` uses the taken entry for the result block and
+its toast. The redirect still carries the last segment of a refusal code in `error`. The controller
+sets `pageOwnsFlash` so the layout renders no flash from `ok` or `error`. An entry the page cannot
+take (reloaded, another session, expired) supplies no result block or toast. Only
+`nothing_selected` and `session_required` show a toast from the query string alone. The token is
+never logged.
+
+**The result block** (`data-promotion-result`, `data-state` = `completed`, `stopped`, `paused` or
+`refused`) renders outside the listing's wrappers and outside the plan-error branch, so a result shows
+on a page whose listing is empty or cannot be computed. It shows the planned steps and releases; each
+applied step (`data-promotion-step="applied"`) with one `data-promotion-object` per object — its name,
+`created` when the step created it, each release with `added` or `unchanged`, and for an object that
+existed "still serves version C; switch on the target when ready" ("serves no version yet" when it
+serves none); the stopped step (`data-promotion-step="stopped"`) with its objects and releases and the
+target's code and message — or, when no answer came, the sentence saying the target may or may not
+have saved it and the next press tells; or, when this server could no longer build the step
+(`data-kind="source_failed"`, #523 r9), this server's code and the sentence saying no request for
+it reached the target; the steps not attempted (`data-promotion-step="not-attempted"`);
+for `paused` the remaining steps and "press Promote again"; for `refused` the code, the message and the
+offenders with their total — and, since #792, for each offender of category `lake_table_unavailable`, a
+line in its row marked `data-promotion-lake-table` with `<datasource>: <table> (<state>)`, every offender
+of the held refusal with its line (the list is not cut on the page either). #791's `lake_warnings` rows are listed under their own step whatever the
+run's state, with "<total> in all; <rows> listed" when the list is cut. Every value is escaped by
+`th:text`; the template writes no colour, size or spacing.
+
+**The toast is chosen by the run's STATE; warnings never change which toast it is.** W is the sum of
+the applied steps' `lake_warnings` totals, L the sum of the rows they list.
+
+| State | W = 0 | W > 0 |
+|---|---|---|
+| `completed` | the success toast | #791's toast as it is: variant `warning`, title "Promoted with warnings", its sentence with W and L, and no success toast |
+| `paused` | the paused toast | the paused toast, then " W lake table name(s) in the steps already sent resolve to a different table on the target; the result below lists L of them." |
+| `stopped` | the stopped toast, variant `danger` | the stopped toast, variant `danger`, then the same sentence |
+| `refused` | the danger toast chosen by the full refusal code. Only `workspace.not_found` uses “The target has no workspace by this name. Create it there first.” The six family absence codes (`pipeline.execution.not_found`, `template.not_found`, `parameter.not_found`, `visualization.not_found`, `dashboard.not_found`, `endpoint.not_found`) share “A selected object is not available to promote. The result below shows the refusal.” A code without a sentence shows the refusal's message. | cannot occur: nothing was sent |
+
+Only a `completed` run ever shows "Promoted with warnings" or a success toast. Guards:
+`PromotionUiControllerTest` (each redirect with its held entry; the fifth field; the principal's actor
+and lens), `PromotionRunFlashTest` (the take rules and the replacement race), `PromotionSetsRenderTest`
+(five tables, the two notes, a block per state, the toast table, the cut list), `PromotionErrorFlashRenderTest`
+(each toast key from a taken entry).
 
 **178 — the listing IS the lens.** The plan this page renders is `PromotableView`, the same
 computation every other read a promoter makes narrows by ([Auth §11A.1](auth.md#11a1-the-404-rule),
@@ -2031,28 +2125,26 @@ read the target", with the code) is the one place the target's state is shown as
 promoter — every list screen shows the same sentence as its empty state instead, and no read
 ever answers a 502.
 
-**The `body_invalid` flash is a toast (L1c-c).** The receiver's count bounds and strict readers refuse
-`visualization.validation.body_invalid` / `dashboard.validation.body_invalid` — the aggregate batch ceiling among
-them — and the action flashes that code's last segment. Until L1c-c the key was UNMAPPED in this page's bin, and an
-unmapped key renders nothing: a push that did not happen was silent on the very screen that issued it. The page now
-renders the toast ("the target's validation refused the batch — for example a count bound on the batch's size — and
-rolled all of it back"), pointing the operator at the REST answer, which names the bound, the count and the key.
+**The `body_invalid` refusal (L1c-c, #523).** The receiver's strict readers refuse
+`visualization.validation.body_invalid` / `dashboard.validation.body_invalid` — the per-document ceiling among them;
+since #523 there is no batch ceiling (O19). Until L1c-c the key was UNMAPPED in this page's bin, and an unmapped key
+renders nothing: a push that did not happen was silent on the very screen that issued it. Since #523 such a refusal
+stops the press at its step: the `stopped` block names the step, the target's code and its message, which names the
+bound, the count and the key; the steps saved before it stay.
 Apostrophes inside these fragment-expression literals are TYPOGRAPHIC (`’`): an `&#39;` entity is decoded before the
 expression parses, where the apostrophe terminates the string literal — the `missing_datasources` and `key_invalid`
 branches shipped with exactly that latent render-500 and were fixed in the same round.
 
 **079 §F: the redirect flash is a TOAST, not a banner.** `?ok=`/`?error=` used to render two
 full-width `.ds-card` blocks at the top of the screen that pushed the page down and stayed
-until the next navigation. They are now §5.1 Shape A — the workspaces pattern. What is NOT
-shared is the vocabulary: promotion's outcomes are its own ("the target already serves that
-version"), and folding them into the layout's shared code→text map would put one screen's
-language in every screen's shell. So this screen renders its OWN hidden bin, marked
-`[data-toast-flash]`, and `toast.js` drains every marked bin rather than only the layout's
-`#toast-flash`. Any screen with its own refusal vocabulary can now do the same.
+until the next navigation. Promotion uses §5.1 Shape A with its own outcome text and hidden bin
+marked `[data-toast-flash]`. `toast.js` drains every marked bin. A screen with its own bin sets
+`pageOwnsFlash` to true so the layout leaves its bin empty. When that attribute is unset, the
+layout's code table still answers matching `error` and `ok` keys.
 
 **This screen is the only way to promote.** [Versioning §10.1](versioning.md#101-policy) D8 makes promotion a human, UI-triggered action: there is no MCP tool and no schedule, and 055's fence excluded `modules/mcp-server` so that is mechanical rather than remembered.
 
-The listing is exactly [§10.2](versioning.md#102-the-listing-rule-what-the-ui-shows)'s set — RELEASED, and a version strictly greater than the target's, with same-hash entries dropped. Drafts and same-version entries never appear. The rule lives in the sender service, not in the template, so the screen cannot drift from it.
+The listing is exactly [§10.2](versioning.md#102-the-listing-rule-what-the-ui-shows)'s set — current version RELEASED, and a released number strictly greater than the newest one the target stores (R2a). Drafts and objects at N = T never appear. The rule lives in the sender service (`PromotableView.of`), not in the template, so the screen cannot drift from it.
 
 Three states, told apart because the operator's next step differs in each:
 
@@ -2064,7 +2156,7 @@ Three states, told apart because the operator's next step differs in each:
 
 A target with `authoring-enabled: true` renders its own banner and disables the button ([D7](versioning.md#101-policy): dev is where drafts live). That is a courtesy, not the control — the sender re-checks it and the receiver refuses independently.
 
-Each row shows the pipeline's version here and on the target (`absent` when the target does not have it). Selection defaults to all. The Promote action re-runs every §10.3 guard against a FRESH inventory server-side and recomputes the dependency closure from scratch: what the screen showed may be minutes old, and a release that landed in between must not sail through on a stale decision. Outcomes return as `?ok=` / `?error=` flashes rendered by the layout's toast stack (§5.1), so a refusal lands on the listing the operator can act on.
+Each row shows the object's newest release here and the newest one the target stores (`absent` when the target stores none). Selection defaults to all. The Promote action re-runs every §10.3 guard against a FRESH inventory server-side and plans the tree from scratch: what the screen showed may be minutes old, and a release that landed in between must not sail through on a stale decision. Outcomes return as the held result above, rendered by the layout's toast stack (§5.1) and the result block, so a refusal lands on the listing the operator can act on.
 
 ---
 
@@ -2151,7 +2243,7 @@ no access. If the clipboard is refused or absent, the config is selected, the bu
 
 **Two reads, each failing on its own.** The endpoint numbers are the console's own reads —
 `EndpointPublishService.list` and `listLegacy`, behind the promoter lens, so a promoter's three
-endpoint metrics are the admitted pipelines' endpoints and each says so under its value (the
+endpoint metrics are the listed API rows (the APIs that are promotion rows) and each says so under its value (the
 frame's per-metric lens note, #621). The key numbers are the Keys page's narrowing
 (`keysVisibleTo`: the whole workspace with `api_key.read`, otherwise the reader's own `mcp`
 keys). The keys read is NOT lensed: the keys metric carries no lens note, so a promoter's strip
@@ -2288,7 +2380,7 @@ Below the controls, the recent windows (newest first, ten at most) list their st
 | Auth required | Yes — any authenticated principal; the page lists keys the caller CREATED (`mcp_key.own`), and its verbs are `mcp_key.create` (create), `mcp_key.revoke_own` (a creator's delete — the service checks `created_by`) / `api_key.revoke` + `server_key.revoke` (any key of the workspace), `api_key.bind` (associations) |
 | Purpose | Create, delete and associate keys of every kind — the `mcp` key an agent presents at `/mcp`, the `endpoint` keys programs call published endpoints with, the promotion peer's `server` key, and (L5, #367) the `dashboard` keys an external application's backend presents at the runtime routes |
 | Design primitives | `.ds-card`, the data table (§3.7), `.app-chip`, `.app-picker`, `.app-modal` |
-| JS | The create modal, the kind-conditional role/associations fields, and the select-the-secret reveal |
+| JS | The create modal, the kind-conditional role/associations fields, the select-the-secret reveal, and (#1137) the namespace-writes tick that ticks its node plus, on a refused association save, a redraw of the key table's rows from the server (the page's own `GET /api-keys`, only `#keys-table-body` swapped in, the editor re-opened) |
 | htmx | `hx-post="/partials/api-keys"` (create, into `#keyCreated`); `hx-delete="/partials/api-keys/{id}"` (delete, into `#keys-table-body`); `hx-post="/partials/api-keys/{id}/bindings"` (save an association SET); `hx-post="/partials/api-keys/{id}/dashboard-bindings"` (L5 — save a dashboard key's FOLDER set) — each with a §5.1 Shape A out-of-band piece |
 
 The table lists the keys the signed-in person CREATED in this workspace: name + `dpk_…` prefix
@@ -2332,8 +2424,11 @@ hover, like every table here. Deleted and expired keys keep their row and lose t
   the same transaction; removing the member who CREATED a key revokes it too (A17/B6), and the
   row then reads "created by <name> (removed)".
 - **Edit associations** — a per-row disclosure with the picker pre-checked to the key's
-  current bindings; Save posts the whole SET and the service writes the delta (add/remove),
-  so a checkbox never maps to "add" or "remove" by itself. A `dashboard` key's row (L5) has
+  current bindings. For an `endpoint` key (#1137) Save posts every box as drawn and as
+  submitted, and a box writes only when the administrator changed it: each box drawn checked
+  also travels as a hidden drawn field (`bindingsDrawn`, `namespaceWritesDrawn`, `grantsDrawn`),
+  a box whose submitted value equals its drawn one writes nothing, and a change made elsewhere
+  since the page was drawn is kept. A `dashboard` key's row (L5) has
   its OWN disclosure — **Edit dashboard folders** — posting to its own route with the FOLDER
   picker (the workspace's dashboard-name folders, root first), never a branch inside the
   endpoint form; the route is `dashboard.key.bind`.
@@ -2341,11 +2436,35 @@ hover, like every table here. Deleted and expired keys keep their row and lose t
   or DELETE ROUTE (`METHOD /path`, "exactly one route each"): a grant names that route and
   method, never a tree node and never a sibling method at the same path, and a GET node above
   never grants it. Save posts the same `api_key.bind` route ([Auth §7.6](auth.md#76-operation-matrix--the-permission-catalog-authoritative));
-  each rendered route travels as `grantsOffered`, so the service changes only the grants the
-  form SHOWED (a grant added elsewhere since the page loaded is kept). A hand-crafted grant
+  each rendered route travels as `grantsOffered` and each held one also as `grantsDrawn`, so a
+  save adds or removes only the grants the administrator ticked or unticked (a grant added or
+  removed elsewhere since the page loaded is kept as it is). A hand-crafted grant
   naming `GET`, an unknown method or no path is `400 endpoint.method_invalid`, and one naming
   no published route of that method is `endpoint.path_invalid`. Unticking a grant answers that
   route `405` with an `Allow` naming what the key still holds; deleting the key answers `401`.
+- **Allow namespace writes (#1137)** — the endpoint editor's GET nodes are the picker's nodes
+  PLUS every node the key is bound at, so a parent whose last route was unpublished stays
+  visible ("(no published route)"), with its marker, clearable and removable. Each node row has
+  its association checkbox and a second keyboard checkbox labelled **Allow namespace writes**,
+  described by the node's path (and by its note, when it has one), checked when the stored
+  marker is set; one sentence above the list says what it allows (every published POST, PUT and
+  DELETE route under the node, routes published later included, unless a nearer association
+  decides) and the row's chips add `writes /node/**` for a marked node. The box is editable — and
+  posted as `namespaceWritesOffered` — when the stored marker can be cleared or the server would
+  accept a tick ([Auth §7.7](auth.md#77-key-kinds-and-published-endpoint-bindings)); otherwise it
+  is disabled with the reason: once per key for the managed demo key or a deployment with
+  authoring off (a stored marker there reads "Suspended while authoring is off" and stays
+  clearable), per node for a non-root node with no published route at or below it. Ticking it
+  also ticks the node's association (the save binds and marks together); unticking a node's
+  association removes the binding and its marker. Every rendered node travels as
+  `bindingsOffered`, a node drawn bound also as `bindingsDrawn`, a box drawn checked also as
+  `namespaceWritesDrawn`: a save binds, removes, enables or clears only where the administrator
+  changed the box, so a marker set or cleared elsewhere since the page was drawn (REST, another
+  administrator) is neither withdrawn nor restored by an unrelated save. A form drawn before
+  #1137 (no `bindingsOffered`) changes only the picker's nodes. Same `api_key.bind` route; the
+  save is one transaction, and on a refusal the toast names it and the key table's rows are
+  redrawn from the server, so every box shows what is stored at that moment, never an unsaved
+  tick as saved.
 
 **One fragment, three renders.** The page, the post-create refresh and the rows a delete or
 association save swaps in all render `api/keys :: keysTable` / `:: keyRows` from one row model
@@ -2425,7 +2544,7 @@ Guards: `ScheduleSummaryTest` (every run state in exactly one bucket; the counts
 | Attribute | Value |
 |---|---|
 | URL | `GET /dashboards` (`?q=&lifecycle=&offset=` the deep links) |
-| Auth required | Yes — `dashboard.read`, every role (a promoter through the lens: released dashboards whose every source pipeline her pipeline lens admits; a hidden one is absent from the list) |
+| Auth required | Yes — `dashboard.read`, every role (a promoter through the lens, R2a: the dashboards whose current version is released and that have a released version newer than the newest one the promotion target stores; a hidden one is absent from the list) |
 | Purpose | The flat catalog landing (since #580 the menu's Dashboards item links `/overview/dashboards`, §4.25, which reaches this page through View all, the summary strip's linked metrics and Review your drafts — since #599): every dashboard the caller may read — or the matches of `q` (a dashboard whose name, display name or description contains the term, case-insensitive, `%` and `_` literal; the term trimmed and cut to 200 characters first, #504b) — one row each, a row linking the workspace. The page and the pager's total come from the lensed SQL read, so a match past the 200th dashboard is listed and counted (#512). With `lifecycle` (#580) the list is one lifecycle bucket, chosen by the inventory's own predicate (§4.3's rule): `draft`, `released`, `released-with-draft`, `with-drafts` or `with-releases`; `discarded` is not offered, since a discarded-only dashboard has no workspace page, and an unknown or unoffered value is the house 400 |
 | Design primitives | §4.3's catalog shape ([Pipelines](#43-pipelines--the-catalog-page-and-the-resource-browser-350-554), #350's owner ruling — one flat, server-paged list, no tree, no detail pane): `.app-catalog-search`, `.tpl-results`, the shared pager; `dashboards.css` dresses the page's own bits |
 | JS | None of its own — the search control is the htmx SPA pattern (a debounced `hx-get` into the stable `#dash-list-wrapper` root, focus and value preserved) |
@@ -2706,7 +2825,7 @@ the set's id per workspace and states the body's shape hash; the examples file c
 | Attribute | Value |
 |---|---|
 | URL | `GET /visualizations` (`?q=&lifecycle=&offset=` the deep links) |
-| Auth required | Yes — `visualization.read`, every role (a promoter through the lens: the visualizations a dashboard her lens admits pins; a hidden one is absent — not listed, not counted, not paged) |
+| Auth required | Yes — `visualization.read`, every role (a promoter through the lens, R2a: the visualizations whose current version is released and that have a released version newer than the newest one the promotion target stores; a hidden one is absent — not listed, not counted, not paged) |
 | Purpose | The flat catalog (View all; the menu's Visualizations item leads to `/overview/visualizations` since #581, §4.25): every visualization the caller may read — or the matches of `q` over name, display name and description — one row each, a row linking the workspace |
 | Design primitives | §4.21's catalog shape exactly (`.app-catalog-search`, `.tpl-results`, the shared pager); `visualizations.css` (head-loaded, §3.0) dresses the page's own bits with design tokens only |
 | JS | None of its own — the search is the htmx SPA pattern (a debounced `hx-get` into the stable `#viz-list-wrapper` root) |
@@ -3004,14 +3123,14 @@ current-pointer rule; the two can differ for an object whose current pointer is 
 
 **Each object home reads its own arm of the lens (#599).** `FamilyInventory.chartsFor` picks the same
 member of the promoter's view that `forFamily` picks, so a family's charts are never narrowed by
-another family's arm. Templates and Parameter Sets are narrowed as Pipelines are: a RELEASED current
-version newer than the target's entry (absent there, or a different body at a higher version). The
-Dashboards and Visualizations arms are **derived** (#330, `PromotableView.dashboardArms`, computed once
-on the first read of either): a dashboard is admitted when its current version is RELEASED, EVERY
-pipeline it sources is admitted by the pipeline arm, and it is newer than the target's entry; a
-visualization is admitted when an admitted dashboard pins it and it is RELEASED (#563). So a draft
-dashboard, a dashboard the target already holds, or a visualization pinned only by that dashboard
-moves no number on either home (`PromoterLensSweepTest` seeds each).
+another family's arm. Since #523 every family is narrowed by the same rule, R2a ([Versioning
+§10.2](versioning.md#102-the-listing-rule-what-the-ui-shows)), each by its own row: an object is
+admitted when its current version is RELEASED and it has a released version newer than the newest one
+the promotion target stores (T, by identity; 0 when the target stores none). No arm is derived from
+another: a dashboard is judged by its own row whatever it sources, and a visualization by its own
+row whatever pins it. So a draft dashboard, or a dashboard whose newest release the target
+already stores, moves no number on either home, and a visualization moves numbers by its own row
+(`PromoterLensSweepTest` seeds each).
 
 **States.** An inventory that cannot be read says "The inventory is unavailable." with a reason in
 the strip's place. The page then shows no number at all: no panel, no badge, no worded count (the
@@ -3247,6 +3366,14 @@ reachability gap this round left open and the one-line fix it needs.
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-05 | v1.255 | #1190 one inventory read for a cold-cache press — renumbered at final sync after #1137's v1.248 | **§3.4 Counts:** the promoter lens behind a lensed principal's counts is asked when a view first reads a count, so a redirect asks no lens and a cold Promote press reads the target's inventory once. A lens that fails mid-render omits every count. The shell-model guard list names the redirect arm. |
+| 2026-12-05 | v1.254 | #1191 promotion refusal toasts — renumbered at final sync after #1137's v1.248 | **§4.17:** the full refusal code selects the danger toast. Family absences share one sentence. Promotion owns its flash, so layout toasts cannot duplicate it. |
+| 2026-12-04 | v1.253 | #888 the tree shows what the target holds — renumbered at final sync after #1137's v1.248 | **§4.4, Dependencies:** a holder of `promotion.read` on a deployment with a promotion target sees each eligible node's target mark — the seven list texts, the graph's short third line, the taller boxes of a marked graph (79 model pixels instead of 64), the List view's `Target` column after `Status` (only when a node is marked) and the selection panel's line; a viewer and a deployment with no target see today's pane; the release dialog's graph is unchanged. |
+| 2026-12-04 | v1.252 | #792 the lake question inside Promote — renumbered at final sync after #1137's v1.248 | **§4.17:** a press the target's lake answer refuses is a `refused` result before the first push: `lake_table_unavailable` joins the codes with a danger toast of their own (#791's sentence, not reworded), and each lake offender's row carries a `data-promotion-lake-table` line `<datasource>: <table> (<state>)`, every offender listed. |
+| 2026-12-04 | v1.251 | promotion-tree-walk, APIs as rows — renumbered at final sync after #1137's v1.248 | **§4.17:** the APIs table at level 2 (six tables), the level-1 line only at level 1, the method and path of an API object and the created route's one key sentence (three cases). **The API home:** a promoter's endpoint metrics are the listed API rows. **§4.3b Usage:** a lensed reader sees the listed APIs that pin the pipeline with a release. |
+| 2026-12-02 | v1.250 | #523 promotion walks the tree — renumbered at final sync after #1137's v1.248 | **§4.17:** five tables (Templates added), R2a's listing (N here, T the newest release the target stores), the APIs line, the steps note, the HELD result (`result=<token>` redirects, `PromotionRunFlash`), the result block per state and the toast table by state; the `body_invalid` paragraph without the batch ceiling. **§4.25** and the Dashboards / Visualizations "Auth required" rows: the lens is R2a for every family, no derived arm. |
+| 2026-12-01 | v1.249 | #791 promotion lake warnings — renumbered at final sync after #1137's v1.248 | **§4.17:** the promotion page's toast bin renders one of three states — the error's danger toast alone, the success toast, or a `warning` toast "Promoted with warnings" naming the exact count of lake table names that resolve to a different table on the target, up to three samples and how many the log lists; a new danger toast for `lake_table_unavailable`. The success redirect gains `lake_warnings`, `lake_warnings_listed` and up to three `lake_warning` samples only when the target reported a difference. Tests: `PromotionUiControllerTest`, `PromotionTransferBrowserTest`. |
+| 2026-12-04 | v1.248 | 1137 (#1137, namespace writes on the Keys page) | **§4.19:** the endpoint key's association editor gains the **Allow namespace writes** box on each GET node (stored state shown and kept on reload; enablement explained where unavailable — managed demo key, authoring off, a node with no published route), renders the key's retained parent nodes beside the picker's, posts `bindingsOffered` / `namespaceWritesOffered` / `namespaceWrites` beside the drawn state (`bindingsDrawn` / `namespaceWritesDrawn` / `grantsDrawn`) so a save writes only the boxes the administrator changed and keeps a change made elsewhere since the drawing, and on a refused save redraws the key table's rows from the server. **§4.3e:** the API keys row names the box under Edit associations (`api_key.bind`, admins only). No route or permission added. |
 | 2026-12-02 | v1.247 | 1146 (#1146, session-ended click) | **§5.1** the `401` bullet and **§6** the bridge sentence and the 401 row: the session-ended landing is `/login?error=expired` (the address the login page reads; `?expired=true` showed no notice); the same landing serves the editor's and the Schedules page's script calls, a family link's prepared navigation and the API console's Unpublish through `session.js`; the deactivated-account exception stated. No route, permission or template change beyond the layout's one script line. |
 | 2026-12-01 | v1.246 | #855 the services page | **§4.15:** the marketing-site register gains `/services` (`site/services.html`), a new public route: the owner's fixed-price help beside the software's $0 price, with `SiteFaqs.SERVICES`; the header, phone menu and footer gain the Services link. The home page keeps its URL: its hero intro is reworded to say what the product is, its workflow grows from four steps to eight, and §4.15 gains the Since-855 paragraph on what the fold may say. |
 | 2026-11-22 | v1.245 | 1043 (#1043, runtime capture) | New **§4.18c** the API versions page's Runtime capture card (administrators, mutation routes only: disabled/active, remaining time, optional exact correlation UUID, start, stop by window id, the personal-data warning, recent windows with their captured executions) and **§4.18d** the captured execution diagnostic view (escaped text values, omission chips, capture status, no-store, audited). |

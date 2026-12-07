@@ -205,7 +205,14 @@ class ScheduleNotificationSettingsE2eTest {
         private val redis get() = SharedE2e.redis
         private val oidc = OidcDiscoveryStub()
 
-        /** The stub higher environment: it already holds every HIDDEN pipeline at its released version. */
+        /** A connection to this server's database: the stub reads the rows it stores from the SOURCE (#523). */
+        private fun connect(): java.sql.Connection = DriverManager.getConnection(postgres.jdbcUrl, postgres.username, postgres.password)
+
+        /**
+         * The stub higher environment: it already holds every HIDDEN pipeline at its released version. A level-1
+         * inventory (#523): the older lists as before, plus each hidden pipeline's own `stored_releases` row, read from
+         * this server's database when the stub is asked (N = T: not listed).
+         */
         private val stub: HttpServer by lazy {
             HttpServer
                 .create(InetSocketAddress("127.0.0.1", 0), 0)
@@ -216,9 +223,11 @@ class ScheduleNotificationSettingsE2eTest {
                                 """{"name":"$name","current_version":1,"body_hash":"hash-on-target"}"""
                             }
                         val body =
-                            """{"schema_version":1,"correlation_id":"stub","data":{"deployment":"uat",""" +
-                                """"authoring_enabled":false,"workspace":"$WORKSPACE",""" +
-                                """"pipelines":[$entries],"templates":[],"datasources":[]}}"""
+                            PromotionStubInventory.document(
+                                WORKSPACE,
+                                """"pipelines":[$entries],"templates":[],"datasources":[]""",
+                                HIDDEN_NAMES.map { PromotionStubInventory.rowOf(::connect, WORKSPACE, "pipeline", it) },
+                            )
                         val bytes = body.toByteArray(Charsets.UTF_8)
                         exchange.responseHeaders.add("Content-Type", "application/json")
                         exchange.sendResponseHeaders(200, bytes.size.toLong())

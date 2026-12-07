@@ -44,9 +44,9 @@ class EndpointPublishService(
     private val timeouts: TimeoutBounds,
     private val authoring: AuthoringGuard,
     /**
-     * 178 — the promoter lens on the reads: an API is visible iff the pipeline its current version pins is (auth.md §7.6
-     * puts `endpoints_list/get` and `GET /api/v1/endpoints` in the promoter's `lens` cell), so a hidden pipeline never
-     * leaks through the API that serves it. Null keeps the unlensed behaviour.
+     * 178 — the promoter lens on the reads (auth.md §7.6 puts `endpoints_list/get` and `GET /api/v1/endpoints` in the
+     * promoter's `lens` cell): since promotion-tree-walk R2a at level 2 an API is visible iff the lens's API arm admits
+     * its route key — the APIs that are promotion rows, whatever their pins. Null keeps the unlensed behaviour.
      */
     private val lens: PromoterLens? = null,
     /**
@@ -191,22 +191,25 @@ class EndpointPublishService(
         )
     }
 
-    /** The APIs of the caller's workspace (§6's listing), through the promoter lens. */
+    /** The APIs of the caller's workspace (§6's listing), through the promoter lens's API arm. */
     fun list(principal: AuthenticatedPrincipal): List<PublishedEndpoint> {
         val all = endpoints.findByWorkspace(principal.requireWorkspace().id)
-        val lensed = pipelineLens(principal) ?: return all
+        val lensed = apiLens(principal) ?: return all
         return all.filter { visible(it, lensed) }
     }
 
-    /** The legacy rows of the caller's workspace, flagged (#274), through the same lens as [list]. */
+    /**
+     * The legacy rows of the caller's workspace, flagged (#274). A legacy route is never a promotion row (its stored
+     * path is no route key a receiver accepts), so a lensed reader is answered nothing.
+     */
     fun listLegacy(principal: AuthenticatedPrincipal): List<EndpointRow.Legacy> {
         val legacy = endpoints.findLegacy(principal.requireWorkspace().id)
-        val lensed = pipelineLens(principal) ?: return legacy
-        return legacy.filter { row -> row.pipelineName?.let(lensed::admits) ?: false }
+        apiLens(principal) ?: return legacy
+        return emptyList()
     }
 
     /**
-     * One API by path, or null when absent, in another workspace, or serving a pipeline the lens hides. Resolves GET
+     * One API by path, or null when absent, in another workspace, or not a row of the lens's API arm. Resolves GET
      * when no method is supplied — the pre-#1037 contract of every path-addressed caller.
      */
     fun get(
@@ -236,21 +239,24 @@ class EndpointPublishService(
         endpoint: PublishedEndpoint?,
     ): PublishedEndpoint? {
         val found = endpoint?.takeIf { it.workspaceId == principal.requireWorkspace().id || principal.isSuperAdmin } ?: return null
-        val lensed = pipelineLens(principal) ?: return found
+        val lensed = apiLens(principal) ?: return found
         return found.takeIf { visible(it, lensed) }
     }
 
-    /** The promoter's pipeline lens, or null when the view does not narrow (every role but the promoter — no cost). */
-    private fun pipelineLens(principal: AuthenticatedPrincipal): ReadLens? {
+    /**
+     * The promoter's API lens (promotion-tree-walk R2a at level 2: the APIs that are promotion rows, by route key), or
+     * null when the view does not narrow (every role but the promoter — no cost).
+     */
+    private fun apiLens(principal: AuthenticatedPrincipal): ReadLens? {
         val view = lens?.viewFor(principal) ?: return null
-        return view.pipelines.takeIf { view.isLensed }
+        return view.endpoints.takeIf { view.isLensed }
     }
 
-    /** An API with no current version pins nothing a lens could admit, so a lensed reader never sees it. */
+    /** An API is visible to a lensed reader exactly when the API arm admits its route key. */
     private fun visible(
         endpoint: PublishedEndpoint,
         lensed: ReadLens,
-    ): Boolean = endpoint.pipelineName?.let(lensed::admits) ?: false
+    ): Boolean = lensed.admits(EndpointRouteKey.of(endpoint.method, endpoint.pathPattern))
 
     companion object {
         /** enums.md — every API draft save, creation included (`created: true`); `endpoint.published` is history only. */

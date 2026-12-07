@@ -35,15 +35,16 @@ import java.util.UUID
  * equals the console's valid rows plus its legacy rows, and its keys tile equals the Keys page's
  * rows — the same reads, so the numbers cannot drift. The expected values are spelled out too, so
  * a narrowing that both pages lost together is still red: the viewer sees no key (it created
- * none — the Keys page's `mcp_key.own` view), the promoter sees only the admitted pipeline's two
- * endpoints, the workspace admin sees all five keys. #639 (#621): through the same real lens
+ * none — the Keys page's `mcp_key.own` view), the promoter sees only the one API that is a promotion row
+ * (level 2: the legacy row is never a row, and the API the target stores at its number is not either), the
+ * workspace admin sees all five keys. #639 (#621): through the same real lens
  * the promoter's three endpoint metrics carry the frame's lens note and the keys metric does not,
  * under the heading "Inventory"; a viewer's page carries no lens note.
  *
  * ## Falsifying it
  * Drop the `API_KEY_READ` branch of `keysVisibleTo` (everyone sees every key) and the viewer's
- * expected 0 is red; count endpoints over the unlensed repository and the promoter's expected 2
- * is red. The #585 handback pastes both runs.
+ * expected 0 is red; count endpoints over the unlensed repository and the promoter's tile reads 3
+ * where 1 is expected. The #585 handback pastes both runs.
  */
 @SpringBootTest(
     classes = [DatapipelinesApplication::class],
@@ -176,7 +177,7 @@ class OverviewApiE2eTest(
             mapOf(
                 VIEWER to Expected(tiles(endpoints = 3, release = 2, keys = 0), legacy = 1, keysHeading = "Your keys"),
                 AUTHOR to Expected(tiles(endpoints = 3, release = 2, keys = 1), legacy = 1, keysHeading = "Your keys"),
-                PROMOTER to Expected(tiles(endpoints = 2, release = 1, keys = 0), legacy = 1, keysHeading = "Your keys"),
+                PROMOTER to Expected(tiles(endpoints = 1, release = 1, keys = 0), legacy = 0, keysHeading = "Your keys"),
                 WORKSPACE_ADMIN to Expected(tiles(endpoints = 3, release = 2, keys = 5), legacy = 1, keysHeading = "Workspace keys"),
             )
 
@@ -219,11 +220,21 @@ class OverviewApiE2eTest(
 
         private const val PIPELINE_BODY = """{"schema_version":1,"name":"apihome","display_name":"API home","description":"","nodes":[]}"""
 
-        /** The target holds the hidden pipeline at the same version and hash, and nothing else. */
+        /**
+         * The target holds the hidden pipeline at the same version and hash, and the API over it at its number. A level-2
+         * inventory: the older lists as before, plus the hidden pipeline's own `stored_releases` row — its id, number and
+         * hash are the ones the seed below writes (N = T: not listed) — and the hidden API's row at version 1 (N = T: not a
+         * row; the rule compares numbers, never a hash). The admitted API has no row, so it is a row.
+         */
         private val INVENTORY =
-            """{"schema_version":1,"correlation_id":"stub","data":{"deployment":"uat","authoring_enabled":false,"workspace":"$WS_NAME",""" +
+            PromotionStubInventory.document(
+                WS_NAME,
                 """"pipelines":[{"name":"apihome/hidden_on_target","current_version":1,"body_hash":"hash-hidden"}],""" +
-                """"templates":[],"datasources":[]}}"""
+                    """"templates":[],"datasources":[]""",
+                listOf(PromotionStubInventory.Row("pipeline", PIPE_HIDDEN.toString(), "apihome/hidden_on_target", 1, "hash-hidden")),
+                promotionSteps = 2,
+                endpoints = listOf(PromotionStubInventory.EndpointRow(HIDDEN_ENDPOINT, "GET", 1, "hash-hidden-api")),
+            )
 
         private val jwtSecret: String = E2eSession.newSecret()
         private val stub: HttpServer by lazy {

@@ -2,7 +2,10 @@ package co.datapipelines.application.semantics
 
 import co.datapipelines.auth.AuthErrorCodes
 import co.datapipelines.auth.WorkspaceRole
+import co.datapipelines.datasources.Datasource
+import co.datapipelines.datasources.DatasourceRegistry
 import co.datapipelines.datasources.semantics.FactRef
+import co.datapipelines.datasources.semantics.LearnedFact
 import co.datapipelines.datasources.semantics.LearnedFactRecorder
 import co.datapipelines.datasources.semantics.LearnedFactRepository
 import co.datapipelines.datasources.semantics.LearnedFactScope
@@ -39,7 +42,8 @@ class SemanticsServiceTest {
     private val recorder = mockk<LearnedFactRecorder>()
     private val pipelines = mockk<PipelineRepository>()
     private val audit = RecordingAuditSink()
-    private val service = SemanticsService(repository, recorder, pipelines, audit)
+    private val datasources = mockk<DatasourceRegistry>()
+    private val service = SemanticsService(repository, recorder, pipelines, audit, datasources)
 
     @Test
     fun `record stamps who, through what door and in which workspace, then audits the fact - kind, scope, refs, never the text`() {
@@ -169,6 +173,8 @@ class SemanticsServiceTest {
     @Test
     fun `retire audits the retirement, and a DATASOURCE fact recorded from another workspace needs ws_admin`() {
         val theirs = SemanticsFixtures.fact(recordedIn = SemanticsFixtures.GLOBEX)
+        every { datasources.getVisible("warehouse", SemanticsFixtures.ACME) } returns SemanticsFixtures.warehouse
+        every { datasources.getVisibleLive("warehouse", SemanticsFixtures.ACME) } returns SemanticsFixtures.warehouse
         every { repository.findVisible(theirs.id, SemanticsFixtures.ACME) } returns theirs andThen
             theirs.copy(trust = LearnedFactTrust.RETIRED, retiredAt = Instant.now(), retiredReason = "wrong")
         every { repository.retire(theirs.id, "wrong") } returns true
@@ -193,6 +199,8 @@ class SemanticsServiceTest {
     @Test
     fun `retire of an invisible fact is not-found, and a WORKSPACE fact of one's own workspace needs only author`() {
         val gone = UUID.randomUUID()
+        every { datasources.getVisible("warehouse", SemanticsFixtures.ACME) } returns SemanticsFixtures.warehouse
+        every { datasources.getVisibleLive("warehouse", SemanticsFixtures.ACME) } returns SemanticsFixtures.warehouse
         every { repository.findVisible(gone, SemanticsFixtures.ACME) } returns null
         val mine =
             SemanticsFixtures.fact(
@@ -206,6 +214,145 @@ class SemanticsServiceTest {
             PipelineErrorCodes.Semantics.NOT_FOUND
         service.retire(SemanticsFixtures.principal(), mine.id, "obsolete")["id"] shouldBe mine.id.toString()
     }
+
+    // D-S1: a DATASOURCE fact is visible where its datasource is. Retiring one on a datasource the
+    // caller's workspace cannot see answers exactly what an id that exists nowhere answers — before
+    // the cross-workspace role rule, for every role — and retires nothing, audits nothing. The
+    // question is asked as of the call: the registry's live read decides, whatever the cached read
+    // last answered.
+
+    @Test
+    fun `retire of a DATASOURCE fact recorded elsewhere, on a datasource not visible here, is the absent-id answer for an admin`() {
+        retireIsTheAbsentIdAnswer(
+            SemanticsFixtures.fact(scope = LearnedFactScope.DATASOURCE, recordedIn = SemanticsFixtures.GLOBEX),
+            WorkspaceRole.WORKSPACE_ADMIN,
+            cached = null,
+        )
+    }
+
+    @Test
+    fun `retire of a DATASOURCE fact recorded elsewhere, on a datasource not visible here, is the absent-id answer for an author too`() {
+        retireIsTheAbsentIdAnswer(
+            SemanticsFixtures.fact(scope = LearnedFactScope.DATASOURCE, recordedIn = SemanticsFixtures.GLOBEX),
+            WorkspaceRole.AUTHOR,
+            cached = null,
+        )
+    }
+
+    @Test
+    fun `retire of a DATASOURCE fact recorded here, on a datasource no longer visible here, is the absent-id answer`() {
+        retireIsTheAbsentIdAnswer(
+            SemanticsFixtures.fact(scope = LearnedFactScope.DATASOURCE, recordedIn = SemanticsFixtures.ACME),
+            WorkspaceRole.AUTHOR,
+            cached = null,
+        )
+    }
+
+    @Test
+    fun `retire of a DATASOURCE fact recorded here is the absent-id answer when the live read says not visible, whatever the cache says`() {
+        retireIsTheAbsentIdAnswer(
+            SemanticsFixtures.fact(scope = LearnedFactScope.DATASOURCE, recordedIn = SemanticsFixtures.ACME),
+            WorkspaceRole.AUTHOR,
+            cached = SemanticsFixtures.warehouse,
+        )
+    }
+
+    @Test
+    fun `retire of a DATASOURCE fact recorded elsewhere is the absent-id answer for an admin when the live read says not visible`() {
+        retireIsTheAbsentIdAnswer(
+            SemanticsFixtures.fact(scope = LearnedFactScope.DATASOURCE, recordedIn = SemanticsFixtures.GLOBEX),
+            WorkspaceRole.WORKSPACE_ADMIN,
+            cached = SemanticsFixtures.warehouse,
+        )
+    }
+
+    @Test
+    fun `retire of a WORKSPACE fact of one's own workspace needs only author, whether or not its datasource is visible`() {
+        val mine =
+            SemanticsFixtures.fact(
+                scope = LearnedFactScope.WORKSPACE,
+                kind = co.datapipelines.datasources.semantics.LearnedFactKind.DEFINITION,
+                recordedIn = SemanticsFixtures.ACME,
+            )
+        every { datasources.getVisible("warehouse", SemanticsFixtures.ACME) } returns null
+        every { datasources.getVisibleLive("warehouse", SemanticsFixtures.ACME) } returns null
+        every { repository.findVisible(mine.id, SemanticsFixtures.ACME) } returns mine andThen
+            mine.copy(trust = LearnedFactTrust.RETIRED, retiredAt = Instant.now(), retiredReason = "obsolete")
+        every { repository.retire(mine.id, "obsolete") } returns true
+
+        val result = service.retire(SemanticsFixtures.principal(role = WorkspaceRole.AUTHOR), mine.id, "obsolete")
+
+        assertAll(
+            { result["id"] shouldBe mine.id.toString() },
+            { result["trust"] shouldBe "retired" },
+            { audit.rows.map { it.event } shouldContainExactly listOf(SemanticsAuditEvents.RETIRED) },
+            { audit.rows.single().details["fact_id"] shouldBe mine.id.toString() },
+        )
+        verify(exactly = 1) { repository.retire(mine.id, "obsolete") }
+    }
+
+    /**
+     * [fact] lives on `warehouse`, which the registry's live read answers as not visible to ACME,
+     * while its cached read answers [cached]; [role] of ACME retires it. Every path a wrong
+     * implementation would take is stubbed (both reads, the retire, the read-back), so a missing,
+     * misplaced or stale check fails on one of the three assertions below and never on a missing
+     * stub. The three are collected, not short-circuited.
+     */
+    private fun retireIsTheAbsentIdAnswer(
+        fact: LearnedFact,
+        role: WorkspaceRole,
+        cached: Datasource?,
+    ) {
+        val expected = absentIdAnswerEchoing(fact.id)
+        every { datasources.getVisible("warehouse", SemanticsFixtures.ACME) } returns cached
+        every { datasources.getVisibleLive("warehouse", SemanticsFixtures.ACME) } returns null
+        every { repository.findVisible(fact.id, SemanticsFixtures.ACME) } returns fact andThen
+            fact.copy(trust = LearnedFactTrust.RETIRED, retiredAt = Instant.now(), retiredReason = "wrong")
+        every { repository.retire(fact.id, any()) } returns true
+
+        val thrown = runCatching { service.retire(SemanticsFixtures.principal(role = role), fact.id, "wrong") }.exceptionOrNull()
+
+        assertAll(
+            { wholeAnswer(thrown) shouldBe expected },
+            { verify(exactly = 0) { repository.retire(any(), any()) } },
+            { audit.rows shouldBe emptyList() },
+        )
+    }
+
+    /**
+     * The whole error an id that exists nowhere gets from `retire` — class, code, message, every
+     * details key and value, cause — with that id replaced by [id] in the two places it is echoed
+     * (the message and `details.fact_id`). The control comes first: it must BE the not-found that
+     * echoes its own id, or identical refusals of another kind would compare equal.
+     */
+    private fun absentIdAnswerEchoing(id: UUID): Map<String, Any?> {
+        val absent = UUID.randomUUID()
+        every { repository.findVisible(absent, SemanticsFixtures.ACME) } returns null
+        val control = shouldThrow<DatapipelinesException> { service.retire(SemanticsFixtures.principal(), absent, "x") }
+        assertAll(
+            { control.code shouldBe PipelineErrorCodes.Semantics.NOT_FOUND },
+            { control.message.orEmpty().contains(absent.toString()) shouldBe true },
+            { control.details["fact_id"] shouldBe absent.toString() },
+        )
+        return wholeAnswer(control).let { whole ->
+            @Suppress("UNCHECKED_CAST")
+            val details = whole["details"] as Map<String, Any?>
+            whole +
+                mapOf(
+                    "message" to (whole["message"] as String).replace(absent.toString(), id.toString()),
+                    "details" to details + ("fact_id" to id.toString()),
+                )
+        }
+    }
+
+    private fun wholeAnswer(thrown: Throwable?): Map<String, Any?> =
+        mapOf(
+            "class" to thrown?.javaClass,
+            "code" to (thrown as? DatapipelinesException)?.code,
+            "message" to thrown?.message,
+            "details" to (thrown as? DatapipelinesException)?.details,
+            "cause" to thrown?.cause,
+        )
 
     @Test
     fun `the pipeline link renders only where the reader can read the pipeline - D-S9`() {

@@ -5,7 +5,8 @@
    * dependencies/tree-view.js (#876 G6, record §13 / §11.1) — the ADAPTER from the dependency tree payload
    * (`GET /api/v1/dependencies/<family>`, the envelope's `data`) to the renderer's neutral view-model:
    *
-   *   { nodes: [{ id, family, glyph, familyLabel, name, versionLabel, statusText, tone, isRoot, href, diagnostics }],
+   *   { nodes: [{ id, family, glyph, familyLabel, name, versionLabel, statusText, tone, isRoot, href, diagnostics,
+   *               targetState, targetText, targetGraphText, targetTone }],
    *     edges: [{ id, from, to, label, constraints: [text] }],
    *     notes: [text], state: "ready" | "empty" | "incomplete" | "cycle" | "limit" }
    *
@@ -139,6 +140,67 @@
     return { text: text, tone: tone };
   }
 
+  /**
+   * #888 — what the promotion target holds, per word of a node's `target` (§11.1): the list's and the panel's text,
+   * the graph line's text, the tone. DATA only: `versioned` says the word carries a number, `showsVersion` that both
+   * texts end with it (held here without it). One ordinary frozen literal; a state is one of its OWN keys.
+   */
+  var TARGET_STATES = Object.freeze({
+    same: Object.freeze({ text: "On target", graphText: "On target", tone: "success", versioned: true, showsVersion: false }),
+    present: Object.freeze({ text: "On target", graphText: "On target", tone: "success", versioned: false, showsVersion: false }),
+    behind: Object.freeze({ text: "Target has v", graphText: "Target v", tone: "muted", versioned: true, showsVersion: true }),
+    ahead: Object.freeze({ text: "Target has v", graphText: "Target v", tone: "muted", versioned: true, showsVersion: true }),
+    absent: Object.freeze({ text: "Not on target", graphText: "Not on target", tone: "muted", versioned: false, showsVersion: false }),
+    differs: Object.freeze({
+      text: "Differs on target",
+      graphText: "Differs on target",
+      tone: "danger",
+      versioned: true,
+      showsVersion: false,
+    }),
+    unknown: Object.freeze({
+      text: "Target state unknown",
+      graphText: "Target unknown",
+      tone: "muted",
+      versioned: false,
+      showsVersion: false,
+    }),
+  });
+
+  /** The six families a release mark applies to, by the wire's tokens; a datasource carries present/absent/unknown. */
+  var PROMOTED_FAMILIES = Object.freeze(["pipeline", "template", "parameter_set", "visualization", "dashboard", "api_endpoint"]);
+
+  /** The ONE judge of a mark's number: an integer from 1 to 2147483647. */
+  function isMarkVersion(v) {
+    return typeof v === "number" && Number.isInteger(v) && v >= 1 && v <= 2147483647;
+  }
+
+  var NO_MARK = Object.freeze({ targetState: null, targetText: null, targetGraphText: null, targetTone: null });
+
+  /**
+   * A node's `target` → the view node's four members, or four nulls. The checks run in this order and the first that
+   * fails gives no mark: the node may carry one (resolved; a datasource, or a RELEASED node of a promoted family); the
+   * mark is an object with exactly `state` and `version`; `state` is an own key of TARGET_STATES; the number fits the
+   * word; the family allows the word. Nothing of the payload reaches a text except the checked integer.
+   */
+  function targetOf(node) {
+    if (!node || node.resolution !== "resolved") return NO_MARK;
+    var datasource = node.family === "datasource";
+    if (!datasource && !(PROMOTED_FAMILIES.indexOf(node.family) >= 0 && node.lifecycle === "RELEASED")) return NO_MARK;
+    var target = node.target;
+    if (target === null || typeof target !== "object" || Array.isArray(target)) return NO_MARK;
+    var keys = Object.keys(target);
+    if (keys.length !== 2 || keys.indexOf("state") < 0 || keys.indexOf("version") < 0) return NO_MARK;
+    var state = target.state;
+    if (typeof state !== "string" || !Object.prototype.hasOwnProperty.call(TARGET_STATES, state)) return NO_MARK;
+    var row = TARGET_STATES[state];
+    if (row.versioned ? !isMarkVersion(target.version) : target.version !== null) return NO_MARK;
+    if (state === "present" && !datasource) return NO_MARK;
+    if (row.versioned && datasource) return NO_MARK;
+    var suffix = row.showsVersion ? String(target.version) : "";
+    return { targetState: state, targetText: row.text + suffix, targetGraphText: row.graphText + suffix, targetTone: row.tone };
+  }
+
   function constraintText(c) {
     if (!c) return null;
     if (c.kind === "parameter_names" && Array.isArray(c.names)) return "requires parameters " + c.names.join(", ");
@@ -204,6 +266,7 @@
     var nodes = data.nodes.map(function (n) {
       var isRoot = roots[n.node_id] === true;
       var s = status(n, isRoot);
+      var mark = targetOf(n);
       return {
         id: n.node_id,
         family: n.family,
@@ -216,6 +279,10 @@
         isRoot: isRoot,
         href: hrefFor(n, isRoot),
         diagnostics: byNode[n.node_id] || [],
+        targetState: mark.targetState,
+        targetText: mark.targetText,
+        targetGraphText: mark.targetGraphText,
+        targetTone: mark.targetTone,
       };
     });
     var edges = data.edges.map(function (e) {
@@ -251,6 +318,9 @@
     fromTreePayload: fromTreePayload,
     hrefFor: hrefFor,
     versionLabel: versionLabel,
+    targetOf: targetOf,
+    isMarkVersion: isMarkVersion,
+    TARGET_STATES: TARGET_STATES,
     RELATIONSHIPS: RELATIONSHIPS,
     GLYPHS: GLYPHS,
     FAMILY_LABELS: FAMILY_LABELS,

@@ -1,9 +1,9 @@
 # Versioning: Draft, Release, Promotion
 
-**Status:** v1.40 — #876: the bare legacy release alias is refused `428 <family>.release.plan_required`; every release dialog renders and posts the release plan (§5.3). v1.39 — #877: a template importing a library protects it like any other pinner, and the `template.in_use` echo narrows by the caller's view on every surface; every reverse arrow reads one inverse definition, with the adoption table and its exceptions (§3.5.3). v1.38 — #894: a template the API release cascades names the API in its audit row (§5.3). v1.37 — #786 (U2): schedules pin an exact pipeline version and no longer follow the pointer (§3.4, the NULL pointer, the edge list, the pin table). v1.36 — #786 (U1): published APIs pin an exact pipeline version and no longer follow the pipeline's pointer (§3.4, §3.5.3, §7, §7.2, §10.2). v1.35 — #841 (G0): §5.3's workspace writer guard is one class of the metadata writer protocol; `lock-wait-seconds` is one cumulative budget per write. v1.34 — #778: the receiver refuses a promotion batch that reads a lake table its registry does not hold, after landing, inside the batch transaction (§10.5). v1.33 — #737: a parameter-set restore tells `template_not_found` from `template_version_not_found` by the template entity row, as a pipeline restore does since #733 (§3.5.3). v1.32 — #575: all five wire inventory arms require a RELEASED current pointer (§10.2). v1.31 — #733: a pipeline restore tells `template_not_found` from `template_version_not_found` by the template entity row, not a version-1 probe (§3.5.3). v1.30 — #517: a release takes its whole dependency closure, flips consented dependency drafts in one transaction with strict audit, and every pin-affecting write takes the workspace writer guard (§5.3, §3.5, §10.4); a pipeline or parameter-set restore re-judges its outbound pins (§3.5.3). v1.29 — #563: an object whose current pointer names a DRAFT is not promotable and is invisible to a promoter whatever releases it holds (§10.2, §3.4). v1.28 — #459: draft authoring may pin DRAFT or RELEASED children (D58, §3); #462: both pipeline draft purges refuse named parent/dashboard pins before destructive writes. #328: the release flip records the caller output (§5.3). #349: the UI workspace row states the in-page version switch (§7.2); #344: the push closure is read at the pinned versions without the promoter lens (§10.4); #332: the three families audit every lifecycle verb (§7's blanket sentence); #348: §7.2's table disambiguates the REST `GET /api/v1/pipelines/{id}` from the UI read workspace `GET /pipelines/{id}`; #10 L1c-c: the count ceiling stated as aggregate; the receive's refused-dashboard rollback witnessed (§10.4); #320: the reverse arrows into other families (§3.5.3); #10: visualizations and dashboards join the lifecycle table (§3.5)
+**Status:** v1.48 — #1158: a pipeline's name cannot be changed — a draft write or a release that names another name is refused (§3.7). v1.47 — #792: the sender asks the target which lake table names it can serve, before the first push (§10.5). v1.46 — APIs are promotion rows at level 2, with the same version numbers on every server (§10.2). v1.45 — #523: the planning deadline is cooperative; its allowances are not a time bound (§10.4). v1.44 — #523: one listing rule for the five families by N and T (R2a), promotion as steps — one object (or one group) per push, each saved in its own transaction, what was saved stays — and the pointer rule (§10.2–§10.5). v1.43 — #791 refuses a bare lake table name the receiver cannot resolve and reports a different resolution (§10.5). v1.42 — #1153 keeps API keys and bindings local during promotion (§10.2). v1.41 — #1152 covers onward promotion from a receiver with authoring disabled (§10.1). v1.40 — #876: the bare legacy release alias is refused `428 <family>.release.plan_required`; every release dialog renders and posts the release plan (§5.3). v1.39 — #877: a template importing a library protects it like any other pinner, and the `template.in_use` echo narrows by the caller's view on every surface; every reverse arrow reads one inverse definition, with the adoption table and its exceptions (§3.5.3). v1.38 — #894: a template the API release cascades names the API in its audit row (§5.3). v1.37 — #786 (U2): schedules pin an exact pipeline version and no longer follow the pointer (§3.4, the NULL pointer, the edge list, the pin table). v1.36 — #786 (U1): published APIs pin an exact pipeline version and no longer follow the pipeline's pointer (§3.4, §3.5.3, §7, §7.2, §10.2). v1.35 — #841 (G0): §5.3's workspace writer guard is one class of the metadata writer protocol; `lock-wait-seconds` is one cumulative budget per write. v1.34 — #778: the receiver refuses a promotion batch that reads a lake table its registry does not hold, after landing, inside the batch transaction (§10.5). v1.33 — #737: a parameter-set restore tells `template_not_found` from `template_version_not_found` by the template entity row, as a pipeline restore does since #733 (§3.5.3). v1.32 — #575: all five wire inventory arms require a RELEASED current pointer (§10.2). v1.31 — #733: a pipeline restore tells `template_not_found` from `template_version_not_found` by the template entity row, not a version-1 probe (§3.5.3). v1.30 — #517: a release takes its whole dependency closure, flips consented dependency drafts in one transaction with strict audit, and every pin-affecting write takes the workspace writer guard (§5.3, §3.5, §10.4); a pipeline or parameter-set restore re-judges its outbound pins (§3.5.3). v1.29 — #563: an object whose current pointer names a DRAFT is not promotable and is invisible to a promoter whatever releases it holds (§10.2, §3.4). v1.28 — #459: draft authoring may pin DRAFT or RELEASED children (D58, §3); #462: both pipeline draft purges refuse named parent/dashboard pins before destructive writes. #328: the release flip records the caller output (§5.3). #349: the UI workspace row states the in-page version switch (§7.2); #344: the push closure is read at the pinned versions without the promoter lens (§10.4); #332: the three families audit every lifecycle verb (§7's blanket sentence); #348: §7.2's table disambiguates the REST `GET /api/v1/pipelines/{id}` from the UI read workspace `GET /pipelines/{id}`; #10 L1c-c: the count ceiling stated as aggregate; the receive's refused-dashboard rollback witnessed (§10.4); #320: the reverse arrows into other families (§3.5.3); #10: visualizations and dashboards join the lifecycle table (§3.5)
 **Owner:** datapipelines.co core
 **Depends on:** [Pipeline Contract](pipeline-contract.md) (§13 error catalog, §17 persistence), [Templates](templates.md), [Metadata DB](metadata-db.md) (§4.4/§4.5/§4.8/§4.9 — DDL authority), [REST API](rest-api.md), [Pipeline Editor UI](pipeline-editor.md)
-**Last updated:** 2026-11-12
+**Last updated:** 2026-12-04
 
 ---
 
@@ -39,7 +39,7 @@ Ratified 2026-08-31, operator + model session:
 | D3 | Every mutation carries a **content-hash precondition**; mismatch is a 409. | Two engineers (or an engineer and an agent, or two tabs) must never silently overwrite each other. No last-write-wins, ever. |
 | D4 | **Release is an explicit UI action by a human.** Agents/MCP always leave drafts. | "Lock means release" is a human judgment made after testing. |
 | D5 | **Version numbers are global identities.** Import preserves the source version number; renumbering is forbidden. | Cross-env renumbering breaks template pins silently (verified latent defect, §10.1) and confuses humans correlating envs. |
-| D6 | Promotion pushes **only the latest RELEASED version** per pipeline. The promotion UI lists only pipelines that are released **and** have a version number greater than the target's current version. | Drafts and same-version re-pushes must never be offered; the server enforces the same rules independently (§11.3). |
+| D6 | Promotion pushes **only the latest RELEASED version** per pipeline. The promotion UI lists only pipelines that are released **and** have a version number greater than the target's current version. **Superseded by #523 (promotion-tree-walk R2, R2a; §10.2, §10.4):** every RELEASED version above the newest one the target STORES travels, for five families. | Drafts and same-version re-pushes must never be offered; the server enforces the same rules independently (§11.3). |
 | D7 | **No hotfixes.** A bug fix is a new release in the dev environment, promoted like any other. Receiver environments never author. | Local authoring on a receiver destroys number alignment (D5); the process rule keeps sequences globally coherent. |
 | D8 | Promotion is a **separate, UI-driven use case** against a single configured higher environment. | Not an agent action; not automatic; not multi-hop. |
 
@@ -566,7 +566,8 @@ are not two copies of one fact:
 
 **Ratified 2026-08-31 — the row indexes the CURRENT RELEASED body.** Metadata edits ride
 the release: a draft carries its metadata in its own version row, and the `pipelines` row
-keeps the released values until lock. This is not a preference between two workable
+keeps the released values until lock. Since #1158 the metadata that rides is `display_name`
+and `description`; `name` never changes (below). This is not a preference between two workable
 options. Populating the row from a draft would make it an index over a *mixture* — some
 rows describing released content, some describing unreleased edits, with nothing in the
 schema marking which — and every consumer of the row (search, list, name lookup) would
@@ -575,7 +576,7 @@ silently inherit that ambiguity.
 The workspace header shows a draft's pending-release affordance when the caller's view admits
 one (the Release / Purge-draft verbs are the lifecycle dialogs', role-gated); the read page's
 version chip names the version it RESOLVED — draft or release — and the list shows the
-released name until lock.
+released display name and description until lock.
 
 **What surface the write arrived on (102, owner ruling 2026-09-09).** Every version row on
 both tables carries `created_via` / `updated_via` — `'session' | 'api_key' | 'mcp'`, stamped
@@ -585,20 +586,24 @@ keep naming the PERSON on every path, key principals included (a key's writes ar
 no key id is ever stored on a row. A release stamps nothing new — D4 already says a release is
 a human in a session, which is asserted, not recorded.
 
-**Draft-write-time uniqueness check (ratified, and the reason this is safe).** Because
-`UNIQUE (name)` lives on the row and the row is not updated until release, a draft rename
-to a taken name would otherwise fail only at Release — after the work is done. So a draft
-write that changes `name` validates it immediately:
+**A pipeline is never renamed (#1158, owner ruling 2026-11-30).** A pipeline is pinned BY
+NAME by its parents, charts and APIs, so its name is fixed when it is created. A draft write
+whose body's `name` is not, byte for byte, the stored name is refused before anything else is
+read — `pipeline.validation.name_invalid` (400) with `details.reason` `immutable` and
+`details.value` the name asked for, judged before the hash, as the other families' writes
+judge it. A release refuses a draft that carries another name the same way (one written
+before the rule, or seeded): once before the body is validated and before any release check
+runs, and once more under the release's writer guard, right before the flip, so that a name
+another guarded writer gave the row in between is not written back. So no draft write and no
+release changes a pipeline's name; `display_name` and `description` still ride the release.
+The early taken-name check this section used to describe (`duplicate_name` at draft-write
+time) is gone with it: once the body's name equals the stored one, no other pipeline can
+hold it. The `UNIQUE` constraint stays the authority for a creation and an import.
 
-```sql
-SELECT 1 FROM pipelines
- WHERE name = :newName AND workspace_id = :workspaceId AND id <> :thisPipelineId;
-```
-
-A hit is `pipeline.validation.duplicate_name` (409 — the existing code, no catalogue
-addition) at draft-write time. Uniqueness is checked AGAINST the index without being
-enforced FROM it, so the early failure costs nothing structurally. The release-time
-constraint remains as the backstop: it is the authority, this is the courtesy.
+The claim stops at the draft write and the release. An import is neither: it still stores
+each release under the name its body bears, and it still names a pipeline whose pointer is
+empty (`current_version` null — the statement's own condition; a pipeline whose pointer is
+set keeps its name, released or not).
 
 ---
 
@@ -1028,7 +1033,7 @@ draft row stages it inside `body_json`. A template's `display_name`/`description
 the index row `templates` only and are not part of the versioned artifact, so a template
 draft stages what CAN be staged (engine/dialect/is_library/imports/body — exactly the
 canonical body of §4.1) and the index metadata keeps moving at save time. Templates have
-no rename (`name` is the identity), so §3.7's draft-write-time name check is pipeline-only.
+no rename (`name` is the identity), and since #1158 neither have pipelines (§3.7).
 Template draft purge is likewise simpler: nothing references a `template_versions` row by FK
 (pipeline pins are numbers in JSON), so a template draft is always hard-deleted with no
 execution cleanup to do. A RELEASED template version is discarded/restored exactly like a
@@ -1281,146 +1286,216 @@ endpoints are specified in [REST API §18](rest-api.md#18-promotion-endpoints-re
 
 - **No hotfixes** (D7): a bug fix is a new release in dev, promoted like any change.
   Receivers never author; the sole writer of a receiver is promotion.
+- **A receiver may itself be a sender** (#1152): only the receiver's authoring is restricted — a
+  sender is never required to author — so a chain such as dev → uat → prod is each server
+  configured with the next one as its one target, and the middle server promotes onward what it
+  received.
 - Promotion is triggered by a human from the UI (D8). No MCP tool. No schedule, no
   auto-promotion.
 
 ### 10.2 The listing rule (what the UI shows)
 
-> The promotion screen lists only pipelines that are **RELEASED** and whose current version
-> number is **greater than** the target's current version for that pipeline (a pipeline the
-> target does not have counts as target version 0). Drafts are never listed. The same holds
-> when the pointer itself names a draft — §3.4's development-posture fallback or a manual
-> switch (#563): an object whose current version is a DRAFT is not promotable and is
-> invisible to a promoter whatever releases it holds; it returns when the pointer names a
-> release. Same-version
-> entries are never listed.
+> **One rule for the five families (#523, promotion-tree-walk R2a).** An object is listed when
+> its current version HERE is a RELEASED one, AND its newest RELEASED number here (**N**) is
+> greater than the newest RELEASED number the promotion target stores of that object (**T**; an
+> object the target does not store counts as T = 0). Drafts are never listed. An object whose
+> pointer names a draft — §3.4's development-posture fallback or a manual switch (#563) — or
+> names nothing is not promotable and is invisible to a promoter whatever releases it holds; it
+> returns when the pointer names a release. An object at N = T is not listed, whatever the
+> target serves: T is read from what the target STORES, never from what it serves.
+
+Templates, parameter sets, pipelines, visualizations and dashboards are judged the same way and
+each by its OWN row: a dashboard is listed whether or not the pipelines it sources are, and a
+visualization whether or not a dashboard pins it. **Identity, not name:** N and T are matched by
+the object's identity — a template's name, the id of every other family — read from the
+target's `stored_releases` ([REST API §18.1](rest-api.md#181-promotion-inventory)), so another
+object holding the same name on the target is another object. The same stored-release read,
+run on THIS server, is the source projection that gives N, the current name and the pointer
+word: one grouped read per family.
 
 The wire inventory ([REST API §18.1](rest-api.md#181-promotion-inventory)) obeys the same released-pointer rule for all five families, omitting draft-pointer and never-released objects (#575).
 
-**APIs in a batch (#786, minimal preservation; owner ruling 2026-11-08).** The wire is unchanged: the sender reads each
-API's CURRENT API version (pipeline name, timeout, description) and key bindings still travel by name. The receiver
-creates an absent API through a receiver-only import whose v1 pins the receiver's CURRENT version of that pipeline at
-receive time — RELEASED when that version is, DRAFT otherwise — so an API serves at the target exactly when it would
-have before #786. A pipeline with no CURRENT refuses the batch (`endpoint.pipeline_not_released`). Promotion of exact
-API pins (the version and hash on the wire) is follow-up #879.
+**APIs (#786, #1153, #523).** No key binding or grant travels (#1153): who may call an API is
+decided on each server, by its own bindings ([REST API §18.2](rest-api.md#182-promotion-push)).
+At promotion level 2 an API is promoted as its OWN row, by the same rule as the five families (N > T,
+T matched by the route's `path` and `method`), in a step of its own: every server stores the SAME
+version numbers. A pipeline brings no API: an API whose pinned pipeline release the target lacks
+sends that release first, as the walk sends any pin. The step checks three things (R8): the body hash
+the receiver recomputes from the pinned name and number, the timeout and the description; the pinned
+pipeline release stored on the target; and, for a release the target lacks, a timeout within the
+target's bounds — never clamped. It never changes a route's `enabled` flag or its bindings; an
+existing route with a pointer keeps it, and one without a pointer is pointed at the highest release
+the step added. A number the target holds with another body is
+`endpoint.version.conflict` (`version_taken`), and the message names the two ways on: publish the API
+at a new path, or rebuild the target empty (O11). Against a level-1 target no API is listed, and a
+ticked one is refused with `pipeline.promotion.steps_unsupported`.
 
-**The same rule is the promoter LENS (178, [Auth §11A.1](auth.md#11a1-the-404-rule)).** Since
-R2 a promoter sees, on EVERY read surface — lists, levels, counts, search, gets, the editor
-source, the MCP tools and resources — exactly the set this screen lists, for pipelines AND
-templates: the rule is computed once per request (`PromotableView`) and the page and the lens
-read the same object, so they cannot disagree. **The template arm**, stated for the first
-time here (the push closure only implied it): a template is promotable iff it has a current
-RELEASED version and the target lacks its id, or holds a different hash at a lower version —
-the four lines above with the template's id for its name. A hidden object answers a promoter
-exactly as an absent one, and a visible object's pending DRAFT is invisible as well — the
-working version a promoter reads (§7) is the current release, never the draft — on every
-read that resolves version content, the node SQL, the checks and the used-by pins included
-(178b); when the target cannot be read the lens shows NOTHING (fail closed) and the screens
-say why.
-
-The delta is computed from the target's inventory: the promotion orchestrator reads the
-target's per-pipeline and per-template `(name, current_version, body_hash)`
-([REST API §18.1](rest-api.md#181-promotion-inventory)) and compares. **By name, not by id**
-(the shipped correction to this paragraph's first draft): workspace and template names are a
-global namespace and pipeline ids are globally unique but locally opaque, so a name is the one
-identifier that means the same thing on both deployments. The comparison is:
-
-- Same `body_hash` ⇒ nothing to push (version for humans, hash for machines).
-- Different hash or absent ⇒ the pipeline is promotable; **only its latest RELEASED body is
-  pushed** (D6) — intermediate released versions are not transferred; the target executes
-  `current_version` only and its own history references its own numbers.
+**The same rule is the promoter LENS (178, [Auth §11A.1](auth.md#11a1-the-404-rule)).** A
+promoter sees, on EVERY read surface — lists, levels, counts, search, gets, the editor source,
+the MCP tools and resources — exactly the set this screen lists, for all five families: the
+rule is computed by ONE function (`PromotableView.of`) that the page and the lens share (each
+over the cached inventory), and the selection guard of a press shares too (over a fresh
+inventory), so they cannot disagree. A hidden object answers a promoter exactly as an absent
+one, and a visible object's pending DRAFT is invisible as well — the working version a promoter
+reads (§7) is the current release, never the draft — on every read that resolves version
+content, the node SQL, the checks and the used-by pins included (178b); when the target cannot
+be read, or is older than this server (it reports no `promotion_steps`), the lens shows NOTHING
+(fail closed) and the screens say why.
 
 ### 10.3 Server-side guards (independent of the UI)
 
 The UI rule is convenience; the server enforces the same constraints regardless of caller:
 
-1. The promotion orchestrator refuses to push a pipeline whose candidate version is not
-   RELEASED → `pipeline.promotion.not_released`.
-2. It refuses to push a version not greater than the target's current version for that
-   pipeline → `pipeline.promotion.not_newer`. Same-version pushes are a bug, not a no-op
-   to swallow.
-3. The receiver enforces §9.2's import table — conflict, idempotency, hash recompute.
+1. A press is refused before anything is sent when the target reports no `promotion_steps`, or
+   a lower level than this sender needs → `pipeline.promotion.steps_unsupported`, whose message
+   says to upgrade the target.
+2. The sender refuses a ticked object whose current version is not RELEASED →
+   `pipeline.promotion.not_released`, and one whose newest RELEASED number is not greater than
+   T, the newest one the target stores → `pipeline.promotion.not_newer`. Both are judged by §10.2's
+   rows over the FRESH inventory of the press.
+3. Planning has two limits: past `max-plan-versions` distinct releases, or at planning's first
+   read of its clock after the `plan-deadline-seconds` deadline has passed, the press is refused
+   `pipeline.promotion.plan_limit_exceeded`, with nothing sent. The deadline is cooperative: what
+   is in flight when it passes finishes first, so the refusal can come later than the deadline by
+   those named allowances, which are not a time bound
+   ([Configuration §3.19](configuration.md#319-deployment)).
+4. Every planned release's tree is read at its exact pinned versions. What would refuse at the
+   target is refused here first, all of it at once, before any push: a pinned release that is not
+   RELEASED, a pinned object missing, a cycle between exact releases, releases that cannot be put
+   in an order (`pipeline.promotion.cannot_be_ordered`), a datasource name the target lacks (§10.5),
+   a name another object already holds on the target (`pipeline.promotion.name_held`) and a pin
+   name the target would read as another object (`pipeline.promotion.pin_name_unknown`).
+5. The receiver enforces §9.2's import table — conflict, idempotency, hash recompute — for every
+   release of a step, and refuses a step that is not one object (or one group, §10.4) in one arm
+   (`pipeline.promotion.step_malformed`) and a body from an older sender that carries no `run_id`
+   (`pipeline.promotion.sender_outdated`).
 
 Both ends guard; a client bug cannot smuggle a draft or a stale version through.
 
-### 10.4 Push order (dependency closure)
+### 10.4 Promotion as steps
 
-Per promotion batch, push in topological order:
+**What travels.** A ticked object sends every RELEASED number above T, in ascending order. A
+dependency — a release a planned release pins — sends its RELEASED numbers above T up to the
+highest number any planned release uses. Discarded numbers do not travel, and nothing at or below
+T is sent: a hole below the target's newest release is never repaired (O5). Pins are exact
+releases, so a dependency the target already stores at the pinned number and hash is not sent.
 
-1. **Template versions** referenced by any pushed pipeline (direct node refs plus the
-   transitive `imports_json` closure — the export bundle already computes this set), plus —
-   since #10 L1c — the transform pins of any pushed visualization.
-2. **Child pipelines** referenced by PIPELINE nodes (recursively — the export bundle does
-   NOT include these today; promotion computes the closure itself).
-3. The **pipelines**, children before parents.
+**One object per push.** The sender walks the tree bottom-up and sends ONE step per object: all
+of that object's planned releases, in ascending order, in one request. Objects whose releases need
+each other — A's release pins B's, and a later B release pins that A release — form a group and
+travel together in one step, their releases interleaved in the order the pins require. The order
+of the steps puts every dependency before the release that pins it; between steps that do not
+depend on each other, the family order (template, parameter set, pipeline, visualization,
+dashboard) and then the name decide. A dashboard's pinned visualizations, a visualization's
+templates and parameter sets and a pipeline's child pipelines are steps of their own, sent before
+their parent; a dashboard is one step whatever the number of its charts (O19: the per-dashboard
+document ceiling stays, and no ceiling applies to a step as a whole).
 
-The receiver applies the batch in ONE transaction in that order, then — since #10 L1c — the
-parameter sets' entries and, LAST (D61), the batch's **visualizations** and **dashboards**:
-the transfer families bind through the families' strict readers and land inside the
-transaction, where the just-landed templates and pipelines are what the import lens resolves
-against. A refusal at any entry rolls the whole batch back — the templates included. Since #517
-the batch's transaction acquires the workspace writer guard FIRST (§5.3), so no release, purge or
-discard in the receiving workspace interleaves with a batch; a wait past `lock-wait-seconds` refuses
-the batch with `pipeline.release.busy` and nothing lands.
+**Each step is one transaction on the receiver.** The receiver saves a step's releases — through
+each family's own import code, under the workspace writer guard (§5.3; a wait past
+`lock-wait-seconds` refuses the step with `pipeline.release.busy`) — together with its accepted
+audit row, or saves none of them. A landing is judged by the RELEASE rules (O2): a pinned release
+the receiver holds but not RELEASED, or lacks, refuses with the family's release code
+(`<family>.release.dependency_not_released`).
 
-The transfer arms carry one family each (the L1c-b round, O1): a dashboard root's pinned
-visualizations travel as entries of the `visualizations` arm — deduplicated by name + version
-+ body hash against the explicit visualization roots — and the `dashboards` arm carries
-dashboards alone, because each arm's entries are bound by that family's reader. Both arms are
-count-bounded before the transaction opens (O7): at most
-`datapipelines.visualization.max-visualizations-per-dashboard` entries, refused
-`body_invalid` with `reason: too_many`. **The ceiling is AGGREGATE (the L1c-c round):** the
-value also caps each whole arm as an ADDITIONAL ceiling on top of the per-document bound the
-key's name describes — two dashboards that are each individually valid can together exceed it,
-and such a batch refuses WHOLE (no partial writes, no automatic split); a genuine batch at
-exactly the configured ceiling lands whole. A landing is judged by the RELEASE rules (O2): a
-batch entry lands RELEASED, so a pin it carries that exists on the receiver but is not
-RELEASED refuses with the family's release code
-(`visualization.release.dependency_not_released` / `dashboard.release.dependency_not_released`);
-a pin the receiver lacks at all stays the import lens' precise `import.missing_dependency`.
-The refusal at ANY entry rolls the whole batch back — witnessed end to end by the transfer
-E2E's refused-dashboard receive case (the L1c-c round): earlier batch members land, the
-dashboard refuses on landing, and no template, visualization, version, current pointer or
-accepted-audit row survives.
+**What stays after a failure.** The steps answered before stay saved; the step that was refused,
+unreachable or unanswered stopped the press, and the steps after it were not sent. A step whose
+body this server can no longer build — a planned release discarded here after the plan was made —
+stops the press the same way, as `source_failed`: no request is sent for it, so the target holds
+nothing of it, and the result names the source's error code. Nothing is
+rolled back across steps and no step is retried by itself: the next press reads a fresh
+inventory, plans again from what the target now stores, and so sends only what is still missing.
+A press also stops STARTING steps when `run-budget-seconds` is spent — a step in flight is never
+cut — and ends `paused` with the number of steps remaining; the next press continues.
 
-Pins are immutable and cycle-free, so the order always exists. Templates/pipelines already
-present at the same version and hash are skipped (idempotent).
+**The pointer rule.** A step never moves a pointer that names anything, a release or a draft: an
+object the target already serves keeps serving what it served, and a human of the target switches
+it. Only an object that has no pointer after the save — the object the step created, or a stored
+one without one — is pointed at the highest release of the step. Nothing on the wire can ask for a
+pointer move.
+
+**`unchanged`.** A release the receiver already stores RELEASED, with the same hash, under the
+same identity, is answered `unchanged` and written again by no one. A DRAFT or DISCARDED row of
+that number, another hash, or another object merely holding the name refuses the step with the
+family's conflict code. A step of all-`unchanged` releases still writes its accepted audit row.
 
 **The closure is read at the exact PINNED versions, without the promoter lens** (the owner's ruling
 of 2026-10-02, #344; [Auth §11A.1](auth.md#11a1-the-404-rule)'s lens clause). §10.3's guards and the lens govern the
 ROOTS a human selects — a root the lens hides refuses with its family's `404` — never the
-dependencies they pin: a pinned template §10.2's view hides (already on the target, or behind it)
-still rides, and the skip rule above is the only thing that leaves one out. The export bundles
-(rest-api §5.9 and the families' export routes) follow the same rule.
+dependencies they pin: a pinned release §10.2's view hides still travels when the target lacks it.
+The export bundles (rest-api §5.9 and the families' export routes) follow the same rule.
 
 ### 10.5 Datasource pre-validation
 
-Pipelines reference datasources by name. Before pushing anything, the orchestrator
-collects every datasource name the batch references and verifies each exists on the
-target; a missing name fails the whole batch with one consolidated error (mirroring the
-import service's combined `missing_datasources` report) rather than failing mid-batch.
+Pipelines reference datasources by name. Before the FIRST push of a press, the sender
+collects every datasource name the planned releases reference and verifies each exists on the
+target; a missing name refuses the whole press with one consolidated
+`pipeline.promotion.missing_datasources` (mirroring the import service's combined report), and
+no step is sent.
 
 A promoted pipeline's **release checks travel in its body** (140: `checks[]` is body
 content, versioned like `nodes`). The receiver re-runs them on its OWN datasources at its
 release step — the same §5.3 gate a human release faces, with no override channel:
-`fail` or `error` refuses the batch with `pipeline.check.failed`. A receiver without a
+`fail` or `error` refuses the step with `pipeline.check.failed`. A receiver without a
 check's datasource records `error`, which is the truth — the alternative is importing a
 number nobody verified.
 
 **Lake tables are checked by the receiver, at landing (#778, dp-lake design record §7).** A
 datasource NAME existing on the target says nothing about which lake tables its registry holds.
-So the receiver checks, inside the batch's one transaction and after everything has landed: the
+So the receiver checks, inside each step's one transaction and after its releases have landed: the
 import writers have just indexed every landed pipeline and parameter-set version against the
 receiver's OWN registry (the lake reference index, metadata-db §4.41–§4.42 — the same scan a
 release runs, through the release seam), and each resolved table reference is asked "is this
-table registered here?". Any that is not refuses the whole batch with one
+table registered here?". Any that is not refuses the whole step with one
 `pipeline.promotion.lake_table_unavailable` (409, pipeline-contract §13.13) naming every
 version, node or selector, datasource and table, and the transaction rolls back: the target is
 left byte-unchanged. The check is honest about its reach. The index is built from a SAMPLE
-render, so a branch the sample did not take (`partial`), a site the scanner could not render or
-parse (`unscannable`) and a table position it could not resolve to one registered namespace are
-ADMITTED, and the runtime gate `datasource.lake.table_unavailable` stays the defence for them.
-The sender runs no lake preflight of its own: it relays the receiver's refusal with its `target`.
+render, so a branch the sample did not take (`partial`) and a site the scanner could not render or
+parse (`unscannable`) are ADMITTED, and the runtime gate `datasource.lake.table_unavailable` stays
+the defence for them.
+
+**A bare name the receiver cannot resolve is refused; a different resolution is reported (#791,
+the owner's ruling option C, 2026-11-12).** A table written with neither catalog nor schema
+resolves only when the receiver's registry for that datasource holds exactly ONE namespace. When
+it holds none or several, the position is refused like an absent table: the same 409 row, with
+`state` `unresolved` and `table` the name as written. An unresolved name that writes a catalog
+AND a schema (its datasource's default catalog is not derivable, #790) stays admitted. When both
+sides resolve a position and the identities differ, the step LANDS and the difference is
+reported: the sender sends its own resolutions (`lake_references`, rest-api §18.2 — every
+resolved position of the pipeline and parameter-set versions the step carries, the list whole),
+and the receiver, after the refusal has passed, compares them with its own rows of the versions
+THIS push landed and answers `lake_warnings` — the exact `total` and the first 50 rows. The
+accepted audit row records `lake_compared` and `lake_warnings` (the total). The sender's page
+shows the warning (ui-screens §4.17) and its log lists the reply's rows, one line.
+**Compatibility, in plain words:** an older sender sends no list, so it is refused or landed by
+the rule above alone, with no warning; an older receiver ignores the list and answers no
+`lake_warnings`, which the page reads as "not compared". **A receiver on this version refuses
+steps the old one admitted** — a bare name it cannot resolve.
+**The sender asks the target first (#792, the owner's ruling 2026-11-29).** Inside Promote, after
+planning and before the first push, the sender asks the target ONE question: which of the lake table
+names this plan reads can it serve (rest-api §18.3). The names are every lake table position the
+sender's own index holds for the planned releases of pipelines and parameter sets — the whole plan,
+the dependencies' releases as much as the ticked rows', and only the plan — each asked as WRITTEN, so
+the target resolves it against its own registry. Any name the target answers `absent` or
+`unresolved` refuses the whole press with one `pipeline.promotion.lake_table_unavailable` (409,
+pipeline-contract §13.13) in the offenders envelope: no step is sent, no run starts. The list is
+complete — every table the target cannot serve is an offender, named with the object, version and
+node or selector that first reads it in the plan, and the list is never cut. A plan of more than
+500 names is asked about in batches of 500, one request after the other, and every batch is asked
+before the press is decided. A target that does not say it can answer (an older target, whose
+inventory has no `lake_table_states`) is not asked, and the press goes on as before. A question
+that fails — the target is unreachable, refuses it, or answers something the sender cannot read —
+refuses the press too, with the failure's own code, and nothing is pushed. The question is a fast
+answer, not the authority: the per-step check above stays, and still decides what each step saves.
+
+Its time, in the record's words (promotion-tree-walk R11). Each request has the client's own wait
+(connect 10 s, request 120 s); the question has no deadline of its own. The allowance for its HTTP
+waits is one client wait per request, ADDED to the base sum of the waits of one press
+([Configuration §3.19](configuration.md#319-deployment)), which this section neither repeats nor
+edits: with the defaults 455 s with one request, and 130 s more for each further one. Apart from
+every allowance, the GATHER is the source's own work — one index read per planned release of a
+pipeline or a parameter set, bounded in number by the plan limit and not in time, made whether or not
+one name comes of it. An observation, not a promise: 1,000 planned releases of pipelines (the default `max-plan-versions`), each its own step, with no index row, took 1,000 index reads and 191 ms (190,934,659 ns), with no request made — on PostgreSQL 16.15 (the test container), through a pool of two connections, at commit `5d4d99402` (`PromotionLakeGatherMeasurementTest`, #792 B4).
 
 ---
 
@@ -1570,7 +1645,7 @@ direction, and the architecture audit's M11 exists because three such claims are
 | §"Core concepts" → Versioning (`:51`) | "Every save creates a new version" becomes the draft/release rule: create lands v1 RELEASED and immediately executable; every later save is draft-first (§3.2). |
 | §"The golden path" | The authoring loop gains its real shape: create → iterate on the draft → **stop**. The agent does not release (D4). Say so positively — "leave the draft for a human to release" — not as an omission. |
 | §"Execution semantics agents must know" | Drafts are executable, and a draft run is not a release (§8). An agent testing its own draft is the expected loop, not a workaround. |
-| §"Error handling" | The new 409s an agent will actually meet: `pipeline.version.conflict` (stale content hash — re-read and rebase, never retry blindly), `pipeline.version.not_draft`, and `pipeline.validation.duplicate_name` now arriving at draft-write time (§3.5). |
+| §"Error handling" | The new 409s an agent will actually meet: `pipeline.version.conflict` (stale content hash — re-read and rebase, never retry blindly), `pipeline.version.not_draft`, and — since #1158 — `pipeline.validation.name_invalid` with reason `immutable` for a draft write or a release whose body names another name; `pipeline.validation.duplicate_name` no longer arrives at a draft write (§3.7). |
 | §"Best practices" | The hash precondition is a protocol, not a nuisance: read, edit, write with the hash you read. A blind retry after a 409 is how an agent silently overwrites a human's edit. |
 | §"References" | Add `docs/versioning.md`. |
 
@@ -1638,9 +1713,9 @@ and the test goes red (a guard that cannot fail is not a guard).
 - **Import table (§9.2):** each row of the conflict table as a case; hash recompute guard
   catches a doctored payload; the D60 pointer rule (subsequent import never moves the
   pointer; first import onto a current-less entity sets it).
-- **Promotion guards:** draft selected ⇒ `pipeline.promotion.not_released`; same-version ⇒
-  `pipeline.promotion.not_newer`; push order respects the closure (child pipeline absent on
-  target ⇒ parent not pushed); datasource pre-validation fails batch atomically.
+- **Promotion guards:** draft selected ⇒ `pipeline.promotion.not_released`; N not above T ⇒
+  `pipeline.promotion.not_newer`; step order respects the tree (a child pipeline's step before
+  its parent's); datasource pre-validation refuses the press before the first push (#523).
 - **The lifecycle model test (101's acceptance gate).** `VersionLifecycleModelTest`
   generates seeded random event sequences (length 1–25) over real Postgres and the real
   services, in both postures, and after EVERY event asserts the invariants — ≥ 1 version
@@ -1691,7 +1766,7 @@ re-opening it.
 
 | # | Decision | Where | Reasoning that settled it |
 |---|---|---|---|
-| 1 | Metadata rides the release, plus a draft-write-time name-uniqueness check | §3.7 | The `pipelines` row is an INDEX over the current released body, not a second copy of the metadata — so indexing a draft would make it an index over a mixture. The early check removes the only real cost (a duplicate-name rename failing at Release rather than at the write). |
+| 1 | Metadata rides the release, plus a draft-write-time name-uniqueness check | §3.7 | The `pipelines` row is an INDEX over the current released body, not a second copy of the metadata — so indexing a draft would make it an index over a mixture. The early check removes the only real cost (a duplicate-name rename failing at Release rather than at the write). **Amended 2026-11-30 (#1158, owner ruling: no rename):** a draft write that names another name is refused (`name_invalid`, reason `immutable`), and so is a release of such a draft, so the early uniqueness check is gone; `display_name` and `description` still ride the release. |
 | 2 | The promotion-peer credential is specified here, as a non-interactive service principal | §10.6 | §10.1's "API key" is workspace-pinned and user-owned; neither is right for one deployment writing to another. This doc is the credential's authority; the machine-auth note's F10 defers here. |
 | 3 | Draft runs are derived from `released_at`, not recorded in a column | §8 | The lifecycle is one-way and numbers are never reused, so the comparison is well-defined. Its precondition — `started_at` is application-supplied, so the comparison spans two clocks — is stated in §8, along with the requirement that `released_at` be database-generated. |
 
@@ -1712,6 +1787,14 @@ re-opening it.
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-05 | v1.48 | #1158 a pipeline's name cannot be changed | **§3.7:** a pipeline is never renamed — a draft write whose body names another name is refused (`pipeline.validation.name_invalid`, reason `immutable`), and so is a release of a draft that carries one, before its checks and again under its writer guard; the draft-write-time `duplicate_name` check is gone; `display_name` and `description` still ride the release; an import is unchanged. §6's template paragraph, §12.1's error-handling row and §15 decision 1 (amended) follow. |
+| 2026-12-04 | v1.47 | #792 the lake question inside Promote | **§10.5:** the sender asks the target, after planning and before the first push, which of the plan's lake table names it can serve (rest-api §18.3); an `absent` or `unresolved` name refuses the whole press with `pipeline.promotion.lake_table_unavailable` in the offenders envelope, the list complete; more than 500 names are asked in batches of 500; an older target is not asked; a failed question refuses the press; the per-step check stays the authority. Its time: one client wait per request added to Configuration §3.19's sum (455 s with one request, 130 s per further one); the gather is the source's own work, measured once. |
+| 2026-12-04 | v1.46 | promotion-tree-walk, APIs as rows | **§10.2:** an API is promoted as its own row and step at level 2 — the same numbers on every server, a pipeline brings no API, R8's three checks, nothing of `enabled` or the bindings changes, O11's two ways on, the timeout never clamped; against level 1 no API is listed. |
+| 2026-12-03 | v1.45 | #523 promotion walks the tree, r12–r13 | **§10.4** item 3: the planning deadline is cooperative — the press is refused at planning's first read of its clock after the deadline, what is in flight finishes first, and those allowances (Configuration §3.19) are not a time bound. |
+| 2026-12-02 | v1.44 | #523 promotion walks the tree | **§10.2:** one listing rule for the five families — current version released AND N > T, T the newest RELEASED number the target STORES (`stored_releases`), matched by identity; each object by its own row (a dashboard no longer needs its source pipelines listed, a visualization no longer needs a listed dashboard); APIs are not rows until #879. **§10.3:** the guards against T, the level check, the plan bounds and the refusals before the first push. **§10.4** rewritten as steps: what travels (every release above T; a dependency up to its highest pinned number; no hole repaired), one object or one group per push, bottom-up, each step one transaction, what stays after a failure, `paused`, the pointer rule, `unchanged`; the aggregate arm ceiling retired (O19). **§10.5:** the datasource check runs before the first push; the lake check is per step. |
+| 2026-12-02 | v1.43 | #791 promotion lake check, bare names and the sender's identities | **§10.5:** the receiver refuses a BARE lake table name its registry cannot resolve (none or several namespaces; state `unresolved`, same 409) and admits a catalog-and-schema name it cannot resolve; when both sides resolve a position to different tables the batch lands and the receiver reports `lake_warnings` from the sender's `lake_references`. States the compatibility both ways: an older receiver admits what this one refuses. |
+| 2026-12-02 | v1.42 | #1153 promotion keys leave the wire | **§10.2:** no key binding or grant travels in a batch; who may call an API is decided on each server (promotion-tree-walk D5, R9). |
+| 2026-12-01 | v1.41 | #1152 promotion chain | **§10.1:** a receiver may itself be a sender. Only the receiver's authoring is restricted, never the sender's (owner ruling 2026-11-28: the sender is never required to author), so a chain is each server configured with the next as its one target. `PromotionChainE2eTest` proves dev → uat → prod with uat's authoring off. |
 | 2026-11-12 | v1.40 | #876 shared release dialog, alias flip | **§5.3:** `LegacyReleaseAlias.LEGACY_ALIAS_WITHOUT_PLAN_ADMITTED` is `false`: a bare `release_pinned_templates` (pipeline, parameter set, visualization) or `release_pinned_visualizations` (dashboard) without a plan — REST or dialog — is `428 <family>.release.plan_required` and nothing flips; the five release dialogs (pipeline, template, parameter set — its first one — visualization, dashboard) render the one release plan (each DRAFT dependency its own checked `include_dependencies` box, the plan's `tree_hash`, datasource prerequisites as text) and post it; a dialog POST without `tree_hash` is the same 428. A release with neither the alias nor a plan is unchanged (the root alone). §3.5 (D61) and the §13 test list say so. The dialogs' plan also carries a DRAFT pipeline row's own optional `check_overrides` entry. |
 | 2026-11-11 | v1.39 | #877 G7 incoming queries | **§3.5.3:** a template version's `imports[i]` is a fourth reverse arrow into templates — the discard, the draft purges, the entity purge, the pipeline purge's exclusive-draft offer and MCP `templates_purge_draft` refuse `template.in_use` with `referencing_templates` (LIVE importers for the exact question, every stored version of an importer that keeps a live version for the ANY one). The `template.in_use` echo narrows uniformly by the caller's view (`pins_hidden`). The adoption table: every reverse-arrow caller is an adapter over `findIncoming` or shares the native bounded query, except the exclusive-draft offer's candidate scan and the two RELEASED-version discard statements (#913). A pipeline release always runs through the release coordinator; the native release path is retired (§5.3 is unchanged in behavior). |
 | 2026-11-11 | v1.38 | #894 endpoint-root audit provenance | **§5.3** (the one-transaction paragraph): a template row cascaded under an API root carries `cascade_from_api_endpoint_id` and the API's `cascade_from_version`, not `cascade_from_pipeline_id` (owner ruling 2026-11-11, an explicit exception to the frozen release-dependencies record §11); a pipeline root's rows are unchanged; rows written before #894 are not rewritten. No route, permission or role changed. |

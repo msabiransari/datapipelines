@@ -5,6 +5,7 @@ import co.datapipelines.datasources.DatasourceRegistry
 import co.datapipelines.persistence.FailureShape
 import co.datapipelines.typesystem.DatapipelinesException
 import co.datapipelines.typesystem.Dialect
+import co.datapipelines.web.config.RequestLimitsProperties
 import co.datapipelines.web.parameters.ParameterSetTransferService
 import co.datapipelines.web.pipelines.PipelineImportService
 import co.datapipelines.web.templates.TemplateImportService
@@ -23,10 +24,11 @@ class ExampleContentFileException(
 ) : IllegalStateException(message, cause)
 
 /**
- * The D9 seeder (sample-data design §6.1): imports the configured example templates and pipelines
- * into every freshly provisioned `auto-per-user` personal workspace, **through the same import
- * services the REST endpoints use** — so §12 validation, id handling and error codes are
- * identical on both paths.
+ * The D9 seeder (sample-data design §6.1): imports the configured example templates, parameter
+ * sets and pipelines into the `demo` workspace when startup CREATES it ([co.datapipelines.auth.DemoWorkspaceSeeder],
+ * configuration.md §3.18 `examples-file`), as the system actor; an existing workspace is not
+ * reseeded. It imports **through the same import services the REST endpoints use** — so §12
+ * validation, id handling and error codes are identical on both paths.
  *
  * ## File shape (`datapipelines.bootstrap.examples-file`)
  * ```json
@@ -47,11 +49,12 @@ class ExampleContentFileException(
  *
  * ## Two different failure moments, both loud
  * The files are read and structurally checked **in the constructor**, i.e. while the context is
- * building — a typo in a mounted file fails startup, not somebody's first login. Content
- * validation is the import services' job and therefore happens at seeding time; a fixture that
- * references a datasource this deployment lacks fails workspace provisioning, and the login with
- * it. That is deliberate (see [PersonalWorkspaceSeeder]): a personal workspace silently missing
- * its examples is indistinguishable from a seeded one, so it must never be handed out.
+ * building — a typo in a mounted file fails startup before anything is seeded. Content
+ * validation is the import services' job and therefore happens at seeding time, when startup
+ * creates `demo`; a fixture that references a datasource this deployment lacks fails that
+ * seeding, and the startup with it. That is deliberate (the
+ * [co.datapipelines.auth.WorkspaceContentSeeder] contract): a `demo` workspace silently missing
+ * its examples is indistinguishable from a seeded one.
  *
  * ## The `requires_datasources` gate (089 §E)
  * A file may declare top-level `"requires_datasources": ["sample-lake", …]`: the seeder then
@@ -59,10 +62,22 @@ class ExampleContentFileException(
  * visible to it (a global datasource is visible to every workspace). An absent key is no gate —
  * the pre-089 behaviour, which the two original families keep. The gate exists because the fail
  * above is REAL: 088 found that a lake pipeline in a file the deployment mounts without the
- * lake family would fail every first login, so the file travels with the demo profile that
+ * lake family would fail the seeding, so the file travels with the demo profile that
  * registers its datasource and the gate makes a partial family selection (`--demo nyc` alone)
  * skip the file instead of breaking on it. A skipped file is logged, never silent — and a file
  * whose gate PASSES still fails loudly on any genuinely broken reference, exactly as before.
+ *
+ * ## Each entry is held to the request cap (#523 D54)
+ * The REST import refuses a body over `datapipelines.web.max-request-bytes` before any parser
+ * reads it, so an entry this seeder hands to the same import service is held to the same cap:
+ * the UTF-8 bytes of ONE entry as the seeder serializes it for import — one pipeline's import
+ * body, one parameter set's import envelope, one template's element of the templates envelope.
+ * Exactly the cap passes, as on REST. An entry over it is refused at construction, with the
+ * file's other structural refusals, so no over-cap entry reaches an import service. The file's
+ * total size and the one templates envelope (this seeder's own batching) are not capped. The
+ * cap is the [RequestLimitsProperties] bean the request filter reads, never a second read of
+ * the key. The refusal names the file, the kind, the entry, its size and the limit — never any
+ * of the entry's content.
  */
 class ExampleContentSeeder(
     properties: BootstrapProperties,
@@ -70,6 +85,7 @@ class ExampleContentSeeder(
     private val templateImportService: TemplateImportService,
     private val parameterSetImportService: ParameterSetTransferService,
     private val datasources: DatasourceRegistry,
+    private val requestLimits: RequestLimitsProperties,
 ) : WorkspaceContentSeeder {
     private val log = LoggerFactory.getLogger(ExampleContentSeeder::class.java)
 
@@ -165,8 +181,9 @@ class ExampleContentSeeder(
     /**
      * Makes the refusal legible without softening it (021/F1 residual, reported by 042 as T63).
      *
-     * A fixture the deployment cannot import fails workspace provisioning and the login with it —
-     * deliberately (see [PersonalWorkspaceSeeder]). What the operator saw was a bare 500 with
+     * A fixture the deployment cannot import fails the seeding of `demo`, and the startup with it —
+     * deliberately (the [co.datapipelines.auth.WorkspaceContentSeeder] contract). When this seeder
+     * still ran at a personal workspace's first login, what the operator saw was a bare 500 with
      * nothing to grep: the support report "I can't log in" had no event behind it. So every
      * import this seeder performs is bracketed with the structured counterpart of the success
      * line, carrying the workspace, the user, the fixture and the catalogued code, and then
@@ -240,25 +257,65 @@ class ExampleContentSeeder(
                     "datapipelines.bootstrap.examples-file to turn example seeding off instead.",
             )
         }
-        return Content(
-            source = path.toString(),
-            requiresDatasources = requiresDatasourcesAt(tree, path),
-            // PRESENT-but-empty is a deployment saying "seed no templates", and is why the
-            // refusal above tests presence, not size (021/F7: an explicitly empty array was
-            // normalized to absent and then reported as a file declaring neither array — a
-            // factually wrong diagnosis of valid input). Empty means no import call, not a
-            // call with an empty body: the import services own their own emptiness rules.
-            templatesBody =
-                templates
-                    ?.takeIf { !it.isEmpty }
-                    ?.let { mapper.writeValueAsString(mapper.createObjectNode().set<ObjectNode>("templates", it)) },
-            templateIds = templates?.map { it.get("id")?.asText() ?: UNNAMED }.orEmpty(),
-            parameterSets = parameterSets?.mapIndexed { index, node -> ParameterSetFixture.parse(node, index, path) }.orEmpty(),
-            pipelines =
-                pipelines?.mapIndexed { index, node ->
-                    Fixture(name = node.get("name")?.asText() ?: "pipelines[$index]", body = mapper.writeValueAsString(node))
-                } ?: emptyList(),
-        )
+        val content =
+            Content(
+                source = path.toString(),
+                requiresDatasources = requiresDatasourcesAt(tree, path),
+                // PRESENT-but-empty is a deployment saying "seed no templates", and is why the
+                // refusal above tests presence, not size (021/F7: an explicitly empty array was
+                // normalized to absent and then reported as a file declaring neither array — a
+                // factually wrong diagnosis of valid input). Empty means no import call, not a
+                // call with an empty body: the import services own their own emptiness rules.
+                templatesBody =
+                    templates
+                        ?.takeIf { !it.isEmpty }
+                        ?.let { mapper.writeValueAsString(mapper.createObjectNode().set<ObjectNode>("templates", it)) },
+                templateIds = templates?.map { it.get("id")?.asText() ?: UNNAMED }.orEmpty(),
+                parameterSets = parameterSets?.mapIndexed { index, node -> ParameterSetFixture.parse(node, index, path) }.orEmpty(),
+                pipelines =
+                    pipelines?.mapIndexed { index, node ->
+                        Fixture(name = node.get("name")?.asText() ?: "pipelines[$index]", body = mapper.writeValueAsString(node))
+                    } ?: emptyList(),
+            )
+        requireEntriesWithinCap(path, templates, content)
+        return content
+    }
+
+    /**
+     * D54: each entry's import bytes against the request cap, before any import can run. A
+     * parameter set's envelope is measured for a fixed workspace: its length is the same for
+     * every workspace, because the id it carries is a UUID of fixed length.
+     */
+    private fun requireEntriesWithinCap(
+        path: Path,
+        templates: JsonNode?,
+        content: Content,
+    ) {
+        templates?.forEachIndexed { index, element ->
+            val name = element.get("id")?.takeIf { it.isTextual }?.asText() ?: "templates[$index]"
+            requireWithinCap(path, kind = "template", name = name, body = mapper.writeValueAsString(element))
+        }
+        content.parameterSets.forEach { fixture ->
+            requireWithinCap(path, kind = "parameter_set", name = fixture.name, body = fixture.envelope(MEASURING_WORKSPACE, mapper))
+        }
+        content.pipelines.forEach { fixture -> requireWithinCap(path, kind = "pipeline", name = fixture.name, body = fixture.body) }
+    }
+
+    private fun requireWithinCap(
+        path: Path,
+        kind: String,
+        name: String,
+        body: String,
+    ) {
+        val bytes = body.toByteArray(Charsets.UTF_8).size.toLong()
+        val cap = requestLimits.maxRequestBytes
+        if (bytes > cap) {
+            throw ExampleContentFileException(
+                "Bootstrap examples file '$path' $kind '$name' is $bytes bytes as an import body, over the limit of $cap bytes " +
+                    "set by $MAX_REQUEST_BYTES_KEY: the REST import refuses a body over that limit, so the file is " +
+                    "refused at startup. Shrink the entry or raise $MAX_REQUEST_BYTES_KEY.",
+            )
+        }
     }
 
     /** The field as an array node when it is DECLARED (empty or not), null when absent. */
@@ -323,5 +380,11 @@ class ExampleContentSeeder(
     private companion object {
         /** A fixture that names itself nothing still has to be nameable in a failure line. */
         const val UNNAMED = "<unnamed>"
+
+        /** The key whose bean value bounds each entry (D54) — named in the refusal, read only through the bean. */
+        const val MAX_REQUEST_BYTES_KEY = "datapipelines.web.max-request-bytes"
+
+        /** Any fixed workspace: a parameter set envelope's length does not depend on which. */
+        val MEASURING_WORKSPACE: UUID = UUID(0L, 0L)
     }
 }

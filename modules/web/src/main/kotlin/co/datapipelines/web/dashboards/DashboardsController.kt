@@ -44,8 +44,9 @@ import java.util.UUID
  *
  * ## Thin, and lensed
  * The rules are [DashboardService]'s — the verb table, the working-version rule, the D61 release cascade. Every read
- * passes the caller's lens (`lens.viewFor(principal).dashboards` — RELEASED dashboards whose every source pipeline
- * the promoter's pipeline lens admits) through the service's lensed reads; no route reads a repository (O3).
+ * passes the caller's lens (`lens.viewFor(principal).dashboards` — for a promoter, R2a since #523: the dashboards
+ * whose current version is released and newer than the newest release the promotion target stores) through the
+ * service's lensed reads; no route reads a repository (O3).
  *
  * ## Validate is an AUTHOR verb (owner ruling 2026-09-29, the L1a security pass's O5)
  * `POST /{id}/validate` runs §3.2's rules against the dependencies' CURRENT state, and the validator's port reads

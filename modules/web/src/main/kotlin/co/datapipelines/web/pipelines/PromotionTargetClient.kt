@@ -2,6 +2,7 @@ package co.datapipelines.web.pipelines
 
 import co.datapipelines.auth.PromotionProperties
 import co.datapipelines.auth.PromotionServerKeyFilter
+import co.datapipelines.dependencies.FamilyKey
 import co.datapipelines.pipeline.PipelineErrorCodes
 import co.datapipelines.pipeline.PipelineJson
 import co.datapipelines.web.api.ApiException
@@ -9,7 +10,9 @@ import com.fasterxml.jackson.databind.JsonNode
 import io.micrometer.core.instrument.MeterRegistry
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry
 import org.slf4j.LoggerFactory
+import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.io.InputStream
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
@@ -17,12 +20,16 @@ import java.net.http.HttpResponse
 import java.nio.charset.StandardCharsets
 import java.time.Duration
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.ScheduledThreadPoolExecutor
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * The SENDER's HTTP client for its one configured target (versioning §10, §10.6).
  *
  * The JDK's own `java.net.http.HttpClient` — the repo carries no outbound HTTP client and no
- * dependency needs adding for two calls. Both calls present
+ * dependency needs adding for three calls. Every call presents
  * `DP-Promotion-Key`; nothing else does, and the key never reaches a log line here or
  * anywhere else.
  *
@@ -35,21 +42,55 @@ import java.util.concurrent.ConcurrentHashMap
  * unreachable target, a timeout, a non-JSON body — are a different thing entirely and get
  * `pipeline.promotion.target_unreachable` (502), the one promotion code that is not a
  * refusal.
+ *
+ * ## Every answer is bounded (#1168, #1169) and an inventory is for the workspace asked (#1167)
+ * Both sending places ([send] and [push]) read the body themselves through [readBounded]: no more than [maxResponseBytes]
+ * + 1 bytes are taken from the stream whatever the status or the declared length, and ONE instant per exchange — the
+ * start of the send plus [requestTimeout], on the client's own clock — ends it, the body included: a timer task closes
+ * the stream at that instant and the instant is checked before every read and after the last. An inventory whose
+ * `workspace` is not the asked name, trimmed as the target trims it, is refused `workspace_mismatch` before anything
+ * reads it. [close] (the bean's inferred destroy method, as `AvatarImageFetcher`'s) refuses every new exchange and keeps
+ * every deadline already armed.
  */
 class PromotionTargetClient(
     private val promotionProperties: PromotionProperties,
-    private val httpClient: HttpClient =
-        HttpClient
-            .newBuilder()
-            .connectTimeout(CONNECT_TIMEOUT)
-            .followRedirects(HttpClient.Redirect.NEVER)
-            .build(),
+    /** The HTTP client; null builds today's, whose connect wait is [connectTimeout]. */
+    httpClient: HttpClient? = null,
     /** The lens's inventory counter (§4.1) — a real registry in production and in tests, never a strict mock. */
     private val meterRegistry: MeterRegistry = SimpleMeterRegistry(),
     /** Injected so the cache's TTL can be tested without sleeping — `AuthCache`'s shape. */
     private val nowNanos: () -> Long = System::nanoTime,
-) {
+    /** #523 (§C) — the wait for a connection; production passes none (today's 10 s). */
+    connectTimeout: Duration = CONNECT_TIMEOUT,
+    /** #523 (§C) — the wait for an answer once the request is sent; production passes none (today's 120 s). */
+    private val requestTimeout: Duration = REQUEST_TIMEOUT,
+    /** #1168 — the most bytes read of one answer; production passes `max-target-response-bytes` (§3.19). */
+    private val maxResponseBytes: Int = PromotionProperties.DEFAULT_MAX_TARGET_RESPONSE_BYTES,
+) : AutoCloseable {
     private val log = LoggerFactory.getLogger(PromotionTargetClient::class.java)
+
+    /** #1169 — set by [close]; read first by both sending places, before anything is sent. */
+    private val closed = AtomicBoolean(false)
+
+    /**
+     * #1169 — closes an answer's stream at its exchange's instant: a read blocked on a body that stopped arriving cannot
+     * check a clock, and the JDK's response stream wakes such a reader when it is closed. One daemon thread per client,
+     * started by the first schedule; a cancelled task leaves the queue at once.
+     */
+    private val deadlines =
+        ScheduledThreadPoolExecutor(1) { runnable ->
+            Thread(runnable, DEADLINE_THREAD).apply { isDaemon = true }
+        }.apply { removeOnCancelPolicy = true }
+
+    /** The number of deadline tasks armed and not yet run or cancelled — for the tests (none is left behind). */
+    internal val armedDeadlines: Int get() = deadlines.queue.size
+
+    private val httpClient: HttpClient =
+        httpClient ?: HttpClient
+            .newBuilder()
+            .connectTimeout(connectTimeout)
+            .followRedirects(HttpClient.Redirect.NEVER)
+            .build()
 
     /** True when this deployment has a target at all — the screen's "promotes nowhere" state. */
     val hasTarget: Boolean get() = promotionProperties.target.isConfigured
@@ -57,11 +98,104 @@ class PromotionTargetClient(
     /** The configured target's base URL, for display. Never the key. */
     val targetBaseUrl: String get() = promotionProperties.target.baseUrl.orEmpty()
 
-    /** §18.1 — the target's inventory for [workspace], FRESH: the push path's read (§10.3 guards against a fresh inventory). */
-    fun inventory(workspace: String): PromotionWire.Inventory {
+    /**
+     * §18.1 — the target's inventory for [workspace], FRESH: the push path's read (§10.3 guards against a fresh inventory).
+     *
+     * #523 r9 (§A, R10) — an answer that advertises `promotion_steps` 1 or more is returned only when it carries
+     * `stored_releases` with all five families' lists, and level 2 at 2 or more the `endpoints` list too (an empty list is a
+     * valid one): T is read from those lists by
+     * identity, so an absent list would read as "the target stores none" and plan a release the target may hold. Such an
+     * answer is `malformed_response`, here, before posture, the page, the lens or the planner can read it. An answer with
+     * no level, a null one or one below 1 is an older target's and passes unchanged (R4.1's upgrade sentence).
+     */
+    fun inventory(workspace: String): PromotionWire.Inventory =
+        try {
+            inventoryAnswer(workspace).inventory
+        } catch (e: ApiException) {
+            throw answerRefused(e)
+        }
+
+    /**
+     * #888 (§C) — the ONE inventory request and decode, shared by [inventory] and [cachedInventory]: the GET, the envelope
+     * ([envelopeData]), a JSON-`null` `data` refused as `malformed_response`, the decode ([decode]), the presence evidence
+     * read from the SAME parsed `data`, then [requireStoredReleases]. A result is a value: no field keeps it between calls.
+     *
+     * #1167 — directly after the decode, an answer whose `workspace` is not EXACTLY [workspace] with its surrounding
+     * whitespace removed (what the target echoes) is refused `workspace_mismatch`: no case folding, and the answered name
+     * reaches no message, detail or log line. Nothing after the decode reads such an answer.
+     */
+    private fun inventoryAnswer(workspace: String): InventoryAnswer {
         val uri = uri("/api/v1/promotion/inventory?workspace=" + java.net.URLEncoder.encode(workspace, StandardCharsets.UTF_8))
         val request = authorized(HttpRequest.newBuilder(uri).GET()).build()
-        return read(send(request), PromotionWire.Inventory::class.java)
+        val response = send(request)
+        val data = envelopeData(response)
+        if (data.isNull) throw malformed(response, "the success envelope's 'data' is null")
+        val inventory = decode(response, data, PromotionWire.Inventory::class.java)
+        if (inventory.workspace != workspace.trim()) {
+            throw malformed(response.statusCode(), "the inventory names a workspace that was not the one asked", WORKSPACE_MISMATCH)
+        }
+        requireStoredReleases(response, inventory)
+        return InventoryAnswer(inventory, sentNames(data), sentNames(data.get(STORED_RELEASES)))
+    }
+
+    /** One decoded inventory with the names of the members the target sent (#888 §C): its own `data`, and `stored_releases`. */
+    private class InventoryAnswer(
+        val inventory: PromotionWire.Inventory,
+        val sentMembers: Set<String>,
+        val sentReleaseLists: Set<String>,
+    )
+
+    /** §A — a step-capable [inventory] names all five stored-release lists; the members it lacks are named, never its bytes. */
+    private fun requireStoredReleases(
+        response: Answer,
+        inventory: PromotionWire.Inventory,
+    ) {
+        val level = inventory.promotionSteps ?: return
+        if (level < 1) return
+        if (inventory.storedReleases == null) {
+            throw malformed(response, "reports promotion_steps $level with no 'stored_releases'")
+        }
+        val absent =
+            PromotionFamilies.RANKED.filter { PromotionStoredReleases.targetRows(inventory, it) == null } +
+                // level 2 — at level 2 or more the API list is one of them: a missing list is never read as an empty one.
+                listOfNotNull(
+                    FamilyKey.API_ENDPOINT.takeIf {
+                        level >= PromotionWire.API_PROMOTION_STEPS && PromotionStoredReleases.targetEndpointRows(inventory) == null
+                    },
+                )
+        if (absent.isNotEmpty()) {
+            throw malformed(
+                response,
+                "reports promotion_steps $level with no 'stored_releases' list for ${absent.joinToString { PromotionFamilies.arm(it) }}",
+            )
+        }
+    }
+
+    /**
+     * #792 §C (rest-api §18.3) — the lake question: [rows] for [workspace], asked of the target in ONE POST on the
+     * inventory's path ([authorized]: the same wait, the same key header; [send]; [read]). Never cached, never retried.
+     *
+     * Every failure is what the base's client makes of an inventory answer of the same kind — the transport ones
+     * `target_unreachable` with the exception's class, a body that is not this answer `malformed_response`, the target's
+     * own coded refusal relayed — plus ONE rule of this call: the answer's STRUCTURE ([LakeTableStatesAnswerRule]),
+     * checked against [rows] before anything is read from it. A state word this client does not know is not a breach.
+     */
+    fun lakeTableStates(
+        workspace: String,
+        rows: List<PromotionWire.LakeTableStatesRow>,
+    ): PromotionWire.LakeTableStatesAnswer {
+        val body = MAPPER.writeValueAsString(PromotionWire.LakeTableStatesRequest(workspace, rows))
+        val request =
+            authorized(HttpRequest.newBuilder(uri("/api/v1/promotion/lake-table-states")))
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8))
+                .build()
+        val response = sendLoggingRefusals(request)
+        val data: JsonNode? = read(response, JsonNode::class.java)
+        LakeTableStatesAnswerRule.breach(data, rows)?.let { throw malformed(response, it) }
+        return runCatching { MAPPER.treeToValue(data, PromotionWire.LakeTableStatesAnswer::class.java) }.getOrElse {
+            throw malformed(response, "the response 'data' does not match LakeTableStatesAnswer")
+        }
     }
 
     /**
@@ -89,7 +223,9 @@ class PromotionTargetClient(
         }
         val fresh =
             try {
-                CachedInventory.Present(inventory(workspace)).also { count(OUTCOME_MISS) }
+                inventoryAnswer(workspace)
+                    .let { CachedInventory.Present(it.inventory, it.sentMembers, it.sentReleaseLists) }
+                    .also { count(OUTCOME_MISS) }
             } catch (e: ApiException) {
                 // Every failure the fresh read can raise is an ApiException carrying the §13
                 // code and a `reason` — the transport ones from unreachable()/malformed(),
@@ -117,8 +253,17 @@ class PromotionTargetClient(
 
     /** What [cachedInventory] remembers: the target's answer, or why there is none. */
     sealed interface CachedInventory {
+        /**
+         * The target's answer. #888 (§C): [sentMembers] are the names of the members of the answer's `data` whose value is
+         * not JSON `null`; [sentReleaseLists] those of its `stored_releases` OBJECT (empty when that member is missing,
+         * `null` or not an object). Plain names, each read from its own parent — never a joined path. The defaults say "it
+         * is not known what was sent": a reader that needs presence treats a name outside its set as not sent, because the
+         * decoded type defaults a missing list to an empty one.
+         */
         data class Present(
             val inventory: PromotionWire.Inventory,
+            val sentMembers: Set<String> = emptySet(),
+            val sentReleaseLists: Set<String> = emptySet(),
         ) : CachedInventory
 
         /** [reason] is the transport/config reason (`ConnectException`, `no_target_configured`, …); [code] the §13 code. */
@@ -139,20 +284,136 @@ class PromotionTargetClient(
         meterRegistry.counter(LENS_INVENTORY_METRIC, "outcome", outcome).increment()
     }
 
-    /** §18.2 — push one batch. All of it lands on the target, or none of it does. */
-    fun push(batch: PromotionWire.Batch): PromotionWire.Applied {
+    /**
+     * #523 (§C, "What one push can be") — ONE step sent, and what came back told apart: [Pushed.Applied] only for a 2xx
+     * whose `data` passes [PromotionAnswerRule] against the step that was SENT; the target's own refusal; a request that
+     * did not connect (nothing was sent); and everything else — no answer, or an answer that cannot be read as this
+     * step's — unknown. A transport or answer failure is never thrown: the runner reads the four outcomes.
+     */
+    fun push(batch: PromotionWire.Batch): Pushed {
         val body = MAPPER.writeValueAsString(batch)
+        val bytes = body.toByteArray(StandardCharsets.UTF_8).size
         val request =
             authorized(HttpRequest.newBuilder(uri("/api/v1/promotion/push")))
                 .header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8))
                 .build()
-        return read(send(request), PromotionWire.Applied::class.java)
+        // #1169 — a closed client sends nothing: the push did not connect.
+        if (closed.get()) return pushFailed(Pushed.Unreachable(Pushed.CONNECT_FAILED), CLIENT_CLOSED)
+        val deadline = nowNanos() + requestTimeout.toNanos()
+        val response =
+            try {
+                httpClient.send(request, HttpResponse.BodyHandlers.ofInputStream())
+            } catch (e: IOException) {
+                return pushFailed(transportFailure(e), e.javaClass.simpleName)
+            } catch (e: InterruptedException) {
+                Thread.currentThread().interrupt()
+                return pushFailed(Pushed.Unknown(Pushed.NO_ANSWER), e.javaClass.simpleName)
+            }
+        // #1168/#1169 (§B.4) — the request was sent: an answer that is too large is unreadable, any other ending is no answer.
+        return when (val read = boundedBody(response, deadline)) {
+            is BoundedRead.Bytes -> outcomeOf(batch, Answer(response.statusCode(), read.text()), bytes)
+            is BoundedRead.TooLarge -> pushFailed(Pushed.Unknown(Pushed.UNREADABLE_ANSWER), ANSWER_TOO_LARGE, maxResponseBytes)
+            is BoundedRead.Deadline -> pushFailed(Pushed.Unknown(Pushed.NO_ANSWER), ANSWER_DEADLINE)
+            is BoundedRead.ClientClosed -> pushFailed(Pushed.Unknown(Pushed.NO_ANSWER), CLIENT_CLOSED)
+            is BoundedRead.Failed -> pushFailed(Pushed.Unknown(Pushed.NO_ANSWER), read.causeName())
+        }
+    }
+
+    /** A request that did not connect sent nothing; any other transport failure may have reached the target. */
+    private fun transportFailure(e: IOException): Pushed =
+        if (e is java.net.ConnectException || e is java.net.http.HttpConnectTimeoutException) {
+            Pushed.Unreachable(Pushed.CONNECT_FAILED)
+        } else {
+            Pushed.Unknown(Pushed.NO_ANSWER)
+        }
+
+    /** A response, read as one of [Pushed]'s answers. */
+    private fun outcomeOf(
+        batch: PromotionWire.Batch,
+        response: Answer,
+        bytes: Int,
+    ): Pushed {
+        val tree = runCatching { MAPPER.readTree(response.body()) }.getOrNull()
+        if (response.statusCode() in SUCCESS) {
+            val applied =
+                tree
+                    ?.get("data")
+                    ?.takeIf { PromotionAnswerRule.accepts(batch, it) }
+                    ?.let { runCatching { MAPPER.treeToValue(it, PromotionWire.Applied::class.java) }.getOrNull() }
+            return applied?.let(Pushed::Applied) ?: Pushed.Unknown(Pushed.UNREADABLE_ANSWER)
+        }
+        val error = tree?.get("error")
+        val code = error?.get("code")?.takeIf { it.isTextual && it.asText().isNotBlank() }?.asText()
+        if (error == null || code == null) return Pushed.Unknown(Pushed.UNREADABLE_ANSWER)
+        log.info("event=pipeline.promotion.target_refused target={} status={} code={}", targetBaseUrl, response.statusCode(), code)
+        val details = linkedMapOf<String, Any?>()
+        (error.get("details") as? com.fasterxml.jackson.databind.node.ObjectNode)?.properties()?.forEach { (key, value) ->
+            details[key] = MAPPER.convertValue(value, Any::class.java)
+        }
+        return Pushed.Refused(code, error.get("message")?.asText().orEmpty(), details, response.statusCode(), bytes)
+    }
+
+    /**
+     * The push's one failure line: [cause] is the exception's simple class name, or — where the ending has no exception
+     * (#1168, #1169) — the reason word; [limitBytes] is the ceiling of an answer refused for its size.
+     */
+    private fun pushFailed(
+        outcome: Pushed,
+        cause: String,
+        limitBytes: Int? = null,
+    ): Pushed {
+        if (limitBytes == null) {
+            log.info("event=pipeline.promotion.push_failed target={} outcome={} cause={}", targetBaseUrl, outcome, cause)
+        } else {
+            log.info(
+                "event=pipeline.promotion.push_failed target={} outcome={} cause={} limit_bytes={}",
+                targetBaseUrl,
+                outcome,
+                cause,
+                limitBytes,
+            )
+        }
+        return outcome
+    }
+
+    /** The four things one push can be (§C): the dispatched arm of a step's [PromotionStepOutcome]. */
+    sealed interface Pushed : PromotionStepOutcome {
+        /** A 2xx that passed the answer rule: the step is applied. */
+        data class Applied(
+            val applied: PromotionWire.Applied,
+        ) : Pushed
+
+        /** The target's envelope with an error code, 4xx or 5xx: its own refusal, as it sent it. */
+        data class Refused(
+            val code: String,
+            val message: String,
+            val details: Map<String, Any?>,
+            val status: Int,
+            /** The bytes of the request body this server sent (a body-cap refusal reports them beside `limit_bytes`). */
+            val bytesSent: Int,
+        ) : Pushed
+
+        /** The request did not connect: nothing was sent. */
+        data class Unreachable(
+            val reason: String,
+        ) : Pushed
+
+        /** No answer, or one that is not this step's: whether the step was saved is not known. */
+        data class Unknown(
+            val reason: String,
+        ) : Pushed
+
+        companion object {
+            const val CONNECT_FAILED = "connect_failed"
+            const val NO_ANSWER = "no_answer"
+            const val UNREADABLE_ANSWER = "unreadable_answer"
+        }
     }
 
     private fun authorized(builder: HttpRequest.Builder): HttpRequest.Builder =
         builder
-            .timeout(REQUEST_TIMEOUT)
+            .timeout(requestTimeout)
             .header(PromotionServerKeyFilter.HEADER, requireKey())
             .header("Accept", "application/json")
 
@@ -178,15 +439,119 @@ class PromotionTargetClient(
         return URI.create(base + path)
     }
 
-    private fun send(request: HttpRequest): HttpResponse<String> =
-        try {
-            httpClient.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8))
-        } catch (e: IOException) {
-            throw unreachable(e)
-        } catch (e: InterruptedException) {
-            Thread.currentThread().interrupt()
-            throw unreachable(e)
+    /**
+     * The inventory's and the lake question's sending place: the answer, bounded (§B), or the refusal. Before the headers
+     * a failure is what it always was (the exception's class, no status); after them the four bound endings carry the
+     * status, and a read that failed is a failed send — an interrupted one `InterruptedException`, the flag left set.
+     */
+    @Suppress("ThrowsCount") // a boundary: each ending of an exchange is its own catalogued refusal (§B.4)
+    private fun send(request: HttpRequest): Answer {
+        if (closed.get()) throw clientClosed()
+        val deadline = nowNanos() + requestTimeout.toNanos()
+        val response =
+            try {
+                httpClient.send(request, HttpResponse.BodyHandlers.ofInputStream())
+            } catch (e: IOException) {
+                throw unreachable(e)
+            } catch (e: InterruptedException) {
+                Thread.currentThread().interrupt()
+                throw unreachable(e)
+            }
+        val status = response.statusCode()
+        return when (val read = boundedBody(response, deadline)) {
+            is BoundedRead.Bytes -> Answer(status, read.text())
+            is BoundedRead.TooLarge -> throw malformed(status, "its answer is larger than $maxResponseBytes bytes", ANSWER_TOO_LARGE)
+            is BoundedRead.Deadline -> throw malformed(status, "its answer did not end within $requestTimeout", ANSWER_DEADLINE)
+            is BoundedRead.ClientClosed -> throw malformed(status, "this server is shutting down", CLIENT_CLOSED)
+            is BoundedRead.Failed -> throw unreachable(read.interruptOrCause())
         }
+    }
+
+    /**
+     * #1168/#1169 — the body of [response], read through [readBounded] before [deadline]: a declared length over the
+     * ceiling refuses before the first read; otherwise ONE task closes the stream at the instant — its delay is what the
+     * headers LEFT of the budget — and a schedule the closed timer rejects refuses unread (a body is never read without a
+     * deadline). The task is cancelled and the stream closed whatever the ending.
+     */
+    private fun boundedBody(
+        response: HttpResponse<InputStream>,
+        deadline: Long,
+    ): BoundedRead {
+        val stream = response.body()
+        val declared = response.headers().firstValueAsLong("Content-Length")
+        if (declared.isPresent && declared.asLong > maxResponseBytes) {
+            runCatching { stream.close() }
+            return BoundedRead.TooLarge
+        }
+        val closeAtDeadline =
+            try {
+                deadlines.schedule({ runCatching { stream.close() } }, deadline - nowNanos(), TimeUnit.NANOSECONDS)
+            } catch (ignored: RejectedExecutionException) {
+                // The client is closed — the context is shutting down with this exchange in flight — so no deadline can
+                // be armed: a read with no deadline is what this bound exists to prevent. Refuse, and let the stream go.
+                runCatching { stream.close() }
+                return BoundedRead.ClientClosed
+            }
+        try {
+            return readBounded(stream, maxResponseBytes, deadline, nowNanos)
+        } finally {
+            closeAtDeadline.cancel(false)
+            runCatching { stream.close() }
+        }
+    }
+
+    /**
+     * #1169 — refuses every new exchange, then stops the timer with `shutdown()`: a task already armed still fires at its
+     * instant, so a reader blocked on a stalled body is still woken (`shutdownNow()` would drop it). Harmless twice.
+     */
+    override fun close() {
+        closed.set(true)
+        deadlines.shutdown()
+    }
+
+    /** What a sending place hands the helpers that read an answer: the status and the body that passed both bounds. */
+    private class Answer(
+        private val status: Int,
+        private val body: String,
+    ) {
+        fun statusCode(): Int = status
+
+        fun body(): String = body
+    }
+
+    /**
+     * R10 — the fresh read's and the lake question's one line for an answer a bound or the workspace check refused (the
+     * cached read's is its WARN): the reason, the status where there is one and, for the ceiling, `limit_bytes`. Never
+     * the answered workspace, never a byte of the body. Returns [e] for the caller to throw.
+     */
+    private fun answerRefused(e: ApiException): ApiException {
+        val reason = e.details["reason"] as? String
+        if (reason in REFUSED_ANSWER_REASONS) {
+            val fields =
+                buildList {
+                    add("reason=$reason")
+                    e.details["target_status"]?.let { add("status=$it") }
+                    if (reason == ANSWER_TOO_LARGE) add("limit_bytes=$maxResponseBytes")
+                }.joinToString(" ")
+            log.info("event=pipeline.promotion.answer_refused target={} {}", targetBaseUrl, fields)
+        }
+        return e
+    }
+
+    /** The lake question's [send]: an answer a bound refused gets its [answerRefused] line, then is thrown as it came. */
+    private fun sendLoggingRefusals(request: HttpRequest): Answer =
+        try {
+            send(request)
+        } catch (e: ApiException) {
+            throw answerRefused(e)
+        }
+
+    private fun clientClosed(): ApiException =
+        ApiException(
+            PipelineErrorCodes.Versioning.PROMOTION_TARGET_UNREACHABLE,
+            "The promotion target at $targetBaseUrl was not asked: this server is shutting down.",
+            mapOf("target" to targetBaseUrl, "reason" to CLIENT_CLOSED),
+        )
 
     /**
      * The envelope's `data`, or the target's own error re-raised.
@@ -194,27 +559,49 @@ class PromotionTargetClient(
      * A `2xx` body is `{schema_version, correlation_id, data}` (rest-api §4.1); anything else
      * is `{..., error: {code, message, details}}` (§4.2) and the code is re-raised as-is.
      */
-    @Suppress("ThrowsCount") // a boundary: each distinct way the target's answer can be wrong is its own catalogued refusal
     private fun <T> read(
-        response: HttpResponse<String>,
+        response: Answer,
         type: Class<T>,
-    ): T {
+    ): T = decode(response, envelopeData(response), type)
+
+    /**
+     * The first step of [read] (#888 §C): a success envelope's `data` node as sent, JSON `null` included; a body that is
+     * not JSON, a success envelope with no `data` and the target's refusal are refused here, in that order.
+     */
+    @Suppress("ThrowsCount") // a boundary: each distinct way the target's answer can be wrong is its own catalogued refusal
+    private fun envelopeData(response: Answer): JsonNode {
         val tree =
             runCatching { MAPPER.readTree(response.body()) }.getOrElse {
                 throw malformed(response, "the response body is not JSON")
             }
         if (response.statusCode() in SUCCESS) {
-            val data = tree.get("data") ?: throw malformed(response, "the success envelope carries no 'data'")
-            return runCatching { MAPPER.treeToValue(data, type) }.getOrElse {
-                throw malformed(response, "the response 'data' does not match ${type.simpleName}")
-            }
+            return tree.get("data") ?: throw malformed(response, "the success envelope carries no 'data'")
         }
         throw targetRefused(response, tree)
     }
 
+    /** The second step of [read]: [data] decoded to [type], or the malformed refusal. */
+    private fun <T> decode(
+        response: Answer,
+        data: JsonNode,
+        type: Class<T>,
+    ): T =
+        runCatching { MAPPER.treeToValue(data, type) }.getOrElse {
+            throw malformed(response, "the response 'data' does not match ${type.simpleName}")
+        }
+
+    /** #888 — the names of [node]'s members whose value is not JSON `null`; none when [node] is not an object. */
+    private fun sentNames(node: JsonNode?): Set<String> =
+        node
+            ?.takeIf { it.isObject }
+            ?.properties()
+            ?.filterNot { it.value.isNull }
+            ?.mapTo(LinkedHashSet()) { it.key }
+            .orEmpty()
+
     /** Re-raises the receiver's §13 code verbatim, with the target named in `details`. */
     private fun targetRefused(
-        response: HttpResponse<String>,
+        response: Answer,
         tree: JsonNode,
     ): ApiException {
         val error = tree.get("error")
@@ -245,13 +632,20 @@ class PromotionTargetClient(
         )
 
     private fun malformed(
-        response: HttpResponse<String>,
+        response: Answer,
         why: String,
+    ): ApiException = malformed(response.statusCode(), why)
+
+    /** An answer that came and is refused: the code, the status and [reason] (`malformed_response` unless a bound says). */
+    private fun malformed(
+        status: Int,
+        why: String,
+        reason: String = MALFORMED_RESPONSE,
     ): ApiException =
         ApiException(
             PipelineErrorCodes.Versioning.PROMOTION_TARGET_UNREACHABLE,
-            "The promotion target at $targetBaseUrl answered HTTP ${response.statusCode()} and $why.",
-            mapOf("target" to targetBaseUrl, "target_status" to response.statusCode(), "reason" to "malformed_response"),
+            "The promotion target at $targetBaseUrl answered HTTP $status and $why.",
+            mapOf("target" to targetBaseUrl, "target_status" to status, "reason" to reason),
         )
 
     companion object {
@@ -269,6 +663,189 @@ class PromotionTargetClient(
         private val REQUEST_TIMEOUT: Duration = Duration.ofSeconds(120)
 
         private val SUCCESS = 200..299
+
+        private const val DEADLINE_THREAD = "dp-promotion-deadline"
+
+        /** The reason words of an answer that came and is refused (§13, `target_unreachable`). */
+        private const val MALFORMED_RESPONSE = "malformed_response"
+        internal const val WORKSPACE_MISMATCH = "workspace_mismatch"
+        internal const val ANSWER_TOO_LARGE = "answer_too_large"
+        internal const val ANSWER_DEADLINE = "answer_deadline"
+        internal const val CLIENT_CLOSED = "client_closed"
+        private val REFUSED_ANSWER_REASONS = setOf(WORKSPACE_MISMATCH, ANSWER_TOO_LARGE, ANSWER_DEADLINE, CLIENT_CLOSED)
+
+        /** #888 — the inventory member whose own members are the release lists ([CachedInventory.Present.sentReleaseLists]). */
+        private const val STORED_RELEASES = "stored_releases"
         private val MAPPER = PipelineJson.objectMapper()
     }
+}
+
+/** What ended a bounded read (#1168, #1169): the bytes, or which bound — or failure — ended it. */
+internal sealed interface BoundedRead {
+    /** The whole body, at most the ceiling, ended before the instant. */
+    class Bytes(
+        val bytes: ByteArray,
+    ) : BoundedRead {
+        fun text(): String = String(bytes, StandardCharsets.UTF_8)
+    }
+
+    /** One byte past the ceiling was read, or the declared length is over it. */
+    data object TooLarge : BoundedRead
+
+    /** The instant passed: a read still waiting, or the body's end arriving late. */
+    data object Deadline : BoundedRead
+
+    /** The sending path only: the headers came after the client was closed, so no deadline could be armed. */
+    data object ClientClosed : BoundedRead
+
+    /** A read failed before the instant; [interrupted] when the failure carried an interrupt (the flag is then set). */
+    class Failed(
+        val cause: IOException,
+        val interrupted: Boolean,
+    ) : BoundedRead {
+        /** The failure as the base's failed send names it: an interrupt is `InterruptedException`. */
+        fun interruptOrCause(): Exception =
+            if (interrupted) {
+                causes(cause).filterIsInstance<InterruptedException>().firstOrNull()
+                    ?: InterruptedException("interrupted while reading the answer")
+            } else {
+                cause
+            }
+
+        fun causeName(): String = interruptOrCause().javaClass.simpleName
+    }
+}
+
+/**
+ * #1168/#1169 (§B.1) — reads [stream] to its end, taking no more than [ceiling] + 1 bytes from it: every read asks for at
+ * most `min(8 192, ceiling − bytes so far + 1)`. The [deadline] instant (on [nowNanos]) is checked before every read and
+ * once more after the read that returns the end, so an end that arrives late is the deadline, whatever the bytes. A read
+ * that fails is judged in order: the instant passed → [BoundedRead.Deadline]; it carries an interrupt (an
+ * `InterruptedException` in its causes, or the thread's flag) → [BoundedRead.Failed] marked interrupted; else a plain
+ * [BoundedRead.Failed]. Whenever an interrupt was seen the flag is left set.
+ */
+internal fun readBounded(
+    stream: InputStream,
+    ceiling: Int,
+    deadline: Long,
+    nowNanos: () -> Long,
+): BoundedRead {
+    val buffer = ByteArrayOutputStream(minOf(ceiling, READ_CHUNK))
+    val chunk = ByteArray(READ_CHUNK)
+    while (true) {
+        if (nowNanos() - deadline >= 0) return BoundedRead.Deadline
+        val read =
+            try {
+                stream.read(chunk, 0, minOf(READ_CHUNK, ceiling - buffer.size() + 1))
+            } catch (e: IOException) {
+                return failedRead(e, deadline, nowNanos)
+            }
+        if (read < 0) return if (nowNanos() - deadline >= 0) BoundedRead.Deadline else BoundedRead.Bytes(buffer.toByteArray())
+        buffer.write(chunk, 0, read)
+        if (buffer.size() > ceiling) return BoundedRead.TooLarge
+    }
+}
+
+private fun failedRead(
+    e: IOException,
+    deadline: Long,
+    nowNanos: () -> Long,
+): BoundedRead {
+    val interrupted = Thread.currentThread().isInterrupted || causes(e).any { it is InterruptedException }
+    if (interrupted) Thread.currentThread().interrupt()
+    return if (nowNanos() - deadline >= 0) BoundedRead.Deadline else BoundedRead.Failed(e, interrupted)
+}
+
+/** [e] and its causes, bounded so a cyclic chain cannot loop. */
+private fun causes(e: Throwable): Sequence<Throwable> = generateSequence(e) { it.cause }.take(MAX_CAUSES)
+
+/** The exemplar's read size (`AvatarImageFetcher`'s `READ_CHUNK`). */
+private const val READ_CHUNK = 8 * 1024
+private const val MAX_CAUSES = 16
+
+/**
+ * #792 §C — the structure rule of a lake answer: another deployment's data, checked before it is used. `rows` is an array
+ * of objects, each with a string `datasource`, an object `written` (a string `table`; `catalog` and `schema` a string,
+ * `null` or omitted) and a string `state`; the rows are EXACTLY the rows asked — none missing, none extra, no two with one
+ * identity (the datasource and the three written members compared exactly, `null` equal to omitted); a present non-null
+ * `resolved` is an object with a `namespace` of one or more strings and a string `table`; `available` HAS a `resolved`,
+ * `unresolved` and `not_checked` have none, `absent` either. A state word not listed here is admitted.
+ *
+ * The reason names a row by its index, never a value of it: the answer's names never reach a message or a log line.
+ */
+private object LakeTableStatesAnswerRule {
+    /** Why [data] breaks the rule for the [asked] rows, or null when it keeps it. */
+    @Suppress("ReturnCount") // a validator: each distinct breach returns its own reason
+    fun breach(
+        data: JsonNode?,
+        asked: List<PromotionWire.LakeTableStatesRow>,
+    ): String? {
+        val rows = data?.takeIf { it.isObject }?.get("rows")
+        if (rows == null || !rows.isArray) return "the lake answer's 'rows' is not an array"
+        val owed = HashMap<List<String?>, Int>()
+        asked.forEach { owed.merge(identity(it), 1, Int::plus) }
+        rows.forEachIndexed { index, row ->
+            rowBreach(row)?.let { return "the lake answer's row $index $it" }
+            val left = owed[identity(row)] ?: 0
+            if (left == 0) return "the lake answer's row $index is not a row that was asked, or answers one twice"
+            owed[identity(row)] = left - 1
+        }
+        return if (owed.values.any { it > 0 }) "the lake answer leaves a row that was asked unanswered" else null
+    }
+
+    @Suppress("ReturnCount", "CyclomaticComplexMethod") // one reason per member, in the rule's order
+    private fun rowBreach(row: JsonNode): String? {
+        if (!row.isObject) return "is not an object"
+        val written = row.get("written")
+        if (row.get("datasource")?.isTextual != true) return "has no string 'datasource'"
+        if (written == null || !written.isObject) return "has no object 'written'"
+        if (written.get("table")?.isTextual != true) return "has no string 'written.table'"
+        if (!optionalText(written.get("catalog")) || !optionalText(written.get("schema"))) {
+            return "has a 'written' catalog or schema that is not a string or null"
+        }
+        val state = row.get("state")
+        if (state?.isTextual != true) return "has no string 'state'"
+        val resolved = row.get("resolved")?.takeUnless { it.isNull }
+        if (resolved != null && !identityShape(resolved)) return "has a 'resolved' that is not a namespace and a table"
+        return when (state.asText()) {
+            PromotionWire.LakeTableStateWord.AVAILABLE -> {
+                if (resolved == null) "is available with no 'resolved'" else null
+            }
+
+            PromotionWire.LakeTableStateWord.UNRESOLVED, PromotionWire.LakeTableStateWord.NOT_CHECKED -> {
+                if (resolved != null) "is ${state.asText()} with a 'resolved'" else null
+            }
+
+            else -> {
+                null
+            }
+        }
+    }
+
+    private fun optionalText(node: JsonNode?): Boolean = node == null || node.isNull || node.isTextual
+
+    private fun identityShape(resolved: JsonNode): Boolean {
+        val namespace = resolved.get("namespace")
+        return resolved.isObject &&
+            namespace != null &&
+            namespace.isArray &&
+            !namespace.isEmpty &&
+            namespace.all { it.isTextual } &&
+            resolved.get("table")?.isTextual == true
+    }
+
+    private fun identity(row: PromotionWire.LakeTableStatesRow): List<String?> =
+        listOf(row.datasource, row.written.catalog, row.written.schema, row.written.table)
+
+    private fun identity(row: JsonNode): List<String?> {
+        val written = row.get("written")
+        return listOf(
+            row.get("datasource").asText(),
+            text(written.get("catalog")),
+            text(written.get("schema")),
+            written.get("table").asText(),
+        )
+    }
+
+    private fun text(node: JsonNode?): String? = node?.takeUnless { it.isNull }?.asText()
 }

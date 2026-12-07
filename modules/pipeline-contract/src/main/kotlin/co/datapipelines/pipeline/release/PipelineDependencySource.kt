@@ -12,8 +12,8 @@ import java.util.UUID
  * pipeline pins, its status, body hash and the entity's current pointer.
  *
  * Pins identify pipelines and templates by registry NAME (`entityId`) and exact version (`nodes[i].template`,
- * `nodes[i].pipeline`); a MISSING pin keeps the identity it spelled. A pipeline draft may propose a new name,
- * so the coordinator resolves the root by its registry name until the release flip adopts the draft's metadata.
+ * `nodes[i].pipeline`); a MISSING pin keeps the identity it spelled. A pipeline is never renamed (#1158): a release
+ * refuses a draft whose name is not the registry's, so the coordinator resolves the root by its registry name.
  *
  * Lives with the aggregate rather than in `web` because it reads nothing but this module's
  * repository; the template source needs `templates` and is assembled in `web`.
@@ -60,8 +60,11 @@ class PipelineDependencySource(
         fun pinsOf(
             workspaceId: UUID,
             pipeline: Pipeline,
+            progress: ReadProgress = ReadProgress.NONE,
         ): List<ReleasePin> =
             pipeline.nodes.withIndex().mapNotNull { (index, node) ->
+                // #523 r12: each node visited is one unit of the caller's progress (nothing by default).
+                progress.unit()
                 when (node.type) {
                     NodeType.CALCULATOR -> {
                         null

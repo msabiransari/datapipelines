@@ -409,4 +409,8 @@ class UiConfig {
      */
     @Bean
     fun releaseFlash(): ReleaseFlash = ReleaseFlash()
+
+    /** #523 (§F) — the promotion page's held result: the press holds it, the next GET of the same session takes it. */
+    @Bean
+    fun promotionRunFlash(): PromotionRunFlash = PromotionRunFlash()
 }

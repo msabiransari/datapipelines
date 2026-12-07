@@ -22,7 +22,7 @@ import java.util.UUID
  * A binding row records the workspace it was written in, and its key carries its own. Before #1111 the by-name bind
  * resolved the caller's key across every workspace they own, so a row could pair a key with ANOTHER workspace. Such a
  * row is preserved for an operator to inspect (docs/metadata-db.md §4.14, mismatched binding rows), but the
- * authorization reads — [findByPrefixes], [findMutationGrantsByKey] — and the promotion/tree read [findByWorkspace]
+ * authorization reads — [findByPrefixes], [findMutationGrantsByKey] — and the tree read [findByWorkspace]
  * exclude it IN SQL (`VALID_KEY_WORKSPACE`): it neither decides nor shadows a node, and the nearest legitimate
  * ancestor decides again.
  */
@@ -53,20 +53,30 @@ class EndpointKeyBindingRepository(
     ): List<EndpointKeyBinding> {
         if (prefixes.isEmpty()) return emptyList()
         return jdbc.query(
-            "$SELECT_COLUMNS WHERE b.path_prefix IN (:prefixes) AND b.workspace_id = :workspaceId AND b.method = 'GET' " +
-                "AND $VALID_KEY_WORKSPACE",
+            "$SELECT_COLUMNS WHERE b.path_prefix IN (:prefixes) AND $GET_ROWS_OF_WORKSPACE",
             mapOf("prefixes" to prefixes, "workspaceId" to workspaceId),
             MAPPER,
         )
     }
 
     /**
-     * Every binding of ONE workspace — what its tree screen and its promotion batch may see.
+     * Every GET binding of [workspaceId], at any node — [findByPrefixes]' statement without its prefix filter, built from
+     * the same fragments, so a reader of these rows can never see a row the serve path would not be handed.
+     *
+     * The key count of a route a promotion step created reads it (`EndpointKeyCount`): a pattern with a variable matches
+     * concrete paths below prefixes no single ancestor chain names, so the count needs every node of the workspace, and
+     * it needs the rows of dead keys too — the walk picks the node before anyone looks at a key.
+     */
+    fun findGetBindings(workspaceId: UUID): List<EndpointKeyBinding> =
+        jdbc.query("$SELECT_COLUMNS WHERE $GET_ROWS_OF_WORKSPACE", mapOf("workspaceId" to workspaceId), MAPPER)
+
+    /**
+     * Every binding of ONE workspace — what its tree screen may see. Promotion reads no binding (#1153).
      *
      * The same D11 rule as [findByPrefixes] (#199): the predicate is in the query, so a
      * neighbour's row bound at an equal node — legal, since only the exact `path_pattern` +
      * `method` is globally unique (V65) while path trees may overlap — never reaches a reader
-     * that would carry its key name into another workspace's batch.
+     * of another workspace.
      *
      * There is deliberately no unscoped read of this table any more: the `findAll()` this
      * replaced was filtered after the fetch by two readers and not at all by a third (#199),
@@ -118,8 +128,8 @@ class EndpointKeyBindingRepository(
      * Records one grant — a GET binding at a tree node, or a mutation grant naming its entity.
      *
      * Idempotent by `ON CONFLICT DO NOTHING` on the full grant key `(path_prefix, api_key_id,
-     * method)` (V65): recording the same grant twice is the same state, and a promotion batch
-     * that re-pushes an unchanged binding must not fail on it. The [EndpointKeyBinding] shape
+     * method)` (V65): recording the same grant twice is the same state, so an administrator who
+     * binds an existing grant again does not fail on it. The [EndpointKeyBinding] shape
      * rule — GET rows carry no entity, mutation rows must — is the caller's to satisfy; the
      * table's CHECK is the backstop.
      */
@@ -205,6 +215,9 @@ class EndpointKeyBindingRepository(
         /** The row's workspace is its key's own (#1111): a mismatched historical row decides nothing (class KDoc). */
         const val VALID_KEY_WORKSPACE =
             "EXISTS (SELECT 1 FROM api_keys k WHERE k.id = b.api_key_id AND k.workspace_id = b.workspace_id)"
+
+        /** The serve path's predicate: GET rows of one workspace whose key is its own ([findByPrefixes], [findGetBindings]). */
+        const val GET_ROWS_OF_WORKSPACE = "b.workspace_id = :workspaceId AND b.method = 'GET' AND $VALID_KEY_WORKSPACE"
 
         /** Create-or-upgrade in one statement; `xmax = 0` is PostgreSQL's "this row was inserted, not updated". */
         val UPGRADE_SQL =

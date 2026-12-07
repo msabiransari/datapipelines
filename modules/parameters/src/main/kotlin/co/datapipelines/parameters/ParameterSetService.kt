@@ -559,6 +559,90 @@ class ParameterSetService(
         return ParameterSetImported(detail, created = false, unchanged = false)
     }
 
+    // ---- #523 — the promotion STEP (promotion-tree-walk R7): the import ROUTE above is unchanged ----------------
+
+    /**
+     * #523 (R7.2) — the hash of a step entry's [body] as this deployment computes it; a declared hash that differs is the
+     * import's own `hash_mismatch`.
+     */
+    fun stepHash(
+        body: ParameterSetBody,
+        declared: String?,
+    ): String {
+        val actual = repository.computeBodyHash(body)
+        if (declared == null) throw hashRefused("body_hash_missing", null, null)
+        if (declared != actual) throw hashRefused("hash_mismatch", declared, actual)
+        return actual
+    }
+
+    /**
+     * #523 (R7.2, R7.4 (i)) — a set keeps ONE name: the stored name when [id] is stored (another one is the family's
+     * `renamed`), and for a set this deployment does not store, a name no other set holds (the family's native
+     * `duplicate_name`). [names] are the names the step's entries of [id] bear, in the step's order: one name per object
+     * of the step, so a second name is `renamed` too.
+     */
+    fun checkStepName(
+        workspaceId: UUID,
+        id: UUID,
+        names: List<String>,
+    ) {
+        val name = names.first()
+        names.firstOrNull { it != name }?.let { throw renamed(name, it) }
+        val existing = repository.findRecord(workspaceId, id)
+        if (existing != null) {
+            if (existing.name != name) throw renamed(existing.name, name)
+            return
+        }
+        if (repository.findRecordByName(workspaceId, name) != null) throw duplicateName(name)
+    }
+
+    /** #523 (R7.4) — a set the step will create: its row with the exported id, no pointer and no version yet. */
+    fun prepareStepRow(
+        workspaceId: UUID,
+        export: ParameterSetExport,
+        actor: UUID,
+    ) = repository.createStepObject(workspaceId, export.id, export.name, export.body, actor)
+
+    /**
+     * #523 (R7.4 (iii)) — an ABSENT set release whose §4 validation already ran outside the transaction (#302, C36),
+     * landed in the CALLER's transaction: the metadata-only pin recheck under the guard, then ONE version row at its exact
+     * number. No pointer here (O13).
+     */
+    fun landStepValidated(
+        workspaceId: UUID,
+        export: ParameterSetExport,
+        actor: UUID,
+    ) {
+        val version = checkNotNull(export.version) { "a step entry carries its version (§A row 9)" }
+        validator.validatePinMetadata(workspaceId, export.body).throwIfInvalid()
+        val detail =
+            repository.insertStepVersion(workspaceId, export.id, export.body, version, export.releasedAt, actor)
+                ?: throw stepConflict(workspaceId, export.id, version)
+        observeReleased(workspaceId, export.id, detail.version)
+    }
+
+    /** #523 — the import's own `version_taken` conflict for [id] at [version]. */
+    fun stepConflict(
+        workspaceId: UUID,
+        id: UUID,
+        version: Int,
+    ): DatapipelinesException {
+        val occupant = repository.findVersionDetail(workspaceId, id, version)
+        return DatapipelinesException(
+            ParameterErrorCodes.VERSION_CONFLICT,
+            "Version $version is already taken here by different content or a ${occupant?.status?.name ?: "concurrent"} row; " +
+                "it is never overwritten.",
+            ParameterSetRepository.conflictDetails(occupant) + mapOf("reason" to "version_taken", "version" to version),
+        )
+    }
+
+    /** #523 (O13) — the step's pointer: [version] served, when the set has none. */
+    fun setStepPointer(
+        workspaceId: UUID,
+        id: UUID,
+        version: Int,
+    ): Boolean = repository.setStepPointer(workspaceId, id, version)
+
     /** #778 — [observer] told that version [version] of set [id] is RELEASED here, inside the caller's transaction. */
     private fun observeReleased(
         workspaceId: UUID,

@@ -1,0 +1,112 @@
+{
+  "source_env": "dev",
+  "key_fingerprint": "sha256:e4db8a635397",
+  "workspace": "default",
+  "run_id": "7d3e9c41-2a5b-4f86-8c0d-5e6f7a8b9c0d",
+  "templates": [],
+  "parameter_sets": [],
+  "pipelines": [
+    {
+      "name": "test/capture523_pipe",
+      "nodes": [
+        {
+          "id": "read",
+          "type": "DQL",
+          "output": {
+            "target": "caller"
+          },
+          "source": "promo_e2e_ds",
+          "template": {
+            "id": "test/capture523_tpl.sql",
+            "key": "test/capture523_tpl.sql@1",
+            "version": 1
+          },
+          "depends_on": [],
+          "description": "promotion e2e read"
+        }
+      ],
+      "settings": {
+        "tempdb": {
+          "config": {},
+          "engine": "H2"
+        }
+      },
+      "parameters": {},
+      "description": "523 capture",
+      "display_name": "test/capture523_pipe",
+      "schema_version": 1,
+      "id": "f5bde92d-87fb-4437-9598-cfadf6d2e6d0",
+      "version": 1,
+      "body_hash": "a7b00a1bff60dc6e6ac5754d769bfbc5b4f07424ae6ea277913c75fb9ccd5e0b",
+      "released_at": "2026-12-02T03:30:31.107313Z",
+      "caller_output": [
+        {
+          "name": "N",
+          "type": "INTEGER"
+        }
+      ],
+      "pins": [
+        {
+          "family": "template",
+          "key": "test/capture523_tpl.sql",
+          "version": 1,
+          "id": "test/capture523_tpl.sql",
+          "body_hash": "4748c10aabec2f1909e05b8fe1a8e40fc5d7f3f3769a2043c922b6cc9406e3df"
+        }
+      ]
+    },
+    {
+      "name": "test/capture523_pipe",
+      "nodes": [
+        {
+          "id": "read",
+          "type": "DQL",
+          "output": {
+            "target": "caller"
+          },
+          "source": "promo_e2e_ds",
+          "template": {
+            "id": "test/capture523_tpl.sql",
+            "key": "test/capture523_tpl.sql@1",
+            "version": 1
+          },
+          "depends_on": [],
+          "description": "promotion e2e read"
+        }
+      ],
+      "settings": {
+        "tempdb": {
+          "config": {},
+          "engine": "H2"
+        }
+      },
+      "parameters": {},
+      "description": "523 capture, revised",
+      "display_name": "test/capture523_pipe",
+      "schema_version": 1,
+      "id": "f5bde92d-87fb-4437-9598-cfadf6d2e6d0",
+      "version": 2,
+      "body_hash": "7145346b5c3cd1ab5a57619662fd46080d97deba261558e5f08f9abafffb0ce1",
+      "released_at": "2026-12-02T03:30:31.585020Z",
+      "caller_output": [
+        {
+          "name": "N",
+          "type": "INTEGER"
+        }
+      ],
+      "pins": [
+        {
+          "family": "template",
+          "key": "test/capture523_tpl.sql",
+          "version": 1,
+          "id": "test/capture523_tpl.sql",
+          "body_hash": "4748c10aabec2f1909e05b8fe1a8e40fc5d7f3f3769a2043c922b6cc9406e3df"
+        }
+      ]
+    }
+  ],
+  "endpoints": [],
+  "visualizations": [],
+  "dashboards": [],
+  "lake_references": []
+}

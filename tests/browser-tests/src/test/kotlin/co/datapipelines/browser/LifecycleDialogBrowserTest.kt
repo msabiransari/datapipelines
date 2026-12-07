@@ -91,9 +91,9 @@ class LifecycleDialogBrowserTest : BrowserSuite() {
      */
     private fun openDraftOverRelease(
         id: String,
+        name: String,
         note: String = "102 golden path (draft)",
     ) {
-        val name = "test/" + id
         val (gs, gbody) = send("GET", "/api/v1/pipelines/$id")
         gs shouldBe 200
         val hash = Regex("\"body_hash\"\\s*:\\s*\"([0-9a-f]+)\"").find(gbody!!)!!.groupValues[1]
@@ -233,7 +233,8 @@ class LifecycleDialogBrowserTest : BrowserSuite() {
         startTrace()
         ready()
         page.navigate("$baseUrl/dashboard")
-        val probeId = createDraftPipeline("test/lifecycle_probe")
+        val probeName = "test/lifecycle_probe"
+        val probeId = createDraftPipeline(probeName)
 
         page.setViewportSize(1280, 900)
         openWorkspace(probeId)
@@ -253,7 +254,7 @@ class LifecycleDialogBrowserTest : BrowserSuite() {
 
         // 2 — A draft over the release (§5.1 copy-on-write), then Discard the CURRENT release from
         //      the Versions tab: the §3.5.2 fallback catches the draft (the service's outcome).
-        openDraftOverRelease(probeId)
+        openDraftOverRelease(probeId, probeName)
         openWorkspace(probeId, "versions")
         sidebarBadgeOf("test/lifecycle_probe") shouldBe "v2"
         rowMenu("v1").locator("button", Locator.LocatorOptions().setHasText("Discard v1")).click()
@@ -330,7 +331,8 @@ class LifecycleDialogBrowserTest : BrowserSuite() {
         startTrace()
         ready()
         page.navigate("$baseUrl/dashboard")
-        val probeId = createDraftPipeline("test/stale_release_probe")
+        val probeName = "test/stale_release_probe"
+        val probeId = createDraftPipeline(probeName)
 
         page.setViewportSize(1280, 900)
         openWorkspace(probeId)
@@ -341,7 +343,7 @@ class LifecycleDialogBrowserTest : BrowserSuite() {
         dialogHash shouldBe bodyHashOf(probeId)
 
         // The draft changes under the open dialog.
-        openDraftOverRelease(probeId, note = "changed after the release dialog opened")
+        openDraftOverRelease(probeId, probeName, note = "changed after the release dialog opened")
         val currentHash = bodyHashOf(probeId)
         (currentHash == dialogHash) shouldBe false
 
@@ -506,13 +508,14 @@ class LifecycleDialogBrowserTest : BrowserSuite() {
         startTrace()
         ready()
         page.navigate("$baseUrl/dashboard")
-        val probeId = createDraftPipeline("test/lifecycle_probe")
+        val probeName = "test/lifecycle_probe"
+        val probeId = createDraftPipeline(probeName)
         releaseViaRest(probeId)
-        openDraftOverRelease(probeId)
+        openDraftOverRelease(probeId, probeName)
         // #350: a SECOND release and a third draft, so the workspace's Versions tab offers every
         // pipeline dialog at once — v1 released (Discard, Switch to), v2 current, v3 draft (Purge).
         releaseViaRest(probeId)
-        openDraftOverRelease(probeId, note = "350 third draft")
+        openDraftOverRelease(probeId, probeName, note = "350 third draft")
         createDraftTemplate("test/lifecycle_probe_twin.sql")
 
         listOf("light", "dark").forEach { mode ->

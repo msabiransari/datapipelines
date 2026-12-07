@@ -108,10 +108,13 @@ class PipelineWorkspaceVersionBrowserTest : BrowserSuite() {
 
     private fun hashOf(text: String): String = Regex(""""body_hash"\s*:\s*"([^"]+)"""").find(text)!!.groupValues[1]
 
-    private fun calcBody(nodeId: String): String =
+    private fun calcBody(
+        nodeId: String,
+        name: String = "p348/ver_pipes",
+    ): String =
         // The name grammar (contract §3.2) wants TWO-to-ten path segments: a folder is not
         // optional. The workspace is per-test, so one fixed legal name cannot collide.
-        """{"name":"p348/ver_pipes","display_name":"Version Pipes","nodes":[{"id":"$nodeId","type":"CALCULATOR",""" +
+        """{"name":"$name","display_name":"Version Pipes","nodes":[{"id":"$nodeId","type":"CALCULATOR",""" +
             """"kind":"fiscal_quarter","context_key":"run_q_$nodeId",""" +
             """"inputs":{"date":"${'$'}current_date","fiscal_start":"${'$'}org_fiscal_start_date"}}]}"""
 
@@ -166,7 +169,7 @@ class PipelineWorkspaceVersionBrowserTest : BrowserSuite() {
         templateId: String,
         templateVersion: Int,
     ): String =
-        """{"name":"p348/sql_pipes","display_name":"SQL Pipes",""" +
+        """{"name":"$SQL_PIPELINE_NAME","display_name":"SQL Pipes",""" +
             """"nodes":[{"id":"$nodeId","type":"DQL",""" +
             """"source":"tempdb","template":{"id":"$templateId","version":$templateVersion},"depends_on":[]}]}"""
 
@@ -192,7 +195,7 @@ class PipelineWorkspaceVersionBrowserTest : BrowserSuite() {
         val v2Hash = hashOf(must("PUT", "/api/v1/pipelines/$id", sqlBody("sql_v2", templateId, 2), ifMatch = v1Hash))
         must("POST", "/api/v1/pipelines/$id/release", null, ifMatch = v2Hash)
 
-        must("PUT", "/api/v1/pipelines/$id", calcBody("n_v3"), ifMatch = v2Hash)
+        must("PUT", "/api/v1/pipelines/$id", calcBody("n_v3", name = SQL_PIPELINE_NAME), ifMatch = v2Hash)
         must("POST", "/api/v1/pipelines/$id/current", """{"version": 1}""")
         return id
     }
@@ -452,6 +455,7 @@ class PipelineWorkspaceVersionBrowserTest : BrowserSuite() {
     }
 
     private companion object {
+        const val SQL_PIPELINE_NAME = "p348/sql_pipes"
         const val EXECUTE_PATTERN = "**/api/v1/pipelines/*/execute"
 
         /** The execute POST's pinned version, read off the captured wire body. */

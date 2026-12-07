@@ -442,43 +442,87 @@ class DatasourceRepository(
      * statement whatever the number of names, the list bound as one array parameter (`= ANY(:names)`), the same
      * visibility predicate as [findAllVisible]. A name that is absent, soft-deleted or not granted is simply not
      * returned — the caller cannot tell the three apart, by design (§12: hidden and missing are one outcome).
+     *
+     * #523 r16 (D68): the promotion planner's walk counts the preparation of the names — [name] is told each name before
+     * it is placed in the bound array — and reads its clock with [check] after the array is built and immediately before
+     * the statement, so an expired walk issues none. Null (every other caller) binds the names exactly as before.
      */
     fun findVisibleGraphFacts(
         names: Collection<String>,
         workspaceId: UUID,
+        name: (() -> Unit)? = null,
+        check: (() -> Unit)? = null,
+        row: () -> Unit = {},
     ): List<DatasourceGraphFacts> =
         if (names.isEmpty()) {
             emptyList()
         } else {
+            val bound = textArray(names, name)
+            check?.invoke()
             jdbc.query(
                 "$GRAPH_FACTS_SELECT WHERE d.is_deleted = FALSE AND d.name = ANY(:names) AND $GRANTED_PREDICATE",
-                MapSqlParameterSource().addValue("names", textArray(names)).addValue("workspaceId", workspaceId),
-                graphFactsMapper(),
+                MapSqlParameterSource().addValue("names", bound).addValue("workspaceId", workspaceId),
+                graphFactsMapper(row),
             )
         }
 
     /**
      * #874 G3 — [findVisibleGraphFacts] without the grant predicate: the live datasources among [names], for the
      * super-admin inventory authority (§12 "Super admin: Native READ"), asked only for the requested names — never
-     * [findAll]'s whole inventory. ONE statement, the names bound as one array parameter.
+     * [findAll]'s whole inventory. ONE statement, the names bound as one array parameter. #523 r16: [name] and [check] as
+     * [findVisibleGraphFacts] reads them.
      */
-    fun findLiveGraphFacts(names: Collection<String>): List<DatasourceGraphFacts> =
+    fun findLiveGraphFacts(
+        names: Collection<String>,
+        name: (() -> Unit)? = null,
+        check: (() -> Unit)? = null,
+        row: () -> Unit = {},
+    ): List<DatasourceGraphFacts> =
         if (names.isEmpty()) {
             emptyList()
         } else {
+            val bound = textArray(names, name)
+            check?.invoke()
             jdbc.query(
                 "$GRAPH_FACTS_SELECT WHERE d.is_deleted = FALSE AND d.name = ANY(:names)",
-                MapSqlParameterSource().addValue("names", textArray(names)),
-                graphFactsMapper(),
+                MapSqlParameterSource().addValue("names", bound),
+                graphFactsMapper(row),
             )
         }
 
-    @Suppress("SpreadOperator") // SqlArrayValue takes a vararg; the copy is one bounded batch (ScheduleRepository precedent)
-    private fun textArray(values: Collection<String>): SqlArrayValue = SqlArrayValue("text", *values.toTypedArray())
+    /**
+     * The names as one `text[]` parameter. With no [name] callback: `toTypedArray`, as before. With one (#523 r16 D68):
+     * the array is filled in one pass that tells [name] each element before it is placed. Either way the vararg spread
+     * then copies the filled array once (`SqlArrayValue` takes a vararg; the copy is one bounded batch of at most
+     * `max-resolve-batch-size` names, ScheduleRepository precedent) — a D50.3 step between the pass's last unit and the
+     * caller's [findVisibleGraphFacts] `check`.
+     */
+    @Suppress("SpreadOperator")
+    private fun textArray(
+        values: Collection<String>,
+        name: (() -> Unit)? = null,
+    ): SqlArrayValue {
+        val filled =
+            if (name == null) {
+                values.toTypedArray()
+            } else {
+                val each = values.iterator()
+                Array(values.size) {
+                    name()
+                    each.next()
+                }
+            }
+        return SqlArrayValue("text", *filled)
+    }
 
-    /** The ONE construction site of [DatasourceGraphFacts]: its identity facts come from the stored row only. */
-    private fun graphFactsMapper(): RowMapper<DatasourceGraphFacts> =
+    /**
+     * The ONE construction site of [DatasourceGraphFacts]: its identity facts come from the stored row only. #523 r12:
+     * [row] is told each row before it is mapped (the promotion planner's walk counts it as one unit of its work); the
+     * graph reads' callers pass nothing.
+     */
+    private fun graphFactsMapper(row: () -> Unit): RowMapper<DatasourceGraphFacts> =
         RowMapper { rs: ResultSet, _: Int ->
+            row()
             DatasourceGraphFacts(
                 name = rs.getString("name"),
                 displayName = rs.getString("display_name"),

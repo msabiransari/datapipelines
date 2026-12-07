@@ -6,6 +6,7 @@ import co.datapipelines.auth.Permission
 import co.datapipelines.auth.RequiredScope
 import co.datapipelines.auth.WorkspaceSessionRequiredException
 import co.datapipelines.typesystem.DatapipelinesException
+import co.datapipelines.web.pipelines.PromotionRun
 import co.datapipelines.web.pipelines.PromotionService
 import co.datapipelines.web.pipelines.PromotionTargetClient
 import jakarta.servlet.http.HttpServletRequest
@@ -40,6 +41,8 @@ class PromotionUiController(
     private val promotionService: PromotionService,
     private val client: PromotionTargetClient,
     private val themeResolver: ThemeResolver,
+    /** #523 (§F) — the held result of a press, read once by the next GET of this session. */
+    private val runFlash: PromotionRunFlash,
 ) : ShellPage {
     private val log = LoggerFactory.getLogger(PromotionUiController::class.java)
 
@@ -54,6 +57,9 @@ class PromotionUiController(
      *   rather than a generic error page, because the operator's next step depends on WHICH
      *   refusal it was.
      *
+     * #523 (§F): the taken [result] supplies the result block and toast. Only `nothing_selected` and `session_required`
+     * render from the query string alone. This screen sets `pageOwnsFlash` to suppress the layout's query flashes.
+     *
      * `PROMOTION_READ` (owner rule 13, 2026-09-20): author, promoter and admins read the page —
      * the author who released sees what is promotable; the promote verb below stays
      * `PROMOTE_VERSION` and renders by `canPromote`. A viewer has no business here and is
@@ -64,17 +70,26 @@ class PromotionUiController(
     fun screen(
         model: Model,
         request: HttpServletRequest,
+        @RequestParam(name = "result", required = false) result: String?,
     ): String {
         val principal = requirePrincipal()
+        model.addAttribute("pageOwnsFlash", true)
         model.addAttribute("activeTheme", themeResolver.resolve(request))
         RoleModel.stamp(model, principal)
         model.addAttribute("hasTarget", client.hasTarget)
         model.addAttribute("targetBaseUrl", client.targetBaseUrl)
+        val workspace = principal.workspace
+        val session = request.getSession(false)
+        if (result != null && workspace != null && session != null) {
+            runFlash.take(session, result, principal.userId, workspace.id)?.let { taken ->
+                model.addAttribute("result", PromotionResultView.of(taken.content))
+            }
+        }
         if (!client.hasTarget) return VIEW
 
-        val workspace = principal.requireWorkspace()
+        val active = principal.requireWorkspace()
         try {
-            val plan = promotionService.plan(workspace.id, workspace.name)
+            val plan = promotionService.plan(active.id, active.name)
             model.addAttribute("plan", plan)
         } catch (e: DatapipelinesException) {
             // The target's own refusal, or a transport failure. Both are states of the
@@ -87,47 +102,81 @@ class PromotionUiController(
     }
 
     /**
-     * The Promote action. [names] is the pipeline selection, [parameterSetNames] the parameter-set
-     * selection and [visualizationNames]/[dashboardNames] the two transfer families' selections the
-     * human ticked (#313, #10 L1c — D61's order: templates → sets → pipelines → visualizations →
-     * dashboards; a dashboard brings its pinned visualizations with it). Every one of them is
-     * re-guarded server-side (§10.3, the sender's six-argument `promote`) and the dependency closure
-     * is recomputed from scratch.
+     * The Promote action (#523 §F, in THIS order): the session principal (an API key gets today's
+     * `session_required` answer, holds nothing and never reaches the service); nothing ticked → `nothing_selected`; the
+     * service's press with the six selections — [templateNames] the fifth, [endpointKeys] (route keys, level 2) the
+     * sixth — and the caller's authority from the
+     * SESSION principal only (`userId`, `isLensed`; no request member feeds either).
      *
-     * Outcomes bounce back to the screen as `?ok=` / `?error=` flashes — the layout's toast
-     * contract (ui-screens §5.1) — so a refusal lands on the listing the operator can act on
-     * rather than on a generic error page.
+     * The outcome is HELD ([PromotionRunFlash]) and the redirect carries its token: a refusal before the first push →
+     * `?error=<last segment>&result=`, a run → `?ok=promoted`, `?ok=paused` or `?error=stopped` with `&result=`. Today's
+     * count and #791's warning parameters left the URL: their values are in the held tree.
      */
     @PostMapping("/promotion/promote")
     @RequiredScope(Permission.PROMOTION_PROMOTE)
+    @Suppress("LongParameterList") // the form's six selections and the session
     fun promote(
+        request: HttpServletRequest,
         @RequestParam(name = "name", required = false) names: List<String>?,
         @RequestParam(name = "parameter_set", required = false) parameterSetNames: List<String>?,
         @RequestParam(name = "visualization", required = false) visualizationNames: List<String>?,
         @RequestParam(name = "dashboard", required = false) dashboardNames: List<String>?,
+        @RequestParam(name = "template", required = false) templateNames: List<String>?,
+        @RequestParam(name = "endpoint", required = false) endpointKeys: List<String>?,
     ): String {
-        val selected = names.selection()
-        val selectedSets = parameterSetNames.selection()
-        val selectedVisualizations = visualizationNames.selection()
-        val selectedDashboards = dashboardNames.selection()
-        if (listOf(selected, selectedSets, selectedVisualizations, selectedDashboards).all { it.isEmpty() }) {
+        val principal =
+            try {
+                requireSessionPrincipal()
+            } catch (e: DatapipelinesException) {
+                log.info("event=ui.promotion.refused code={}", e.code)
+                return "redirect:/promotion?error=${PromotionResultView.keyOf(e.code)}"
+            }
+        val templates = templateNames.selection()
+        val sets = parameterSetNames.selection()
+        val pipelines = names.selection()
+        val visualizations = visualizationNames.selection()
+        val dashboards = dashboardNames.selection()
+        val endpoints = endpointKeys.selection()
+        if (listOf(templates, sets, pipelines, visualizations, dashboards, endpoints).all { it.isEmpty() }) {
             return "redirect:/promotion?error=nothing_selected"
         }
-        return try {
-            val principal = requireSessionPrincipal()
-            val workspace = principal.requireWorkspace()
-            val applied =
-                promotionService.promote(workspace.id, workspace.name, selected, selectedSets, selectedVisualizations, selectedDashboards)
-            "redirect:/promotion?ok=promoted&pipelines=${applied.pipelines}&templates=${applied.templates}" +
-                "&parameter_sets=${applied.parameterSets}&visualizations=${applied.visualizations}&dashboards=${applied.dashboards}"
-        } catch (e: DatapipelinesException) {
-            // The code's LAST segment is the flash key the template renders — the same idiom
-            // the workspaces screen uses. The full code and message are already logged and,
-            // for a target refusal, were logged by the client with the target named.
-            log.info("event=ui.promotion.refused code={}", e.code)
-            "redirect:/promotion?error=${e.code.substringAfterLast('.')}"
-        }
+        val workspace = principal.requireWorkspace()
+        val content =
+            try {
+                val run =
+                    promotionService.promote(
+                        workspaceId = workspace.id,
+                        workspaceName = workspace.name,
+                        actor = principal.userId,
+                        lensed = principal.isLensed,
+                        templates = templates,
+                        parameterSets = sets,
+                        pipelines = pipelines,
+                        visualizations = visualizations,
+                        dashboards = dashboards,
+                        endpoints = endpoints,
+                    )
+                PromotionRunFlash.Content.Run(run.asTree())
+            } catch (e: DatapipelinesException) {
+                // A refusal before the first push. The full code and message are already logged where they were
+                // raised; a target refusal was logged by the client with the target named.
+                log.info("event=ui.promotion.refused code={}", e.code)
+                PromotionRunFlash.Content.Refusal(e.code, e.message ?: e.code, e.details)
+            }
+        val token = runFlash.hold(request.getSession(true), principal.userId, workspace.id, content)
+        return "redirect:/promotion?" +
+            when (content) {
+                is PromotionRunFlash.Content.Refusal -> "error=${PromotionResultView.keyOf(content.code)}"
+                is PromotionRunFlash.Content.Run -> outcomeQuery(content.state)
+            } + "&result=" + token
     }
+
+    private fun outcomeQuery(state: String): String =
+        when (state) {
+            PromotionRun.STATE_COMPLETED -> "ok=promoted"
+            PromotionRun.STATE_PAUSED -> "ok=paused"
+            else -> "error=stopped"
+        }
 
     /** The form's selection: trimmed, empty entries dropped, null-safe to an empty list (the 313 mould). */
     private fun List<String>?.selection(): List<String> = orEmpty().map { it.trim() }.filter { it.isNotEmpty() }

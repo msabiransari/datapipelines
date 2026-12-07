@@ -43,11 +43,14 @@ import java.time.Clock
  *    the walk RESOLVED for their `parameter_names` constraints;
  * 5. a root that did not resolve, or (lensed) a captured root the family's native lensed read no longer admits, is the
  *    native not-found — byte-identical for absent and hidden (§12, no oracle);
- * 6. the projection (writing the stage's `unmet_names` marks), and the payload held to `max-wire-bytes` (record §11.1's
- *    payload-budget limit): over it, the tree reduced to the largest prefix of its nodes that fits, a `200` with
- *    `complete: false`, `acyclic: null` and G1's `wire_bytes` LIMIT; only a tree whose roots alone with that LIMIT are
- *    still over is `dependencies.response.too_large`, with no partial tree. The reduction drops an edge with its
- *    constraint, `unmet_names` included; it never adds one.
+ * 6. #888: for an admitted, walked tree whose root resolved — AFTER the metadata transaction has returned — the target
+ *    marks are asked of [targetMarks] ONCE (a principal without `promotion.read` is answered with none, and no target is
+ *    asked); no refused, hidden, absent or failed read asks them;
+ * 7. the projection (writing the stage's `unmet_names` marks and the target marks), and the payload held to
+ *    `max-wire-bytes` (record §11.1's payload-budget limit), the marks included: over it, the tree reduced to the largest
+ *    prefix of its nodes that fits, a `200` with `complete: false`, `acyclic: null` and G1's `wire_bytes` LIMIT; only a
+ *    tree whose roots alone with that LIMIT are still over is `dependencies.response.too_large`, with no partial tree.
+ *    The reduction drops an edge with its constraint, `unmet_names` included; it never adds one.
  *
  * A deadline that expires, or any provider read that fails (a `DataAccessException`, or the metadata transaction
  * itself failing — `TransactionException`), is `dependencies.metadata.unavailable` — no partial tree. Anything else is a
@@ -60,6 +63,8 @@ class DependencyTreeService(
     private val transactions: TransactionOperations,
     private val readIsolation: ReadIsolation,
     private val lens: PromoterLens,
+    /** #888 — the target marks of an admitted tree (`PromotionTargetMarks` in production). */
+    private val targetMarks: TargetMarkSource,
     private val mapper: ObjectMapper,
     private val clock: Clock = Clock.systemUTC(),
 ) {
@@ -95,7 +100,8 @@ class DependencyTreeService(
             root != null && root.resolution == Resolution.RESOLVED &&
                 (lensed == null || lensed.check.admitsResolved(principal, lensed.view, request, root))
         if (walked == null || !visible) throw notFound(row)
-        return bounded(DependencyTreeProjection.project(walked.graph, walked.unmet))
+        val marks = targetMarks.marksFor(principal)
+        return bounded(DependencyTreeProjection.project(walked.graph, walked.unmet, marks))
     }
 
     /** The defensive session check (`TreeController`'s): the interceptor already refused every key kind. */

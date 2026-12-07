@@ -131,6 +131,140 @@ class PipelineImportService(
         }
     }
 
+    /**
+     * #523 (promotion-tree-walk R7.2) — one STEP entry of the pipeline family, read once, outside any transaction: the id,
+     * the exact version and its preserved members, the body the family's own deserializer reads, its canonical form and
+     * the hash recomputed by this deployment (a declared hash that differs is the import's own `hash_mismatch`). The
+     * receiver has removed `pins` by name and checked `id` and `version` (§A rows 8 and 9).
+     */
+    @Suppress("ThrowsCount") // a bad id, a missing hash and a mismatched hash are the import's own three refusals
+    fun readStepEntry(entry: ObjectNode): StepRelease {
+        val tree = entry.deepCopy()
+        val id =
+            tree.remove("id")?.takeIf { it.isTextual }?.let { runCatching { UUID.fromString(it.asText()) }.getOrNull() }
+                ?: throw ApiException(
+                    PipelineErrorCodes.Execution.INVALID_PARAMETER_TYPE,
+                    "The step entry's 'id' is not a UUID.",
+                    mapOf("id" to (entry.get("id")?.asText() ?: "").take(MAX_ECHOED_ID_CHARS)),
+                )
+        val preserved = checkNotNull(preservedVersion(tree)) { "a step entry carries its version (§A row 9)" }
+        SERVER_FIELDS.forEach(tree::remove)
+        val pipeline = deserializer.readOrThrow(MAPPER.writeValueAsString(tree))
+        val canonical = serializer.write(pipeline)
+        val declared =
+            preserved.bodyHash
+                ?: throw ApiException(
+                    PipelineErrorCodes.Import.HASH_MISMATCH,
+                    "An import payload carrying 'version' must also carry its 'body_hash'.",
+                    mapOf("reason" to "body_hash_missing", "pipeline_version" to preserved.version),
+                )
+        val recomputed = pipelines.computeBodyHash(canonical)
+        if (recomputed != declared) {
+            throw ApiException(
+                PipelineErrorCodes.Import.HASH_MISMATCH,
+                "The import payload's declared body_hash does not match its body.",
+                mapOf(
+                    "declared_body_hash" to declared.take(MAX_ECHOED_ID_CHARS),
+                    "recomputed_body_hash" to recomputed.take(MAX_ECHOED_ID_CHARS),
+                    "pipeline_version" to preserved.version,
+                ),
+            )
+        }
+        return StepRelease(id, preserved.version, recomputed, pipeline, canonical, preserved.releasedAt, preserved.callerOutputJson)
+    }
+
+    /**
+     * #523 — one release of a step, as [readStepEntry] read it. [pipeline] is the body the family's validator judges;
+     * [canonical] the stored form; [bodyHash] the hash this deployment recomputed (equal to the declared one).
+     */
+    data class StepRelease(
+        val id: UUID,
+        val version: Int,
+        val bodyHash: String,
+        val pipeline: Pipeline,
+        val canonical: String,
+        val releasedAt: Instant?,
+        val callerOutputJson: String?,
+    )
+
+    /**
+     * #523 (R7.4 (iii)) — an ABSENT release of a step, landed in the CALLER's transaction (the step's one transaction,
+     * under the writer guard it took): the family's own import validation — the org keys, the validator over the rows
+     * this transaction has written — then ONE version row at its exact number. No pointer and no name are written here:
+     * the registry row exists already (created or renamed at (ii-a)), and the pointer is the step's last write (O13).
+     * A number taken between the classification and the insert is the import's own version conflict.
+     */
+    fun landStepRelease(
+        workspaceId: UUID,
+        release: StepRelease,
+        actorId: UUID,
+    ) {
+        refuseMissingContextKeys(release.pipeline, workspaceId)
+        importValidation(release.pipeline.name, validator.validate(release.pipeline, workspaceId)).orThrow()
+        val preserved = Preserved(release.version, release.bodyHash, release.releasedAt, release.callerOutputJson)
+        val inserted =
+            try {
+                pipelines.insertStepVersion(
+                    workspaceId,
+                    release.id,
+                    release.version,
+                    release.canonical,
+                    release.bodyHash,
+                    release.releasedAt,
+                    actorId,
+                    release.callerOutputJson,
+                )
+            } catch (e: DuplicateKeyException) {
+                throw versionConflict(pipelines.findVersionDetail(workspaceId, release.id, release.version), preserved, e)
+            } ?: throw versionConflict(pipelines.findVersionDetail(workspaceId, release.id, release.version), preserved, null)
+        check(
+            pipelines.recordManagedLakeWrites(
+                workspaceId,
+                release.id,
+                inserted.version,
+                release.canonical,
+                validator.writesManagedLake(release.pipeline, workspaceId),
+            ) == 1,
+        )
+        observer.released(ReleasedVersion(workspaceId, ReleaseFamily.PIPELINE, release.id, inserted.version))
+    }
+
+    /**
+     * #523 (R7.4 (ii-a)) — the registry row of a pipeline the step will give a pointer, written BEFORE any entry of the
+     * step is validated, under the name of [highest] (the release the pointer will name): created when [stored] is
+     * false, renamed while it has no pointer otherwise. A name another pipeline holds is
+     * `pipeline.validation.duplicate_name`, never a version conflict; an id held elsewhere is the import's `id` answer.
+     * True when the row was created.
+     */
+    fun prepareStepRow(
+        workspaceId: UUID,
+        highest: StepRelease,
+        stored: Boolean,
+        actorId: UUID,
+    ): Boolean {
+        if (stored) {
+            pipelines.renameStepPipeline(workspaceId, highest.id, highest.pipeline.name)
+            return false
+        }
+        try {
+            pipelines.createStepPipeline(workspaceId, NewPipeline.from(highest.pipeline, ownerId = actorId, id = highest.id))
+        } catch (e: DuplicateKeyException) {
+            throw idAlreadyTaken(highest.id, e)
+        }
+        return true
+    }
+
+    /** #523 — the import's own version-conflict answer for [release] against what is stored at its number. */
+    fun stepConflict(
+        workspaceId: UUID,
+        release: StepRelease,
+    ): ApiException =
+        versionConflict(
+            pipelines.findVersionDetail(workspaceId, release.id, release.version),
+            Preserved(release.version, release.bodyHash, release.releasedAt, release.callerOutputJson),
+            null,
+        )
+
     private fun validateAndLand(
         workspaceId: UUID,
         requestedId: UUID?,

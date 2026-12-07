@@ -6,6 +6,11 @@ import co.datapipelines.pipeline.inverse.InverseScope
 import co.datapipelines.pipeline.inverse.InverseSql
 import co.datapipelines.pipeline.inverse.PipelinePinRows
 import co.datapipelines.pipeline.release.RaceSavepoint
+import co.datapipelines.pipeline.release.ReadProgress
+import co.datapipelines.pipeline.release.StoredReleaseRow
+import co.datapipelines.pipeline.release.StoredReleaseSql
+import co.datapipelines.pipeline.release.StoredReleaseVersion
+import co.datapipelines.pipeline.release.countedKeyArrays
 import co.datapipelines.typesystem.DatapipelinesException
 import org.springframework.dao.DuplicateKeyException
 import org.springframework.jdbc.core.RowMapper
@@ -498,6 +503,7 @@ class PipelineRepository(
     fun findVersionNodesByName(
         workspaceId: UUID,
         keys: Collection<Pair<String, Int>>,
+        progress: ReadProgress = ReadProgress.NONE,
     ): List<PipelineVersionNode> {
         if (keys.isEmpty()) return emptyList()
         return jdbc.query(
@@ -508,17 +514,20 @@ class PipelineRepository(
               JOIN pipelines p ON p.id = v.pipeline_id
              WHERE p.workspace_id = :workspaceId AND (p.name, v.version) IN (:keys)
             """.trimIndent(),
-            mapOf("workspaceId" to workspaceId, "keys" to keys.map { (name, version) -> arrayOf<Any>(name, version) }),
+            mapOf("workspaceId" to workspaceId, "keys" to countedKeyArrays(keys, progress)),
         ) { rs, _ ->
-            PipelineVersionNode(
-                pipelineId = rs.getObject("pipeline_id", UUID::class.java),
-                name = rs.getString("name"),
-                version = rs.getInt("version"),
-                currentVersion = rs.getInt("current_version").takeUnless { rs.wasNull() },
-                status = PipelineVersionStatus.fromWire(rs.getString("status")),
-                bodyHash = rs.getString("body_hash"),
-                bodyJson = rs.getString("body_json"),
-            )
+            // #523 r12: one unit per row; the body's column read finishes as a unit, between two clock reads.
+            progress.unit()
+            val pipelineId = rs.getObject("pipeline_id", UUID::class.java)
+            val name = rs.getString("name")
+            val version = rs.getInt("version")
+            val currentVersion = rs.getInt("current_version").takeUnless { rs.wasNull() }
+            val status = PipelineVersionStatus.fromWire(rs.getString("status"))
+            val bodyHash = rs.getString("body_hash")
+            progress.check()
+            val bodyJson = rs.getString("body_json")
+            progress.check()
+            PipelineVersionNode(pipelineId, name, version, currentVersion, status, bodyHash, bodyJson)
         }
     }
 
@@ -671,6 +680,31 @@ class PipelineRepository(
             )
         }
 
+    /**
+     * #523 (promotion-tree-walk R10, §A) — the stored-release read: one row per pipeline with at least one RELEASED version
+     * (identity, name, display name, the highest RELEASED number and hash, the pointer word), ONE statement whatever the
+     * number of objects. On a target it fills the inventory's `stored_releases`; on a source it is the source projection.
+     */
+    fun findStoredReleases(
+        workspaceId: UUID,
+        progress: ReadProgress = ReadProgress.NONE,
+    ): List<StoredReleaseRow> =
+        StoredReleaseSql.rows(
+            jdbc.query(STORED_RELEASES.grouped, mapOf("workspaceId" to workspaceId)) { rs, _ -> StoredReleaseSql.row(rs, progress) },
+            progress,
+        )
+
+    /** #523 — the RELEASED numbers of one pipeline, ascending, each with its stored hash and the name it bears (§B). */
+    fun findReleasedVersions(
+        workspaceId: UUID,
+        id: UUID,
+        progress: ReadProgress = ReadProgress.NONE,
+    ): List<StoredReleaseVersion> =
+        jdbc.query(
+            STORED_RELEASES.releasesOfOne,
+            mapOf("workspaceId" to workspaceId, "id" to id),
+        ) { rs, _ -> StoredReleaseSql.release(rs, progress) }
+
     /** The pipeline's DRAFT, or null when none exists — the draft pointer of §7's read shape. */
     fun findDraftDetail(
         workspaceId: UUID,
@@ -749,23 +783,6 @@ class PipelineRepository(
                     rs.getObject("released_at", OffsetDateTime::class.java)?.toInstant()
             }.toMap()
     }
-
-    /** §3.5's draft-write-time name check: is [name] taken by a DIFFERENT pipeline in the workspace? */
-    fun nameTakenByAnother(
-        workspaceId: UUID,
-        name: String,
-        excludePipelineId: UUID,
-    ): Boolean =
-        jdbc.queryForObject(
-            """
-            SELECT EXISTS(
-                SELECT 1 FROM pipelines
-                 WHERE name = :name AND workspace_id = :workspaceId AND id <> :excludePipelineId
-            )
-            """.trimIndent(),
-            mapOf("name" to name, "workspaceId" to workspaceId, "excludePipelineId" to excludePipelineId),
-            Boolean::class.java,
-        ) == true
 
     // ---------------------------------------------------------------------------------------------
     // The template reverse scan (040) — two questions, two scans; they are NOT one query
@@ -982,8 +999,9 @@ class PipelineRepository(
      * released body's values — §3.5: metadata rides the release.
      *
      * Returns null when no DRAFT matched [expectedHash]. The `pipelines` name constraint
-     * stays the authority on uniqueness and maps to `pipeline.validation.duplicate_name` —
-     * the draft-write-time check (§3.5) is the courtesy, this is the backstop.
+     * stays the authority on uniqueness and maps to `pipeline.validation.duplicate_name` — a
+     * backstop only: since #1158 the draft write and the release both refuse a body whose name
+     * is not the stored one, so the name this statement writes is the name the row already has.
      */
     fun releaseDraft(
         workspaceId: UUID,
@@ -1407,6 +1425,112 @@ class PipelineRepository(
         }
 
     // ---------------------------------------------------------------------------------------------
+    // #523 — the promotion STEP's three statements (promotion-tree-walk R7.4, O13). The import ROUTE keeps
+    // importPipelineVersion and insertReleasedVersion (COALESCE on its own path) byte for byte; a step writes the
+    // registry row first, then version rows only, then the pointer once.
+    // ---------------------------------------------------------------------------------------------
+
+    /**
+     * #523 (R7.4 (ii-a)) — a NEW pipeline's registry row for a step, with NO pointer, under the name of the highest
+     * release the step adds for it. Under a savepoint and through the name constraint's mapper: a name another pipeline
+     * holds is `pipeline.validation.duplicate_name`; any other duplicate key (the id) is rethrown for the caller.
+     */
+    fun createStepPipeline(
+        workspaceId: UUID,
+        pipeline: NewPipeline,
+    ) {
+        mappingDuplicateName(pipeline.name) {
+            RaceSavepoint.attempt(jdbc.jdbcTemplate) {
+                jdbc.update(
+                    STEP_NEW_PIPELINE_SQL,
+                    mapOf(
+                        "id" to pipeline.id,
+                        "name" to pipeline.name,
+                        "displayName" to pipeline.displayName,
+                        "description" to pipeline.description,
+                        "ownerId" to pipeline.ownerId,
+                        "workspaceId" to workspaceId,
+                    ),
+                )
+            }
+        }
+    }
+
+    /**
+     * #523 (R7.4 (ii-a)) — a STORED pipeline without a pointer takes the name of the release the step will serve, before
+     * any entry is validated. Only while it has no pointer; under a savepoint and through the name constraint's mapper.
+     * True when the row was renamed.
+     */
+    fun renameStepPipeline(
+        workspaceId: UUID,
+        pipelineId: UUID,
+        name: String,
+    ): Boolean =
+        mappingDuplicateName(name) {
+            RaceSavepoint.attempt(jdbc.jdbcTemplate) {
+                jdbc.update(
+                    STEP_RENAME_PIPELINE_SQL,
+                    mapOf("id" to pipelineId, "workspaceId" to workspaceId, "name" to name),
+                ) == 1
+            }
+        }
+
+    /**
+     * #523 (R7.4 (iii)) — one RELEASED version row at its exact number, and nothing else: no pointer, no name. Null when the
+     * number is taken (the `NOT EXISTS` guard); a concurrent insert loses on the key under a savepoint.
+     */
+    @Suppress("LongParameterList") // the version row's whole shape
+    fun insertStepVersion(
+        workspaceId: UUID,
+        pipelineId: UUID,
+        version: Int,
+        bodyJson: String,
+        bodyHash: String,
+        releasedAt: Instant?,
+        actor: UUID,
+        callerOutputJson: String?,
+    ): PipelineVersionDetail? =
+        RaceSavepoint.attempt(jdbc.jdbcTemplate) {
+            jdbc
+                .query(
+                    STEP_INSERT_VERSION_SQL,
+                    mapOf(
+                        "pipelineId" to pipelineId,
+                        "workspaceId" to workspaceId,
+                        "version" to version,
+                        "bodyJson" to bodyJson,
+                        "bodyHash" to bodyHash,
+                        "releasedAt" to releasedAt?.let(Timestamp::from),
+                        "actor" to actor,
+                        "callerOutputJson" to callerOutputJson,
+                    ),
+                    DETAIL_MAPPER,
+                ).singleOrNull()
+        }
+
+    /**
+     * #523 (O13) — the pointer of a step: set to [version] (the highest release the step added) only when the pipeline has
+     * none, its display name and description adopting that release's. True when it was set.
+     */
+    fun setStepPointer(
+        workspaceId: UUID,
+        pipelineId: UUID,
+        version: Int,
+        displayName: String,
+        description: String,
+    ): Boolean =
+        jdbc.update(
+            STEP_POINTER_SQL,
+            mapOf(
+                "id" to pipelineId,
+                "workspaceId" to workspaceId,
+                "version" to version,
+                "displayName" to displayName,
+                "description" to description,
+            ),
+        ) == 1
+
+    // ---------------------------------------------------------------------------------------------
     // Constraint translation
     // ---------------------------------------------------------------------------------------------
 
@@ -1498,6 +1622,17 @@ class PipelineRepository(
             ).singleOrNull()
 
     private companion object {
+        /** #523 — the stored-release read of the pipeline family: identity the UUID, a release's name the one in its body. */
+        val STORED_RELEASES =
+            StoredReleaseSql(
+                index = "pipelines",
+                versions = "pipeline_versions",
+                fk = "pipeline_id",
+                idExpr = "s.id::text",
+                releaseNameExpr = "v.body_json->>'name'",
+                idPredicate = "s.id = :id",
+            )
+
         /**
          * The per-workspace name constraint behind `UNIQUE (workspace_id, name)` (metadata-db
          * §4.4, V4). Since D59 names are unique FOREVER: a discarded pipeline keeps its name
@@ -1804,6 +1939,43 @@ class PipelineRepository(
                    p.current_version, p.created_at, p.updated_at
               FROM new_pipeline p
               JOIN new_version v ON v.pipeline_id = p.id
+            """.trimIndent()
+
+        /** #523 — a step's new registry row: no pointer (R7.4 (ii-a)). */
+        val STEP_NEW_PIPELINE_SQL =
+            """
+            INSERT INTO pipelines (id, name, display_name, description, owner_id, workspace_id, current_version)
+            VALUES (:id, :name, :displayName, :description, :ownerId, :workspaceId, NULL)
+            """.trimIndent()
+
+        /** #523 — a stored pipeline without a pointer takes the name the step will serve (R7.4 (ii-a)). */
+        val STEP_RENAME_PIPELINE_SQL =
+            """
+            UPDATE pipelines SET name = :name, updated_at = NOW()
+             WHERE id = :id AND workspace_id = :workspaceId AND current_version IS NULL
+            """.trimIndent()
+
+        /** #523 — a step's version row alone: RELEASED at its exact number, the pointer and the name untouched. */
+        val STEP_INSERT_VERSION_SQL =
+            """
+            INSERT INTO pipeline_versions
+                (pipeline_id, version, body_json, body_hash, status, created_by, released_by, released_at,
+                 caller_output_json)
+            SELECT p.id, :version, CAST(:bodyJson AS jsonb), :bodyHash, 'RELEASED', :actor, :actor,
+                   COALESCE(:releasedAt, NOW()), CAST(:callerOutputJson AS jsonb)
+              FROM pipelines p
+             WHERE p.id = :pipelineId AND p.workspace_id = :workspaceId
+               AND NOT EXISTS (SELECT 1 FROM pipeline_versions v
+                               WHERE v.pipeline_id = p.id AND v.version = :version)
+            RETURNING $DETAIL_COLS_PLAIN
+            """.trimIndent()
+
+        /** #523 (O13) — the step's pointer, set only when there is none. */
+        val STEP_POINTER_SQL =
+            """
+            UPDATE pipelines
+               SET current_version = :version, display_name = :displayName, description = :description, updated_at = NOW()
+             WHERE id = :id AND workspace_id = :workspaceId AND current_version IS NULL
             """.trimIndent()
 
         /**

@@ -236,6 +236,13 @@ object ApiErrors {
         )
 
     /**
+     * level 2 — the API family's not-found by its ROUTE KEY ([key]: the bare path of a GET, `METHOD path` otherwise): a
+     * promotion's absent API, and every category of a lensed caller's API refusal, answer this one envelope.
+     */
+    fun endpointNotFound(key: String): ApiException =
+        ApiException(PipelineErrorCodes.Endpoint.NOT_FOUND, "API '$key' not found.", mapOf("id" to key))
+
+    /**
      * A parameter-set import envelope of the wrong SHAPE (a readable body whose root, or whose
      * `parameter_set`, is not the export envelope's) — the `parameter.validation.body_invalid`
      * `wrong_type` refusal. A body that cannot be READ is the one-argument overload's.

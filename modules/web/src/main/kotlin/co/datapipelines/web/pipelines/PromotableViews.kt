@@ -7,11 +7,10 @@ import co.datapipelines.application.lens.PromoterLens
 import co.datapipelines.auth.ApiKeyKind
 import co.datapipelines.auth.AuthenticatedPrincipal
 import co.datapipelines.auth.KeyRole
-import co.datapipelines.pipeline.PipelineRepository
+import co.datapipelines.dependencies.FamilyKey
+import co.datapipelines.pipeline.PipelineErrorCodes
 import co.datapipelines.pipeline.ReadLens
-import co.datapipelines.templates.TemplateRepository
 import co.datapipelines.visualization.DashboardService
-import co.datapipelines.visualization.VisualizationService
 import java.util.UUID
 
 /**
@@ -49,15 +48,11 @@ import java.util.UUID
  * can reach this principal, and a narrowed arm here would only lie about what it narrows.
  */
 class PromotableViews(
-    private val pipelines: PipelineRepository,
-    private val templates: TemplateRepository,
+    /** #523 (§E) — the source projection: one grouped stored-release read per family, the rule's only source read. */
+    private val storedReleases: PromotionStoredReleases,
     private val client: PromotionTargetClient,
-    /** #194 lane D — the set arm of §10.2. Required: the lens's set arm is never silently empty (#300). */
-    private val parameterSets: co.datapipelines.parameters.ParameterSetRepository,
-    /** #10 L1b — the dashboards the dashboard and visualization lenses derive from. Required, the #300 rule. */
+    /** L5 — the dashboard key's lens reads the workspace's dashboard names. */
     private val dashboards: DashboardService,
-    /** #10 L1c — the visualizations the lens's pins filter against (and the page's visualization rows). */
-    private val visualizations: VisualizationService,
     /** L5 — the `dashboard` key's bindings; the walk's only read. */
     private val dashboardKeyBindings: DashboardKeyBindingRepository,
 ) : PromoterLens {
@@ -71,38 +66,46 @@ class PromotableViews(
         val workspace = principal.workspace ?: return unavailable("no_workspace")
         return when (val cached = client.cachedInventory(workspace.name)) {
             is PromotionTargetClient.CachedInventory.Present -> {
-                // The three families every read asks are derived now; the dashboard arms wait for a
-                // reader (#330) — the ONE projection statement runs when a visualization or dashboard
-                // lens is first read on this view, and never otherwise.
-                val families =
-                    PromotableView.of(
-                        pipelines.findCurrentVersions(workspace.id),
-                        templates.findCurrentVersions(workspace.id),
-                        cached.inventory,
-                        parameterSets.findCurrentVersions(workspace.id),
-                    )
-                LensedView.withLazyDashboardArms(
-                    pipelines = families.pipelineLens,
-                    templates = families.templateLens,
-                    parameterSets = families.parameterSetLens,
-                    arms = {
-                        PromotableView
-                            .dashboardArms(
-                                families.pipelineLens,
-                                cached.inventory,
-                                // #563 — the pins arm sees only RELEASED pins: the visualization reader
-                                // answers RELEASED rows, so its names are the narrowing set.
-                                visualizations.currentVersions(workspace.id).mapTo(LinkedHashSet()) { it.name },
-                                dashboards.findCurrentPinsAndSources(workspace.id),
-                            ).let { it.visualizationsLens to it.dashboardsLens }
-                    },
-                )
+                presentView(workspace.id, cached.inventory)
             }
 
             is PromotionTargetClient.CachedInventory.Unreachable -> {
                 unavailable(cached.reason)
             }
         }
+    }
+
+    /** A lensed principal's view when the target's inventory is cached. */
+    private fun presentView(
+        workspaceId: UUID,
+        inventory: PromotionWire.Inventory,
+    ): LensedView {
+        // #523 (§E) — an older target (no `promotion_steps`) cannot give T: every lens admits nothing.
+        if (!PromotionStoredReleases.readable(inventory)) return unavailable(STEPS_UNSUPPORTED)
+        // The three families every read asks are derived now (three grouped reads); the two artifact arms wait
+        // for a reader (#330) — ONE thunk, its two grouped reads, on the first read of either lens.
+        val families =
+            PromotableView.of(
+                storedReleases.rowsOf(workspaceId, FamilyKey.TEMPLATE),
+                storedReleases.rowsOf(workspaceId, FamilyKey.PARAMETER_SET),
+                storedReleases.rowsOf(workspaceId, FamilyKey.PIPELINE),
+                storedReleases.endpointRows(workspaceId),
+                inventory,
+            ) { PromotableView.DashboardArms(emptyList(), emptyList()) }
+        return LensedView.withLazyDashboardArms(
+            pipelines = families.pipelineLens,
+            templates = families.templateLens,
+            parameterSets = families.parameterSetLens,
+            endpoints = families.endpointLens,
+            arms = {
+                PromotableView
+                    .dashboardArms(
+                        inventory,
+                        storedReleases.rowsOf(workspaceId, FamilyKey.VISUALIZATION),
+                        storedReleases.rowsOf(workspaceId, FamilyKey.DASHBOARD),
+                    ).let { it.visualizationsLens to it.dashboardsLens }
+            },
+        )
     }
 
     /**
@@ -126,36 +129,37 @@ class PromotableViews(
                         authorizer.authorize(name, workspace.id, keyId, bindings) == DashboardKeyAuthorizer.Decision.Allowed
                     }.toSet()
             }
-        return LensedView(ReadLens.Everything, ReadLens.Everything, dashboards = ReadLens.Only(admitted))
+        return LensedView(ReadLens.Everything, ReadLens.Everything, dashboards = ReadLens.Only(admitted), endpoints = ReadLens.NOTHING)
     }
 
     /**
-     * §10.2 for [workspaceId], against the cached inventory — the promotion page's plan and
-     * the lens share this call, so the listing a promoter sees on `/promotion` and the set the
-     * lens admits everywhere else are the same object.
+     * The rule (§E) for [workspaceId], against the cached inventory — the promotion page's plan and the lens share this
+     * call, so the listing a promoter sees on `/promotion` and the set the lens admits everywhere else are the same.
+     * An older target (no `promotion_steps`) is [Computed.Unavailable] with `steps_unsupported`, read from no row.
      */
     fun compute(
         workspaceId: UUID,
         workspaceName: String,
     ): Computed =
         when (val cached = client.cachedInventory(workspaceName)) {
-            is PromotionTargetClient.CachedInventory.Present -> Computed.Ready(compute(workspaceId, cached.inventory), cached.inventory)
-            is PromotionTargetClient.CachedInventory.Unreachable -> Computed.Unavailable(cached.reason, cached.code)
+            is PromotionTargetClient.CachedInventory.Present -> {
+                if (PromotionStoredReleases.readable(cached.inventory)) {
+                    Computed.Ready(compute(workspaceId, cached.inventory), cached.inventory)
+                } else {
+                    Computed.Unavailable(STEPS_UNSUPPORTED, PipelineErrorCodes.Versioning.PROMOTION_STEPS_UNSUPPORTED)
+                }
+            }
+
+            is PromotionTargetClient.CachedInventory.Unreachable -> {
+                Computed.Unavailable(cached.reason, cached.code)
+            }
         }
 
     /** The rule over a given inventory — the promote path passes the FRESH one it just read (§10.3). */
     fun compute(
         workspaceId: UUID,
         inventory: PromotionWire.Inventory,
-    ): PromotableView =
-        PromotableView.of(
-            pipelines.findCurrentVersions(workspaceId),
-            templates.findCurrentVersions(workspaceId),
-            inventory,
-            parameterSets.findCurrentVersions(workspaceId),
-            visualizations.currentVersions(workspaceId),
-            dashboards.findCurrentPinsAndSources(workspaceId),
-        )
+    ): PromotableView = PromotableView.of(storedReleases.projection(workspaceId), inventory)
 
     /** Fail closed: every lens — the dashboard and visualization arms included — admits NOTHING. */
     private fun unavailable(reason: String): LensedView =
@@ -166,7 +170,13 @@ class PromotableViews(
             ReadLens.NOTHING,
             visualizations = ReadLens.NOTHING,
             dashboards = ReadLens.NOTHING,
+            endpoints = ReadLens.NOTHING,
         )
+
+    private companion object {
+        /** The reason an older target's lens admits nothing (§E). */
+        const val STEPS_UNSUPPORTED = "steps_unsupported"
+    }
 
     /** [compute]'s two outcomes: the view against the inventory it was computed from, or why there is none. */
     sealed interface Computed {

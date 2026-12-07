@@ -43,7 +43,10 @@ import org.springframework.web.bind.annotation.ModelAttribute
  *   template asks for (#574: no cache, and a REST request — which since #652 never reaches
  *   this advice — asks for none). A value is null when there is no workspace or the count
  *   could not be read; the template omits that count rather than rendering a zero it does
- *   not know to be true.
+ *   not know to be true. A lensed principal's counts are the sizes of its admitted sets, and the
+ *   [PromoterLens] behind them is asked on that same first read, never when this advice runs
+ *   (#1190): a handler that renders no view — a redirecting POST — asks no lens, so a cold
+ *   promotion press reads the target's inventory once (the press's own read), not twice.
  *
  * One extra `users` read per render is added by `currentUser`. That is the shape the app
  * already had — `ThemeResolver.resolve` reads the same row on every request, and most
@@ -83,7 +86,10 @@ class AppShellAdvice(
     @ModelAttribute("navCounts")
     fun navCounts(): NavCounts.Counts {
         val principal = principal() ?: return navCounts.forWorkspace(null)
-        return navCounts.forWorkspace(principal.workspace?.id, lens.viewFor(principal))
+        // #1190: the lens is asked when the view first reads a count, never here — a redirecting
+        // POST renders no view, so it asks no lens and makes no read of the promotion target. The
+        // principal is the one this request authenticated, captured now.
+        return navCounts.forWorkspace(principal.workspace?.id) { lens.viewFor(principal) }
     }
 
     private fun principal(): AuthenticatedPrincipal? =

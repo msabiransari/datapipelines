@@ -1,0 +1,12 @@
+{ "schema_version": 1,
+  "correlation_id": "0b6f1a52-7c3e-4d7a-9f0e-5a1c2b3d4e5f",
+  "data": { "rows": [
+    { "datasource": "lake_main", "written": { "catalog": null,      "schema": "NORTH", "table": "Events" }, "state": "available", "resolved": { "namespace": ["north"], "table": "events" } },
+    { "datasource": "lake_main", "written": { "catalog": "lakecat", "schema": "north", "table": "trips" },  "state": "absent",    "resolved": { "namespace": ["north"], "table": "trips" } },
+    { "datasource": "lake_main", "written": { "catalog": null,      "schema": null,    "table": "orders" }, "state": "unresolved" },
+    { "datasource": "lake_file", "written": { "catalog": null,      "schema": null,    "table": "trips" },  "state": "absent",    "resolved": { "namespace": ["north"], "table": "trips" } },
+    { "datasource": "lake_file", "written": { "catalog": "x",       "schema": "north", "table": "events" }, "state": "not_checked" },
+    { "datasource": "lake_main", "written": { "catalog": null,      "schema": "information_schema", "table": "tables" }, "state": "not_checked" },
+    { "datasource": "pg_ops",    "written": { "catalog": null,      "schema": "public", "table": "users" }, "state": "not_checked" },
+    { "datasource": "lake_none", "written": { "catalog": null,      "schema": "north", "table": "events" }, "state": "absent" },
+    { "datasource": "lake_file", "written": { "catalog": "x",       "schema": null,    "table": "events" }, "state": "available", "resolved": { "namespace": ["north"], "table": "events" } } ] } }

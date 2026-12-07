@@ -11,6 +11,11 @@ import co.datapipelines.pipeline.inverse.InverseRow
 import co.datapipelines.pipeline.inverse.InverseScope
 import co.datapipelines.pipeline.inverse.InverseSql
 import co.datapipelines.pipeline.release.RaceSavepoint
+import co.datapipelines.pipeline.release.ReadProgress
+import co.datapipelines.pipeline.release.StoredReleaseRow
+import co.datapipelines.pipeline.release.StoredReleaseSql
+import co.datapipelines.pipeline.release.StoredReleaseVersion
+import co.datapipelines.pipeline.release.countedKeyArrays
 import co.datapipelines.typesystem.DatapipelinesException
 import org.springframework.dao.DuplicateKeyException
 import org.springframework.jdbc.core.RowMapper
@@ -141,13 +146,13 @@ class ParameterSetRepository(
     fun findVersionsByName(
         workspaceId: UUID,
         keys: Collection<Pair<String, Int>>,
+        progress: ReadProgress = ReadProgress.NONE,
     ): List<ParameterSetVersion> {
         if (keys.isEmpty()) return emptyList()
         return jdbc.query(
             "$SELECT_VERSION WHERE s.workspace_id = :workspaceId AND (s.name, v.version) IN (:keys)",
-            mapOf("workspaceId" to workspaceId, "keys" to keys.map { (name, version) -> arrayOf<Any>(name, version) }),
-            VERSION,
-        )
+            mapOf("workspaceId" to workspaceId, "keys" to countedKeyArrays(keys, progress)),
+        ) { rs, _ -> versionOf(rs, progress) }
     }
 
     /**
@@ -518,6 +523,31 @@ class ParameterSetRepository(
             )
         }
 
+    /**
+     * #523 (promotion-tree-walk R10, §A) — the stored-release read: one row per parameter set with at least one RELEASED version
+     * (identity, name, display name, the highest RELEASED number and hash, the pointer word), ONE statement whatever the
+     * number of objects. On a target it fills the inventory's `stored_releases`; on a source it is the source projection.
+     */
+    fun findStoredReleases(
+        workspaceId: UUID,
+        progress: ReadProgress = ReadProgress.NONE,
+    ): List<StoredReleaseRow> =
+        StoredReleaseSql.rows(
+            jdbc.query(STORED_RELEASES.grouped, mapOf("workspaceId" to workspaceId)) { rs, _ -> StoredReleaseSql.row(rs, progress) },
+            progress,
+        )
+
+    /** #523 — the RELEASED numbers of one parameter set, ascending, each with its stored hash and the name it bears (§B). */
+    fun findReleasedVersions(
+        workspaceId: UUID,
+        id: UUID,
+        progress: ReadProgress = ReadProgress.NONE,
+    ): List<StoredReleaseVersion> =
+        jdbc.query(
+            STORED_RELEASES.releasesOfOne,
+            mapOf("workspaceId" to workspaceId, "id" to id),
+        ) { rs, _ -> StoredReleaseSql.release(rs, progress) }
+
     /** The hash the database would store for [body] — the import's recompute guard (versioning §9.2). */
     fun computeBodyHash(body: ParameterSetBody): String =
         checkNotNull(jdbc.queryForObject("SELECT $HASH_EXPR", mapOf("bodyJson" to ParameterSetJson.writeBody(body)), String::class.java))
@@ -750,6 +780,50 @@ class ParameterSetRepository(
         return jdbc.query(INSERT_RELEASED_VERSION_SQL, params, DETAIL).singleOrNull()?.also { jdbc.update(REINDEX_SQL, params) }
     }
 
+    /**
+     * #523 (promotion-tree-walk R7.4, O13) — a step's NEW parameter-set row: the exported [id] kept, no pointer, no version yet;
+     * the step's version rows and its pointer follow. The import ROUTE keeps `importNew` and `insertReleased` byte for byte.
+     */
+    fun createStepObject(
+        workspaceId: UUID,
+        id: UUID,
+        name: String,
+        body: ParameterSetBody,
+        actor: UUID,
+    ) {
+        mappingUniqueViolations(name, id) {
+            jdbc.update(STEP_NEW_SQL, writeParams(workspaceId, id, body, actor) + mapOf("name" to name))
+        }
+    }
+
+    /** #523 (R7.4 (iii)) — one RELEASED version row at its exact number and nothing else. Null when the number is taken. */
+    fun insertStepVersion(
+        workspaceId: UUID,
+        id: UUID,
+        body: ParameterSetBody,
+        version: Int,
+        releasedAt: Instant?,
+        actor: UUID,
+    ): ParameterSetVersionDetail? =
+        jdbc
+            .query(
+                STEP_INSERT_VERSION_SQL,
+                writeParams(workspaceId, id, body, actor) + mapOf("version" to version, "releasedAt" to releasedAt?.let(Timestamp::from)),
+                DETAIL,
+            ).singleOrNull()
+
+    /** #523 (O13) — the step's pointer: set to [version] only when there is none; the index row then adopts that body. */
+    fun setStepPointer(
+        workspaceId: UUID,
+        id: UUID,
+        version: Int,
+    ): Boolean {
+        val params = mapOf("id" to id, "workspaceId" to workspaceId, "version" to version)
+        val set = jdbc.update(STEP_POINTER_SQL, params) == 1
+        if (set) jdbc.update(REINDEX_SQL, params)
+        return set
+    }
+
     // ---- plumbing -------------------------------------------------------------------------------------
 
     private fun versionCount(
@@ -858,6 +932,17 @@ class ParameterSetRepository(
         }
 
     companion object {
+        /** #523 — the stored-release read of the parameter-set family: one name per object, the index row's. */
+        private val STORED_RELEASES =
+            StoredReleaseSql(
+                index = "parameter_sets",
+                versions = "parameter_set_versions",
+                fk = "parameter_set_id",
+                idExpr = "s.id::text",
+                releaseNameExpr = "s.name",
+                idPredicate = "s.id = :id",
+            )
+
         const val DEFAULT_PAGE_LIMIT = 50
         const val MAX_PAGE_LIMIT = 200
 
@@ -960,6 +1045,33 @@ class ParameterSetRepository(
                 (parameter_set_id, version, body_json, status, body_hash, created_by, updated_by, updated_at, created_via, updated_via)
             SELECT id, 1, CAST(:bodyJson AS jsonb), 'DRAFT', $HASH_EXPR, :actor, :actor, NOW(), :via, :via FROM new_set
             RETURNING $DETAIL_COLS_PLAIN
+            """.trimIndent()
+
+        /** #523 — a step's new row: no pointer (R7.4). */
+        private val STEP_NEW_SQL =
+            """
+            INSERT INTO parameter_sets (id, workspace_id, name, display_name, description, current_version, created_by)
+            VALUES (:id, :workspaceId, :name, :displayName, :description, NULL, :actor)
+            """.trimIndent()
+
+        /** #523 — a step's version row alone: RELEASED at its exact number, the pointer untouched. */
+        private val STEP_INSERT_VERSION_SQL =
+            """
+            INSERT INTO parameter_set_versions
+                (parameter_set_id, version, body_json, status, body_hash, created_by, released_by, released_at)
+            SELECT s.id, :version, CAST(:bodyJson AS jsonb), 'RELEASED', $HASH_EXPR, :actor, :actor,
+                   COALESCE(CAST(:releasedAt AS TIMESTAMPTZ), NOW())
+              FROM parameter_sets s
+             WHERE s.id = :id AND s.workspace_id = :workspaceId
+               AND NOT EXISTS (SELECT 1 FROM parameter_set_versions v WHERE v.parameter_set_id = s.id AND v.version = :version)
+            RETURNING $DETAIL_COLS_PLAIN
+            """.trimIndent()
+
+        /** #523 (O13) — the step's pointer, set only when there is none. */
+        private val STEP_POINTER_SQL =
+            """
+            UPDATE parameter_sets SET current_version = :version, updated_at = NOW()
+             WHERE id = :id AND workspace_id = :workspaceId AND current_version IS NULL
             """.trimIndent()
 
         /** The RELEASED create: a seed, a version-less import (v1) or an exact-version import (`:version`); the pointer names it. */
@@ -1194,25 +1306,35 @@ class ParameterSetRepository(
         /** A discard/restore row: the touched version's detail beside the pointer pair its statement answered (#372). */
         private val MOVED = RowMapper { rs: ResultSet, _: Int -> movedOf(rs) }
 
-        private val VERSION =
-            RowMapper { rs: ResultSet, _: Int ->
-                ParameterSetVersion(
-                    record =
-                        ParameterSetRecord(
-                            id = rs.getObject("id", UUID::class.java),
-                            workspaceId = rs.getObject("workspace_id", UUID::class.java),
-                            name = rs.getString("name"),
-                            displayName = rs.getString("display_name"),
-                            description = rs.getString("description"),
-                            currentVersion = rs.getObject("current_version") as Int?,
-                            createdAt = rs.instant("set_created_at")!!,
-                            updatedAt = rs.instant("set_updated_at")!!,
-                            createdBy = rs.getObject("set_created_by", UUID::class.java),
-                        ),
-                    detail = detailOf(rs),
-                    body = ParameterSetJson.readBody(rs.getString("body_json")),
+        private val VERSION = RowMapper { rs: ResultSet, _: Int -> versionOf(rs, ReadProgress.NONE) }
+
+        /**
+         * One version row. #523 r12 (owner ruling 2026-12-03): one unit of [progress] per row, and the body's column read
+         * and decode finish as a unit between two clock reads ([ReadProgress.check]); [ReadProgress.NONE] elsewhere.
+         */
+        private fun versionOf(
+            rs: ResultSet,
+            progress: ReadProgress,
+        ): ParameterSetVersion {
+            progress.unit()
+            val record =
+                ParameterSetRecord(
+                    id = rs.getObject("id", UUID::class.java),
+                    workspaceId = rs.getObject("workspace_id", UUID::class.java),
+                    name = rs.getString("name"),
+                    displayName = rs.getString("display_name"),
+                    description = rs.getString("description"),
+                    currentVersion = rs.getObject("current_version") as Int?,
+                    createdAt = rs.instant("set_created_at")!!,
+                    updatedAt = rs.instant("set_updated_at")!!,
+                    createdBy = rs.getObject("set_created_by", UUID::class.java),
                 )
-            }
+            val detail = detailOf(rs)
+            progress.check()
+            val body = ParameterSetJson.readBody(rs.getString("body_json"))
+            progress.check()
+            return ParameterSetVersion(record = record, detail = detail, body = body)
+        }
 
         private fun detailOf(rs: ResultSet) =
             ParameterSetVersionDetail(

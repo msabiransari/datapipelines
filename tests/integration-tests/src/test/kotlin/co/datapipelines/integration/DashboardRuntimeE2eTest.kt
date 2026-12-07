@@ -1682,16 +1682,31 @@ class DashboardRuntimeE2eTest {
         /** The hash the stub higher environment holds for the HIDDEN pipeline: the promoter's lens admits only what is newer. */
         @Volatile private var hiddenHash: String = "unset"
 
-        /** The stub higher environment: it already serves the HIDDEN pipeline at its released hash. */
+        /**
+         * The stub higher environment: it already serves the HIDDEN pipeline at its released hash, and stores the
+         * `promo_hidden` board at the version and hash its seed writes. A level-1 inventory (#523): the board is hidden by
+         * its OWN `stored_releases` row (N = T); the chart it shares with the shown boards has none.
+         */
         private val stub: HttpServer by lazy {
             HttpServer
                 .create(InetSocketAddress("127.0.0.1", 0), 0)
                 .also { server ->
                     server.createContext("/api/v1/promotion/inventory") { exchange ->
                         val body =
-                            """{"schema_version":1,"correlation_id":"stub","data":{"deployment":"uat","authoring_enabled":false,""" +
-                                """"workspace":"$WORKSPACE","templates":[],"datasources":[],"parameter_sets":[],"pipelines":[""" +
-                                """{"name":"$HIDDEN_PIPELINE","current_version":1,"body_hash":"$hiddenHash"}]}}"""
+                            PromotionStubInventory.document(
+                                WORKSPACE,
+                                """"templates":[],"datasources":[],"parameter_sets":[],"pipelines":[""" +
+                                    """{"name":"$HIDDEN_PIPELINE","current_version":1,"body_hash":"$hiddenHash"}]""",
+                                listOf(
+                                    PromotionStubInventory.Row(
+                                        "dashboard",
+                                        PROMO_HIDDEN,
+                                        "dbr/boards/promo_hidden",
+                                        1,
+                                        "seeded-$PROMO_HIDDEN",
+                                    ),
+                                ),
+                            )
                         val bytes = body.toByteArray(Charsets.UTF_8)
                         exchange.responseHeaders.add("Content-Type", "application/json")
                         exchange.sendResponseHeaders(200, bytes.size.toLong())

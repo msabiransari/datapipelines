@@ -112,7 +112,8 @@
         "operational",
         "current_version",
         "body_hash",
-        "capabilities"
+        "capabilities",
+        "target"
       ],
       "properties": {
         "node_id": {
@@ -278,9 +279,117 @@
               "$ref": "#/$defs/promotion_capability"
             }
           }
+        },
+        "target": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/target_mark"
+            }
+          ]
         }
       },
       "allOf": [
+        {
+          "if": {
+            "required": [
+              "target"
+            ],
+            "properties": {
+              "target": {
+                "type": "object"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "resolution": {
+                "const": "resolved"
+              }
+            },
+            "anyOf": [
+              {
+                "properties": {
+                  "family": {
+                    "const": "datasource"
+                  }
+                }
+              },
+              {
+                "properties": {
+                  "family": {
+                    "enum": [
+                      "pipeline",
+                      "template",
+                      "parameter_set",
+                      "visualization",
+                      "dashboard",
+                      "api_endpoint"
+                    ]
+                  },
+                  "lifecycle": {
+                    "const": "RELEASED"
+                  }
+                }
+              }
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "family": {
+                "const": "datasource"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "target": {
+                "anyOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "state": {
+                        "enum": [
+                          "present",
+                          "absent",
+                          "unknown"
+                        ]
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "target": {
+                "anyOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "state": {
+                        "not": {
+                          "const": "present"
+                        }
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        },
         {
           "if": {
             "properties": {
@@ -1003,6 +1112,71 @@
         "id_invalid",
         "version_invalid",
         "value_too_long"
+      ]
+    },
+    "target_state": {
+      "enum": [
+        "same",
+        "differs",
+        "behind",
+        "ahead",
+        "absent",
+        "present",
+        "unknown"
+      ]
+    },
+    "target_mark": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "state",
+        "version"
+      ],
+      "properties": {
+        "state": {
+          "$ref": "#/$defs/target_state"
+        },
+        "version": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            }
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "state": {
+                "enum": [
+                  "absent",
+                  "present",
+                  "unknown"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "version": {
+                "type": "null"
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "version": {
+                "type": "integer"
+              }
+            }
+          }
+        }
       ]
     },
     "operational_schedule": {

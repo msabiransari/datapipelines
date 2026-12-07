@@ -1173,9 +1173,6 @@ object PipelineErrorCodes {
         /** §13.9 — 409: the workspace mutation guard's lock wait ran out; nothing was written. */
         const val RELEASE_BUSY = "template.release.busy"
 
-        /** §13.9 — 409: the promotion peer lacks the full-closure envelope capability. */
-        const val RELEASE_BUNDLE_UNSUPPORTED = "template.release.bundle_unsupported"
-
         /** Record §25.4 erratum (6): the planning walk's metadata deadline expired — 503, `Retry-After: 5`, no partial plan. */
         const val RELEASE_METADATA_UNAVAILABLE = "template.release.metadata_unavailable"
     }
@@ -1427,9 +1424,6 @@ object PipelineErrorCodes {
         /** §13.13 — 409: the workspace mutation guard's lock wait ran out; nothing was written. */
         const val RELEASE_BUSY = "pipeline.release.busy"
 
-        /** §13.13 — 409: the promotion peer lacks the full-closure envelope capability. */
-        const val RELEASE_BUNDLE_UNSUPPORTED = "pipeline.release.bundle_unsupported"
-
         /** Record §25.4 erratum (6): the planning walk's metadata deadline expired — 503, `Retry-After: 5`, no partial plan. */
         const val RELEASE_METADATA_UNAVAILABLE = "pipeline.release.metadata_unavailable"
 
@@ -1447,6 +1441,57 @@ object PipelineErrorCodes {
 
         /** §13.13 / versioning §10.3 — push of a version not newer than the target's current. */
         const val PROMOTION_NOT_NEWER = "pipeline.promotion.not_newer"
+
+        /**
+         * §13.13 / versioning §10.1 (#523, promotion-tree-walk R4.1) — 409: the target reports fewer promotion steps
+         * than the selection needs (an older target, or an API at level 1). `details.required`, `details.reported`.
+         */
+        const val PROMOTION_STEPS_UNSUPPORTED = "pipeline.promotion.steps_unsupported"
+
+        /** §13.13 (#523, R10) — 409: a push without `run_id` — an older sender; refused whole, nothing written. */
+        const val PROMOTION_SENDER_OUTDATED = "pipeline.promotion.sender_outdated"
+
+        /**
+         * §13.13 (#523, R10) — 400: a step the receiver cannot read as one object, or one group, of one family.
+         * `details.reason` names the rule; a step that cannot be read is a bad request whatever the target holds.
+         */
+        const val PROMOTION_STEP_MALFORMED = "pipeline.promotion.step_malformed"
+
+        /**
+         * §13.13 (#523, R7.4) — 409: a release that was stored at the receiver's first look was gone under the guard.
+         * `details.object`, `details.version`; nothing of the step was written.
+         */
+        const val PROMOTION_TARGET_CHANGED = "pipeline.promotion.target_changed"
+
+        /**
+         * §13.13 (#523, R4.3, R11) — 409: planning stopped at one of its two limits before any push. `details.limit`,
+         * `details.maximum`; reported alone.
+         */
+        const val PROMOTION_PLAN_LIMIT_EXCEEDED = "pipeline.promotion.plan_limit_exceeded"
+
+        /**
+         * §13.13 (#523, R3, R4.4) — 409: the planned releases cannot be put in an order of steps (`release_cycle`), or
+         * objects that need each other belong to different families (`mixed_families`). Before any push.
+         */
+        const val PROMOTION_CANNOT_BE_ORDERED = "pipeline.promotion.cannot_be_ordered"
+
+        /**
+         * §13.13 (#523, R4.4) — 409: the name an object would show on the target is held there by another object of its
+         * family. Before any push.
+         */
+        const val PROMOTION_NAME_HELD = "pipeline.promotion.name_held"
+
+        /**
+         * §13.13 (#523, R4a) — 409: a release pins a pipeline by a name the target does not know that pipeline by
+         * (`established`), or will not know it by after this selection (`not_yet_named`). Before any push.
+         */
+        const val PROMOTION_PIN_NAME_UNKNOWN = "pipeline.promotion.pin_name_unknown"
+
+        /**
+         * §13.13 (#523, R7.4) — 409: the receiver found another object under a name a pin names.
+         * `details.family`, `details.key`, `details.expected_id`, `details.found_id`.
+         */
+        const val PROMOTION_PIN_IDENTITY_MISMATCH = "pipeline.promotion.pin_identity_mismatch"
 
         /**
          * §13.13 / versioning §10.5 — the batch references datasource names the target does
@@ -1629,21 +1674,18 @@ object PipelineErrorCodes {
         const val KEY_KIND_REFUSED = "endpoint.key_kind_refused"
 
         /**
-         * §6 — a promotion batch carries an endpoint binding naming an API key by NAME that the
-         * target deployment does not have. Refused before anything is pushed, like every other
-         * promotion pre-validation, so the target is left byte-unchanged.
+         * level 2 (promotion-tree-walk R8 (a)) — 400: a promoted API release's `body_hash` is not the hash this receiver
+         * recomputes from its four hashed fields (the pinned name and number, the timeout, the description) with the ONE
+         * hash expression; `details` `path`, `method`, `version`. Nothing of the step is saved.
          */
-        const val PROMOTION_KEY_MISSING = "endpoint.promotion.key_missing"
+        const val PROMOTION_HASH_MISMATCH = "endpoint.promotion.hash_mismatch"
 
         /**
-         * #1037, narrowed by #1040 (published-mutation-apis §7) — 409: a method-bearing route cannot travel EXACTLY. On
-         * the sender, the target's inventory does not advertise the route's method, exact pins, its body mode or
-         * method grants (a receiver that predates #1040 advertises none), so the batch is refused before anything is
-         * pushed; on the receiver, an entry lacks its pin, hash or a known body mode, carries node bindings, or names
-         * a method outside POST/PUT/DELETE, so the batch is refused before anything is imported. Either way the
-         * target is left byte-unchanged — a route is never reinterpreted as GET or on another pin.
+         * level 2 (R8 (c)) — 409: a promoted API release the target lacks carries a timeout outside this target's two bounds
+         * (`datapipelines.endpoints.timeout-min-seconds` / `-max-seconds`). Never clamped: the release is stored as sent or
+         * not at all. `details` `path`, `method`, `version`, `timeout_seconds`, `minimum`, `maximum`.
          */
-        const val PROMOTION_METHOD_UNSUPPORTED = "endpoint.promotion.method_unsupported"
+        const val PROMOTION_TIMEOUT_OUT_OF_BOUNDS = "endpoint.promotion.timeout_out_of_bounds"
 
         /** #786 (record §24) — 404: the API has no version with that number (or the API is not visible). */
         const val VERSION_NOT_FOUND = "endpoint.version.not_found"
@@ -1723,9 +1765,6 @@ object PipelineErrorCodes {
 
         /** #786 — 409: the workspace mutation guard's lock wait ran out; nothing was written. */
         const val RELEASE_BUSY = "endpoint.release.busy"
-
-        /** #786 — 409: the promotion peer lacks the full-closure envelope capability (shared vocabulary; unused by APIs). */
-        const val RELEASE_BUNDLE_UNSUPPORTED = "endpoint.release.bundle_unsupported"
 
         /** Record §25.4 erratum (6): the planning walk's metadata deadline expired — 503, `Retry-After: 5`, no partial plan. */
         const val RELEASE_METADATA_UNAVAILABLE = "endpoint.release.metadata_unavailable"
@@ -2184,9 +2223,6 @@ object PipelineErrorCodes {
         /** §13.20 — 409: the workspace mutation guard's lock wait ran out; nothing was written. */
         const val RELEASE_BUSY = "parameter.release.busy"
 
-        /** §13.20 — 409: the promotion peer lacks the full-closure envelope capability. */
-        const val RELEASE_BUNDLE_UNSUPPORTED = "parameter.release.bundle_unsupported"
-
         /** Record §25.4 erratum (6): the planning walk's metadata deadline expired — 503, `Retry-After: 5`, no partial plan. */
         const val RELEASE_METADATA_UNAVAILABLE = "parameter.release.metadata_unavailable"
 
@@ -2264,9 +2300,6 @@ object PipelineErrorCodes {
 
         /** §13.22 — 409: the workspace mutation guard's lock wait ran out; nothing was written. */
         const val RELEASE_BUSY = "visualization.release.busy"
-
-        /** §13.22 — 409: the promotion peer lacks the full-closure envelope capability. */
-        const val RELEASE_BUNDLE_UNSUPPORTED = "visualization.release.bundle_unsupported"
 
         /** Record §25.4 erratum (6): the planning walk's metadata deadline expired — 503, `Retry-After: 5`, no partial plan. */
         const val RELEASE_METADATA_UNAVAILABLE = "visualization.release.metadata_unavailable"
@@ -2361,9 +2394,6 @@ object PipelineErrorCodes {
 
         /** §13.23 — 409: the workspace mutation guard's lock wait ran out; nothing was written. */
         const val RELEASE_BUSY = "dashboard.release.busy"
-
-        /** §13.23 — 409: the promotion peer lacks the full-closure envelope capability. */
-        const val RELEASE_BUNDLE_UNSUPPORTED = "dashboard.release.bundle_unsupported"
 
         /** Record §25.4 erratum (6): the planning walk's metadata deadline expired — 503, `Retry-After: 5`, no partial plan. */
         const val RELEASE_METADATA_UNAVAILABLE = "dashboard.release.metadata_unavailable"

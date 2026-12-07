@@ -212,6 +212,9 @@ class DependencyGuardsE2eTest {
         val hash = createTemplate(RELEASED_TEMPLATE)
         post("/api/v1/templates/release", """{"name": "$RELEASED_TEMPLATE"}""", ifMatch = hash).statusCode shouldBe 200
         seedVisualization(HIDDEN_VIZ_ID, HIDDEN_VIZ_NAME, WORKSPACE_ID, "RELEASED", RELEASED_TEMPLATE)
+        withClue("the stub's row for the hidden chart carries the hash its seed wrote (#523)") {
+            storedVisualizationHash(HIDDEN_VIZ_ID) shouldBe HIDDEN_VIZ_ROW.hash
+        }
 
         val asAdmin = callTool(ADMIN_KEY, "templates_used_by", mapOf("id" to RELEASED_TEMPLATE, "version" to 1))
         val asPromoter = callTool(PROMOTER_KEY, "templates_used_by", mapOf("id" to RELEASED_TEMPLATE, "version" to 1))
@@ -448,6 +451,19 @@ class DependencyGuardsE2eTest {
         )
     }
 
+    /** The hash of version 1 of the visualization [id], read back from this server's database. */
+    private fun storedVisualizationHash(id: String): String =
+        DriverManager.getConnection(postgres.jdbcUrl, postgres.username, postgres.password).use { connection ->
+            // Closing the connection closes the statement and its result set.
+            val statement =
+                connection.prepareStatement(
+                    "SELECT body_hash FROM visualization_versions WHERE visualization_id = ?::uuid AND version = 1",
+                )
+            statement.setString(1, id)
+            val rs = statement.executeQuery()
+            if (rs.next()) rs.getString(1) else "<no version 1>"
+        }
+
     /** A visualization whose body binds fully; [template] adds the transform pin `template@1` the reverse arrow scans. */
     private fun seedVisualization(
         id: String,
@@ -654,22 +670,43 @@ class DependencyGuardsE2eTest {
             registry.add("datapipelines.auth.base-url") { "http://localhost:8080" }
             // API mode: this suite only authors — no dispatching context may take other suites' runs.
             registry.add("datapipelines.scheduler.enabled") { "false" }
-            // The promoter lens reads the stub higher environment (an empty inventory: every RELEASED template is newer).
+            // The promoter lens reads the stub higher environment (it stores only Order 11's hidden chart: every other
+            // RELEASED object is newer).
             registry.add("datapipelines.deployment.promotion.target.base-url") { "http://127.0.0.1:${stub.address.port}" }
             registry.add("datapipelines.deployment.promotion.target.server-key") { "dg-e2e-server-key" }
             registry.add("datapipelines.deployment.promotion.inventory-cache-ttl-seconds") { "600" }
         }
 
-        /** The stub higher environment: it holds nothing yet, so the promoter's lens admits what is RELEASED here. */
+        /**
+         * Order 11's hidden chart as the stub target stores it (#523): its id, name, the number it is seeded at and the
+         * hash its seed writes, all fixed in advance — this class caches the inventory for 600 s, so the stub may be read
+         * before Order 11 seeds the chart. Order 11 reads the seeded hash back and finds it equal to this row's.
+         */
+        private val HIDDEN_VIZ_ROW get() =
+            PromotionStubInventory.Row(
+                "visualization",
+                HIDDEN_VIZ_ID,
+                HIDDEN_VIZ_NAME,
+                1,
+                "seeded-$HIDDEN_VIZ_ID",
+            )
+
+        /**
+         * The stub higher environment: a level-1 inventory (#523) whose older lists are empty and whose `stored_releases`
+         * holds ONE row, Order 11's hidden chart (N = T: not listed). Every other object RELEASED here is newer, so the
+         * promoter's lens admits it.
+         */
         private val stub: HttpServer by lazy {
             HttpServer
                 .create(InetSocketAddress("127.0.0.1", 0), 0)
                 .also { server ->
                     server.createContext("/api/v1/promotion/inventory") { exchange ->
                         val body =
-                            """{"schema_version":1,"correlation_id":"stub","data":{"deployment":"uat",""" +
-                                """"authoring_enabled":false,"workspace":"$WORKSPACE","templates":[],"datasources":[],""" +
-                                """"parameter_sets":[],"pipelines":[]}}"""
+                            PromotionStubInventory.document(
+                                WORKSPACE,
+                                """"templates":[],"datasources":[],"parameter_sets":[],"pipelines":[]""",
+                                listOf(HIDDEN_VIZ_ROW),
+                            )
                         val bytes = body.toByteArray(Charsets.UTF_8)
                         exchange.responseHeaders.add("Content-Type", "application/json")
                         exchange.sendResponseHeaders(200, bytes.size.toLong())

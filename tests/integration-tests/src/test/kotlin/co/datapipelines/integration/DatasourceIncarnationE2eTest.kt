@@ -327,7 +327,11 @@ class DatasourceIncarnationE2eTest {
                     )
                 val cycles = ProductionInternals.enumOf("dependencies.CycleHandling", "DIAGNOSE")
                 val walker = ProductionInternals.construct("dependencies.DependencyWalker", families, limits, Clock.systemUTC(), cycles)
-                val snapshot = checkNotNull(ProductionInternals.call(walker, "walk", listOf(datasourceRequest(name)), resolveContext()))
+                // #523 r16: `walk` takes the walk's meter since r11 (`work`, default WorkMeter.NONE); reflection resolves by
+                // arity, so the default is passed explicitly.
+                val unmetered = ProductionInternals.call(checkNotNull(ProductionInternals.companion("dependencies.WorkMeter")), "getNONE")
+                val snapshot =
+                    checkNotNull(ProductionInternals.call(walker, "walk", listOf(datasourceRequest(name)), resolveContext(), unmetered))
                 Walked(
                     fingerprint = ProductionInternals.call(snapshot, "getInternalFingerprint") as String,
                     resolvedIds =
@@ -384,10 +388,15 @@ class DatasourceIncarnationE2eTest {
         )
     }
 
-    /** The provider's own batch read (§C.0) of [name], as the identity pair it carries. */
+    /**
+     * The provider's own batch read (§C.0) of [name], as the identity pair it carries. The read's three optional callbacks
+     * (#523: a name placed, the clock read before the statement, a row mapped; the promotion planner's walk passes them)
+     * are passed as their defaults, since a reflective call names every parameter.
+     */
     private fun graphRead(name: String): Pair<UUID, Long> {
-        val facts =
-            checkNotNull((ProductionInternals.call(repository, "findVisibleGraphFacts", listOf(name), WORKSPACE) as List<*>).single())
+        val noRow: () -> Unit = {}
+        val read = ProductionInternals.call(repository, "findVisibleGraphFacts", listOf(name), WORKSPACE, null, null, noRow)
+        val facts = checkNotNull((read as List<*>).single())
         return ProductionInternals.call(facts, "getIncarnationId") as UUID to ProductionInternals.call(facts, "getGeneration") as Long
     }
 

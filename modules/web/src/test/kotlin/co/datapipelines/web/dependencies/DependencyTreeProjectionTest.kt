@@ -24,12 +24,19 @@ import co.datapipelines.dependencies.ScheduleCondition
 import co.datapipelines.dependencies.Selector
 import co.datapipelines.dependencies.VersionInfo
 import co.datapipelines.dependencies.wire.DependencyWire
+import co.datapipelines.dependencies.wire.TargetState
+import co.datapipelines.web.pipelines.PromotionTargetClient
+import co.datapipelines.web.pipelines.PromotionWire
+import co.datapipelines.web.pipelines.targetMarksOf
 import com.fasterxml.jackson.databind.JsonNode
+import com.fasterxml.jackson.databind.node.ObjectNode
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import io.kotest.assertions.withClue
 import io.kotest.matchers.collections.shouldContainAll
+import io.kotest.matchers.ints.shouldBeGreaterThan
 import io.kotest.matchers.ints.shouldBeGreaterThanOrEqual
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldContain
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.CsvSource
@@ -50,11 +57,43 @@ class DependencyTreeProjectionTest {
         goldens.size shouldBeGreaterThanOrEqual MIN_DATA_GOLDENS
         goldens.forEach { (name, golden) ->
             withClue(name) {
-                val projected = mapper.valueToTree<JsonNode>(DependencyTreeProjection.project(snapshotOf(golden), unmetOf(golden)))
+                val snapshot = snapshotOf(golden)
+                val projected =
+                    mapper.valueToTree<JsonNode>(
+                        DependencyTreeProjection.project(snapshot, unmetOf(golden), marksOf(golden, snapshot)),
+                    )
                 projected shouldBe golden
                 mapper.writeValueAsString(projected) shouldBe mapper.writeValueAsString(golden)
             }
         }
+    }
+
+    @Test
+    fun `888 - the round trip read the seven target goldens, one per state word`() {
+        dataGoldens().keys shouldContainAll TARGET_GOLDENS
+    }
+
+    @Test
+    fun `888 - target is the LAST key of every node, and a node without a mark writes target null`() {
+        val graph = snapshotOf(dataGoldens().getValue("worked-mixed-graph"))
+        val projected = mapper.valueToTree<JsonNode>(DependencyTreeProjection.project(graph))
+        projected["nodes"].size() shouldBeGreaterThan 0
+        projected["nodes"].forEach { node ->
+            node.fieldNames().asSequence().last() shouldBe "target"
+            node.has("target") shouldBe true
+            node["target"].isNull shouldBe true
+        }
+        mapper.writeValueAsString(projected["nodes"][0]) shouldContain "\"target\":null"
+    }
+
+    @Test
+    fun `888 - for one snapshot, the projection with marks equals the one without once every target is removed`() {
+        val golden = dataGoldens().getValue("target-behind")
+        val graph = snapshotOf(golden)
+        val withMarks = mapper.valueToTree<JsonNode>(DependencyTreeProjection.project(graph, unmetOf(golden), marksOf(golden, graph)))
+        val without = mapper.valueToTree<JsonNode>(DependencyTreeProjection.project(graph, unmetOf(golden)))
+        withClue("non-vacuity: the marked projection carries a mark") { withMarks["nodes"].count { !it["target"].isNull } shouldBe 1 }
+        stripTargets(withMarks) shouldBe stripTargets(without)
     }
 
     @Test
@@ -122,6 +161,81 @@ class DependencyTreeProjectionTest {
                     }
                 }.toMap(),
         )
+
+    /**
+     * #888: a node's `target` is not a snapshot field — it is the request's marks, read back here through the production
+     * function `targetMarksOf`: a golden with no mark reads back as [TargetMarks.NONE]; a golden with a mark is read back
+     * by building the cached answer that yields it. A golden with a mark and more than one ELIGIBLE node is refused by
+     * name: one inventory cannot be told apart for two nodes, so nobody adds a mixed file this reader would misread.
+     */
+    private fun marksOf(
+        golden: JsonNode,
+        graph: GraphSnapshot,
+    ): TargetMarks {
+        val marked = golden["nodes"].filter { it.has("target") && !it["target"].isNull }
+        if (marked.isEmpty()) return TargetMarks.NONE
+        val eligible = graph.nodes.filter(TargetMarks::eligible)
+        check(marked.size == 1 && eligible.size == 1) {
+            "a target golden holds exactly one eligible node and its mark; this one has ${eligible.size} eligible and ${marked.size} marked"
+        }
+        val node = eligible.single()
+        val mark = marked.single()["target"]
+        val state = mark["state"].asText()
+        val version = mark["version"].takeUnless { it.isNull }?.asInt()
+        if (state == TargetState.UNKNOWN.wire) return targetMarksOf(PromotionTargetClient.CachedInventory.Unreachable("x", "x"), WORKSPACE)
+        val own = node.versionInfo?.number ?: 0
+        val row: Pair<Int, String>? =
+            when (state) {
+                TargetState.SAME.wire -> own to requireNotNull(node.bodyHash)
+                TargetState.DIFFERS.wire -> own to "another-hash"
+                TargetState.BEHIND.wire, TargetState.AHEAD.wire -> requireNotNull(version) to "any-hash"
+                else -> null
+            }
+        val listed = if (state == TargetState.PRESENT.wire) listOf(requireNotNull(node.name)) else emptyList()
+        return targetMarksOf(inventoryAnswer(node, row, listed), WORKSPACE)
+    }
+
+    /** A complete level-2 answer of [WORKSPACE] with every list sent, holding [row] for [node] (by its key) when non-null. */
+    private fun inventoryAnswer(
+        node: Node,
+        row: Pair<Int, String>?,
+        datasources: List<String>,
+    ): PromotionTargetClient.CachedInventory.Present {
+        val rows =
+            listOfNotNull(
+                row?.let { (version, hash) ->
+                    val key = TargetMarks.keyOf(node) as TargetMarks.TargetKey.Id
+                    PromotionWire.StoredRelease(key.value, node.name.orEmpty(), version, hash, "release", version)
+                },
+            )
+        check(node.family == FamilyKey.DATASOURCE || node.family in READBACK_FAMILIES) { "no read-back for a ${node.family} mark" }
+        val listOf = { family: FamilyKey -> if (node.family == family) rows else emptyList() }
+        val inventory =
+            PromotionWire.Inventory(
+                deployment = "uat",
+                authoringEnabled = false,
+                workspace = WORKSPACE,
+                datasources = datasources,
+                promotionSteps = PromotionWire.API_PROMOTION_STEPS,
+                storedReleases =
+                    PromotionWire.StoredReleases(
+                        templates = listOf(FamilyKey.TEMPLATE),
+                        parameterSets = listOf(FamilyKey.PARAMETER_SET),
+                        pipelines = listOf(FamilyKey.PIPELINE),
+                        visualizations = listOf(FamilyKey.VISUALIZATION),
+                        dashboards = listOf(FamilyKey.DASHBOARD),
+                        endpoints = emptyList(),
+                    ),
+            )
+        return PromotionTargetClient.CachedInventory.Present(
+            inventory,
+            sentMembers = setOf("datasources", "promotion_steps", "stored_releases"),
+            sentReleaseLists = setOf("templates", "parameter_sets", "pipelines", "visualizations", "dashboards", "endpoints"),
+        )
+    }
+
+    private fun stripTargets(data: JsonNode): JsonNode =
+        data.deepCopy<JsonNode>().also { copy -> copy["nodes"].forEach { (it as ObjectNode).remove("target") } }
 
     private fun nodeOf(n: JsonNode): Node {
         val family = FamilyKey(n["family"].asText())
@@ -215,7 +329,20 @@ class DependencyTreeProjectionTest {
     private fun JsonNode.text(field: String): String? = get(field).takeUnless { it == null || it.isNull }?.asText()
 
     private companion object {
-        /** G1 ships 47 goldens at the base, six of them refusals; a reader that found none would pass vacuously. */
-        const val MIN_DATA_GOLDENS = 41
+        /**
+         * G1 ships 47 goldens at the base, six of them refusals; a reader that found none would pass vacuously. #888 adds the
+         * seven `target-<word>` data goldens: 49 data goldens.
+         */
+        const val MIN_DATA_GOLDENS = 49
+
+        /** #888: the seven data goldens, one per state word, each a single eligible root carrying that word. */
+        val TARGET_GOLDENS = TargetState.entries.map { "target-${it.wire}" }
+
+        /** #888: the workspace the read-back inventory answers for. */
+        const val WORKSPACE = "acme"
+
+        /** #888: the families whose mark the read-back builds a row for (the data goldens mark pipelines and a datasource). */
+        val READBACK_FAMILIES =
+            setOf(FamilyKey.PIPELINE, FamilyKey.TEMPLATE, FamilyKey.PARAMETER_SET, FamilyKey.VISUALIZATION, FamilyKey.DASHBOARD)
     }
 }

@@ -18,7 +18,7 @@ import co.datapipelines.pipeline.ReadLens
  * Not a data class since #330: the two dashboard arms can be derived LAZILY — [withLazyDashboardArms]
  * builds a view whose [visualizations]/[dashboards] run their derivation once, on the FIRST read of
  * either (one thunk, one computation shared by both arms). A view built the ordinary way holds both
- * lenses as the values it was given. [isLensed] asks the three eager arms FIRST and short-circuits,
+ * lenses as the values it was given. [isLensed] asks the four eager arms FIRST and short-circuits,
  * so on a lazy-armed view whose pipeline, template or set arm narrows, the question "does this view
  * narrow anything?" never derives the dashboard arms; only a view whose eager arms are all
  * everything pays for the derivation (the review of #330's merge, F1).
@@ -34,16 +34,25 @@ open class LensedView(
      */
     val parameterSets: ReadLens = ReadLens.Everything,
     /**
-     * #10 L1b — the visualization lens (`visualization.read`'s promoter cell): the visualizations an admitted
-     * dashboard pins. Appended after the set lens and defaulted, the same compatibility rule. The lazy-armed
+     * #10 L1b — the visualization lens (`visualization.read`'s promoter cell); since #523 (R2a) the visualizations
+     * whose current version is released and that have a released version newer than the newest one the promotion
+     * target stores, by their own row. Appended after the set lens and defaulted, the same compatibility rule. The lazy-armed
      * subclass overrides the getter — its derivation runs once, on the first read of either dashboard arm.
      */
     open val visualizations: ReadLens = ReadLens.Everything,
     /**
-     * #10 L1b — the dashboard lens (`dashboard.read`'s promoter cell): RELEASED dashboards newer than the promotion
-     * target's whose EVERY source pipeline the [pipelines] lens admits. Same override rule as [visualizations].
+     * #10 L1b — the dashboard lens (`dashboard.read`'s promoter cell); since #523 (R2a) the dashboards whose current
+     * version is released and that have a released version newer than the newest one the promotion target stores, by
+     * their own row. Same override rule as [visualizations].
      */
     open val dashboards: ReadLens = ReadLens.Everything,
+    /**
+     * promotion-tree-walk R2a at level 2 — the API lens (`endpoint.read`'s promoter cell): the APIs that are promotion
+     * rows, by their ROUTE KEY (`EndpointRouteKey`: the bare path of a GET, `METHOD path` otherwise). Appended LAST and
+     * defaulted like the arms before it; every construction of a narrowing view names it (only [EVERYTHING] leaves it
+     * defaulted).
+     */
+    val endpoints: ReadLens = ReadLens.Everything,
 ) {
     /**
      * True when this view narrows anything — the surfaces that pay for a view ask this first. The eager
@@ -55,6 +64,7 @@ open class LensedView(
             !pipelines.isEverything ||
                 !templates.isEverything ||
                 !parameterSets.isEverything ||
+                !endpoints.isEverything ||
                 !visualizations.isEverything ||
                 !dashboards.isEverything
 
@@ -75,14 +85,16 @@ open class LensedView(
          * #330 — a view whose two dashboard arms derive on FIRST USE of either: a read that never asks
          * for visualizations or dashboards never runs their derivation (zero dashboard reads), and one
          * that does runs it ONCE for both arms. [arms] returns the visualization lens first, the
-         * dashboard lens second. The fail-closed unavailable view is built eagerly and never lazy.
+         * dashboard lens second. The fail-closed unavailable view is built eagerly and never lazy. [endpoints] is the API
+         * arm, eager, named by every caller; [arms] stays the last parameter (a trailing lambda binds to it).
          */
         fun withLazyDashboardArms(
             pipelines: ReadLens,
             templates: ReadLens,
             parameterSets: ReadLens,
+            endpoints: ReadLens,
             arms: () -> Pair<ReadLens, ReadLens>,
-        ): LensedView = LazyDashboardArms(pipelines, templates, parameterSets, arms)
+        ): LensedView = LazyDashboardArms(pipelines, templates, parameterSets, endpoints, arms)
     }
 }
 
@@ -91,8 +103,9 @@ private class LazyDashboardArms(
     pipelines: ReadLens,
     templates: ReadLens,
     parameterSets: ReadLens,
+    endpoints: ReadLens,
     val armsThunk: () -> Pair<ReadLens, ReadLens>,
-) : LensedView(pipelines, templates, parameterSets = parameterSets) {
+) : LensedView(pipelines, templates, parameterSets = parameterSets, endpoints = endpoints) {
     private val arms: Pair<ReadLens, ReadLens> by lazy(armsThunk)
 
     override val visualizations: ReadLens get() = arms.first

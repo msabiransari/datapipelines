@@ -3,6 +3,7 @@ package co.datapipelines.visualization
 import co.datapipelines.pipeline.InventorySource
 import co.datapipelines.pipeline.LifecycleBucket
 import co.datapipelines.pipeline.NavigationFamily
+import co.datapipelines.pipeline.release.StoredReleaseSql
 
 /**
  * Every statement of one family, built ONCE from its [ArtifactKind] — `ParameterSetRepository`'s SQL line for
@@ -198,6 +199,17 @@ internal class ArtifactSql(
          WHERE s.workspace_id = :workspaceId AND $liveS AND v.status = 'RELEASED'
          ORDER BY s.name
         """.trimIndent()
+
+    /** #523 — the stored-release read of this kind: one name per object, the index row's (R10, §A). */
+    val storedReleases =
+        StoredReleaseSql(
+            index = index,
+            versions = versions,
+            fk = fk,
+            idExpr = "s.id::text",
+            releaseNameExpr = "s.name",
+            idPredicate = "s.id = :id",
+        )
 
     val isLive = "SELECT EXISTS (SELECT 1 FROM $index s WHERE s.id = :id AND s.workspace_id = :workspaceId AND $liveS)"
 
@@ -413,6 +425,33 @@ internal class ArtifactSql(
         """.trimIndent()
 
     val deleteEntity = "DELETE FROM $index WHERE id = :id AND workspace_id = :workspaceId"
+
+    /** #523 — a step's new row: no pointer (R7.4). */
+    val stepNew =
+        """
+        INSERT INTO $index (id, workspace_id, name, display_name, description, current_version, created_by)
+        VALUES (:id, :workspaceId, :name, :displayName, :description, NULL, :actor)
+        """.trimIndent()
+
+    /** #523 — a step's version row alone: RELEASED at its exact number, the pointer untouched. */
+    val stepInsertVersion =
+        """
+        INSERT INTO $versions
+            ($fk, version, body_json, status, body_hash, created_by, released_by, released_at)
+        SELECT s.id, :version, CAST(:bodyJson AS jsonb), 'RELEASED', $HASH_EXPR, :actor, :actor,
+               COALESCE(CAST(:releasedAt AS TIMESTAMPTZ), NOW())
+          FROM $index s
+         WHERE s.id = :id AND s.workspace_id = :workspaceId
+           AND NOT EXISTS (SELECT 1 FROM $versions v WHERE v.$fk = s.id AND v.version = :version)
+        RETURNING $detailColsPlain
+        """.trimIndent()
+
+    /** #523 (O13) — the step's pointer, set only when there is none. */
+    val stepPointer =
+        """
+        UPDATE $index SET current_version = :version, updated_at = NOW()
+         WHERE id = :id AND workspace_id = :workspaceId AND current_version IS NULL
+        """.trimIndent()
 
     /** versioning §9.2 — an exact (or `max + 1`) RELEASED version onto an existing artifact; the pointer only when NULL. */
     val insertReleasedVersion =

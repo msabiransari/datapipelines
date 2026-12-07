@@ -7,11 +7,14 @@ import co.datapipelines.logcapture.SnapshotListAppender
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.sun.net.httpserver.HttpServer
+import io.kotest.assertions.assertSoftly
 import io.kotest.assertions.withClue
+import io.kotest.matchers.collections.shouldContain
 import io.kotest.matchers.collections.shouldContainExactly
 import io.kotest.matchers.collections.shouldContainExactlyInAnyOrder
 import io.kotest.matchers.ints.shouldBeGreaterThanOrEqual
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldContain
 import io.restassured.RestAssured.given
 import io.restassured.http.ContentType
 import io.restassured.response.ExtractableResponse
@@ -289,7 +292,7 @@ class PromoterLensSweepTest {
             ),
         ),
         DASHBOARDS("dashboards", "dashboard", VISIBLE_DASHBOARDS, HIDDEN_DASHBOARDS, releasesOnly(2), FOUR_SEEDED),
-        VISUALIZATIONS("visualizations", "visualization", VISIBLE_VISUALIZATIONS, HIDDEN_VISUALIZATIONS, releasesOnly(2), FOUR_SEEDED),
+        VISUALIZATIONS("visualizations", "visualization", VISIBLE_VISUALIZATIONS, HIDDEN_VISUALIZATIONS, releasesOnly(3), FOUR_SEEDED),
         PARAMETER_SETS("parameter-sets", "parameter set", VISIBLE_SETS, HIDDEN_SETS, releasesOnly(2), FOUR_SEEDED),
     }
 
@@ -319,7 +322,7 @@ class PromoterLensSweepTest {
             getJson("/api/v1/templates?name=$T/newer.sql", auth).path("data").path("version").asInt() shouldBe 3
             call("/api/v1/templates/versions?name=$T/newer.sql&version=4", auth).status shouldBe HTTP_NOT_FOUND
         }
-        withClue("REST endpoints: visible iff the pipeline is") {
+        withClue("REST endpoints: visible iff the API is a row") {
             names(getJson("/api/v1/endpoints", auth).path("data"), "path") shouldContainExactly listOf(VISIBLE_ENDPOINT)
         }
     }
@@ -700,18 +703,7 @@ class PromoterLensSweepTest {
             } shouldBe true
         }
 
-        // A visible API's OLDER version pinning a hidden pipeline: the API is admitted, that version is not — its own
-        // version read refuses it, and so does its tree (the entity read alone would have admitted it).
-        addEndpointVersion(VISIBLE_ENDPOINT, version = 2, pipeline = "$P/behind", pipelineVersion = 1)
-        val olderApi = call(DependencyTreeQueries.path("api_endpoint", "/api$VISIBLE_ENDPOINT", 2), promoter)
-        val absentApi = call(DependencyTreeQueries.path("api_endpoint", "/api/lens/v1/nobody_owns_this", 2), promoter)
-        withClue("a visible API's version pinning a hidden pipeline is the absent API's 404") {
-            olderApi.status shouldBe HTTP_NOT_FOUND
-            olderApi.fingerprint shouldBe absentApi.fingerprint
-        }
-        withClue("the author reads that version's tree — the pair above was not vacuous") {
-            call(DependencyTreeQueries.path("api_endpoint", "/api$VISIBLE_ENDPOINT", 2), sessionFor(AUTHOR)).status shouldBe HTTP_OK
-        }
+        apiTreesAsThePromoter(promoter)
 
         val hiddenSchedule = authorSchedule("lsch/hidden_behind", "$P/behind", 1)
         val visibleSchedule = authorSchedule("lsch/visible_newer", "$P/newer", 3)
@@ -739,6 +731,34 @@ class PromoterLensSweepTest {
             } else {
                 mine.fingerprint shouldBe authors.fingerprint
             }
+        }
+    }
+
+    /**
+     * A listed API's released version 2 pinning a pipeline the lens hides: a released version of a listed API is read
+     * whatever it pins (level 2, R2a), so its tree answers, whole, with the pin resolved; an absent API root and a
+     * hidden one answer the same 404.
+     */
+    private fun apiTreesAsThePromoter(promoter: (RequestSpecification) -> RequestSpecification) {
+        addEndpointVersion(VISIBLE_ENDPOINT, version = 2, pipeline = "$P/behind", pipelineVersion = 1)
+        val olderApi = call(DependencyTreeQueries.path("api_endpoint", "/api$VISIBLE_ENDPOINT", 2), promoter)
+        withClue("a listed API's released version pinning a hidden pipeline answers its tree, whole") {
+            olderApi.status shouldBe HTTP_OK
+            val tree = MAPPER.readTree(olderApi.body).path("data")
+            tree.path("complete").asBoolean() shouldBe true
+            tree.path("nodes").any {
+                it.path("family").asText() == "pipeline" && it.path("name").asText() == "$P/behind" &&
+                    it.path("version").path("number").asInt() == 1 && it.path("resolution").asText() == "resolved"
+            } shouldBe true
+        }
+        val absentApi = call(DependencyTreeQueries.path("api_endpoint", "/api/lens/v1/nobody_owns_this", 1), promoter)
+        val hiddenApi = call(DependencyTreeQueries.path("api_endpoint", "/api$HIDDEN_ENDPOINT", 1), promoter)
+        withClue("the absent API root is 404, byte for byte the hidden API's tree") {
+            absentApi.status shouldBe HTTP_NOT_FOUND
+            hiddenApi.body.replace(CORRELATION_ID, "") shouldBe absentApi.body.replace(CORRELATION_ID, "")
+        }
+        withClue("the author reads that version's tree — the pair above was not vacuous") {
+            call(DependencyTreeQueries.path("api_endpoint", "/api$VISIBLE_ENDPOINT", 2), sessionFor(AUTHOR)).status shouldBe HTTP_OK
         }
     }
 
@@ -805,8 +825,247 @@ class PromoterLensSweepTest {
         return response.jsonPath().getString("data.id")
     }
 
+    /**
+     * #523 §E (R2a) — the listing rule, per family, on the surfaces a promoter reads. Seeded here, after every test that
+     * counts the fixture: per family a row (`r2a_sibling`: a release the target lacks, its pointer set) and its twin with
+     * the pointer set to NULL by SQL after the release (`r2a_pointerless`; no route does that); a visualization the
+     * target stores at its newest release (N = T, not a row) and a dashboard whose source pipeline is NOT a row (the
+     * dashboard IS one: the old condition is deleted). Each family's list expects that family's rows and nothing else.
+     */
     @Test
     @Order(8)
+    fun `the listing rule - a pointerless release is on no surface, its sibling on all three, each family its own rows`() {
+        ensureSeeded()
+        seedListingRule()
+        client.javaClass.getMethod("invalidate", String::class.java).invoke(client, WS_NAME)
+        val auth = sessionFor(PROMOTER)
+        val listing = listing()
+
+        LISTED_FAMILIES.forEach { (family, surface) ->
+            val sibling = surface.name("r2a_sibling")
+            val pointerless = surface.name("r2a_pointerless")
+            val (names, total) = promoterList(surface, auth)
+            withClue("$family: the listing ${listing.getValue(family)}, the promoter's list $names, its total $total") {
+                listing.getValue(family) shouldContain sibling
+                names shouldContain sibling
+                listing.getValue(family).contains(pointerless) shouldBe false
+                names.contains(pointerless) shouldBe false
+                total shouldBe names.size
+                // The promoter's list IS the listing: one rule, no surface computes a second copy of it.
+                names.toSet() shouldBe listing.getValue(family).toSet()
+                // A list of one family never shows another family's rows.
+                LISTED_FAMILIES.filter { it.first != family }.forEach { (_, other) ->
+                    names.contains(other.name("r2a_sibling")) shouldBe
+                        false
+                }
+            }
+        }
+        withClue("the visualization at N = T is not a row; the dashboard over a hidden pipeline is") {
+            listing.getValue("visualization").contains("$V/r2a_on_target") shouldBe false
+            promoterList(LISTED_FAMILIES.toMap().getValue("visualization"), auth).first.contains("$V/r2a_on_target") shouldBe false
+            listing.getValue("dashboard") shouldContain "$D/r2a_sources_hidden"
+            promoterList(LISTED_FAMILIES.toMap().getValue("dashboard"), auth).first shouldContain "$D/r2a_sources_hidden"
+            listing.getValue("visualization") shouldContain "$V/only_hidden_pin"
+        }
+        withClue("a pipeline switched back below its newest release, the target at 1: a row on the listing and the list") {
+            listing.getValue("pipeline") shouldContain "$P/r2a_switched_back"
+            promoterList(LISTED_FAMILIES.toMap().getValue("pipeline"), auth).first shouldContain "$P/r2a_switched_back"
+        }
+    }
+
+    /** The lens service's rows, per family: `PromotionService.plan` — the promotion page's own listing — by reflection. */
+    private fun listing(): Map<String, List<String>> {
+        val service = context.getBean(Class.forName("co.datapipelines.web.pipelines.PromotionService"))
+        val plan =
+            service.javaClass
+                .getMethod(
+                    "plan",
+                    UUID::class.java,
+                    String::class.java,
+                ).invoke(service, UUID.fromString(WS_ID), WS_NAME)
+
+        fun names(getter: String) =
+            (plan.javaClass.getMethod(getter).invoke(plan) as List<*>).map { row ->
+                checkNotNull(row).javaClass.getMethod("getName").invoke(row) as String
+            }
+        return mapOf(
+            "pipeline" to names("getPromotable"),
+            "template" to names("getPromotableTemplates"),
+            "parameter_set" to names("getPromotableParameterSets"),
+            "visualization" to names("getPromotableVisualizations"),
+            "dashboard" to names("getPromotableDashboards"),
+        )
+    }
+
+    /** One family's REST list as the promoter: the names on it (every page) and its `pagination.total`. */
+    private fun promoterList(
+        surface: ListSurface,
+        auth: (RequestSpecification) -> RequestSpecification,
+    ): Pair<List<String>, Int> {
+        val data = getJson("${surface.route}?limit=200", auth).path("data")
+        return names(data.path("items"), surface.key) to data.path("pagination").path("total").asInt()
+    }
+
+    /** A family's REST list route, the member its items are named by, and the folder its seeded names live in. */
+    class ListSurface(
+        val route: String,
+        val key: String,
+        private val root: String,
+        private val suffix: String = "",
+    ) {
+        fun name(leaf: String): String = "$root/$leaf$suffix"
+    }
+
+    // ------------------------------------------------------------------ level 2: the API arm, by method
+
+    /**
+     * The first isolated pair (R2a at level 2): an API of its own whose only release pins a pipeline the lens HIDES and
+     * that the target does not store. A row of the API arm, so the promoter lists it, reads it by key and reads its
+     * version, as the author does. Asked of the pipeline arm instead, it would vanish.
+     */
+    @Test
+    @Order(9)
+    fun `an admitted API whose only release pins a hidden pipeline - listed, read by key, its version read`() {
+        ensureSeeded()
+        val id = seedApi(ISO_ADMITTED, "$P/behind", 1)
+        client.javaClass.getMethod("invalidate", String::class.java).invoke(client, WS_NAME)
+        val promoter = sessionFor(PROMOTER)
+        val key = keyFor(PROMOTER)
+        assertSoftly {
+            withClue("the pipeline it pins is one the lens hides") {
+                names(getJson("/api/v1/pipelines", promoter).path("data").path("items"), "name").contains("$P/behind") shouldBe false
+            }
+            withClue("the promoter's list holds it") {
+                names(getJson("/api/v1/endpoints", promoter).path("data"), "path") shouldContain ISO_ADMITTED
+            }
+            withClue("read by key") {
+                toolResult(tool("endpoints_get", """{"path":"$ISO_ADMITTED"}""", key)).path("path").asText() shouldBe ISO_ADMITTED
+            }
+            withClue("its released version read") {
+                names(getJson("/api/v1/endpoints/$id/versions", promoter).path("data"), "version") shouldContainExactly listOf("1")
+                call("/api/v1/endpoints/$id/versions/1", promoter).status shouldBe HTTP_OK
+            }
+            withClue("the exempted read's positive assertion: the released version's body DOES name the pipeline it pins") {
+                call("/api/v1/endpoints/$id/versions/1", promoter).body shouldContain "$P/behind"
+            }
+            withClue("the author lists it too - the pair is not vacuous") {
+                names(getJson("/api/v1/endpoints", sessionFor(AUTHOR)).path("data"), "path") shouldContain ISO_ADMITTED
+            }
+        }
+    }
+
+    /**
+     * The second isolated pair: an API of its own that the target stores at its newest number (N = T), over a pipeline
+     * the promoter SEES. Not a row of the API arm, so the promoter's list omits it and its key and every version answer
+     * as absent; the author reads it. Asked of the pipeline arm instead, it would appear.
+     */
+    @Test
+    @Order(10)
+    fun `an API the target stores at its newest, over a pipeline the promoter sees - absent from the list, by key and for every version`() {
+        ensureSeeded()
+        val id = seedApi(ISO_STORED, "$P/newer", 3)
+        client.javaClass.getMethod("invalidate", String::class.java).invoke(client, WS_NAME)
+        val promoter = sessionFor(PROMOTER)
+        val key = keyFor(PROMOTER)
+        assertSoftly {
+            withClue("the pipeline it pins is one the promoter sees") {
+                names(getJson("/api/v1/pipelines", promoter).path("data").path("items"), "name") shouldContain "$P/newer"
+            }
+            withClue("the promoter's list omits it") {
+                names(getJson("/api/v1/endpoints", promoter).path("data"), "path").contains(ISO_STORED) shouldBe false
+            }
+            withClue("by key it is the absent path's answer") {
+                refused(tool("endpoints_get", """{"path":"$ISO_STORED"}""", key)) shouldBe true
+            }
+            withClue("every version answers 404") {
+                call("/api/v1/endpoints/$id/versions", promoter).status shouldBe HTTP_NOT_FOUND
+                call("/api/v1/endpoints/$id/versions/1", promoter).status shouldBe HTTP_NOT_FOUND
+            }
+            withClue("its tree answers as the absent API root does, byte for byte") {
+                val hiddenTree = call(DependencyTreeQueries.path("api_endpoint", "/api$ISO_STORED", 1), promoter)
+                val absentTree = call(DependencyTreeQueries.path("api_endpoint", "/api/lens/v1/nobody_owns_this", 1), promoter)
+                hiddenTree.status shouldBe HTTP_NOT_FOUND
+                hiddenTree.body.replace(CORRELATION_ID, "") shouldBe absentTree.body.replace(CORRELATION_ID, "")
+            }
+            withClue("the author lists it - the pair is not vacuous") {
+                names(getJson("/api/v1/endpoints", sessionFor(AUTHOR)).path("data"), "path") shouldContain ISO_STORED
+            }
+        }
+    }
+
+    /**
+     * The Usage panel, on what the partial RENDERS (one route row per API, the cell `/api` + its path): an admitted
+     * pipeline that a listed API and a hidden API both pin shows the promoter the listed one alone and the author both;
+     * an admitted pipeline that ONLY a hidden API pins, with no schedule, is the promoter's empty state and the author's row.
+     */
+    @Test
+    @Order(11)
+    fun `the Usage panel - the promoter's rows are the listed APIs alone, and a pipeline only a hidden API pins is empty`() {
+        ensureSeeded()
+        seedApi(USAGE_LISTED, "$P/absent_there", 1)
+        seedApi(USAGE_HIDDEN, "$P/absent_there", 1)
+        seedApi(USAGE_ONLY_HIDDEN, "$P/pins_hidden", 1)
+        client.javaClass.getMethod("invalidate", String::class.java).invoke(client, WS_NAME)
+        val promoter = sessionFor(PROMOTER)
+        val author = sessionFor(AUTHOR)
+        val shared = call("/partials/pipelines/$PIPE_ABSENT/usage", promoter).body
+        val sharedAuthor = call("/partials/pipelines/$PIPE_ABSENT/usage", author).body
+        val only = call("/partials/pipelines/$PIPE_PINS_HIDDEN/usage", promoter).body
+        val onlyAuthor = call("/partials/pipelines/$PIPE_PINS_HIDDEN/usage", author).body
+        assertSoftly {
+            withClue("the promoter's rows of the shared pipeline: the listed API alone") {
+                usageRows(shared) shouldContainExactly listOf("/api$USAGE_LISTED")
+                shared.contains(USAGE_HIDDEN) shouldBe false
+            }
+            withClue("the author's rows of the shared pipeline: both") {
+                usageRows(sharedAuthor) shouldContainExactlyInAnyOrder listOf("/api$USAGE_LISTED", "/api$USAGE_HIDDEN")
+            }
+            withClue("the promoter's partial of the pipeline only a hidden API pins: the empty state") {
+                only.contains(NOTHING_DEPENDS) shouldBe true
+                usageRows(only) shouldBe emptyList()
+                only.contains(USAGE_ONLY_HIDDEN) shouldBe false
+            }
+            withClue("the author's partial of the same pipeline: the row") {
+                usageRows(onlyAuthor) shouldContainExactly listOf("/api$USAGE_ONLY_HIDDEN")
+                onlyAuthor.contains(NOTHING_DEPENDS) shouldBe false
+            }
+        }
+    }
+
+    /** The `/api` paths of a Usage partial's route rows, in the rendered order. */
+    private fun usageRows(html: String): List<String> = USAGE_ROW.findAll(html).map { it.groupValues[1] }.toList()
+
+    /**
+     * An API of its own, seeded after boot: the GET route [path] in the walk's workspace, its version 1 RELEASED pinning
+     * [pipeline] at [version], and served. Its id.
+     */
+    private fun seedApi(
+        path: String,
+        pipeline: String,
+        version: Int,
+    ): UUID {
+        val id = UUID.randomUUID()
+        val owner = USERS.getValue(VIEWER)
+        DriverManager.getConnection(postgres.jdbcUrl, postgres.username, postgres.password).use { connection ->
+            connection.createStatement().use { statement ->
+                statement.execute(
+                    "INSERT INTO published_endpoints (id, workspace_id, path_pattern, pipeline_id, timeout_seconds, description, " +
+                        "created_by) SELECT '$id', '$WS_ID', '$path', p.id, 30, 'isolated', '$owner' FROM pipelines p " +
+                        "WHERE p.workspace_id = '$WS_ID' AND p.name = '$pipeline'",
+                )
+                statement.execute(
+                    "INSERT INTO published_endpoint_versions (endpoint_id, version, status, pipeline_name, pipeline_version, " +
+                        "timeout_seconds, description, body_hash, released_at, released_by, created_by) VALUES " +
+                        "('$id', 1, 'RELEASED', '$pipeline', $version, 30, 'isolated', 'iso-$path', NOW(), '$owner', '$owner')",
+                )
+                statement.execute("UPDATE published_endpoints SET current_version = 1 WHERE id = '$id'")
+            }
+        }
+        return id
+    }
+
+    @Test
+    @Order(12)
     fun `with the target unreachable the promoter sees nothing, is told once per window, and the counter moved`() {
         ensureSeeded()
         // A snapshot (#484): the booted application's threads log while the capture is attached.
@@ -1223,6 +1482,9 @@ class PromoterLensSweepTest {
 
         /** #344 — VISIBLE (released, absent on the target), pinning the HIDDEN `lt/behind.sql@1`. */
         private val PIPE_PINS_HIDDEN: UUID = UUID.fromString("1f000000-0000-0000-0000-000000000178")
+
+        /** #523 §E test 8 — released 1 and 2 on the source, its pointer switched back to 1; the stub target stores 1. */
+        private val PIPE_SWITCHED_BACK: UUID = UUID.fromString("2a000000-0000-0000-0000-000000000523")
         private val HIDDEN_PIPELINE_IDS = listOf(PIPE_DRAFT_ONLY, PIPE_ON_TARGET, PIPE_BEHIND)
         private val HIDDEN_PIPELINES = listOf("$P/draft_only", "$P/on_target_same", "$P/behind")
         private val VISIBLE_PIPELINES = listOf("$P/absent_there", "$P/newer", "$P/pins_hidden")
@@ -1242,10 +1504,21 @@ class PromoterLensSweepTest {
         private val HIDDEN_SETS = listOf("$S/draft_only", "$S/on_target_same")
         private val VISIBLE_DASHBOARDS = listOf("$D/absent_there", "$D/newer")
         private val HIDDEN_DASHBOARDS = listOf("$D/draft_only", "$D/on_target_same")
-        private val VISIBLE_VISUALIZATIONS = listOf("$V/absent_there", "$V/newer")
-        private val HIDDEN_VISUALIZATIONS = listOf("$V/draft_only", "$V/only_hidden_pin")
+        private val VISIBLE_VISUALIZATIONS = listOf("$V/absent_there", "$V/newer", "$V/only_hidden_pin")
+        private val HIDDEN_VISUALIZATIONS = listOf("$V/draft_only")
         private const val HIDDEN_ENDPOINT = "/lens/v1/hidden_behind"
         private const val VISIBLE_ENDPOINT = "/lens/v1/visible_newer"
+
+        /** The API arm's isolated pairs and the Usage panel's APIs (Orders 9 to 11): objects no other method reads. */
+        private const val ISO_ADMITTED = "/lens/v1/iso_admitted"
+        private const val ISO_STORED = "/lens/v1/iso_stored"
+        private const val USAGE_LISTED = "/lens/v1/usage_listed"
+        private const val USAGE_HIDDEN = "/lens/v1/usage_hidden"
+        private const val USAGE_ONLY_HIDDEN = "/lens/v1/usage_only_hidden"
+        private const val NOTHING_DEPENDS = "Nothing depends on this pipeline"
+
+        /** One route row of the Usage partial: its `/api` path cell. */
+        private val USAGE_ROW = Regex("<td class=\"u-mono\">(/api/[^<]*)</td>")
 
         /**
          * #875: every seeded root the lens hides, by tree family, at the version its row holds — test 1 pairs each with an
@@ -1256,7 +1529,7 @@ class PromoterLensSweepTest {
                 "pipeline" to listOf("$P/draft_only" to 1, "$P/on_target_same" to 2, "$P/behind" to 1),
                 "template" to listOf("$T/draft_only.sql" to 1, "$T/on_target_same.sql" to 2, "$T/behind.sql" to 1),
                 "parameter_set" to listOf("$S/draft_only" to 1, "$S/on_target_same" to 1),
-                "visualization" to listOf("$V/draft_only" to 1, "$V/only_hidden_pin" to 1),
+                "visualization" to listOf("$V/draft_only" to 1),
                 "dashboard" to listOf("$D/draft_only" to 1, "$D/on_target_same" to 1),
                 "api_endpoint" to listOf("/api$HIDDEN_ENDPOINT" to 1),
             )
@@ -1306,7 +1579,7 @@ class PromoterLensSweepTest {
             HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).also { server ->
                 server.createContext("/api/v1/promotion/inventory") { exchange ->
                     stubRequests += exchange.requestURI.toString()
-                    val bytes = INVENTORY.toByteArray(Charsets.UTF_8)
+                    val bytes = inventory().toByteArray(Charsets.UTF_8)
                     exchange.responseHeaders.add("Content-Type", "application/json")
                     exchange.sendResponseHeaders(HTTP_OK, bytes.size.toLong())
                     exchange.responseBody.use { it.write(bytes) }
@@ -1315,22 +1588,164 @@ class PromoterLensSweepTest {
             }
         }
 
+        /** One leaf of [seedListingRule] in every family, each released at 1 with its pointer set. */
+        private fun seedListingLeaf(
+            statement: java.sql.Statement,
+            owner: String,
+            leaf: String,
+        ) {
+            val pipeline = UUID.randomUUID()
+            statement.execute(
+                "INSERT INTO pipelines (id, name, display_name, description, owner_id, workspace_id, current_version) VALUES " +
+                    "('$pipeline', '$P/$leaf', '$leaf', '', '$owner', '$WS_ID', 1)",
+            )
+            statement.execute(
+                "INSERT INTO pipeline_versions (pipeline_id, version, body_json, body_hash, status, created_by, released_by, " +
+                    "released_at) VALUES ('$pipeline', 1, '$PIPELINE_BODY'::jsonb, 'hash-$leaf', 'RELEASED', " +
+                    "'$owner', '$owner', NOW())",
+            )
+            val template = UUID.randomUUID()
+            statement.execute(
+                "INSERT INTO templates (id, name, display_name, description, current_version, workspace_id, created_by) " +
+                    "VALUES ('$template', '$T/$leaf.sql', '$leaf', '', 1, '$WS_ID', '$owner')",
+            )
+            statement.execute(
+                "INSERT INTO template_versions (template_id, version, engine, dialect, is_library, imports_json, body, " +
+                    "body_hash, status, created_by, released_by, released_at) VALUES ('$template', 1, 'freemarker', " +
+                    "'POSTGRES', FALSE, '[]'::jsonb, 'SELECT 1', 'thash-$leaf', 'RELEASED', '$owner', '$owner', NOW())",
+            )
+            seedObjects(statement, owner, "parameter_set", listOf(Seeded("$S/$leaf", 1, mapOf(1 to "RELEASED"), SET_BODY)))
+            seedObjects(
+                statement,
+                owner,
+                "visualization",
+                listOf(Seeded("$V/$leaf", 1, mapOf(1 to "RELEASED"), VISUALIZATION_BODY)),
+            )
+            seedObjects(
+                statement,
+                owner,
+                "dashboard",
+                listOf(Seeded("$D/$leaf", 1, mapOf(1 to "RELEASED"), dashboardBody(listOf("$V/absent_there")))),
+            )
+        }
+
         /**
-         * What the target holds: `on_target_same` at the same version and hash (nothing to
-         * push), `behind` AHEAD of us, `newer` behind us. `draft_only` and `absent_there` are
-         * unknown to it — the first is hidden by having no release, the second visible by
-         * being absent there. #599: it holds `ls/on_target_same` and `ld/on_target_same` at their own hash.
+         * #523 §E — the listing rule's objects (test 8): per family `r2a_sibling` (released, pointer set) and
+         * `r2a_pointerless` (released, then its pointer set to NULL by SQL — no route does that), a visualization the stub
+         * stores at its newest release, and a dashboard sourcing the hidden `lp/on_target_same`.
          */
-        private val INVENTORY =
-            """{"schema_version":1,"correlation_id":"stub","data":{"deployment":"uat","authoring_enabled":false,"workspace":"$WS_NAME",""" +
-                """"pipelines":[{"name":"$P/on_target_same","current_version":2,"body_hash":"hash-same"},""" +
+        fun seedListingRule() {
+            DriverManager.getConnection(postgres.jdbcUrl, postgres.username, postgres.password).use { connection ->
+                // Closing the connection closes the statement.
+                val statement = connection.createStatement()
+                val owner = USERS.getValue(VIEWER)
+                listOf("r2a_sibling", "r2a_pointerless").forEach { leaf -> seedListingLeaf(statement, owner, leaf) }
+                // A pipeline whose pointer was switched back to 1 after 2 was released; the target stores 1 (T = 1, its
+                // pointer 1): N 2 > T 1 lists it, though its pointer is not above the target's.
+                statement.execute(
+                    "INSERT INTO pipelines (id, name, display_name, description, owner_id, workspace_id, current_version) VALUES " +
+                        "('$PIPE_SWITCHED_BACK', '$P/r2a_switched_back', 'r2a_switched_back', '', '$owner', '$WS_ID', 1)",
+                )
+                listOf(1, 2).forEach { version ->
+                    statement.execute(
+                        "INSERT INTO pipeline_versions (pipeline_id, version, body_json, body_hash, status, created_by, released_by, " +
+                            "released_at) VALUES ('$PIPE_SWITCHED_BACK', $version, '$PIPELINE_BODY'::jsonb, " +
+                            "'hash-r2a_switched_back-$version', 'RELEASED', '$owner', '$owner', NOW())",
+                    )
+                }
+                seedObjects(
+                    statement,
+                    owner,
+                    "visualization",
+                    listOf(Seeded("$V/r2a_on_target", 1, mapOf(1 to "RELEASED"), VISUALIZATION_BODY)),
+                )
+                val overHidden = dashboardBody(listOf("$V/absent_there")).replace("$P/absent_there", "$P/on_target_same")
+                seedObjects(
+                    statement,
+                    owner,
+                    "dashboard",
+                    listOf(Seeded("$D/r2a_sources_hidden", 1, mapOf(1 to "RELEASED"), overHidden)),
+                )
+                // The pointer, set to NULL AFTER the release: the release stays, nothing names it as served.
+                val pointerless =
+                    listOf("pipelines" to P, "templates" to T, "parameter_sets" to S, "visualizations" to V, "dashboards" to D)
+                pointerless.forEach { (table, root) ->
+                    val name = if (table == "templates") "$root/r2a_pointerless.sql" else "$root/r2a_pointerless"
+                    statement.execute("UPDATE $table SET current_version = NULL WHERE workspace_id = '$WS_ID' AND name = '$name'")
+                }
+            }
+        }
+
+        /** Test 8's families: the wire word, then its REST list, the member naming an item, and its root. */
+        private val LISTED_FAMILIES: List<Pair<String, ListSurface>> =
+            listOf(
+                "pipeline" to ListSurface("/api/v1/pipelines", "name", P),
+                "template" to ListSurface("/api/v1/templates", "id", T, ".sql"),
+                "parameter_set" to ListSurface("/api/v1/parameter-sets", "name", S),
+                "visualization" to ListSurface("/api/v1/visualizations", "name", V),
+                "dashboard" to ListSurface("/api/v1/dashboards", "name", D),
+            )
+
+        /**
+         * What the stub target stores (§A's `stored_releases`): `on_target_same` at its newest release (N = T), `behind`
+         * AHEAD of us, `newer` behind us — pipelines and templates; the parameter set, the dashboard and test 8's
+         * visualization at N = T, read from the source once they exist. `draft_only` and `absent_there` are unknown to it.
+         */
+        private fun stubRows(): List<PromotionStubInventory.Row> {
+            val fixed =
+                listOf(
+                    PromotionStubInventory.Row("pipeline", PIPE_ON_TARGET.toString(), "$P/on_target_same", 2, "hash-same"),
+                    PromotionStubInventory.Row("pipeline", PIPE_BEHIND.toString(), "$P/behind", 5, "hash-theirs"),
+                    PromotionStubInventory.Row("pipeline", PIPE_NEWER.toString(), "$P/newer", 2, "hash-old"),
+                    PromotionStubInventory.Row("template", "$T/on_target_same.sql", "$T/on_target_same.sql", 2, "thash-same"),
+                    PromotionStubInventory.Row("template", "$T/behind.sql", "$T/behind.sql", 5, "thash-theirs"),
+                    PromotionStubInventory.Row("template", "$T/newer.sql", "$T/newer.sql", 2, "thash-old"),
+                    PromotionStubInventory.Row(
+                        "pipeline",
+                        PIPE_SWITCHED_BACK.toString(),
+                        "$P/r2a_switched_back",
+                        1,
+                        "hash-r2a_switched_back-1",
+                    ),
+                )
+            val connect = { DriverManager.getConnection(postgres.jdbcUrl, postgres.username, postgres.password) }
+            val atNewest =
+                listOf("parameter_set" to "$S/on_target_same", "dashboard" to "$D/on_target_same", "visualization" to "$V/r2a_on_target")
+                    .mapNotNull { (family, name) ->
+                        runCatching { PromotionStubInventory.rowOf(connect, WS_NAME, family, name) }.getOrNull()
+                    }
+            return fixed + atNewest
+        }
+
+        /**
+         * The stub's answer: the lists it answered before #523, then `promotion_steps` 2, [stubRows] and [stubEndpoints] —
+         * a level-2 target, so an API is a row by the same rule as the five families.
+         */
+        private fun inventory(): String =
+            PromotionStubInventory.document(WS_NAME, OLDER_LISTS, stubRows(), promotionSteps = 2, endpoints = stubEndpoints())
+
+        /**
+         * The APIs the stub stores: the hidden API at its newest released number and hash (N = T, so it is not a row). The
+         * visible API has no stub row (T = 0), so its released version is newer than what the target stores.
+         */
+        private fun stubEndpoints(): List<PromotionStubInventory.EndpointRow> {
+            val connect = { DriverManager.getConnection(postgres.jdbcUrl, postgres.username, postgres.password) }
+            // The APIs of the later methods are stored once those methods seed them; before that they have no row.
+            return listOf(HIDDEN_ENDPOINT, ISO_STORED, USAGE_HIDDEN, USAGE_ONLY_HIDDEN).mapNotNull { path ->
+                runCatching { PromotionStubInventory.endpointRowOf(connect, WS_NAME, path) }.getOrNull()
+            }
+        }
+
+        /** The lists the stub answered before #523 (§18.1's level-0 inventory), kept as they were. */
+        private val OLDER_LISTS =
+            """"pipelines":[{"name":"$P/on_target_same","current_version":2,"body_hash":"hash-same"},""" +
                 """{"name":"$P/behind","current_version":5,"body_hash":"hash-theirs"},""" +
                 """{"name":"$P/newer","current_version":2,"body_hash":"hash-old"}],""" +
                 """"templates":[{"name":"$T/on_target_same.sql","current_version":2,"body_hash":"thash-same"},""" +
                 """{"name":"$T/behind.sql","current_version":5,"body_hash":"thash-theirs"},""" +
                 """{"name":"$T/newer.sql","current_version":2,"body_hash":"thash-old"}],"datasources":[],""" +
                 """"parameter_sets":[{"name":"$S/on_target_same","current_version":1,"body_hash":"$S/on_target_same@1"}],""" +
-                """"dashboards":[{"name":"$D/on_target_same","current_version":1,"body_hash":"$D/on_target_same@1"}]}}"""
+                """"dashboards":[{"name":"$D/on_target_same","current_version":1,"body_hash":"$D/on_target_same@1"}]"""
 
         private const val PIPELINE_BODY =
             """{"schema_version":1,"name":"lens","display_name":"Lens","description":"",""" +
@@ -1608,9 +2023,10 @@ class PromoterLensSweepTest {
                     "('${UUID.randomUUID()}', '$WS_ID', '$HIDDEN_ENDPOINT', '$PIPE_BEHIND', 30, 'hidden', '$owner'), " +
                     "('${UUID.randomUUID()}', '$WS_ID', '$VISIBLE_ENDPOINT', '$PIPE_NEWER', 30, 'visible', '$owner')",
             )
-            // #786: an API is visible to the promoter iff the pipeline its CURRENT VERSION pins is. These rows are
-            // seeded after boot, so the startup conversion never saw them: write the v1 the conversion would have
-            // written (RELEASED, pinning the pipeline's current version, the V58 hash expression) and point at it.
+            // #879: an API is visible to the promoter iff it is a promotion row (the API arm): the stub stores no
+            // row for VISIBLE and stores HIDDEN at its newest (stubEndpoints). These rows are seeded after boot, so
+            // the startup conversion never saw them: write the v1 the conversion would have written (RELEASED,
+            // pinning the pipeline's current version, the V58 hash expression) and point at it.
             statement.execute(
                 "INSERT INTO published_endpoint_versions (endpoint_id, version, status, pipeline_name, pipeline_version, " +
                     "timeout_seconds, description, body_hash, released_at, released_by, created_by) " +

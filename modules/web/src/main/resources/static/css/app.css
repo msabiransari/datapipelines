@@ -2898,6 +2898,30 @@ button.app-busy::after {
   background: var(--surface-inset);
 }
 
+/* #1137 — one GET node of an endpoint key's association editor: the association box and its
+   "Allow namespace writes" box on one line, the node's note (why the second box is disabled,
+   or that a stored one is suspended) on its own line beneath. */
+.app-assoc-node {
+  flex-wrap: wrap;
+  cursor: default;
+}
+
+.app-assoc-get,
+.app-assoc-writes {
+  display: inline-flex;
+  gap: var(--gap-xs);
+  align-items: center;
+  cursor: pointer;
+}
+
+.app-assoc-writes {
+  margin-left: auto;
+}
+
+.app-assoc-note {
+  flex-basis: 100%;
+}
+
 /* A definition list of settings rows (the detail pane's key/value pairs). */
 .app-rows {
   font-size: var(--app-text-ui);
