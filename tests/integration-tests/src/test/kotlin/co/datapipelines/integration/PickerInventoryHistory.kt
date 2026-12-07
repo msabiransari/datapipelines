@@ -38,7 +38,8 @@ internal class PickerInventoryHistory(
         sql(
             "INSERT INTO datasources (name, display_name, dialect, jdbc_url, username, credential_encrypted, created_by, " +
                 "owner_workspace_id) VALUES ('$SRC', 'Src', 'POSTGRES', 'jdbc:postgresql://inventory/src', 'u', 'x'::bytea, " +
-                "'$USER_ID', '$WS_ID'), ('$H2', 'H2', 'H2', 'jdbc:h2:mem:inventory', 'sa', 'x'::bytea, '$USER_ID', '$WS_ID')",
+                "'$USER_ID', '$WS_ID'), ('$H2', 'H2', 'H2', 'jdbc:h2:mem:inventory', 'sa', 'x'::bytea, '$USER_ID', '$WS_ID'), " +
+                "('$ORA', 'Ora', 'ORACLE', 'jdbc:oracle:thin:@inventory:1521/src', 'u', 'x'::bytea, '$USER_ID', '$WS_ID')",
         )
     }
 
@@ -48,7 +49,8 @@ internal class PickerInventoryHistory(
      * levels); r4's two false clearances (lexically incomplete plain SQL, a datasource named with no pin); malformed
      * imports (no alias, an alias that is not a name) and control shapes (not a control, a version written as a string);
      * a wide graph at the expansion limit and one past it; and a set whose working version is clean while its historical
-     * version reads the end user on H2.
+     * version reads the end user on H2. r6 (r5's two false clearances): a non-library picker template that imports
+     * itself (on H2) and one that a library imports back, and Oracle `q'…'` text the lexer never closes.
      */
     fun planted() {
         people()
@@ -78,6 +80,7 @@ internal class PickerInventoryHistory(
         wide(WIDE_AT_LIMIT + 1)
         template(WS_ID, "inv/picker_hist.sql", 1, "$KIDS WHERE parent = :end_user_id ORDER BY 1")
         template(WS_ID, "inv/picker_hist.sql", 2, "$KIDS ORDER BY 1")
+        reentryAndOracle()
         clean()
         sets()
     }
@@ -118,6 +121,7 @@ internal class PickerInventoryHistory(
                 "[${picker("at_limit", "inv/picker_wide$WIDE_AT_LIMIT.sql")}," +
                 "${picker("past_limit", "inv/picker_wide${WIDE_AT_LIMIT + 1}.sql")}]",
         )
+        reentryAndOracleSets()
         // The contrast: the working version (2) is clean; the historical version (1) reads the end user on H2.
         parameterSet(
             "inv/sets/history",
@@ -125,6 +129,41 @@ internal class PickerInventoryHistory(
             1 to "RELEASED" to "[${picker("child", "inv/picker_hist.sql", 1, H2)}]",
             2 to "RELEASED" to "[${picker("child", "inv/picker_hist.sql", 2, H2)}]",
         )
+    }
+
+    /**
+     * r5's two false clearances (r6 F8-A, F8-B): each body is clean plain SQL to r5's text test, yet the product reads
+     * each closure as undecided — a picker template met again below itself is a cycle and, not being a library, an
+     * ineligible import; an Oracle `q'(` or `Q'{` literal ends only at `)'` or `}'`, so the statement never ends.
+     */
+    private fun reentryAndOracle() {
+        template(WS_ID, "inv/picker_self.sql", 1, "SELECT 1 AS value", imports = imports("inv/picker_self.sql" to 1))
+        template(WS_ID, "inv/lib/loop.sql", 1, "SELECT 1", library = true, imports = imports("inv/picker_loop.sql" to 1))
+        template(WS_ID, "inv/picker_loop.sql", 1, "SELECT 1 AS value", imports = imports("inv/lib/loop.sql" to 1))
+        template(WS_ID, "inv/picker_qquote.sql", 1, "SELECT q'(hello' AS value FROM dual", dialect = "ORACLE")
+        template(WS_ID, "inv/picker_qquote_upper.sql", 1, "SELECT Q'{hello' AS value FROM dual", dialect = "ORACLE")
+    }
+
+    private fun reentryAndOracleSets() {
+        val reentry = listOf(picker("self", "inv/picker_self.sql", datasource = H2), picker("loop", "inv/picker_loop.sql"))
+        parameterSet("inv/sets/reentry", 1, 1 to "RELEASED" to reentry.joinToString(",", "[", "]"))
+        val oracle =
+            listOf(
+                picker("lower", "inv/picker_qquote.sql", datasource = ORA),
+                picker("upper", "inv/picker_qquote_upper.sql", datasource = ORA),
+            )
+        parameterSet("inv/sets/oracle", 1, 1 to "RELEASED" to oracle.joinToString(",", "[", "]"))
+    }
+
+    /**
+     * Only r5's two false clearances beside the clean history: on the r5 procedure this whole history read CLEAR with
+     * zero findings, the false all-clear itself; it must read REVIEW with exactly their findings.
+     */
+    fun reentryAndOracleOnly() {
+        people()
+        reentryAndOracle()
+        clean()
+        reentryAndOracleSets()
     }
 
     /** The clean-only history: plain pickers (one on H2, one pinned at the version that does NOT bind), constants, an input. */
@@ -179,6 +218,7 @@ internal class PickerInventoryHistory(
         library: Boolean = false,
         imports: String = "[]",
         importsSql: String = "'$imports'::jsonb",
+        dialect: String = "POSTGRES",
     ) {
         sql(
             "INSERT INTO templates (id, name, display_name, description, current_version, workspace_id, created_by) " +
@@ -186,7 +226,7 @@ internal class PickerInventoryHistory(
         )
         sql(
             "INSERT INTO template_versions (template_id, version, engine, dialect, is_library, imports_json, body, body_hash, status, " +
-                "created_by, released_by, released_at) SELECT id, $version, 'freemarker', 'POSTGRES', $library, $importsSql, " +
+                "created_by, released_by, released_at) SELECT id, $version, 'freemarker', '$dialect', $library, $importsSql, " +
                 "'${body.replace("'", "''")}', 'seed-$name-$version', 'RELEASED', '$USER_ID', '$USER_ID', NOW() " +
                 "FROM templates WHERE workspace_id = '$workspace' AND name = '$name'",
         )
@@ -245,6 +285,7 @@ internal class PickerInventoryHistory(
         const val OTHER_ID = "e1358100-0000-0000-0000-000000000002"
         const val SRC = "inv-src"
         const val H2 = "inv-h2"
+        const val ORA = "inv-ora"
 
         /** One import chain longer than the product's ten levels below the picker's template. */
         const val CHAIN = 12

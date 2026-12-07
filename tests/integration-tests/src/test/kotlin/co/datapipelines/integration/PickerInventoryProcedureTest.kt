@@ -31,12 +31,17 @@ import java.util.concurrent.TimeUnit
  * findings as REVIEW, a clean-only history as CLEAR, and every non-zero exit, timeout, empty, partial or inconsistent
  * output as FAILED. The metadata is unchanged by every run; a write inside the procedure's transaction is refused; the
  * documented statement timeout is in force.
+ *
+ * r6: r5's procedure still cleared two histories the product reads as undecided — a non-library picker template that an
+ * import reaches again (directly, or back through a library), and Oracle `q'…'` text the lexer never closes. Both are
+ * planted, and a history holding only them beside the clean one must read REVIEW, not CLEAR.
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class PickerInventoryProcedureTest {
     private val db = SharedE2e.scratchDatabase("picker_inventory")
     private val clean = SharedE2e.scratchDatabase("picker_inventory_clean")
     private val empty = SharedE2e.scratchDatabase("picker_inventory_empty")
+    private val reentry = SharedE2e.scratchDatabase("picker_inventory_reentry")
 
     @BeforeAll
     fun migrateAndSeed() {
@@ -48,6 +53,10 @@ class PickerInventoryProcedureTest {
             migrate()
             cleanOnly()
         }
+        PickerInventoryHistory(reentry).apply {
+            migrate()
+            reentryAndOracleOnly()
+        }
     }
 
     @Test
@@ -57,7 +66,7 @@ class PickerInventoryProcedureTest {
         withClue(run.toString()) {
             run.exit shouldBe 0
             run.completion shouldBe
-                "15 set versions, 26 controls, 18 template pins, 20033 template versions reached, ${EXPECTED.size} findings"
+                "17 set versions, 30 controls, 22 template pins, 20038 template versions reached, ${EXPECTED.size} findings"
             run.findings shouldBe EXPECTED
             verdict(run.exit, run.stdout) shouldBe Verdict("REVIEW", 1)
         }
@@ -72,6 +81,35 @@ class PickerInventoryProcedureTest {
             run.findings shouldBe emptyList()
             run.completion shouldBe "2 set versions, 5 controls, 3 template pins, 2 template versions reached, 0 findings"
             verdict(run.exit, run.stdout) shouldBe CLEAR
+        }
+    }
+
+    @Test
+    fun `an import back to the picker's own template, direct or through a library, is a cycle and an ineligible import`() {
+        val run = psql(reentry, procedure())
+        withClue(run.toString()) {
+            run.exit shouldBe 0
+            run.findings.filter { "inv/sets/reentry" in it } shouldBe REENTRY
+        }
+    }
+
+    @Test
+    fun `Oracle q-quote text that never closes is unproven, never cleared`() {
+        val run = psql(reentry, procedure())
+        withClue(run.toString()) {
+            run.exit shouldBe 0
+            run.findings.filter { "inv/sets/oracle" in it } shouldBe ORACLE
+        }
+    }
+
+    @Test
+    fun `a history holding only those two beside the clean one is REVIEW with exactly their findings, never CLEAR`() {
+        val run = psql(reentry, procedure())
+        withClue(run.toString()) {
+            run.exit shouldBe 0
+            run.findings shouldBe ORACLE + REENTRY
+            run.completion shouldBe "4 set versions, 9 controls, 7 template pins, 7 template versions reached, 7 findings"
+            verdict(run.exit, run.stdout) shouldBe Verdict("REVIEW", 1)
         }
     }
 
@@ -309,6 +347,23 @@ class PickerInventoryProcedureTest {
             kind: String,
         ) = "inventory | inv/sets/$set | $version | $field | $path | $kind"
 
+        /** r6 F8-B: Oracle `q'(` and `Q'{` literals that never close. */
+        val ORACLE =
+            listOf(
+                row("oracle", "1 | RELEASED | t", "parameters[0].source.template", "inv/picker_qquote.sql@1", UNPROVEN),
+                row("oracle", "1 | RELEASED | t", "parameters[1].source.template", "inv/picker_qquote_upper.sql@1", UNPROVEN),
+            )
+
+        /** r6 F8-A: a non-library picker template met again below itself, directly (on H2) and through a library. */
+        val REENTRY =
+            listOf(
+                row("reentry", "1 | RELEASED | t", "parameters[0].source.datasource", "inv-h2", "h2_datasource"),
+                row("reentry", "1 | RELEASED | t", "parameters[0].source.template", SELF_PATH, "cycle"),
+                row("reentry", "1 | RELEASED | t", "parameters[0].source.template", SELF_PATH, "ineligible_dependency"),
+                row("reentry", "1 | RELEASED | t", "parameters[1].source.template", LOOP_PATH, "cycle"),
+                row("reentry", "1 | RELEASED | t", "parameters[1].source.template", LOOP_PATH, "ineligible_dependency"),
+            )
+
         /** workspace | set | version | status | current | field | pin path | kind, in the procedure's own order. */
         val EXPECTED =
             listOf(
@@ -337,16 +392,21 @@ class PickerInventoryProcedureTest {
                 row("incomplete", "1 | RELEASED | t", "parameters[0].source.template", "inv/picker_open_quote.sql@1", "unproven_text"),
                 row("indirect", "1 | DRAFT | f", "parameters[0].source.template", "inv/picker_indirect.sql@1", "dynamic_template"),
                 row("indirect", "1 | DRAFT | f", "parameters[0].source.template", "inv/picker_indirect.sql@1 > inv/lib/where.sql@1", NAMES),
-                row("reserved", "1 | RELEASED | f", "parameters[1].name", "", "reserved_control"),
-                row("shapes", "1 | DRAFT | t", "parameters[0]", "", "malformed_source"),
-                row("shapes", "1 | DRAFT | t", "parameters[1]", "", "malformed_control"),
-                row("shapes", "1 | DRAFT | t", "parameters[2]", "", "malformed_source"),
-                row("unresolved", "1 | DISCARDED | f", "parameters[0].source.template", "inv/elsewhere.sql@1", "unresolved_pin"),
-                row("unresolved", "1 | DISCARDED | f", "parameters[1].source.template", "inv/picker_broken.sql@1", "dynamic_template"),
-                row("unresolved", "1 | DISCARDED | f", "parameters[1].source.template", BROKEN_PATH, "unresolved_pin"),
-                row("wide", "1 | RELEASED | t", "parameters[1].source.template", WIDE_PATH, "cutoff"),
-            )
+            ) + ORACLE + REENTRY +
+                listOf(
+                    row("reserved", "1 | RELEASED | f", "parameters[1].name", "", "reserved_control"),
+                    row("shapes", "1 | DRAFT | t", "parameters[0]", "", "malformed_source"),
+                    row("shapes", "1 | DRAFT | t", "parameters[1]", "", "malformed_control"),
+                    row("shapes", "1 | DRAFT | t", "parameters[2]", "", "malformed_source"),
+                    row("unresolved", "1 | DISCARDED | f", "parameters[0].source.template", "inv/elsewhere.sql@1", "unresolved_pin"),
+                    row("unresolved", "1 | DISCARDED | f", "parameters[1].source.template", "inv/picker_broken.sql@1", "dynamic_template"),
+                    row("unresolved", "1 | DISCARDED | f", "parameters[1].source.template", BROKEN_PATH, "unresolved_pin"),
+                    row("wide", "1 | RELEASED | t", "parameters[1].source.template", WIDE_PATH, "cutoff"),
+                )
 
+        const val UNPROVEN = "unproven_text"
+        const val SELF_PATH = "inv/picker_self.sql@1 > inv/picker_self.sql@1"
+        const val LOOP_PATH = "inv/picker_loop.sql@1 > inv/lib/loop.sql@1 > inv/picker_loop.sql@1"
         const val MALFORMED = "malformed_dependency"
         const val NAMES = "names_end_user"
         const val CYCLE_PATH = "inv/picker_cycle.sql@1 > inv/lib/a.sql@1 > inv/lib/b.sql@1 > inv/lib/a.sql@1"

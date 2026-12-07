@@ -1096,13 +1096,16 @@ pin, and every import below it, is cleared only when that template version exist
 eligible SQL template (a SQL library below the picker's own template), lists its imports as a well-formed list with
 one alias per name, and has a body that is plain text which cannot form the bind: no template syntax, no mention of
 `end_user_id`, and nothing but ordinary characters and complete `'...'` literals (no double-quoted or back-quoted
-text, no comment, no backslash, no dollar or square-bracket form that a dialect reads as something else). A body with
+text, no comment, no backslash, no dollar or square-bracket form and no Oracle `q'...'` literal, which a dialect reads
+as something else; the product reads every version of a picker's closure in the picker's own dialect, so these forms
+are refused whatever dialect a library names). A body with
 template syntax can assemble `:end_user_id` from pieces no text search finds, and a body with an open quote or a
 comment can hide where a literal ends, so neither is ever cleared. A control is read only in the shapes the product
 stores: no source, constants, or one exact template pin on a named datasource. Anything it cannot inspect or prove
-(another shape, a missing, ineligible or malformed pin or import, a cycle) is a finding, reported at the edge where
-the walk stopped. The walk checks the product's own limits before it expands a level: at most ten levels below the
-picker's template, and at most 10 000 template versions reached from one picker. Past either, it stops and reports.
+(another shape, a missing, ineligible or malformed pin or import, a cycle, including an import that leads back to the
+picker's own template) is a finding, reported at the edge where the walk stopped. The walk checks the product's own
+limits before it expands a level: at most ten levels below the picker's template, and at most 10 000 template versions
+reached from one picker. Past either, it stops and reports.
 
 Run it with `psql`, failing fast, and save its output and its exit status:
 
@@ -1244,6 +1247,14 @@ WITH RECURSIVE versions AS (
     JOIN stored st ON st.workspace_id = w.workspace_id AND st.node = f.node
     JOIN edges e ON e.workspace_id = w.workspace_id AND e.parent = f.node AND e.valid
    WHERE st.type = 'sql' AND (w.depth = 0 OR st.is_library) AND w.depth <= 10 AND w.reached <= 10000
+), reentry AS (
+  -- An import back to the picker's own template, directly or through libraries: the product's path starts at that
+  -- template, so this is a cycle, and an import of a template that is not a library is ineligible besides. The walk
+  -- does not expand a non-library past depth 0 and `reached` keeps only the first depth, so neither sees this edge.
+  SELECT DISTINCT ON (s.workspace_id, s.root) s.workspace_id, s.root, s.depth
+    FROM steps s
+   WHERE s.child = s.root
+   ORDER BY s.workspace_id, s.root, s.depth
 ), reached AS (
   -- Each version a root reaches within the limits, once, at the first depth it is reached.
   SELECT DISTINCT ON (w.workspace_id, w.root, f.node) w.workspace_id, w.root, w.depth, f.node
@@ -1254,6 +1265,9 @@ WITH RECURSIVE versions AS (
 ), classified AS (
   -- A version is cleared only as plain text that cannot form the bind: no template syntax, no mention of the name,
   -- and only characters and complete '...' literals outside every quote, comment and escape form any dialect reads.
+  -- An Oracle q'...' literal (q or Q after the start or a character that is not a letter, digit or underscore) ends
+  -- at its own delimiter, not at the next quote; the product reads every version of a closure in the picker's
+  -- dialect, so it is never cleared, whatever dialect the version itself names.
   SELECT r.workspace_id, r.root, r.depth, r.node, k.kind, '' AS suffix
     FROM reached r
     LEFT JOIN stored st ON st.workspace_id = r.workspace_id AND st.node = r.node
@@ -1268,7 +1282,8 @@ WITH RECURSIVE versions AS (
            ('names_end_user', NOT x.ineligible AND strpos(st.body, 'end_user_id') > 0),
            ('dynamic_template', NOT x.ineligible AND strpos(st.body, 'end_user_id') = 0 AND x.templated),
            ('unproven_text', NOT x.ineligible AND strpos(st.body, 'end_user_id') = 0 AND NOT x.templated
-              AND st.body !~ '^([^''"`\\$#\[\]/-]|''[^''\\]*''|-(?!-)|/(?!\*))*$')
+              AND (st.body !~ '^([^''"`\\$#\[\]/-]|''[^''\\]*''|-(?!-)|/(?!\*))*$'
+                   OR st.body ~ '(^|[^A-Za-z0-9_])[qQ]'''))
          ) AS k(kind, applies)
    WHERE k.applies
   UNION ALL
@@ -1289,6 +1304,13 @@ WITH RECURSIVE versions AS (
   SELECT workspace_id, root, depth, node, kind, suffix FROM classified
   UNION ALL
   SELECT workspace_id, root, depth, node, 'deep', '' FROM deep
+  UNION ALL
+  SELECT workspace_id, root, depth, root, 'cycle', '' FROM reentry
+  UNION ALL
+  SELECT r.workspace_id, r.root, r.depth, r.root, 'ineligible_dependency', ''
+    FROM reentry r
+    JOIN stored st ON st.workspace_id = r.workspace_id AND st.node = r.root
+   WHERE NOT st.is_library
 ), chain AS (
   -- The path to each finding: from the version up to the root, through the least-named parent at each depth.
   SELECT t.workspace_id, t.root, t.kind, t.suffix, t.node AS head, t.depth, ARRAY[t.node] AS path
@@ -1308,10 +1330,12 @@ WITH RECURSIVE versions AS (
     FROM chain c
    WHERE c.depth = 0
 ), root_findings AS (
+  -- UNION, not UNION ALL: a library picker template that imports itself is reported once as a cycle, whether the
+  -- re-entry or the depth limit found it first.
   SELECT workspace_id, root, kind, array_to_string(path, ' > ') || suffix AS pin_path
     FROM located
    WHERE kind <> 'deep'
-  UNION ALL
+  UNION
   SELECT workspace_id, root, CASE WHEN repeat IS NULL THEN 'cutoff' ELSE 'cycle' END,
          array_to_string(CASE WHEN repeat IS NULL THEN path ELSE path[1:repeat] END, ' > ')
     FROM located
@@ -1344,7 +1368,7 @@ WITH RECURSIVE versions AS (
          concat('parameters[', p.idx, '].source.datasource'), p.datasource, 'h2_datasource'
     FROM picker_findings p
     JOIN datasources d ON d.name = p.datasource
-   WHERE d.dialect = 'H2' OR lower(d.jdbc_url) LIKE 'jdbc:h2:%'
+   WHERE d.dialect = 'H2' OR d.jdbc_url ~* '^\s*jdbc:h2:'
 )
 SELECT workspace, set_name, version, status, is_current, field, pin_path, kind
   FROM (
@@ -1386,15 +1410,17 @@ entry it could not follow). Every row names one exact set version. The kinds:
   `reads_end_user` of `false` there says nothing about another version of the same set. Open the exact template
   versions the row's path names and decide with their owner, or leave the set version unpinned by any dashboard.
 - **`unproven_text`**: a template version on the pin path is plain text that does not name `end_user_id`, but is not
-  complete ordinary text: an unclosed quote, double-quoted or back-quoted text, a comment, a backslash, or a dollar
-  or square-bracket form. Such text can end or hide a literal in a way no text search follows. Open the version and
-  confirm by reading it.
+  complete ordinary text: an unclosed quote, double-quoted or back-quoted text, a comment, a backslash, a dollar
+  or square-bracket form, or an Oracle `q'...'` literal (`q` or `Q` then a quote, after the start or a character that is
+  not a letter, digit or underscore), whose end is its own delimiter, not the next quote. Such text can end or hide a
+  literal in a way no text search follows. Open the version and confirm by reading it.
 - **`unresolved_pin`**: the pin (or an import on its path) names a template or version that does not exist in the
   set's workspace (a pin to another workspace's template included). The inventory cannot clear what it cannot read,
   and the product cannot either: such a set is `undecided` and refused before any selector runs. Repair the pin in a
   new version, or leave the version unpinned by any dashboard, before activation.
 - **`ineligible_dependency`**: the pin names a template version that is not a SQL template, or an import names one
-  that is not a SQL library. The product refuses to read such a closure; repair the pin in a new version.
+  that is not a SQL library (an import back to the picker's own template, when that template is not a library,
+  included; it is also a `cycle`). The product refuses to read such a closure; repair the pin in a new version.
 - **`malformed_dependency`** / **`malformed_set`**: an import without a template name, a whole-number version or an
   alias, an alias that is not a name, an alias used twice in one list, an `imports` value that is not a list, or a set
   version whose `parameters` is not a list. Nothing past it was read; repair it in a new version.
@@ -1402,8 +1428,9 @@ entry it could not follow). Every row names one exact set version. The kinds:
   not one of the shapes the product stores: a datasource without a pin, a pin without a datasource, constants
   together with a pin, an unknown key, or a version that is not a whole number written as a number. Nothing of that
   control was read; repair it in a new version.
-- **`cycle`**: an import that leads back to a template version already on its path; the path ends at the first
-  repeated version. The walk stops there; the product refuses a cyclic closure as `undecided`. Break the cycle in a
+- **`cycle`**: an import that leads back to a template version already on its path, the picker's own template
+  included (`acme/picker.sql@1 > acme/lib/a.sql@1 > acme/picker.sql@1`); the path ends at the first repeated
+  version. The walk stops there; the product refuses a cyclic closure as `undecided`. Break the cycle in a
   new library version and re-pin.
 - **`cutoff`**: an import chain deeper than ten levels below the picker's template (the path runs to the version at
   depth eleven), or a picker whose walk reached more than 10 000 template versions (the row says at which depth it

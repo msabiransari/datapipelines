@@ -185,6 +185,28 @@ class ExecutableBindAnalysisTest {
         reading(InMemoryTemplateRegistry(listOf(cyclic, a, b))) shouldBe BindReading.UNDECIDED
     }
 
+    /**
+     * The oracle for the operator inventory's r6 findings (`docs/dashboards.md` §5.7, PickerInventoryProcedureTest): a
+     * picker template met again below itself, directly or back through a library, and Oracle text whose `q'(` or `Q'{`
+     * literal never closes, are undecided here; the inventory must therefore never clear them.
+     */
+    @Test
+    fun `inventory oracle - a picker template imported back into itself, or an unclosed Oracle q-quote, is undecided`() {
+        val body = "SELECT 1 AS value ORDER BY 1"
+        val self = TemplateImport("acme/picker.sql", 1, "p")
+        reading(InMemoryTemplateRegistry(listOf(picker(body, listOf(self))))) shouldBe BindReading.UNDECIDED
+        val loop = library("acme/lib/loop.sql", "<#macro m>1</#macro>", listOf(self))
+        readingOf(body, Dialect.POSTGRES, loop) shouldBe BindReading.UNDECIDED
+        listOf("SELECT q'(hello' AS value FROM dual", "SELECT Q'{hello' AS value FROM dual").forEach { oracle ->
+            withClue(oracle) { readingOf(oracle, Dialect.ORACLE) shouldBe BindReading.UNDECIDED }
+        }
+        withClue("controls: the same picker without the re-entry, and closed Oracle text, are decided") {
+            readingOf(body) shouldBe BindReading.DOES_NOT_BIND
+            readingOf(body, Dialect.POSTGRES, library("acme/lib/loop.sql", "<#macro m>1</#macro>")) shouldBe BindReading.DOES_NOT_BIND
+            readingOf("SELECT q'(hello)' AS value FROM dual", Dialect.ORACLE) shouldBe BindReading.DOES_NOT_BIND
+        }
+    }
+
     @Test
     fun `a known reader wins over an unresolved independent import in either order`() {
         val gone = TemplateImport("acme/lib/gone.sql", 1, "g")
