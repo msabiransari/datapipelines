@@ -537,6 +537,15 @@ if [[ "$args" == *ktlintCheck* ]]; then
       exit 81 ;;
   esac
 fi
+focused_integration() {
+  rm -rf "$ROOT/tests/integration-tests/build/test-results/test"
+  write_tests "$ROOT/tests/integration-tests/build/test-results/test/TEST-co.x.ChangedE2eTest.xml" co.x.ChangedE2eTest 4 0
+  [ "$mode" != joined-no-status ] || return 0
+  echo '> Task :tests:integration-tests:test'
+  if [[ $mode == joined-no-xml ]]; then rm -f "$ROOT/tests/integration-tests/build/test-results/test/TEST-co.x.ChangedE2eTest.xml"; fi
+  [ "$mode" != fail-2b ] || return 83
+}
+
 case "$args" in
   *ktlintCheck*) [ "$mode" != fail-1 ] || exit 81; exit 0 ;;
   *compileTestKotlin*) [ "$mode" != fail-4 ] || exit 84; exit 0 ;;
@@ -606,15 +615,13 @@ HSERR
       echo "Process 'Gradle Test Executor 7' finished with non-zero exit value 139"
       exit 1
     fi
+    if [[ $args == *co.x.ChangedE2eTest* ]]; then focused_integration || exit $?; fi
     [ "$mode" != fail-2 ] || exit 82
     [ "$mode" != covered-fail ] || exit 82
     [ "$mode" = fail ] && exit 1
     exit 0 ;;
   *co.x.ChangedE2eTest*)
-    rm -rf "$ROOT/tests/integration-tests/build/test-results/test"
-    write_tests "$ROOT/tests/integration-tests/build/test-results/test/TEST-co.x.ChangedE2eTest.xml" co.x.ChangedE2eTest 4 0
-    [ "$mode" != fail-2b ] || exit 83
-    exit 0 ;;
+    focused_integration; exit $? ;;
   *co.datapipelines.integration.*)
     rm -rf "$ROOT/modules/auth/build/test-results/test"
     write_tests "$ROOT/modules/auth/build/test-results/test/TEST-co.x.GuardTest.xml" co.x.GuardTest 2 0

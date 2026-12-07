@@ -1281,8 +1281,9 @@ All worktrees share this local Git setting. With at least 112 GiB of available h
 can use 12 Gradle workers, six ordinary test forks per task, and two end-to-end JVM forks per task. The web JavaScript task submits its work to Gradle so that
 independent JUnit tasks can start while Node runs. The workstation runs up to four JS files at once
 (`dp.test.js.forks`) and retains a process, time limit, TAP log and completeness check for each file.
-Under that floor it uses the serial limits. The stage order, test filters, locks and evidence protocol
-apply to both profiles. A web check that includes the fixed-port dashboard relay suite reserves both
+Under that floor it uses the serial limits. On the wide profile, selected browser and integration tests run in the same Gradle invocation as
+the touched modules. The manifest records a shared exit status and stage 2 records their combined wall time.
+Each group retains its own XML under `2/` or `2b/` before the guard stage decides what remains to run. A web check that includes the fixed-port dashboard relay suite reserves both
 verification slots to avoid localhost port collisions across worktrees. Lint and other lanes can share. Inspect the effective command for each stage with `--plan <base>`.
 
 **Local resource protection (#472, #485).** By default pregate runs serial Gradle tasks with

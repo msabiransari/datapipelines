@@ -215,7 +215,37 @@ fi
 declare -A exits=([0]=125 [1]=125 [2]=125 [2b]=125 [3]=125 [4]=125)
 declare -A logs=([0]=0-deps-scan.log [1]=1-lint.log [2]=2-touched-modules.log [2b]=2b-tests-modules.log [3]=3-guards.log [4]=4-compile-all-tests.log)
 
+joined_tests_ran=0
 for stage in "${PG_STAGES[@]}"; do
+  if [[ $stage == 2b && $joined_tests_ran == 1 ]]; then
+    # Stage 2's process already ran the selected suites. Preserve their results even
+    # on a red combined build, before stage 3 can overwrite integration-test XML.
+    before="$(pgres::now_ms)" || { snap=1; before="$start"; }
+    rc="${exits[2]}"
+    exits[2b]="$rc"
+    pgplan::command 2b >> "$RUN_DIR/COMMANDS.txt" || snap=1
+    printf 'stage=2b disposition=executed exit=%s shared-with=2\n' "$rc" >> "$RUN_DIR/COMMANDS.txt" || snap=1
+    printf 'shared-gradle stages=2,2b exit=%s timing=stage-2\n' "$rc" >> "$MANIFEST" || snap=1
+    cp -p "$RUN_DIR/stage-2.start" "$RUN_DIR/stage-2b.start" || snap=1
+    cp "$LOGDIR/${logs[2]}" "$LOGDIR/${logs[2b]}" || snap=1
+    cp "$LOGDIR/${logs[2]}" "$RUN_DIR/${logs[2b]}" || snap=1
+    pgres::capture "$ROOT" "$RUN_DIR" 2b executed "$rc" "$LOGDIR/${logs[2]}" "${PG_ROOTS2B[@]}" || snap=1
+    if [[ $rc == 0 ]]; then
+      for root in "${PG_ROOTS2B[@]}"; do
+        task=":${root//\//:}:test"
+        reports=("$RUN_DIR/2b/$root/build/test-results/test"/TEST-*.xml)
+        if ! awk -v task="$task" '$1 == ">" && $2 == "Task" && $3 == task && (NF == 3 || $4 == "UP-TO-DATE" || $4 == "FROM-CACHE") { seen=1 } END { exit !seen }' "$LOGDIR/${logs[2]}" ||
+            [[ ! -f ${reports[0]:-} ]]; then
+          echo "Missing selected test evidence for $task in the shared build" >&2
+          snap=1
+        fi
+      done
+    fi
+    after="$(pgres::now_ms)" || { snap=1; after="$before"; }
+    pgres::elapsed "$MANIFEST" 2b "$before" "$after" || snap=1
+    echo "  2b executed with stage 2 EXIT=$rc (shared Gradle invocation)"
+    continue
+  fi
   if [ "$failed" -ne 0 ] && [ "$diagnostic" -eq 0 ]; then
     pgres::manifest_stage "$MANIFEST" "stage-$stage" not-run 125 "reason=after-$stopped_by elapsed_ms=0" || snap=1
     printf 'stage=%s disposition=not-run reason=after-%s\n' "$stage" "$stopped_by" >> "$RUN_DIR/COMMANDS.txt" || snap=1
@@ -263,6 +293,7 @@ for stage in "${PG_STAGES[@]}"; do
         "${args[@]}" 9>&- 10>&- 11>&- > "$LOGDIR/${logs[$stage]}" 2>&1; rc=$?
       else
         ./gradlew "${args[@]}" 9>&- 10>&- 11>&- > "$LOGDIR/${logs[$stage]}" 2>&1; rc=$?
+        if [[ $stage == 2 && $PG_JOIN_TESTS == 1 ]]; then joined_tests_ran=1; fi
       fi
       # Preserve the actual stage log before any later stage or invocation overwrites it.
       cp "$LOGDIR/${logs[$stage]}" "$RUN_DIR/${logs[$stage]}" || snap=1

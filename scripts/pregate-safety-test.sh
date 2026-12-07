@@ -97,6 +97,24 @@ grep -Fq -- '--no-daemon -Pkotlin.compiler.execution.strategy=in-process' "$T/la
 git -C "$F" config --local --unset datapipelines.pregateRunner
 ok 'workstation launcher preserves arguments, low-memory limit and validation settings'
 
+# The combined build owns both Gradle task sets, with separate retained XML even if
+# either side fails. Pin the fixture's memory probe independently of the test host.
+for mode in happy fail-2 fail-2b joined-no-status joined-no-xml; do
+  J="$T/joined-$mode"
+  pgres::_fixture "$J" "$mode"
+  echo 'pgplan::available_mib() { echo 114688; }' >> "$J/scripts/pregate-plan-lib.sh"
+  rc=0; DATAPIPELINES_PREGATE_PROFILE=workstation pgres::_run_fixture "$J" || rc=$?
+  expected=0; [[ $mode == happy ]] || expected=1
+  [[ $rc == "$expected" ]] || fail "joined $mode: wrong verdict $rc"
+  run=("$J"/.pregate-logs/runs/*)
+  [[ $(grep -cF 'co.x.ChangedE2eTest' "$J/pregate-argv.log") == 1 ]] || fail "joined $mode: focused suite ran twice or was lost"
+  grep -F 'co.x.ChangedE2eTest' "$J/pregate-argv.log" | grep -Fq ':modules:auth:check' || fail "joined $mode: separate Gradle invocations"
+  [[ -f "${run[0]}/2/modules/auth/build/test-results/test/TEST-co.x.StageTwoTest.xml" ]] || fail "joined $mode: no module XML"
+  [[ $mode == joined-no-xml || -f "${run[0]}/2b/tests/integration-tests/build/test-results/test/TEST-co.x.ChangedE2eTest.xml" ]] || fail "joined $mode: no focused XML"
+  grep -q '^shared-gradle stages=2,2b exit=' "${run[0]}/MANIFEST.txt" || fail "joined $mode: no shared outcome"
+done
+ok 'focused suites share one module build, keep separate reports, and either failure blocks the lane'
+
 # #596: console and retained manifest must name the module's actual full-run home.
 for module in browser-tests integration-tests; do
   case "$module" in

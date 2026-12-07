@@ -22,6 +22,11 @@ pgplan::resource_args() { # profile, available MiB
   PG_COMMON=(-Pdp.browser.ciPatience=true "${width[@]}" "${jvm[@]}" -Pdp.test.heap=2g -PversionLifecycle.sequences=200 --build-cache)
 }
 
+pgplan::available_mib() {
+  [[ -r /proc/meminfo ]] || { echo 0; return; }
+  awk '/^MemAvailable:/ {print int($2 / 1024); exit}' /proc/meminfo
+}
+
 pgplan::build() {
   local base="$1" m cf plan argv main_mb all main_files
   PG_COVERED=()
@@ -68,8 +73,8 @@ pgplan::build() {
   # and CI stay cold. pregate-safety-test.sh asserts every stage carries it and
   # gate.sh/gradle.properties do not.
   local profile="${DATAPIPELINES_PREGATE_PROFILE:-serial}" available=0
-  if [[ "$profile" == workstation && -r /proc/meminfo ]]; then
-    available=$(awk '/^MemAvailable:/ {print int($2 / 1024); exit}' /proc/meminfo)
+  if [[ "$profile" == workstation ]]; then
+    available=$(pgplan::available_mib)
   fi
   pgplan::resource_args "$profile" "$available" || return $?
   declare -gA PG_SELECTIONS=()
@@ -120,7 +125,16 @@ pgplan::build() {
       PG_2B+=("${args[@]}"); PG_ROOTS2B+=("tests/$m")
     fi
   done
-  [ "${#PG_2B[@]}" -eq 0 ] || PG_2B+=(--continue)
+  PG_JOIN_TESTS=0
+  if (( ${#PG_2B[@]} && ${#PG_2[@]} )) && [[ " ${PG_COMMON[*]} " == *' --parallel '* ]]; then
+    # The focused tasks have their own project-qualified filters and exclusions.
+    # One Gradle scheduler owns the shared build outputs. Stage 3 still waits for the XML.
+    PG_JOIN_TESTS=1
+    PG_2=("${PG_2B[@]}" "${PG_2[@]}")
+    PG_2B=()
+  elif (( ${#PG_2B[@]} )); then
+    PG_2B+=(--continue)
+  fi
   pgplan::guard_args
 }
 
@@ -348,7 +362,8 @@ pgplan::args() {
 pgplan::command() {
   local stage="$1"; shift
   printf 'stage=%s command=' "$stage"
-  if [ "$#" -eq 0 ]; then printf '(none)'
+  if [[ $stage == 2b && ${PG_JOIN_TESTS:-0} == 1 ]]; then printf '(included in stage 2; shared Gradle exit)'
+  elif [ "$#" -eq 0 ]; then printf '(none)'
   elif [ "$stage" = 0 ]; then printf '%q ' "$@"
   else printf '%q ' ./gradlew "$@"; fi
   printf '\n'
