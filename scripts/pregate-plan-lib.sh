@@ -23,6 +23,7 @@ pgplan::resource_args() { # profile, available MiB
 }
 
 pgplan::available_mib() {
+  [[ -r /proc/meminfo ]] || { echo 0; return; }
   awk '/^MemAvailable:/ {print int($2 / 1024); exit}' /proc/meminfo
 }
 
@@ -72,7 +73,7 @@ pgplan::build() {
   # and CI stay cold. pregate-safety-test.sh asserts every stage carries it and
   # gate.sh/gradle.properties do not.
   local profile="${DATAPIPELINES_PREGATE_PROFILE:-serial}" available=0
-  if [[ "$profile" == workstation && -r /proc/meminfo ]]; then
+  if [[ "$profile" == workstation ]]; then
     available=$(pgplan::available_mib)
   fi
   pgplan::resource_args "$profile" "$available" || return $?
