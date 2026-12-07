@@ -239,7 +239,13 @@ abstract class EditorJsWork : WorkAction<EditorJsParameters> {
         tapDir.mkdirs()
 
         val workers = minOf(parameters.fileWorkers.get(), testFiles.size)
-        val deadlineNanos = System.nanoTime() + TimeUnit.MINUTES.toNanos(parameters.taskMinutes.get())
+        // Both no-isolation workers run in this build's Gradle JVM. Keep the original
+        // single suite budget across the isolated fixture and the remaining files.
+        val deadlineFile = File(tapDir, ".deadline-nanos")
+        if (parameters.resetTapDirectory.get()) {
+            deadlineFile.writeText((System.nanoTime() + TimeUnit.MINUTES.toNanos(parameters.taskMinutes.get())).toString())
+        }
+        val deadlineNanos = deadlineFile.readText().toLong()
         val fileBoundMs = TimeUnit.SECONDS.toMillis(parameters.fileSeconds.get())
 
         // Start larger files early in a concurrent run. Reporting always follows filename order.
@@ -254,7 +260,13 @@ abstract class EditorJsWork : WorkAction<EditorJsParameters> {
                 pool.shutdownNow()
             }
 
-        report(results)
+        val allResults = if (parameters.resetTapDirectory.get()) {
+            results
+        } else {
+            val relayName = "dashboard-relay-check.test.mjs"
+            listOf(readTap(relayName, 1, 0, File(tapDir, "$relayName.tap"))) + results
+        }
+        report(allResults)
     }
 
     private fun runFile(node: File, file: File, tapDir: File, deadlineNanos: Long, fileBoundMs: Long): EditorJsFileResult {
@@ -276,22 +288,21 @@ abstract class EditorJsWork : WorkAction<EditorJsParameters> {
             if (!proc.waitFor(waitMs, TimeUnit.MILLISECONDS)) {
                 return EditorJsFileResult(file.name, floor, hungAfterSeconds = TimeUnit.MILLISECONDS.toSeconds(waitMs))
             }
-            val tap = tapFile.readText()
-            return EditorJsFileResult(
-                file.name,
-                floor,
-                exit = proc.exitValue(),
-                tests = tapCount(tap, "tests"),
-                pass = tapCount(tap, "pass"),
-                fail = tapCount(tap, "fail"),
-                cancelled = tapCount(tap, "cancelled"),
-            )
+            return readTap(file.name, floor, proc.exitValue(), tapFile)
         } finally {
             if (proc.isAlive) {
                 proc.descendants().forEach { it.destroyForcibly() }
                 proc.destroyForcibly()
             }
         }
+    }
+
+    private fun readTap(name: String, floor: Int, exit: Int, file: File): EditorJsFileResult {
+        val tap = file.readText()
+        return EditorJsFileResult(
+            name, floor, exit = exit, tests = tapCount(tap, "tests"), pass = tapCount(tap, "pass"),
+            fail = tapCount(tap, "fail"), cancelled = tapCount(tap, "cancelled"),
+        )
     }
 
     private fun report(results: List<EditorJsFileResult>) {
