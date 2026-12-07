@@ -42,6 +42,7 @@ if [ "$selftest" -eq 1 ]; then
   [ "$#" -eq 1 ] || { usage >&2; exit 2; }
   # Fixture wrappers start no JVM: the box's free memory must not decide this verdict
   # (CI's 7 GB runner sits under the default floor). The floor's own cases set it.
+  unset DATAPIPELINES_PREGATE_PROFILE
   export DATAPIPELINES_VERIFICATION_MEM_FLOOR_MB=0
   (pg2b::self_test); s_sel=$?
   (pgres::self_test); s_res=$?
@@ -51,6 +52,14 @@ if [ "$selftest" -eq 1 ]; then
   [ "$s_scan" -eq 0 ] && [ "$s_sel" -eq 0 ] && [ "$s_res" -eq 0 ] && [ "$s_safe" -eq 0 ] && [ "$s_hyg" -eq 0 ]; exit $?
 fi
 [ "$preview" -eq 0 ] || [ "$diagnostic" -eq 0 ] || { usage >&2; exit 2; }
+# A checkout may opt into an installed resource launcher for ordinary runs and previews.
+# The launcher sets the profile before re-entering this script; this script owns the slot.
+if [[ -z ${DATAPIPELINES_PREGATE_PROFILE:-} ]]; then
+  runner=$(git config --local --get datapipelines.pregateRunner) || {
+    rc=$?; [[ $rc == 1 ]] || exit "$rc"
+  }
+  if [[ -n $runner ]]; then exec "$runner" pregate "$@"; fi
+fi
 # Lanes are cut from the LOCAL main, which runs ahead of origin/main while a landed batch
 # waits for CI on next; an origin/main base plans that whole batch too (#757, #752). CI's
 # checkout has no local main, so origin/main stays the fallback. An explicit base wins.
@@ -101,7 +110,7 @@ pregate_lint() { # only|fix → 0 PASS, 1 FAIL or refused
     if [ "${#projects[@]}" -gt 0 ]; then
       tasks=("${projects[@]/%/:ktlintFormat}")
       pregate_lint_hashes before || { echo 'lint: cannot hash the working tree' >&2; return 1; }
-      ./gradlew "${tasks[@]}" --continue "${PG_COMMON[@]}" 9>&- >> "$log" 2>&1; fmt_rc=$?
+      ./gradlew "${tasks[@]}" --continue "${PG_COMMON[@]}" 9>&- 10>&- 11>&- >> "$log" 2>&1; fmt_rc=$?
       pregate_lint_hashes after || { echo 'lint: cannot hash the working tree' >&2; return 1; }
       for p in "${PG_RAW_FILES[@]}"; do planned["$p"]=1; done
       for p in "${!after[@]}"; do
@@ -128,7 +137,7 @@ pregate_lint() { # only|fix → 0 PASS, 1 FAIL or refused
   fi
   porcelain="$(git status --porcelain)" || return 1
   dirty="$(printf '%s' "$porcelain" | grep -c '')"
-  ./gradlew "${largs[@]}" 9>&- >> "$log" 2>&1; lint_rc=$?
+  ./gradlew "${largs[@]}" 9>&- 10>&- 11>&- >> "$log" 2>&1; lint_rc=$?
   finish="$(pgres::now_ms)" || return 1
   outcome=FAIL
   [ "$lint_rc" -ne 0 ] || outcome=PASS
@@ -169,7 +178,13 @@ pregate_lint_findings() { # log
   [ "$n" -le 200 ] || printf '  … and %s more\n' "$((n - 200))"
 }
 source "$ROOT/scripts/lib/verification-lock.sh"
-verification::lock pregate "$ROOT" || exit $?
+# The relay suite binds the same port ranges in every worktree. Older checkouts
+# also take a verification slot, so taking both protects their runs as well.
+lock_kind=pregate
+if [[ -z $lint && -f modules/web/src/test/js/dashboard-relay-check.test.mjs && " ${PG_2[*]} " == *' :modules:web:check '* ]]; then
+  lock_kind=pregate-relay
+fi
+verification::lock "$lock_kind" "$ROOT" || exit $?
 # Lock precedes ALL evidence mutation and work. Children close its descriptor.
 LOGDIR="$ROOT/.pregate-logs"
 [ ! -L "$LOGDIR" ] && [ ! -L "$LOGDIR/runs" ] || { echo 'Refusing symlinked evidence root' >&2; exit 1; }
@@ -200,7 +215,37 @@ fi
 declare -A exits=([0]=125 [1]=125 [2]=125 [2b]=125 [3]=125 [4]=125)
 declare -A logs=([0]=0-deps-scan.log [1]=1-lint.log [2]=2-touched-modules.log [2b]=2b-tests-modules.log [3]=3-guards.log [4]=4-compile-all-tests.log)
 
+joined_tests_ran=0
 for stage in "${PG_STAGES[@]}"; do
+  if [[ $stage == 2b && $joined_tests_ran == 1 ]]; then
+    # Stage 2's process already ran the selected suites. Preserve their results even
+    # on a red combined build, before stage 3 can overwrite integration-test XML.
+    before="$(pgres::now_ms)" || { snap=1; before="$start"; }
+    rc="${exits[2]}"
+    exits[2b]="$rc"
+    pgplan::command 2b >> "$RUN_DIR/COMMANDS.txt" || snap=1
+    printf 'stage=2b disposition=executed exit=%s shared-with=2\n' "$rc" >> "$RUN_DIR/COMMANDS.txt" || snap=1
+    printf 'shared-gradle stages=2,2b exit=%s timing=stage-2\n' "$rc" >> "$MANIFEST" || snap=1
+    cp -p "$RUN_DIR/stage-2.start" "$RUN_DIR/stage-2b.start" || snap=1
+    cp "$LOGDIR/${logs[2]}" "$LOGDIR/${logs[2b]}" || snap=1
+    cp "$LOGDIR/${logs[2]}" "$RUN_DIR/${logs[2b]}" || snap=1
+    pgres::capture "$ROOT" "$RUN_DIR" 2b executed "$rc" "$LOGDIR/${logs[2]}" "${PG_ROOTS2B[@]}" || snap=1
+    if [[ $rc == 0 ]]; then
+      for root in "${PG_ROOTS2B[@]}"; do
+        task=":${root//\//:}:test"
+        reports=("$RUN_DIR/2b/$root/build/test-results/test"/TEST-*.xml)
+        if ! awk -v task="$task" '$1 == ">" && $2 == "Task" && $3 == task && (NF == 3 || $4 == "UP-TO-DATE" || $4 == "FROM-CACHE") { seen=1 } END { exit !seen }' "$LOGDIR/${logs[2]}" ||
+            [[ ! -f ${reports[0]:-} ]]; then
+          echo "Missing selected test evidence for $task in the shared build" >&2
+          snap=1
+        fi
+      done
+    fi
+    after="$(pgres::now_ms)" || { snap=1; after="$before"; }
+    pgres::elapsed "$MANIFEST" 2b "$before" "$after" || snap=1
+    echo "  2b executed with stage 2 EXIT=$rc (shared Gradle invocation)"
+    continue
+  fi
   if [ "$failed" -ne 0 ] && [ "$diagnostic" -eq 0 ]; then
     pgres::manifest_stage "$MANIFEST" "stage-$stage" not-run 125 "reason=after-$stopped_by elapsed_ms=0" || snap=1
     printf 'stage=%s disposition=not-run reason=after-%s\n' "$stage" "$stopped_by" >> "$RUN_DIR/COMMANDS.txt" || snap=1
@@ -245,9 +290,10 @@ for stage in "${PG_STAGES[@]}"; do
       # The step's start marker: a HotSpot report not older than it is this step's (#773).
       : > "$RUN_DIR/stage-$stage.start" || snap=1
       if [ "$stage" = 0 ]; then
-        "${args[@]}" 9>&- > "$LOGDIR/${logs[$stage]}" 2>&1; rc=$?
+        "${args[@]}" 9>&- 10>&- 11>&- > "$LOGDIR/${logs[$stage]}" 2>&1; rc=$?
       else
-        ./gradlew "${args[@]}" 9>&- > "$LOGDIR/${logs[$stage]}" 2>&1; rc=$?
+        ./gradlew "${args[@]}" 9>&- 10>&- 11>&- > "$LOGDIR/${logs[$stage]}" 2>&1; rc=$?
+        if [[ $stage == 2 && $PG_JOIN_TESTS == 1 ]]; then joined_tests_ran=1; fi
       fi
       # Preserve the actual stage log before any later stage or invocation overwrites it.
       cp "$LOGDIR/${logs[$stage]}" "$RUN_DIR/${logs[$stage]}" || snap=1

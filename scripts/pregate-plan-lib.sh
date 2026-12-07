@@ -3,6 +3,29 @@
 # Requires pregate-2b-lib.sh; callers cd to the checkout root first.
 # The stage order, ONE list: the plan prints it and pregate.sh executes it.
 PG_STAGES=(0 1 2 2b 3 4)
+# The plan and execution share this argv. Slot ownership stays with the checkout.
+pgplan::resource_args() { # profile, available MiB
+  local profile="$1" available="$2"
+  local -a jvm=() width=(--no-parallel --max-workers=1 -Pdp.test.forks=1 -Pdp.test.forks.e2e=1)
+  case "$profile" in
+    serial) ;;
+    workstation)
+      # The compiler and its single-use daemon stay inside the launcher's scope.
+      jvm=(--no-daemon -Pkotlin.compiler.execution.strategy=in-process)
+      if [[ "$available" =~ ^[0-9]+$ ]] && (( available >= 112 * 1024 )); then
+        width=(--parallel --max-workers=12 -Pdp.test.forks=6 -Pdp.test.forks.e2e=2)
+        jvm+=(-Dorg.gradle.jvmargs=-Xmx5g -Pdp.test.js.forks=4)
+      fi
+      ;;
+    *) echo "Unknown pregate resource profile: $profile" >&2; return 2 ;;
+  esac
+  PG_COMMON=(-Pdp.browser.ciPatience=true "${width[@]}" "${jvm[@]}" -Pdp.test.heap=2g -PversionLifecycle.sequences=200 --build-cache)
+}
+
+pgplan::available_mib() {
+  awk '/^MemAvailable:/ {print int($2 / 1024); exit}' /proc/meminfo
+}
+
 pgplan::build() {
   local base="$1" m cf plan argv main_mb all main_files
   PG_COVERED=()
@@ -48,11 +71,11 @@ pgplan::build() {
   # verifyTestsExecuted never do (buildSrc CommonConventionsPlugin). The pregate only: gate.sh
   # and CI stay cold. pregate-safety-test.sh asserts every stage carries it and
   # gate.sh/gradle.properties do not.
-  # -Pdp.test.heap=2g (#1058, DEVELOPMENT.md §9.5): the pregate runs ONE test JVM at a time.
-  # The web task honors this command-line override of its 1536m default. Integration-tests
-  # uses its own 6g ceiling. pregate-safety-test.sh pins the argument.
-  # All appended AFTER the serial quartet: pregate-safety-test.sh pins that substring contiguous.
-  PG_COMMON=(-Pdp.browser.ciPatience=true --no-parallel --max-workers=1 -Pdp.test.forks=1 -Pdp.test.forks.e2e=1 -Pdp.test.heap=2g -PversionLifecycle.sequences=200 --build-cache)
+  local profile="${DATAPIPELINES_PREGATE_PROFILE:-serial}" available=0
+  if [[ "$profile" == workstation && -r /proc/meminfo ]]; then
+    available=$(pgplan::available_mib)
+  fi
+  pgplan::resource_args "$profile" "$available" || return $?
   declare -gA PG_SELECTIONS=()
   mapfile -t PG_MODULES < <(printf '%s\n' "$PG_FILES" | sed -nE 's|^modules/([a-z-]+)/.*|:modules:\1|p' | LC_ALL=C sort -u)
   mapfile -t PG_TEST_MODULES < <(printf '%s\n' "$PG_FILES" | sed -nE 's|^tests/([a-z-]+)/.*|\1|p' | LC_ALL=C sort -u)
@@ -101,7 +124,16 @@ pgplan::build() {
       PG_2B+=("${args[@]}"); PG_ROOTS2B+=("tests/$m")
     fi
   done
-  [ "${#PG_2B[@]}" -eq 0 ] || PG_2B+=(--continue)
+  PG_JOIN_TESTS=0
+  if (( ${#PG_2B[@]} && ${#PG_2[@]} )) && [[ " ${PG_COMMON[*]} " == *' --parallel '* ]]; then
+    # The focused tasks have their own project-qualified filters and exclusions.
+    # One Gradle scheduler owns the shared build outputs. Stage 3 still waits for the XML.
+    PG_JOIN_TESTS=1
+    PG_2=("${PG_2B[@]}" "${PG_2[@]}")
+    PG_2B=()
+  elif (( ${#PG_2B[@]} )); then
+    PG_2B+=(--continue)
+  fi
   pgplan::guard_args
 }
 
@@ -321,7 +353,8 @@ pgplan::args() {
 pgplan::command() {
   local stage="$1"; shift
   printf 'stage=%s command=' "$stage"
-  if [ "$#" -eq 0 ]; then printf '(none)'
+  if [[ $stage == 2b && ${PG_JOIN_TESTS:-0} == 1 ]]; then printf '(included in stage 2; shared Gradle exit)'
+  elif [ "$#" -eq 0 ]; then printf '(none)'
   elif [ "$stage" = 0 ]; then printf '%q ' "$@"
   else printf '%q ' ./gradlew "$@"; fi
   printf '\n'

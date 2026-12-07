@@ -2,10 +2,10 @@
 # Verification slots per user across worktrees (#472, #485). Acquire BEFORE deleting
 # logs or starting Gradle; every refusal returns 75.
 #  - Two slot files, verification.slot.0 and .1. A pregate-class holder (every kind
-#    except `gate`) takes ONE on fd 9, so the existing `9>&-` on Gradle children
-#    still keeps a daemon from inheriting it. `gate` takes BOTH (fd 9, fd 10) plus
+#    except `gate` and `pregate-relay`) takes ONE on fd 9, so the existing `9>&-` on Gradle children
+#    still keeps a daemon from inheriting it. A gate or a lane running the fixed-port relay suite takes BOTH (fd 9, fd 10) plus
 #    the pre-#485 verification.lock (fd 11), which older script copies still use,
-#    so a gate stays exclusive against old and new wrappers; gate.sh closes all three.
+#    so a gate stays exclusive against old and new wrappers; their Gradle children close all three.
 #  - A pregate-class holder only probes verification.lock (take and drop): an older
 #    copy holding it refuses us; an older copy starting later does not see our slot.
 #  - One holder per checkout: a root equal to a live holder's cwd is refused even
@@ -87,7 +87,7 @@ verification::_busy() { # reason dir → prints the refusal with every live hold
   verification::_live_holders "$2" >&2
 }
 
-# The gate's descriptors; a pregate-class holder owns fd 9 only.
+# An exclusive holder uses all three descriptors. A shared holder owns fd 9 only.
 verification::_release() { exec 9>&- 10>&- 11>&-; }
 
 verification::_record() { # file kind root
@@ -105,7 +105,7 @@ verification::lock() {
   root="$(realpath -m -- "$root" 2>/dev/null || printf '%s' "$root")"
   verification::_check_memory || return $?
   mkdir -p "$dir" || return 2
-  if [ "$kind" = gate ]; then
+  if [[ $kind == gate || $kind == pregate-relay ]]; then
     exec 11>>"$dir/verification.lock" || return 2
     if ! flock -n 11; then
       echo "verification busy: a gate, or an older gate/pregate copy, holds $dir/verification.lock" >&2
@@ -118,7 +118,7 @@ verification::lock() {
       eval "exec $fd>>\"\$dir/verification.slot.\$slot\"" || { verification::_release; return 2; }
       if ! flock -n "$fd"; then
         verification::_release
-        verification::_busy "a gate needs every verification slot and slot $slot is held" "$dir"
+        verification::_busy "$kind needs every verification slot and slot $slot is held" "$dir"
         return 75
       fi
       fd=$((fd + 1))

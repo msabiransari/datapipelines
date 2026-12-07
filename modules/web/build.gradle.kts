@@ -1,4 +1,8 @@
+import org.gradle.workers.WorkAction
+import org.gradle.workers.WorkParameters
+import org.gradle.workers.WorkerExecutor
 import java.io.ByteArrayOutputStream
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 // module-structure.md §5.9 — the aggregation layer. Lists every module it touches
@@ -203,82 +207,93 @@ val editorJsTests =
 // lifecycle line per file into the build log, a per-file kill bound, and a static floor of
 // `test(` registrations per file, so ANY short count — a dropped pipe, a crashed child, a
 // re-added flag — is red naming the file, never a green that counted less.
-tasks.register("editorJsTest") {
-    group = "verification"
-    description = "Runs the pipeline-editor JS unit tests (sse parser, coercion, paging) on node --test, one process per file."
-    doLast {
-        val node =
-            System.getenv("PATH")
-                ?.split(File.pathSeparator)
-                ?.asSequence()
-                ?.map { File(it, "node") }
-                ?.firstOrNull { it.canExecute() }
-        if (node == null) {
-            logger.lifecycle("editorJsTest SKIPPED — node not on PATH (install Node >= 18 to run the editor JS guard)")
-            return@doLast
-        }
-        val testFiles = editorJsTests.files.sortedBy { it.name }
+/** Queues JS work so Gradle can schedule independent JUnit tasks in the web project. */
+abstract class EditorJsTask : DefaultTask() {
+    @get:Inject abstract val workerExecutor: WorkerExecutor
+}
+
+interface EditorJsParameters : WorkParameters {
+    val files: ConfigurableFileCollection
+    val nodePath: Property<String>
+    val tapDirectory: DirectoryProperty
+    val fileWorkers: Property<Int>
+    val taskMinutes: Property<Long>
+    val fileSeconds: Property<Long>
+}
+
+abstract class EditorJsWork : WorkAction<EditorJsParameters> {
+    private val logger = Logging.getLogger(EditorJsWork::class.java)
+
+    override fun execute() {
+        val node = File(parameters.nodePath.get())
+        val testFiles = parameters.files.files.sortedBy { it.name }
         if (testFiles.isEmpty()) throw GradleException("editorJsTest found no *.test.mjs under src/test/js — the guard ran vacuously")
         val version = nodeVersion(node)
         logger.lifecycle("editorJsTest: {} on {}", node.absolutePath, version)
 
         // Wipe first: accumulating would let a PREVIOUS run's TAP files read as this run's
         // trace (the same rule websiteExportAssets applies to its export directory).
-        val tapDir = layout.buildDirectory.dir("editor-js-test").get().asFile
+        val tapDir = parameters.tapDirectory.get().asFile
         tapDir.deleteRecursively()
         tapDir.mkdirs()
 
-        // Serial, deliberately: all 77 files measured 23.5 s end to end serially (node
-        // v24.21.0, 2026-10-11), far under a pool's payoff, and serial never forks the
-        // ~95-at-once child storm the old all-files run forked — the #508 hang's leading
-        // (unproven) hypothesis. The whole-task bound below stays as the outer fence.
-        val deadlineMs = System.currentTimeMillis() + TimeUnit.MINUTES.toMillis(EDITOR_JS_TEST_BOUND_MINUTES)
-        val fileBoundMs = TimeUnit.SECONDS.toMillis(EDITOR_JS_FILE_BOUND_SECONDS)
-        val results = mutableListOf<EditorJsFileResult>()
-        for (file in testFiles) {
-            if (System.currentTimeMillis() >= deadlineMs) {
-                results.add(EditorJsFileResult(file.name, floor = 0, notRun = true))
-                continue
+        val workers = minOf(parameters.fileWorkers.get(), testFiles.size)
+        val deadlineNanos = System.nanoTime() + TimeUnit.MINUTES.toNanos(parameters.taskMinutes.get())
+        val fileBoundMs = TimeUnit.SECONDS.toMillis(parameters.fileSeconds.get())
+
+        // Start larger files early in a concurrent run. Reporting always follows filename order.
+        val queue = if (workers == 1) testFiles else testFiles.sortedByDescending { it.length() }
+        logger.lifecycle("editorJsTest: {} file worker(s) for {} files", workers, queue.size)
+        val pool = Executors.newFixedThreadPool(workers)
+        val results =
+            try {
+                val pending = queue.associateWith { file -> pool.submit<EditorJsFileResult> { runFile(node, file, tapDir, deadlineNanos, fileBoundMs) } }
+                testFiles.map { pending.getValue(it).get() }
+            } finally {
+                pool.shutdownNow()
             }
-            // The static floor: every `test(` call site in the file must be REPORTED by the
-            // run. Files registering inside a loop report MORE than the floor, so it is a
-            // lower bound, never an equality — but any count under it means defined tests
-            // were never counted, whatever dropped them.
-            val floor = Regex("^\\s*test\\(", RegexOption.MULTILINE).findAll(file.readText()).count()
-            val tapFile = File(tapDir, file.name + ".tap")
-            val proc =
-                ProcessBuilder(node.absolutePath, "--test", "--test-reporter=tap", file.absolutePath)
-                    .redirectErrorStream(true)
-                    .redirectOutput(ProcessBuilder.Redirect.to(tapFile))
-                    .start()
-            // The per-file fence is ours alone: this invocation passes node no per-test
-            // timeout option, so the wait below is the only bound whether a file sticks at
-            // load or a test runs long. Kill the TREE (a file may have forked,
-            // e.g. dashboard-proxy's proxy child) and keep going — a hung file is named at
-            // the end, never waited on past the bound, never the other files' loss.
-            val waitMs = minOf(fileBoundMs, deadlineMs - System.currentTimeMillis()).coerceAtLeast(0L)
+
+        report(results)
+    }
+
+    private fun runFile(node: File, file: File, tapDir: File, deadlineNanos: Long, fileBoundMs: Long): EditorJsFileResult {
+        if (System.nanoTime() >= deadlineNanos) return EditorJsFileResult(file.name, floor = 0, notRun = true)
+        // The static floor: every `test(` call site in the file must be REPORTED by the
+        // run. Files registering inside a loop report MORE than the floor, so it is a
+        // lower bound, never an equality — but any count under it means defined tests
+        // were never counted, whatever dropped them.
+        val floor = Regex("^\\s*test\\(", RegexOption.MULTILINE).findAll(file.readText()).count()
+        val tapFile = File(tapDir, file.name + ".tap")
+        val proc =
+            ProcessBuilder(node.absolutePath, "--test", "--test-reporter=tap", file.absolutePath)
+                .redirectErrorStream(true)
+                .redirectOutput(ProcessBuilder.Redirect.to(tapFile))
+                .start()
+        try {
+            val remainingMs = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime()).coerceAtLeast(0L)
+            val waitMs = minOf(fileBoundMs, remainingMs)
             if (!proc.waitFor(waitMs, TimeUnit.MILLISECONDS)) {
-                proc.descendants().forEach { it.destroyForcibly() }
-                proc.destroyForcibly()
-                results.add(
-                    EditorJsFileResult(file.name, floor, hungAfterSeconds = TimeUnit.MILLISECONDS.toSeconds(waitMs)),
-                )
-                continue
+                return EditorJsFileResult(file.name, floor, hungAfterSeconds = TimeUnit.MILLISECONDS.toSeconds(waitMs))
             }
             val tap = tapFile.readText()
-            results.add(
-                EditorJsFileResult(
-                    file.name,
-                    floor,
-                    exit = proc.exitValue(),
-                    tests = tapCount(tap, "tests"),
-                    pass = tapCount(tap, "pass"),
-                    fail = tapCount(tap, "fail"),
-                    cancelled = tapCount(tap, "cancelled"),
-                ),
+            return EditorJsFileResult(
+                file.name,
+                floor,
+                exit = proc.exitValue(),
+                tests = tapCount(tap, "tests"),
+                pass = tapCount(tap, "pass"),
+                fail = tapCount(tap, "fail"),
+                cancelled = tapCount(tap, "cancelled"),
             )
+        } finally {
+            if (proc.isAlive) {
+                proc.descendants().forEach { it.destroyForcibly() }
+                proc.destroyForcibly()
+            }
         }
+    }
 
+    private fun report(results: List<EditorJsFileResult>) {
         // The trace the swallowed INHERIT never let into a log: one line per file, then the
         // total, in the BUILD LOG where the gate's grep and the human both read.
         for (result in results) logger.lifecycle("editorJsTest: {}", result.line())
@@ -299,6 +314,85 @@ tasks.register("editorJsTest") {
                     "build/editor-js-test/):\n  " + offenders.joinToString("\n  "),
             )
         }
+    }
+
+    /** One test file's outcome; the counts are null when the file left them unknown (hung, no summary). */
+    private data class EditorJsFileResult(
+        val file: String,
+        val floor: Int,
+        val exit: Int? = null,
+        val tests: Int? = null,
+        val pass: Int? = null,
+        val fail: Int? = null,
+        val cancelled: Int? = null,
+        val hungAfterSeconds: Long? = null,
+        val notRun: Boolean = false,
+    )
+
+    /** The per-file lifecycle line for the build log: counts, plus which bound fired when one did. */
+    private fun EditorJsFileResult.line(): String {
+        val counts = "tests ${tests ?: "?"} pass ${pass ?: "?"} fail ${fail ?: "?"} cancelled ${cancelled ?: "?"}"
+        return when {
+            notRun -> "$file: NOT RUN — the whole-task bound expired"
+            hungAfterSeconds != null -> "$file: $counts — HUNG after $hungAfterSeconds s, killed"
+            else -> "$file: $counts"
+        }
+    }
+
+    /** Why this file fails the task, most specific reason first; null when it ran clean and complete. */
+    private fun EditorJsFileResult.offence(): String? =
+        when {
+            notRun -> "$file NOT RUN — the ${parameters.taskMinutes.get()}-minute whole-task bound expired"
+            hungAfterSeconds != null ->
+                "$file HUNG after $hungAfterSeconds s (per-file bound ${parameters.fileSeconds.get()} s) — killed"
+            (fail ?: 0) > 0 -> "$file reported $fail failing test(s)"
+            (cancelled ?: 0) > 0 -> "$file reported $cancelled cancelled test(s)"
+            tests == null -> "$file exited $exit but wrote no TAP summary — its counts cannot be verified"
+            tests < floor -> "$file reported $tests tests, below the static floor of $floor test( registrations"
+            (exit ?: 1) != 0 -> "$file exited $exit with every reported test passing"
+            else -> null
+        }
+
+    /** The LAST top-level TAP summary line for a label; node indents subtest summaries, this anchors at 0. */
+    private fun tapCount(tap: String, label: String): Int? =
+        Regex("^# $label (\\d+)$", RegexOption.MULTILINE).findAll(tap).lastOrNull()?.groupValues?.get(1)?.toIntOrNull()
+
+    private fun nodeVersion(node: File): String =
+        ProcessBuilder(node.absolutePath, "--version")
+            .start()
+            .inputStream
+            .bufferedReader()
+            .readText()
+            .trim()
+}
+
+tasks.register<EditorJsTask>("editorJsTest") {
+    group = "verification"
+    description = "Runs the pipeline-editor JS unit tests (sse parser, coercion, paging) on node --test, one process per file."
+    doLast {
+        val node =
+            System.getenv("PATH")
+                ?.split(File.pathSeparator)
+                ?.asSequence()
+                ?.map { File(it, "node") }
+                ?.firstOrNull { it.canExecute() }
+        if (node == null) {
+            logger.lifecycle("editorJsTest SKIPPED — node not on PATH (install Node >= 18 to run the editor JS guard)")
+            return@doLast
+        }
+        val fileWorkers = providers.gradleProperty("dp.test.js.forks").orNull?.toInt() ?: 1
+        require(fileWorkers > 0) { "dp.test.js.forks must be positive" }
+        val limit = minOf(fileWorkers, gradle.startParameter.maxWorkerCount)
+        val tapOutput = layout.buildDirectory.dir("editor-js-test")
+        workerExecutor.noIsolation().submit(EditorJsWork::class) {
+            files.from(editorJsTests)
+            nodePath.set(node.absolutePath)
+            tapDirectory.set(tapOutput)
+            this.fileWorkers.set(limit)
+            taskMinutes.set(EDITOR_JS_TEST_BOUND_MINUTES)
+            fileSeconds.set(EDITOR_JS_FILE_BOUND_SECONDS)
+        }
+        if (limit == 1) workerExecutor.await()
     }
 }
 
@@ -326,55 +420,6 @@ val EDITOR_JS_FILE_BOUND_SECONDS = 600L
 
 /** How long the whole editorJsTest task runs before every remaining file is reported NOT RUN. */
 val EDITOR_JS_TEST_BOUND_MINUTES = 15L
-
-/** One test file's outcome; the counts are null when the file left them unknown (hung, no summary). */
-private data class EditorJsFileResult(
-    val file: String,
-    val floor: Int,
-    val exit: Int? = null,
-    val tests: Int? = null,
-    val pass: Int? = null,
-    val fail: Int? = null,
-    val cancelled: Int? = null,
-    val hungAfterSeconds: Long? = null,
-    val notRun: Boolean = false,
-)
-
-/** The per-file lifecycle line for the build log: counts, plus which bound fired when one did. */
-private fun EditorJsFileResult.line(): String {
-    val counts = "tests ${tests ?: "?"} pass ${pass ?: "?"} fail ${fail ?: "?"} cancelled ${cancelled ?: "?"}"
-    return when {
-        notRun -> "$file: NOT RUN — the whole-task bound expired"
-        hungAfterSeconds != null -> "$file: $counts — HUNG after $hungAfterSeconds s, killed"
-        else -> "$file: $counts"
-    }
-}
-
-/** Why this file fails the task, most specific reason first; null when it ran clean and complete. */
-private fun EditorJsFileResult.offence(): String? =
-    when {
-        notRun -> "$file NOT RUN — the $EDITOR_JS_TEST_BOUND_MINUTES-minute whole-task bound expired"
-        hungAfterSeconds != null ->
-            "$file HUNG after $hungAfterSeconds s (per-file bound $EDITOR_JS_FILE_BOUND_SECONDS s) — killed"
-        (fail ?: 0) > 0 -> "$file reported $fail failing test(s)"
-        (cancelled ?: 0) > 0 -> "$file reported $cancelled cancelled test(s)"
-        tests == null -> "$file exited $exit but wrote no TAP summary — its counts cannot be verified"
-        tests < floor -> "$file reported $tests tests, below the static floor of $floor test( registrations"
-        (exit ?: 1) != 0 -> "$file exited $exit with every reported test passing"
-        else -> null
-    }
-
-/** The LAST top-level TAP summary line for a label; node indents subtest summaries, this anchors at 0. */
-private fun tapCount(tap: String, label: String): Int? =
-    Regex("^# $label (\\d+)$", RegexOption.MULTILINE).findAll(tap).lastOrNull()?.groupValues?.get(1)?.toIntOrNull()
-
-fun nodeVersion(node: File): String =
-    ProcessBuilder(node.absolutePath, "--version")
-        .start()
-        .inputStream
-        .bufferedReader()
-        .readText()
-        .trim()
 
 tasks.named("check") {
     dependsOn("editorJsTest")
