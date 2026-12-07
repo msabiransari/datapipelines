@@ -213,6 +213,7 @@ abstract class EditorJsTask : DefaultTask() {
 }
 
 interface EditorJsParameters : WorkParameters {
+    val resetTapDirectory: Property<Boolean>
     val files: ConfigurableFileCollection
     val nodePath: Property<String>
     val tapDirectory: DirectoryProperty
@@ -234,7 +235,7 @@ abstract class EditorJsWork : WorkAction<EditorJsParameters> {
         // Wipe first: accumulating would let a PREVIOUS run's TAP files read as this run's
         // trace (the same rule websiteExportAssets applies to its export directory).
         val tapDir = parameters.tapDirectory.get().asFile
-        tapDir.deleteRecursively()
+        if (parameters.resetTapDirectory.get()) tapDir.deleteRecursively()
         tapDir.mkdirs()
 
         val workers = minOf(parameters.fileWorkers.get(), testFiles.size)
@@ -366,7 +367,7 @@ abstract class EditorJsWork : WorkAction<EditorJsParameters> {
             .trim()
 }
 
-tasks.register<EditorJsTask>("editorJsTest") {
+fun registerEditorJsSuite(name: String, suiteFiles: FileTree, resetTapDirectory: Boolean) = tasks.register<EditorJsTask>(name) {
     group = "verification"
     description = "Runs the pipeline-editor JS unit tests (sse parser, coercion, paging) on node --test, one process per file."
     doLast {
@@ -385,15 +386,34 @@ tasks.register<EditorJsTask>("editorJsTest") {
         val limit = minOf(fileWorkers, gradle.startParameter.maxWorkerCount)
         val tapOutput = layout.buildDirectory.dir("editor-js-test")
         workerExecutor.noIsolation().submit(EditorJsWork::class) {
-            files.from(editorJsTests)
+            files.from(suiteFiles)
+            this.resetTapDirectory.set(resetTapDirectory)
             nodePath.set(node.absolutePath)
             tapDirectory.set(tapOutput)
             this.fileWorkers.set(limit)
             taskMinutes.set(EDITOR_JS_TEST_BOUND_MINUTES)
             fileSeconds.set(EDITOR_JS_FILE_BOUND_SECONDS)
         }
-        if (limit == 1) workerExecutor.await()
+        if (limit == 1 || name == "fixedPortRelayJsTest") workerExecutor.await()
     }
+}
+
+// The relay fixture has its own timed process pool. Give it the first test slot, then
+// let ordinary JS files, JUnit and the focused suites run together. The normal entry
+// point still owns every file and publishes all TAP reports in their original directory.
+val relayFileName = "dashboard-relay-check.test.mjs"
+val isolateRelay = file("src/test/js/$relayFileName").isFile &&
+    (providers.gradleProperty("dp.test.js.forks").orNull?.toInt() ?: 1) > 1
+if (isolateRelay) {
+    val relay = registerEditorJsSuite("fixedPortRelayJsTest", editorJsTests.matching { include(relayFileName) }, true)
+    registerEditorJsSuite("editorJsTest", editorJsTests.matching { exclude(relayFileName) }, false).configure {
+        dependsOn(relay)
+    }
+    rootProject.allprojects {
+        tasks.withType<Test>().configureEach { mustRunAfter(relay) }
+    }
+} else {
+    registerEditorJsSuite("editorJsTest", editorJsTests, true)
 }
 
 /**
