@@ -292,7 +292,14 @@ for stage in "${PG_STAGES[@]}"; do
       if [ "$stage" = 0 ]; then
         "${args[@]}" 9>&- 10>&- 11>&- > "$LOGDIR/${logs[$stage]}" 2>&1; rc=$?
       else
-        ./gradlew "${args[@]}" 9>&- 10>&- 11>&- > "$LOGDIR/${logs[$stage]}" 2>&1; rc=$?
+        gradle_cpu=()
+        if [[ $stage == 2 && $lock_kind == pregate-relay && " ${PG_COMMON[*]} " == *' --parallel '* &&
+              -n ${DP_TEST_BUILD_CPUS:-} && -n ${DP_TEST_RELAY_CPUS:-} ]]; then
+          gradle_cpu=(taskset -c "$DP_TEST_BUILD_CPUS")
+          args+=("-Pdp.test.relay.cpus=$DP_TEST_RELAY_CPUS")
+          printf 'cpu-affinity stage=2 build=%s relay=%s\n' "$DP_TEST_BUILD_CPUS" "$DP_TEST_RELAY_CPUS" >> "$MANIFEST" || snap=1
+        fi
+        "${gradle_cpu[@]}" ./gradlew "${args[@]}" 9>&- 10>&- 11>&- > "$LOGDIR/${logs[$stage]}" 2>&1; rc=$?
         if [[ $stage == 2 && $PG_JOIN_TESTS == 1 ]]; then joined_tests_ran=1; fi
       fi
       # Preserve the actual stage log before any later stage or invocation overwrites it.
