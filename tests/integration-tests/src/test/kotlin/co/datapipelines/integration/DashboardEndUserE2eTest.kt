@@ -211,11 +211,13 @@ class DashboardEndUserE2eTest {
 
     @Test
     @Order(8)
-    fun `a browser's word - end_user_id as a selection and as a refresh-body member never reaches the pipeline`() {
+    fun `a browser's word - an unknown refresh-body member never names the end user, the header does`() {
+        // The reserved selection is refused on both routes before any work (PickerEndUserBoundaryE2eTest), so this
+        // request stays valid: the top-level member is unknown to the parser, and the header alone names the viewer.
         val body =
             refreshBody(configurationId(MINE_BOARD))
-                .replace(""""selections": {}""", """"selections": {"end_user_id": "bob"}, "end_user_id": "bob"""")
-        body shouldContain """"end_user_id": "bob""""
+                .replace(""""selections": {}""", """"selections": {}, "end_user_id": "bob"""")
+        body shouldContain """"selections": {}, "end_user_id": "bob""""
         val run = refresh(MINE_BOARD, keyed(), listOf("alice"), body)
         withClue(run.events.toString()) { run.events.last() shouldBe "refresh_completed" }
         parametersOf(run.refreshId)[END_USER_ID] shouldBe "alice"
