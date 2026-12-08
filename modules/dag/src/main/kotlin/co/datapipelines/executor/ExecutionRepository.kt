@@ -1,5 +1,6 @@
 package co.datapipelines.executor
 
+import co.datapipelines.datasources.IdentityStatementScope
 import co.datapipelines.pipeline.PipelineErrorCodes
 import co.datapipelines.typesystem.ColumnSchema
 import org.slf4j.LoggerFactory
@@ -239,38 +240,42 @@ class ExecutionRepository(
         BoundedJdbc.bounded(jdbc, sweepStatementTimeoutSeconds, "sweepStatementTimeoutSeconds")
 
     /** Inserts the `RUNNING` row at execution start. */
-    fun create(record: ExecutionRecord): ExecutionRecord {
-        lifecycleJdbc.update(
-            """
-            INSERT INTO pipeline_executions (
-                execution_id, pipeline_id, pipeline_version, status, parameters_json,
-                executed_by, executed_by_key_kind, triggered_via, correlation_id, started_at,
-                parent_execution_id, parent_node_id, root_execution_id
-            ) VALUES (
-                :executionId, :pipelineId, :pipelineVersion, :status, CAST(:parametersJson AS jsonb),
-                :executedBy, :executedByKeyKind, :triggeredVia, :correlationId, :startedAt,
-                :parentExecutionId, :parentNodeId, :rootExecutionId
+    fun create(
+        record: ExecutionRecord,
+        protectIdentity: Boolean = false,
+    ): ExecutionRecord =
+        IdentityStatementScope.aroundJdbc(protectIdentity) {
+            lifecycleJdbc.update(
+                """
+                INSERT INTO pipeline_executions (
+                    execution_id, pipeline_id, pipeline_version, status, parameters_json,
+                    executed_by, executed_by_key_kind, triggered_via, correlation_id, started_at,
+                    parent_execution_id, parent_node_id, root_execution_id
+                ) VALUES (
+                    :executionId, :pipelineId, :pipelineVersion, :status, CAST(:parametersJson AS jsonb),
+                    :executedBy, :executedByKeyKind, :triggeredVia, :correlationId, :startedAt,
+                    :parentExecutionId, :parentNodeId, :rootExecutionId
+                )
+                """.trimIndent(),
+                mapOf(
+                    "executionId" to record.executionId,
+                    "pipelineId" to record.pipelineId,
+                    "pipelineVersion" to record.pipelineVersion,
+                    "status" to record.status.name,
+                    "parametersJson" to record.parametersJson,
+                    "executedBy" to record.executedBy,
+                    "executedByKeyKind" to record.executedByKeyKind?.wire,
+                    "triggeredVia" to record.triggeredVia.name,
+                    "correlationId" to record.correlationId,
+                    "startedAt" to java.sql.Timestamp.from(record.startedAt),
+                    "parentExecutionId" to record.parentExecutionId,
+                    "parentNodeId" to record.parentNodeId,
+                    // NOT NULL since V3: a null rootExecutionId on the record means "I am the root".
+                    "rootExecutionId" to (record.rootExecutionId ?: record.executionId),
+                ),
             )
-            """.trimIndent(),
-            mapOf(
-                "executionId" to record.executionId,
-                "pipelineId" to record.pipelineId,
-                "pipelineVersion" to record.pipelineVersion,
-                "status" to record.status.name,
-                "parametersJson" to record.parametersJson,
-                "executedBy" to record.executedBy,
-                "executedByKeyKind" to record.executedByKeyKind?.wire,
-                "triggeredVia" to record.triggeredVia.name,
-                "correlationId" to record.correlationId,
-                "startedAt" to java.sql.Timestamp.from(record.startedAt),
-                "parentExecutionId" to record.parentExecutionId,
-                "parentNodeId" to record.parentNodeId,
-                // NOT NULL since V3: a null rootExecutionId on the record means "I am the root".
-                "rootExecutionId" to (record.rootExecutionId ?: record.executionId),
-            ),
-        )
-        return record
-    }
+            record
+        }
 
     /**
      * The single terminal UPDATE: status, timings, stats, the resolved Context and — when the
@@ -303,36 +308,39 @@ class ExecutionRepository(
         resultSizeBytes: Long? = null,
         contextJson: String? = null,
         resultUnavailable: Boolean = false,
+        protectIdentity: Boolean = false,
     ): Boolean =
-        lifecycleJdbc.update(
-            """
-            UPDATE pipeline_executions
-               SET status = :status,
-                   parameters_json = COALESCE(CAST(:contextJson AS jsonb), parameters_json),
-                   completed_at = :completedAt,
-                   duration_ms = :durationMs,
-                   node_stats_json = CAST(:nodeStatsJson AS jsonb),
-                   failed_node_id = :failedNodeId,
-                   error_json = CAST(:errorJson AS jsonb),
-                   result_row_count = COALESCE(CAST(:resultRowCount AS BIGINT), result_row_count),
-                   result_size_bytes = COALESCE(CAST(:resultSizeBytes AS BIGINT), result_size_bytes),
-                   result_unavailable = result_unavailable OR :resultUnavailable
-             WHERE execution_id = :executionId
-            """.trimIndent(),
-            mapOf(
-                "executionId" to executionId,
-                "resultUnavailable" to resultUnavailable,
-                "status" to status.name,
-                "completedAt" to java.sql.Timestamp.from(completedAt),
-                "durationMs" to durationMs,
-                "nodeStatsJson" to nodeStatsJson,
-                "failedNodeId" to failedNodeId,
-                "errorJson" to errorJson,
-                "resultRowCount" to resultRowCount,
-                "resultSizeBytes" to resultSizeBytes,
-                "contextJson" to contextJson,
-            ),
-        ) == 1
+        IdentityStatementScope.aroundJdbc(protectIdentity) {
+            lifecycleJdbc.update(
+                """
+                UPDATE pipeline_executions
+                   SET status = :status,
+                       parameters_json = COALESCE(CAST(:contextJson AS jsonb), parameters_json),
+                       completed_at = :completedAt,
+                       duration_ms = :durationMs,
+                       node_stats_json = CAST(:nodeStatsJson AS jsonb),
+                       failed_node_id = :failedNodeId,
+                       error_json = CAST(:errorJson AS jsonb),
+                       result_row_count = COALESCE(CAST(:resultRowCount AS BIGINT), result_row_count),
+                       result_size_bytes = COALESCE(CAST(:resultSizeBytes AS BIGINT), result_size_bytes),
+                       result_unavailable = result_unavailable OR :resultUnavailable
+                 WHERE execution_id = :executionId
+                """.trimIndent(),
+                mapOf(
+                    "executionId" to executionId,
+                    "resultUnavailable" to resultUnavailable,
+                    "status" to status.name,
+                    "completedAt" to java.sql.Timestamp.from(completedAt),
+                    "durationMs" to durationMs,
+                    "nodeStatsJson" to nodeStatsJson,
+                    "failedNodeId" to failedNodeId,
+                    "errorJson" to errorJson,
+                    "resultRowCount" to resultRowCount,
+                    "resultSizeBytes" to resultSizeBytes,
+                    "contextJson" to contextJson,
+                ),
+            ) == 1
+        }
 
     /**
      * #1035 — the provisional terminal write of a CHILD in an enrolled family: its work finished,
@@ -347,17 +355,20 @@ class ExecutionRepository(
         executionId: UUID,
         nodeStatsJson: String,
         contextJson: String? = null,
+        protectIdentity: Boolean = false,
     ): Boolean =
-        lifecycleJdbc.update(
-            """
-            UPDATE pipeline_executions
-               SET settlement_pending = TRUE,
-                   parameters_json = COALESCE(CAST(:contextJson AS jsonb), parameters_json),
-                   node_stats_json = CAST(:nodeStatsJson AS jsonb)
-             WHERE execution_id = :executionId AND status = 'RUNNING'
-            """.trimIndent(),
-            mapOf("executionId" to executionId, "nodeStatsJson" to nodeStatsJson, "contextJson" to contextJson),
-        ) == 1
+        IdentityStatementScope.aroundJdbc(protectIdentity) {
+            lifecycleJdbc.update(
+                """
+                UPDATE pipeline_executions
+                   SET settlement_pending = TRUE,
+                       parameters_json = COALESCE(CAST(:contextJson AS jsonb), parameters_json),
+                       node_stats_json = CAST(:nodeStatsJson AS jsonb)
+                 WHERE execution_id = :executionId AND status = 'RUNNING'
+                """.trimIndent(),
+                mapOf("executionId" to executionId, "nodeStatsJson" to nodeStatsJson, "contextJson" to contextJson),
+            ) == 1
+        }
 
     /**
      * #1035 — the commit-attempt boundary, written by its own autocommit statement BEFORE the root

@@ -260,6 +260,10 @@ class DashboardErrorReferenceCoverageTest {
             "ArtifactHttp" to "the artifact helper — each CALLED ArtifactFamily function is resolved at its call site instead",
             "PipelineRepository" to "the resolver reads a source by name; null becomes dependency_missing (traced); it throws on writes",
             "PipelineService" to "findExecutable returns null, which becomes dependency_missing (traced); it throws on other verbs",
+            "PipelineNameGrammar" to
+                "the §4.1 regex table and its reason constants; these routes read pattern, DESCRIPTION and matchesPrefix — " +
+                "values and booleans. Its name_invalid raise is renameRefused, internal to pipeline-contract, called " +
+                "only by the draft write and release verbs",
             "ExecutionSlots" to "RefreshAdmission calls acquireInstanceOnly: it returns null (becomes saturated, traced) and never throws",
             "ParameterBinder" to
                 "RecordingSourceStarter catches its bind failure and carries the code as source_failed's OPEN code " +

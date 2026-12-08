@@ -4,6 +4,7 @@ import co.datapipelines.application.dashboards.SourceLaunch
 import co.datapipelines.application.dashboards.SourceOutcome
 import co.datapipelines.application.dashboards.SourceStarter
 import co.datapipelines.application.endpoints.ReadOnlyPipelineRule
+import co.datapipelines.datasources.IdentityBind
 import co.datapipelines.executor.ExecuteRequest
 import co.datapipelines.executor.ExecutionAbortedException
 import co.datapipelines.executor.ExecutionTrigger
@@ -91,6 +92,7 @@ class RecordingSourceStarter(
                 // so does every child it starts (`inheritedBoundedDiagnostics`). The database's text can quote a bound
                 // value; the id then stays only in the execution's stored input parameters (D9).
                 boundedDiagnosticsRequired = receivesEndUser(launch),
+                endUserIdentity = launch.parameters[EndUserParameter.NAME]?.textValue()?.let(::IdentityBind),
             )
         return try {
             SourceOutcome.Succeeded(

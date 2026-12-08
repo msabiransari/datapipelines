@@ -171,7 +171,8 @@ class SubPipelineExecutionRunner(
         // and the sinks below report the parent's own output write onto it.
         ctx.operations.tracker(node.id)?.childExecution(childExecutionId)
         val outcome = SinkOutcome()
-        val request = childRequest(node, ctx, ref, record, child, metadata, childExecutionId, outcome)
+        val inputs = resolveParameters(node, child, ctx)
+        val request = childRequest(node, ctx, ref, record, child, metadata, childExecutionId, outcome, inputs)
         val emitter = childEmitter(record, request, workspaceId)
         val result = executeChild(node, request, workspaceId, emitter)
         recordResultColumns(result, emitter)
@@ -286,6 +287,7 @@ class SubPipelineExecutionRunner(
         metadata: co.datapipelines.pipeline.LakeExecutionMetadata,
         childExecutionId: UUID,
         outcome: SinkOutcome,
+        inputs: Map<String, JsonNode>,
     ) = ExecuteRequest(
         pipelineId = record.id,
         pipelineVersion = ref.version,
@@ -297,7 +299,8 @@ class SubPipelineExecutionRunner(
         // Composition inherits the parent's workspace (design §5.3): the child runs where
         // its invoker runs, so its datasource resolution scopes identically (025 A5).
         workspaceId = ctx.workspaceId,
-        parameters = resolveParameters(node, child, ctx),
+        parameters = inputs,
+        endUserIdentity = ctx.endUserIdentity?.takeIf { identity -> inputs.values.any { containsIdentity(it, identity.value) } },
         // #1038: a child of a body execution keeps the parent's bounded diagnostics.
         inheritedBoundedDiagnostics = ctx.boundedDiagnostics,
         // #1043: a published mutation's child keeps node values out of ordinary history too; it records no capture.
@@ -327,6 +330,11 @@ class SubPipelineExecutionRunner(
         localWriteTransaction = ctx.localWriteTransaction,
     )
 
+    private fun containsIdentity(
+        value: JsonNode,
+        identity: String,
+    ): Boolean = value.textValue() == identity || value.any { containsIdentity(it, identity) }
+
     /**
      * The child run's recording emitter (no SSE stream — the McpRecordingExecutionRunner shape). Built
      * here rather than inside [executeChild] because the child's result-history write goes through it
@@ -348,6 +356,7 @@ class SubPipelineExecutionRunner(
                     correlationId = request.correlationId ?: UUID.randomUUID(),
                     triggeredVia = ExecutionTrigger.PIPELINE,
                     parametersJson = ExecutorJson.mapper.writeValueAsString(request.parameters),
+                    protectIdentity = request.endUserIdentity != null,
                     workspaceId = workspaceId,
                     parentExecutionId = request.parentExecutionId,
                     parentNodeId = request.parentNodeId,

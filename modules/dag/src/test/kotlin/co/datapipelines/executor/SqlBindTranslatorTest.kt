@@ -1,6 +1,9 @@
 package co.datapipelines.executor
 
+import co.datapipelines.datasources.IdentityBind
+import co.datapipelines.datasources.IdentityStatementScope
 import co.datapipelines.typesystem.DatapipelinesException
+import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldNotContain
@@ -8,7 +11,14 @@ import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
+import java.nio.file.Path
+import java.sql.Connection
+import java.sql.DatabaseMetaData
+import java.sql.DriverManager
 import java.sql.PreparedStatement
+import java.sql.SQLException
+import kotlin.io.path.readText
 
 /**
  * [SqlBindTranslator] — the wrapper's own contract, on top of the pinned jar behaviour
@@ -99,6 +109,48 @@ class SqlBindTranslatorTest {
         SqlBindTranslator.bind(statement, emptyList())
 
         verify(exactly = 0) { statement.setObject(any(), any()) }
+    }
+
+    @Test
+    fun `a direct bind recognizes actual H2 before setting even the first value`() {
+        val statement = mockk<PreparedStatement>(relaxed = true)
+        val connection = mockk<Connection>()
+        val metadata = mockk<DatabaseMetaData>()
+        every { statement.connection } returns connection
+        every { connection.metaData } returns metadata
+        every { metadata.url } returns "jdbc:h2:mem:actual"
+        val identity = IdentityBind("IDENTITY-DIRECT-H2-483")
+
+        IdentityStatementScope.enterJdbc(identity).use {
+            val refusal = shouldThrow<SQLException> { SqlBindTranslator.bind(statement, listOf("ordinary", identity.value)) }
+            refusal.sqlState shouldBe "0A000"
+            verify(exactly = 0) { statement.setString(any(), any()) }
+        }
+        SqlBindTranslator.bind(statement, listOf("ordinary"))
+        verify(exactly = 1) { statement.setString(1, "ordinary") }
+    }
+
+    @Test
+    fun `H2 driver trace records the ordinary value while the protected bind is refused`(
+        @TempDir dir: Path,
+    ) {
+        val identity = IdentityBind("IDENTITY-H2-TRACE-295")
+        val ordinary = "ORDINARY-H2-TRACE-3b8"
+        DriverManager.getConnection("jdbc:h2:file:${dir.resolve("trace")};TRACE_LEVEL_FILE=3", "sa", "").use { connection ->
+            connection.prepareStatement("SELECT CAST(? AS VARCHAR)").use { statement ->
+                IdentityStatementScope.enterJdbc(identity).use {
+                    shouldThrow<SQLException> { SqlBindTranslator.bind(statement, listOf(identity.value)) }.sqlState shouldBe "0A000"
+                }
+                SqlBindTranslator.bind(statement, listOf(ordinary))
+                statement.executeQuery().use {
+                    it.next() shouldBe true
+                    it.getString(1) shouldBe ordinary
+                }
+            }
+        }
+        val trace = dir.resolve("trace.trace.db").readText()
+        trace shouldContain ordinary
+        trace shouldNotContain identity.value
     }
 
     @Test

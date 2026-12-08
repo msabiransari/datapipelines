@@ -174,433 +174,12 @@ object ApiErrorCatalog {
             "dependencies." to HttpStatus.BAD_REQUEST,
         )
 
-    /** Every code whose status differs from its family default (§13, rest-api §7.6). */
-    private val EXCEPTIONS: Map<String, HttpStatus> =
-        mapOf(
-            PipelineErrorCodes.Lake.CAPACITY_BUSY to HttpStatus.SERVICE_UNAVAILABLE,
-            PipelineErrorCodes.Lake.APPEND_GRANT_MISSING to HttpStatus.FORBIDDEN,
-            PipelineErrorCodes.Lake.APPEND_OUTCOME_UNKNOWN to HttpStatus.SERVICE_UNAVAILABLE,
-            PipelineErrorCodes.Lake.APPEND_FAILED to HttpStatus.INTERNAL_SERVER_ERROR,
-            PipelineErrorCodes.Lake.APPEND_PROVENANCE_MISSING to HttpStatus.INTERNAL_SERVER_ERROR,
-            PipelineErrorCodes.Lake.APPEND_AUTHORITY_LOST to HttpStatus.CONFLICT,
-            PipelineErrorCodes.Lake.COMMIT_CONTENDED to HttpStatus.CONFLICT,
-            PipelineErrorCodes.Lake.TABLE_BUSY to HttpStatus.CONFLICT,
-            PipelineErrorCodes.Lake.TABLE_DEPRECATED to HttpStatus.CONFLICT,
-            PipelineErrorCodes.Lake.TABLE_UNAVAILABLE to HttpStatus.CONFLICT,
-            PipelineErrorCodes.Lake.DELIVERY_CHANGED to HttpStatus.CONFLICT,
-            PipelineErrorCodes.Lake.DELIVERY_CHANGED_DURING_READ to HttpStatus.CONFLICT,
-            PipelineErrorCodes.Lake.DELIVERY_INVALID_KEY to HttpStatus.BAD_REQUEST,
-            PipelineErrorCodes.Lake.APPEND_FORBIDDEN to HttpStatus.FORBIDDEN,
-            PipelineErrorCodes.Lake.APPEND_AMBIGUOUS_COLUMN to HttpStatus.BAD_REQUEST,
-            PipelineErrorCodes.Lake.APPEND_UNKNOWN_COLUMN to HttpStatus.BAD_REQUEST,
-            PipelineErrorCodes.Lake.APPEND_MISSING_REQUIRED_COLUMN to HttpStatus.BAD_REQUEST,
-            PipelineErrorCodes.Lake.APPEND_NULL_IN_REQUIRED to HttpStatus.BAD_REQUEST,
-            PipelineErrorCodes.Lake.APPEND_TYPE_MISMATCH to HttpStatus.BAD_REQUEST,
-            PipelineErrorCodes.Lake.APPEND_TOO_MANY_PARTITIONS to HttpStatus.BAD_REQUEST,
-            PipelineErrorCodes.Lake.APPEND_PARTITION_VALUE_OUT_OF_RANGE to HttpStatus.BAD_REQUEST,
-            PipelineErrorCodes.Lake.APPEND_RECIPE_EXISTS to HttpStatus.INTERNAL_SERVER_ERROR,
-            PipelineErrorCodes.Lake.APPEND_RECIPE_WRITE_FAILED to HttpStatus.SERVICE_UNAVAILABLE,
-            PipelineErrorCodes.Lake.DELIVERY_INCOMPLETE to HttpStatus.CONFLICT,
-            PipelineErrorCodes.Lake.DELIVERY_TOO_LARGE to HttpStatus.PAYLOAD_TOO_LARGE,
-            PipelineErrorCodes.Lake.DELIVERY_UNSUPPORTED_FORMAT to HttpStatus.BAD_REQUEST,
-            PipelineErrorCodes.Lake.DELIVERY_INVALID_MANIFEST to HttpStatus.BAD_REQUEST,
-            PipelineErrorCodes.Lake.DELIVERY_LISTING_FAILED to HttpStatus.SERVICE_UNAVAILABLE,
-            PipelineErrorCodes.Lake.DELIVERY_ADMISSION_FAILED to HttpStatus.SERVICE_UNAVAILABLE,
-            PipelineErrorCodes.Lake.DELIVERY_ONE_PER_PIPELINE to HttpStatus.BAD_REQUEST,
-            PipelineErrorCodes.Lake.APPEND_ONE_PER_TABLE to HttpStatus.BAD_REQUEST,
-            PipelineErrorCodes.Lake.APPEND_REQUIRES_DELIVERY to HttpStatus.BAD_REQUEST,
-            PipelineErrorCodes.Lake.APPEND_REJECTS_NOT_STRICT to HttpStatus.BAD_REQUEST,
-            PipelineErrorCodes.Lake.APPEND_INVALID_NODE to HttpStatus.BAD_REQUEST,
-            PipelineErrorCodes.Lake.APPEND_BARRIER to HttpStatus.BAD_REQUEST,
-            PipelineErrorCodes.Lake.APPEND_REPLACE_REFUSED to HttpStatus.BAD_REQUEST,
-            PipelineErrorCodes.Lake.DELIVERY_INVALID_NODE to HttpStatus.BAD_REQUEST,
-            PipelineErrorCodes.Lake.DELIVERY_REQUIRES_DUCKDB to HttpStatus.BAD_REQUEST,
-            // 091 §13.7: the one `auth.api_key.` code that is not 401. The credential is fine;
-            // the ISSUANCE BODY named an expiry that is not usable, which is a 400.
-            co.datapipelines.auth.AuthErrorCodes.API_KEY_EXPIRY_INVALID to HttpStatus.BAD_REQUEST,
-            // #9 §13.19 — a schedule or run the caller's workspace does not hold (or the lens hides).
-            co.datapipelines.scheduler.ScheduleErrorCodes.NOT_FOUND to HttpStatus.NOT_FOUND,
-            co.datapipelines.scheduler.ScheduleErrorCodes.RUN_NOT_FOUND to HttpStatus.NOT_FOUND,
-            co.datapipelines.scheduler.ScheduleErrorCodes.NOTIFICATION_NOT_FOUND to HttpStatus.NOT_FOUND,
-            // §13.21 / #504b — the shared search-needle refusal on every REST `q`: 400, an argument
-            // to fix, before any read. (BODY_TOO_LARGE needs no row — the body-cap filter answers
-            // 413 itself, never through the catalog.)
-            PipelineErrorCodes.Request.QUERY_TOO_LONG to HttpStatus.BAD_REQUEST,
-            // #464 §13.24 — the caller's promotion view cannot be computed: retryable, so a 503 with
-            // `Retry-After` ([retryAfterSeconds]) rather than a completed empty level.
-            PipelineErrorCodes.Navigation.VIEW_UNAVAILABLE to HttpStatus.SERVICE_UNAVAILABLE,
-            // #464 §13.24 — one node's metadata alone exceeds the page budget: no page can carry it.
-            PipelineErrorCodes.Navigation.METADATA_TOO_LARGE to HttpStatus.SERVICE_UNAVAILABLE,
-            // #875 — the metadata walk ran out of its deadline or a provider read failed: retryable, `Retry-After`
-            // ([retryAfterSeconds]), never a partial tree.
-            PipelineErrorCodes.Dependencies.METADATA_UNAVAILABLE to HttpStatus.SERVICE_UNAVAILABLE,
-            // #875 — the projected tree is over `max-wire-bytes` even reduced to its roots: a configuration defect.
-            PipelineErrorCodes.Dependencies.RESPONSE_TOO_LARGE to HttpStatus.SERVICE_UNAVAILABLE,
-            // §12's duplicate_name row documents HTTP 409 ("mapped from the UNIQUE constraint").
-            PipelineErrorCodes.Validation.DUPLICATE_NAME to HttpStatus.CONFLICT,
-            PipelineErrorCodes.Import.VERSION_CONFLICT to HttpStatus.CONFLICT,
-            // 072 §13.2: a body binding an `org_*` key this deployment does not define. 409, not
-            // 400: the payload is well-formed and was valid where it was authored — it is THIS
-            // deployment's configuration that conflicts with it, and the fix is an operator's.
-            PipelineErrorCodes.Import.CONTEXT_KEY_MISSING to HttpStatus.CONFLICT,
-            PipelineErrorCodes.Execution.NOT_FOUND to HttpStatus.NOT_FOUND,
-            PipelineErrorCodes.Execution.PARAMETER_REQUIRED to HttpStatus.BAD_REQUEST,
-            // §13.3 / #1038 — the structured request body refused (reason in details, never a value).
-            PipelineErrorCodes.Execution.REQUEST_BODY_INVALID to HttpStatus.BAD_REQUEST,
-            PipelineErrorCodes.Execution.INVALID_PARAMETER_TYPE to HttpStatus.BAD_REQUEST,
-            // §13.3 / #194 — a value breaking a declared constraint, precision or scale: 400 like
-            // its invalid_parameter_type sibling — the execute input is not acceptable, nothing ran.
-            PipelineErrorCodes.Execution.PARAMETER_CONSTRAINT_VIOLATION to HttpStatus.BAD_REQUEST,
-            // §13.3 / #268 — a value judged against a STORED declaration save refuses today (a body
-            // saved before #194): 409, not 400 — the request is well formed; the stored pipeline is
-            // what conflicts with today's rules, and a re-save is the fix, not a different value.
-            PipelineErrorCodes.Execution.PARAMETER_DECLARATION_INVALID to HttpStatus.CONFLICT,
-            // §13.3 / 121 — a proper subset of a multi-output node's keys: 400 like its
-            // invalid_parameter_type sibling — the execute input is not acceptable, nothing ran.
-            PipelineErrorCodes.Execution.CALCULATOR_KEYS_PARTIAL to HttpStatus.BAD_REQUEST,
-            // §13.3 / 139 — the MCP entry-point render check: a draft whose pinned draft
-            // template postdates the key's last render. 400 — the execute request is premature,
-            // nothing ran; the fix is the caller's (templates_render).
-            PipelineErrorCodes.Execution.TEMPLATE_UNRENDERED to HttpStatus.BAD_REQUEST,
-            PipelineErrorCodes.Execution.TIMEOUT to HttpStatus.GATEWAY_TIMEOUT,
-            PipelineErrorCodes.Execution.CONCURRENCY_LIMIT to HttpStatus.TOO_MANY_REQUESTS,
-            PipelineErrorCodes.Execution.NOT_RUNNING to HttpStatus.CONFLICT,
-            PipelineErrorCodes.Execution.DATASOURCE_UNREACHABLE to HttpStatus.BAD_GATEWAY,
-            // §13.3 / #1033 — the write-set plan's refusal of a run whose durable writes cannot
-            // share one local transaction: deterministic and author-side (one durable
-            // destination, or one registration for the aliased server), so 400 against the
-            // family's 500 default — the run ends FAILED before the first business write.
-            PipelineErrorCodes.Execution.LOCAL_WRITE_REFUSED to HttpStatus.BAD_REQUEST,
-            // §13.3 / #1033 — the root's settle of the family's shared local write transaction
-            // was refused after the last node succeeded: the party behind us refused the
-            // finalize, 502 like node commit_failed (and ERROR with the stack, not WARN —
-            // the rendered writes can be the defect).
-            PipelineErrorCodes.Execution.LOCAL_WRITE_COMMIT_FAILED to HttpStatus.BAD_GATEWAY,
-            PipelineErrorCodes.Node.DATASOURCE_CONNECTION_FAILED to HttpStatus.BAD_GATEWAY,
-            PipelineErrorCodes.Node.QUERY_EXECUTION_FAILED to HttpStatus.BAD_GATEWAY,
-            // §13.4 (#336) — the streamed read's finalizing commit was refused: the source
-            // connection's failure, not the SQL's, so 502 like its connection sibling.
-            PipelineErrorCodes.Node.COMMIT_FAILED to HttpStatus.BAD_GATEWAY,
-            // §13.4 — the node's statement outlived its JDBC query timeout: 504 like its sibling
-            // `pipeline.execution.timeout`, not the 502 a wrong query earns.
-            PipelineErrorCodes.Node.QUERY_TIMEOUT to HttpStatus.GATEWAY_TIMEOUT,
-            PipelineErrorCodes.Node.TIMEOUT to HttpStatus.GATEWAY_TIMEOUT,
-            // §13.4 — 500 like the pipeline.node family default, wired explicitly so the code
-            // owns a row rather than being absorbed by the default (the 025 A2 convention).
-            PipelineErrorCodes.Node.SQL_PARAMETER_MISSING to HttpStatus.INTERNAL_SERVER_ERROR,
-            // §13.4 / 037 — the node-run debug query's refusals, against the family's 500
-            // default: an unknown node is a 404, and a node with no standalone SQL to run
-            // (tempdb source / PIPELINE node) is a 400.
-            PipelineErrorCodes.Node.NOT_FOUND to HttpStatus.NOT_FOUND,
-            PipelineErrorCodes.Node.STANDALONE_EXECUTION_REFUSED to HttpStatus.BAD_REQUEST,
-            PipelineErrorCodes.Datasource.DUPLICATE_NAME to HttpStatus.CONFLICT,
-            PipelineErrorCodes.Datasource.IN_USE to HttpStatus.CONFLICT,
-            PipelineErrorCodes.Datasource.NOT_FOUND to HttpStatus.NOT_FOUND,
-            PipelineErrorCodes.Datasource.DRIVER_NOT_LOADED to HttpStatus.BAD_REQUEST,
-            // 056 §E.2: a customer lease attempted inside a metadata transaction. Nothing a
-            // caller sends can produce it — it means a service annotated @Transactional grew a
-            // datasource lease, so it is a server fault, loudly, rather than a silent lock hold.
-            PipelineErrorCodes.Datasource.LEASE_IN_TRANSACTION to HttpStatus.INTERNAL_SERVER_ERROR,
-            // 089 §A — the dp-lake registry's two non-validation codes: a re-registered triple
-            // is a conflict (the named UNIQUE's mapping, metadata-db §4.15) and unregistering an
-            // absent table is a not-found. The validation family covers the five 400s.
-            PipelineErrorCodes.Datasource.LAKE_TABLE_DUPLICATE to HttpStatus.CONFLICT,
-            PipelineErrorCodes.Datasource.LAKE_TABLE_NOT_FOUND to HttpStatus.NOT_FOUND,
-            // 123 §A — the introspector's three-state table resolution: an absent table is a
-            // 404 the caller can fix (the message names the nearest listed table); a present
-            // table the credentials cannot read is a 403 — a table on a GRANTED datasource is
-            // not invisible, so unlike `grant_required` there is no enumeration oracle to defend.
-            PipelineErrorCodes.Datasource.TABLE_NOT_FOUND to HttpStatus.NOT_FOUND,
-            PipelineErrorCodes.Datasource.TABLE_FORBIDDEN to HttpStatus.FORBIDDEN,
-            // 109 §A — a node referenced a lake table whose connect-time view creation is
-            // recorded as broken: the content a party behind us serves failed, like
-            // `datasource_connection_failed`, so 502 and the WARN demotion below.
-            PipelineErrorCodes.Datasource.LAKE_TABLE_UNAVAILABLE to HttpStatus.BAD_GATEWAY,
-            // #818 (dp-lake record §6) — the managed lake datasource is configuration's, so an edit or a delete
-            // conflicts with the server's ownership of the row: 409, like `datasource.in_use`.
-            PipelineErrorCodes.Datasource.MANAGED to HttpStatus.CONFLICT,
-            // #841 (G0) — an exhausted writer-guard wait: another change holds the lock, retry later, like every
-            // `<family>.release.busy`. `datasource.` and `endpoint.` have no 409 family default; `schedule.` does.
-            PipelineErrorCodes.Datasource.WRITE_BUSY to HttpStatus.CONFLICT,
-            PipelineErrorCodes.Endpoint.WRITE_BUSY to HttpStatus.CONFLICT,
-            // #818 (record §10) — the catalog read a new managed generation needs failed, so none was built:
-            // the metadata database is the dependency, and the condition is temporary.
-            PipelineErrorCodes.Lake.UNAVAILABLE to HttpStatus.SERVICE_UNAVAILABLE,
-            // 109 §A — the registration pre-flight refusal: 400 like the family default, wired
-            // explicitly so the code owns a row rather than being absorbed (the 025 A2 convention).
-            PipelineErrorCodes.Datasource.LAKE_TABLE_UNREADABLE to HttpStatus.BAD_REQUEST,
-            // 109 §B — a declared dialect property with an empty/blank/null value: 400 like the
-            // family default, wired explicitly to own a row (the 025 A2 convention).
-            PipelineErrorCodes.Datasource.PROPERTY_EMPTY to HttpStatus.BAD_REQUEST,
-            PipelineErrorCodes.Template.NOT_FOUND to HttpStatus.NOT_FOUND,
-            // §13.9 (040 D4) — the in-use delete refusal, against any template-family default:
-            // it is a conflict with live references, not a validation failure.
-            PipelineErrorCodes.Template.IN_USE to HttpStatus.CONFLICT,
-            // §13.9 — 400 like the template.validation family default, wired explicitly for
-            // the same 025 A2 reason.
-            PipelineErrorCodes.Template.PARAMETER_INTERPOLATED to HttpStatus.BAD_REQUEST,
-            // §13.9 (046, typed templates) — 400 like the family default, wired explicitly so
-            // each code owns a row rather than being absorbed by the default (025 A2).
-            PipelineErrorCodes.Template.TYPE_INVALID to HttpStatus.BAD_REQUEST,
-            PipelineErrorCodes.Template.DIALECT_NOT_ALLOWED to HttpStatus.BAD_REQUEST,
-            PipelineErrorCodes.Template.TYPE_IMMUTABLE to HttpStatus.BAD_REQUEST,
-            PipelineErrorCodes.Template.HTML_ENTITY to HttpStatus.BAD_REQUEST,
-            // §12.6 (046) — the html-reference refusal at pipeline save; 400 like the
-            // pipeline.validation family default, wired explicitly for the same A2 reason.
-            PipelineErrorCodes.Validation.TEMPLATE_TYPE_MISMATCH to HttpStatus.BAD_REQUEST,
-            PipelineErrorCodes.Result.EXECUTION_NOT_FOUND to HttpStatus.NOT_FOUND,
-            PipelineErrorCodes.Result.EXECUTION_INCOMPLETE to HttpStatus.CONFLICT,
-            PipelineErrorCodes.Result.EXECUTION_FAILED to HttpStatus.GONE,
-            PipelineErrorCodes.Result.EXPIRED to HttpStatus.GONE,
-            PipelineErrorCodes.Result.FORMAT_UNSUPPORTED to HttpStatus.BAD_REQUEST,
-            // #487 (owner's ruling, 2026-10-09) — Redis did not answer: a transient fault of OUR
-            // store, 503 like `pipeline.script.pool_exhausted`, against the family's 500. The row is what
-            // keeps §10.3's unanswered replay read apart from the expiry's 410.
-            PipelineErrorCodes.Result.STORAGE_UNAVAILABLE to HttpStatus.SERVICE_UNAVAILABLE,
-            PipelineErrorCodes.Limits.RATE_LIMIT_EXCEEDED to HttpStatus.TOO_MANY_REQUESTS,
-            // 083 — the fail-closed refusal shares the 429 and differs only in the code, so a
-            // client back-off written against `rate_limit.*` needs no change to honour it.
-            PipelineErrorCodes.Limits.RATE_LIMIT_UNAVAILABLE to HttpStatus.TOO_MANY_REQUESTS,
-            PipelineErrorCodes.Limits.IDEMPOTENCY_KEY_REUSED to HttpStatus.CONFLICT,
-            // #1039 — the published mutation's durable reservation could not be read or written: nothing ran (503).
-            PipelineErrorCodes.Limits.IDEMPOTENCY_RESERVATION_UNAVAILABLE to HttpStatus.SERVICE_UNAVAILABLE,
-            PipelineErrorCodes.Workspace.HEADER_FORBIDDEN to HttpStatus.BAD_REQUEST,
-            // §13.13 (055) — 409 like the pipeline.promotion family default, wired explicitly
-            // so each code owns a row rather than being absorbed by the default (025 A2).
-            PipelineErrorCodes.Versioning.PROMOTION_MISSING_DATASOURCES to HttpStatus.CONFLICT,
-            // §13.13 (#778) — the receiver's lake-table check: 409 like its sibling, its own row (025 A2).
-            PipelineErrorCodes.Versioning.PROMOTION_LAKE_TABLE_UNAVAILABLE to HttpStatus.CONFLICT,
-            PipelineErrorCodes.Versioning.PROMOTION_TARGET_IS_AUTHORING to HttpStatus.CONFLICT,
-            // §13.13 (#523, promotion-tree-walk) — nine codes of the stepped promotion, each its own row (025 A2): eight
-            // 409 refusals like the family default, and step_malformed a 400 — a step that cannot be read is a bad
-            // request, and no state of the target would make it valid.
-            PipelineErrorCodes.Versioning.PROMOTION_STEPS_UNSUPPORTED to HttpStatus.CONFLICT,
-            PipelineErrorCodes.Versioning.PROMOTION_SENDER_OUTDATED to HttpStatus.CONFLICT,
-            PipelineErrorCodes.Versioning.PROMOTION_STEP_MALFORMED to HttpStatus.BAD_REQUEST,
-            PipelineErrorCodes.Versioning.PROMOTION_TARGET_CHANGED to HttpStatus.CONFLICT,
-            PipelineErrorCodes.Versioning.PROMOTION_PLAN_LIMIT_EXCEEDED to HttpStatus.CONFLICT,
-            PipelineErrorCodes.Versioning.PROMOTION_CANNOT_BE_ORDERED to HttpStatus.CONFLICT,
-            PipelineErrorCodes.Versioning.PROMOTION_NAME_HELD to HttpStatus.CONFLICT,
-            PipelineErrorCodes.Versioning.PROMOTION_PIN_NAME_UNKNOWN to HttpStatus.CONFLICT,
-            PipelineErrorCodes.Versioning.PROMOTION_PIN_IDENTITY_MISMATCH to HttpStatus.CONFLICT,
-            // §13.13 (055) — a transport failure reaching the target: 502, against the
-            // promotion family's 409. It is the one promotion code that is not a refusal.
-            PipelineErrorCodes.Versioning.PROMOTION_TARGET_UNREACHABLE to HttpStatus.BAD_GATEWAY,
-            // §13.13/§13.9 (102) — the typed-confirm dialog guard is a 400 against both
-            // version families' 409 default: the caller's own input was wrong, nothing about
-            // the version refused. Wired explicitly for that reason (025 A2).
-            PipelineErrorCodes.Versioning.CONFIRM_MISMATCH to HttpStatus.BAD_REQUEST,
-            PipelineErrorCodes.Template.VERSION_CONFIRM_MISMATCH to HttpStatus.BAD_REQUEST,
-            // §13.20 (#194 lane D) — the parameter-set codes whose status differs from their
-            // family default (or owns a row where no family status exists: `parameter.not_found`
-            // has no status family at all, so unmapped it would answer 500). Wired explicitly so
-            // each code owns a row, the 025 A2 convention:
-            PipelineErrorCodes.Parameters.NOT_FOUND to HttpStatus.NOT_FOUND,
-            // #320 — `parameter.in_use` shares no family prefix (`parameter.version.` is the 409 family): a dashboard
-            // pins the set, so the purge or discard is refused like `template.in_use` and `pipeline.version.pinned`.
-            PipelineErrorCodes.Parameters.IN_USE to HttpStatus.CONFLICT,
-            PipelineErrorCodes.Parameters.EVALUATE_UNKNOWN_PARAMETER to HttpStatus.BAD_REQUEST,
-            // #1135 D4 — a set whose pickers read the end user, evaluated where no end user exists: the set's state
-            // refuses the surface (409, against the evaluate family's 400), not the caller's input.
-            PipelineErrorCodes.Parameters.EVALUATE_END_USER_REQUIRED to HttpStatus.CONFLICT,
-            PipelineErrorCodes.Parameters.EVALUATE_RESPONSE_TOO_LARGE to HttpStatus.PAYLOAD_TOO_LARGE,
-            PipelineErrorCodes.Parameters.EVALUATE_TIMEOUT to HttpStatus.GATEWAY_TIMEOUT,
-            PipelineErrorCodes.Parameters.DUPLICATE_NAME to HttpStatus.CONFLICT,
-            PipelineErrorCodes.Parameters.VERSION_CONFIRM_MISMATCH to HttpStatus.BAD_REQUEST,
-            // §13.22 (#10 L1a) — the visualization codes whose status differs from their family default, or that
-            // have no family status at all (`not_found`, `test.*`): wired explicitly, the 025 A2 convention.
-            PipelineErrorCodes.Visualization.NOT_FOUND to HttpStatus.NOT_FOUND,
-            PipelineErrorCodes.Visualization.NAME_TAKEN to HttpStatus.CONFLICT,
-            PipelineErrorCodes.Visualization.IMPORT_ID_TAKEN to HttpStatus.CONFLICT,
-            PipelineErrorCodes.Visualization.TEST_SESSION_NOT_FOUND to HttpStatus.NOT_FOUND,
-            PipelineErrorCodes.Visualization.TEST_SESSION_EXPIRED to HttpStatus.GONE,
-            PipelineErrorCodes.Visualization.TEST_SCREENSHOT_TOO_LARGE to HttpStatus.PAYLOAD_TOO_LARGE,
-            PipelineErrorCodes.Visualization.TEST_SCREENSHOT_INVALID to HttpStatus.BAD_REQUEST,
-            // §13.23 (#10 L1a) — the dashboard codes likewise; the runtime/refresh/key rows are L2's and L5's.
-            PipelineErrorCodes.Dashboard.NOT_FOUND to HttpStatus.NOT_FOUND,
-            PipelineErrorCodes.Dashboard.NAME_TAKEN to HttpStatus.CONFLICT,
-            PipelineErrorCodes.Dashboard.IMPORT_ID_TAKEN to HttpStatus.CONFLICT,
-            PipelineErrorCodes.Dashboard.RUNTIME_CONFIGURATION_STALE to HttpStatus.CONFLICT,
-            PipelineErrorCodes.Dashboard.RUNTIME_DEPENDENCY_MISSING to HttpStatus.CONFLICT,
-            PipelineErrorCodes.Dashboard.REFRESH_SATURATED to HttpStatus.TOO_MANY_REQUESTS,
-            PipelineErrorCodes.Dashboard.REFRESH_RESULT_TOO_LARGE to HttpStatus.UNPROCESSABLE_ENTITY,
-            PipelineErrorCodes.Dashboard.REFRESH_NOT_FOUND to HttpStatus.NOT_FOUND,
-            PipelineErrorCodes.Dashboard.KEY_KIND_REFUSED to HttpStatus.FORBIDDEN,
-            // §13.9 (7b, the script types) — 400s, wired explicitly so each code owns a row
-            // rather than being absorbed by a default (the 025 A2 convention).
-            PipelineErrorCodes.Template.FREEMARKER_FORBIDDEN to HttpStatus.BAD_REQUEST,
-            PipelineErrorCodes.Template.CONTRACT_INVALID to HttpStatus.BAD_REQUEST,
-            PipelineErrorCodes.Template.INVARIANT_INVALID to HttpStatus.BAD_REQUEST,
-            PipelineErrorCodes.Template.TEST_FAILED to HttpStatus.BAD_REQUEST,
-            PipelineErrorCodes.Template.BLOCKS_NOT_ALLOWED to HttpStatus.BAD_REQUEST,
-            PipelineErrorCodes.Template.RENDER_NOT_APPLICABLE to HttpStatus.BAD_REQUEST,
-            // §13.9 (7e, the semantic link) — an `implements` entry that is not a citable fact:
-            // 400, not a 404 — the payload is the caller's to fix, and the one answer for
-            // "absent" and "not yours" is what keeps it from being an existence oracle.
-            PipelineErrorCodes.Template.IMPLEMENTS_UNRESOLVED to HttpStatus.BAD_REQUEST,
-            // #517 (release-dependencies record §14) — every family's `<family>.release.` prefix defaults to 409; three
-            // reasons are not state conflicts: a cascade consent without a preview digest is 428 (obtain a plan
-            // first), a malformed plan is the caller's 400, and a closure over a configured bound is 422.
-            PipelineErrorCodes.Versioning.RELEASE_PLAN_REQUIRED to HttpStatus.PRECONDITION_REQUIRED,
-            PipelineErrorCodes.Versioning.RELEASE_PLAN_INVALID to HttpStatus.BAD_REQUEST,
-            PipelineErrorCodes.Versioning.RELEASE_DEPENDENCY_LIMIT to HttpStatus.UNPROCESSABLE_ENTITY,
-            PipelineErrorCodes.Template.RELEASE_PLAN_REQUIRED to HttpStatus.PRECONDITION_REQUIRED,
-            PipelineErrorCodes.Template.RELEASE_PLAN_INVALID to HttpStatus.BAD_REQUEST,
-            PipelineErrorCodes.Template.RELEASE_DEPENDENCY_LIMIT to HttpStatus.UNPROCESSABLE_ENTITY,
-            PipelineErrorCodes.Parameters.RELEASE_PLAN_REQUIRED to HttpStatus.PRECONDITION_REQUIRED,
-            PipelineErrorCodes.Parameters.RELEASE_PLAN_INVALID to HttpStatus.BAD_REQUEST,
-            PipelineErrorCodes.Parameters.RELEASE_DEPENDENCY_LIMIT to HttpStatus.UNPROCESSABLE_ENTITY,
-            PipelineErrorCodes.Visualization.RELEASE_PLAN_REQUIRED to HttpStatus.PRECONDITION_REQUIRED,
-            PipelineErrorCodes.Visualization.RELEASE_PLAN_INVALID to HttpStatus.BAD_REQUEST,
-            PipelineErrorCodes.Visualization.RELEASE_DEPENDENCY_LIMIT to HttpStatus.UNPROCESSABLE_ENTITY,
-            PipelineErrorCodes.Dashboard.RELEASE_PLAN_REQUIRED to HttpStatus.PRECONDITION_REQUIRED,
-            PipelineErrorCodes.Dashboard.RELEASE_PLAN_INVALID to HttpStatus.BAD_REQUEST,
-            PipelineErrorCodes.Dashboard.RELEASE_DEPENDENCY_LIMIT to HttpStatus.UNPROCESSABLE_ENTITY,
-            PipelineErrorCodes.Endpoint.RELEASE_PLAN_REQUIRED to HttpStatus.PRECONDITION_REQUIRED,
-            PipelineErrorCodes.Endpoint.RELEASE_PLAN_INVALID to HttpStatus.BAD_REQUEST,
-            PipelineErrorCodes.Endpoint.RELEASE_DEPENDENCY_LIMIT to HttpStatus.UNPROCESSABLE_ENTITY,
-            // #786 E.3 (record §25.4, erratum (6)) — the release-planning deadline expired: the metadata database did not
-            // answer in time, so no plan was built. Retryable: 503 + the catalog's constant Retry-After, WARN without a
-            // stack ([EXPECTED_UNAVAILABLE]); one row per family because the ROOT's family prefixes the code.
-            PipelineErrorCodes.Versioning.RELEASE_METADATA_UNAVAILABLE to HttpStatus.SERVICE_UNAVAILABLE,
-            PipelineErrorCodes.Template.RELEASE_METADATA_UNAVAILABLE to HttpStatus.SERVICE_UNAVAILABLE,
-            PipelineErrorCodes.Parameters.RELEASE_METADATA_UNAVAILABLE to HttpStatus.SERVICE_UNAVAILABLE,
-            PipelineErrorCodes.Visualization.RELEASE_METADATA_UNAVAILABLE to HttpStatus.SERVICE_UNAVAILABLE,
-            PipelineErrorCodes.Dashboard.RELEASE_METADATA_UNAVAILABLE to HttpStatus.SERVICE_UNAVAILABLE,
-            PipelineErrorCodes.Endpoint.RELEASE_METADATA_UNAVAILABLE to HttpStatus.SERVICE_UNAVAILABLE,
-            // §13.7 (055) — 401 like the auth.promotion family default, same A2 reason.
-            PipelineErrorCodes.Auth.PROMOTION_KEY_INVALID to HttpStatus.UNAUTHORIZED,
-            // §13.7 — bad credentials is the one `auth.login.*` code that is a 401,
-            // not the family's 403: it answers "not authenticated", not "forbidden".
-            PipelineErrorCodes.Auth.LOGIN_BAD_CREDENTIALS to HttpStatus.UNAUTHORIZED,
-            // §13.7 — 403 like the auth family default, wired explicitly so the code owns a
-            // row rather than being absorbed by the default (the 025 A2 convention).
-            PipelineErrorCodes.Auth.SESSION_REQUIRED to HttpStatus.FORBIDDEN,
-            // RBAC round 1 §13.7. The two 403s are wired explicitly rather than absorbed by an
-            // `auth.` family default, because there is no such default: `auth.role_required`
-            // and `auth.key_issuer_role_lost` are bare `auth.` codes with no dotted family, so
-            // a missing row here would resolve to the catalog's 500 for an unknown code.
-            co.datapipelines.auth.AuthErrorCodes.ROLE_REQUIRED to HttpStatus.FORBIDDEN,
-            co.datapipelines.auth.AuthErrorCodes.KEY_ISSUER_ROLE_LOST to HttpStatus.FORBIDDEN,
-            // 131 §B — the owner ruled 2026-09-14 that a deactivated workspace answers
-            // not-found on every surface, keys included; the code stays
-            // `auth.key_workspace_inactive` because the holder already knows the workspace
-            // exists and an operator greps for it.
-            co.datapipelines.auth.AuthErrorCodes.KEY_WORKSPACE_INACTIVE to HttpStatus.NOT_FOUND,
-            // 180 (D15) — a deactivated user's credential is refused with its own 401, a bare
-            // `auth.` code with no dotted family, so it is wired explicitly like the two 403s
-            // above rather than resolving to the catalog's 500 for an unknown code.
-            co.datapipelines.auth.AuthErrorCodes.PRINCIPAL_DEACTIVATED to HttpStatus.UNAUTHORIZED,
-            // #847 — the native secret verification could not answer: a server-side, transient fault,
-            // so 503. A bare three-segment `auth.` code with no family default, wired explicitly
-            // rather than resolving to the catalog's 500.
-            co.datapipelines.auth.AuthErrorCodes.SECRET_VERIFICATION_UNAVAILABLE to HttpStatus.SERVICE_UNAVAILABLE,
-            // 179 (D16) — a `user` key is minted by the login hook, never on demand. A 400 like
-            // `auth.api_key.expiry_invalid`: the credential is fine, the KIND is not mintable on
-            // a request surface.
-            co.datapipelines.auth.AuthErrorCodes.KEY_KIND_NOT_MINTABLE to HttpStatus.BAD_REQUEST,
-            // Keys v2 A18 — a bare `auth.` code, wired explicitly (the 025 A2 convention): the
-            // create path named a live key's name. A 409, the one auth code that is a conflict.
-            co.datapipelines.auth.AuthErrorCodes.KEY_NAME_TAKEN to HttpStatus.CONFLICT,
-            // D-R7: an ungranted datasource is INVISIBLE, so its refusal is the not-found
-            // status, not the datasource family's default.
-            co.datapipelines.datasources.DatasourceErrorCodes.GRANT_REQUIRED to HttpStatus.NOT_FOUND,
-            // §13.12's CRUD codes break the workspace.* family default (403, the resolution
-            // codes) — the surfaces slice's rows each carry their own status.
-            // SESSION_REQUIRED is 403 like the family default, but wired explicitly so the
-            // code has a row here, not an absorption (025 A2).
-            PipelineErrorCodes.Workspace.SESSION_REQUIRED to HttpStatus.FORBIDDEN,
-            PipelineErrorCodes.Workspace.NOT_FOUND to HttpStatus.NOT_FOUND,
-            // D-R5: a deactivated workspace is a 404 for the same reason an unreachable one is
-            // — deactivation must not be a signal a caller can read off a status code.
-            PipelineErrorCodes.Workspace.INACTIVE to HttpStatus.NOT_FOUND,
-            // 113 §13.12: the workspace resolved; the invitation addressed did not exist.
-            PipelineErrorCodes.Workspace.INVITATION_NOT_FOUND to HttpStatus.NOT_FOUND,
-            PipelineErrorCodes.Workspace.LAST_ADMIN to HttpStatus.CONFLICT,
-            PipelineErrorCodes.Workspace.SELF_MEMBERSHIP to HttpStatus.CONFLICT,
-            PipelineErrorCodes.Workspace.NAME_INVALID to HttpStatus.BAD_REQUEST,
-            PipelineErrorCodes.Workspace.DUPLICATE_NAME to HttpStatus.CONFLICT,
-            PipelineErrorCodes.Workspace.IN_USE to HttpStatus.CONFLICT,
-            // §13.9 — the T23 mapping: the workspace UNIQUE(name) violation is a 409.
-            PipelineErrorCodes.Template.DUPLICATE_NAME to HttpStatus.CONFLICT,
-            // 074 §13.14 / rest-api §19.6 — the published-endpoint status table. Only the
-            // request-validator codes take the family's 400 default.
-            PipelineErrorCodes.Endpoint.PATH_CONFLICT to HttpStatus.CONFLICT,
-            // Publish-time refusal. The SERVE path returns this same code as 503 (§19.4) and
-            // sets that status on its own response rather than through this catalog: the code
-            // says what is wrong, the surface says when it was found.
-            PipelineErrorCodes.Endpoint.PIPELINE_NOT_READONLY to HttpStatus.CONFLICT,
-            PipelineErrorCodes.Endpoint.PIPELINE_NOT_RELEASED to HttpStatus.SERVICE_UNAVAILABLE,
-            PipelineErrorCodes.Endpoint.NOT_FOUND to HttpStatus.NOT_FOUND,
-            PipelineErrorCodes.Endpoint.METHOD_NOT_ALLOWED to HttpStatus.METHOD_NOT_ALLOWED,
-            PipelineErrorCodes.Endpoint.NOT_ACCEPTABLE to HttpStatus.NOT_ACCEPTABLE,
-            PipelineErrorCodes.Endpoint.KEY_NOT_BOUND to HttpStatus.FORBIDDEN,
-            PipelineErrorCodes.Endpoint.KEY_KIND_REFUSED to HttpStatus.FORBIDDEN,
-            // #1037 §13.14 — the method era. A publish naming a method the surface does not
-            // publish is the caller's request (400, the family default, stated here because §13
-            // states it); the mutations gate is a withhold, not the caller's fault (503).
-            PipelineErrorCodes.Endpoint.METHOD_INVALID to HttpStatus.BAD_REQUEST,
-            PipelineErrorCodes.Endpoint.MUTATIONS_DISABLED to HttpStatus.SERVICE_UNAVAILABLE,
-            // level 2 §13.14 — an API promoted as its own row: a release whose hash is not the receiver's recomputation is
-            // the sender's malformed request (400); a release the target's timeout bounds refuse is a state conflict of
-            // the target (409).
-            PipelineErrorCodes.Endpoint.PROMOTION_HASH_MISMATCH to HttpStatus.BAD_REQUEST,
-            PipelineErrorCodes.Endpoint.PROMOTION_TIMEOUT_OUT_OF_BOUNDS to HttpStatus.CONFLICT,
-            // #1038 §13.14 — the structured request body. A GET pin of a body-requiring pipeline is a state conflict
-            // like its read-only sibling (409); the transport refusals carry their own HTTP meanings (413, 415); the
-            // per-defect body code takes the request family's 400.
-            PipelineErrorCodes.Endpoint.REQUEST_BODY_INCOMPATIBLE to HttpStatus.CONFLICT,
-            PipelineErrorCodes.EndpointRequest.TOO_LARGE to HttpStatus.PAYLOAD_TOO_LARGE,
-            PipelineErrorCodes.EndpointRequest.UNSUPPORTED_MEDIA_TYPE to HttpStatus.UNSUPPORTED_MEDIA_TYPE,
-            // #1039 §13.14 — a dependency a published mutation needs before admission was down: a withhold, not the
-            // caller's fault (503). The Idempotency-Key entry takes the request family's 400.
-            PipelineErrorCodes.Endpoint.DEPENDENCY_UNAVAILABLE to HttpStatus.SERVICE_UNAVAILABLE,
-            // #1043 §13.27 — runtime capture: one active window per route and method (409), a window or a captured
-            // detail absent in the selected workspace (404), a captured detail past its expiry (410, gone for good), and a
-            // refused start (400: a GET route or a malformed correlation filter).
-            PipelineErrorCodes.ExecutionCapture.ALREADY_ACTIVE to HttpStatus.CONFLICT,
-            PipelineErrorCodes.ExecutionCapture.NOT_FOUND to HttpStatus.NOT_FOUND,
-            PipelineErrorCodes.ExecutionCapture.EXPIRED to HttpStatus.GONE,
-            PipelineErrorCodes.ExecutionCapture.INVALID to HttpStatus.BAD_REQUEST,
-            // #786 §13.14 — an unknown API version is a 404 under the version family's 409; an exact pin the caller's
-            // posture does not admit, and an authoring-disabled deployment's API write, are state conflicts (409) under
-            // the family's 400. `endpoint.pipeline_version.not_found` keeps the 400: the request names a version that
-            // is not there (a restore's missing pin is the native 400, record §25.4).
-            PipelineErrorCodes.Endpoint.VERSION_NOT_FOUND to HttpStatus.NOT_FOUND,
-            // The purge dialog's typed confirm is the caller's input, never the version's state: 400, as its twins.
-            PipelineErrorCodes.Endpoint.VERSION_CONFIRM_MISMATCH to HttpStatus.BAD_REQUEST,
-            PipelineErrorCodes.Endpoint.PIPELINE_VERSION_NOT_ELIGIBLE to HttpStatus.CONFLICT,
-            PipelineErrorCodes.Endpoint.AUTHORING_DISABLED to HttpStatus.CONFLICT,
-            // 118 §13.15 — the learned semantic layer. Bare `semantics.` codes with no family
-            // default (the auth.role_required reasoning): each row is explicit.
-            PipelineErrorCodes.Semantics.KIND_INVALID to HttpStatus.BAD_REQUEST,
-            PipelineErrorCodes.Semantics.FACT_INVALID to HttpStatus.BAD_REQUEST,
-            PipelineErrorCodes.Semantics.REF_UNRESOLVED to HttpStatus.BAD_REQUEST,
-            PipelineErrorCodes.Semantics.REF_MISMATCH to HttpStatus.BAD_REQUEST,
-            PipelineErrorCodes.Semantics.EVIDENCE_REFUSED to HttpStatus.BAD_REQUEST,
-            PipelineErrorCodes.Semantics.EVIDENCE_FAILED to HttpStatus.BAD_REQUEST,
-            PipelineErrorCodes.Semantics.DUPLICATE to HttpStatus.CONFLICT,
-            PipelineErrorCodes.Semantics.NOT_FOUND to HttpStatus.NOT_FOUND,
-            // 120 §13.16 — a bare `mcp.` code with no family default (the semantics reasoning):
-            // the row is explicit. Emitted over MCP only; the status exists so the envelope's
-            // mapping stays total.
-            PipelineErrorCodes.Mcp.DOC_NOT_FOUND to HttpStatus.NOT_FOUND,
-            // §13.18 (7c, the SCRIPT node) — the two rows against the family's 500 default:
-            // the engine's own timeout is 504 like its node/statement-level siblings, and the
-            // pool's exhaustion is a transient 503 (record §4.3). `script.js.unavailable` is
-            // a save-time refusal (400); through the evaluate surface the rest keep the default.
-            PipelineErrorCodes.Script.TIMEOUT to HttpStatus.GATEWAY_TIMEOUT,
-            PipelineErrorCodes.Script.POOL_EXHAUSTED to HttpStatus.SERVICE_UNAVAILABLE,
-            PipelineErrorCodes.Script.JS_UNAVAILABLE to HttpStatus.BAD_REQUEST,
-            // #194 §13.20 — a taken set name is a 409 (the UNIQUE constraint, the pipeline/template twin);
-            // an absent or lens-hidden set a 404; a wrong typed confirmation the caller's 400; the
-            // evaluate's whole-request refusals 413 (response budget) and 504 (the house deadline mapping).
-            PipelineErrorCodes.Parameters.DUPLICATE_NAME to HttpStatus.CONFLICT,
-            PipelineErrorCodes.Parameters.NOT_FOUND to HttpStatus.NOT_FOUND,
-            PipelineErrorCodes.Parameters.VERSION_CONFIRM_MISMATCH to HttpStatus.BAD_REQUEST,
-            PipelineErrorCodes.Parameters.EVALUATE_RESPONSE_TOO_LARGE to HttpStatus.PAYLOAD_TOO_LARGE,
-            PipelineErrorCodes.Parameters.EVALUATE_TIMEOUT to HttpStatus.GATEWAY_TIMEOUT,
-        )
+    /**
+     * The table itself is [EXCEPTION_STATUSES], file-private at the foot of this file: extracting it keeps
+     * the object under the LargeClass limit. Both consumers — [statusFor]'s lookup and [GATEWAY_CODES]'s
+     * derivation — read the same entries in the same order as when the table was declared here.
+     */
+    private val EXCEPTIONS: Map<String, HttpStatus> = EXCEPTION_STATUSES
 
     /**
      * `pipeline.execution.instance_lost` is recorded by the crash sweep and **never returned
@@ -1031,3 +610,435 @@ object ApiErrorCatalog {
     private val USER_MESSAGE_OVERRIDES: Map<String, String> =
         RELEASE_METADATA_UNAVAILABLE.associateWith { RELEASE_METADATA_USER_MESSAGE } + AUTHORED_USER_MESSAGES
 }
+
+/**
+ * Every code whose status differs from its family default (§13, rest-api §7.6) — [ApiErrorCatalog]'s exception
+ * table, extracted to this file-private declaration so the object passes the LargeClass limit. The entries and
+ * their order are exactly the ones the object carried when it was one piece.
+ */
+private val EXCEPTION_STATUSES: Map<String, HttpStatus> =
+    mapOf(
+        PipelineErrorCodes.Lake.CAPACITY_BUSY to HttpStatus.SERVICE_UNAVAILABLE,
+        PipelineErrorCodes.Lake.APPEND_GRANT_MISSING to HttpStatus.FORBIDDEN,
+        PipelineErrorCodes.Lake.APPEND_OUTCOME_UNKNOWN to HttpStatus.SERVICE_UNAVAILABLE,
+        PipelineErrorCodes.Lake.APPEND_FAILED to HttpStatus.INTERNAL_SERVER_ERROR,
+        PipelineErrorCodes.Lake.APPEND_PROVENANCE_MISSING to HttpStatus.INTERNAL_SERVER_ERROR,
+        PipelineErrorCodes.Lake.APPEND_AUTHORITY_LOST to HttpStatus.CONFLICT,
+        PipelineErrorCodes.Lake.COMMIT_CONTENDED to HttpStatus.CONFLICT,
+        PipelineErrorCodes.Lake.TABLE_BUSY to HttpStatus.CONFLICT,
+        PipelineErrorCodes.Lake.TABLE_DEPRECATED to HttpStatus.CONFLICT,
+        PipelineErrorCodes.Lake.TABLE_UNAVAILABLE to HttpStatus.CONFLICT,
+        PipelineErrorCodes.Lake.DELIVERY_CHANGED to HttpStatus.CONFLICT,
+        PipelineErrorCodes.Lake.DELIVERY_CHANGED_DURING_READ to HttpStatus.CONFLICT,
+        PipelineErrorCodes.Lake.DELIVERY_INVALID_KEY to HttpStatus.BAD_REQUEST,
+        PipelineErrorCodes.Lake.APPEND_FORBIDDEN to HttpStatus.FORBIDDEN,
+        PipelineErrorCodes.Lake.APPEND_AMBIGUOUS_COLUMN to HttpStatus.BAD_REQUEST,
+        PipelineErrorCodes.Lake.APPEND_UNKNOWN_COLUMN to HttpStatus.BAD_REQUEST,
+        PipelineErrorCodes.Lake.APPEND_MISSING_REQUIRED_COLUMN to HttpStatus.BAD_REQUEST,
+        PipelineErrorCodes.Lake.APPEND_NULL_IN_REQUIRED to HttpStatus.BAD_REQUEST,
+        PipelineErrorCodes.Lake.APPEND_TYPE_MISMATCH to HttpStatus.BAD_REQUEST,
+        PipelineErrorCodes.Lake.APPEND_TOO_MANY_PARTITIONS to HttpStatus.BAD_REQUEST,
+        PipelineErrorCodes.Lake.APPEND_PARTITION_VALUE_OUT_OF_RANGE to HttpStatus.BAD_REQUEST,
+        PipelineErrorCodes.Lake.APPEND_RECIPE_EXISTS to HttpStatus.INTERNAL_SERVER_ERROR,
+        PipelineErrorCodes.Lake.APPEND_RECIPE_WRITE_FAILED to HttpStatus.SERVICE_UNAVAILABLE,
+        PipelineErrorCodes.Lake.DELIVERY_INCOMPLETE to HttpStatus.CONFLICT,
+        PipelineErrorCodes.Lake.DELIVERY_TOO_LARGE to HttpStatus.PAYLOAD_TOO_LARGE,
+        PipelineErrorCodes.Lake.DELIVERY_UNSUPPORTED_FORMAT to HttpStatus.BAD_REQUEST,
+        PipelineErrorCodes.Lake.DELIVERY_INVALID_MANIFEST to HttpStatus.BAD_REQUEST,
+        PipelineErrorCodes.Lake.DELIVERY_LISTING_FAILED to HttpStatus.SERVICE_UNAVAILABLE,
+        PipelineErrorCodes.Lake.DELIVERY_ADMISSION_FAILED to HttpStatus.SERVICE_UNAVAILABLE,
+        PipelineErrorCodes.Lake.DELIVERY_ONE_PER_PIPELINE to HttpStatus.BAD_REQUEST,
+        PipelineErrorCodes.Lake.APPEND_ONE_PER_TABLE to HttpStatus.BAD_REQUEST,
+        PipelineErrorCodes.Lake.APPEND_REQUIRES_DELIVERY to HttpStatus.BAD_REQUEST,
+        PipelineErrorCodes.Lake.APPEND_REJECTS_NOT_STRICT to HttpStatus.BAD_REQUEST,
+        PipelineErrorCodes.Lake.APPEND_INVALID_NODE to HttpStatus.BAD_REQUEST,
+        PipelineErrorCodes.Lake.APPEND_BARRIER to HttpStatus.BAD_REQUEST,
+        PipelineErrorCodes.Lake.APPEND_REPLACE_REFUSED to HttpStatus.BAD_REQUEST,
+        PipelineErrorCodes.Lake.DELIVERY_INVALID_NODE to HttpStatus.BAD_REQUEST,
+        PipelineErrorCodes.Lake.DELIVERY_REQUIRES_DUCKDB to HttpStatus.BAD_REQUEST,
+        // 091 §13.7: the one `auth.api_key.` code that is not 401. The credential is fine;
+        // the ISSUANCE BODY named an expiry that is not usable, which is a 400.
+        co.datapipelines.auth.AuthErrorCodes.API_KEY_EXPIRY_INVALID to HttpStatus.BAD_REQUEST,
+        // #9 §13.19 — a schedule or run the caller's workspace does not hold (or the lens hides).
+        co.datapipelines.scheduler.ScheduleErrorCodes.NOT_FOUND to HttpStatus.NOT_FOUND,
+        co.datapipelines.scheduler.ScheduleErrorCodes.RUN_NOT_FOUND to HttpStatus.NOT_FOUND,
+        co.datapipelines.scheduler.ScheduleErrorCodes.NOTIFICATION_NOT_FOUND to HttpStatus.NOT_FOUND,
+        // §13.21 / #504b — the shared search-needle refusal on every REST `q`: 400, an argument
+        // to fix, before any read. (BODY_TOO_LARGE needs no row — the body-cap filter answers
+        // 413 itself, never through the catalog.)
+        PipelineErrorCodes.Request.QUERY_TOO_LONG to HttpStatus.BAD_REQUEST,
+        // #464 §13.24 — the caller's promotion view cannot be computed: retryable, so a 503 with
+        // `Retry-After` ([retryAfterSeconds]) rather than a completed empty level.
+        PipelineErrorCodes.Navigation.VIEW_UNAVAILABLE to HttpStatus.SERVICE_UNAVAILABLE,
+        // #464 §13.24 — one node's metadata alone exceeds the page budget: no page can carry it.
+        PipelineErrorCodes.Navigation.METADATA_TOO_LARGE to HttpStatus.SERVICE_UNAVAILABLE,
+        // #875 — the metadata walk ran out of its deadline or a provider read failed: retryable, `Retry-After`
+        // ([retryAfterSeconds]), never a partial tree.
+        PipelineErrorCodes.Dependencies.METADATA_UNAVAILABLE to HttpStatus.SERVICE_UNAVAILABLE,
+        // #875 — the projected tree is over `max-wire-bytes` even reduced to its roots: a configuration defect.
+        PipelineErrorCodes.Dependencies.RESPONSE_TOO_LARGE to HttpStatus.SERVICE_UNAVAILABLE,
+        // §12's duplicate_name row documents HTTP 409 ("mapped from the UNIQUE constraint").
+        PipelineErrorCodes.Validation.DUPLICATE_NAME to HttpStatus.CONFLICT,
+        PipelineErrorCodes.Import.VERSION_CONFLICT to HttpStatus.CONFLICT,
+        // 072 §13.2: a body binding an `org_*` key this deployment does not define. 409, not
+        // 400: the payload is well-formed and was valid where it was authored — it is THIS
+        // deployment's configuration that conflicts with it, and the fix is an operator's.
+        PipelineErrorCodes.Import.CONTEXT_KEY_MISSING to HttpStatus.CONFLICT,
+        PipelineErrorCodes.Execution.NOT_FOUND to HttpStatus.NOT_FOUND,
+        PipelineErrorCodes.Execution.PARAMETER_REQUIRED to HttpStatus.BAD_REQUEST,
+        // §13.3 / #1038 — the structured request body refused (reason in details, never a value).
+        PipelineErrorCodes.Execution.REQUEST_BODY_INVALID to HttpStatus.BAD_REQUEST,
+        PipelineErrorCodes.Execution.INVALID_PARAMETER_TYPE to HttpStatus.BAD_REQUEST,
+        // §13.3 / #194 — a value breaking a declared constraint, precision or scale: 400 like
+        // its invalid_parameter_type sibling — the execute input is not acceptable, nothing ran.
+        PipelineErrorCodes.Execution.PARAMETER_CONSTRAINT_VIOLATION to HttpStatus.BAD_REQUEST,
+        // §13.3 / #268 — a value judged against a STORED declaration save refuses today (a body
+        // saved before #194): 409, not 400 — the request is well formed; the stored pipeline is
+        // what conflicts with today's rules, and a re-save is the fix, not a different value.
+        PipelineErrorCodes.Execution.PARAMETER_DECLARATION_INVALID to HttpStatus.CONFLICT,
+        // §13.3 / 121 — a proper subset of a multi-output node's keys: 400 like its
+        // invalid_parameter_type sibling — the execute input is not acceptable, nothing ran.
+        PipelineErrorCodes.Execution.CALCULATOR_KEYS_PARTIAL to HttpStatus.BAD_REQUEST,
+        // §13.3 / 139 — the MCP entry-point render check: a draft whose pinned draft
+        // template postdates the key's last render. 400 — the execute request is premature,
+        // nothing ran; the fix is the caller's (templates_render).
+        PipelineErrorCodes.Execution.TEMPLATE_UNRENDERED to HttpStatus.BAD_REQUEST,
+        PipelineErrorCodes.Execution.TIMEOUT to HttpStatus.GATEWAY_TIMEOUT,
+        PipelineErrorCodes.Execution.CONCURRENCY_LIMIT to HttpStatus.TOO_MANY_REQUESTS,
+        PipelineErrorCodes.Execution.NOT_RUNNING to HttpStatus.CONFLICT,
+        PipelineErrorCodes.Execution.DATASOURCE_UNREACHABLE to HttpStatus.BAD_GATEWAY,
+        // §13.3 / #1033 — the write-set plan's refusal of a run whose durable writes cannot
+        // share one local transaction: deterministic and author-side (one durable
+        // destination, or one registration for the aliased server), so 400 against the
+        // family's 500 default — the run ends FAILED before the first business write.
+        PipelineErrorCodes.Execution.LOCAL_WRITE_REFUSED to HttpStatus.BAD_REQUEST,
+        // §13.3 / #1033 — the root's settle of the family's shared local write transaction
+        // was refused after the last node succeeded: the party behind us refused the
+        // finalize, 502 like node commit_failed (and ERROR with the stack, not WARN —
+        // the rendered writes can be the defect).
+        PipelineErrorCodes.Execution.LOCAL_WRITE_COMMIT_FAILED to HttpStatus.BAD_GATEWAY,
+        PipelineErrorCodes.Node.DATASOURCE_CONNECTION_FAILED to HttpStatus.BAD_GATEWAY,
+        PipelineErrorCodes.Node.QUERY_EXECUTION_FAILED to HttpStatus.BAD_GATEWAY,
+        // §13.4 (#336) — the streamed read's finalizing commit was refused: the source
+        // connection's failure, not the SQL's, so 502 like its connection sibling.
+        PipelineErrorCodes.Node.COMMIT_FAILED to HttpStatus.BAD_GATEWAY,
+        // §13.4 — the node's statement outlived its JDBC query timeout: 504 like its sibling
+        // `pipeline.execution.timeout`, not the 502 a wrong query earns.
+        PipelineErrorCodes.Node.QUERY_TIMEOUT to HttpStatus.GATEWAY_TIMEOUT,
+        PipelineErrorCodes.Node.TIMEOUT to HttpStatus.GATEWAY_TIMEOUT,
+        // §13.4 — 500 like the pipeline.node family default, wired explicitly so the code
+        // owns a row rather than being absorbed by the default (the 025 A2 convention).
+        PipelineErrorCodes.Node.SQL_PARAMETER_MISSING to HttpStatus.INTERNAL_SERVER_ERROR,
+        // §13.4 / 037 — the node-run debug query's refusals, against the family's 500
+        // default: an unknown node is a 404, and a node with no standalone SQL to run
+        // (tempdb source / PIPELINE node) is a 400.
+        PipelineErrorCodes.Node.NOT_FOUND to HttpStatus.NOT_FOUND,
+        PipelineErrorCodes.Node.STANDALONE_EXECUTION_REFUSED to HttpStatus.BAD_REQUEST,
+        PipelineErrorCodes.Datasource.DUPLICATE_NAME to HttpStatus.CONFLICT,
+        PipelineErrorCodes.Datasource.IN_USE to HttpStatus.CONFLICT,
+        PipelineErrorCodes.Datasource.NOT_FOUND to HttpStatus.NOT_FOUND,
+        PipelineErrorCodes.Datasource.DRIVER_NOT_LOADED to HttpStatus.BAD_REQUEST,
+        // 056 §E.2: a customer lease attempted inside a metadata transaction. Nothing a
+        // caller sends can produce it — it means a service annotated @Transactional grew a
+        // datasource lease, so it is a server fault, loudly, rather than a silent lock hold.
+        PipelineErrorCodes.Datasource.LEASE_IN_TRANSACTION to HttpStatus.INTERNAL_SERVER_ERROR,
+        // 089 §A — the dp-lake registry's two non-validation codes: a re-registered triple
+        // is a conflict (the named UNIQUE's mapping, metadata-db §4.15) and unregistering an
+        // absent table is a not-found. The validation family covers the five 400s.
+        PipelineErrorCodes.Datasource.LAKE_TABLE_DUPLICATE to HttpStatus.CONFLICT,
+        PipelineErrorCodes.Datasource.LAKE_TABLE_NOT_FOUND to HttpStatus.NOT_FOUND,
+        // 123 §A — the introspector's three-state table resolution: an absent table is a
+        // 404 the caller can fix (the message names the nearest listed table); a present
+        // table the credentials cannot read is a 403 — a table on a GRANTED datasource is
+        // not invisible, so unlike `grant_required` there is no enumeration oracle to defend.
+        PipelineErrorCodes.Datasource.TABLE_NOT_FOUND to HttpStatus.NOT_FOUND,
+        PipelineErrorCodes.Datasource.TABLE_FORBIDDEN to HttpStatus.FORBIDDEN,
+        // 109 §A — a node referenced a lake table whose connect-time view creation is
+        // recorded as broken: the content a party behind us serves failed, like
+        // `datasource_connection_failed`, so 502 and the WARN demotion below.
+        PipelineErrorCodes.Datasource.LAKE_TABLE_UNAVAILABLE to HttpStatus.BAD_GATEWAY,
+        // #818 (dp-lake record §6) — the managed lake datasource is configuration's, so an edit or a delete
+        // conflicts with the server's ownership of the row: 409, like `datasource.in_use`.
+        PipelineErrorCodes.Datasource.MANAGED to HttpStatus.CONFLICT,
+        // #841 (G0) — an exhausted writer-guard wait: another change holds the lock, retry later, like every
+        // `<family>.release.busy`. `datasource.` and `endpoint.` have no 409 family default; `schedule.` does.
+        PipelineErrorCodes.Datasource.WRITE_BUSY to HttpStatus.CONFLICT,
+        PipelineErrorCodes.Endpoint.WRITE_BUSY to HttpStatus.CONFLICT,
+        // #818 (record §10) — the catalog read a new managed generation needs failed, so none was built:
+        // the metadata database is the dependency, and the condition is temporary.
+        PipelineErrorCodes.Lake.UNAVAILABLE to HttpStatus.SERVICE_UNAVAILABLE,
+        // 109 §A — the registration pre-flight refusal: 400 like the family default, wired
+        // explicitly so the code owns a row rather than being absorbed (the 025 A2 convention).
+        PipelineErrorCodes.Datasource.LAKE_TABLE_UNREADABLE to HttpStatus.BAD_REQUEST,
+        // 109 §B — a declared dialect property with an empty/blank/null value: 400 like the
+        // family default, wired explicitly to own a row (the 025 A2 convention).
+        PipelineErrorCodes.Datasource.PROPERTY_EMPTY to HttpStatus.BAD_REQUEST,
+        PipelineErrorCodes.Template.NOT_FOUND to HttpStatus.NOT_FOUND,
+        // §13.9 (040 D4) — the in-use delete refusal, against any template-family default:
+        // it is a conflict with live references, not a validation failure.
+        PipelineErrorCodes.Template.IN_USE to HttpStatus.CONFLICT,
+        // §13.9 — 400 like the template.validation family default, wired explicitly for
+        // the same 025 A2 reason.
+        PipelineErrorCodes.Template.PARAMETER_INTERPOLATED to HttpStatus.BAD_REQUEST,
+        // §13.9 (046, typed templates) — 400 like the family default, wired explicitly so
+        // each code owns a row rather than being absorbed by the default (025 A2).
+        PipelineErrorCodes.Template.TYPE_INVALID to HttpStatus.BAD_REQUEST,
+        PipelineErrorCodes.Template.DIALECT_NOT_ALLOWED to HttpStatus.BAD_REQUEST,
+        PipelineErrorCodes.Template.TYPE_IMMUTABLE to HttpStatus.BAD_REQUEST,
+        PipelineErrorCodes.Template.HTML_ENTITY to HttpStatus.BAD_REQUEST,
+        // §12.6 (046) — the html-reference refusal at pipeline save; 400 like the
+        // pipeline.validation family default, wired explicitly for the same A2 reason.
+        PipelineErrorCodes.Validation.TEMPLATE_TYPE_MISMATCH to HttpStatus.BAD_REQUEST,
+        PipelineErrorCodes.Result.EXECUTION_NOT_FOUND to HttpStatus.NOT_FOUND,
+        PipelineErrorCodes.Result.EXECUTION_INCOMPLETE to HttpStatus.CONFLICT,
+        PipelineErrorCodes.Result.EXECUTION_FAILED to HttpStatus.GONE,
+        PipelineErrorCodes.Result.EXPIRED to HttpStatus.GONE,
+        PipelineErrorCodes.Result.FORMAT_UNSUPPORTED to HttpStatus.BAD_REQUEST,
+        // #487 (owner's ruling, 2026-10-09) — Redis did not answer: a transient fault of OUR
+        // store, 503 like `pipeline.script.pool_exhausted`, against the family's 500. The row is what
+        // keeps §10.3's unanswered replay read apart from the expiry's 410.
+        PipelineErrorCodes.Result.STORAGE_UNAVAILABLE to HttpStatus.SERVICE_UNAVAILABLE,
+        PipelineErrorCodes.Limits.RATE_LIMIT_EXCEEDED to HttpStatus.TOO_MANY_REQUESTS,
+        // 083 — the fail-closed refusal shares the 429 and differs only in the code, so a
+        // client back-off written against `rate_limit.*` needs no change to honour it.
+        PipelineErrorCodes.Limits.RATE_LIMIT_UNAVAILABLE to HttpStatus.TOO_MANY_REQUESTS,
+        PipelineErrorCodes.Limits.IDEMPOTENCY_KEY_REUSED to HttpStatus.CONFLICT,
+        // #1039 — the published mutation's durable reservation could not be read or written: nothing ran (503).
+        PipelineErrorCodes.Limits.IDEMPOTENCY_RESERVATION_UNAVAILABLE to HttpStatus.SERVICE_UNAVAILABLE,
+        PipelineErrorCodes.Workspace.HEADER_FORBIDDEN to HttpStatus.BAD_REQUEST,
+        // §13.13 (055) — 409 like the pipeline.promotion family default, wired explicitly
+        // so each code owns a row rather than being absorbed by the default (025 A2).
+        PipelineErrorCodes.Versioning.PROMOTION_MISSING_DATASOURCES to HttpStatus.CONFLICT,
+        // §13.13 (#778) — the receiver's lake-table check: 409 like its sibling, its own row (025 A2).
+        PipelineErrorCodes.Versioning.PROMOTION_LAKE_TABLE_UNAVAILABLE to HttpStatus.CONFLICT,
+        PipelineErrorCodes.Versioning.PROMOTION_TARGET_IS_AUTHORING to HttpStatus.CONFLICT,
+        // §13.13 (#523, promotion-tree-walk) — nine codes of the stepped promotion, each its own row (025 A2): eight
+        // 409 refusals like the family default, and step_malformed a 400 — a step that cannot be read is a bad
+        // request, and no state of the target would make it valid.
+        PipelineErrorCodes.Versioning.PROMOTION_STEPS_UNSUPPORTED to HttpStatus.CONFLICT,
+        PipelineErrorCodes.Versioning.PROMOTION_SENDER_OUTDATED to HttpStatus.CONFLICT,
+        PipelineErrorCodes.Versioning.PROMOTION_STEP_MALFORMED to HttpStatus.BAD_REQUEST,
+        PipelineErrorCodes.Versioning.PROMOTION_TARGET_CHANGED to HttpStatus.CONFLICT,
+        PipelineErrorCodes.Versioning.PROMOTION_PLAN_LIMIT_EXCEEDED to HttpStatus.CONFLICT,
+        PipelineErrorCodes.Versioning.PROMOTION_CANNOT_BE_ORDERED to HttpStatus.CONFLICT,
+        PipelineErrorCodes.Versioning.PROMOTION_NAME_HELD to HttpStatus.CONFLICT,
+        PipelineErrorCodes.Versioning.PROMOTION_PIN_NAME_UNKNOWN to HttpStatus.CONFLICT,
+        PipelineErrorCodes.Versioning.PROMOTION_PIN_IDENTITY_MISMATCH to HttpStatus.CONFLICT,
+        // §13.13 (055) — a transport failure reaching the target: 502, against the
+        // promotion family's 409. It is the one promotion code that is not a refusal.
+        PipelineErrorCodes.Versioning.PROMOTION_TARGET_UNREACHABLE to HttpStatus.BAD_GATEWAY,
+        // §13.13/§13.9 (102) — the typed-confirm dialog guard is a 400 against both
+        // version families' 409 default: the caller's own input was wrong, nothing about
+        // the version refused. Wired explicitly for that reason (025 A2).
+        PipelineErrorCodes.Versioning.CONFIRM_MISMATCH to HttpStatus.BAD_REQUEST,
+        PipelineErrorCodes.Template.VERSION_CONFIRM_MISMATCH to HttpStatus.BAD_REQUEST,
+        // §13.20 (#194 lane D) — the parameter-set codes whose status differs from their
+        // family default (or owns a row where no family status exists: `parameter.not_found`
+        // has no status family at all, so unmapped it would answer 500). Wired explicitly so
+        // each code owns a row, the 025 A2 convention:
+        PipelineErrorCodes.Parameters.NOT_FOUND to HttpStatus.NOT_FOUND,
+        // #320 — `parameter.in_use` shares no family prefix (`parameter.version.` is the 409 family): a dashboard
+        // pins the set, so the purge or discard is refused like `template.in_use` and `pipeline.version.pinned`.
+        PipelineErrorCodes.Parameters.IN_USE to HttpStatus.CONFLICT,
+        PipelineErrorCodes.Parameters.EVALUATE_UNKNOWN_PARAMETER to HttpStatus.BAD_REQUEST,
+        // #1135 D4 — a set whose pickers read the end user, evaluated where no end user exists: the set's state
+        // refuses the surface (409, against the evaluate family's 400), not the caller's input.
+        PipelineErrorCodes.Parameters.EVALUATE_END_USER_REQUIRED to HttpStatus.CONFLICT,
+        PipelineErrorCodes.Parameters.EVALUATE_RESPONSE_TOO_LARGE to HttpStatus.PAYLOAD_TOO_LARGE,
+        PipelineErrorCodes.Parameters.EVALUATE_TIMEOUT to HttpStatus.GATEWAY_TIMEOUT,
+        PipelineErrorCodes.Parameters.DUPLICATE_NAME to HttpStatus.CONFLICT,
+        PipelineErrorCodes.Parameters.VERSION_CONFIRM_MISMATCH to HttpStatus.BAD_REQUEST,
+        // §13.22 (#10 L1a) — the visualization codes whose status differs from their family default, or that
+        // have no family status at all (`not_found`, `test.*`): wired explicitly, the 025 A2 convention.
+        PipelineErrorCodes.Visualization.NOT_FOUND to HttpStatus.NOT_FOUND,
+        PipelineErrorCodes.Visualization.NAME_TAKEN to HttpStatus.CONFLICT,
+        PipelineErrorCodes.Visualization.IMPORT_ID_TAKEN to HttpStatus.CONFLICT,
+        PipelineErrorCodes.Visualization.TEST_SESSION_NOT_FOUND to HttpStatus.NOT_FOUND,
+        PipelineErrorCodes.Visualization.TEST_SESSION_EXPIRED to HttpStatus.GONE,
+        PipelineErrorCodes.Visualization.TEST_SCREENSHOT_TOO_LARGE to HttpStatus.PAYLOAD_TOO_LARGE,
+        PipelineErrorCodes.Visualization.TEST_SCREENSHOT_INVALID to HttpStatus.BAD_REQUEST,
+        // §13.23 (#10 L1a) — the dashboard codes likewise; the runtime/refresh/key rows are L2's and L5's.
+        PipelineErrorCodes.Dashboard.NOT_FOUND to HttpStatus.NOT_FOUND,
+        PipelineErrorCodes.Dashboard.NAME_TAKEN to HttpStatus.CONFLICT,
+        PipelineErrorCodes.Dashboard.IMPORT_ID_TAKEN to HttpStatus.CONFLICT,
+        PipelineErrorCodes.Dashboard.RUNTIME_CONFIGURATION_STALE to HttpStatus.CONFLICT,
+        PipelineErrorCodes.Dashboard.RUNTIME_DEPENDENCY_MISSING to HttpStatus.CONFLICT,
+        PipelineErrorCodes.Dashboard.REFRESH_SATURATED to HttpStatus.TOO_MANY_REQUESTS,
+        PipelineErrorCodes.Dashboard.REFRESH_RESULT_TOO_LARGE to HttpStatus.UNPROCESSABLE_ENTITY,
+        PipelineErrorCodes.Dashboard.REFRESH_NOT_FOUND to HttpStatus.NOT_FOUND,
+        PipelineErrorCodes.Dashboard.KEY_KIND_REFUSED to HttpStatus.FORBIDDEN,
+        // §13.9 (7b, the script types) — 400s, wired explicitly so each code owns a row
+        // rather than being absorbed by a default (the 025 A2 convention).
+        PipelineErrorCodes.Template.FREEMARKER_FORBIDDEN to HttpStatus.BAD_REQUEST,
+        PipelineErrorCodes.Template.CONTRACT_INVALID to HttpStatus.BAD_REQUEST,
+        PipelineErrorCodes.Template.INVARIANT_INVALID to HttpStatus.BAD_REQUEST,
+        PipelineErrorCodes.Template.TEST_FAILED to HttpStatus.BAD_REQUEST,
+        PipelineErrorCodes.Template.BLOCKS_NOT_ALLOWED to HttpStatus.BAD_REQUEST,
+        PipelineErrorCodes.Template.RENDER_NOT_APPLICABLE to HttpStatus.BAD_REQUEST,
+        // §13.9 (7e, the semantic link) — an `implements` entry that is not a citable fact:
+        // 400, not a 404 — the payload is the caller's to fix, and the one answer for
+        // "absent" and "not yours" is what keeps it from being an existence oracle.
+        PipelineErrorCodes.Template.IMPLEMENTS_UNRESOLVED to HttpStatus.BAD_REQUEST,
+        // #517 (release-dependencies record §14) — every family's `<family>.release.` prefix defaults to 409; three
+        // reasons are not state conflicts: a cascade consent without a preview digest is 428 (obtain a plan
+        // first), a malformed plan is the caller's 400, and a closure over a configured bound is 422.
+        PipelineErrorCodes.Versioning.RELEASE_PLAN_REQUIRED to HttpStatus.PRECONDITION_REQUIRED,
+        PipelineErrorCodes.Versioning.RELEASE_PLAN_INVALID to HttpStatus.BAD_REQUEST,
+        PipelineErrorCodes.Versioning.RELEASE_DEPENDENCY_LIMIT to HttpStatus.UNPROCESSABLE_ENTITY,
+        PipelineErrorCodes.Template.RELEASE_PLAN_REQUIRED to HttpStatus.PRECONDITION_REQUIRED,
+        PipelineErrorCodes.Template.RELEASE_PLAN_INVALID to HttpStatus.BAD_REQUEST,
+        PipelineErrorCodes.Template.RELEASE_DEPENDENCY_LIMIT to HttpStatus.UNPROCESSABLE_ENTITY,
+        PipelineErrorCodes.Parameters.RELEASE_PLAN_REQUIRED to HttpStatus.PRECONDITION_REQUIRED,
+        PipelineErrorCodes.Parameters.RELEASE_PLAN_INVALID to HttpStatus.BAD_REQUEST,
+        PipelineErrorCodes.Parameters.RELEASE_DEPENDENCY_LIMIT to HttpStatus.UNPROCESSABLE_ENTITY,
+        PipelineErrorCodes.Visualization.RELEASE_PLAN_REQUIRED to HttpStatus.PRECONDITION_REQUIRED,
+        PipelineErrorCodes.Visualization.RELEASE_PLAN_INVALID to HttpStatus.BAD_REQUEST,
+        PipelineErrorCodes.Visualization.RELEASE_DEPENDENCY_LIMIT to HttpStatus.UNPROCESSABLE_ENTITY,
+        PipelineErrorCodes.Dashboard.RELEASE_PLAN_REQUIRED to HttpStatus.PRECONDITION_REQUIRED,
+        PipelineErrorCodes.Dashboard.RELEASE_PLAN_INVALID to HttpStatus.BAD_REQUEST,
+        PipelineErrorCodes.Dashboard.RELEASE_DEPENDENCY_LIMIT to HttpStatus.UNPROCESSABLE_ENTITY,
+        PipelineErrorCodes.Endpoint.RELEASE_PLAN_REQUIRED to HttpStatus.PRECONDITION_REQUIRED,
+        PipelineErrorCodes.Endpoint.RELEASE_PLAN_INVALID to HttpStatus.BAD_REQUEST,
+        PipelineErrorCodes.Endpoint.RELEASE_DEPENDENCY_LIMIT to HttpStatus.UNPROCESSABLE_ENTITY,
+        // #786 E.3 (record §25.4, erratum (6)) — the release-planning deadline expired: the metadata database did not
+        // answer in time, so no plan was built. Retryable: 503 + the catalog's constant Retry-After, WARN without a
+        // stack ([EXPECTED_UNAVAILABLE]); one row per family because the ROOT's family prefixes the code.
+        PipelineErrorCodes.Versioning.RELEASE_METADATA_UNAVAILABLE to HttpStatus.SERVICE_UNAVAILABLE,
+        PipelineErrorCodes.Template.RELEASE_METADATA_UNAVAILABLE to HttpStatus.SERVICE_UNAVAILABLE,
+        PipelineErrorCodes.Parameters.RELEASE_METADATA_UNAVAILABLE to HttpStatus.SERVICE_UNAVAILABLE,
+        PipelineErrorCodes.Visualization.RELEASE_METADATA_UNAVAILABLE to HttpStatus.SERVICE_UNAVAILABLE,
+        PipelineErrorCodes.Dashboard.RELEASE_METADATA_UNAVAILABLE to HttpStatus.SERVICE_UNAVAILABLE,
+        PipelineErrorCodes.Endpoint.RELEASE_METADATA_UNAVAILABLE to HttpStatus.SERVICE_UNAVAILABLE,
+        // §13.7 (055) — 401 like the auth.promotion family default, same A2 reason.
+        PipelineErrorCodes.Auth.PROMOTION_KEY_INVALID to HttpStatus.UNAUTHORIZED,
+        // §13.7 — bad credentials is the one `auth.login.*` code that is a 401,
+        // not the family's 403: it answers "not authenticated", not "forbidden".
+        PipelineErrorCodes.Auth.LOGIN_BAD_CREDENTIALS to HttpStatus.UNAUTHORIZED,
+        // §13.7 — 403 like the auth family default, wired explicitly so the code owns a
+        // row rather than being absorbed by the default (the 025 A2 convention).
+        PipelineErrorCodes.Auth.SESSION_REQUIRED to HttpStatus.FORBIDDEN,
+        // RBAC round 1 §13.7. The two 403s are wired explicitly rather than absorbed by an
+        // `auth.` family default, because there is no such default: `auth.role_required`
+        // and `auth.key_issuer_role_lost` are bare `auth.` codes with no dotted family, so
+        // a missing row here would resolve to the catalog's 500 for an unknown code.
+        co.datapipelines.auth.AuthErrorCodes.ROLE_REQUIRED to HttpStatus.FORBIDDEN,
+        co.datapipelines.auth.AuthErrorCodes.KEY_ISSUER_ROLE_LOST to HttpStatus.FORBIDDEN,
+        // 131 §B — the owner ruled 2026-09-14 that a deactivated workspace answers
+        // not-found on every surface, keys included; the code stays
+        // `auth.key_workspace_inactive` because the holder already knows the workspace
+        // exists and an operator greps for it.
+        co.datapipelines.auth.AuthErrorCodes.KEY_WORKSPACE_INACTIVE to HttpStatus.NOT_FOUND,
+        // 180 (D15) — a deactivated user's credential is refused with its own 401, a bare
+        // `auth.` code with no dotted family, so it is wired explicitly like the two 403s
+        // above rather than resolving to the catalog's 500 for an unknown code.
+        co.datapipelines.auth.AuthErrorCodes.PRINCIPAL_DEACTIVATED to HttpStatus.UNAUTHORIZED,
+        // #847 — the native secret verification could not answer: a server-side, transient fault,
+        // so 503. A bare three-segment `auth.` code with no family default, wired explicitly
+        // rather than resolving to the catalog's 500.
+        co.datapipelines.auth.AuthErrorCodes.SECRET_VERIFICATION_UNAVAILABLE to HttpStatus.SERVICE_UNAVAILABLE,
+        // 179 (D16) — a `user` key is minted by the login hook, never on demand. A 400 like
+        // `auth.api_key.expiry_invalid`: the credential is fine, the KIND is not mintable on
+        // a request surface.
+        co.datapipelines.auth.AuthErrorCodes.KEY_KIND_NOT_MINTABLE to HttpStatus.BAD_REQUEST,
+        // Keys v2 A18 — a bare `auth.` code, wired explicitly (the 025 A2 convention): the
+        // create path named a live key's name. A 409, the one auth code that is a conflict.
+        co.datapipelines.auth.AuthErrorCodes.KEY_NAME_TAKEN to HttpStatus.CONFLICT,
+        // D-R7: an ungranted datasource is INVISIBLE, so its refusal is the not-found
+        // status, not the datasource family's default.
+        co.datapipelines.datasources.DatasourceErrorCodes.GRANT_REQUIRED to HttpStatus.NOT_FOUND,
+        // §13.12's CRUD codes break the workspace.* family default (403, the resolution
+        // codes) — the surfaces slice's rows each carry their own status.
+        // SESSION_REQUIRED is 403 like the family default, but wired explicitly so the
+        // code has a row here, not an absorption (025 A2).
+        PipelineErrorCodes.Workspace.SESSION_REQUIRED to HttpStatus.FORBIDDEN,
+        PipelineErrorCodes.Workspace.NOT_FOUND to HttpStatus.NOT_FOUND,
+        // D-R5: a deactivated workspace is a 404 for the same reason an unreachable one is
+        // — deactivation must not be a signal a caller can read off a status code.
+        PipelineErrorCodes.Workspace.INACTIVE to HttpStatus.NOT_FOUND,
+        // 113 §13.12: the workspace resolved; the invitation addressed did not exist.
+        PipelineErrorCodes.Workspace.INVITATION_NOT_FOUND to HttpStatus.NOT_FOUND,
+        PipelineErrorCodes.Workspace.LAST_ADMIN to HttpStatus.CONFLICT,
+        PipelineErrorCodes.Workspace.SELF_MEMBERSHIP to HttpStatus.CONFLICT,
+        PipelineErrorCodes.Workspace.NAME_INVALID to HttpStatus.BAD_REQUEST,
+        PipelineErrorCodes.Workspace.DUPLICATE_NAME to HttpStatus.CONFLICT,
+        PipelineErrorCodes.Workspace.IN_USE to HttpStatus.CONFLICT,
+        // §13.9 — the T23 mapping: the workspace UNIQUE(name) violation is a 409.
+        PipelineErrorCodes.Template.DUPLICATE_NAME to HttpStatus.CONFLICT,
+        // 074 §13.14 / rest-api §19.6 — the published-endpoint status table. Only the
+        // request-validator codes take the family's 400 default.
+        PipelineErrorCodes.Endpoint.PATH_CONFLICT to HttpStatus.CONFLICT,
+        // Publish-time refusal. The SERVE path returns this same code as 503 (§19.4) and
+        // sets that status on its own response rather than through this catalog: the code
+        // says what is wrong, the surface says when it was found.
+        PipelineErrorCodes.Endpoint.PIPELINE_NOT_READONLY to HttpStatus.CONFLICT,
+        PipelineErrorCodes.Endpoint.PIPELINE_NOT_RELEASED to HttpStatus.SERVICE_UNAVAILABLE,
+        PipelineErrorCodes.Endpoint.NOT_FOUND to HttpStatus.NOT_FOUND,
+        PipelineErrorCodes.Endpoint.METHOD_NOT_ALLOWED to HttpStatus.METHOD_NOT_ALLOWED,
+        PipelineErrorCodes.Endpoint.NOT_ACCEPTABLE to HttpStatus.NOT_ACCEPTABLE,
+        PipelineErrorCodes.Endpoint.KEY_NOT_BOUND to HttpStatus.FORBIDDEN,
+        PipelineErrorCodes.Endpoint.KEY_KIND_REFUSED to HttpStatus.FORBIDDEN,
+        // #1037 §13.14 — the method era. A publish naming a method the surface does not
+        // publish is the caller's request (400, the family default, stated here because §13
+        // states it); the mutations gate is a withhold, not the caller's fault (503).
+        PipelineErrorCodes.Endpoint.METHOD_INVALID to HttpStatus.BAD_REQUEST,
+        PipelineErrorCodes.Endpoint.MUTATIONS_DISABLED to HttpStatus.SERVICE_UNAVAILABLE,
+        // level 2 §13.14 — an API promoted as its own row: a release whose hash is not the receiver's recomputation is
+        // the sender's malformed request (400); a release the target's timeout bounds refuse is a state conflict of
+        // the target (409).
+        PipelineErrorCodes.Endpoint.PROMOTION_HASH_MISMATCH to HttpStatus.BAD_REQUEST,
+        PipelineErrorCodes.Endpoint.PROMOTION_TIMEOUT_OUT_OF_BOUNDS to HttpStatus.CONFLICT,
+        // #1038 §13.14 — the structured request body. A GET pin of a body-requiring pipeline is a state conflict
+        // like its read-only sibling (409); the transport refusals carry their own HTTP meanings (413, 415); the
+        // per-defect body code takes the request family's 400.
+        PipelineErrorCodes.Endpoint.REQUEST_BODY_INCOMPATIBLE to HttpStatus.CONFLICT,
+        PipelineErrorCodes.EndpointRequest.TOO_LARGE to HttpStatus.PAYLOAD_TOO_LARGE,
+        PipelineErrorCodes.EndpointRequest.UNSUPPORTED_MEDIA_TYPE to HttpStatus.UNSUPPORTED_MEDIA_TYPE,
+        // #1039 §13.14 — a dependency a published mutation needs before admission was down: a withhold, not the
+        // caller's fault (503). The Idempotency-Key entry takes the request family's 400.
+        PipelineErrorCodes.Endpoint.DEPENDENCY_UNAVAILABLE to HttpStatus.SERVICE_UNAVAILABLE,
+        // #1043 §13.27 — runtime capture: one active window per route and method (409), a window or a captured
+        // detail absent in the selected workspace (404), a captured detail past its expiry (410, gone for good), and a
+        // refused start (400: a GET route or a malformed correlation filter).
+        PipelineErrorCodes.ExecutionCapture.ALREADY_ACTIVE to HttpStatus.CONFLICT,
+        PipelineErrorCodes.ExecutionCapture.NOT_FOUND to HttpStatus.NOT_FOUND,
+        PipelineErrorCodes.ExecutionCapture.EXPIRED to HttpStatus.GONE,
+        PipelineErrorCodes.ExecutionCapture.INVALID to HttpStatus.BAD_REQUEST,
+        // #786 §13.14 — an unknown API version is a 404 under the version family's 409; an exact pin the caller's
+        // posture does not admit, and an authoring-disabled deployment's API write, are state conflicts (409) under
+        // the family's 400. `endpoint.pipeline_version.not_found` keeps the 400: the request names a version that
+        // is not there (a restore's missing pin is the native 400, record §25.4).
+        PipelineErrorCodes.Endpoint.VERSION_NOT_FOUND to HttpStatus.NOT_FOUND,
+        // The purge dialog's typed confirm is the caller's input, never the version's state: 400, as its twins.
+        PipelineErrorCodes.Endpoint.VERSION_CONFIRM_MISMATCH to HttpStatus.BAD_REQUEST,
+        PipelineErrorCodes.Endpoint.PIPELINE_VERSION_NOT_ELIGIBLE to HttpStatus.CONFLICT,
+        PipelineErrorCodes.Endpoint.AUTHORING_DISABLED to HttpStatus.CONFLICT,
+        // 118 §13.15 — the learned semantic layer. Bare `semantics.` codes with no family
+        // default (the auth.role_required reasoning): each row is explicit.
+        PipelineErrorCodes.Semantics.KIND_INVALID to HttpStatus.BAD_REQUEST,
+        PipelineErrorCodes.Semantics.FACT_INVALID to HttpStatus.BAD_REQUEST,
+        PipelineErrorCodes.Semantics.REF_UNRESOLVED to HttpStatus.BAD_REQUEST,
+        PipelineErrorCodes.Semantics.REF_MISMATCH to HttpStatus.BAD_REQUEST,
+        PipelineErrorCodes.Semantics.EVIDENCE_REFUSED to HttpStatus.BAD_REQUEST,
+        PipelineErrorCodes.Semantics.EVIDENCE_FAILED to HttpStatus.BAD_REQUEST,
+        PipelineErrorCodes.Semantics.DUPLICATE to HttpStatus.CONFLICT,
+        PipelineErrorCodes.Semantics.NOT_FOUND to HttpStatus.NOT_FOUND,
+        // 120 §13.16 — a bare `mcp.` code with no family default (the semantics reasoning):
+        // the row is explicit. Emitted over MCP only; the status exists so the envelope's
+        // mapping stays total.
+        PipelineErrorCodes.Mcp.DOC_NOT_FOUND to HttpStatus.NOT_FOUND,
+        // §13.18 (7c, the SCRIPT node) — the two rows against the family's 500 default:
+        // the engine's own timeout is 504 like its node/statement-level siblings, and the
+        // pool's exhaustion is a transient 503 (record §4.3). `script.js.unavailable` is
+        // a save-time refusal (400); through the evaluate surface the rest keep the default.
+        PipelineErrorCodes.Script.TIMEOUT to HttpStatus.GATEWAY_TIMEOUT,
+        PipelineErrorCodes.Script.POOL_EXHAUSTED to HttpStatus.SERVICE_UNAVAILABLE,
+        PipelineErrorCodes.Script.JS_UNAVAILABLE to HttpStatus.BAD_REQUEST,
+        // #194 §13.20 — a taken set name is a 409 (the UNIQUE constraint, the pipeline/template twin);
+        // an absent or lens-hidden set a 404; a wrong typed confirmation the caller's 400; the
+        // evaluate's whole-request refusals 413 (response budget) and 504 (the house deadline mapping).
+        PipelineErrorCodes.Parameters.DUPLICATE_NAME to HttpStatus.CONFLICT,
+        PipelineErrorCodes.Parameters.NOT_FOUND to HttpStatus.NOT_FOUND,
+        PipelineErrorCodes.Parameters.VERSION_CONFIRM_MISMATCH to HttpStatus.BAD_REQUEST,
+        PipelineErrorCodes.Parameters.EVALUATE_RESPONSE_TOO_LARGE to HttpStatus.PAYLOAD_TOO_LARGE,
+        PipelineErrorCodes.Parameters.EVALUATE_TIMEOUT to HttpStatus.GATEWAY_TIMEOUT,
+    )

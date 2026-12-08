@@ -63,6 +63,8 @@ data class ExecutionContext(
     val rootExecutionId: UUID? = null,
     /** D11 — the credential kind behind [userId] when a key started the run; null for a session. */
     val executedByKeyKind: ExecutedByKeyKind? = null,
+    /** The receiving execution carries a relay identity in its serialized input and start event. */
+    val protectIdentity: Boolean = false,
 )
 
 /**
@@ -298,7 +300,20 @@ class WebEventEmitter(
         // The execution row already exists: for `execution_started` it was persisted before the
         // send (#306), and every other event arrives after it — `execution_events.execution_id` is
         // a foreign key onto pipeline_executions (metadata-db §4.7).
-        eventRecorder.record(RecordedEvent(event.executionId, eventId, event.type, name, event.timestamp, payload))
+        eventRecorder.record(
+            RecordedEvent(
+                event.executionId,
+                eventId,
+                event.type,
+                name,
+                event.timestamp,
+                payload,
+                // Every event's durable row carries the root's identity scope, not only
+                // execution_started's: the terminal rows and the settled children's history hold
+                // the same resolved parameters (#1124, U9). The start row is no longer special.
+                protectIdentity = context.protectIdentity,
+            ),
+        )
 
         // The terminal UPDATE after the terminal event's own row, as always — direct, never batched.
         if (event.completesTheRow()) completeExecutionRow(event)
@@ -311,7 +326,7 @@ class WebEventEmitter(
     private suspend fun createExecutionRow(event: ExecutionStarted): Boolean =
         runCatching {
             withinLifecycleBound {
-                executionRepository.create(recordFor(event))
+                executionRepository.create(recordFor(event), protectIdentity = context.protectIdentity)
             }
         }.onFailure {
             if (it is LifecycleWriteUnconfirmedException) unconfirmedInsert.set(it.pending)
@@ -444,6 +459,7 @@ class WebEventEmitter(
                     event.executionId,
                     SseJson.mapper.writeValueAsString(nodeStatsOf(event)),
                     contextJson,
+                    protectIdentity = context.protectIdentity,
                 )
             }
         } else {
@@ -458,6 +474,7 @@ class WebEventEmitter(
                         failedNodeId = failedNodeId,
                         errorJson = errorJson,
                         contextJson = contextJson,
+                        protectIdentity = context.protectIdentity,
                         resultRowCount = (event as? PipelineCompleted)?.resultRowCount,
                         resultSizeBytes = (event as? PipelineCompleted)?.resultSizeBytes,
                         resultUnavailable = (event as? PipelineCompleted)?.resultUnavailable == true,
@@ -718,7 +735,16 @@ class WebEventEmitter(
             runCatching {
                 val (name, type, payload) = settledChildEvent(root, child)
                 val eventId = eventRepository.lastEventId(child.executionId) + 1
-                eventRepository.append(child.executionId, eventId, type, child.completedAt, SseJson.mapper.writeValueAsString(payload))
+                // The settled child's history row carries the ROOT's identity scope: the same
+                // settlement decided the child's stats, which hold the parameters.
+                eventRepository.append(
+                    child.executionId,
+                    eventId,
+                    type,
+                    child.completedAt,
+                    SseJson.mapper.writeValueAsString(payload),
+                    protectIdentity = context.protectIdentity,
+                )
                 eventLog.append(child.executionId, LoggedSseEvent(eventId, name, payload))
             }.onFailure {
                 log.warn(

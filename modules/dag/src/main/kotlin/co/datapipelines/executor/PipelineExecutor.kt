@@ -2,6 +2,8 @@ package co.datapipelines.executor
 
 import co.datapipelines.dag.Dag
 import co.datapipelines.datasources.DatasourceRegistry
+import co.datapipelines.datasources.IdentityBind
+import co.datapipelines.datasources.IdentityEnginePolicy
 import co.datapipelines.events.DataReady
 import co.datapipelines.events.EventEmitter
 import co.datapipelines.events.ExecutionAborted
@@ -317,7 +319,7 @@ class PipelineExecutor(
                 abortStructurally(run, e)
             }
         } finally {
-            cleanup(executionId, staging, lakeSession, localWrite)
+            cleanup(executionId, staging, lakeSession, localWrite, request.endUserIdentity)
         }
     }
 
@@ -1221,6 +1223,7 @@ class PipelineExecutor(
         staging: Staging?,
         lakeSession: co.datapipelines.pipeline.LakeAppendSession?,
         localWrite: LocalWriteTransaction?,
+        endUserIdentity: IdentityBind?,
     ) {
         cancellationRegistry.deregister(executionId)
         // The one path every execution takes, which is why the progress sink's per-execution state
@@ -1229,7 +1232,7 @@ class PipelineExecutor(
         // §15.2: a Redis DELETE and an H2 table sweep are both blocking; neither may run on a
         // caller thread that might be a Netty event loop. `NonCancellable` because cleanup must
         // complete even when we got here by cancellation.
-        withContext(dispatcher.context + NonCancellable) {
+        withContext(dispatcher.context + NonCancellable + ExecutionIdentityJdbc.forIdentity(endUserIdentity)) {
             try {
                 // The local write transaction's connection goes back to the pool on every path —
                 // after the terminal settle (commit/rollback) the handlers already performed, and
@@ -1378,7 +1381,14 @@ class PipelineExecutor(
         run: ExecutionRun,
         values: RunContext,
     ): NodeExecutionContext {
-        val staging = resources.staging
+        val tempdbDialect = request.pipeline.settings.tempdb.engine.dialect
+        val identity = request.endUserIdentity
+        val staging =
+            if (identity != null && IdentityEnginePolicy.isH2(tempdbDialect)) {
+                IdentitySafeStaging(resources.staging, identity)
+            } else {
+                resources.staging
+            }
         // B2: the pipeline's `settings.tempdb.config.max_memory_mb` may only ever LOWER the
         // operator's global ceiling, never raise it. Save-time validation only checks `> 0`, so an
         // author could otherwise declare 1_000_000 MB and disable `checkStagingBudget` — the ONLY
@@ -1400,7 +1410,7 @@ class PipelineExecutor(
             resultTtlSeconds = run.resultTtlSeconds(config),
             renderBudgetChars = config.renderOutputBudgetChars(budgetMb),
             stagingMaxMemoryMb = budgetMb,
-            tempdbDialect = request.pipeline.settings.tempdb.engine.dialect,
+            tempdbDialect = tempdbDialect,
             pipelineQueryTimeoutSeconds = request.pipeline.settings.queryTimeoutSeconds,
             userId = request.userId,
             executedByKeyKind = request.executedByKeyKind,
@@ -1427,6 +1437,7 @@ class PipelineExecutor(
             boundedDiagnostics = request.boundedDiagnostics,
             privateNodeValues = request.privateNodeValues,
             valueCapture = request.valueCapture,
+            endUserIdentity = request.endUserIdentity,
             // §3.3: the family's transaction — a child inherits the root's through its request;
             // a root uses the one its planning gate enrolled. Null on ordinary runs.
             localWriteTransaction = request.localWriteTransaction ?: run.localWriteTransaction,

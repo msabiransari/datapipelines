@@ -155,6 +155,7 @@ class RecordingExecutionRunner(
                         correlationId = request.correlationId ?: UUID.randomUUID(),
                         triggeredVia = trigger,
                         parametersJson = ExecutorJson.mapper.writeValueAsString(request.parameters),
+                        protectIdentity = request.endUserIdentity != null,
                         workspaceId = workspaceId,
                     ),
                 stream = null,

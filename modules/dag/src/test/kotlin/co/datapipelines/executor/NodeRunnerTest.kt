@@ -1,6 +1,7 @@
 package co.datapipelines.executor
 
 import co.datapipelines.datasources.Datasource
+import co.datapipelines.datasources.IdentityBind
 import co.datapipelines.datasources.LakeBrokenTable
 import co.datapipelines.datasources.ManagedLakeTable
 import co.datapipelines.datasources.pooling.ManagedLakeGeneration
@@ -50,6 +51,35 @@ class NodeRunnerTest {
 
     @AfterEach
     fun tearDown() = staging.close()
+
+    @Test
+    fun `a protected positional query refuses H2 before leasing by dialect or subprotocol`() {
+        runBlocking {
+            val source = h2Datasource("identity_bound", emptyList())
+            val marker = "IDENTITY-H2-SOURCE-ef2"
+            val ctx = context(values = mapOf("viewer" to marker))
+            val node = ExecutableNode.from(Fixtures.node("identity", source = source.name, output = NodeOutput.Caller))
+            val sql = "SELECT CAST(:viewer AS VARCHAR) AS who"
+            listOf(
+                source.copy(jdbcUrl = "jdbc:fixture:never-leased"),
+                source.copy(dialect = Dialect.POSTGRES),
+            ).forEach { registration ->
+                val registry = FakeDatasourceRegistry(mapOf(source.name to registration))
+                val failure =
+                    shouldThrow<NodeFailedSignal> {
+                        runner(sql, registry).run(node, ctx.copy(endUserIdentity = IdentityBind(marker)))
+                    }
+                failure.error.code shouldBe PipelineErrorCodes.Node.QUERY_EXECUTION_FAILED
+                (failure.cause as java.sql.SQLException).sqlState shouldBe "0A000"
+                registry.leased.get() shouldBe 0
+            }
+
+            val registry = FakeDatasourceRegistry(mapOf(source.name to source))
+            runner(sql, registry).run(node, ctx).rowsOut shouldBe 1
+            registry.leased.get() shouldBe 1
+            registry.closed.get() shouldBe 1
+        }
+    }
 
     @Test
     fun `DQL from a datasource stages into tempdb through the SOURCE dialect`() =

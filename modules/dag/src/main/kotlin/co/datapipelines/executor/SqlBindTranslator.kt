@@ -1,5 +1,7 @@
 package co.datapipelines.executor
 
+import co.datapipelines.datasources.IdentityEnginePolicy
+import co.datapipelines.datasources.IdentityStatementScope
 import co.datapipelines.pipeline.PipelineErrorCodes
 import co.datapipelines.typesystem.DatapipelinesException
 import org.springframework.dao.InvalidDataAccessApiUsageException
@@ -124,8 +126,26 @@ internal object SqlBindTranslator {
         statement: PreparedStatement,
         values: List<Any?>,
     ) {
+        if (bindsIdentity(values)) {
+            IdentityEnginePolicy.executionRefusal(jdbcUrl = statement.connection.metaData.url)?.let { throw it }
+        }
         values.forEachIndexed { index, value ->
             StatementCreatorUtils.setParameterValue(statement, index + 1, SqlTypeValue.TYPE_UNKNOWN, value)
         }
     }
+
+    /** Values keep their original JDBC types and order. The identity is tracked beside the Context. */
+    fun bindsIdentity(values: List<Any?>): Boolean =
+        IdentityStatementScope.boundIdentity?.let { identity -> values.any { containsIdentity(it, identity.value) } } == true
+
+    private fun containsIdentity(
+        value: Any?,
+        identity: String,
+    ): Boolean =
+        when (value) {
+            is String -> value == identity
+            is Iterable<*> -> value.any { containsIdentity(it, identity) }
+            is Array<*> -> value.any { containsIdentity(it, identity) }
+            else -> false
+        }
 }

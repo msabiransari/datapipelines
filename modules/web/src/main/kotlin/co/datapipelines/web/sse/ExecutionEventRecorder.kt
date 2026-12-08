@@ -26,6 +26,7 @@ data class RecordedEvent(
     val name: String,
     val timestamp: Instant,
     val payload: Map<String, Any?>,
+    val protectIdentity: Boolean = false,
 )
 
 /**
@@ -66,6 +67,7 @@ class DirectEventRecorder(
                     // below swallows the failure — which is why this silently dropped execution_started
                     // from the durable record instead of failing loudly. T36, third path.
                     payloadJson = SseJson.mapper.writeValueAsString(event.payload),
+                    protectIdentity = event.protectIdentity,
                 )
             }.onFailure {
                 // The class and the SQLState, never the exception: Postgres quotes a refused row in its
@@ -115,6 +117,7 @@ class BatchedEventRecorder(
                         event.type.wire,
                         event.timestamp,
                         SseJson.mapper.writeValueAsString(event.payload),
+                        protectIdentity = event.protectIdentity,
                     )
                 }.onFailure { log.warn("Durable event {} for execution {} not written.", event.name, event.executionId, it) }
                     .getOrNull()

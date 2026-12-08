@@ -16,11 +16,10 @@ import org.slf4j.Marker
  * Hikari's WARN that attaches the raw `SQLException` when it marks a connection broken. The value is positional — no
  * key names it — so [LogRedactor]'s keyed redaction cannot recognise it.
  *
- * A turbo filter runs before an event is created or formatted and whatever level an operator configured, so inside the
- * window every event from a logger outside [ADMITTED] is refused. The product's own loggers stay (they never format
- * the value: the lease binds it outside Spring's binder and every product exception text that could carry it is withheld
- * before projection), and so does spring-jdbc's binder, whose TRACE line names only the statement's other, non-identity
- * values. Outside the window the filter is neutral: ordinary diagnostics are untouched.
+ * The picker lease binds the identity outside Spring's binder and bounds its own exception diagnostics, so it can admit
+ * those two sources. Pipeline execution and history use a strict window: Spring can see anonymous values or whole JSON
+ * documents, and cleanup code can see raw exception text. That window refuses events before Logback formats them,
+ * regardless of level. Outside both windows the filter is neutral.
  *
  * Declared in `logback-spring.xml`; it holds no state, so a configuration reload re-creates it without loss.
  */
@@ -32,7 +31,12 @@ class IdentityStatementLogFilter : TurboFilter() {
         format: String?,
         params: Array<out Any?>?,
         t: Throwable?,
-    ): FilterReply = if (IdentityStatementScope.active && !admitted(logger.name)) FilterReply.DENY else FilterReply.NEUTRAL
+    ): FilterReply =
+        when {
+            IdentityStatementScope.strict -> FilterReply.DENY
+            IdentityStatementScope.active && !admitted(logger.name) -> FilterReply.DENY
+            else -> FilterReply.NEUTRAL
+        }
 
     internal companion object {
         /**
