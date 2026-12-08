@@ -156,6 +156,42 @@ class ExecutableBindRenderAgreementTest {
                 listOf(emptyMap<String, Any?>() to listOf("region")),
                 listOf(spell),
             ),
+            Case(
+                "positional arguments keep a quoted comma and pass the bind name separately",
+                "SELECT 1 AS value FROM t WHERE <@predicate.where \"a,b\", \"end_user_id\"/> ORDER BY 1",
+                BindReading.BINDS,
+                listOf(emptyMap<String, Any?>() to listOf(name)),
+                listOf(
+                    library("acme/lib/predicate.sql", "<#macro where LABEL NAME>label = '\${LABEL}' AND p = :\${NAME}</#macro>"),
+                ),
+            ),
+            Case(
+                "compound assignment extends a fragment and the known boolean condition emits it",
+                "<#assign fragment = \"WHERE p = :end_\"><#assign fragment += \"user_id\">" +
+                    "SELECT 1 AS value FROM t <#if !(1 != 1) && (true || false)>\${fragment}</#if> ORDER BY 1",
+                BindReading.BINDS,
+                listOf(emptyMap<String, Any?>() to listOf(name)),
+            ),
+            Case(
+                "a known switch case breaks before the only identity bind",
+                "SELECT 1 AS value FROM t <#switch 1><#case 1>WHERE r = :region<#break>" +
+                    "<#case 2>WHERE p = :end_user_id</#switch> ORDER BY 1",
+                BindReading.DOES_NOT_BIND,
+                listOf(emptyMap<String, Any?>() to listOf("region")),
+            ),
+            Case(
+                "a known switch with no matching case runs the default",
+                "SELECT 1 AS value FROM t <#switch 3><#case 1>WHERE r = :region<#break>" +
+                    "<#default>WHERE p = :end_user_id</#switch> ORDER BY 1",
+                BindReading.BINDS,
+                listOf(emptyMap<String, Any?>() to listOf(name)),
+            ),
+            Case(
+                "a known switch with no matching case or default emits nothing",
+                "SELECT 1 AS value FROM t <#switch 3><#case 1>WHERE p = :end_user_id</#switch> ORDER BY 1",
+                BindReading.DOES_NOT_BIND,
+                listOf(emptyMap<String, Any?>() to emptyList()),
+            ),
         )
 
     @Test

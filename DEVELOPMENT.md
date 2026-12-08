@@ -1276,7 +1276,12 @@ bookkeeping and guard decisions; total timing also includes work between stages.
 observed equivalent runs before claiming faster wall time. Retained task statuses describe
 fresh, cached or missing provenance; inventories from different stages are never summed.
 
-**Workstation lane checks.** A checkout can set `git config --local datapipelines.pregateRunner <executable>`.
+**Workstation lane checks.** To configure the verification runner, set the local Git option.
+
+```bash
+git config --local datapipelines.pregateRunner <executable>
+```
+
 The pre-gate passes `pregate` and its original arguments to that executable, which places the run in its
 resource scope and invokes this checkout’s `scripts/pregate.sh` with `DATAPIPELINES_PREGATE_PROFILE=workstation`.
 All worktrees share this local Git setting. With at least 112 GiB of available host memory, one lane

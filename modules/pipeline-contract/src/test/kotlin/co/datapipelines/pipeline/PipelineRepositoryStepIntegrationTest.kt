@@ -1,5 +1,11 @@
 package co.datapipelines.pipeline
 
+import co.datapipelines.pipeline.release.PipelineDependencySource
+import co.datapipelines.pipeline.release.ReadProgress
+import co.datapipelines.pipeline.release.ReleaseFamily
+import co.datapipelines.pipeline.release.ReleaseNodeIdentity
+import co.datapipelines.pipeline.release.ReleaseNodeStatus
+import co.datapipelines.pipeline.release.ReleasePin
 import co.datapipelines.pipeline.release.StoredReleaseRow
 import co.datapipelines.typesystem.DatapipelinesException
 import io.kotest.assertions.throwables.shouldThrow
@@ -142,6 +148,53 @@ class PipelineRepositoryStepIntegrationTest {
         rows.getValue(none.toString()).pointer shouldBe StoredReleaseRow.POINTER_NONE
         repository.findReleasedVersions(WORKSPACE_ID, unreleased).shouldBeEmpty()
         repository.findStoredReleases(UUID.randomUUID()).shouldBeEmpty()
+    }
+
+    @Test
+    fun `the version batch counts all requested keys and checks the deadline around the returned body`() {
+        val body = Fixtures.pipeline("acme/metered")
+        val record = released(body)
+        val events = mutableListOf<String>()
+        val progress =
+            object : ReadProgress {
+                override fun unit() {
+                    events += "unit"
+                }
+
+                override fun check() {
+                    events += "check"
+                }
+            }
+
+        val row = repository.findVersionNodesByName(WORKSPACE_ID, listOf(body.name to 1, body.name to 2), progress).single()
+
+        row.pipelineId shouldBe record.id
+        row.version shouldBe 1
+        row.bodyJson.shouldNotBeNull().let { PipelineDeserializer().readOrThrow(it) } shouldBe body
+        events shouldContainExactly listOf("unit", "unit", "check", "unit", "check", "check")
+    }
+
+    @Test
+    fun `the dependency source reads exact template pins until the pipeline version is discarded`() {
+        val body = Fixtures.pipeline("acme/dependency")
+        val record = released(body)
+        val source = PipelineDependencySource(repository)
+        val root = PipelineDependencySource.identity(WORKSPACE_ID, body.name, 1)
+        val ref = body.nodes.single().template
+        val pin = ReleasePin(ReleaseNodeIdentity(WORKSPACE_ID, ReleaseFamily.TEMPLATE, ref.id, ref.version), ref.id, "nodes[0].template")
+
+        val live = source.resolve(root).shouldNotBeNull()
+        live.entityUuid shouldBe record.id
+        live.status shouldBe ReleaseNodeStatus.RELEASED
+        live.currentVersion shouldBe 1
+        live.pins shouldContainExactly listOf(pin)
+        source.resolve(root.copy(version = 2)).shouldBeNull()
+
+        repository.discardVersion(WORKSPACE_ID, record.id, record.name, 1, owner, draftEligible = true).shouldNotBeNull()
+        val discarded = source.resolve(root).shouldNotBeNull()
+        discarded.status shouldBe ReleaseNodeStatus.DISCARDED
+        discarded.currentVersion.shouldBeNull()
+        discarded.pins.shouldBeEmpty()
     }
 
     private fun released(body: Pipeline): PipelineRecord =

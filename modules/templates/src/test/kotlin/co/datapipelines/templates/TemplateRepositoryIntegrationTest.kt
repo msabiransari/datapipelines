@@ -7,6 +7,9 @@ import co.datapipelines.pipeline.WriteSurface
 import co.datapipelines.pipeline.inverse.InverseRequest
 import co.datapipelines.pipeline.inverse.InverseScope
 import co.datapipelines.pipeline.inverse.InverseSql
+import co.datapipelines.pipeline.release.StepObject
+import co.datapipelines.pipeline.release.StoredReleaseRow
+import co.datapipelines.pipeline.release.StoredReleaseVersion
 import co.datapipelines.typesystem.Dialect
 import io.kotest.assertions.withClue
 import io.kotest.matchers.collections.shouldBeEmpty
@@ -22,6 +25,7 @@ import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
+import java.time.Instant
 import java.util.UUID
 
 /**
@@ -109,6 +113,41 @@ class TemplateRepositoryIntegrationTest {
         stored.imports shouldContainExactly listOf(TemplateImport("test/lib.sql", 1, "l"))
         stored.createdBy shouldBe actor
         repository.lookupVersion(workspaceId, "test/fetch_orders.sql", 1).shouldNotBeNull()
+    }
+
+    @Test
+    fun `promotion stores exact versions and sets the pointer only while it is empty`() {
+        val id = "test/fetch_orders.sql"
+        val first = draft(id)
+        val second = draft(id, body = "SELECT 2", displayName = "New Orders")
+        val releasedAt = Instant.parse("2026-01-02T03:04:05Z")
+        val firstHash = "a".repeat(64)
+        val secondHash = "b".repeat(64)
+
+        repository.findStepObject(workspaceId, id).shouldBeNull()
+        repository.createStepTemplate(workspaceId, id, first.displayName, first.description, actor)
+        repository.findStepObject(workspaceId, id) shouldBe StepObject(currentVersion = null)
+        repository.findStoredReleases(workspaceId).shouldBeEmpty()
+
+        val inserted = repository.insertStepVersion(workspaceId, id, first, 2, firstHash, releasedAt, actor).shouldNotBeNull()
+        inserted.version shouldBe 2
+        inserted.status shouldBe PipelineVersionStatus.RELEASED
+        inserted.releasedAt shouldBe releasedAt
+        repository.insertStepVersion(workspaceId, id, second, 2, secondHash, releasedAt, actor).shouldBeNull()
+        repository.insertStepVersion(workspaceId, id, second, 5, secondHash, null, actor).shouldNotBeNull()
+
+        val unserved = repository.findStoredReleases(workspaceId).single()
+        unserved.id shouldBe id
+        unserved.pointer shouldBe StoredReleaseRow.POINTER_NONE
+        unserved.currentVersion.shouldBeNull()
+
+        repository.setStepPointer(workspaceId, id, 2, first.displayName, first.description) shouldBe true
+        repository.setStepPointer(workspaceId, id, 5, second.displayName, second.description) shouldBe false
+        repository.findStepObject(workspaceId, id) shouldBe StepObject(currentVersion = 2)
+        repository.findStoredReleases(workspaceId).single() shouldBe
+            StoredReleaseRow(id, id, first.displayName, 5, secondHash, StoredReleaseRow.POINTER_RELEASE, 2)
+        repository.findReleasedVersions(workspaceId, id) shouldContainExactly
+            listOf(StoredReleaseVersion(2, firstHash, id), StoredReleaseVersion(5, secondHash, id))
     }
 
     @Test
