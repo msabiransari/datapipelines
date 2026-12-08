@@ -1,5 +1,6 @@
 package co.datapipelines.logging
 
+import ch.qos.logback.classic.Level
 import ch.qos.logback.classic.LoggerContext
 import ch.qos.logback.classic.spi.ThrowableProxyUtil
 import ch.qos.logback.classic.util.ContextInitializer
@@ -8,6 +9,7 @@ import co.datapipelines.datasources.Datasource
 import co.datapipelines.datasources.DatasourceProperties
 import co.datapipelines.datasources.DatasourceRegistry
 import co.datapipelines.datasources.IdentityBind
+import co.datapipelines.datasources.IdentityStatementScope
 import co.datapipelines.datasources.ReadOnlyStatementLease
 import co.datapipelines.datasources.pooling.ConnectionPool
 import co.datapipelines.logcapture.SnapshotListAppender
@@ -27,6 +29,7 @@ import org.slf4j.LoggerFactory
 import org.springframework.boot.logging.LoggingInitializationContext
 import org.springframework.boot.logging.LoggingSystem
 import org.springframework.core.env.StandardEnvironment
+import org.springframework.jdbc.core.JdbcTemplate
 import java.io.PrintWriter
 import java.lang.reflect.InvocationHandler
 import java.lang.reflect.Proxy
@@ -35,6 +38,7 @@ import java.sql.PreparedStatement
 import java.sql.SQLException
 import java.util.logging.Logger
 import javax.sql.DataSource
+import java.util.logging.Level as JulLevel
 
 /**
  * #1135 r4 F3 — the pool's conditional sink at its actual boundary. When a statement fails with a connection-family
@@ -52,6 +56,7 @@ class IdentityPoolWarningBoundaryTest {
     private val context = LoggerFactory.getILoggerFactory() as LoggerContext
     private val system = LoggingSystem.get(javaClass.classLoader)
     private val appender = SnapshotListAppender()
+    private val fixtureDriver = FailingDataSource()
     private lateinit var hikari: HikariDataSource
 
     @BeforeEach
@@ -63,7 +68,7 @@ class IdentityPoolWarningBoundaryTest {
             HikariDataSource(
                 HikariConfig().apply {
                     poolName = "identity-boundary"
-                    dataSource = FailingDataSource()
+                    dataSource = fixtureDriver
                     maximumPoolSize = 1
                     initializationFailTimeout = -1
                 },
@@ -94,6 +99,71 @@ class IdentityPoolWarningBoundaryTest {
         withClue("no application log event carries the identity") { captured() shouldNotContain IDENTITY_MARKER }
     }
 
+    @Test
+    fun `strict JDBC errors suppress Spring bind trace bridged driver text and pool exception text`() {
+        withTrace {
+            val jdbc = JdbcTemplate(hikari)
+            val identity = IdentityStatementScope.aroundJdbc(protected = true) { failQuery(jdbc, IDENTITY_MARKER) }
+            val protectedOutput = captured()
+            val ordinary = failQuery(jdbc, PLAIN_MARKER)
+            val ordinaryOutput = captured().removePrefix(protectedOutput)
+
+            requireNotNull(identity).javaClass shouldBe requireNotNull(ordinary).javaClass
+            protectedOutput shouldNotContain IDENTITY_MARKER
+            ordinaryOutput shouldContain "parameter value [$PLAIN_MARKER]"
+            ordinaryOutput shouldContain "driver executing [$PLAIN_MARKER]"
+            ordinaryOutput shouldContain "marked as broken"
+            ordinaryOutput shouldContain "java.sql.SQLException: An I/O error occurred while sending values [$PLAIN_MARKER]"
+        }
+    }
+
+    @Test
+    fun `successful JSON writes protect both the Spring bind and the driver's statement cleanup`() {
+        withTrace {
+            val jdbc = JdbcTemplate(hikari)
+            val identityJson = """{"parameters":{"viewer":"$IDENTITY_MARKER"}}"""
+            val ordinaryJson = """{"parameters":{"viewer":"$PLAIN_MARKER"}}"""
+            val update = "UPDATE history SET payload_json = ?"
+
+            val protectedCount = IdentityStatementScope.aroundJdbc(protected = true) { jdbc.update(update, identityJson) }
+            val protectedValue = fixtureDriver.lastUpdatedValue
+            val protectedOutput = captured()
+            val ordinaryCount = jdbc.update(update, ordinaryJson)
+            val ordinaryOutput = captured().removePrefix(protectedOutput)
+
+            protectedCount shouldBe 1
+            protectedValue shouldBe identityJson
+            ordinaryCount shouldBe 1
+            protectedOutput shouldNotContain IDENTITY_MARKER
+            ordinaryOutput shouldContain "parameter value [$ordinaryJson]"
+            ordinaryOutput shouldContain "driver updating [$ordinaryJson]"
+            ordinaryOutput shouldContain "driver closing [$ordinaryJson]"
+        }
+    }
+
+    private fun withTrace(block: () -> Unit) {
+        val binder = context.getLogger("org.springframework.jdbc.core.StatementCreatorUtils")
+        val driver = context.getLogger(DRIVER_LOG.name)
+        val binderLevel = binder.level
+        val driverLevel = driver.level
+        val julLevel = DRIVER_LOG.level
+        try {
+            binder.level = Level.TRACE
+            driver.level = Level.TRACE
+            DRIVER_LOG.level = JulLevel.FINEST
+            block()
+        } finally {
+            binder.level = binderLevel
+            driver.level = driverLevel
+            DRIVER_LOG.level = julLevel
+        }
+    }
+
+    private fun failQuery(
+        jdbc: JdbcTemplate,
+        value: String,
+    ): Throwable? = runCatching { jdbc.queryForObject("SELECT CAST(? AS TEXT) AS v", String::class.java, value) }.exceptionOrNull()
+
     private fun run(
         lease: ReadOnlyStatementLease,
         value: Any,
@@ -116,8 +186,11 @@ class IdentityPoolWarningBoundaryTest {
         return mockk<DatasourceRegistry>().also { every { it.poolFor(any()) } returns pool }
     }
 
-    /** A driver connection that accepts every setup call and fails every execution with `08006`, quoting its values. */
+    /** Simulates a driver that quotes its values in query failures, updates and statement cleanup. */
     private class FailingDataSource : DataSource {
+        var lastUpdatedValue: Any? = null
+            private set
+
         override fun getConnection(): Connection = connection()
 
         override fun getConnection(
@@ -138,8 +211,24 @@ class IdentityPoolWarningBoundaryTest {
             val bound = mutableListOf<Any?>()
             return proxy(PreparedStatement::class.java) { method, args ->
                 when (method.name) {
-                    "setString", "setObject" -> bound += args?.getOrNull(1)
-                    "executeQuery" -> throw SQLException("An I/O error occurred while sending values $bound", "08006")
+                    "setString", "setObject" -> {
+                        bound += args?.getOrNull(1)
+                    }
+
+                    "executeQuery" -> {
+                        DRIVER_LOG.finest("driver executing $bound")
+                        throw SQLException("An I/O error occurred while sending values $bound", "08006")
+                    }
+
+                    "executeUpdate" -> {
+                        lastUpdatedValue = bound.single()
+                        DRIVER_LOG.finest("driver updating $bound")
+                        return@proxy 1
+                    }
+
+                    "close" -> {
+                        DRIVER_LOG.finest("driver closing $bound")
+                    }
                 }
                 null
             }
@@ -163,6 +252,7 @@ class IdentityPoolWarningBoundaryTest {
     private companion object {
         const val PLAIN_MARKER = "PLAIN-POOL-5a3"
         const val IDENTITY_MARKER = "IDENTITY-POOL-9c1"
+        val DRIVER_LOG: Logger = Logger.getLogger("org.postgresql.core.v3.QueryExecutorImpl")
 
         val datasource =
             Datasource(

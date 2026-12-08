@@ -204,7 +204,7 @@ class WebEventEmitterSettlementTest {
         stubPersistence()
         every { eventRepository.lastEventId(childId) } returns 4
         every { eventRepository.append(childId, any(), any(), any(), any()) } answers {
-            appended += Triple(secondArg<Int>(), thirdArg<SseEventType>(), lastArg<String>())
+            appended += Triple(secondArg<Int>(), thirdArg<SseEventType>(), arg<String>(4))
         }
         every { eventLog.append(childId, capture(logged)) } just runs
         rootOutcomes().forEach { (root, status, type) ->

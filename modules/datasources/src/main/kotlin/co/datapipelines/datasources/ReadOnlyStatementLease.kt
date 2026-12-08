@@ -124,7 +124,7 @@ class ReadOnlyStatementLease(
      */
     private fun refuseH2Identity(datasource: Datasource): Nothing {
         LOG.warn("event=datasource.identity_statement_refused reason=h2_unsupported dialect=H2 datasource={}", datasource.name)
-        throw SqlProbeExecutionException(datasource.name, SQLException(H2_REFUSED_MESSAGE, REFUSED_SQL_STATE))
+        throw SqlProbeExecutionException(datasource.name, IdentityEnginePolicy.h2Refusal())
     }
 
     /**
@@ -160,15 +160,10 @@ class ReadOnlyStatementLease(
         private val LOG = LoggerFactory.getLogger(ReadOnlyStatementLease::class.java)
 
         /** Feature not supported: the datasource's kind, not the statement or the caller, is what refuses. */
-        const val REFUSED_SQL_STATE = "0A000"
-
-        private const val H2_REFUSED_MESSAGE = "H2 does not receive the end user's id, so a statement that binds it is not run on it."
+        const val REFUSED_SQL_STATE = IdentityEnginePolicy.REFUSED_SQL_STATE
 
         /** H2 by its registered dialect, or by its URL's sub-protocol (a registration the dialect field does not describe). */
-        internal fun isH2(datasource: Datasource): Boolean =
-            datasource.dialect == Dialect.H2 || datasource.jdbcUrl.trimStart().startsWith(H2_URL_PREFIX, ignoreCase = true)
-
-        private const val H2_URL_PREFIX = "jdbc:h2:"
+        internal fun isH2(datasource: Datasource): Boolean = IdentityEnginePolicy.isH2(datasource.dialect, datasource.jdbcUrl)
 
         /**
          * The statement timeout: the datasource's own `query_timeout_seconds` when it declares one,

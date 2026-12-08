@@ -109,7 +109,7 @@ internal object DmlNodeRuns {
         target: DmlTarget,
     ): Statement =
         if (target.preparesAlways) {
-            conn.prepareStatement(bound.sql).also { if (bound.hasBindParameters) SqlBindTranslator.bind(it, bound.bindValues) }
+            BoundStatements.bindPrepared(conn.prepareStatement(bound.sql), bound)
         } else {
             BoundStatements.statementFor(conn, bound)
         }

@@ -5,6 +5,8 @@ import co.datapipelines.calculators.CalculatorKind
 import co.datapipelines.calculators.CalculatorRegistry
 import co.datapipelines.datasources.Datasource
 import co.datapipelines.datasources.DatasourceRegistry
+import co.datapipelines.datasources.IdentityBind
+import co.datapipelines.datasources.IdentityEnginePolicy
 import co.datapipelines.datasources.LakeBrokenTable
 import co.datapipelines.datasources.ReadOnlyConnectionMode
 import co.datapipelines.datasources.ResultRowReader
@@ -186,6 +188,8 @@ data class NodeExecutionContext(
     val privateNodeValues: Boolean = false,
     /** [ExecuteRequest.valueCapture] (#1043): the root execution's administrator capture, or null; never inherited. */
     val valueCapture: NodeValueCapture? = null,
+    /** Relay identity received by this execution, kept out of the SQL Context's public representation. */
+    val endUserIdentity: IdentityBind? = null,
 )
 
 /**
@@ -319,6 +323,15 @@ class NodeRunner(
         ctx: NodeExecutionContext,
         startedAt: Instant = Instant.now(),
     ): NodeResult {
+        val identity = ctx.endUserIdentity ?: return runNode(node, ctx, startedAt)
+        return withContext(ExecutionIdentityJdbc.forIdentity(identity)) { runNode(node, ctx, startedAt) }
+    }
+
+    private suspend fun runNode(
+        node: ExecutableNode,
+        ctx: NodeExecutionContext,
+        startedAt: Instant,
+    ): NodeResult {
         // BEFORE render/source dispatch (design §4.1): a PIPELINE node carries neither a
         // template nor a source, so it never enters the SQL paths below.
         if (node.type == NodeType.PIPELINE) {
@@ -383,8 +396,14 @@ class NodeRunner(
             val (kind, destination) = NodeOperations.operationFor(node)
             ctx.operations.begin(node.id, kind, destination)
             when (node.source) {
-                is NodeSource.Tempdb -> runOnTempdb(node, bound, ctx, startedAt)
-                is NodeSource.Datasource -> runOnDatasource(node, node.source.name, bound, ctx, startedAt)
+                is NodeSource.Tempdb -> {
+                    checkIdentityEngine(node, bound, ctx.tempdbDialect)
+                    runOnTempdb(node, bound, ctx, startedAt)
+                }
+
+                is NodeSource.Datasource -> {
+                    runOnDatasource(node, node.source.name, bound, ctx, startedAt)
+                }
             }
         } catch (e: CancellationException) {
             throw e
@@ -791,6 +810,7 @@ class NodeRunner(
         startedAt: Instant,
     ): NodeResult =
         try {
+            checkIdentityEngine(node, bound, datasource.dialect, datasource.jdbcUrl)
             runOnResolvedDatasource(node, datasource, bound, ctx, startedAt)
         } catch (e: CancellationException) {
             throw e
@@ -799,6 +819,17 @@ class NodeRunner(
         ) {
             throw decorateWithDialect(e, node, datasource.dialect)
         }
+
+    private fun checkIdentityEngine(
+        node: ExecutableNode,
+        bound: SqlBindTranslator.BoundSql,
+        dialect: Dialect,
+        jdbcUrl: String? = null,
+    ) {
+        if (SqlBindTranslator.bindsIdentity(bound.bindValues)) {
+            IdentityEnginePolicy.executionRefusal(dialect, jdbcUrl)?.let { throw asNodeFailure(it, NodePhase.EXECUTE, node.id) }
+        }
+    }
 
     private suspend fun runOnResolvedDatasource(
         node: ExecutableNode,

@@ -1,5 +1,7 @@
 package co.datapipelines.integration
 
+import ch.qos.logback.classic.Level
+import ch.qos.logback.classic.Logger
 import co.datapipelines.DatapipelinesApplication
 import co.datapipelines.integration.E2eSession.asSession
 import com.fasterxml.jackson.core.JsonParser
@@ -16,6 +18,7 @@ import io.kotest.matchers.collections.shouldNotBeEmpty
 import io.kotest.matchers.ints.shouldBeGreaterThan
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
+import io.kotest.matchers.string.shouldNotContain
 import io.restassured.RestAssured
 import io.restassured.config.HttpClientConfig
 import io.restassured.config.RestAssuredConfig
@@ -28,6 +31,7 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
 import org.junit.jupiter.api.TestMethodOrder
 import org.junit.jupiter.api.extension.ExtendWith
+import org.slf4j.LoggerFactory
 import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.test.system.CapturedOutput
 import org.springframework.boot.test.system.OutputCaptureExtension
@@ -37,6 +41,8 @@ import org.springframework.test.context.DynamicPropertyRegistry
 import org.springframework.test.context.DynamicPropertySource
 import java.sql.DriverManager
 import java.util.UUID
+import java.util.logging.Level as JulLevel
+import java.util.logging.Logger as JulLogger
 
 /**
  * **What a failed execution keeps of the end user's id (#1124 r2, design record U9, D7, D9).**
@@ -1672,6 +1678,131 @@ class DashboardEndUserDiagnosticsE2eTest {
             }
     }
 
+    @Test
+    @Order(11)
+    fun `the root and a composed child can query with the identity while JDBC diagnostics are enabled`(output: CapturedOutput) {
+        val rootMarker = "IDENTITY-JDBC-ROOT-8aa"
+        val childMarker = "IDENTITY-JDBC-CHILD-b8d"
+        val (rootBoard, childBoard) = seedJdbcQueries(rootMarker, childMarker)
+        withJdbcDiagnostics {
+            requireEchoWithoutJdbcDiagnostics(rootBoard, rootMarker, 1, output)
+            requireEchoWithoutJdbcDiagnostics(childBoard, childMarker, 2, output)
+            val beforeFailure = output.length
+            val failed = refresh(PARENT_BOARD, CHILD_MARKER)
+            val family = familyOf(failed.refreshId)
+            awaitTerminal(family)
+            family.forEach(::awaitStartEvent)
+            val failureOutput = output.all.drop(beforeFailure)
+            failed.raw shouldContain "source_failed"
+            eligibleOf(CHILD_MARKER, family) shouldBe family.toSet()
+            failureOutput shouldNotContain CHILD_MARKER
+
+            requireOrdinaryJdbcDiagnostics(output)
+        }
+    }
+
+    private fun requireOrdinaryJdbcDiagnostics(output: CapturedOutput) {
+        val start = output.length
+        val value = "ORDINARY-JDBC-AFTER-797"
+        val response = ordinaryQuery(value)
+        val started = response.lineSequence().first { it.startsWith("data:") }.removePrefix("data:")
+        val executionId = mapper.readTree(started).path("execution_id").asText()
+        awaitTerminal(listOf(executionId))
+        awaitStartEvent(executionId)
+        val lines = output.all.drop(start).lines()
+        val spring = lines.filter { "Setting SQL statement parameter value" in it && value in it }
+        val driver = lines.filter { "FE=> Bind" in it && value in it }
+        val bindJson = """"$END_USER_ID":"$value""""
+
+        response shouldContain "pipeline_completed"
+        spring.any { "parameter value [$value]" in it } shouldBe true
+        driver.any { "<('$value')>" in it } shouldBe true
+        spring.any { "parameter value [{$bindJson}]" in it } shouldBe true
+        spring.any { bindJson in it && """"current_timestamp":""" in it && """"parameters":""" !in it } shouldBe true
+        driver.any { bindJson in it && "<('execution_started')>" in it } shouldBe true
+    }
+
+    private fun seedJdbcQueries(
+        rootMarker: String,
+        childMarker: String,
+    ): Pair<String, String> {
+        DriverManager.getConnection(source.jdbcUrl, source.username, source.password).use { connection ->
+            connection.createStatement().use { it.execute("CREATE TABLE lane_viewers (viewer TEXT PRIMARY KEY)") }
+            connection.prepareStatement("INSERT INTO lane_viewers(viewer) VALUES (?), (?)").use {
+                it.setString(1, rootMarker)
+                it.setString(2, childMarker)
+                it.executeUpdate()
+            }
+        }
+        val root = "dpdiag/pipelines/jdbc_root"
+        val child = "dpdiag/pipelines/jdbc_child"
+        val parent = "dpdiag/pipelines/jdbc_parent"
+        val rootTemplate = "dpdiag/templates/jdbc_root.sql"
+        val childTemplate = "dpdiag/templates/jdbc_child.sql"
+        createTemplate(rootTemplate, "SELECT viewer AS who, 'any' AS region FROM lane_viewers WHERE viewer = :end_user_id")
+        createTemplate(childTemplate, "SELECT viewer AS who, 'any' AS region FROM lane_viewers WHERE viewer = :viewer")
+        createPipeline(root, Shape.Query(rootTemplate, END_USER))
+        createPipeline(child, Shape.Query(childTemplate, mapOf("viewer" to END_USER.getValue(END_USER_ID))))
+        listOf(root, child).forEach(::releasePipelineBySql)
+        createPipeline(parent, Shape.Parent(child, mapOf("viewer" to "\${end_user_id}"), END_USER))
+        releasePipelineBySql(parent)
+
+        val rootBoard = "e0e20000-0000-0000-0000-000000000006"
+        val childBoard = "e0e20000-0000-0000-0000-000000000007"
+        seedBoard(rootBoard, root)
+        seedBoard(childBoard, parent)
+        return rootBoard to childBoard
+    }
+
+    private fun requireEchoWithoutJdbcDiagnostics(
+        board: String,
+        marker: String,
+        receivers: Int,
+        output: CapturedOutput,
+    ) {
+        val start = output.length
+        val run = refresh(board, marker)
+        val family = familyOf(run.refreshId)
+        awaitTerminal(family)
+        family.forEach(::awaitStartEvent)
+        val captured = output.all.drop(start)
+
+        run.raw shouldContain "refresh_completed"
+        run.whoCells() shouldBe listOf(marker)
+        family.size shouldBe receivers
+        family.forEach { execution ->
+            val key = if (parentOf(execution) == null) END_USER_ID else "viewer"
+            parametersOf(execution)[key] shouldBe marker
+            startedParametersOf(execution).path(key).textValue() shouldBe marker
+        }
+        captured shouldNotContain marker
+    }
+
+    private fun ordinaryQuery(value: String): String =
+        admin()
+            .contentType(ContentType.JSON)
+            .accept("text/event-stream")
+            .body(mapper.writeValueAsString(mapOf("parameters" to mapOf(END_USER_ID to value))))
+            .post("/api/v1/pipelines/${idOf(ECHO)}/execute")
+            .asString()
+
+    private fun withJdbcDiagnostics(block: () -> Unit) {
+        val pgName = "org.postgresql.core.v3.QueryExecutorImpl"
+        val names = listOf(pgName, "org.springframework.jdbc.core.StatementCreatorUtils", "com.zaxxer.hikari.pool.ProxyConnection")
+        val loggers = names.map { LoggerFactory.getLogger(it) as Logger }
+        val levels = loggers.associateWith { it.level }
+        val jul = JulLogger.getLogger(pgName)
+        val julLevel = jul.level
+        try {
+            jul.level = JulLevel.FINEST
+            loggers.forEach { it.level = Level.TRACE }
+            block()
+        } finally {
+            levels.forEach { (logger, level) -> logger.level = level }
+            jul.level = julLevel
+        }
+    }
+
     private fun refresh(
         board: String,
         endUser: String,
@@ -2134,6 +2265,7 @@ class DashboardEndUserDiagnosticsE2eTest {
         @JvmStatic
         fun properties(registry: DynamicPropertyRegistry) {
             registry.add("management.server.port") { "0" }
+            registry.add("logging.threshold.console") { "TRACE" }
             registry.add("spring.datasource.url") { SharedE2e.postgres.jdbcUrl }
             registry.add("spring.datasource.username") { SharedE2e.postgres.username }
             registry.add("spring.datasource.password") { SharedE2e.postgres.password }

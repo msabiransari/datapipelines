@@ -1,5 +1,6 @@
 package co.datapipelines.executor
 
+import co.datapipelines.datasources.IdentityStatementScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
@@ -202,6 +203,7 @@ class InMemoryCancellationRegistry : CancellationRegistry {
     private data class RegisteredStatement(
         val nodeId: String,
         val statement: Statement,
+        val protected: Boolean,
     )
 
     /** The handle for one execution; also the registry's per-execution state. */
@@ -236,13 +238,13 @@ class InMemoryCancellationRegistry : CancellationRegistry {
 
         /** §8.3.2 step 1 without step 2 — see [CancellationHandle.cancelStatements]. */
         override fun cancelStatements() {
-            statements.values.forEach { cancelQuietly(it.statement) }
+            statements.values.forEach { cancelRegistered(it) }
             scheduleReissue()
         }
 
         override fun cancelStatements(nodeId: String): Int {
             val mine = statements.values.filter { it.nodeId == nodeId }
-            mine.forEach { cancelQuietly(it.statement) }
+            mine.forEach { cancelRegistered(it) }
             // The same re-issue watcher the execution-wide path uses (086 A1): one `cancel()` is a
             // hope, because a thread descheduled inside the driver's own parse-and-plan prologue
             // holds a statement that is executing from our side and cancellable from nobody's.
@@ -260,7 +262,7 @@ class InMemoryCancellationRegistry : CancellationRegistry {
         ): T {
             reason.get()?.let { throw ExecutionAbortedException(it) }
             val id = registrationIds.incrementAndGet()
-            statements[id] = RegisteredStatement(nodeId, stmt)
+            statements[id] = RegisteredStatement(nodeId, stmt, IdentityStatementScope.strict)
             // A cancel() that swept the map between the check above and the put would leave this
             // statement unregistered and uninterruptible; re-reading the reason closes that race.
             reason.get()?.let {
@@ -392,7 +394,7 @@ class InMemoryCancellationRegistry : CancellationRegistry {
                 repeat(REISSUE_ATTEMPTS) {
                     Thread.sleep(REISSUE_INTERVAL_MS)
                     if (statements.isEmpty()) return
-                    statements.values.forEach { cancelQuietly(it.statement) }
+                    statements.values.forEach { cancelRegistered(it) }
                 }
                 LOG.debug("Cancel re-issue gave up for execution {}; queryTimeout is the backstop", executionId)
             } catch (e: InterruptedException) {
@@ -419,6 +421,9 @@ class InMemoryCancellationRegistry : CancellationRegistry {
             job.get()?.cancel(ExecutionAbortedException(reason))
             return true
         }
+
+        private fun cancelRegistered(registered: RegisteredStatement) =
+            IdentityStatementScope.aroundJdbc(registered.protected) { cancelQuietly(registered.statement) }
 
         private fun cancelQuietly(stmt: Statement) {
             try {

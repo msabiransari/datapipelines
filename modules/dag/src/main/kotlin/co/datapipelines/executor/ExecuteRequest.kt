@@ -1,5 +1,6 @@
 package co.datapipelines.executor
 
+import co.datapipelines.datasources.IdentityBind
 import co.datapipelines.pipeline.Pipeline
 import co.datapipelines.typesystem.TypeMappingWarning
 import co.datapipelines.typesystem.body.StructuredBody
@@ -193,6 +194,8 @@ data class ExecuteRequest(
      * not captured — the default). Root only: a PIPELINE node's child request does not inherit it.
      */
     val valueCapture: NodeValueCapture? = null,
+    /** Relay identity actually supplied to this execution's inputs, including a resolved child input under another name. */
+    val endUserIdentity: IdentityBind? = null,
 ) {
     /**
      * #1038: whether this execution reports a failure as a bounded code and metadata only ([BoundedFailure]):

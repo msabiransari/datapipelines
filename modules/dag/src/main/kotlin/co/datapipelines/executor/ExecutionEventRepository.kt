@@ -1,6 +1,8 @@
 package co.datapipelines.executor
 
+import co.datapipelines.datasources.IdentityStatementScope
 import co.datapipelines.events.SseEventType
+import com.fasterxml.jackson.annotation.JsonIgnore
 import org.springframework.dao.DuplicateKeyException
 import org.springframework.jdbc.core.ConnectionCallback
 import org.springframework.jdbc.core.RowMapper
@@ -25,6 +27,8 @@ data class ExecutionEventRecord(
     val eventType: String,
     val timestamp: Instant,
     val payloadJson: String,
+    /** Write-side metadata carried with the row through batching and retry. */
+    @get:JsonIgnore val protectIdentity: Boolean = false,
 )
 
 /**
@@ -57,19 +61,21 @@ class ExecutionEventRepository(
      * emitter lost count, and silently dropping the row would hide it while corrupting replay.
      */
     fun append(record: ExecutionEventRecord) {
-        jdbc.update(
-            """
-            INSERT INTO execution_events (execution_id, event_id, event_type, timestamp, payload_json)
-            VALUES (:executionId, :eventId, :eventType, :timestamp, CAST(:payloadJson AS jsonb))
-            """.trimIndent(),
-            mapOf(
-                "executionId" to record.executionId,
-                "eventId" to record.eventId,
-                "eventType" to record.eventType,
-                "timestamp" to Timestamp.from(record.timestamp),
-                "payloadJson" to record.payloadJson,
-            ),
-        )
+        IdentityStatementScope.aroundJdbc(record.protectIdentity) {
+            jdbc.update(
+                """
+                INSERT INTO execution_events (execution_id, event_id, event_type, timestamp, payload_json)
+                VALUES (:executionId, :eventId, :eventType, :timestamp, CAST(:payloadJson AS jsonb))
+                """.trimIndent(),
+                mapOf(
+                    "executionId" to record.executionId,
+                    "eventId" to record.eventId,
+                    "eventType" to record.eventType,
+                    "timestamp" to Timestamp.from(record.timestamp),
+                    "payloadJson" to record.payloadJson,
+                ),
+            )
+        }
     }
 
     /**
@@ -97,6 +103,10 @@ class ExecutionEventRepository(
      */
     fun appendAll(records: List<ExecutionEventRecord>) {
         if (records.isEmpty()) return
+        IdentityStatementScope.aroundJdbc(records.any { it.protectIdentity }) { appendBatch(records) }
+    }
+
+    private fun appendBatch(records: List<ExecutionEventRecord>) {
         jdbc.jdbcTemplate.execute(
             ConnectionCallback { connection ->
                 val owned = connection.autoCommit
@@ -158,7 +168,8 @@ class ExecutionEventRepository(
         type: SseEventType,
         timestamp: Instant,
         payloadJson: String,
-    ) = append(ExecutionEventRecord(executionId, eventId, type.wire, timestamp, payloadJson))
+        protectIdentity: Boolean = false,
+    ) = append(ExecutionEventRecord(executionId, eventId, type.wire, timestamp, payloadJson, protectIdentity))
 
     /**
      * Every event for one execution, in sequence order — the replay query of

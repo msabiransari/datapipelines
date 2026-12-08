@@ -1,5 +1,6 @@
 package co.datapipelines.executor
 
+import co.datapipelines.datasources.IdentityStatementScope
 import co.datapipelines.events.SseEventType
 import co.datapipelines.pipeline.PipelineErrorCodes
 import co.datapipelines.typesystem.ColumnSchema
@@ -139,6 +140,47 @@ class ExecutionRepositoriesIntegrationTest {
         executions.create(second)
         executions.complete(second.executionId, ExecutionStatus.ABORTED, Instant.now(), 5, NODE_STATS_JSON)
         executions.findById(WORKSPACE_ID, second.executionId).shouldNotBeNull().parametersJson shouldBe PARAMETERS_JSON
+    }
+
+    @Test
+    fun `identity history insert provisional update and terminal update each protect their actual JDBC bind`() {
+        val marker = "IDENTITY-HISTORY-ROW-aa2"
+        val observed = mutableListOf<Boolean>()
+        val source =
+            CountingDataSource(dataSource()) { value ->
+                if (value is String &&
+                    marker in value
+                ) {
+                    observed += IdentityStatementScope.strict
+                }
+            }
+        val repository = ExecutionRepository(NamedParameterJdbcTemplate(source))
+        val record = running().copy(parametersJson = """{"viewer":"$marker"}""")
+
+        repository.create(record, protectIdentity = true)
+        repository.findById(WORKSPACE_ID, record.executionId)?.parametersJson shouldBe """{"viewer": "$marker"}"""
+        observed.toList() shouldBe listOf(true)
+
+        val provisional = """{"viewer":"$marker","step":"provisional"}"""
+        repository.completeProvisionally(record.executionId, NODE_STATS_JSON, provisional, protectIdentity = true) shouldBe true
+        repository.findById(WORKSPACE_ID, record.executionId)?.parametersJson shouldContain "\"step\": \"provisional\""
+        observed.toList() shouldBe listOf(true, true)
+
+        val terminal = """{"viewer":"$marker","step":"terminal"}"""
+        repository.complete(
+            record.executionId,
+            ExecutionStatus.SUCCESS,
+            Instant.now(),
+            5,
+            NODE_STATS_JSON,
+            contextJson = terminal,
+            protectIdentity = true,
+        ) shouldBe true
+        repository.findById(WORKSPACE_ID, record.executionId)?.parametersJson shouldContain "\"step\": \"terminal\""
+        observed.toList() shouldBe listOf(true, true, true)
+
+        repository.create(record.copy(executionId = UUID.randomUUID()))
+        observed.toList() shouldBe listOf(true, true, true, false)
     }
 
     @Test
@@ -614,6 +656,29 @@ class ExecutionRepositoriesIntegrationTest {
     }
 
     @Test
+    fun `direct batch and duplicate comparison bind the authorized event under protection`() {
+        val execution = running().also(executions::create)
+        val marker = "IDENTITY-HISTORY-EVENT-cc6"
+        val json = """{"parameters":{"viewer":"$marker"}}"""
+        val scopes = mutableListOf<Boolean>()
+        val source = CountingDataSource(dataSource()) { value -> if (value == json) scopes += IdentityStatementScope.strict }
+        val repository = ExecutionEventRepository(NamedParameterJdbcTemplate(source))
+        val row = ExecutionEventRecord(execution.executionId, 1, "execution_started", Instant.EPOCH, json, protectIdentity = true)
+
+        repository.append(row)
+        scopes.toList() shouldBe listOf(true)
+        repository.findByExecution(execution.executionId).single().payloadJson shouldBe """{"parameters": {"viewer": "$marker"}}"""
+
+        val batch = listOf(row.copy(eventId = 2, eventType = "node_started", payloadJson = "{}", protectIdentity = false), row)
+        repository.appendAll(batch)
+        // The first bind is the INSERT attempt, the second is storedAs comparing the duplicate's JSON.
+        scopes.toList() shouldBe listOf(true, true, true)
+        repository.findByExecution(execution.executionId).map { it.eventId } shouldBe listOf(1, 2)
+        repository.append(row.copy(eventId = 3, protectIdentity = false))
+        scopes.toList() shouldBe listOf(true, true, true, false)
+    }
+
+    @Test
     fun `appendAll still refuses a DIFFERENT row with a taken sequence number - the pin above holds for batches`() {
         // Dedup is decided by identical CONTENT: a re-sent row is a no-op, a second event claiming
         // the same (execution_id, event_id) is the emitter losing count and is refused exactly as
@@ -653,6 +718,7 @@ class ExecutionRepositoriesIntegrationTest {
      */
     private class CountingDataSource(
         private val target: javax.sql.DataSource,
+        private val observeBind: (Any?) -> Unit = {},
     ) : org.springframework.jdbc.datasource.DelegatingDataSource(target) {
         var executeBatches = 0
         var singleExecutes = 0
@@ -673,6 +739,7 @@ class ExecutionRepositoriesIntegrationTest {
                 when (method.name) {
                     "executeBatch", "executeLargeBatch" -> executeBatches++
                     "execute", "executeUpdate", "executeLargeUpdate" -> singleExecutes++
+                    "setString", "setObject" -> observeBind(args?.getOrNull(1))
                 }
                 method.invoke(ps, *(args ?: emptyArray()))
             } as java.sql.PreparedStatement

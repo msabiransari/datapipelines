@@ -44,6 +44,7 @@ import java.util.concurrent.TimeUnit
  * the single terminal update, monotonic per-execution event ids, correlation stamping into the
  * durable payload, and the never-throw failure policy.
  */
+@Suppress("LargeClass") // The ordering and protected-write cases share the same delayed-insert fixture.
 class WebEventEmitterTest {
     private val executionRepository = mockk<ExecutionRepository>()
     private val eventRepository = mockk<ExecutionEventRepository>()
@@ -193,17 +194,41 @@ class WebEventEmitterTest {
      * return without the row; the write is counted once as unconfirmed.
      */
     @Test
-    fun `T1 - a terminal UPDATE behind an unconfirmed RUNNING insert lands after it - the row ends SUCCESS`() {
-        LateInsert().use { late ->
+    fun `T1 - a protected terminal update follows its late RUNNING insert and its direct start record keeps the parameter`() {
+        val marker = "IDENTITY-LATE-INSERT-f3b"
+        val contextJson = """{"viewer":"$marker"}"""
+        LateInsert(identity = marker).use { late ->
             late.emitStartedAndCompleted()
             late.rows[executionId] shouldBe null
             late.failures() shouldBe 1.0
-
             late.releaseInsert()
             late.awaitStatus(ExecutionStatus.SUCCESS)
             late.drain()
+
+            verify(exactly = 1) { executionRepository.create(match { it.parametersJson == contextJson }, protectIdentity = true) }
             verify(exactly = 1) {
-                executionRepository.complete(executionId, ExecutionStatus.SUCCESS, any(), any(), any(), any(), any(), any(), any(), any())
+                executionRepository.complete(
+                    executionId,
+                    ExecutionStatus.SUCCESS,
+                    any(),
+                    any(),
+                    any(),
+                    contextJson = contextJson,
+                    protectIdentity = true,
+                )
+            }
+            verify(exactly = 1) {
+                eventRepository.append(
+                    executionId,
+                    1,
+                    SseEventType.EXECUTION_STARTED,
+                    NOW,
+                    match { it.contains(""""parameters":$contextJson""") },
+                    protectIdentity = true,
+                )
+            }
+            verify(exactly = 1) {
+                eventRepository.append(executionId, 2, SseEventType.PIPELINE_COMPLETED, any(), any(), protectIdentity = false)
             }
         }
     }
@@ -390,8 +415,10 @@ class WebEventEmitterTest {
         insertFails: Boolean = false,
         completeThrows: Boolean = false,
         completeMatchesNoRow: Boolean = false,
+        identity: String? = null,
     ) : AutoCloseable {
         val rows = ConcurrentHashMap<UUID, ExecutionStatus>()
+        private val inputs = identity?.let { mapOf("viewer" to it) }.orEmpty()
         private val insertGate = CountDownLatch(1)
         private val poolThreads = java.util.concurrent.CopyOnWriteArraySet<Thread>()
         private val pool =
@@ -416,7 +443,17 @@ class WebEventEmitterTest {
         private val meters = SimpleMeterRegistry()
         private val emitter =
             WebEventEmitter(
-                context = ExecutionContext(pipelineId, 3, userId, correlationId, ExecutionTrigger.REST, "{}", workspaceId),
+                context =
+                    ExecutionContext(
+                        pipelineId,
+                        3,
+                        userId,
+                        correlationId,
+                        ExecutionTrigger.REST,
+                        SseJson.mapper.writeValueAsString(inputs),
+                        workspaceId,
+                        protectIdentity = identity != null,
+                    ),
                 stream = null,
                 streams = registry,
                 eventLog = eventLog,
@@ -428,24 +465,38 @@ class WebEventEmitterTest {
             )
 
         init {
-            every { executionRepository.create(any()) } answers {
+            every { executionRepository.create(any(), protectIdentity = identity != null) } answers {
                 insertGate.await(TEN_SECONDS, TimeUnit.SECONDS)
                 if (insertFails) throw java.sql.SQLException("late insert failed", "08006")
                 rows[firstArg<ExecutionRecord>().executionId] = ExecutionStatus.RUNNING
                 firstArg()
             }
-            every { executionRepository.complete(any(), any(), any(), any(), any(), any(), any(), any(), any(), any()) } answers {
+            every {
+                executionRepository.complete(
+                    any(),
+                    any(),
+                    any(),
+                    any(),
+                    any(),
+                    any(),
+                    any(),
+                    any(),
+                    any(),
+                    any(),
+                    protectIdentity = identity != null,
+                )
+            } answers {
                 if (completeThrows) throw java.sql.SQLException("deferred update failed", "08006")
                 !completeMatchesNoRow && rows.computeIfPresent(firstArg()) { _, _ -> secondArg<ExecutionStatus>() } != null
             }
-            every { eventRepository.append(any<UUID>(), any(), any(), any(), any()) } just runs
+            every { eventRepository.append(any<UUID>(), any(), any(), any(), any(), protectIdentity = any()) } just runs
             every { eventLog.append(any(), any()) } just runs
         }
 
         fun emitStartedAndCompleted() =
             runBlocking {
-                emitter.emit(ExecutionStarted(executionId, pipelineId, 3, emptyMap(), startedAt = NOW))
-                emitter.emit(PipelineCompleted(executionId, pipelineId, 3, NOW, NOW.plusMillis(900), 900, emptyList()))
+                emitter.emit(ExecutionStarted(executionId, pipelineId, 3, inputs, startedAt = NOW))
+                emitter.emit(PipelineCompleted(executionId, pipelineId, 3, NOW, NOW.plusMillis(900), 900, emptyList(), inputs))
             }
 
         fun emitStarted() = runBlocking { emitter.emit(ExecutionStarted(executionId, pipelineId, 3, emptyMap(), startedAt = NOW)) }

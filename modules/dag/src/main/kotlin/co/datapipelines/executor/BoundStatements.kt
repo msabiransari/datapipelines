@@ -13,7 +13,7 @@ import java.sql.Statement
  * would refuse.
  *
  * Its own object for the reason [SourceStreaming] and [CalculatorNodeRuns] are: the runner is
- * at detekt's size ceiling, and these five functions are self-contained JDBC shape adapters
+ * at detekt's size ceiling, and these functions are self-contained JDBC shape adapters
  * with no dependency on the runner's state.
  */
 internal object BoundStatements {
@@ -31,12 +31,26 @@ internal object BoundStatements {
         resultSetConcurrency: Int = ResultSet.CONCUR_READ_ONLY,
     ): Statement =
         if (bound.hasBindParameters) {
-            connection
-                .prepareStatement(bound.sql, resultSetType, resultSetConcurrency)
-                .also { SqlBindTranslator.bind(it, bound.bindValues) }
+            bindPrepared(connection.prepareStatement(bound.sql, resultSetType, resultSetConcurrency), bound)
         } else {
             connection.createStatement(resultSetType, resultSetConcurrency)
         }
+
+    /** Transfers a prepared statement to the caller only after setup succeeds. */
+    fun bindPrepared(
+        statement: PreparedStatement,
+        bound: SqlBindTranslator.BoundSql,
+    ): PreparedStatement {
+        try {
+            SqlBindTranslator.bind(statement, bound.bindValues)
+        } catch (
+            @Suppress("TooGenericExceptionCaught") failure: Exception,
+        ) {
+            runCatching { statement.close() }.onFailure { failure.addSuppressed(it) }
+            throw failure
+        }
+        return statement
+    }
 
     /** `executeQuery` in the shape [bound] needs — a prepared statement already carries its SQL. */
     fun query(
