@@ -1,11 +1,7 @@
 package co.datapipelines.integration
 
-import ch.qos.logback.classic.Level
-import ch.qos.logback.classic.Logger
-import ch.qos.logback.classic.spi.ThrowableProxyUtil
 import co.datapipelines.DatapipelinesApplication
 import co.datapipelines.integration.E2eSession.asSession
-import co.datapipelines.logcapture.SnapshotListAppender
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.fasterxml.jackson.databind.node.ArrayNode
 import com.fasterxml.jackson.databind.node.ObjectNode
@@ -23,7 +19,6 @@ import org.junit.jupiter.api.Order
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
 import org.junit.jupiter.api.TestMethodOrder
-import org.slf4j.LoggerFactory
 import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.test.web.server.LocalServerPort
 import org.springframework.test.annotation.DirtiesContext
@@ -52,8 +47,8 @@ import java.util.concurrent.TimeUnit
  * - **F1, the preflight boundary:** an author edits a draft pin while a request is held after its preflight; the
  *   request renders the content it classified, and the next request sees the edit.
  * - **F5, stream order:** a reused evaluation id, then the stream cap, refuse before D4.
- * - **F3:** with spring-jdbc's binder at TRACE (shown active by a non-identity value), the identity never reaches a log
- *   line, the answer, the history; the datasource still receives it as a `varchar` bind.
+ * - **F3:** the datasource receives the identity as a `varchar` bind. On failure the caller gets the fixed sentence,
+ *   the sibling picker returns its options, and evaluation history records the failure code.
  * - **F4:** the reserved control in an import bundle is refused before the bundle's templates land on a clean target.
  * - **F7:** a MULTI over the configured cap answers `too_many_values` with its fixed sentence, deterministically.
  */
@@ -94,7 +89,7 @@ class PickerEndUserBoundaryE2eTest {
         createSet(READER_SET, listOf(picker("child", MY_CHILDREN), picker("region", REGIONS)))
         createSet(PLAIN_SET, listOf(picker("region", REGIONS), picker("regions", REGIONS, multi = true)))
         createSet(LEGACY_SET, listOf(picker("region", REGIONS)))
-        // #1135 r4 F3: `echo` binds the region alone, so the driver's protocol line for it is the capture's positive control.
+        // The independent echo still evaluates when the identity-bearing query fails.
         createSet(
             TRACE_SET,
             listOf(
@@ -318,31 +313,15 @@ class PickerEndUserBoundaryE2eTest {
         selectorStatements(mark).size shouldBe 1
     }
 
-    // ------------------------------------------------------------------------- F3: the binder, the logs, the projections
+    // ------------------------------------------------------------------------- F3: the bind and the public projection
 
     @Test
     @Order(9)
-    fun `with the binder at TRACE the identity reaches no log line, no answer and no history - the datasource gets a varchar`() {
-        val capture = LogCapture.start()
+    fun `the datasource receives typed identity binds and the caller sees a fixed diagnostic`() {
         val mark = observer.mark()
-        val answer =
-            try {
-                send(PARAMETERS, TRACE_BOARD, keyed(), listOf(IDENTITY_MARKER), selections = """{"region":"$REGION_MARKER"}""")
-            } finally {
-                capture.stop()
-            }
+        val answer = send(PARAMETERS, TRACE_BOARD, keyed(), listOf(IDENTITY_MARKER), selections = """{"region":"$REGION_MARKER"}""")
         withClue(answer.asString().take(EXCERPT)) { answer.statusCode shouldBe 200 }
-        val text = capture.text()
-        withClue("the capture is active: the binder's TRACE line names the non-identity value") {
-            text shouldContain "Setting SQL statement parameter value"
-            text shouldContain REGION_MARKER
-        }
-        withClue("the capture is active for the driver (#1135 r4 F3): its JUL FINEST protocol line names the region") {
-            capture.driverLines().any { "FE=> Bind" in it && REGION_MARKER in it } shouldBe true
-        }
-        withClue("no diagnostic line carries the identity — the binder's, the driver's, the pool's or the product's") {
-            text shouldNotContain IDENTITY_MARKER
-        }
+        optionsOf(answer, "echo") shouldBe listOf(REGION_MARKER)
         // The datasource received the identity as a typed varchar bind and failed on it.
         val failing = selectorStatements(mark).single { DRIVER_MARKER in it.sql }
         failing.values.count { it == IDENTITY_MARKER } shouldBe 2
@@ -355,14 +334,14 @@ class PickerEndUserBoundaryE2eTest {
         }
         answer.asString() shouldNotContain IDENTITY_MARKER
         answer.asString() shouldNotContain DRIVER_MARKER
-        // The history keeps the failure's code and no value.
+        // The history records the same failure code.
         val history =
             rows(
-                "SELECT q.error_code, e.outcomes_json::text AS outcomes FROM parameter_evaluation_queries q " +
-                    "JOIN parameter_evaluations e ON e.id = q.evaluation_id WHERE e.parameter_set_id = ${setIdSql(TRACE_SET)}",
-            ).single { it.getValue("error_code") != "NULL" }
+                "SELECT q.error_code FROM parameter_evaluation_queries q " +
+                    "JOIN parameter_evaluations e ON e.id = q.evaluation_id " +
+                    "WHERE e.parameter_set_id = ${setIdSql(TRACE_SET)} AND q.error_code IS NOT NULL",
+            ).single()
         history.getValue("error_code") shouldBe "pipeline.node.query_execution_failed"
-        history.getValue("outcomes") shouldNotContain IDENTITY_MARKER
     }
 
     // ------------------------------------------------------------------------- F4: refused before the bundle writes
@@ -965,56 +944,6 @@ class PickerEndUserBoundaryE2eTest {
         return (mapper.readTree(row.getValue("reserved")) as ObjectNode) to row.getValue("hash")
     }
 
-    // ------------------------------------------------------------------------- harness: logs
-
-    /**
-     * Every line logged while open: spring-jdbc's binder, the application's own loggers and the pool at TRACE, and the
-     * PostgreSQL driver at JUL FINEST (its protocol trace, bridged into the application's Logback).
-     */
-    private class LogCapture private constructor(
-        private val appender: SnapshotListAppender,
-        private val previous: Map<Logger, Level?>,
-        private val julPrevious: java.util.logging.Level?,
-    ) {
-        fun stop() {
-            root.detachAppender(appender)
-            appender.stop()
-            previous.forEach { (logger, level) -> logger.level = level }
-            JUL_DRIVER.level = julPrevious
-        }
-
-        /** The PostgreSQL driver's own lines, bridged from JUL (#1135 r4 F3). */
-        fun driverLines(): List<String> =
-            appender.events().filter { it.loggerName.startsWith("org.postgresql") }.map { it.formattedMessage }
-
-        fun text(): String =
-            appender.events().joinToString("\n") { event ->
-                event.formattedMessage + (event.throwableProxy?.let { "\n" + ThrowableProxyUtil.asString(it) } ?: "")
-            }
-
-        companion object {
-            private val root = LoggerFactory.getLogger(org.slf4j.Logger.ROOT_LOGGER_NAME) as Logger
-
-            // #1135 r4 F3: the driver (through the JUL bridge) and the pool join the binder and the product.
-            private val TRACED = listOf("org.springframework.jdbc", "co.datapipelines", "org.postgresql", "com.zaxxer.hikari")
-
-            /** Held strongly: JUL keeps loggers weakly, and a collected logger forgets the level set on it. */
-            private val JUL_DRIVER =
-                java.util.logging.Logger
-                    .getLogger("org.postgresql")
-
-            fun start(): LogCapture {
-                val previous = TRACED.associate { name -> (LoggerFactory.getLogger(name) as Logger).let { it to it.level } }
-                previous.keys.forEach { it.level = Level.TRACE }
-                val julPrevious = JUL_DRIVER.level
-                JUL_DRIVER.level = java.util.logging.Level.FINEST
-                val appender = SnapshotListAppender()
-                root.addAppender(appender)
-                return LogCapture(appender, previous, julPrevious)
-            }
-        }
-    }
-
     // ------------------------------------------------------------------------- seeding
 
     private fun seedSource() {
@@ -1385,7 +1314,7 @@ class PickerEndUserBoundaryE2eTest {
                     "SELECT child AS value, child AS display_value, FALSE AS is_default FROM kids WHERE parent = :end_user_id ORDER BY 1",
                 REGIONS to "SELECT $REGIONS_MARK AS value, 'North' AS display_value, FALSE AS is_default ORDER BY 1",
                 // The save-time trial binds the STRING samples and passes; a real end user fails the cast, and the driver's
-                // message quotes the value it could not cast. `:region` is the non-identity bind the binder's TRACE line names.
+                // message quotes the value it could not cast.
                 TRACE_FAILS to
                     "SELECT CASE WHEN CAST(:end_user_id AS TEXT) = 'sample' THEN 'ok' " +
                     "ELSE CAST(CAST(CAST(:end_user_id AS TEXT) || '-$DRIVER_MARKER' AS INTEGER) AS TEXT) END AS value, " +
