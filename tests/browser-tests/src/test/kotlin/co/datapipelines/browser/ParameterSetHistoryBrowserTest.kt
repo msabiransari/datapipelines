@@ -182,10 +182,11 @@ class ParameterSetHistoryBrowserTest : ParameterSetBrowserSuite() {
             "SELECT 'x' AS value, 'x' AS display_value, TRUE AS is_default " +
                 "FROM pg_sleep(CASE WHEN CAST(:kind AS TEXT) = 'slow' THEN 20 ELSE 0 END) ORDER BY 1",
         )
-        // Renders only when the parent is not 'bad' — at evaluate the bad choice is a template render failure (REFUSED).
+        // The bad choice fails during rendering. The assignment emits no SQL, so preflight can classify the picker.
         createTemplate(
             "$root/parameters/picky.sql",
-            "<#if (kind!'') == 'bad'>\${undefined_name}</#if>SELECT 'y' AS value, 'y' AS display_value, TRUE AS is_default ORDER BY 1",
+            "<#if (kind!'') == 'bad'><#assign missing = undefined_name></#if>" +
+                "SELECT 'y' AS value, 'y' AS display_value, TRUE AS is_default ORDER BY 1",
         )
         val parameters =
             "[${constants("kind", listOf("fast", "slow", "bad"))},${select("wait", "$root/parameters/wait.sql", datasource)}," +
