@@ -159,6 +159,14 @@ class WebEventEmitterTest {
             )
 
             eventIds shouldBe listOf(1, 2, 3, 4)
+            // The ordinary control (#1124 U9): an emitter whose context carries no identity writes
+            // every durable row outside the identity scope — start, mid-run and terminal alike.
+            verify(exactly = 1) {
+                eventRepository.append(executionId, 2, SseEventType.NODE_STARTED, any(), any(), protectIdentity = false)
+            }
+            verify(exactly = 1) {
+                eventRepository.append(executionId, 3, SseEventType.PIPELINE_COMPLETED, any(), any(), protectIdentity = false)
+            }
             verify(exactly = 1) {
                 executionRepository.complete(executionId, ExecutionStatus.SUCCESS, any(), 900, any(), null, null, any(), any())
             }
@@ -227,8 +235,10 @@ class WebEventEmitterTest {
                     protectIdentity = true,
                 )
             }
+            // The protected root's terminal row carries the identity scope like its start row
+            // (#1124 U9) — the non-start durable write is protected too, not only the insert.
             verify(exactly = 1) {
-                eventRepository.append(executionId, 2, SseEventType.PIPELINE_COMPLETED, any(), any(), protectIdentity = false)
+                eventRepository.append(executionId, 2, SseEventType.PIPELINE_COMPLETED, any(), any(), protectIdentity = true)
             }
         }
     }

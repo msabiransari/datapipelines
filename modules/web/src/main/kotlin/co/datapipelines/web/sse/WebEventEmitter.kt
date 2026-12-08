@@ -308,7 +308,10 @@ class WebEventEmitter(
                 name,
                 event.timestamp,
                 payload,
-                protectIdentity = context.protectIdentity && event is ExecutionStarted,
+                // Every event's durable row carries the root's identity scope, not only
+                // execution_started's: the terminal rows and the settled children's history hold
+                // the same resolved parameters (#1124, U9). The start row is no longer special.
+                protectIdentity = context.protectIdentity,
             ),
         )
 
@@ -732,7 +735,16 @@ class WebEventEmitter(
             runCatching {
                 val (name, type, payload) = settledChildEvent(root, child)
                 val eventId = eventRepository.lastEventId(child.executionId) + 1
-                eventRepository.append(child.executionId, eventId, type, child.completedAt, SseJson.mapper.writeValueAsString(payload))
+                // The settled child's history row carries the ROOT's identity scope: the same
+                // settlement decided the child's stats, which hold the parameters.
+                eventRepository.append(
+                    child.executionId,
+                    eventId,
+                    type,
+                    child.completedAt,
+                    SseJson.mapper.writeValueAsString(payload),
+                    protectIdentity = context.protectIdentity,
+                )
                 eventLog.append(child.executionId, LoggedSseEvent(eventId, name, payload))
             }.onFailure {
                 log.warn(

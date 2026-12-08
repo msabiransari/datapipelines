@@ -53,7 +53,7 @@ class WebEventEmitterSettlementTest {
     private val correlationId = UUID.randomUUID()
     private val workspaceId = UUID.randomUUID()
 
-    private fun emitter(): WebEventEmitter =
+    private fun emitter(protectIdentity: Boolean = false): WebEventEmitter =
         WebEventEmitter(
             context =
                 ExecutionContext(
@@ -64,6 +64,7 @@ class WebEventEmitterSettlementTest {
                     triggeredVia = ExecutionTrigger.REST,
                     parametersJson = """{"start_date":"2026-01-01"}""",
                     workspaceId = workspaceId,
+                    protectIdentity = protectIdentity,
                 ),
             stream = null,
             streams = registry,
@@ -140,14 +141,31 @@ class WebEventEmitterSettlementTest {
             errorJson = if (status == ExecutionStatus.SUCCESS) null else """{"code":"pipeline.execution.local_write_commit_failed"}""",
         )
 
-    private fun rootTerminal(event: co.datapipelines.events.ExecutionEvent) =
-        runTest {
-            // The caller stubbed persistence (and the settlement's result) first: stubbing here would override it.
-            every { executionRepository.complete(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any()) } returns true
-            val emitter = emitter()
-            emitter.emit(ExecutionStarted(executionId, pipelineId, 3, emptyMap(), startedAt = NOW))
-            emitter.emit(event)
-        }
+    private fun rootTerminal(
+        event: co.datapipelines.events.ExecutionEvent,
+        protect: Boolean = false,
+    ) = runTest {
+        // The caller stubbed persistence (and the settlement's result) first: stubbing here would override it.
+        every {
+            executionRepository.complete(
+                any(),
+                any(),
+                any(),
+                any(),
+                any(),
+                any(),
+                any(),
+                any(),
+                any(),
+                any(),
+                any(),
+                protectIdentity = protect,
+            )
+        } returns true
+        val emitter = emitter(protectIdentity = protect)
+        emitter.emit(ExecutionStarted(executionId, pipelineId, 3, emptyMap(), startedAt = NOW))
+        emitter.emit(event)
+    }
 
     private fun rootOutcomes() =
         listOf(
@@ -223,6 +241,58 @@ class WebEventEmitterSettlementTest {
                 logged.single().payload["correlation_id"] shouldBe childCorrelation
                 (logged.single().payload["node_stats"] as List<*>).size shouldBe 1
             }
+        }
+    }
+
+    /**
+     * (#1124 U9) A protected root settles its family: the child's history row — its stats carry the
+     * synthetic value the family's parameters held — is written INSIDE the identity scope, with the
+     * child's next event id and the outcome the root decided, exactly as the ordinary settlement.
+     */
+    @Test
+    fun `a protected root settles its child inside the identity scope with the child's stats`() {
+        val appended = mutableListOf<Pair<Int, String>>()
+        val stats = """[{"node_id":"w","status":"SUCCESS","viewer":"IDENTITY-SETTLE-4d9"}]"""
+        stubPersistence()
+        // Later stubs take precedence: the protected root's lifecycle writes carry the flag, so the
+        // generic stubs above answer only the ordinary rows.
+        every { executionRepository.create(any(), protectIdentity = true) } answers { firstArg() }
+        every {
+            executionRepository.complete(
+                any(),
+                any(),
+                any(),
+                any(),
+                any(),
+                any(),
+                any(),
+                any(),
+                any(),
+                any(),
+                any(),
+                protectIdentity = true,
+            )
+        } returns true
+        every { eventRepository.append(any<UUID>(), any(), any(), any(), any(), protectIdentity = any()) } just runs
+        every { eventRepository.lastEventId(childId) } returns 2
+        every { eventRepository.append(childId, any(), any(), any(), any(), protectIdentity = any()) } answers {
+            appended += Pair(secondArg<Int>(), arg<String>(4))
+        }
+        every { executionRepository.settleFamiliesDetailed(executionId) } returns
+            listOf(settledChild(ExecutionStatus.SUCCESS).copy(nodeStatsJson = stats))
+
+        rootTerminal(
+            PipelineCompleted(executionId, pipelineId, 3, NOW, NOW.plusMillis(7), 7, emptyList(), settlesFamily = true),
+            protect = true,
+        )
+
+        appended.size shouldBe 1
+        appended.single().first shouldBe 3
+        appended.single().second.contains(""""status":"SUCCESS"""") shouldBe true
+        appended.single().second.contains(""""node_stats":[{"node_id":"w","status":"SUCCESS","viewer":"IDENTITY-SETTLE-4d9"}]""") shouldBe
+            true
+        verify(exactly = 1) {
+            eventRepository.append(childId, 3, SseEventType.PIPELINE_COMPLETED, any(), any(), protectIdentity = true)
         }
     }
 
