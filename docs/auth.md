@@ -3,7 +3,7 @@
 **Status:** v3.97 (revised — see Change Log)
 **Owner:** datapipelines.co core
 **Depends on:** [Type System](type-system.md)
-**Last updated:** 2026-12-07
+**Last updated:** 2026-12-09
 
 ---
 
@@ -1608,6 +1608,11 @@ The same `audit_log` table also carries the **promotion events** — `auth.promo
 
 **Scheduler notification mail is not audited per send — a deliberate split (#442b).** A schedule's notices are sent by the system, not by a person, on transitions a run made; their record of truth is the run's own **trail** (`notification_enqueued` / `_sent` / `_failed` / `_uncertain` rows — ids, attempt counts and sanitized codes, never an address; [Scheduler §2.3](scheduler.md#23-notification-settings-442)) and the delivery rows a `schedule.update` holder reads on the run (REST §20.11). They go through the shared transport's `MailSender` directly, below `MailNotifier`, so they write no `mail.sent` / `mail.failed` row: that row's `details` carry recipients, and copying every scheduled send's address into `audit_log` would spread personal data into a store kept for a person's acts. What IS a person's act is audited: the **resend** (`schedule.notification_resent`, REST §20.13 — schedule, run and delivery ids and the prior state, never the address), beside the settings changes themselves (`schedule.created` / `schedule.updated`, counts and events only).
 
+| Event | Trigger |
+|---|---|
+| `dashboard.end_users.search` | An authorized member entered the dashboard search handler. `details` contains workspace and dashboard ids, the version if visibly resolved and the logical result count. A refusal or cancellation that wins before success has count zero. |
+| `dashboard.view_as` | A member started a refresh with an admitted end user's id. `details` contains workspace and dashboard ids, the dashboard version and the end user's id. This start event also covers dashboards whose data is independent of the identity. |
+
 ### 10.1A Delivery: durable before `log` returns (#266)
 
 Audit rows are **authorization inputs**, not only a trail: an MCP key's read of its own execution is decided by its `mcp.execution.launched` / `mcp.tool.called` rows (`McpCallAudit.calledByKey`), an endpoint key's by its serve row (`EndpointServeAudit.servedByKey`), and `McpToolLearnings` decides the MCP entry-point checks from a key's own `mcp.tool.called` rows. So `AuditEventSink.log` returns **only once the row is committed** — never from memory — and a caller that proceeds can always read what it just did.
@@ -2000,6 +2005,7 @@ All auth tables accessed via `JdbcTemplate` + `RowMapper`. No JPA. See [Metadata
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-09 | v3.98 | #1133 | **§7.6 and §10.1:** Author and administrator access to View as, lookup and refresh-start audit events. |
 | 2026-12-06 | v3.97 | 1135 (#1135, a picker that reads the end user) | **Dashboard delegated runtime reads:** a `dashboard` key's parameters answer projects each inline error (code, fixed sentence, allowlisted reason); a set whose pickers read the end user is refused `409` on `parameter_set.evaluate`'s three surfaces after their authorization. **§7.6: no row added or removed, no cell changed** (no new action, no permission). |
 | 2026-12-04 | v3.96 | 888 (#888, the tree shows what the target holds) — renumbered at final sync after #1137's v3.91 | **§7.6, the `promotion.read` row:** its description gains one clause — the permission also decides the target marks inside a dependency tree; without it every node's `target` is `null` and the tree read makes no call to the target. **§11A.1, the lens clause:** the `lens_unavailable` line can also follow a tree read by an author, a workspace admin or a super admin, whose tree answers 200 with its marks `unknown`. No row added or removed, no cell changed, no route moved. |
 | 2026-12-04 | v3.95 | 792 (#792, the lake question inside Promote) — renumbered at final sync after #1137's v3.91 | **§7.6, the `promotion.inventory.read` row:** its Surfaces cell names a second route, `POST /api/v1/promotion/lake-table-states` (rest-api §18.3) — the receiver's answer to which lake table names it can serve for a workspace. The same permission, the same server-key-only credential and the same role cells as the inventory: no role, permission or member surface is added. |

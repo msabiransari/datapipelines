@@ -97,23 +97,6 @@ class DashboardWorkspaceControllerTest {
             createdBy = UUID.randomUUID(),
         )
 
-    private fun configJson(): com.fasterxml.jackson.databind.node.ObjectNode =
-        com.fasterxml.jackson.databind.node.JsonNodeFactory.instance
-            .objectNode()
-            .apply {
-                set<com.fasterxml.jackson.databind.JsonNode>(
-                    "dashboard",
-                    com.fasterxml.jackson.databind.node.JsonNodeFactory.instance
-                        .objectNode()
-                        .apply {
-                            put("id", dashboardId.toString())
-                            put("name", "finance/dashboards/board")
-                            put("version", 2)
-                            put("status", "DRAFT")
-                        },
-                )
-            }
-
     private fun render(
         version: String? = null,
         tab: String? = null,
@@ -131,7 +114,7 @@ class DashboardWorkspaceControllerTest {
         every { dashboards.findServedVersion(workspaceId, ReadLens.Everything, dashboardId, 2) } returns workingVersion()
         every { dashboards.listVersions(workspaceId, ReadLens.Everything, dashboardId) } returns
             listOf(detail(2, PipelineVersionStatus.DRAFT))
-        every { runtime.config(any(), dashboardId, 2) } returns configJson()
+        every { runtime.boardRequiresEndUser(any(), dashboardId, 2) } returns false
 
         val m = render(version = "2")
 
@@ -145,7 +128,7 @@ class DashboardWorkspaceControllerTest {
     }
 
     @Test
-    fun `the default resolution is the served release, and its version attribute is ABSENT (the glue stays on released)`() {
+    fun `the default release is pinned for runtime requests`() {
         authenticate()
         every { dashboards.findWorking(workspaceId, ReadLens.Everything, dashboardId) } returns
             workingVersion(status = PipelineVersionStatus.RELEASED, version = 1)
@@ -153,13 +136,13 @@ class DashboardWorkspaceControllerTest {
             workingVersion(status = PipelineVersionStatus.RELEASED, version = 1)
         every { dashboards.listVersions(workspaceId, ReadLens.Everything, dashboardId) } returns
             listOf(detail(1, PipelineVersionStatus.RELEASED))
-        every { runtime.config(any(), dashboardId, 1) } returns configJson()
+        every { runtime.boardRequiresEndUser(any(), dashboardId, 1) } returns false
 
         val m = render()
 
         m["viewedVersion"] shouldBe 1
         m["viewedIsDraft"] shouldBe false
-        m["boardVersion"] shouldBe null
+        m["boardVersion"] shouldBe 1
         m["chartEngineScripts"] shouldBe JsRenderedAssetConfig.scripts
     }
 
@@ -172,9 +155,9 @@ class DashboardWorkspaceControllerTest {
         every { dashboards.listVersions(workspaceId, ReadLens.Everything, dashboardId) } returns
             listOf(detail(2, PipelineVersionStatus.DRAFT))
         var runtimeCalls = 0
-        every { runtime.config(any(), dashboardId, 2) } answers {
+        every { runtime.boardRequiresEndUser(any(), dashboardId, 2) } answers {
             runtimeCalls++
-            configJson()
+            false
         }
 
         val m = render()
@@ -188,7 +171,7 @@ class DashboardWorkspaceControllerTest {
             m["chartEngineScripts"] shouldBe JsRenderedAssetConfig.scripts
             runtimeCalls shouldBe 1
         }
-        verify(exactly = 1) { runtime.config(any(), dashboardId, 2) }
+        verify(exactly = 1) { runtime.boardRequiresEndUser(any(), dashboardId, 2) }
     }
 
     @Test
@@ -207,7 +190,7 @@ class DashboardWorkspaceControllerTest {
         @Suppress("UNCHECKED_CAST")
         val versions = m["versions"] as List<DashboardWorkspaceController.VersionRow>
         versions.size shouldBe 1
-        verify(exactly = 0) { runtime.config(any(), any(), any()) }
+        verify(exactly = 0) { runtime.boardRequiresEndUser(any(), any(), any()) }
         m.containsKey("chartEngineScripts") shouldBe false
     }
 
@@ -246,7 +229,7 @@ class DashboardWorkspaceControllerTest {
         every { dashboards.findServedVersion(workspaceId, ReadLens.Everything, dashboardId, 2) } returns workingVersion()
         every { dashboards.listVersions(workspaceId, ReadLens.Everything, dashboardId) } returns
             listOf(detail(2, PipelineVersionStatus.DRAFT))
-        every { runtime.config(any(), dashboardId, 2) } throws
+        every { runtime.boardRequiresEndUser(any(), dashboardId, 2) } throws
             ApiException(
                 "dashboard.runtime.dependency_missing",
                 "A visualization this dashboard pins is not released — release it first, then try this board again.",
@@ -270,7 +253,7 @@ class DashboardWorkspaceControllerTest {
         every { dashboards.listVersions(workspaceId, ReadLens.Everything, dashboardId) } returns
             listOf(detail(2, PipelineVersionStatus.DRAFT))
         every { dashboards.findServedVersion(workspaceId, ReadLens.Everything, dashboardId, 2) } returns workingVersion()
-        every { runtime.config(any(), dashboardId, 2) } returns configJson()
+        every { runtime.boardRequiresEndUser(any(), dashboardId, 2) } returns false
 
         render(tab = "nonsense")["activeTab"] shouldBe "board"
         render(tab = "keys")["activeTab"] shouldBe "board"
@@ -284,7 +267,7 @@ class DashboardWorkspaceControllerTest {
         every { dashboards.findServed(workspaceId, ReadLens.Everything, dashboardId) } returns null
         every { dashboards.listVersions(workspaceId, ReadLens.Everything, dashboardId) } returns emptyList()
         every { dashboards.findServedVersion(workspaceId, ReadLens.Everything, dashboardId, 2) } returns workingVersion()
-        every { runtime.config(any(), dashboardId, 2) } returns configJson()
+        every { runtime.boardRequiresEndUser(any(), dashboardId, 2) } returns false
 
         val viewer = render()
         viewer["canRelease"] shouldBe false
@@ -309,7 +292,7 @@ class DashboardWorkspaceControllerTest {
         every { dashboards.findServed(workspaceId, ReadLens.Everything, dashboardId) } returns null
         every { dashboards.listVersions(workspaceId, ReadLens.Everything, dashboardId) } returns emptyList()
         every { dashboards.findServedVersion(workspaceId, ReadLens.Everything, dashboardId, 2) } returns workingVersion()
-        every { runtime.config(any(), dashboardId, 2) } returns configJson()
+        every { runtime.boardRequiresEndUser(any(), dashboardId, 2) } returns false
 
         render()["navCurrentPath"] shouldBe "finance/dashboards/board"
     }
@@ -371,7 +354,7 @@ class DashboardWorkspaceControllerTest {
             }
         thrown.code shouldBe "dashboard.not_found"
         thrown.details["version"] shouldBe "2"
-        verify(exactly = 0) { runtime.config(any(), any(), any()) }
+        verify(exactly = 0) { runtime.boardRequiresEndUser(any(), any(), any()) }
     }
 
     @Test

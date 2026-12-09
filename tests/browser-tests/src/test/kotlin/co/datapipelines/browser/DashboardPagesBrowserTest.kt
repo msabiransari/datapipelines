@@ -1,12 +1,15 @@
 package co.datapipelines.browser
 
+import com.microsoft.playwright.Page
 import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
+import io.kotest.matchers.string.shouldNotContain
 import org.junit.jupiter.api.MethodOrderer
 import org.junit.jupiter.api.Order
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestMethodOrder
+import java.nio.file.Path
 
 /**
  * #10 L3b — the first-party PAGES in a real browser (ui-screens.md §4.21): the tree page, the
@@ -321,8 +324,7 @@ class DashboardPagesBrowserTest : DashboardBrowserSuite() {
         startTrace()
         val root = ready("dpenduser")
         val board = seedParameterisedBoard(root)
-        // The source's stored release gains the reserved declaration (#1124 D3's exact shape), so the board reads the end
-        // user; a session has none to send, and the page's first parameters request is the server's missing answer.
+        // A historical reader still serves the per-person explanation to someone without View as.
         sql(
             "UPDATE pipeline_versions v SET body_json = jsonb_set(v.body_json, '{parameters,end_user_id}', " +
                 "'{\"type\":\"STRING\",\"required\":true}'::jsonb) FROM pipelines p, workspaces w " +
@@ -330,14 +332,107 @@ class DashboardPagesBrowserTest : DashboardBrowserSuite() {
                 "AND p.name = '$root/pipelines/by_country'",
         )
 
-        val answer = page.waitForResponse({ it.url().contains("/runtime/parameters") }) { page.navigate("$baseUrl/dashboards/$board") }
-        answer.status() shouldBe 400
-        answer.text() shouldContain "\"code\":\"dashboard.end_user.missing\""
+        val viewer =
+            seedLocalUser(uniqueEmail("dpend-viewer"), generatedPassword("pw"), mustChange = false, isAdmin = false, role = "viewer")
+        val workspace = rootWorkspaceName()
+        seedMember(workspace, viewer.email, "viewer")
+        val viewerPage = newSession().page
+        login(viewerPage, viewer.email, viewer.oneTimePassword)
+        viewerPage.waitForURL("**/dashboard")
+        switchWorkspace(viewerPage, workspace)
+        viewerPage.navigate("$baseUrl/dashboards/$board")
+        viewerPage.locator("#dp-board-view-as").count() shouldBe 0
+        viewerPage.locator("#dp-board-refusal").isVisible shouldBe true
+        viewerPage.locator("#dp-board-refusal-message").innerText().trim() shouldBe END_USER_MISSING
+        viewerPage.locator("#dp-board-refusal-code").innerText().trim() shouldBe "dashboard.end_user.missing"
+    }
 
-        page.waitForFunction("() => window.__dpPage && window.__dpPage.code === 'dashboard.end_user.missing'")
-        page.locator("#dp-board-refusal").isVisible shouldBe true
-        page.locator("#dp-board-refusal-message").innerText().trim() shouldBe END_USER_MISSING
-        page.locator("#dp-board-refusal-code").innerText().trim() shouldBe "dashboard.end_user.missing"
+    @Test
+    @Order(9)
+    fun `View as stays idle until pick and clears both people before navigation history`() {
+        startTrace()
+        val board = seedViewAsBoard()
+        val versioned = mutableListOf<String>()
+        page.onRequest { request -> if ("/dashboards/$board/runtime/" in request.url()) versioned += request.url() }
+        page.navigate("$baseUrl/dashboards/$board")
+        page.locator("[data-dp-choose-person]").innerText() shouldBe "Choose who to view this dashboard as."
+        versioned.shouldBeEmpty()
+
+        findPeople()
+        page.locator("#dp-board-people [role=option]").first().innerText() shouldBe "Person <b>First</b>"
+        page.locator("#dp-board-people b").count() shouldBe 0
+        page.screenshot(Page.ScreenshotOptions().setPath(Path.of("build", "reports", "view-as-searching.png")))
+        page.keyboard().press("ArrowDown")
+        page.keyboard().press("Enter")
+        page.locator("[data-dp-person-label]").innerText() shouldBe "Viewing as Person <b>First</b>"
+        expectPerson("North")
+        page.screenshot(Page.ScreenshotOptions().setPath(Path.of("build", "reports", "view-as-viewing.png")))
+
+        findPeople()
+        page.keyboard().press("ArrowUp")
+        page.keyboard().press("Enter")
+        page.locator("[data-dp-person-label]").innerText() shouldBe "Viewing as Person Second"
+        expectPerson("South")
+        versioned.all { it.endsWith("?version=1") } shouldBe true
+
+        page.click("a[data-nav-section='/dashboards']")
+        page.waitForURL("**/overview/dashboards")
+        val saved = page.evaluate("() => sessionStorage.getItem('htmx-history-cache') || ''") as String
+        saved shouldContain "/dashboards/$board"
+        listOf("view-as-alpha", "view-as-beta", "Person Second", "Person &lt;b&gt;First").forEach { saved shouldNotContain it }
+        val sends = versioned.size
+        page.goBack()
+        page.waitForSelector("[data-dp-choose-person]")
+        page.locator("#dp-board .dp-dashboard-card").count() shouldBe 0
+        page.locator("#dp-board-filters .dp-dashboard-parameter").count() shouldBe 0
+        versioned.size shouldBe sends
+        page.url().substringAfter("/dashboards/") shouldBe board
+    }
+
+    private fun findPeople() {
+        page.fill("#dp-board-person", "Person")
+        page.waitForSelector("#dp-board-people [role=option]:nth-child(2)")
+    }
+
+    private fun expectPerson(region: String) {
+        page.waitForFunction("(region) => document.querySelector('#dp-board .dp-chart')?.textContent.includes(region)", region)
+        page.locator("#dp-board-filters .dp-dashboard-parameter select").inputValue() shouldBe region
+    }
+
+    private fun seedViewAsBoard(): String {
+        val root = ready("dpendview")
+        val board = seedParameterisedBoard(root)
+        pinGrid(board, """[{"name":"countrychart","x":0,"y":0,"w":12,"h":6}]""")
+        val datasource = registerSourceDatasource()
+        val people = "test/${root}_people.sql"
+        val picker = "test/${root}_view_filters.sql"
+        createTemplate(
+            people,
+            "SELECT id AS value, label AS display_value " +
+                "FROM (VALUES ('view-as-alpha', 'Person <b>First</b>'), ('view-as-beta', 'Person Second')) AS people(id, label) " +
+                "WHERE strpos(label, :search) > 0 ORDER BY id",
+        )
+        createTemplate(
+            picker,
+            "SELECT CASE WHEN :end_user_id = 'view-as-alpha' THEN 'North' ELSE 'South' END AS value, " +
+                "CASE WHEN :end_user_id = 'view-as-alpha' THEN 'North' ELSE 'South' END AS display_value, " +
+                "true AS is_default ORDER BY value",
+        )
+        sql(
+            "UPDATE template_versions v SET status = 'RELEASED', released_at = NOW(), released_by = v.created_by " +
+                "FROM templates t WHERE t.id = v.template_id AND t.name IN ('$people', '$picker')",
+        )
+        sql(
+            "UPDATE parameter_set_versions v SET body_json = jsonb_set(v.body_json, '{parameters,0,source}', " +
+                """'{"template":{"id":"$picker","version":1},"datasource":"$datasource"}'::jsonb) """ +
+                "FROM parameter_sets s WHERE s.id = v.parameter_set_id AND s.name = '$root/parameters/geo'",
+        )
+        sql(
+            "UPDATE dashboard_versions SET body_json = jsonb_set(body_json, '{end_user_lookup}', " +
+                """'{"template":{"id":"$people","version":1},"datasource":"$datasource"}'::jsonb) """ +
+                "WHERE dashboard_id = '$board'::uuid",
+        )
+        return board
     }
 
     // ------------------------------------------------------------------ fixtures

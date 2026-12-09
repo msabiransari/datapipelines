@@ -99,7 +99,15 @@ class IncomingParityOracle(
                 visualizations.references(stored(row, ReleaseFamily.VISUALIZATION, BodyCodec.Visualization.read(row.body)))
             } +
             versioned(FamilyKey.DASHBOARD, "dashboards", "dashboard_versions", "dashboard_id", "e.name", BODY) { row ->
-                dashboards.references(stored(row, ReleaseFamily.DASHBOARD, DashboardReleaseBody(BodyCodec.Dashboard.read(row.body), null)))
+                val body = BodyCodec.Dashboard.read(row.body)
+                val dialect = body.endUserLookup?.template?.let { ref ->
+                    jdbc.query(
+                        "SELECT v.dialect FROM template_versions v JOIN templates t ON t.id = v.template_id " +
+                            "WHERE t.workspace_id = :ws AND t.name = :name AND v.version = :pin",
+                        mapOf("ws" to workspaceId, "name" to ref.id, "pin" to ref.version),
+                    ) { rs, _ -> rs.getString("dialect") }.singleOrNull()
+                }
+                dashboards.references(stored(row, ReleaseFamily.DASHBOARD, DashboardReleaseBody(body, dialect)))
             } +
             versioned(
                 FamilyKey.API_ENDPOINT,

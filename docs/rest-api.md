@@ -3,7 +3,7 @@
 **Status:** v2.147 (frozen contract — additive-only changes after this point; see the 2026-09-20, 2026-09-24, 2026-09-26 (v2.36, v2.37), 2026-11-11 (v2.112, v2.116), 2026-11-12 (v2.120), 2026-11-15 (v2.122, v2.123), 2026-12-02 (v2.138, v2.139, v2.140) and 2026-12-05 (v2.144) rows for the deliberate breaks)
 **Owner:** datapipelines.co core
 **Depends on:** [Type System spec](type-system.md), [Pipeline Contract spec](pipeline-contract.md), [Auth spec](auth.md)
-**Last updated:** 2026-12-07
+**Last updated:** 2026-12-09
 
 ---
 
@@ -3432,18 +3432,19 @@ and `refresh_completed` `{refresh_id, status, targets: {name: {outcome, stage?, 
 `PARTIAL`, `FAILED`, `ABORTED`, `TIMED_OUT`; `outcome`: `ok` — the data frame delivered — `no-data`, `error` (with `stage`/`reason`),
 or `abort`). A `source_failed` names a code and never a driver or datasource message.
 
-**The end user's id (#1124).** `POST /runtime/parameters` and `POST /runtime/visualizations` read the request header
-`DP-End-User-Id`: the id of the person signed in to the application that embeds the dashboard, sent by its relay
-([Dashboard relay §3.10](dashboard-relay.md)). After the route's authentication, permission and the dashboard's
-visibility, and before the configuration is compared or anything is evaluated. Only a `dashboard` key and a session
-get this far: an `mcp`, `endpoint` or `server` key is refused by its kind first (`403 endpoint.key_kind_refused`), and
-a caller who may not see the dashboard gets the family's 404. A session that sends the header is
-`403 dashboard.end_user.refused` (`details.reason: caller_may_not_send`), whatever its form; a
-`dashboard` key's value must be sent once, 1 to 256 visible ASCII characters, else `400 dashboard.end_user.refused`
-(`empty`, `too_long`, `bad_character`, `repeated`); a version whose pinned pipeline releases declare `end_user_id`
-called without it is `400 dashboard.end_user.missing`. A version that declares none ignores a well-formed header, and
-`GET /runtime/config` and the abort route ignore it always. No answer or `details` carries the value; it
-reaches each declaring pipeline as its `end_user_id` parameter ([Dashboards §5.5](dashboards.md)).
+**The end user's id.** The parameters and visualizations POSTs admit `DP-End-User-Id` from
+a bound dashboard key or an interactive session with `dashboard.view_as`. The caller and dashboard
+visibility are checked before the header value. An ineligible caller gets 403
+`dashboard.end_user.refused` with `caller_may_not_send`. Send the header once with 1–256
+visible ASCII characters. Invalid values get 400 with reason `empty`, `too_long`, `bad_character`
+or `repeated`. A source or picker that reads the end user requires the header. A dashboard whose
+data is independent of the identity evaluates normally with an admitted header. Config and abort
+ignore the header.
+
+A successful config response for an interactive session holding `dashboard.view_as` appends the
+Boolean `requires_end_user_id` after `budgets`. The field follows the same admission decision for
+the resolved version, including an undecidable picker. Other callers receive the existing ordered
+shape. The projection contains no lookup SQL or selected identity.
 
 For `POST /runtime/parameters`, `dashboard.execute` authorizes the pinned set evaluation under D50 without separately
 requiring `parameter_set.evaluate`. The response remains the evaluator's unchanged response, including its existing
@@ -3472,6 +3473,33 @@ window. A dashboard execution has no stored result: `GET /api/v1/executions/{id}
 | `dashboard.refresh.result_too_large` | — | Inside the stream only: `source_failed` / a target's `reason` at stage `budget` |
 | `dashboard.refresh.not_found` | 404 | No such refresh for the caller on this dashboard, or it already finished (abort), or it is still starting for someone else — the four answer the identical body |
 | `rate_limit.exceeded` | 429 | The per-user concurrent-stream cap (§12.1) — execution, refresh and observed-evaluation (§21.5) streams count together |
+
+### 23.4 Search for an end user
+
+`POST /api/v1/dashboards/{id}/end-users/search` requires an interactive session, CSRF and
+`dashboard.view_as`. Send JSON such as `{"search":"An","version":2}`. Omit `version` to
+search the visible current release. A supplied version is a positive JSON integer. The text
+is 2–100 Unicode code points and is passed unchanged as the bound `:search` value. Dashboard
+visibility and version resolution precede lookup refusals.
+
+A successful response has `Cache-Control: no-store` and an unwrapped JSON object such as
+`{"end_users":[{"value":"42","display_value":"Anna"}],"truncated":false}`. The lookup validates
+all of the first 21 candidates in database order and returns at most 20 of them. The value is
+the exact opaque id the host uses. Labels may repeat. Values are unique within the candidate
+set. Both columns are text. A label is 1–200 Unicode code points and at most 800 UTF-8 bytes.
+
+| Code | HTTP | Details |
+|---|---|---|
+| `dashboard.end_user_lookup.invalid_request` | 400 | `field`, either `search` or `version` |
+| `dashboard.end_user_lookup.absent` | 409 | Empty |
+| `dashboard.end_user_lookup.dependency_unavailable` | 409 | Empty |
+| `dashboard.end_user_lookup.invalid_row` | 409 | `reason`, one of `columns`, `type`, `value`, `label` or `duplicate` |
+| `dashboard.end_user_lookup.timeout` | 504 | Empty |
+| `dashboard.end_user_lookup.saturated` | 429 | Empty, with `Retry-After: 1` |
+| `dashboard.end_user_lookup.query_failed` | 502 | Empty |
+
+Errors use the standard JSON envelope. Selection and execution share the selector's deadline.
+The search audit records a logical choice count and the visibly resolved version, when known.
 
 ## 24. First-party navigation trees
 
@@ -3777,6 +3805,7 @@ A workspace administrator's temporary, private capture of what a published `POST
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-09 | v2.148 | #1133 | **§23:** Member sender, ordered configuration fact and the first-party end-user search. |
 | 2026-12-06 | v2.147 | 1135 r5 (#1135, H2 pickers never read the end user) | **Additive.** A parameter set's create, update, release, restore and import refuse a picker that reads the end user's id, or cannot be read, on an H2 datasource: `400 parameter.validation.end_user_unsupported` at `parameters[i].source.datasource` (`details.reason` `reads_end_user` / `undecided`; pipeline-contract §13.20). §23.2's validate reports a pinned version holding one (`dashboard.validation.body_invalid`, `end_user_unsupported`). A stored one fails its own picker at runtime (`pipeline.node.query_execution_failed`, `details.reason` `end_user_unsupported`). No route, permission or field. |
 | 2026-12-06 | v2.146 | 1135 (#1135, a picker that reads the end user) | **Additive.** §21.3 and the observed evaluation: `409 parameter.evaluate.end_user_required` (`reads_end_user` / `undecided`, one message for both) after the selections keys, before any selector — on the observed evaluation also after a reused `evaluation_id` and the stream cap; `unknown_parameter` always refuses a key named `end_user_id`. §23: the dashboard's parameters and refresh routes may answer the same code with `undecided`, and a `dashboard` key's inline errors carry a code, a fixed sentence and an allowlisted reason (dashboards.md §5.2). No route, permission or field. |
 | 2026-12-04 | v2.145 | 1124 (#1124, the end user's id) | **Additive.** §23.3: the parameters and refresh routes read `DP-End-User-Id` (who may send it, a session refused 403 after the key kinds' own earlier refusal, its form, missing; the configuration and abort routes ignore it). §23.2: the validate answer gains `reads_end_user`, omitted when unknown. The codes are `dashboard.end_user.refused` (400, or 403 `caller_may_not_send`) and `dashboard.end_user.missing` (400), pipeline-contract §13.23. |

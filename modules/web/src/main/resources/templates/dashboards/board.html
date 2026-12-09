@@ -130,9 +130,7 @@
              independent), the board RIGHT, and the bottom ACTIVITY DOCK beneath both. At
              narrow widths the panel becomes an off-canvas drawer (the same controls — the
              CSS moves the element, the glue moves the focus), opened by the toolbar's
-             trigger. The version attribute is the #369 channel: an INTEGER for a named
-             version, ABSENT for the default (the glue's init stays "released",
-             dashboards.md §6.1). -->
+             trigger. The version attribute carries the concrete version selected by the page. -->
         <div class="dp-ws-pane" id="dp-pane-board" role="tabpanel" aria-labelledby="dp-tab-board"
              data-dp-pane="board" th:attr="hidden=${activeTab != 'board'} ? 'hidden' : null">
           <!-- data-dp-filters: "none" until the runtime renders a visible parameter (the glue
@@ -156,6 +154,19 @@
                      as the adapter's parametersContainer). -->
               </aside>
               <div class="dp-board-results">
+                <section th:if="${canViewAs == true}" id="dp-board-view-as" class="dp-board-view-as">
+                  <label for="dp-board-person">View as</label>
+                  <input id="dp-board-person" class="ds-input" type="text" role="combobox"
+                         autocomplete="off" aria-autocomplete="list" aria-expanded="false"
+                         aria-controls="dp-board-people">
+                  <ul id="dp-board-people" class="dp-board-people" role="listbox" aria-label="End users" hidden></ul>
+                  <p data-dp-person-status role="status"></p>
+                  <div data-dp-viewing hidden>
+                    <span data-dp-person-label role="status"></span>
+                    <button type="button" class="ds-button ds-button-secondary ds-button-sm" data-dp-view-as-stop>Stop</button>
+                  </div>
+                  <p data-dp-choose-person>Choose who to view this dashboard as.</p>
+                </section>
                 <main id="dp-board" class="dp-board"
                       th:attr="data-dp-dashboard-id=${dashboardId}, data-dp-dashboard-version=${boardVersion}"></main>
 

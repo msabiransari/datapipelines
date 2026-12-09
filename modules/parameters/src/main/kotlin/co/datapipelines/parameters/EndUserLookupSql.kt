@@ -17,16 +17,7 @@ class EndUserLookupSql private constructor(
         resolver: DatasourceResolver,
     ): SelectorTask = runner.lookupTask(datasource, this, search, maxRows, resolver)
 
-    sealed interface Inspection {
-        data class Accepted(
-            val query: EndUserLookupSql,
-        ) : Inspection
-
-        enum class Refused : Inspection {
-            BINDS,
-            ORDER,
-        }
-    }
+    data class Inspection(val query: EndUserLookupSql?, val bindsValid: Boolean, val ordered: Boolean)
 
     /** Indices in the driver's result order, keyed by their canonical meaning. */
     data class Columns(
@@ -49,13 +40,11 @@ class EndUserLookupSql private constructor(
 
         fun inspect(sql: String, dialect: Dialect): Inspection {
             val tokens = DialectBindLexer.scan(sql, dialect)
-            return when {
-                !tokens.complete || tokens.placeholders.isNotEmpty() ||
-                    tokens.binds.mapTo(mutableSetOf()) { it.name } != setOf(SEARCH_BIND) -> Inspection.Refused.BINDS
-
-                !SqlClauseText.containsOrderBy(sql) -> Inspection.Refused.ORDER
-                else -> Inspection.Accepted(EndUserLookupSql(sql))
-            }
+            val bindsValid = tokens.complete && tokens.placeholders.isEmpty() &&
+                tokens.binds.isNotEmpty() && tokens.binds.all { it.name == SEARCH_BIND }
+            val ordered = SqlClauseText.containsOrderBy(sql)
+            val query = if (bindsValid && ordered) EndUserLookupSql(sql) else null
+            return Inspection(query, bindsValid, ordered)
         }
 
         fun metadata(schema: List<ColumnSchema>): Metadata {

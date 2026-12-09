@@ -39,6 +39,7 @@ import co.datapipelines.visualization.ArtifactRecord
 import co.datapipelines.visualization.ArtifactVersion
 import co.datapipelines.visualization.ArtifactVersionDetail
 import co.datapipelines.visualization.DashboardService
+import co.datapipelines.visualization.PreparedDashboardRelease
 import co.datapipelines.visualization.ReleaseCandidate
 import co.datapipelines.visualization.VisualizationService
 import co.datapipelines.web.templates.TemplateReleaseService
@@ -441,9 +442,14 @@ internal class CoordinatorFixture(
             log += "prepare:$name"
             phases += "prepare:$name:${inTransaction()}"
             onPrepare[name]?.invoke()
-            if (draftAt(identity, thirdArg(), arg(3))) ArtifactVersion(record, detail(PipelineVersionStatus.DRAFT), mockk()) else null
+            if (draftAt(identity, thirdArg(), arg(3))) {
+                PreparedDashboardRelease(
+                    ArtifactVersion(record, detail(PipelineVersionStatus.DRAFT), mockk()),
+                    lookup = null,
+                )
+            } else null
         }
-        every { dashboards.commitRelease(workspaceId, match { it.record.id == id }, any(), actor) } answers {
+        every { dashboards.commitRelease(workspaceId, match { it.draft.record.id == id }, any(), actor) } answers {
             phases += "commit:$name:${inTransaction()}"
             // R5: the strict re-validation after every selected dependency flipped — a source still not RELEASED refuses.
             val unreleased =

@@ -127,7 +127,7 @@ object EndUserHeader {
         ApiException(
             DashboardErrorCodes.END_USER_REFUSED,
             if (reason == REASON_CALLER) {
-                "This caller may not send $NAME; only a dashboard key (the host's relay) may name an end user."
+                "This caller may not send $NAME. A bound dashboard key or a session with dashboard.view_as may name an end user."
             } else {
                 "The $NAME header must be sent once, 1 to $MAX_LENGTH visible ASCII characters (! to ~)."
             },

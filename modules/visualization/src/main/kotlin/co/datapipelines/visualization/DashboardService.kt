@@ -105,7 +105,7 @@ class DashboardService(
         val lookup = prepareWriteLookup(workspaceId, document)
         return guarded(workspaceId) {
             val valid = validated(workspaceId, document)
-            recheckLookup(lookup, requireReleased = false)
+            recheckWriteLookup(lookup)
             lifecycle.create(workspaceId, valid.name, valid.body, actor, via)
         }
     }
@@ -119,10 +119,14 @@ class DashboardService(
         via: WriteSurface,
     ): ArtifactVersion<DashboardBody> {
         lifecycle.requireAuthoring()
-        val lookup = prepareWriteLookup(workspaceId, document)
+        val lookup =
+            prepareWriteLookup(workspaceId, document) {
+                lifecycle.requireWriteBase(workspaceId, id, document.name, expectedHash)
+            }
         return guarded(workspaceId) {
             val valid = validated(workspaceId, document)
-            recheckLookup(lookup, requireReleased = false)
+            if (lookup != null) lifecycle.requireWriteBase(workspaceId, id, valid.name, expectedHash)
+            recheckWriteLookup(lookup)
             lifecycle.write(workspaceId, id, valid.name, valid.body, expectedHash, actor, via)
         }
     }
@@ -134,18 +138,48 @@ class DashboardService(
     ): ArtifactValidation<DashboardDocument> {
         val shape = validator.validate(workspaceId, document, requireReleasedSources = false)
         val lookup = document.body.endUserLookup ?: return shape
-        if (shape is ArtifactValidation.Invalid) return shape
+        if (shape is ArtifactValidation.Invalid) {
+            if (shape.result.failures.size > ArtifactFailures.MAX_FAILURES) return shape
+            return boundedLookupFailures(
+                shape.result.failures + lookupPreparation.diagnostics(workspaceId, lookup, requireReleased = false),
+            )
+        }
         return when (val prepared = lookupPreparation.prepare(workspaceId, lookup, requireReleased = false)) {
             is LookupPreparation.Ready -> shape
-            is LookupPreparation.Refused -> ArtifactValidation.Invalid(ValidationResult(listOf(prepared.failure)))
+            is LookupPreparation.Refused -> boundedLookupFailures(prepared.failures)
         }
     }
 
-    private fun prepareWriteLookup(workspaceId: UUID, document: DashboardDocument): PreparedDashboardLookup? =
+    private fun boundedLookupFailures(failures: List<ValidationFailure>): ArtifactValidation.Invalid {
+        val bounded = ArtifactFailures(DashboardErrorCodes.BODY_INVALID)
+        failures.forEach { bounded.add(it.code, it.path, it.message, it.details) }
+        return ArtifactValidation.Invalid(bounded.toResult())
+    }
+
+    private fun prepareWriteLookup(
+        workspaceId: UUID,
+        document: DashboardDocument,
+        checkBase: () -> Unit = {},
+    ): LookupPreparation? =
         document.body.endUserLookup?.let { lookup ->
-            validated(workspaceId, document)
-            preparedLookup(workspaceId, lookup, requireReleased = false)
+            val shape = validator.validate(workspaceId, document, requireReleasedSources = false)
+            if (shape is ArtifactValidation.Invalid) {
+                val failures = shape.result.failures
+                val result = if (failures.size > ArtifactFailures.MAX_FAILURES) shape
+                else boundedLookupFailures(failures + lookupPreparation.diagnostics(workspaceId, lookup, requireReleased = false))
+                result.orThrow(DashboardErrorCodes.BODY_INVALID)
+            }
+            checkBase()
+            lookupPreparation.prepare(workspaceId, lookup, requireReleased = false)
         }
+
+    private fun recheckWriteLookup(lookup: LookupPreparation?) {
+        when (lookup) {
+            null -> Unit
+            is LookupPreparation.Ready -> recheckLookup(lookup.prepared, requireReleased = false)
+            is LookupPreparation.Refused -> refuseLookup(lookup.failures, importing = false)
+        }
+    }
 
     /**
      * #1124 D4(d) — whether [document] reads the end user (any pinned pipeline release declares `end_user_id`), judged
@@ -496,12 +530,16 @@ class DashboardService(
     ): PreparedDashboardLookup? = lookup?.let {
         when (val result = lookupPreparation.prepare(workspaceId, it, requireReleased)) {
             is LookupPreparation.Ready -> result.prepared
-            is LookupPreparation.Refused -> refuseLookup(result.failure, importing = false)
+            is LookupPreparation.Refused -> refuseLookup(result.failures, importing = false)
         }
     }
 
     private fun refuseLookup(failure: ValidationFailure, importing: Boolean): Nothing {
-        val validation = ValidationResult(listOf(failure))
+        refuseLookup(listOf(failure), importing)
+    }
+
+    private fun refuseLookup(failures: List<ValidationFailure>, importing: Boolean): Nothing {
+        val validation = boundedLookupFailures(failures).result
         throw ArtifactValidationException(if (importing) importLens(validation) else validation, DashboardErrorCodes.BODY_INVALID)
     }
 

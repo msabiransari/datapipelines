@@ -303,6 +303,21 @@ private const val DASHBOARD_DOCUMENT_PROPERTIES =
     "display_name": {"type": "string", "description": "Human label, 1-120 characters."},
     "description": {"type": "string", "description": "Optional; 2000 characters max."},
     "parameter_set": {"type": "object", "description": "Optional: {name, version} — the parameter set whose controls the dashboard shows."},
+    "end_user_lookup": {
+      "description": "Required for a reader. Pinned SQL binds :search and returns ordered text value and display_value.",
+      "type": "object",
+      "properties": {
+        "template": {
+          "type": "object",
+          "properties": {"id": {"type": "string"}, "version": {"type": "integer", "minimum": 1}},
+          "required": ["id", "version"],
+          "additionalProperties": false
+        },
+        "datasource": {"type": "string"}
+      },
+      "required": ["template", "datasource"],
+      "additionalProperties": false
+    },
     "sources": {"type": "array", "items": {"type": "object"}, "description": "[{name, pipeline: {name, version}, parameters: {<pipeline parameter>: {parameter: <set parameter>} or {value: <literal>}}}] — each pinned version DRAFT or RELEASED and read-only during authoring; publication requires RELEASED; every required pipeline parameter bound."},
     "visualizations": {"type": "array", "items": {"type": "object"}, "description": "[{name, type: \"visualization\", visualization: {name, version}, inputs: {<visualization input>: {source: <source name>}}, timeout_seconds}] — at most 50; every named input of the pinned visualization mapped."},
     "groups": {"type": "array", "items": {"type": "object"}, "description": "Optional: [{name, type: \"group\", members: [<object or parameter names>]}]."},

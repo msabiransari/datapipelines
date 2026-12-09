@@ -58,7 +58,7 @@ class EmbeddedParameterErrorsTest {
 
     @Test
     fun `embedded - code, fixed sentence, allowlisted reason only - neither marker reaches the answer`() {
-        val answer = RuntimeViews.parameters(response(failed, constrained), body, revision = 1, embedded = true)
+        val answer = RuntimeViews.parameters(response(failed, constrained), body, revision = 1, projectErrors = true)
         val errors =
             answer
                 .path("parameters")

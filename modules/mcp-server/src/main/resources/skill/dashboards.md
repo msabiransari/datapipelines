@@ -22,6 +22,11 @@ In `action_controls`, a control with `parameter` runs its action on that paramet
 
 ## The authoring loop
 
+When a source or picker reads the end user, set `end_user_lookup` to
+`{"template":{"id":"sales/people/search.sql","version":2},"datasource":"accounts"}`.
+The pinned read-only SQL binds `:search` and returns ordered text columns `value` and
+`display_value`. See the View as section of `dashboards-end-user` for the complete query.
+
 Build in this order — each step's refusal names the path to fix.
 
 1. **List the roots.** `visualizations_list` and `dashboards_list` with `prefix: ""`. Reuse a root; a name

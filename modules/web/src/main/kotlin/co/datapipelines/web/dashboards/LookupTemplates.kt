@@ -3,9 +3,8 @@ package co.datapipelines.web.dashboards
 import co.datapipelines.pipeline.PipelineVersionStatus
 import co.datapipelines.pipeline.TemplateRef
 import co.datapipelines.pipeline.ValidationFailure
-import co.datapipelines.templates.ClosureInterpolationScan
 import co.datapipelines.templates.LibraryResolver
-import co.datapipelines.templates.SqlBindScanner
+import co.datapipelines.templates.LookupInterpolationPolicy
 import co.datapipelines.templates.TemplateRegistry
 import co.datapipelines.templates.TemplateRepository
 import co.datapipelines.templates.TemplateValidationFailure
@@ -45,9 +44,7 @@ internal class LookupTemplateClosure(
         failures.isEmpty()
     }
 
-    fun usesOnly(ref: TemplateRef, bind: String): Boolean =
-        reads.values.all { version -> SqlBindScanner.scan(version.body).all { it == bind } } &&
-            ClosureInterpolationScan.scan(this, ref, setOf(bind), setOf(bind)).isEmpty()
+    fun hasInterpolation(): Boolean = reads.values.any { LookupInterpolationPolicy.hasInterpolation(it.body) }
 
     fun recheck(
         released: Boolean,
@@ -57,7 +54,7 @@ internal class LookupTemplateClosure(
         reads.forEach { (ref, read) ->
             val stored = templates.lookupVersion(workspaceId, ref.id, ref.version)
             if (stored == null || !eligible(stored, released)) return unavailable(ref, stored?.status, released)
-            if (stored.bodyHash != read.bodyHash || stored.type != read.type) return changed()
+            if (stored.bodyHash != read.bodyHash || stored.type != read.type || stored.dialect != read.dialect) return changed()
         }
         return null
     }

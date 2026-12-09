@@ -130,18 +130,18 @@ internal object RuntimeViews {
      * per-parameter beating dashboard-wide; a parameter appears in `overrides_applied` only when an override CHANGED
      * something, with both effective dimensions.
      *
-     * [embedded] (a `dashboard` key's call, the embedding application's relay) projects every inline error before the
+     * [projectErrors] projects inline errors for a relay or a session evaluating as an end user before the
      * answer is serialized ([EmbeddedParameterErrors], #1135): the code, an allowlisted `details.reason` and a fixed
-     * sentence — never a driver's text, a bind's value or a datasource's name. A session caller keeps the engine's form.
+     * sentence. Ordinary session evaluation keeps the engine's form.
      */
     fun parameters(
         response: EvaluateResponse,
         body: DashboardBody,
         revision: Int,
-        embedded: Boolean = false,
+        projectErrors: Boolean = false,
     ): ObjectNode {
         val out = EvaluateResponseJson.write(response)
-        if (embedded) EmbeddedParameterErrors.project(out)
+        if (projectErrors) EmbeddedParameterErrors.project(out)
         val applied = out.putObject("overrides_applied")
         response.parameters.forEach { parameter ->
             val name = parameter.definition.name

@@ -122,12 +122,26 @@ class DashboardRuntime internal constructor(
         version: Int? = null,
     ): ObjectNode =
         resolve(principal, id, version).let { resolved ->
-            val projection = RuntimeViews.config(resolved, config, resolver.chartColumns(resolved), streams.heartbeatIntervalSeconds)
+            val projection = configProjection(resolved)
             if (EndUserHeader.mayViewAs(principal)) {
-                projection.put("requires_end_user_id", requiresEndUser(resolved, setPreflight(principal, resolved)?.reading))
+                projection.put("requires_end_user_id", requiresEndUser(principal, resolved))
             }
             projection
         }
+
+    /** The board page checks the same resolved version and configuration as the browser runtime. */
+    internal fun boardRequiresEndUser(
+        principal: AuthenticatedPrincipal,
+        id: UUID,
+        version: Int,
+    ): Boolean {
+        val resolved = resolve(principal, id, version)
+        configProjection(resolved)
+        return requiresEndUser(principal, resolved)
+    }
+
+    private fun configProjection(resolved: ResolvedDashboard): ObjectNode =
+        RuntimeViews.config(resolved, config, resolver.chartColumns(resolved), streams.heartbeatIntervalSeconds)
 
     // ---- POST /runtime/parameters -------------------------------------------------------------------------
 
@@ -158,7 +172,8 @@ class DashboardRuntime internal constructor(
                 attempt,
                 EvaluationScope(preflight, endUser?.let { EndUserBind(it.value) }),
             )
-        return RuntimeViews.parameters(response, resolved.served.body, revision, embedded = principal.isDashboardKey)
+        val projectErrors = principal.isDashboardKey || endUser != null
+        return RuntimeViews.parameters(response, resolved.served.body, revision, projectErrors = projectErrors)
     }
 
     /** A dashboard without a parameter set has nothing to evaluate: the answer has the response's shape and is empty. */
@@ -209,10 +224,7 @@ class DashboardRuntime internal constructor(
             val job = job(principal, resolved, request, plan, granted)
             val started = refreshes.insertRunning(recordOf(principal, resolved, request, job))
             if (!started) throw RuntimeRequests.bad("refresh_id", RuntimeRequests.REUSED)
-            return open(principal, job, granted).also {
-                opened = true
-                auditViewAs(principal, job, admittedEndUser)
-            }
+            return open(principal, job, granted, admittedEndUser).also { opened = true }
         } finally {
             // The window is closed: from here the row (or the refusal) is the only authority an abort consults, so
             // the in-flight start's marker is removed on EVERY exit (#356). A refresh that fails after an abort was
@@ -488,9 +500,18 @@ class DashboardRuntime internal constructor(
         principal: AuthenticatedPrincipal,
         job: RefreshJob,
         admitted: Admission,
+        endUserId: EndUserId?,
     ): SseEmitter {
-        val stream = streams.open(job.refreshId, principal, streamAuthority)
-        abortSignal.register(job.refreshId)
+        val stream =
+            try {
+                streams.open(job.refreshId, principal, streamAuthority).also {
+                    abortSignal.register(job.refreshId)
+                    auditViewAs(principal, job, endUserId)
+                }
+            } catch (failure: Throwable) {
+                cleanFailedStart(job.refreshId, failure)
+                throw failure
+            }
         val ports =
             RefreshPorts(
                 events = stream,
@@ -512,6 +533,12 @@ class DashboardRuntime internal constructor(
             }
         }
         return stream.emitter
+    }
+
+    private fun cleanFailedStart(refreshId: UUID, failure: Throwable) {
+        runCatching { streams.close(refreshId) }.onFailure(failure::addSuppressed)
+        runCatching { abortSignal.forget(refreshId) }.onFailure(failure::addSuppressed)
+        runCatching { refreshes.finish(refreshId, RefreshStatus.FAILED, "{}") }.onFailure(failure::addSuppressed)
     }
 
     // ---- POST /runtime/refreshes/{refresh_id}/abort -------------------------------------------------------

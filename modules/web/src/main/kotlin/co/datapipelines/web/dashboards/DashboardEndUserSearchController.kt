@@ -20,6 +20,7 @@ import co.datapipelines.visualization.DashboardBody
 import co.datapipelines.visualization.DashboardErrorCodes
 import co.datapipelines.visualization.DashboardService
 import com.fasterxml.jackson.databind.node.ObjectNode
+import jakarta.servlet.http.HttpServletRequest
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -34,6 +35,9 @@ import org.springframework.web.bind.annotation.RequestBody
 import org.springframework.web.bind.annotation.RequestMapping
 import org.springframework.web.bind.annotation.RestController
 import org.springframework.web.context.request.async.DeferredResult
+import org.springframework.web.context.request.NativeWebRequest
+import org.springframework.web.context.request.async.DeferredResultProcessingInterceptor
+import org.springframework.web.context.request.async.WebAsyncUtils
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
@@ -54,6 +58,7 @@ internal class DashboardEndUserSearchController(
     fun search(
         @PathVariable id: UUID,
         @RequestBody body: String,
+        request: HttpServletRequest,
     ): DeferredResult<ResponseEntity<ObjectNode>> {
         val principal = currentPrincipal()
         if (!EndUserHeader.mayViewAs(principal)) {
@@ -73,21 +78,29 @@ internal class DashboardEndUserSearchController(
                     result.setResult(ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(answer.body))
                 }
             } catch (cancelled: CancellationException) {
-                search.cancel("work_cancelled")
                 throw cancelled
             } catch (failure: Exception) {
                 search.finish(0) { result.setErrorResult(failure) }
             }
         }
         result.onError { error ->
-            search.cancel(error.javaClass.simpleName)
-            work.cancel()
+            search.cancel(error.javaClass.simpleName, { work.cancel() }, error)
         }
         result.onCompletion {
-            search.cancel("request_completed")
-            work.cancel()
+            search.cancel("request_completed", { work.cancel() })
         }
-        work.start()
+        work.invokeOnCompletion { error ->
+            if (error != null) search.cancel("work_cancelled", {}, error)
+        }
+        WebAsyncUtils.getAsyncManager(request).registerDeferredResultInterceptor(
+            result,
+            object : DeferredResultProcessingInterceptor {
+                // MVC starts the servlet async lifecycle and installs its callbacks before entering this hook.
+                override fun <T> preProcess(request: NativeWebRequest, deferredResult: DeferredResult<T>) {
+                    work.start()
+                }
+            },
+        )
         return result
     }
 
@@ -150,15 +163,27 @@ internal class DashboardEndUserSearchController(
 
         fun finish(count: Int, send: () -> Unit) {
             if (!terminal.compareAndSet(false, true)) return
-            record(count)
-            send()
+            respond(count, send)
         }
 
-        fun cancel(cause: String) {
-            if (!terminal.compareAndSet(false, true)) return
-            log.debug("event=dashboard.end_users.search.cancelled cause={} elapsed_ns={}", cause, System.nanoTime() - started)
-            record(0)
-            if (!response.isSetOrExpired) response.setErrorResult(lookupError(DashboardErrorCodes.LOOKUP_TIMEOUT))
+        fun cancel(cause: String, stop: () -> Unit, error: Throwable? = null) {
+            val won = terminal.compareAndSet(false, true)
+            if (won) stop()
+            if (won || error != null && cause != "work_cancelled") {
+                log.debug("event=dashboard.end_users.search.cancelled cause={} elapsed_ns={}", cause, System.nanoTime() - started)
+            }
+            if (!won) return
+            respond(0) { if (error != null) response.setErrorResult(error) }
+        }
+
+        private fun respond(count: Int, send: () -> Unit) {
+            try {
+                record(count)
+            } catch (failure: Throwable) {
+                response.setErrorResult(failure)
+                return
+            }
+            send()
         }
 
         private fun record(count: Int) {
