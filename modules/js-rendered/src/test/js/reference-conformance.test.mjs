@@ -62,7 +62,11 @@ function scriptWires(text) {
 
 /** index.html's section ids in document order, the known non-wire sections removed. */
 function htmlWires(text) {
-  return Array.from(text.matchAll(/<section\s+id="([^"]+)"/g), (x) => x[1]).filter((id) => !NOT_WIRES.has(id));
+  return sectionIds(text).filter((id) => !NOT_WIRES.has(id));
+}
+
+function sectionIds(text) {
+  return Array.from(text.matchAll(/<section\b[^>]*?\sid=["']([^"']+)["']/g), (section) => section[1]);
 }
 
 function tileFiles() {
@@ -79,7 +83,7 @@ const sorted = (list) => list.slice().sort();
 test("D1-D3: the page script's WIRES and the page's wire sections are the family in order", () => {
   assert.deepEqual(scriptWires(script), FAMILY, "reference.js WIRES against the family");
   assert.deepEqual(htmlWires(html), FAMILY, "index.html's wire sections (study, levels, dashboard-row, forest, tokens removed) against the family");
-  const ids = Array.from(html.matchAll(/<section\s+id="([^"]+)"/g), (x) => x[1]);
+  const ids = sectionIds(html);
   assert.ok(ids.indexOf("dashboard-row") === ids.indexOf("combo") + 1 && ids.indexOf("heatmap") === ids.indexOf("dashboard-row") + 1, "dashboard-row sits between combo and heatmap: " + ids);
   for (const wire of FAMILY) assert.ok(html.includes(`id="tiles-${wire}"`), `index.html has no tile grid tiles-${wire}`);
 });
@@ -95,7 +99,7 @@ test("D1-D3: the engine's registered types and the tile files are the family, ea
 
 test("D1-D3: control - a missing wire, an unknown section and an empty WIRES are each a mismatch", () => {
   assert.notDeepEqual(scriptWires(script.replace('"waterfall", ', "")), FAMILY);
-  const planted = html.replace('<section id="tokens"', '<section id="donut" class="ref-section"></section>\n    <section id="tokens"');
+  const planted = html.replace('<section id="tokens"', '<section class="ref-section" id="donut"></section>\n    <section id="tokens"');
   assert.notDeepEqual(htmlWires(planted), FAMILY);
   assert.throws(() => scriptWires(script.replace(/var WIRES = \[[^\]]*\];/, "var WIRES = [];")), /empty WIRES/);
   assert.throws(() => scriptWires(script.replace(/var WIRES = /, "var KINDS = ")), /declares no/);

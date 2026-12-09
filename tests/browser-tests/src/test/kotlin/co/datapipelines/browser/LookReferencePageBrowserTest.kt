@@ -93,7 +93,9 @@ class LookReferencePageBrowserTest {
             val walks = walkedPerTheme.values.sumOf { it.size }
             println("LookReference $screen cards opened: $cards, key walks: $walks")
             withClue("non-vacuity: cards opened over both themes") { cards shouldBeGreaterThanOrEqual MIN_CARDS }
-            withClue("non-vacuity: one key walk per wire and theme: $walkedPerTheme") { walks shouldBe FAMILY.size * WALK_THEMES.size }
+            withClue("non-vacuity: one key walk per wire and theme ($walks observed): $walkedPerTheme") {
+                walks shouldBe FAMILY.size * WALK_THEMES.size
+            }
             withClue("$screen: one key walk per wire, every wire, under each theme (brief 1079 D15)") {
                 walkedPerTheme shouldBe WALK_THEMES.associateWith { FAMILY }
             }
@@ -159,6 +161,58 @@ class LookReferencePageBrowserTest {
                     JsRenderedEngineFiles.names.size + 2
             }
             s.clean("after the hostile tiles")
+            println("LookReference $screen hostile: ${FAMILY.size * WALK_THEMES.size} tiles, zero console or policy failures")
+        }
+    }
+
+    @Test
+    fun `the narrow chart checkers accept the real frames and reject wrong geometry or counts`() {
+        open(Screen.DESKTOP).use { s ->
+            val cases =
+                listOf(
+                    Triple("histogram:minimal-edge", "histogram-path", "outer segment not rounded"),
+                    Triple("scatter:minimal-edge", "scatter-radius", "scatter point radius"),
+                    Triple("scatter:minimal-edge", "scatter-ring", "scatter point ring"),
+                    Triple("radar:minimal-edge", "radar-vertex", "not on its series polygon vertex"),
+                    Triple("radar:minimal-edge", "radar-reach", "leaves the frame with its reach"),
+                    Triple("heatmap:minimal-edge", "heatmap-count", "12 cells, the expect says 13"),
+                )
+            for ((key, control, message) in cases) {
+                val frame = s.page.mainFrame()
+                withClue("$key: the actual chart passes before the $control control") {
+                    s.check(frame, key, useExpect = true).problems.shouldBeEmpty()
+                }
+                val problems = s.check(frame, key, useExpect = true, control = control).problems
+                withClue("$key: $control should fail on '$message', got $problems") {
+                    problems.any { message in it } shouldBe true
+                }
+                println("LookReference checker control $control: " + problems.first { message in it })
+            }
+            s.clean("after checking the narrow charts")
+        }
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(Screen::class)
+    fun `the owner review links point to unique sections and figures in the assembled page`(screen: Screen) {
+        open(screen).use { s ->
+            referenceNavigation(s)
+            s.clean("after checking the owner review links")
+        }
+    }
+
+    private fun referenceNavigation(s: Session) {
+        val sectionIds = s.page.locator("main > section[id]").evaluateAll("sections => sections.map(section => section.id)") as List<*>
+        sectionIds.filterNot { it in NON_WIRE_SECTIONS } shouldBe FAMILY
+        val studyWires = listOf("combo", "histogram", "box", "waterfall", "funnel", "gauge", "sparkline", "radar", "treemap")
+        val figures = studyWires.flatMap { wire -> listOf("fluid", "compact-edge", "minimal-edge").map { "tile-$wire-$it" } }
+        val linked = s.page.locator("header nav a[href^='#']").evaluateAll("links => links.map(link => link.hash.slice(1))") as List<*>
+        val allIds = s.page.locator("[id]").evaluateAll("elements => elements.map(element => element.id)") as List<*>
+        for (id in studyWires + figures + "box-keys") {
+            withClue("owner review navigation target $id") {
+                (id in linked) shouldBe true
+                allIds.count { it == id } shouldBe 1
+            }
         }
     }
 
@@ -235,30 +289,20 @@ class LookReferencePageBrowserTest {
     private fun floors(counts: Map<String, Int>) {
         for (theme in listOf("light", "dark", "light-again")) {
             withClue("non-vacuity under $theme: $counts") {
-                (counts["$theme/bar"] ?: 0) shouldBeGreaterThanOrEqual MIN_TILES
-                (counts["$theme/line"] ?: 0) shouldBeGreaterThanOrEqual MIN_TILES
-                (counts["$theme/area"] ?: 0) shouldBeGreaterThanOrEqual MIN_TILES
-                (counts["$theme/scatter"] ?: 0) shouldBeGreaterThanOrEqual MIN_SCATTER_TILES
-                counts.getValue("$theme/histogram") shouldBeGreaterThanOrEqual MIN_HISTOGRAM_TILES
+                for ((wire, minimum) in TILE_FLOORS) {
+                    withClue("$theme/$wire tile floor") {
+                        (counts["$theme/$wire"] ?: 0) shouldBeGreaterThanOrEqual minimum
+                    }
+                }
                 counts.getValue("$theme/histogramSegments") shouldBeGreaterThanOrEqual MIN_HISTOGRAM_SEGMENTS
-                counts.getValue("$theme/combo") shouldBeGreaterThanOrEqual MIN_COMBO_TILES
                 counts.getValue("$theme/comboDots") shouldBeGreaterThanOrEqual MIN_COMBO_DOTS
-                counts.getValue("$theme/sparkline") shouldBeGreaterThanOrEqual MIN_SPARKLINE_TILES
                 counts.getValue("$theme/sparklineDots") shouldBeGreaterThanOrEqual MIN_SPARKLINE_DOTS
-                counts.getValue("$theme/treemap") shouldBeGreaterThanOrEqual MIN_TREEMAP_TILES
-                counts.getValue("$theme/gauge") shouldBeGreaterThanOrEqual MIN_GAUGE_TILES
                 counts.getValue("$theme/arcs") shouldBeGreaterThanOrEqual MIN_ARCS
-                counts.getValue("$theme/funnel") shouldBeGreaterThanOrEqual MIN_FUNNEL_TILES
                 counts.getValue("$theme/stages") shouldBeGreaterThanOrEqual MIN_STAGES
-                counts.getValue("$theme/waterfall") shouldBeGreaterThanOrEqual MIN_WATERFALL_TILES
                 counts.getValue("$theme/waterfallBars") shouldBeGreaterThanOrEqual MIN_WATERFALL_BARS
-                counts.getValue("$theme/box") shouldBeGreaterThanOrEqual MIN_BOX_TILES
                 counts.getValue("$theme/boxPoints") shouldBeGreaterThanOrEqual MIN_BOX_POINTS
-                counts.getValue("$theme/heatmap") shouldBeGreaterThanOrEqual MIN_HEATMAP_TILES
                 counts.getValue("$theme/cells") shouldBeGreaterThanOrEqual MIN_CELLS
-                counts.getValue("$theme/pie") shouldBeGreaterThanOrEqual MIN_PIE_TILES
                 counts.getValue("$theme/slices") shouldBeGreaterThanOrEqual MIN_SLICES
-                counts.getValue("$theme/radar") shouldBeGreaterThanOrEqual MIN_RADAR_TILES
                 (counts["$theme/points"] ?: 0) shouldBeGreaterThanOrEqual MIN_POINTS
                 (counts["$theme/texts"] ?: 0) shouldBeGreaterThanOrEqual MIN_TEXTS
                 (counts["$theme/values"] ?: 0) shouldBeGreaterThanOrEqual MIN_VALUES
@@ -370,12 +414,13 @@ class LookReferencePageBrowserTest {
             frame: Frame,
             key: String,
             useExpect: Boolean,
+            control: String? = null,
         ): Checked {
             @Suppress("UNCHECKED_CAST")
             val r =
                 frame.evaluate(
-                    LookReferenceChecks.CHECK_JS,
-                    mapOf("key" to key, "levels" to LEVELS, "useExpect" to useExpect),
+                    if (control == null) LookReferenceChecks.CHECK_JS else LookReferenceChecks.CONTROL_JS,
+                    mapOf("key" to key, "levels" to LEVELS, "useExpect" to useExpect, "control" to control),
                 ) as Map<String, Any?>
 
             @Suppress("UNCHECKED_CAST")
@@ -445,14 +490,20 @@ class LookReferencePageBrowserTest {
             val shown = mutableListOf<List<String>>()
             plan.forEachIndexed { i, step ->
                 page.keyboard().press(step.key)
-                val texts = cardTexts(figure)
+                val card = page.evaluate(LookReferenceChecks.KEY_CARD_JS, listOf(figure, step.name)) as Map<*, *>
+
+                @Suppress("UNCHECKED_CAST")
+                val texts = card["texts"] as List<String>
                 shown += texts
                 problems += step.check("$key ($wire)", i, targetOf(key), texts)
+                val fit = card["problem"] as String?
+                if (fit != null) problems += "$key: key step ${i + 1} (${step.key}): $fit"
             }
             page.keyboard().press("Escape")
             svg.blur()
             if (targetOf(key) != null || cardTexts(figure).isNotEmpty()) problems += "$key: the target or the card outlived the blur"
             if (wire in LookReferenceWalks.SERIES_WALKS) problems += visibleSeries(key, snap, shown)
+            println("LookReference key walk ${page.viewportSize().width} ${snap["theme"]} $key: $shown")
             return problems
         }
 
@@ -633,24 +684,26 @@ class LookReferencePageBrowserTest {
         private const val MIN_CARDS = 120
 
         /** The fifteen wires in the record's §4.5 order (brief 1079 D15): the hostile sweep and the key walks, one per wire. */
-        private val FAMILY =
-            listOf(
-                "bar",
-                "line",
-                "area",
-                "scatter",
-                "pie",
-                "combo",
-                "heatmap",
-                "histogram",
-                "box",
-                "waterfall",
-                "funnel",
-                "gauge",
-                "sparkline",
-                "radar",
-                "treemap",
+        private val TILE_FLOORS =
+            linkedMapOf(
+                "bar" to MIN_TILES,
+                "line" to MIN_TILES,
+                "area" to MIN_TILES,
+                "scatter" to MIN_SCATTER_TILES,
+                "pie" to MIN_PIE_TILES,
+                "combo" to MIN_COMBO_TILES,
+                "heatmap" to MIN_HEATMAP_TILES,
+                "histogram" to MIN_HISTOGRAM_TILES,
+                "box" to MIN_BOX_TILES,
+                "waterfall" to MIN_WATERFALL_TILES,
+                "funnel" to MIN_FUNNEL_TILES,
+                "gauge" to MIN_GAUGE_TILES,
+                "sparkline" to MIN_SPARKLINE_TILES,
+                "radar" to MIN_RADAR_TILES,
+                "treemap" to MIN_TREEMAP_TILES,
             )
+        private val FAMILY = TILE_FLOORS.keys.toList()
+        private val NON_WIRE_SECTIONS = setOf("study", "levels", "dashboard-row", "forest", "tokens")
 
         /** The themes the card test walks the keys under: one walk per wire under each. */
         private val WALK_THEMES = listOf("light", "dark")
@@ -822,6 +875,34 @@ private object LookReferenceChecks {
         };
         const round = (b) => [b.x0, b.y0, b.x1, b.y1].map((v) => Math.round(v * 100) / 100).join(",");
         const svgOf = (s) => document.getElementById(s.figure).querySelector("svg.dp-chart");
+        // D15: independently size the rows, then apply the pad the plot kept to both radius and ring.
+        const scatterSize = (s, t, size) => {
+          const plot = s.index.plot;
+          const ring = 0.75 * t.n("--chart-gap");
+          let largest = t.n("--chart-point"), requested = () => largest;
+          if (size) {
+            const enc = s.document.config.encoding;
+            const sizes = s.columns[size.field];
+            const numeric = v => !R.data.isNull(v) && Number.isFinite(Number(v));
+            const position = (axis, row) => {
+              const v = s.columns[axis.field][row];
+              if (axis.type === "temporal") return R.time.parse(v) != null;
+              return numeric(v) && (axis.scale?.type !== "log" || Number(v) > 0);
+            };
+            const used = sizes.filter((v, row) => numeric(v) && position(enc.x, row) && position(enc.y, row)
+              && (enc.color?.type === "quantitative" || !enc.color || !R.data.isNull(s.columns[enc.color.field][row])));
+            const low = Math.min(...used), high = Math.max(...used), [min, max] = size.range || [6, 40];
+            const fraction = v => low === high ? 0.5 : Number.isFinite(high - low)
+              ? (v - low) / (high - low) : (v / 2 - low / 2) / (high / 2 - low / 2);
+            const radius = v => Math.sqrt(min * min + fraction(v) * (max * max - min * min)) / 2;
+            largest = radius(high);
+            requested = row => radius(Number(sizes[row]));
+          }
+          const asked = largest + ring;
+          const kept = Math.min(asked, plot.w / 4, plot.h / 4);
+          const ratio = asked > 0 ? kept / asked : 1;
+          return { ring: ring * ratio, radius: row => Math.round(requested(row) * ratio * 100) / 100 };
+        };
         """.trimIndent()
 
     private val CHECK_BODY =
@@ -912,13 +993,7 @@ private object LookReferenceChecks {
         const heatmap = s.wire === "heatmap";
         const pie = s.wire === "pie";
         const sizeEnc = scatter ? s.document.config.encoding.size || null : null;
-        // Brief 1079 D15: an unsized scatter's marks shrink by the pad the plot kept of the pad they asked (each kept pad
-        // at most a quarter of its plot side): the ratio derived here from the plot, the requested radius and the ring.
-        const scatterK = (() => {
-          if (!scatter || sizeEnc !== null || !s.index || !s.index.plot) return 1;
-          const asked = t.n("--chart-point") + 0.75 * t.n("--chart-gap");
-          return Math.min(1, Math.min(asked, s.index.plot.w / 4) / asked, Math.min(asked, s.index.plot.h / 4) / asked);
-        })();
+        const scatterGeometry = scatter && s.state === "rendered" ? scatterSize(s, t, sizeEnc) : null;
         const scatterMark = (el) => scatter && el.localName === "circle" && el.classList.contains("dp-mark");
         const widths = [t.n("--chart-line"), t.n("--chart-stroke"), t.n("--chart-gap")].concat(scatter ? [0.75 * t.n("--chart-gap")] : []).concat(radar ? [R.tables.look("radarRingShare") * t.n("--chart-gap")] : []).concat(isBox ? [R.tables.look("boxOutsideRing") * t.n("--chart-gap")] : []);
         const radius = t.n("--chart-bar-radius");
@@ -939,10 +1014,17 @@ private object LookReferenceChecks {
               case "font-size": ok = has(sizes, Number(v)) || (gauge && Number(v) >= 1.5*t.n("--chart-text") && Number(v) <= 2.5*t.n("--chart-text")); break;
               case "font-weight": ok = has(weights, Number(v)); break;
               case "font-family": ok = v.replace(/["']/g, "").split(",")[0].trim() === t.font; break;
-              case "stroke-width": ok = has(widths, Number(v)) || (scatterMark(el) && near(Number(v), 0.75 * t.n("--chart-gap") * scatterK, 0.005)) || (gauge && has([R.tables.look("gaugeRingWidth"), R.tables.look("gaugeTargetBack"), gaugeWidth], Number(v))); break;
+              case "stroke-width":
+                ok = scatterMark(el)
+                  ? near(Number(v), scatterGeometry.ring, 0.005)
+                  : has(widths, Number(v)) || (gauge && has([R.tables.look("gaugeRingWidth"), R.tables.look("gaugeTargetBack"), gaugeWidth], Number(v)));
+                break;
               case "opacity": ok = has([t.n("--chart-dim")], Number(v)) || (radar && has([R.tables.look("radarFillShare")], Number(v))) || (isBox && el.localName === "circle" && has([R.tables.look("boxOutsideOpacity")], Number(v))); break;
               case "stop-opacity": ok = has([t.n("--chart-area-top"), t.n("--chart-area-bottom")], Number(v)); break;
-              case "r": ok = has([t.n("--chart-point")], Number(v)) || (scatterMark(el) && near(Number(v), Math.round(t.n("--chart-point") * scatterK * 100) / 100, 0.005)) || (radar && has([t.n("--chart-point") - R.tables.look("radarDotLess")], Number(v))) || (sparkline && has([t.n("--chart-point") - 0.5], Number(v))) || (isBox && has([Math.max(0, t.n("--chart-point") - R.tables.look("boxOutsideLess"))], Number(v))) || (sizeEnc !== null && Number(v) > 0 && Number(v) <= ((sizeEnc.range || [6, 40])[1]) / 2 + 1e-6); break;
+              case "r":
+                // Scatter radius is checked against its row below; the DOM comparison already pins it to that primitive.
+                ok = scatterMark(el) || has([t.n("--chart-point")], Number(v)) || (radar && has([t.n("--chart-point") - R.tables.look("radarDotLess")], Number(v))) || (sparkline && has([t.n("--chart-point") - 0.5], Number(v))) || (isBox && has([Math.max(0, t.n("--chart-point") - R.tables.look("boxOutsideLess"))], Number(v)));
+                break;
               case "rx":
               case "ry": {
                 // Heatmap corners use the cell token, capped by half either side.
@@ -1075,6 +1157,11 @@ private object LookReferenceChecks {
             if (p.x < plot.x - TOL || p.y < plot.y - TOL || p.x + p.w > plot.x + plot.w + TOL || p.y + p.h > plot.y + plot.h + TOL) bad("heatmap cell crosses the plot edge");
           });
         }
+        if (scatter) points.forEach((p) => {
+          const radius = scatterGeometry.radius(p.datum);
+          if (!near(p.r, radius, 0.005)) bad("scatter point radius " + p.r + ", expected " + radius + " at row " + p.datum);
+          if (!near(p.strokeWidth, scatterGeometry.ring, 0.005)) bad("scatter point ring " + p.strokeWidth + ", expected " + scatterGeometry.ring);
+        });
         if (radar) points.forEach((p) => {
           const line = of("mark", "path").find(q => q.series === p.series && q.stroke);
           let onVertex = false;
@@ -1157,9 +1244,6 @@ private object LookReferenceChecks {
           const edges = R.scales.nice(Math.min(...rows.map(r => Number(r.v))), Math.max(...rows.map(r => Number(r.v))), s.document.config.mark.bins || Math.min(50, Math.max(5, k))).ticks;
           const shown = rows.filter(r => !enc.color || !s.hidden.includes(R.data.keyOf(r.c)));
           const ticks = prims.filter(p => p.k === "text" && p.role === "tick" && p.anchor === "end" && parseShort(p.text));
-          // Brief 1079 D15: a minimal histogram draws no value ticks; its scale is then the tallest bin's, from the rows
-          // counted here and that bin's painted extent, and every other bin is held to it. Absent ticks are never read.
-          let scale = ticks.length >= 2 ? Math.abs((ticks[1].y - ticks[0].y) / (parseShort(ticks[1].text).v - parseShort(ticks[0].text).v)) * (enc.y.aggregate === "share" ? 100 : 1) : null;
           const bins = new Map();
           marks.filter(p => p.k === "rect" || p.k === "path").forEach(p => {
             if (!bins.has(p.datum)) bins.set(p.datum, []);
@@ -1167,16 +1251,19 @@ private object LookReferenceChecks {
           });
           const groups = [...bins.entries()].sort((a, b) => a[0] - b[0]);
           const inBin = (bin, series) => shown.filter(r => (series === null || !enc.color || R.data.keyOf(r.c) === series) && Number(r.v) >= edges[bin] && (Number(r.v) < edges[bin + 1] || bin === edges.length - 2 && Number(r.v) === edges[bin + 1])).length;
-          if (scale === null && groups.length > 0) {
-            const tallest = groups.reduce((a, g) => (inBin(g[0], null) > inBin(a[0], null) ? g : a));
-            const extent = Math.max(...tallest[1].map(x => x.b.y + x.b.h)) - Math.min(...tallest[1].map(x => x.b.y));
-            scale = extent * (enc.y.aggregate === "share" ? shown.length : 1) / inBin(tallest[0], null);
-          }
+          const share = enc.y.aggregate === "share";
+          // With no pair of drawn ticks, build the axis from the input rows and plot height, independent of the bars.
+          const tallest = Math.max(...edges.slice(0, -1).map((_, bin) => inBin(bin, null)));
+          const height = s.index.plot.h;
+          const scale = ticks.length >= 2
+            ? Math.abs((ticks[1].y - ticks[0].y) / (parseShort(ticks[1].text).v - parseShort(ticks[0].text).v)) * (share ? 100 : 1)
+            : height / R.axes.valueAxis(s.level, [0, share ? tallest / shown.length : tallest], null, height, undefined, 0, !share).hi;
+          if (!(scale > 0 && Number.isFinite(scale))) bad("histogram scale is not finite and positive");
           groups.forEach(([bin, parts], groupIndex) => {
             parts.sort((a, b) => s.index.series.findIndex(x => x.id === a.p.series) - s.index.series.findIndex(x => x.id === b.p.series));
             parts.forEach((part, i) => {
-              const count = shown.filter(r => (!enc.color || R.data.keyOf(r.c) === part.p.series) && Number(r.v) >= edges[bin] && (Number(r.v) < edges[bin + 1] || bin === edges.length - 2 && Number(r.v) === edges[bin + 1])).length;
-              const length = count * scale / (enc.y.aggregate === "share" ? shown.length : 1);
+              const count = inBin(bin, part.p.series);
+              const length = count * scale / (share ? shown.length : 1);
               const shift = i === 0 ? 0 : Math.min(gap, length);
               if (Math.abs(part.b.h - (length - shift)) > EPS) bad("histogram bin " + bin + ": painted length differs from rows and axis");
               if (i === parts.length - 1 && part.b.h >= 0.05 && !arcs(part.p)) bad("histogram bin " + bin + ": outer segment not rounded");
@@ -1408,6 +1495,42 @@ private object LookReferenceChecks {
         return Array.from(document.getElementById(figure).querySelectorAll("svg.dp-chart g.dp-tooltip text")).map((el) => el.textContent);
         """.trimIndent()
 
+    private val KEY_CARD_BODY =
+        """
+        const [figure, name] = args;
+        const svg = document.getElementById(figure).querySelector("svg.dp-chart");
+        const card = svg.querySelector("g.dp-tooltip");
+        const labels = card ? [...card.querySelectorAll("text")] : [];
+        const texts = labels.map(el => el.textContent);
+        const problem = (message) => ({ texts, problem: message });
+        if (labels.length === 0) return { texts };
+        const value = labels[labels.length - 1];
+        const nameLabel = labels.length === 2 ? labels[0] : null;
+        const frame = svg.viewBox.baseVal;
+        const bounds = card.getBBox();
+        if (bounds.x < -TOL || bounds.y < -TOL || bounds.x + bounds.width > frame.width + TOL ||
+            bounds.y + bounds.height > frame.height + TOL) return problem("the card leaves the minimal frame");
+        if (nameLabel && nameLabel.getAttribute("y") !== value.getAttribute("y")) return problem("the value is on another row");
+        const canvas = document.createElement("canvas").getContext("2d");
+        const style = getComputedStyle(value);
+        const size = parseFloat(style.fontSize);
+        const gap = look("tipGap") * size;
+        const keyRoom = card.querySelectorAll("rect").length === 2 ? look("tipKey") * size + gap : 0;
+        canvas.font = style.fontWeight + " " + style.fontSize + " " + style.fontFamily;
+        const room = Math.min(frame.width, look("tipMax") * size)
+          - 2 * look("tipPad") * size - keyRoom - gap - canvas.measureText(value.textContent).width;
+        const nameWeight = nameLabel ? getComputedStyle(nameLabel).fontWeight : style.fontWeight;
+        canvas.font = nameWeight + " " + style.fontSize + " " + style.fontFamily;
+        const measure = label => canvas.measureText(label).width;
+        const shown = nameLabel ? nameLabel.textContent : "";
+        if (shown !== "" && measure(shown) > room + TOL) return problem("the shown name is wider than its available room");
+        if (shown !== name && measure(name) < room - TOL) return problem("the full name fits but was shortened or omitted");
+        const prefixLength = shown.endsWith("…") ? Array.from(shown.slice(0, -1)).length : 0;
+        const next = Array.from(name).slice(0, prefixLength + 1).join("").trimEnd() + "…";
+        if (shown !== name && next !== shown && measure(next) < room - TOL) return problem("a longer name prefix fits");
+        return { texts };
+        """.trimIndent()
+
     private fun fn(
         arg: String,
         body: String,
@@ -1416,6 +1539,32 @@ private object LookReferenceChecks {
 
     /** One tile (D8): state, level, DOM = primitives, the theme's values, I1/I2, legend, end dots, labels, bars. */
     val CHECK_JS = fn("a", CHECK_BODY)
+
+    /** Exercise the same checker with one change to the copied snapshot, without changing the page or the engine. */
+    val CONTROL_JS =
+        """
+        (a) => {
+          const snap = window.DatapipelinesReference.snapshot(a.key);
+          const marks = snap.primitives.filter(p => p.role === "mark");
+          const point = marks.find(p => p.k === "circle");
+          const theme = window.JsRendered.theme.resolve(snap.theme);
+          switch (a.control) {
+            case "histogram-path": {
+              const path = marks.find(p => p.k === "path");
+              path.d = ["M", 10, 10, "L", 10, 14, "L", 14, 14, "L", 14, 10, "Z"];
+              break;
+            }
+            case "scatter-radius": point.r = theme.n("--chart-point"); break;
+            case "scatter-ring": point.strokeWidth = 0.75 * theme.n("--chart-gap"); break;
+            case "radar-vertex": point.cx += 1; break;
+            case "radar-reach": point.r = snap.frame.h; break;
+            case "heatmap-count": snap.expect.cells++; break;
+            default: throw new Error("unknown checker control " + a.control);
+          }
+          const DatapipelinesReference = { snapshot: () => snap };
+          return ($CHECK_JS)(a);
+        }
+        """.trimIndent()
 
     /** Where the pointer goes on a tile: the first visible series' first bar, or its end dot; null on a tile with none. */
     val POINT_JS = fn("key", POINT_BODY)
@@ -1437,6 +1586,9 @@ private object LookReferenceChecks {
 
     /** The texts of a tile's open card, in their order. */
     val CARD_TEXTS_JS = fn("figure", CARD_TEXTS_BODY, helpers = false)
+
+    /** Geometry and available label width for the single row opened by a key. */
+    val KEY_CARD_JS = fn("args", KEY_CARD_BODY)
 }
 
 /**
@@ -1531,9 +1683,9 @@ private object LookReferenceWalks {
 
     val PLANS: Map<String, List<Step>> =
         WRITTEN.mapValues { (_, plan) ->
-            plan.split(";").map { s ->
-                val (key, id, datum, name, value) = s.split("|")
-                Step(KEYS.getValue(key), id, datum, name, value)
+            plan.split(";").map { step ->
+                val parts = step.split("|")
+                Step(key = KEYS.getValue(parts[0]), id = parts[1], datum = parts[2], name = parts[3], value = parts[4])
             }
         }
 }

@@ -5,6 +5,7 @@ import io.kotest.assertions.withClue
 import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.collections.shouldContain
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldContain
 import org.junit.jupiter.api.Test
 
 /**
@@ -18,11 +19,21 @@ import org.junit.jupiter.api.Test
  */
 class ChartFamilyDocsTest {
     private val wires = ChartType.WIRE_VALUES
+    private val docSet = DocSetTestSupport.renderedDocSet()
+    private val docsGet = DocsGetTool { docSet }
 
     @Test
     fun `the served guide's choosing table has one row per chart type, in the enum's order`() {
-        val guide = DocSetTestSupport.renderedDocSet().get("dashboards").markdown
+        val guide = served("dashboards")
         problems(GUIDE, rows(guide, GUIDE, "## Charts", "\n## ", CHOOSING)).shouldBeEmpty()
+    }
+
+    @Test
+    fun `the served dashboards guide points to the per-type reference and both can be read whole`() {
+        served("dashboards") shouldContain "`dashboards-charts` reference"
+        val charts = served("dashboards-charts")
+        charts shouldContain "**Five bar forms.**"
+        charts shouldContain "## Treemap"
     }
 
     @Test
@@ -53,6 +64,12 @@ class ChartFamilyDocsTest {
         val text = "## 1. Other\n\n$CHOOSING\n|---|---|---|\n| `bar` | a | b |\n\n## 63. `ChartType`\n\nNo table.\n---\n"
         val e = runCatching { rows(text, ENUMS, "## 63. `ChartType`", "\n---", CHOOSING) }.exceptionOrNull()
         withClue("a section without its header row is refused") { (e is AssertionError) shouldBe true }
+    }
+
+    private fun served(name: String): String {
+        val doc = docsGet.call(McpArguments(mapOf("name" to name)), McpFixtures.ctx()) as Map<*, *>
+        doc["name"] shouldBe name
+        return doc["markdown"] as String
     }
 
     /** What is wrong with [found], the rows of [doc]'s table, against the enum: missing, repeated, unknown, order. */
@@ -103,7 +120,12 @@ class ChartFamilyDocsTest {
             return lines
                 .drop(head + 2)
                 .takeWhile { it.startsWith("|") }
-                .map { line -> ROW.find(line)?.groupValues?.get(1) ?: throw AssertionError("$doc: a row without a type: $line") }
+                .map { line -> wireOf(doc, line) }
         }
+
+        private fun wireOf(
+            doc: String,
+            line: String,
+        ): String = ROW.find(line)?.groupValues?.get(1) ?: throw AssertionError("$doc: a row without a type: $line")
     }
 }

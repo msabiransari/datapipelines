@@ -7,6 +7,8 @@ import io.kotest.matchers.collections.shouldContain
 import io.kotest.matchers.ints.shouldBeGreaterThanOrEqual
 import io.kotest.matchers.shouldBe
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.ValueSource
 import org.springframework.web.util.HtmlUtils
 
 /**
@@ -99,13 +101,11 @@ class SiteChartFamilyClaimsTest {
         withClue("non-vacuity: the fifteen types are served") { served.size shouldBeGreaterThanOrEqual FIFTEEN }
     }
 
-    @Test
-    fun `control - each newly visible type is seen when only bar is served`() {
-        for (name in listOf("combo", "waterfall", "funnel", "gauge", "sparkline", "treemap")) {
-            withClue(
-                name,
-            ) { unservedFamilyWords("${name.replaceFirstChar { it.uppercase() }} charts.", setOf("bar")) shouldBe listOf(name) }
-        }
+    @ParameterizedTest
+    @ValueSource(strings = ["combo", "waterfall", "funnel", "gauge", "sparkline", "treemap"])
+    fun `control - a newly visible type is seen when only bar is served`(name: String) {
+        val claim = "${name.replaceFirstChar { it.uppercase() }} charts."
+        withClue(name) { unservedFamilyWords(claim, setOf("bar")) shouldBe listOf(name) }
     }
 
     @Test
