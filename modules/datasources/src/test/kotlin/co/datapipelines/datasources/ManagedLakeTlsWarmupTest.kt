@@ -9,7 +9,11 @@ import co.datapipelines.typesystem.Dialect
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.fasterxml.jackson.databind.node.ObjectNode
 import com.fasterxml.jackson.dataformat.yaml.YAMLFactory
+import com.github.dockerjava.api.model.ExposedPort
+import com.github.dockerjava.api.model.PortBinding
+import com.github.dockerjava.api.model.Ports
 import com.zaxxer.hikari.util.DriverDataSource
+import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.assertions.withClue
 import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.collections.shouldContain
@@ -20,6 +24,7 @@ import io.kotest.matchers.longs.shouldBeLessThan
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
+import io.kotest.matchers.string.shouldStartWith
 import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.Test
@@ -406,6 +411,72 @@ class ManagedLakeTlsWarmupTest {
         }
     }
 
+    @Test
+    fun `fixture Docker port bindings publish MinIO and relay on 127_0_0_1 only and reject wildcard or unexpected bindings`() {
+        verifyLiveClusterBindings()
+        verifyGuardRejectsWildcardAndUnexpectedBindings()
+    }
+
+    private fun verifyLiveClusterBindings() {
+        val fx = requireCluster()
+        val live = fx.verifyClusterPortBindings()
+        live.getValue("minio") shouldStartWith "${TlsFixtureCluster.MINIO_PORT}/tcp->127.0.0.1:"
+        live.getValue("relay") shouldStartWith "${TlsFixtureCluster.CONTROL_PORT}/tcp->127.0.0.1:"
+        live.getValue("envoy") shouldBe "none"
+        if (fx.lastClientPortBindings == null) {
+            fx.runColdClient(mode = "direct-healthy", proxyAddress = null)
+        }
+        fx.lastClientPortBindings shouldBe "none"
+    }
+
+    private fun verifyGuardRejectsWildcardAndUnexpectedBindings() {
+        val minioPort = TlsFixtureCluster.MINIO_PORT
+        val relayPort = TlsFixtureCluster.CONTROL_PORT
+        val storeRelayPort = TlsFixtureCluster.STORE_RELAY_PORT
+        val envoyPort = TlsFixtureCluster.ENVOY_PORT
+        for (wildcard in listOf(Ports.Binding.empty(), Ports.Binding("0.0.0.0", "32768"), Ports.Binding("::", "32768"))) {
+            shouldThrow<IllegalStateException> {
+                TlsHostPortBindingGuard.verifyBindingsMap("relay", mapOf(ExposedPort.tcp(relayPort) to arrayOf(wildcard)), setOf(relayPort))
+            }.message.orEmpty() shouldContain "Non-loopback hostIp on relay $relayPort/tcp"
+        }
+        shouldThrow<IllegalStateException> {
+            TlsHostPortBindingGuard.verifyBindingsMap(
+                "minio",
+                mapOf(ExposedPort.tcp(minioPort) to arrayOf(Ports.Binding("127.0.0.1", "32768"), Ports.Binding("::", "32768"))),
+                setOf(minioPort),
+            )
+        }.message.orEmpty() shouldContain "Non-loopback hostIp on minio $minioPort/tcp"
+        shouldThrow<IllegalStateException> {
+            TlsHostPortBindingGuard.verifyBindingsMap("minio", emptyMap(), setOf(minioPort))
+        }.message.orEmpty() shouldContain "missing"
+        shouldThrow<IllegalStateException> {
+            TlsHostPortBindingGuard.verifyBindingsMap(
+                "relay",
+                mapOf(
+                    ExposedPort.tcp(relayPort) to arrayOf(Ports.Binding("127.0.0.1", "32768")),
+                    ExposedPort.tcp(storeRelayPort) to arrayOf(Ports.Binding("127.0.0.1", "32769")),
+                ),
+                setOf(relayPort),
+            )
+        }.message.orEmpty() shouldContain "unexpected"
+        shouldThrow<IllegalStateException> {
+            TlsHostPortBindingGuard.verifyBindingsMap(
+                "envoy",
+                mapOf(ExposedPort.tcp(envoyPort) to arrayOf(Ports.Binding("127.0.0.1", "32768"))),
+                emptySet(),
+            )
+        }.message.orEmpty() shouldContain "unexpected"
+        shouldThrow<IllegalStateException> {
+            TlsHostPortBindingGuard.verifyBindingsMap(
+                "relay",
+                mapOf(ExposedPort.tcp(relayPort) to arrayOf(Ports.Binding("127.0.0.1", ""))),
+                setOf(relayPort),
+            )
+        }.message.orEmpty() shouldContain "Unresolved host port on relay $relayPort/tcp"
+        TlsHostPortBindingGuard.verifyBindingsMap("envoy", mapOf(ExposedPort.tcp(10000) to null), emptySet()) shouldBe "none"
+        TlsHostPortBindingGuard.verifyBindingsMap("envoy", emptyMap(), emptySet()) shouldBe "none"
+    }
+
     private fun assertFailClosedAt(
         label: String,
         proxySet: String,
@@ -636,6 +707,8 @@ private class TlsFixtureCluster : AutoCloseable {
     private lateinit var minio: GenericContainer<*>
     private lateinit var relay: GenericContainer<*>
     private lateinit var envoy: GenericContainer<*>
+    var lastClientPortBindings: String? = null
+        private set
 
     fun start() {
         val certsDir = Files.createDirectories(workDir.resolve("certs"))
@@ -647,6 +720,11 @@ private class TlsFixtureCluster : AutoCloseable {
         seedKnownObject()
         startEnvoy()
         startRelay(certsDir)
+        val bindings = verifyClusterPortBindings()
+        println(
+            "TLS_FIXTURE_PORT_BINDINGS minio=${bindings.getValue("minio")} " +
+                "relay=${bindings.getValue("relay")} envoy=${bindings.getValue("envoy")}",
+        )
         println(
             "TLS_FIXTURE_IMAGES minio=${LakeConnectivityIntegrationTest.MINIO_IMAGE} " +
                 "envoy=$envoyImage client=$temurinImage",
@@ -680,6 +758,13 @@ private class TlsFixtureCluster : AutoCloseable {
             .lineSequence()
             .count { it.trim() == ENVOY_EVENT_MARKER }
 
+    fun verifyClusterPortBindings(): Map<String, String> =
+        mapOf(
+            "minio" to TlsHostPortBindingGuard.verifyLiveContainer("minio", minio, setOf(MINIO_PORT)),
+            "relay" to TlsHostPortBindingGuard.verifyLiveContainer("relay", relay, setOf(CONTROL_PORT)),
+            "envoy" to TlsHostPortBindingGuard.verifyLiveContainer("envoy", envoy, emptySet()),
+        )
+
     fun runColdClient(
         mode: String,
         proxyAddress: String?,
@@ -703,6 +788,7 @@ private class TlsFixtureCluster : AutoCloseable {
         val client = buildClientContainer(runId, mode, proxyAddress)
         try {
             client.start()
+            lastClientPortBindings = TlsHostPortBindingGuard.verifyLiveContainer("client", client, emptySet())
             val warmupDone = runCoord.resolve("warmup.done")
             awaitFile(warmupDone, Duration.ofSeconds(30), "warmup.done ($mode)")
             // Wait past Envoy's configured 100 ms --file-flush-interval-msec interval before closing the warm-up window.
@@ -715,18 +801,7 @@ private class TlsFixtureCluster : AutoCloseable {
             awaitFile(resultFile, Duration.ofSeconds(60), "result.json ($mode)")
             awaitStopped(client, Duration.ofSeconds(15))
             runCatching { client.stop() }
-            if (proxyAddress != null) {
-                // Close any half-open relay tunnel sockets after the client has exited so Envoy completes the
-                // CONNECT stream and flushes its FileAccessLog within the configured 100 ms --file-flush-interval-msec.
-                closeActiveTunnels()
-                Thread.sleep(ENVOY_FLUSH_WAIT_MS)
-            }
-            val readEnvoyDelta =
-                if (proxyAddress != null) {
-                    awaitEnvoyDelta(afterWarmupEnvoy, Duration.ofSeconds(8))
-                } else {
-                    envoyEventCount() - afterWarmupEnvoy
-                }
+            val readEnvoyDelta = flushAndAwaitEnvoyDelta(proxyAddress, afterWarmupEnvoy)
             if (proxyAddress != null && readEnvoyDelta == 0) {
                 logEnvoyDebug(mode, proxyAddress, beforeEnvoy, afterWarmupEnvoy, beforeRelay, afterWarmupRelay)
             }
@@ -744,6 +819,23 @@ private class TlsFixtureCluster : AutoCloseable {
             throw AssertionError("Cold client ($mode, proxy=$proxyAddress) failed; logs:\n$logs", e)
         } finally {
             runCatching { client.stop() }
+        }
+    }
+
+    private fun flushAndAwaitEnvoyDelta(
+        proxyAddress: String?,
+        afterWarmupEnvoy: Int,
+    ): Int {
+        if (proxyAddress != null) {
+            // Close any half-open relay tunnel sockets after the client has exited so Envoy completes the
+            // CONNECT stream and flushes its FileAccessLog within the configured 100 ms --file-flush-interval-msec.
+            closeActiveTunnels()
+            Thread.sleep(ENVOY_FLUSH_WAIT_MS)
+        }
+        return if (proxyAddress != null) {
+            awaitEnvoyDelta(afterWarmupEnvoy, Duration.ofSeconds(8))
+        } else {
+            envoyEventCount() - afterWarmupEnvoy
         }
     }
 
@@ -873,9 +965,10 @@ private class TlsFixtureCluster : AutoCloseable {
                 .withCopyToContainer(Transferable.of(publicCrt, OCTAL_0644), "/certs/public.crt")
                 .withCopyToContainer(Transferable.of(privateKey, OCTAL_0644), "/certs/private.key")
                 .withCommand("server", "/data", "--certs-dir", "/certs")
-                .withExposedPorts(MINIO_PORT)
+                .let { TlsHostPortBindingGuard.bindLoopbackOnly(it, MINIO_PORT) }
                 .waitingFor(Wait.forListeningPort().withStartupTimeout(Duration.ofSeconds(60)))
                 .also { it.start() }
+        TlsHostPortBindingGuard.verifyLiveContainer("minio", minio, setOf(MINIO_PORT))
         awaitMinioHttpsReady()
     }
 
@@ -937,6 +1030,7 @@ private class TlsFixtureCluster : AutoCloseable {
                 ).withCopyToContainer(Transferable.of(envoyConfig, OCTAL_0644), "/etc/envoy/envoy.yaml")
                 .waitingFor(Wait.forLogMessage(".*all clusters initialized.*", 1).withStartupTimeout(Duration.ofSeconds(60)))
                 .also { it.start() }
+        TlsHostPortBindingGuard.verifyLiveContainer("envoy", envoy, emptySet())
     }
 
     private fun startRelay(certsDir: Path) {
@@ -950,10 +1044,11 @@ private class TlsFixtureCluster : AutoCloseable {
                 .withNetworkAliases(RELAY_ALIAS)
                 .withFileSystemBind(cpMount.hostDir.toAbsolutePath().toString(), "/app/cp", BindMode.READ_ONLY)
                 .withCopyToContainer(Transferable.of(p12Bytes, OCTAL_0644), "/certs/server-b.p12")
-                .withExposedPorts(CONTROL_PORT)
+                .let { TlsHostPortBindingGuard.bindLoopbackOnly(it, CONTROL_PORT) }
                 .withCreateContainerCmdModifier { it.withEntrypoint("sh", "-c", cmd) }
                 .waitingFor(Wait.forLogMessage(".*TLS_RELAY_READY.*", 1).withStartupTimeout(Duration.ofSeconds(30)))
                 .also { it.start() }
+        TlsHostPortBindingGuard.verifyLiveContainer("relay", relay, setOf(CONTROL_PORT))
     }
 
     private fun trustCaAManagerFactory(): TrustManagerFactory {
@@ -1045,6 +1140,90 @@ private class TlsFixtureCluster : AutoCloseable {
         private const val POLL_MS = 100L
         private const val ENVOY_FLUSH_WAIT_MS = 400L
         private const val CONTROL_TIMEOUT_MS = 5_000
+    }
+}
+
+/**
+ * D-R6.1 guard (Cadence round 5 F1): binds the TLS fixture's host-published Docker ports to 127.0.0.1 only
+ * and verifies Docker's live `NetworkSettings.Ports` view after every fixture container start, so a wildcard
+ * (`0.0.0.0` / `::`), unresolved, missing, or unexpected published host port fails the fixture closed
+ * immediately instead of leaving the unauthenticated relay control listener reachable off-host.
+ */
+private object TlsHostPortBindingGuard {
+    const val LOOPBACK_IP = "127.0.0.1"
+
+    fun bindLoopbackOnly(
+        container: GenericContainer<*>,
+        containerPort: Int,
+    ): GenericContainer<*> =
+        container
+            .withExposedPorts(containerPort)
+            .withCreateContainerCmdModifier { cmd ->
+                // Modifiers run after ContainerDef.applyTo, so hostConfig is non-null; withPortBindings REPLACES
+                // the wildcard Binding.empty() publish that withExposedPorts alone would request.
+                val hostConfig = checkNotNull(cmd.hostConfig) { "CreateContainerCmd.hostConfig missing" }
+                hostConfig.withPortBindings(PortBinding(Ports.Binding.bindIp(LOOPBACK_IP), ExposedPort.tcp(containerPort)))
+            }
+
+    fun verifyLiveContainer(
+        label: String,
+        container: GenericContainer<*>,
+        expectedTcpPorts: Set<Int>,
+    ): String {
+        val liveBindings: Map<ExposedPort, Array<Ports.Binding>?>? =
+            container
+                .currentContainerInfo
+                .networkSettings
+                ?.ports
+                ?.bindings
+        val summary = verifyBindingsMap(label, liveBindings, expectedTcpPorts)
+        for (port in expectedTcpPorts) {
+            val mappedPort = container.getMappedPort(port).toString()
+            val liveHostPorts =
+                liveBindings
+                    ?.get(ExposedPort.tcp(port))
+                    .orEmpty()
+                    .mapNotNull { it.hostPortSpec }
+                    .toSet()
+            check(liveHostPorts == setOf(mappedPort)) {
+                "Live host port for $label $port/tcp ($liveHostPorts) does not match the startup-mapped port $mappedPort"
+            }
+        }
+        return summary
+    }
+
+    fun verifyBindingsMap(
+        label: String,
+        rawBindings: Map<ExposedPort, Array<Ports.Binding>?>?,
+        expectedTcpPorts: Set<Int>,
+    ): String {
+        val published: Map<ExposedPort, List<Ports.Binding>> =
+            rawBindings
+                .orEmpty()
+                .filterValues { !it.isNullOrEmpty() }
+                .mapValues { it.value.orEmpty().toList() }
+        val expectedKeys = expectedTcpPorts.map { ExposedPort.tcp(it) }.toSet()
+        check(published.keys == expectedKeys) {
+            "Published ports on $label (${published.keys.joinToString()}) do not equal the expected TCP set " +
+                "(${expectedTcpPorts.sorted().joinToString()}): missing ${(expectedKeys - published.keys).joinToString()}, " +
+                "unexpected ${(published.keys - expectedKeys).joinToString()}"
+        }
+        if (published.isEmpty()) return "none"
+        return expectedTcpPorts.sorted().joinToString(" ") { port -> portSummary(label, port, published) }
+    }
+
+    private fun portSummary(
+        label: String,
+        port: Int,
+        published: Map<ExposedPort, List<Ports.Binding>>,
+    ): String {
+        val bindings = published.getValue(ExposedPort.tcp(port))
+        for (binding in bindings) {
+            check(binding.hostIp == LOOPBACK_IP) { "Non-loopback hostIp on $label $port/tcp: ${binding.hostIp}" }
+            val hostPort = binding.hostPortSpec?.toIntOrNull()
+            check(hostPort != null && hostPort > 0) { "Unresolved host port on $label $port/tcp: ${binding.hostPortSpec}" }
+        }
+        return "$port/tcp->$LOOPBACK_IP:${bindings.first().hostPortSpec}"
     }
 }
 
