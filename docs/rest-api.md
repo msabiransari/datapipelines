@@ -3442,7 +3442,7 @@ a caller who may not see the dashboard gets the family's 404. A session that sen
 `dashboard` key's value must be sent once, 1 to 256 visible ASCII characters, else `400 dashboard.end_user.refused`
 (`empty`, `too_long`, `bad_character`, `repeated`); a version whose pinned pipeline releases declare `end_user_id`
 called without it is `400 dashboard.end_user.missing`. A version that declares none ignores a well-formed header, and
-`GET /runtime/config` and the abort route ignore it always. No answer, `details` or log line carries the value; it
+`GET /runtime/config` and the abort route ignore it always. No answer or `details` carries the value; it
 reaches each declaring pipeline as its `end_user_id` parameter ([Dashboards §5.5](dashboards.md)).
 
 For `POST /runtime/parameters`, `dashboard.execute` authorizes the pinned set evaluation under D50 without separately

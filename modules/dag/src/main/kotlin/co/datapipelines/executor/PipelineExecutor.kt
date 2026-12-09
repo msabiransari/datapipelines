@@ -3,7 +3,6 @@ package co.datapipelines.executor
 import co.datapipelines.dag.Dag
 import co.datapipelines.datasources.DatasourceRegistry
 import co.datapipelines.datasources.IdentityBind
-import co.datapipelines.datasources.IdentityEnginePolicy
 import co.datapipelines.events.DataReady
 import co.datapipelines.events.EventEmitter
 import co.datapipelines.events.ExecutionAborted
@@ -1382,13 +1381,10 @@ class PipelineExecutor(
         values: RunContext,
     ): NodeExecutionContext {
         val tempdbDialect = request.pipeline.settings.tempdb.engine.dialect
-        val identity = request.endUserIdentity
-        val staging =
-            if (identity != null && IdentityEnginePolicy.isH2(tempdbDialect)) {
-                IdentitySafeStaging(resources.staging, identity)
-            } else {
-                resources.staging
-            }
+        // 2026-12-08 ruling (#1124 r10): nodes get the staging engine itself even when an end
+        // user's id is bound — H2 tempdb accepts the id like any other value, and the refusal
+        // wrapper this call site used to select is gone.
+        val staging = resources.staging
         // B2: the pipeline's `settings.tempdb.config.max_memory_mb` may only ever LOWER the
         // operator's global ceiling, never raise it. Save-time validation only checks `> 0`, so an
         // author could otherwise declare 1_000_000 MB and disable `checkStagingBudget` — the ONLY

@@ -52,30 +52,44 @@ class NodeRunnerTest {
     @AfterEach
     fun tearDown() = staging.close()
 
+    /**
+     * The 2026-12-08 ruling (#1124 r10): a supported query executes with its bound id even when
+     * the driver can trace it. Both shapes the old refusal covered — an H2 registration and a
+     * Postgres-labeled one over the same H2 subprotocol — now run inside the existing identity
+     * scope, and each staged table reads back the exact synthetic id. The run without an id
+     * stays the control, and its pool lease still closes.
+     */
     @Test
-    fun `a protected positional query refuses H2 before leasing by dialect or subprotocol`() {
+    fun `a supported query executes with its bound id even when the driver can trace it`() {
         runBlocking {
             val source = h2Datasource("identity_bound", emptyList())
             val marker = "IDENTITY-H2-SOURCE-ef2"
             val ctx = context(values = mapOf("viewer" to marker))
-            val node = ExecutableNode.from(Fixtures.node("identity", source = source.name, output = NodeOutput.Caller))
             val sql = "SELECT CAST(:viewer AS VARCHAR) AS who"
             listOf(
-                source.copy(jdbcUrl = "jdbc:fixture:never-leased"),
+                source,
                 source.copy(dialect = Dialect.POSTGRES),
-            ).forEach { registration ->
+            ).forEachIndexed { index, registration ->
+                val node =
+                    ExecutableNode.from(
+                        Fixtures.node("identity_$index", source = source.name, output = NodeOutput.Tempdb("stg_who_$index")),
+                    )
                 val registry = FakeDatasourceRegistry(mapOf(source.name to registration))
-                val failure =
-                    shouldThrow<NodeFailedSignal> {
-                        runner(sql, registry).run(node, ctx.copy(endUserIdentity = IdentityBind(marker)))
-                    }
-                failure.error.code shouldBe PipelineErrorCodes.Node.QUERY_EXECUTION_FAILED
-                (failure.cause as java.sql.SQLException).sqlState shouldBe "0A000"
-                registry.leased.get() shouldBe 0
+                val result = runner(sql, registry).run(node, ctx.copy(endUserIdentity = IdentityBind(marker)))
+                result.status shouldBe NodeStatus.SUCCESS
+                result.rowsOut shouldBe 1
+                staging.withQuery("""SELECT who FROM "stg_who_$index" """) { rs ->
+                    rs.next()
+                    rs.getString(1)
+                } shouldBe marker
             }
 
             val registry = FakeDatasourceRegistry(mapOf(source.name to source))
-            runner(sql, registry).run(node, ctx).rowsOut shouldBe 1
+            val plain =
+                ExecutableNode.from(
+                    Fixtures.node("identity_plain", source = source.name, output = NodeOutput.Tempdb("stg_who_plain")),
+                )
+            runner(sql, registry).run(plain, ctx).rowsOut shouldBe 1
             registry.leased.get() shouldBe 1
             registry.closed.get() shouldBe 1
         }

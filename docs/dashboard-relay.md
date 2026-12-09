@@ -276,17 +276,18 @@ is not theirs to see.
   `examples/dashboard-relay-spring/src/test/kotlin/com/example/dashboardrelay/EndUserIdentityTest.kt` (Spring).
 - **Its form.** 1 to 256 visible ASCII characters (`!` to `~`), sent once. Anything else is 400
   `dashboard.end_user.refused` with `details.reason` `empty`, `too_long`, `bad_character` or `repeated`; the value is
-  never echoed back, in a message, in `details` or in a log line.
+  never echoed back, in a message or in `details`.
 - **When it is missing.** A dashboard that reads the end user, called without the header, answers 400
   `dashboard.end_user.missing` on the parameters and refresh routes, before anything runs. A dashboard that does not
   read it ignores the header; the configuration and abort routes ignore it always.
 - **What is recorded.** The id travels to each execution as the pipeline's parameter and is stored there like any
   parameter, with that execution's parameters. That includes the parameter list of the execution's own
   `execution_started` event, kept with its event history and replayed to whoever reads that execution's events
-  (`docs/rest-api.md` §6.4.1). A workspace member who may read that execution can read both; nobody else can. The
-  platform puts the id in no other event, no failure and no log line, and nothing it adds to the dashboard's own stream
-  or sends to a browser carries it; a result column the pipeline selects carries what it selects. Send an id, never a
-  name, an email address or anything a member should not read in an execution's record.
+  (`docs/rest-api.md` §6.4.1). A workspace member who may read that execution can read both; nobody else can.
+  Datapipelines' own logs, traces, events and authorized records may contain the id — a query's trace can show it as
+  the bound value of its parameter. Nothing the platform adds to the dashboard's own stream or sends to a browser
+  carries it; a result column the pipeline selects carries what it selects. Send an id, never a name, an email
+  address or anything a member should not read in an execution's record.
 - **What it does not hide.** A workspace member may still run a released pipeline directly with any value of
   `end_user_id`; the header protects the embedded dashboard from the browser, not the pipeline from the members.
 
