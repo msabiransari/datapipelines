@@ -6,7 +6,6 @@ import co.datapipelines.calculators.CalculatorRegistry
 import co.datapipelines.datasources.Datasource
 import co.datapipelines.datasources.DatasourceRegistry
 import co.datapipelines.datasources.IdentityBind
-import co.datapipelines.datasources.IdentityEnginePolicy
 import co.datapipelines.datasources.LakeBrokenTable
 import co.datapipelines.datasources.ReadOnlyConnectionMode
 import co.datapipelines.datasources.ResultRowReader
@@ -397,7 +396,6 @@ class NodeRunner(
             ctx.operations.begin(node.id, kind, destination)
             when (node.source) {
                 is NodeSource.Tempdb -> {
-                    checkIdentityEngine(node, bound, ctx.tempdbDialect)
                     runOnTempdb(node, bound, ctx, startedAt)
                 }
 
@@ -810,7 +808,6 @@ class NodeRunner(
         startedAt: Instant,
     ): NodeResult =
         try {
-            checkIdentityEngine(node, bound, datasource.dialect, datasource.jdbcUrl)
             runOnResolvedDatasource(node, datasource, bound, ctx, startedAt)
         } catch (e: CancellationException) {
             throw e
@@ -819,17 +816,6 @@ class NodeRunner(
         ) {
             throw decorateWithDialect(e, node, datasource.dialect)
         }
-
-    private fun checkIdentityEngine(
-        node: ExecutableNode,
-        bound: SqlBindTranslator.BoundSql,
-        dialect: Dialect,
-        jdbcUrl: String? = null,
-    ) {
-        if (SqlBindTranslator.bindsIdentity(bound.bindValues)) {
-            IdentityEnginePolicy.executionRefusal(dialect, jdbcUrl)?.let { throw asNodeFailure(it, NodePhase.EXECUTE, node.id) }
-        }
-    }
 
     private suspend fun runOnResolvedDatasource(
         node: ExecutableNode,

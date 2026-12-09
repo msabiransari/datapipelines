@@ -109,9 +109,10 @@ The third is the one that proves the check. A query that answers it with rows is
 - **What is recorded.** The id travels to each execution as the pipeline's parameter and is stored there like any
   parameter. That includes the parameter list of the execution's own `execution_started` event, kept with its event
   history and replayed to whoever reads that execution's events. A member who may read that execution can read
-  both; nobody else can. The refresh record gains nothing. The platform puts the id in no other event, no error and
-  no log line, and nothing it adds to the dashboard's stream carries it — but a column your query projects carries
-  whatever you select. Do not select `end_user_id` into a result unless the dashboard must show it.
+  both; nobody else can. The refresh record gains nothing. Datapipelines' own logs, traces, events and authorized
+  records may contain the id — a query's trace can show it as the bound value of its parameter. Nothing the platform
+  adds to the dashboard's stream carries it — but a column your query projects carries whatever you select. Do not
+  select `end_user_id` into a result unless the dashboard must show it.
 - **A failed run.** A run that received the end user's id, and every run it starts, keeps its error code and no
   database or engine text, which could quote the id. To see why it failed, run the pipeline yourself with
   `pipelines_execute` and an `end_user_id` value of your own (§6): that run's error carries the full text.

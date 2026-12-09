@@ -1,7 +1,5 @@
 package co.datapipelines.executor
 
-import co.datapipelines.datasources.IdentityEnginePolicy
-import co.datapipelines.datasources.IdentityStatementScope
 import co.datapipelines.pipeline.PipelineErrorCodes
 import co.datapipelines.typesystem.DatapipelinesException
 import org.springframework.dao.InvalidDataAccessApiUsageException
@@ -120,32 +118,16 @@ internal object SqlBindTranslator {
      * Binds [values] positionally — the exact path `NamedParameterJdbcTemplate` uses to put
      * its value array on the statement (`StatementCreatorUtils.setParameterValue`), so the
      * temporal types (`LocalDate`, `Instant`) and decimals bind through the same code the
-     * house repositories already depend on.
+     * house repositories already depend on. The end user's id (2026-12-08 ruling, #1124 r10)
+     * binds like any other value; a driver's own tracing of it is that driver's log, accepted
+     * by the ruling, not this layer's concern.
      */
     fun bind(
         statement: PreparedStatement,
         values: List<Any?>,
     ) {
-        if (bindsIdentity(values)) {
-            IdentityEnginePolicy.executionRefusal(jdbcUrl = statement.connection.metaData.url)?.let { throw it }
-        }
         values.forEachIndexed { index, value ->
             StatementCreatorUtils.setParameterValue(statement, index + 1, SqlTypeValue.TYPE_UNKNOWN, value)
         }
     }
-
-    /** Values keep their original JDBC types and order. The identity is tracked beside the Context. */
-    fun bindsIdentity(values: List<Any?>): Boolean =
-        IdentityStatementScope.boundIdentity?.let { identity -> values.any { containsIdentity(it, identity.value) } } == true
-
-    private fun containsIdentity(
-        value: Any?,
-        identity: String,
-    ): Boolean =
-        when (value) {
-            is String -> value == identity
-            is Iterable<*> -> value.any { containsIdentity(it, identity) }
-            is Array<*> -> value.any { containsIdentity(it, identity) }
-            else -> false
-        }
 }
