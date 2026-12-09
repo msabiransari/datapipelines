@@ -471,7 +471,7 @@ class ManagedLakeEgressProxyE2eTest {
                             "previous_metadata_location, iceberg_type) VALUES (?, 'sales', 'trips', ?, NULL, 'TABLE')",
                     ).use { ps ->
                         ps.setString(1, LAKE)
-                        ps.setString(2, CURRENT)
+                        ps.setString(2, trickleMetadataLocation)
                         ps.executeUpdate() shouldBe 1
                     }
                 connection.commit()
@@ -484,10 +484,9 @@ class ManagedLakeEgressProxyE2eTest {
     private companion object {
         private const val LAKE = "lake845"
         private const val BUCKET = "dp-lake-it"
-        private const val CURRENT =
-            "s3://$BUCKET/iceberg/trips_iceberg/metadata/00002-dba28368-bd68-452e-bd41-3bac13f6d77b.metadata.json"
         private const val BIG_KEY = "egress845/multi_mb.parquet"
         private const val BIG_ROWS = 1_000_000L
+        private lateinit var trickleMetadataLocation: String
 
         /** `LakeRules`' floor exactly: max-age ≥ node-query-timeout-max-seconds + 30. */
         private const val CEILING_SECONDS = 5L
@@ -608,6 +607,7 @@ class ManagedLakeEgressProxyE2eTest {
                     val big = bigParquet()
                     println("EGRESS_E2E D3 object=s3://$BUCKET/$BIG_KEY bytes=${Files.size(big)} rows=$BIG_ROWS")
                     s3.putObject({ it.bucket(BUCKET).key(BIG_KEY) }, RequestBody.fromFile(big))
+                    trickleMetadataLocation = TrickleTripsSnapshot.seed(s3, BUCKET)
                 }
         }
 

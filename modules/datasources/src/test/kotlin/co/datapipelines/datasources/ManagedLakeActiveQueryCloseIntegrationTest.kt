@@ -49,10 +49,11 @@ import javax.sql.DataSource
  * production close path, observed rather than inferred.
  *
  * The managed generation is real: [DefaultDatasourceRegistry] over the Postgres metadata row, a Hikari pool of
- * duplicates of one DuckDB owner, the §15a lock, and a view over the checked-in Iceberg fixture on MinIO. The query is
- * a cross join of that view with itself, which runs for minutes, so it cannot complete on its own inside the
- * assertion bound. It runs on the physical DuckDB statement behind a real lease (the lease Hikari counts as in use),
- * and the "it is executing" evidence is that thread's CPU time rising between two reads before the retirement.
+ * duplicates of one DuckDB owner, the §15a lock, and a view over the checked-in Iceberg fixture on MinIO. The query
+ * reads that view in a scalar subquery while scanning a trillion-row `range` on the calling thread, which runs for
+ * minutes, so it cannot complete on its own inside the assertion bound. It runs on the physical DuckDB statement
+ * behind a real lease (the lease Hikari counts as in use), and the "it is executing" evidence is that thread's CPU
+ * time rising between two reads before the retirement.
  *
  * Then the generation is retired (the registry's own entry point), the ceiling passes, and the test calls the
  * production reaper ([DefaultDatasourceRegistry.reapRetiredPools], the same call the `dp-reaper` reaper makes).
@@ -496,8 +497,12 @@ class ManagedLakeActiveQueryCloseIntegrationTest {
         const val METADATA = "s3://$BUCKET/iceberg/trips_iceberg/metadata"
         const val CURRENT = "$METADATA/00002-dba28368-bd68-452e-bd41-3bac13f6d77b.metadata.json"
 
-        /** 2 000⁴ rows: minutes of work, so nothing but the close can end it inside the bound. */
-        const val LONG_QUERY = "SELECT count(*) FROM trips a, trips b, trips c, trips d"
+        /**
+         * Calling-thread CPU witness across DuckDB 1.5 and 2.0: reads the managed `trips` view via a scalar count and
+         * scans `range(1000000000000)` on the calling Java thread, so nothing but the close can end it inside the
+         * bound (a 4-way cross-join moves onto worker threads on DuckDB 2.0, leaving the calling thread at 0 ms CPU).
+         */
+        const val LONG_QUERY = "SELECT count(*) FROM range(1000000000000) r(i) WHERE i + (SELECT count(*) FROM trips) < 0"
 
         val TRIPS = ManagedLakeTable(listOf(LAKE, "sales"), "trips", "iceberg", metadataLocation = CURRENT, status = "active")
 
