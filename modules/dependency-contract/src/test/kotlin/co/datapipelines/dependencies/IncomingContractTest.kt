@@ -1,5 +1,6 @@
 package co.datapipelines.dependencies
 
+import co.datapipelines.dependencies.FamilyKey.Companion.DASHBOARD
 import co.datapipelines.dependencies.FamilyKey.Companion.DATASOURCE
 import co.datapipelines.dependencies.FamilyKey.Companion.PARAMETER_SET
 import co.datapipelines.dependencies.FamilyKey.Companion.PIPELINE
@@ -12,6 +13,7 @@ import co.datapipelines.dependencies.conformance.ProviderConformance
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.collections.shouldContainExactly
+import io.kotest.matchers.collections.shouldContainExactlyInAnyOrder
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import org.junit.jupiter.api.Test
@@ -40,18 +42,8 @@ class IncomingContractTest {
     @Test
     fun `a conforming unversioned provider answers by name and refuses an exact target`() {
         val provider = InMemoryIncoming(DATASOURCE, warehouseRows, versioned = false)
-        val fixture =
-            IncomingConformance.Fixture(
-                descriptor(provider, DATASOURCE),
-                context(),
-                listOf(
-                    Case(entity(DATASOURCE, "warehouse"), PIPELINE, IncomingScope.ANY, warehouseOccurrence),
-                    Case(entity(DATASOURCE, "warehouse"), PARAMETER_SET, IncomingScope.ANY, emptyList()),
-                ),
-                entity(DATASOURCE, "nobody"),
-            )
         // The parameter-set arm has no nonempty case, and the fixture says so.
-        ProviderConformance.checkIncoming(fixture) shouldContainExactly
+        ProviderConformance.checkIncoming(datasourceFixture(provider)) shouldContainExactly
             listOf("datasource: no nonempty case for dependent family parameter_set (vacuous)")
     }
 
@@ -79,14 +71,13 @@ class IncomingContractTest {
     @Test
     fun `an unversioned provider that admits an exact target is refused`() {
         val provider = InMemoryIncoming(DATASOURCE, warehouseRows, versioned = false, refuseExact = false)
-        val fixture =
-            IncomingConformance.Fixture(
-                descriptor(provider, DATASOURCE),
-                context(),
-                listOf(Case(entity(DATASOURCE, "warehouse"), PIPELINE, IncomingScope.ANY, warehouseOccurrence)),
-                entity(DATASOURCE, "nobody"),
+        val exactTargetViolations = ProviderConformance.checkIncoming(datasourceFixture(provider)).filter { "was not refused" in it }
+        exactTargetViolations shouldContainExactlyInAnyOrder
+            listOf(
+                "datasource: an exact-version target from pipeline was not refused (unversioned family)",
+                "datasource: an exact-version target from parameter_set was not refused (unversioned family)",
+                "datasource: an exact-version target from dashboard was not refused (unversioned family)",
             )
-        ProviderConformance.checkIncoming(fixture).filter { "was not refused" in it }.size shouldBe 2 // both inbound arms
     }
 
     @Test
@@ -121,13 +112,35 @@ class IncomingContractTest {
         IncomingOrder.isAfter(c, next) shouldBe false
     }
 
-    private val warehouseRows get() = listOf(row(PIPELINE, "p1", 1, "nodes[0].source", "warehouse", null, DATASOURCE))
-
-    private val warehouseOccurrence get() = listOf(occ("p1", 1, Relationship.DATASOURCE, "nodes[0].source", null))
-
     // --- fixtures -----------------------------------------------------------------------------------------------------
 
-    /** Pipelines p1/p2 pin lib@2 (p1 twice), lib@3 once; p3 pins only the vanished lib@9; a visualization pins lib@2. */
+    private val warehouseRows
+        get() =
+            listOf(
+                row(PIPELINE, "p1", 1, "nodes[0].source", "warehouse", null, DATASOURCE),
+                row(DASHBOARD, "d1", 1, "end_user_lookup.datasource", "warehouse", null, DATASOURCE),
+            )
+
+    private fun datasourceFixture(provider: InMemoryIncoming): IncomingConformance.Fixture<FakeBody> {
+        val target = entity(DATASOURCE, "warehouse")
+        return IncomingConformance.Fixture(
+            descriptor(provider, DATASOURCE),
+            context(),
+            listOf(
+                Case(target, PIPELINE, IncomingScope.ANY, listOf(occ("p1", 1, Relationship.DATASOURCE, "nodes[0].source", null))),
+                Case(target, PARAMETER_SET, IncomingScope.ANY, emptyList()),
+                Case(
+                    target,
+                    DASHBOARD,
+                    IncomingScope.ANY,
+                    listOf(occ("d1", 1, Relationship.END_USER_LOOKUP_DATASOURCE, "end_user_lookup.datasource", null)),
+                ),
+            ),
+            entity(DATASOURCE, "nobody"),
+        )
+    }
+
+    /** Pipelines p1/p2 pin lib@2 (p1 twice), lib@3 once; p3 pins only the vanished lib@9; a visualization and dashboard pin lib@2. */
     private fun templateRows() =
         listOf(
             row(PIPELINE, "p1", 1, "nodes[0].template", "lib", 2),
@@ -138,6 +151,7 @@ class IncomingContractTest {
             row(VISUALIZATION, "v1", 1, "transform.template", "lib", 2),
             row(TEMPLATE, "imp", 1, "imports[0]", "lib", 3),
             row(PARAMETER_SET, "s1", 1, "parameters[0].source.template", "lib", 3),
+            row(DASHBOARD, "d1", 1, "end_user_lookup.template", "lib", 2),
         )
 
     private fun templateFixture(provider: InMemoryIncoming): IncomingConformance.Fixture<FakeBody> {
@@ -176,6 +190,12 @@ class IncomingContractTest {
                     PARAMETER_SET,
                     IncomingScope.ANY,
                     listOf(occ("s1", 1, Relationship.PARAMETER_SOURCE_TEMPLATE, "parameters[0].source.template", 3)),
+                ),
+                Case(
+                    exactTarget("lib", 2),
+                    DASHBOARD,
+                    IncomingScope.ANY,
+                    listOf(occ("d1", 1, Relationship.END_USER_LOOKUP_TEMPLATE, "end_user_lookup.template", 2)),
                 ),
             ),
             entity(TEMPLATE, "nobody"),

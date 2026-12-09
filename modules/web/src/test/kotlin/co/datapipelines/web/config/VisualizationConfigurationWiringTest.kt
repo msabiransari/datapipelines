@@ -1,6 +1,7 @@
 package co.datapipelines.web.config
 
 import co.datapipelines.application.visualization.PipelineReleaseFactsReader
+import co.datapipelines.visualization.DashboardLookupPreparation
 import co.datapipelines.visualization.DashboardReader
 import co.datapipelines.visualization.DashboardService
 import co.datapipelines.visualization.PipelineReleaseFacts
@@ -96,6 +97,9 @@ class VisualizationConfigurationWiringTest {
     @Configuration
     @Suppress("unused")
     class Collaborators {
+        @Bean
+        fun dashboardLookupPreparation(): DashboardLookupPreparation = DashboardLookupPreparation.UNAVAILABLE
+
         /** #517 — the workspace writer guard the services now require; the graph, not the lock, is under test here. */
         @Bean
         fun releaseMutationGuard(): co.datapipelines.pipeline.release.ReleaseMutationGuard =
