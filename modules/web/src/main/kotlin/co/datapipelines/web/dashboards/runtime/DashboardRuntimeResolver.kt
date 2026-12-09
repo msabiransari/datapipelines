@@ -91,6 +91,12 @@ class DashboardRuntimeResolver(
                 dashboards.findServedVersion(workspaceId, lens, id, version)
                     ?: throw ArtifactFamily.DASHBOARD.notFound(id.toString(), version)
             }
+        return resolveDependencies(workspaceId, served)
+    }
+
+    /** Resolves dependencies for a version already selected and admitted by the caller's read lens. */
+    @Suppress("ThrowsCount") // every unusable pin retains the runtime's existing refusal
+    internal fun resolveDependencies(workspaceId: UUID, served: ArtifactVersion<DashboardBody>): ResolvedDashboard {
         val body = served.body
         val allowDraft = served.detail.status == PipelineVersionStatus.DRAFT
         val vizByOccurrence =

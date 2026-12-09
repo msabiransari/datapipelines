@@ -252,6 +252,9 @@ data class DatasourceUsages(
     /** The named blocking parameter sets, distinct, in scan order. */
     val referencingParameterSets: List<String> get() = parameterSetReferences.map { it.parameterSetName }.distinct()
 
+    /** The named blocking dashboards, distinct, in scan order. */
+    val referencingDashboards: List<String> get() = dashboardReferences.map { it.dashboardName }.distinct()
+
     /** True when the caller may be told which references block the delete — false when every one lies outside its scope. */
     val named: Boolean get() = references.isNotEmpty() || parameterSetReferences.isNotEmpty() || dashboardReferences.isNotEmpty()
 

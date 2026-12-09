@@ -347,6 +347,7 @@ class DatasourcePartialController(
                     references.referencesTo(name),
                     references.parameterSetReferencesTo(name),
                     referenceVisibilityOf(principal),
+                    references.dashboardReferencesTo(name),
                 )
             } else {
                 DatasourceUsages(inUse = false, references = emptyList(), parameterSetReferences = emptyList())
@@ -356,6 +357,8 @@ class DatasourcePartialController(
         model.addAttribute("usedByPipelines", usages.referencingPipelines)
         model.addAttribute("setUsages", usages.parameterSetReferences)
         model.addAttribute("usedBySets", usages.referencingParameterSets)
+        model.addAttribute("dashboardUsages", usages.dashboardReferences)
+        model.addAttribute("usedByDashboards", usages.referencingDashboards)
         RoleModel.stamp(model, principal())
         return "partials/datasource-delete"
     }
@@ -384,7 +387,10 @@ class DatasourcePartialController(
                 // Scoped like the dialog and the REST 409: references outside the caller's workspaces are not counted.
                 val usages = result.usagesVisibleTo(referenceVisibilityOf(principal))
                 return refused(
-                    if (usages.named) {
+                    if (usages.dashboardReferences.isNotEmpty()) {
+                        "'$name' is still used by ${usages.referencingDashboards.size} dashboard(s) across " +
+                            "${usages.dashboardReferences.size} lookup(s). Remove or repoint all references first."
+                    } else if (usages.named) {
                         "'$name' is still used by ${usages.referencingPipelines.size} pipeline(s) across " +
                             "${usages.references.size} node(s) and ${usages.referencingParameterSets.size} parameter set(s) across " +
                             "${usages.parameterSetReferences.size} selector(s). Remove or repoint them first."

@@ -508,6 +508,7 @@ class PipelineLifecycleDialogModel(
         val name: String,
         val parameterSets: List<String>,
         val visualizations: List<String>,
+        val dashboards: List<String> = emptyList(),
     )
 
     fun purgeEntity(
@@ -544,6 +545,7 @@ class PipelineLifecycleDialogModel(
                             name = it.templateId,
                             parameterSets = it.referencedBy[KEPT_BY_SETS].orEmpty(),
                             visualizations = it.referencedBy[KEPT_BY_VISUALIZATIONS].orEmpty(),
+                            dashboards = it.referencedBy[KEPT_BY_DASHBOARDS].orEmpty(),
                         )
                     }
                 } else {
@@ -634,6 +636,7 @@ class PipelineLifecycleDialogModel(
     private companion object {
         /** The keys of a kept template's `referencedBy` — the `template.in_use` keys the REST `kept_draft_templates` uses. */
         const val KEPT_BY_SETS = "referencing_parameter_sets"
+        const val KEPT_BY_DASHBOARDS = "referencing_dashboards"
         const val KEPT_BY_VISUALIZATIONS = "referencing_visualizations"
     }
 }

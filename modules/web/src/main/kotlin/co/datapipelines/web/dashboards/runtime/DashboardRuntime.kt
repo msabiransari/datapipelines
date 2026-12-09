@@ -121,8 +121,12 @@ class DashboardRuntime internal constructor(
         id: UUID,
         version: Int? = null,
     ): ObjectNode =
-        resolve(principal, id, version).let {
-            RuntimeViews.config(it, config, resolver.chartColumns(it), streams.heartbeatIntervalSeconds)
+        resolve(principal, id, version).let { resolved ->
+            val projection = RuntimeViews.config(resolved, config, resolver.chartColumns(resolved), streams.heartbeatIntervalSeconds)
+            if (EndUserHeader.mayViewAs(principal)) {
+                projection.put("requires_end_user_id", requiresEndUser(resolved, setPreflight(principal, resolved)?.reading))
+            }
+            projection
         }
 
     // ---- POST /runtime/parameters -------------------------------------------------------------------------
@@ -137,7 +141,7 @@ class DashboardRuntime internal constructor(
         val resolved = resolve(principal, id, version)
         val preflight = setPreflight(principal, resolved)
         // #1124: judged here, before the set is evaluated; #1135: the id reaches a picker's query as `:end_user_id`.
-        val endUser = EndUserHeader.decide(principal, endUserHeader, readsEndUser(resolved, preflight?.reading))
+        val endUser = EndUserHeader.decide(principal, endUserHeader, requiresEndUser(resolved, preflight?.reading))
         // #1135 r3 F5: with the header's decision, before anything else — and on a dashboard that pins no set too.
         SelectionKeys.refuseReserved(request.selections)
         requireCurrent(resolved, request.configurationId)
@@ -187,7 +191,9 @@ class DashboardRuntime internal constructor(
         if (refreshes.find(workspaceId, request.refreshId) != null) throw RuntimeRequests.bad("refresh_id", RuntimeRequests.REUSED)
         val resolved = resolve(principal, id, version)
         val preflight = setPreflight(principal, resolved)
-        val decided = EndUserHeader.decide(principal, endUserHeader, readsEndUser(resolved, preflight?.reading))
+        val needsEndUser = requiresEndUser(resolved, preflight?.reading)
+        val admittedEndUser = EndUserHeader.admit(principal, endUserHeader, needsEndUser)
+        val decided = admittedEndUser.takeIf { needsEndUser }
         // #1135 r3 F5: with the header's decision, before any refresh work — and on a dashboard that pins no set too.
         SelectionKeys.refuseReserved(request.selections)
         val endUser = endUserArgument(resolved, decided)
@@ -203,7 +209,10 @@ class DashboardRuntime internal constructor(
             val job = job(principal, resolved, request, plan, granted)
             val started = refreshes.insertRunning(recordOf(principal, resolved, request, job))
             if (!started) throw RuntimeRequests.bad("refresh_id", RuntimeRequests.REUSED)
-            return open(principal, job, granted).also { opened = true }
+            return open(principal, job, granted).also {
+                opened = true
+                auditViewAs(principal, job, admittedEndUser)
+            }
         } finally {
             // The window is closed: from here the row (or the refusal) is the only authority an abort consults, so
             // the in-flight start's marker is removed on EVERY exit (#356). A refresh that fails after an abort was
@@ -253,13 +262,32 @@ class DashboardRuntime internal constructor(
      * resolved releases and the set's reading. Every release resolved here; an UNDECIDED set makes the answer unknown,
      * which demands the header as a reader would (its evaluation is refused by [refuseUndecided]).
      */
-    private fun readsEndUser(
+    internal fun requiresEndUser(
+        principal: AuthenticatedPrincipal,
+        resolved: ResolvedDashboard,
+    ): Boolean = requiresEndUser(resolved, setPreflight(principal, resolved)?.reading)
+
+    private fun requiresEndUser(
         resolved: ResolvedDashboard,
         setReading: EndUserReading?,
     ): Boolean {
         val releases = resolved.sources.values.map { it.executable.pipeline.parameters.keys }
         val set = if (setReading == null) emptyList() else listOf(DashboardValidator.setPinOf(ParameterSetFacts.readsEndUser(setReading)))
         return DashboardValidator.readsEndUser(releases + set) != false
+    }
+
+    private fun auditViewAs(principal: AuthenticatedPrincipal, job: RefreshJob, id: EndUserId?) {
+        if (id == null || !EndUserHeader.mayViewAs(principal)) return
+        audit.log(
+            event = DashboardAuditEvents.VIEW_AS,
+            userId = principal.userId,
+            details = mapOf(
+                "workspace_id" to job.workspaceId.toString(),
+                "dashboard_id" to job.dashboardId.toString(),
+                "dashboard_version" to job.dashboardVersion,
+                "end_user_id" to id.value,
+            ),
+        )
     }
 
     /**

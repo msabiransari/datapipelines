@@ -1863,6 +1863,13 @@ The dashboard artifact's refusals (#10; the implementation spec §3.2, §8, §9,
 | `dashboard.disposed` | — | the embedded client's own action-gate refusal: the dashboard container was disposed, and the gate answers every later request locally, without a network round-trip. Client-side — no route returns it (#1156); the fixed sentence the client shows is quoted in the served error reference (dashboards-errors.md, #1127) |
 | `dashboard.end_user.refused` | 400 / 403 | the `DP-End-User-Id` header on the runtime parameters or refresh route ([Dashboards §5.5](dashboards.md)). **403** `details.reason` `caller_may_not_send`: the caller is not one that may name an end user — only a `dashboard` key may (#1124); judged before the value is read, so a malformed header from such a caller is also 403. **400** `details.reason` `empty`, `too_long` (over 256 characters), `bad_character` (a character outside visible ASCII `!`–`~`) or `repeated` (the header sent more than once). The value is never echoed in the message or `details`. The route's authentication, permission and visibility checks run first |
 | `dashboard.end_user.missing` | 400 | a dashboard version that reads the end user — a pinned pipeline release declares `end_user_id` — was asked to evaluate its parameters or start a refresh without `DP-End-User-Id`. Refused before anything is evaluated or started; it never runs with an empty, default or placeholder value. On the application's own page (a session) this is the answer for such a dashboard: it shows data when opened in the application that embeds it (#1124) |
+| `dashboard.end_user_lookup.invalid_request` | 400 | The `field` detail names `version` or `search`. |
+| `dashboard.end_user_lookup.absent` | 409 | The served version has no lookup. Details are empty. |
+| `dashboard.end_user_lookup.dependency_unavailable` | 409 | The lookup definition or a required dependency is unavailable. Details are empty. |
+| `dashboard.end_user_lookup.invalid_row` | 409 | The `reason` detail is `columns`, `type`, `value`, `label` or `duplicate`. |
+| `dashboard.end_user_lookup.timeout` | 504 | The request deadline or the statement timeout elapsed. Details are empty. |
+| `dashboard.end_user_lookup.saturated` | 429 | Selector admission is full. The response sends `Retry-After: 1` and empty details. |
+| `dashboard.end_user_lookup.query_failed` | 502 | Rendering or execution failed on otherwise eligible inputs. Details are empty. |
 
 ### 13.24 Navigation trees
 

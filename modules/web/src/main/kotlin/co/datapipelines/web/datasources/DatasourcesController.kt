@@ -249,7 +249,11 @@ class DatasourcesController(
     ): ApiException =
         ApiException(
             PipelineErrorCodes.Datasource.IN_USE,
-            if (usages.named) {
+            if (usages.dashboardReferences.isNotEmpty()) {
+                "Datasource '$name' is referenced by ${usages.referencingDashboards.size} dashboard(s) across " +
+                    "${usages.dashboardReferences.size} lookup(s), including historical versions. " +
+                    "Remove or repoint all references before deleting it."
+            } else if (usages.named) {
                 "Datasource '$name' is referenced by ${usages.referencingPipelines.size} pipeline(s) across ${usages.references.size}" +
                     " node(s) and ${usages.referencingParameterSets.size} parameter set(s) across ${usages.parameterSetReferences.size}" +
                     " selector(s), including historical versions. Remove or repoint the referencing nodes and selectors before" +
@@ -257,11 +261,19 @@ class DatasourcesController(
             } else {
                 "Datasource '$name' is in use and cannot be deleted."
             },
-            mapOf(
-                "datasource_name" to name,
-                "referencing_pipelines" to usages.referencingPipelines,
-                "referencing_parameter_sets" to usages.referencingParameterSets,
-                "references" to
+            datasourceRefusalDetails(name, usages),
+        )
+
+    private fun datasourceRefusalDetails(name: String, usages: DatasourceUsages): Map<String, Any> =
+        buildMap {
+            put("datasource_name", name)
+            put("referencing_pipelines", usages.referencingPipelines)
+            put("referencing_parameter_sets", usages.referencingParameterSets)
+            put("references", datasourceReferenceRows(usages))
+            if (usages.dashboardReferences.isNotEmpty()) put("referencing_dashboards", usages.referencingDashboards)
+        }
+
+    private fun datasourceReferenceRows(usages: DatasourceUsages): List<Map<String, Any>> =
                     usages.references.map {
                         linkedMapOf(
                             "kind" to "pipeline",
@@ -279,9 +291,16 @@ class DatasourcesController(
                             "version_status" to it.versionStatus,
                             "path" to it.path,
                         )
-                    },
-            ),
-        )
+                    } +
+                    usages.dashboardReferences.map {
+                        linkedMapOf(
+                            "kind" to "dashboard",
+                            "dashboard" to it.dashboardName,
+                            "dashboard_version" to it.dashboardVersion,
+                            "version_status" to it.versionStatus,
+                            "path" to it.path,
+                        )
+                    }
 
     /**
      * §9.6 — live connectivity probe. A connection failure is **data** (`200` with

@@ -14,6 +14,7 @@ import co.datapipelines.auth.Permission.DASHBOARD_READ
 import co.datapipelines.auth.Permission.DASHBOARD_RELEASE
 import co.datapipelines.auth.Permission.DASHBOARD_SWITCH_VERSION
 import co.datapipelines.auth.Permission.DASHBOARD_UPDATE
+import co.datapipelines.auth.Permission.DASHBOARD_VIEW_AS
 import co.datapipelines.auth.Permission.DASHBOARD_VERSION_MANAGE
 import co.datapipelines.auth.Permission.DATASOURCE_GRANT
 import co.datapipelines.auth.Permission.DATASOURCE_INTROSPECT
@@ -205,6 +206,7 @@ object RolePermissions {
                 VISUALIZATION_SWITCH_VERSION,
                 DASHBOARD_CREATE,
                 DASHBOARD_UPDATE,
+                DASHBOARD_VIEW_AS,
                 DASHBOARD_VERSION_MANAGE,
                 DASHBOARD_DELETE,
                 DASHBOARD_RELEASE,

@@ -34,6 +34,16 @@ class EndUserLookupSql private constructor(
         val displayValue: Int,
     )
 
+    enum class MetadataProblem(val reason: String) {
+        COLUMNS("columns"),
+        TYPE("type"),
+    }
+
+    sealed interface Metadata {
+        data class Valid(val columns: Columns) : Metadata
+        data class Invalid(val problem: MetadataProblem) : Metadata
+    }
+
     companion object {
         const val SEARCH_BIND = "search"
 
@@ -48,12 +58,15 @@ class EndUserLookupSql private constructor(
             }
         }
 
-        fun columns(schema: List<ColumnSchema>): Columns? {
-            if (schema.size != 2 || schema.any { it.type != LogicalType.STRING }) return null
+        fun metadata(schema: List<ColumnSchema>): Metadata {
             val names = schema.map { it.name.lowercase() }
             val value = names.indexOf("value")
             val displayValue = names.indexOf("display_value")
-            return if (value >= 0 && displayValue >= 0) Columns(value, displayValue) else null
+            return when {
+                names.size != 2 || value < 0 || displayValue < 0 -> Metadata.Invalid(MetadataProblem.COLUMNS)
+                schema.any { it.type != LogicalType.STRING } -> Metadata.Invalid(MetadataProblem.TYPE)
+                else -> Metadata.Valid(Columns(value, displayValue))
+            }
         }
     }
 }

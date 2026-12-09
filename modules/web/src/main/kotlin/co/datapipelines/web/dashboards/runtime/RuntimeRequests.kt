@@ -91,7 +91,7 @@ internal object RuntimeRequests {
 
     fun abort(body: String): AbortRequest = AbortRequest(uuid(tree(body), "instance_id"))
 
-    private fun tree(body: String): ObjectNode =
+    fun tree(body: String): ObjectNode =
         ArtifactHttp.readTree(ArtifactFamily.DASHBOARD, body) as? ObjectNode ?: throw bad("$", WRONG_TYPE)
 
     private fun text(

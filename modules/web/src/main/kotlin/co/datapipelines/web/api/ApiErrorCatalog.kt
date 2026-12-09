@@ -313,6 +313,7 @@ object ApiErrorCatalog {
     fun retryAfterSeconds(code: String): Int? =
         when (code) {
             PipelineErrorCodes.Navigation.VIEW_UNAVAILABLE -> RETRY_AFTER_VIEW_UNAVAILABLE_SECONDS
+            PipelineErrorCodes.Dashboard.LOOKUP_SATURATED -> 1
             PipelineErrorCodes.Dependencies.METADATA_UNAVAILABLE -> RETRY_AFTER_VIEW_UNAVAILABLE_SECONDS
             in RELEASE_METADATA_UNAVAILABLE -> RETRY_AFTER_RELEASE_METADATA_SECONDS
             else -> null
@@ -483,6 +484,13 @@ object ApiErrorCatalog {
                 "The application showing this dashboard sent who is viewing it in a way this server refuses. " +
                 "Ask that application's team to check how it sends the viewer's id.",
             PipelineErrorCodes.Dashboard.END_USER_MISSING to END_USER_MISSING_SENTENCE,
+            PipelineErrorCodes.Dashboard.LOOKUP_INVALID_REQUEST to "Check the search text or dashboard version.",
+            PipelineErrorCodes.Dashboard.LOOKUP_ABSENT to "This dashboard version has no end-user lookup.",
+            PipelineErrorCodes.Dashboard.LOOKUP_DEPENDENCY_UNAVAILABLE to "A dependency of this lookup is unavailable.",
+            PipelineErrorCodes.Dashboard.LOOKUP_INVALID_ROW to "The lookup returned an invalid result.",
+            PipelineErrorCodes.Dashboard.LOOKUP_TIMEOUT to "The lookup timed out.",
+            PipelineErrorCodes.Dashboard.LOOKUP_SATURATED to "The lookup is busy. Try again shortly.",
+            PipelineErrorCodes.Dashboard.LOOKUP_QUERY_FAILED to "The lookup query could not be completed.",
             // #1135 D4 — the person's sentence, the engine's one wording.
             PipelineErrorCodes.Parameters.EVALUATE_END_USER_REQUIRED to SetEndUser.EVALUATED_THROUGH_A_DASHBOARD,
             PipelineErrorCodes.Validation.CYCLE_DETECTED to
@@ -618,6 +626,13 @@ object ApiErrorCatalog {
  */
 private val EXCEPTION_STATUSES: Map<String, HttpStatus> =
     mapOf(
+        PipelineErrorCodes.Dashboard.LOOKUP_INVALID_REQUEST to HttpStatus.BAD_REQUEST,
+        PipelineErrorCodes.Dashboard.LOOKUP_ABSENT to HttpStatus.CONFLICT,
+        PipelineErrorCodes.Dashboard.LOOKUP_DEPENDENCY_UNAVAILABLE to HttpStatus.CONFLICT,
+        PipelineErrorCodes.Dashboard.LOOKUP_INVALID_ROW to HttpStatus.CONFLICT,
+        PipelineErrorCodes.Dashboard.LOOKUP_TIMEOUT to HttpStatus.GATEWAY_TIMEOUT,
+        PipelineErrorCodes.Dashboard.LOOKUP_SATURATED to HttpStatus.TOO_MANY_REQUESTS,
+        PipelineErrorCodes.Dashboard.LOOKUP_QUERY_FAILED to HttpStatus.BAD_GATEWAY,
         PipelineErrorCodes.Lake.CAPACITY_BUSY to HttpStatus.SERVICE_UNAVAILABLE,
         PipelineErrorCodes.Lake.APPEND_GRANT_MISSING to HttpStatus.FORBIDDEN,
         PipelineErrorCodes.Lake.APPEND_OUTCOME_UNKNOWN to HttpStatus.SERVICE_UNAVAILABLE,

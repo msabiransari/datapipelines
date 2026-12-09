@@ -87,6 +87,7 @@ enum class Permission(
     // abort and list its own refreshes. ONE row, D50: it authorizes the delegated act, so the refresh's sources
     // run without consulting the caller's `pipeline.execute`, `parameter_set.evaluate` or `template.evaluate`.
     DASHBOARD_EXECUTE("dashboard.execute"),
+    DASHBOARD_VIEW_AS("dashboard.view_as"),
 
     // #10 L5 — bind a `dashboard` key to dashboard folders (the `api_key.bind` twin; the workspace-admin cells).
     // Landed with its surface: POST/DELETE /api/v1/dashboards/bindings and the Keys page's dashboard-bindings partial.

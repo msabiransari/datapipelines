@@ -242,6 +242,10 @@ class TemplateUsage(
     fun dashboardsReferencedAnywhere(workspaceId: UUID, view: LensedView, id: String): List<ArtifactPin> =
         visibleDashboardPins(dashboardPins(workspaceId, id, null, InverseScope.ANY), view)
 
+    /** The dashboard rows the template workspace shows for every version of this template. */
+    fun workingDashboardPins(workspaceId: UUID, view: LensedView, id: String): List<ArtifactPin> =
+        visibleDashboardPins(dashboardPins(workspaceId, id, null, InverseScope.WORKING), view)
+
     /**
      * The pipeline arm of question 2, under the same lens — [TemplateUsageService.referencedAnywhere]'s
      * lensed answer, re-exposed so a consumer asks THIS object one question and gets both
@@ -283,7 +287,7 @@ class TemplateUsage(
                 view.visualizations.admits(it.name) && visible(view, it.status)
             }
         val fromVisualizations = distinctByPinned(admittedVisualizations, ArtifactPin::pinnedVersion, ArtifactPin::artifactId)
-        val admittedDashboards = visibleDashboardPins(dashboardPins(workspaceId, id, null, InverseScope.WORKING), view)
+        val admittedDashboards = workingDashboardPins(workspaceId, view, id)
         val fromDashboards = distinctByPinned(admittedDashboards, ArtifactPin::pinnedVersion, ArtifactPin::artifactId)
         return (fromPipelines.keys + fromSets.keys + fromVisualizations.keys + fromDashboards.keys).associateWith { version ->
             (fromPipelines[version] ?: 0) + (fromSets[version] ?: 0) + (fromVisualizations[version] ?: 0) + (fromDashboards[version] ?: 0)

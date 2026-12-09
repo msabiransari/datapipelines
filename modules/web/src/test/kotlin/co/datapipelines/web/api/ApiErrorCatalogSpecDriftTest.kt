@@ -497,7 +497,7 @@ class ApiErrorCatalogSpecDriftTest {
          *
          * 547 → 548 with #1135 r5: §13.20 gains `parameter.validation.end_user_unsupported` (400), landed with its constant.
          */
-        const val SECTION_13_ROW_COUNT = 548
+        const val SECTION_13_ROW_COUNT = 555
 
         /**
          * §12's distinct validation codes.

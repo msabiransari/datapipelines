@@ -22,7 +22,6 @@ import co.datapipelines.visualization.DashboardLookupPreparation
 import co.datapipelines.visualization.EndUserLookup
 import co.datapipelines.visualization.LookupPreparation
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.UUID
 import kotlin.time.Duration.Companion.seconds
@@ -72,7 +71,9 @@ internal class LookupQueries(
         val trial = runBlocking { withTimeoutOrNull(config.evaluateTimeoutSeconds.seconds) { run(query, TRIAL_SEARCH, TRIAL_ROWS) } }
         val transcribed = (trial as? SelectorAdmission.Completed)?.run as? SelectorRun.Rows
             ?: return LookupPreparation.Refused(Problem.QUERY.failure())
-        if (EndUserLookupSql.columns(transcribed.columns) == null) return LookupPreparation.Refused(Problem.COLUMNS.failure())
+        if (EndUserLookupSql.metadata(transcribed.columns) is EndUserLookupSql.Metadata.Invalid) {
+            return LookupPreparation.Refused(Problem.COLUMNS.failure())
+        }
         return LookupPreparation.Ready { released -> recheck(query, released) }
     }
 
@@ -105,8 +106,8 @@ internal class LookupQueries(
         return Query(sql, datasource, closure, workspaceId)
     }
 
-    suspend fun search(query: Query, text: String, maxRows: Int): SelectorAdmission =
-        withTimeout(config.evaluateTimeoutSeconds.seconds) { run(query, text, maxRows) }
+    suspend fun search(query: Query, text: String, maxRows: Int): SelectorAdmission? =
+        withTimeoutOrNull(config.evaluateTimeoutSeconds.seconds) { run(query, text, maxRows) }
 
     private suspend fun run(query: Query, text: String, maxRows: Int): SelectorAdmission {
         val resolver = runner.resolver(query.workspaceId)
