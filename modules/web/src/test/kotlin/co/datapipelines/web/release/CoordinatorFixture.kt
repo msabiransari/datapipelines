@@ -447,7 +447,9 @@ internal class CoordinatorFixture(
                     ArtifactVersion(record, detail(PipelineVersionStatus.DRAFT), mockk()),
                     lookup = null,
                 )
-            } else null
+            } else {
+                null
+            }
         }
         every { dashboards.commitRelease(workspaceId, match { it.draft.record.id == id }, any(), actor) } answers {
             phases += "commit:$name:${inTransaction()}"

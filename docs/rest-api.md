@@ -1,6 +1,6 @@
 # REST API + SSE Specification
 
-**Status:** v2.147 (frozen contract — additive-only changes after this point; see the 2026-09-20, 2026-09-24, 2026-09-26 (v2.36, v2.37), 2026-11-11 (v2.112, v2.116), 2026-11-12 (v2.120), 2026-11-15 (v2.122, v2.123), 2026-12-02 (v2.138, v2.139, v2.140) and 2026-12-05 (v2.144) rows for the deliberate breaks)
+**Status:** v2.148 (frozen contract — additive-only changes after this point; see the 2026-09-20, 2026-09-24, 2026-09-26 (v2.36, v2.37), 2026-11-11 (v2.112, v2.116), 2026-11-12 (v2.120), 2026-11-15 (v2.122, v2.123), 2026-12-02 (v2.138, v2.139, v2.140) and 2026-12-05 (v2.144) rows for the deliberate breaks)
 **Owner:** datapipelines.co core
 **Depends on:** [Type System spec](type-system.md), [Pipeline Contract spec](pipeline-contract.md), [Auth spec](auth.md)
 **Last updated:** 2026-12-09
@@ -1519,6 +1519,11 @@ DELETE /datasources/{name}
 Fails with `datasource.in_use` if any non-deleted pipeline or parameter set, in any workspace, references it **in any version it has ever stored** — DRAFT, RELEASED and DISCARDED alike ([Datasources §6.2](datasources.md#62-in-use-check-on-delete)); a parameter set references it through a selector's `parameters[i].source.datasource` (#873). Pipeline versions are immutable and executable by explicit version, so a reference from a released v1 that a later v2 dropped is a real reference; the guard that read each pipeline's current version only let that delete through and failed v1's next execution at connect.
 
 `details` carries `datasource_name`, `referencing_pipelines` (the distinct pipeline names), `referencing_parameter_sets` (the distinct set names, #873) and `references` — one entry per referencing node, `{"kind": "pipeline", "pipeline", "node_id", "pipeline_version", "version_status"}`, then one per referencing selector, `{"kind": "parameter_set", "parameter_set", "parameter_set_version", "version_status", "path"}` — the same shape `template.in_use` uses (§8.6), because the version is what tells the operator which body to go and edit.
+
+A dashboard's `end_user_lookup.datasource` also blocks deletion when any of its stored versions references
+the datasource and the dashboard has a live draft or release. When the caller can see such references, the
+details include `referencing_dashboards` and add `{kind: "dashboard", dashboard, dashboard_version,
+version_status, path: "end_user_lookup.datasource"}` rows to `references`.
 
 The delete refusal's details are scoped to the caller's workspaces (#873): a super admin's lists name every workspace's references; anyone else's name only those in the workspace the request acts in. The refusal still fires when only another workspace's bodies use the name — then the lists are empty and the message is `Datasource '<name>' is in use and cannot be deleted.`, identical however many references lie outside.
 
@@ -3627,7 +3632,8 @@ Edge       = { edge_id, from: node_id, to: node_id, relationship: Relationship,
                resolved_version: integer | null, constraints: [Constraint] }
 Relationship = "TEMPLATE" | "CHILD_PIPELINE" | "DATASOURCE" | "IMPORT" | "PARAMETER_SOURCE_TEMPLATE"
              | "PARAMETER_SOURCE_DATASOURCE" | "TRANSFORM_TEMPLATE" | "PARAMETER_SET" | "SOURCE_PIPELINE"
-             | "VISUALIZATION" | "PIPELINE_PIN" | "EXECUTOR_TARGET"
+             | "VISUALIZATION" | "END_USER_LOOKUP_TEMPLATE" | "END_USER_LOOKUP_DATASOURCE"
+             | "PIPELINE_PIN" | "EXECUTOR_TARGET"
 Constraint = { kind: "parameter_names", names: [string], unmet_names?: [string] }
            | { kind: "datasource_access", mode: "read" | "write" }
            | { kind: "datasource_dialect", dialect: string }
@@ -3647,6 +3653,10 @@ and no facts, and the absent and hidden cases are byte-identical. The routes run
 them apart and remove no node. `source_path` is `null` when a reference has no single field (a body
 read as a whole). The payload never carries a stored body, SQL, parameter values, an internal
 fingerprint or a hidden count.
+
+A dashboard lookup has an `END_USER_LOOKUP_TEMPLATE` edge at `/end_user_lookup/template` with the exact
+SQL template pin and an `END_USER_LOOKUP_DATASOURCE` edge at `/end_user_lookup/datasource` with the
+datasource entity selector and the template's SQL dialect constraint.
 
 **Target marks (#888).** Every node carries `target`, written last and never omitted. It says what the
 deployment's promotion target holds of that node's object, read from the target's inventory
@@ -3805,7 +3815,7 @@ A workspace administrator's temporary, private capture of what a published `POST
 
 | Date | Version | Author | Change |
 |---|---|---|---|
-| 2026-12-09 | v2.148 | #1133 | **§23:** Member sender, ordered configuration fact and the first-party end-user search. |
+| 2026-12-09 | v2.148 | #1133 | **§23:** Member sender, ordered configuration fact and the first-party end-user search. **§9.5:** Visible dashboard lookup references in datasource delete refusals. **§25:** Two dashboard lookup relationships. |
 | 2026-12-06 | v2.147 | 1135 r5 (#1135, H2 pickers never read the end user) | **Additive.** A parameter set's create, update, release, restore and import refuse a picker that reads the end user's id, or cannot be read, on an H2 datasource: `400 parameter.validation.end_user_unsupported` at `parameters[i].source.datasource` (`details.reason` `reads_end_user` / `undecided`; pipeline-contract §13.20). §23.2's validate reports a pinned version holding one (`dashboard.validation.body_invalid`, `end_user_unsupported`). A stored one fails its own picker at runtime (`pipeline.node.query_execution_failed`, `details.reason` `end_user_unsupported`). No route, permission or field. |
 | 2026-12-06 | v2.146 | 1135 (#1135, a picker that reads the end user) | **Additive.** §21.3 and the observed evaluation: `409 parameter.evaluate.end_user_required` (`reads_end_user` / `undecided`, one message for both) after the selections keys, before any selector — on the observed evaluation also after a reused `evaluation_id` and the stream cap; `unknown_parameter` always refuses a key named `end_user_id`. §23: the dashboard's parameters and refresh routes may answer the same code with `undecided`, and a `dashboard` key's inline errors carry a code, a fixed sentence and an allowlisted reason (dashboards.md §5.2). No route, permission or field. |
 | 2026-12-04 | v2.145 | 1124 (#1124, the end user's id) | **Additive.** §23.3: the parameters and refresh routes read `DP-End-User-Id` (who may send it, a session refused 403 after the key kinds' own earlier refusal, its form, missing; the configuration and abort routes ignore it). §23.2: the validate answer gains `reads_end_user`, omitted when unknown. The codes are `dashboard.end_user.refused` (400, or 403 `caller_may_not_send`) and `dashboard.end_user.missing` (400), pipeline-contract §13.23. |

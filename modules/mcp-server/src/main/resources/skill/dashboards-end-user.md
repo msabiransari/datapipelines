@@ -170,11 +170,11 @@ Pin a SQL template on a datasource visible to the dashboard's workspace. Return 
 For a PostgreSQL deployment where the relay sends the decimal account id, search by id or name with a bound term:
 
 ```sql
-SELECT CAST(account_id AS TEXT) AS value, display_name AS display_value
+SELECT CAST(account_id AS TEXT) AS value, CAST(display_name AS TEXT) AS display_value
 FROM accounts
 WHERE strpos(CAST(account_id AS TEXT), :search) > 0
    OR strpos(lower(display_name), lower(:search)) > 0
-ORDER BY display_name, account_id
+ORDER BY display_name, account_id;
 ```
 
 If the relay sends `42`, `value` is `"42"`. Returning `"00042"` or the name `"Anna"` would test a different

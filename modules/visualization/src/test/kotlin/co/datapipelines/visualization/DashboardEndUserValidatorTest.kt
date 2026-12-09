@@ -45,7 +45,9 @@ class DashboardEndUserValidatorTest {
     fun `a version that reads the end user must provide a lookup`() {
         validate(fakes(declaring = true), body(DocumentFixtures.dashboard()))
             .shouldBeInstanceOf<ArtifactValidation.Invalid>()
-            .result.failures.reasons() shouldBe listOf(Triple(DashboardErrorCodes.BODY_INVALID, "end_user_lookup", "end_user_lookup_missing"))
+            .result.failures
+            .reasons() shouldBe
+            listOf(Triple(DashboardErrorCodes.BODY_INVALID, "end_user_lookup", "end_user_lookup_missing"))
     }
 
     @Test
@@ -58,7 +60,9 @@ class DashboardEndUserValidatorTest {
     fun `a lookup on a known nonreader is refused as unused`() {
         validate(fakes(declaring = false), body(DocumentFixtures.dashboard()).copy(endUserLookup = LOOKUP))
             .shouldBeInstanceOf<ArtifactValidation.Invalid>()
-            .result.failures.reasons() shouldBe listOf(Triple(DashboardErrorCodes.BODY_INVALID, "end_user_lookup", "end_user_lookup_unused"))
+            .result.failures
+            .reasons() shouldBe
+            listOf(Triple(DashboardErrorCodes.BODY_INVALID, "end_user_lookup", "end_user_lookup_unused"))
     }
 
     @Test
@@ -66,7 +70,8 @@ class DashboardEndUserValidatorTest {
         val draft = body(withSecondSource(DocumentFixtures.dashboard())).copy(endUserLookup = LOOKUP)
         validate(fakes(declaring = false), draft)
             .shouldBeInstanceOf<ArtifactValidation.Invalid>()
-            .result.failures.reasons() shouldBe listOf(Triple(DashboardErrorCodes.DEPENDENCY_NOT_FOUND, "sources[1].pipeline", null))
+            .result.failures
+            .reasons() shouldBe listOf(Triple(DashboardErrorCodes.DEPENDENCY_NOT_FOUND, "sources[1].pipeline", null))
     }
 
     @Test
@@ -74,7 +79,8 @@ class DashboardEndUserValidatorTest {
         val draft = body(withSecondSource(DocumentFixtures.dashboard()))
         validate(fakes(declaring = true), draft)
             .shouldBeInstanceOf<ArtifactValidation.Invalid>()
-            .result.failures.reasons() shouldBe
+            .result.failures
+            .reasons() shouldBe
             listOf(
                 Triple(DashboardErrorCodes.DEPENDENCY_NOT_FOUND, "sources[1].pipeline", null),
                 Triple(DashboardErrorCodes.BODY_INVALID, "end_user_lookup", "end_user_lookup_missing"),
@@ -88,7 +94,9 @@ class DashboardEndUserValidatorTest {
         undecided.sets[ValidatorFakes.SET_REF] = set.copy(readsEndUser = null)
         validate(undecided, body(DocumentFixtures.dashboard()).copy(endUserLookup = LOOKUP))
             .shouldBeInstanceOf<ArtifactValidation.Invalid>()
-            .result.failures.single().let { failure ->
+            .result.failures
+            .single()
+            .let { failure ->
                 failure.code shouldBe DashboardErrorCodes.DEPENDENCY_NOT_FOUND
                 failure.path shouldBe "parameter_set"
                 failure.details shouldBe mapOf("kind" to "parameter_set", "reason" to "undecided")

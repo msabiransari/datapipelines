@@ -93,7 +93,11 @@ object DatasourceEdges {
             }
         }
 
-    fun ofEndUserLookup(workspaceId: UUID, lookup: EndUserLookup, dialect: String?): Reference =
+    fun ofEndUserLookup(
+        workspaceId: UUID,
+        lookup: EndUserLookup,
+        dialect: String?,
+    ): Reference =
         reference(
             workspaceId,
             lookup.datasource,

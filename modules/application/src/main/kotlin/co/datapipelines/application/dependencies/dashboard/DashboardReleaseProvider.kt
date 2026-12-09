@@ -17,7 +17,10 @@ import co.datapipelines.visualization.DashboardRepository
 import java.util.UUID
 
 /** The stored dashboard and the declared SQL dialect used by its datasource edge. */
-data class DashboardReleaseBody(val dashboard: DashboardBody, val lookupDialect: String?)
+data class DashboardReleaseBody(
+    val dashboard: DashboardBody,
+    val lookupDialect: String?,
+)
 
 /**
  * The dashboard family's native provider (#873 G2; record §6 dashboard → parameter set / pipeline / visualization): a
@@ -46,14 +49,19 @@ class DashboardReleaseProvider(
         val wanted = linkedSetOf<Pair<String, Int>>()
         stored.forEach { version ->
             progress.unit()
-            version.body.endUserLookup?.template?.let { wanted.add(it.id to it.version) }
+            version.body.endUserLookup
+                ?.template
+                ?.let { wanted.add(it.id to it.version) }
         }
         val dialects =
-            if (wanted.isEmpty()) emptyMap()
-            else templates.findReleaseVersions(workspaceId, wanted, progress).associate { row ->
-                progress.unit()
-                val template = row.template
-                (template.id to template.version) to template.dialect?.wire
+            if (wanted.isEmpty()) {
+                emptyMap()
+            } else {
+                templates.findReleaseVersions(workspaceId, wanted, progress).associate { row ->
+                    progress.unit()
+                    val template = row.template
+                    (template.id to template.version) to template.dialect?.wire
+                }
             }
         return stored.map { version ->
             progress.unit()
@@ -64,7 +72,13 @@ class DashboardReleaseProvider(
                 status = version.detail.status,
                 bodyHash = version.detail.bodyHash,
                 currentVersion = version.record.currentVersion,
-                body = DashboardReleaseBody(version.body, version.body.endUserLookup?.template?.let { dialects[it.id to it.version] }),
+                body =
+                    DashboardReleaseBody(
+                        version.body,
+                        version.body.endUserLookup
+                            ?.template
+                            ?.let { dialects[it.id to it.version] },
+                    ),
             )
         }
     }

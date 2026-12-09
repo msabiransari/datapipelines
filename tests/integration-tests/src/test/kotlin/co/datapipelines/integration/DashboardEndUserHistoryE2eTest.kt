@@ -9,6 +9,8 @@ import io.kotest.assertions.withClue
 import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.collections.shouldContainExactlyInAnyOrder
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldContain
+import io.kotest.matchers.string.shouldNotContain
 import io.restassured.RestAssured
 import io.restassured.http.ContentType
 import io.restassured.response.Response
@@ -18,12 +20,18 @@ import org.junit.jupiter.api.Order
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
 import org.junit.jupiter.api.TestMethodOrder
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.ValueSource
 import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.test.web.server.LocalServerPort
 import org.springframework.test.annotation.DirtiesContext
 import org.springframework.test.context.DynamicPropertyRegistry
 import org.springframework.test.context.DynamicPropertySource
+import java.sql.Connection
 import java.sql.DriverManager
+import java.util.UUID
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 /**
  * **The stored history before the end user's id (#1124 r2, C3: H3.1 the inventory, H3.2 import and restore).**
@@ -77,6 +85,7 @@ class DashboardEndUserHistoryE2eTest {
     fun `fixture - templates, pipelines and sets saved through REST, the history planted past the validators`() {
         seedPeople()
         registerDatasource()
+        seedLookupAccounts()
         TEMPLATES.forEach { (name, body) -> createTemplate(name, body) }
         TEMPLATES.keys.forEach(::releaseTemplateBySql)
         plantTemplateVersion(T_PLAIN, version = 2, body = BINDS_UNPINNED)
@@ -209,6 +218,502 @@ class DashboardEndUserHistoryE2eTest {
         withClue(validated.asString().take(EXCERPT)) {
             validated.statusCode shouldBe OK
             validated.jsonPath().getBoolean("data.reads_end_user") shouldBe true
+            validated.jsonPath().getBoolean("data.valid") shouldBe true
+        }
+    }
+
+    @Test
+    @Order(13)
+    fun `the manual's lookup matches both the relay id and the person's name with one bound term`() {
+        val expected = mapper.readTree("""{"end_users":[{"value":"42","display_value":"Anna"}],"truncated":false}""")
+        for (term in listOf("42", "anna", "42'\"%_")) {
+            val response =
+                admin()
+                    .contentType(ContentType.JSON)
+                    .body(mapper.writeValueAsString(mapOf("search" to term)))
+                    .post("/api/v1/dashboards/$boardReads/end-users/search")
+            withClue(response.asString().take(EXCERPT)) {
+                response.statusCode shouldBe OK
+                val want = if (term == "42" || term == "anna") expected else mapper.readTree("""{"end_users":[],"truncated":false}""")
+                mapper.readTree(response.asString()) shouldBe want
+            }
+        }
+    }
+
+    @Test
+    @Order(14)
+    fun `lookup trial checks both metadata orders even when the bound sample finds zero rows`() {
+        val reversed = "dphist/templates/lookup_reversed.sql"
+        createTemplate(
+            reversed,
+            "SELECT display_name AS display_value, CAST(account_id AS TEXT) AS value FROM accounts " +
+                "WHERE strpos(display_name, :search) > 0 ORDER BY account_id",
+        )
+        val draft = createLookupBoard("reversed", reversed)
+        withClue(draft.asString().take(EXCERPT)) { draft.statusCode shouldBe CREATED }
+        val id = draft.jsonPath().getString("data.id")
+        val verdict = admin().post("/api/v1/dashboards/$id/validate")
+        verdict.statusCode shouldBe OK
+        verdict.jsonPath().getBoolean("data.valid") shouldBe true
+    }
+
+    @Test
+    @Order(15)
+    fun `lookup write reports the field and reason before writing any draft`() {
+        val cases =
+            listOf(
+                LookupDiagnostic("quoted", "bind", "SELECT ':search' AS value, 'Label' AS display_value /* :search */ ORDER BY value"),
+                LookupDiagnostic("identity", "bind", "SELECT CAST(:end_user_id AS TEXT) AS value, 'Label' AS display_value ORDER BY value"),
+                LookupDiagnostic("unordered", "order", "SELECT CAST(:search AS TEXT) AS value, 'Label' AS display_value"),
+                LookupDiagnostic(
+                    "column_type",
+                    "columns",
+                    "SELECT account_id AS value, display_name AS display_value FROM accounts " +
+                        "WHERE strpos(display_name, :search) > 0 ORDER BY account_id",
+                ),
+                LookupDiagnostic(
+                    "query",
+                    "query",
+                    "SELECT id AS value, label AS display_value FROM missing_lookup_table " +
+                        "WHERE strpos(label, :search) > 0 ORDER BY id",
+                ),
+            )
+        for ((name, reason, query) in cases) {
+            val template = "dphist/templates/lookup_$name.sql"
+            createTemplate(template, query)
+            val refusal = createLookupBoard("refused_$name", template)
+            withClue(refusal.asString().take(EXCERPT)) {
+                refusal.statusCode shouldBe BAD_REQUEST
+                refusal.jsonPath().getString("error.details.failures[0].path") shouldBe "end_user_lookup.template"
+                refusal.jsonPath().getString("error.details.failures[0].details.reason") shouldBe "end_user_lookup_$reason"
+            }
+            rows(
+                "SELECT id FROM dashboards WHERE name = 'dphist/boards/refused_$name' AND workspace_id = '$WORKSPACE_ID'",
+            ).shouldBeEmpty()
+        }
+    }
+
+    private data class LookupDiagnostic(
+        val name: String,
+        val reason: String,
+        val query: String,
+    )
+
+    @Test
+    @Order(16)
+    fun `discarding the sole release clears its datasource guard and restore checks the removed lookup`() {
+        val datasource = "dphist-lookup-only"
+        registerDatasource(datasource)
+        val draft = createLookupBoard("lookup_history", T_LOOKUP, datasource)
+        withClue(draft.asString().take(EXCERPT)) { draft.statusCode shouldBe CREATED }
+        val id = draft.jsonPath().getString("data.id")
+        val hash = draft.jsonPath().getString("data.body_hash")
+        val dashboardPath = "/api/v1/dashboards/$id"
+        val datasourcePath = "/api/v1/datasources/$datasource"
+        val released = admin().header("If-Match", hash).post("$dashboardPath/release")
+        withClue(released.asString().take(EXCERPT)) { released.statusCode shouldBe OK }
+        val pinned = admin().delete(datasourcePath)
+        pinned.statusCode shouldBe 409
+        pinned.jsonPath().getString("error.code") shouldBe "datasource.in_use"
+        pinned.jsonPath().getString("error.details.references[0].path") shouldBe "end_user_lookup.datasource"
+
+        val discarded = admin().post("$dashboardPath/versions/1/discard")
+        withClue(discarded.asString().take(EXCERPT)) { discarded.statusCode shouldBe OK }
+        val before = lifecycle("dashboard_versions", "dashboards", "dashboard_id", id)
+        status("dashboard_versions", "dashboard_id", id, 1) shouldBe DISCARDED
+        admin().delete(datasourcePath).statusCode shouldBe 204
+
+        val restore = admin().post("$dashboardPath/versions/1/restore")
+        withClue(restore.asString().take(EXCERPT)) {
+            restore.statusCode shouldBe BAD_REQUEST
+            restore.jsonPath().getString("error.details.failures[0].code") shouldBe "dashboard.validation.dependency_not_found"
+            restore.jsonPath().getString("error.details.failures[0].path") shouldBe "end_user_lookup.datasource"
+        }
+        lifecycle("dashboard_versions", "dashboards", "dashboard_id", id) shouldBe before
+    }
+
+    @Test
+    @Order(17)
+    fun `a discarded lookup still guards its datasource while a lookup-free release survives`() {
+        val datasource = "dphist-lookup-retained"
+        registerDatasource(datasource)
+        val draft = createLookupBoard("lookup_retained", T_LOOKUP, datasource)
+        withClue(draft.asString().take(EXCERPT)) { draft.statusCode shouldBe CREATED }
+        val dashboardPath = "/api/v1/dashboards/${draft.jsonPath().getString("data.id")}"
+        val released = admin().header("If-Match", draft.jsonPath().getString("data.body_hash")).post("$dashboardPath/release")
+        withClue(released.asString().take(EXCERPT)) { released.statusCode shouldBe OK }
+
+        val lookupFree = (mapper.readTree(board()) as ObjectNode).put("name", "dphist/boards/lookup_retained")
+        lookupFree.remove("end_user_lookup")
+        (lookupFree.at("/sources/0/pipeline") as ObjectNode).put("name", P_QUIET)
+        val newDraft =
+            admin()
+                .header("If-Match", released.jsonPath().getString("data.body_hash"))
+                .contentType(ContentType.JSON)
+                .body(lookupFree.toString())
+                .put(dashboardPath)
+        withClue(newDraft.asString().take(EXCERPT)) { newDraft.statusCode shouldBe OK }
+        val live = admin().header("If-Match", newDraft.jsonPath().getString("data.body_hash")).post("$dashboardPath/release")
+        withClue(live.asString().take(EXCERPT)) { live.statusCode shouldBe OK }
+        admin().post("$dashboardPath/versions/1/discard").statusCode shouldBe OK
+
+        val datasourcePath = "/api/v1/datasources/$datasource"
+        val refused = admin().delete(datasourcePath)
+        refused.statusCode shouldBe 409
+        refused.jsonPath().getInt("error.details.references[0].dashboard_version") shouldBe 1
+        refused.jsonPath().getString("error.details.references[0].version_status") shouldBe DISCARDED
+        val dialogPath = "/partials/datasources/$datasource/delete"
+        val dialog = admin().get(dialogPath)
+        dialog.statusCode shouldBe OK
+        dialog.asString() shouldContain "data-usage-kind=\"dashboard\""
+        dialog.asString() shouldContain "dphist/boards/lookup_retained"
+        dialog.asString() shouldContain "end_user_lookup.datasource"
+        dialog.asString() shouldNotContain "datasource-delete-confirm\""
+        currentVersion("dashboards", "dphist/boards/lookup_retained") shouldBe "2"
+        admin().post("$dashboardPath/versions/2/discard").statusCode shouldBe OK
+        admin().get(dialogPath).asString() shouldContain "data-verb=\"datasource-delete-confirm\""
+        admin().delete(datasourcePath).statusCode shouldBe 204
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = [false, true])
+    @Order(18)
+    fun `a local write rechecks the exact lookup after an edit or an equal-content release during its trial`(release: Boolean) {
+        val scenario = if (release) "release" else "edit"
+        val template = "dphist/templates/trial_$scenario.sql"
+        val query = TEMPLATES.getValue(T_LOOKUP)
+        createTemplate(template, query)
+        val hash = templateHash(template, 1)
+        val suffix = "trial_$scenario"
+        val response =
+            writeDuringLookupTrial(suffix, template, DATASOURCE) {
+                val edit = admin().header("If-Match", hash).contentType(ContentType.JSON)
+                val changed =
+                    if (release) {
+                        edit.body("""{"name":"$template"}""").post("/api/v1/templates/release")
+                    } else {
+                        edit.body(templateDocument(template, "$query DESC")).put("/api/v1/templates")
+                    }
+                withClue(changed.asString().take(EXCERPT)) { changed.statusCode shouldBe OK }
+            }
+        withClue(response.asString().take(EXCERPT)) {
+            if (release) {
+                response.statusCode shouldBe CREATED
+            } else {
+                response.statusCode shouldBe BAD_REQUEST
+                response.jsonPath().getString("error.details.failures[0].path") shouldBe "end_user_lookup.template"
+                response.jsonPath().getString("error.details.failures[0].details.reason") shouldBe "end_user_lookup_changed"
+                assertNoBoard(suffix)
+            }
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = ["revoke", "delete", "recreate"])
+    @Order(19)
+    fun `a lookup write rechecks datasource visibility and incarnation while its trial is in flight`(change: String) {
+        val datasource = "dphist-trial-$change"
+        val suffix = "trial_$change"
+        registerDatasource(datasource)
+        val response =
+            writeDuringLookupTrial(suffix, T_LOOKUP, datasource) {
+                val path = "/api/v1/datasources/$datasource"
+                if (change == "revoke") {
+                    admin().delete("$path/grants/$WORKSPACE").statusCode shouldBe 204
+                } else {
+                    admin().delete(path).statusCode shouldBe 204
+                    if (change == "recreate") {
+                        val retired = datasourceIncarnation(datasource)
+                        // A fixture-only physical removal lets REST registration mint an unrelated incarnation of the same name.
+                        sql("DELETE FROM datasources WHERE name = '$datasource' AND is_deleted")
+                        registerDatasource(datasource)
+                        (datasourceIncarnation(datasource) == retired) shouldBe false
+                    }
+                }
+            }
+        withClue(response.asString().take(EXCERPT)) {
+            response.statusCode shouldBe BAD_REQUEST
+            response.jsonPath().getString("error.details.failures[0].path") shouldBe "end_user_lookup.datasource"
+            if (change == "recreate") {
+                response.jsonPath().getString("error.details.failures[0].details.reason") shouldBe "end_user_lookup_changed"
+            } else {
+                response.jsonPath().getString("error.details.failures[0].code") shouldBe "dashboard.validation.dependency_not_found"
+            }
+            assertNoBoard(suffix)
+        }
+    }
+
+    private fun datasourceIncarnation(datasource: String): String =
+        rows("SELECT incarnation_id FROM datasources WHERE name = '$datasource'").single().getValue("incarnation_id")
+
+    @Test
+    @Order(20)
+    fun `a sole draft template cannot be taken with its entity while a working board pins it`() {
+        val suffix = "sole_draft_template"
+        val template = "dphist/templates/$suffix.sql"
+        createTemplate(template, TEMPLATES.getValue(T_LOOKUP))
+        val board = createLookupBoard(suffix, template)
+        withClue(board.asString().take(EXCERPT)) { board.statusCode shouldBe CREATED }
+        val id = board.jsonPath().getString("data.id")
+        val hash = board.jsonPath().getString("data.body_hash")
+        val entity = admin().queryParam("name", template).delete("/api/v1/templates")
+        assertLookupPinRefusal(entity, suffix)
+        val version = admin().queryParam("name", template).queryParam("version", 1).delete("/api/v1/templates/version")
+        assertLookupPinRefusal(version, suffix)
+        status("dashboard_versions", "dashboard_id", id, 1) shouldBe DRAFT
+        admin().header("If-Match", hash).post("/api/v1/dashboards/$id/draft/discard").statusCode shouldBe 204
+        admin().queryParam("name", template).delete("/api/v1/templates").statusCode shouldBe 204
+        assertNoBoard(suffix)
+        rows("SELECT id FROM templates WHERE name = '$template' AND workspace_id = '$WORKSPACE_ID'").shouldBeEmpty()
+    }
+
+    @Test
+    @Order(21)
+    fun `the live exact template guard follows its lookup draft then the release and ignores the discarded board`() {
+        val suffix = "live_template"
+        val template = "dphist/templates/$suffix.sql"
+        val query = TEMPLATES.getValue(T_LOOKUP)
+        createTemplate(template, query)
+        releaseTemplateBySql(template)
+        val updated =
+            admin()
+                .header("If-Match", templateHash(template, 1))
+                .contentType(ContentType.JSON)
+                .body(templateDocument(template, "$query DESC"))
+                .put("/api/v1/templates")
+        withClue(updated.asString().take(EXCERPT)) { updated.statusCode shouldBe OK }
+        val board = createLookupBoard(suffix, template, version = 2)
+        withClue(board.asString().take(EXCERPT)) { board.statusCode shouldBe CREATED }
+        val boardId = board.jsonPath().getString("data.id")
+        val live = "/api/v1/dashboards/$boardId"
+        val purge = admin().queryParam("name", template).queryParam("version", 2).delete("/api/v1/templates/version")
+        assertLookupPinRefusal(purge, suffix)
+        val releasedTemplate =
+            admin()
+                .header("If-Match", templateHash(template, 2))
+                .contentType(ContentType.JSON)
+                .body("""{"name":"$template"}""")
+                .post("/api/v1/templates/release")
+        withClue(releasedTemplate.asString().take(EXCERPT)) { releasedTemplate.statusCode shouldBe OK }
+        val released = admin().header("If-Match", board.jsonPath().getString("data.body_hash")).post("$live/release")
+        withClue(released.asString().take(EXCERPT)) { released.statusCode shouldBe OK }
+        val discard = {
+            admin().contentType(ContentType.JSON).body("""{"name":"$template","version":2}""").post("/api/v1/templates/version/discard")
+        }
+        assertLookupPinRefusal(discard(), suffix)
+        admin().post("$live/versions/1/discard").statusCode shouldBe OK
+        withClue("discarded dashboards release their live exact pin") { discard().statusCode shouldBe OK }
+        currentVersion("templates", template) shouldBe "1"
+        status("template_versions", "template_id", idOf("templates", template), 2) shouldBe DISCARDED
+        val before = lifecycle("dashboard_versions", "dashboards", "dashboard_id", boardId)
+        val restore = admin().post("$live/versions/1/restore")
+        withClue(restore.asString().take(EXCERPT)) {
+            restore.statusCode shouldBe BAD_REQUEST
+            restore.jsonPath().getString("error.details.failures[0].path") shouldBe "end_user_lookup.template"
+            restore.jsonPath().getString("error.details.failures[0].details.status") shouldBe DISCARDED
+        }
+        lifecycle("dashboard_versions", "dashboards", "dashboard_id", boardId) shouldBe before
+    }
+
+    private fun templateHash(
+        template: String,
+        version: Int,
+    ): String =
+        rows(
+            "SELECT v.body_hash FROM template_versions v JOIN templates t ON t.id = v.template_id " +
+                "WHERE t.workspace_id = '$WORKSPACE_ID' AND t.name = '$template' AND v.version = $version",
+        ).single().getValue("body_hash")
+
+    @Test
+    @Order(22)
+    fun `the sole draft purge sees a discarded lookup pin until the board has only discarded versions`() {
+        val suffix = "stored_template_pin"
+        val template = "dphist/templates/$suffix.sql"
+        val id = UUID.randomUUID().toString()
+        createTemplate(template, TEMPLATES.getValue(T_LOOKUP))
+        // Current APIs cannot release a board pinned to a draft template. Plant the historical state for the entity guard.
+        val historical =
+            (mapper.readTree(board()) as ObjectNode).also {
+                (it.at("/end_user_lookup/template") as ObjectNode).put("id", template)
+            }
+        val current =
+            historical.deepCopy().also {
+                it.remove("end_user_lookup")
+                (it.at("/sources/0/pipeline") as ObjectNode).put("name", P_QUIET)
+            }
+        seedBoard(id, "dphist/boards/$suffix", listOf(historical.toString(), current.toString()), listOf(DISCARDED, RELEASED))
+        sql("UPDATE dashboards SET current_version = 2 WHERE id = '$id'")
+        val purge = {
+            admin()
+                .header("If-Match", templateHash(template, 1))
+                .contentType(ContentType.JSON)
+                .body("""{"name":"$template"}""")
+                .post("/api/v1/templates/draft/discard")
+        }
+        assertLookupPinRefusal(purge(), suffix)
+        currentVersion("dashboards", "dphist/boards/$suffix") shouldBe "2"
+        admin().post("/api/v1/dashboards/$id/versions/2/discard").statusCode shouldBe OK
+        purge().statusCode shouldBe 204
+        status("dashboard_versions", "dashboard_id", id, 1) shouldBe DISCARDED
+        status("dashboard_versions", "dashboard_id", id, 2) shouldBe DISCARDED
+        currentVersion("dashboards", "dphist/boards/$suffix") shouldBe "NULL"
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = [false, true])
+    @Order(23)
+    fun `the workspace guard serializes lookup write and datasource removal in each direction`(writeFirst: Boolean) {
+        val side = if (writeFirst) "write" else "delete"
+        val datasource = "dphist-guard-$side"
+        val suffix = "guard_$side"
+        registerDatasource(datasource)
+        val write = { createLookupBoard(suffix, T_LOOKUP, datasource) }
+        val remove = { admin().delete("/api/v1/datasources/$datasource") }
+        if (writeFirst) {
+            val (written, refused) = orderBehindWorkspaceGuard(write, remove)
+            withClue(written.asString().take(EXCERPT)) { written.statusCode shouldBe CREATED }
+            val id = written.jsonPath().getString("data.id")
+            status("dashboard_versions", "dashboard_id", id, 1) shouldBe DRAFT
+            refused.statusCode shouldBe 409
+            refused.jsonPath().getString("error.code") shouldBe "datasource.in_use"
+            refused.jsonPath().getList<String>("error.details.referencing_dashboards") shouldBe listOf("dphist/boards/$suffix")
+        } else {
+            val (deleted, refused) = orderBehindWorkspaceGuard(remove, write)
+            deleted.statusCode shouldBe 204
+            withClue(refused.asString().take(EXCERPT)) {
+                refused.statusCode shouldBe BAD_REQUEST
+                refused.jsonPath().getString("error.details.failures[0].path") shouldBe "end_user_lookup.datasource"
+            }
+            assertNoBoard(suffix)
+        }
+    }
+
+    private fun orderBehindWorkspaceGuard(
+        first: () -> Response,
+        second: () -> Response,
+    ): Pair<Response, Response> {
+        val executor = Executors.newFixedThreadPool(2)
+        try {
+            DriverManager.getConnection(OWN.jdbcUrl, OWN.username, OWN.password).use { blocker ->
+                blocker.autoCommit = false
+                val pid = holdWorkspaceGuard(blocker)
+                val firstReply = executor.submit<Response> { first() }
+                awaitGuardWaiters(pid, 1)
+                val secondReply = executor.submit<Response> { second() }
+                awaitGuardWaiters(pid, 2)
+                blocker.rollback()
+                return firstReply.get(TRIAL_WAIT_SECONDS, TimeUnit.SECONDS) to secondReply.get(TRIAL_WAIT_SECONDS, TimeUnit.SECONDS)
+            }
+        } finally {
+            executor.shutdownNow()
+        }
+    }
+
+    private fun holdWorkspaceGuard(connection: Connection): Int =
+        connection.createStatement().use { statement ->
+            statement.execute("SELECT id FROM workspaces WHERE id = '$WORKSPACE_ID' FOR NO KEY UPDATE")
+            statement.executeQuery("SELECT pg_backend_pid()").use { result ->
+                check(result.next())
+                result.getInt(1)
+            }
+        }
+
+    private fun awaitGuardWaiters(
+        pid: Int,
+        required: Int,
+    ) {
+        val query =
+            """
+            WITH RECURSIVE waiting(pid) AS (
+              SELECT pid FROM pg_stat_activity WHERE $pid = ANY(pg_blocking_pids(pid))
+              UNION
+              SELECT activity.pid FROM pg_stat_activity activity JOIN waiting ON waiting.pid = ANY(pg_blocking_pids(activity.pid))
+            ) SELECT COUNT(*) AS n FROM waiting
+            """.trimIndent()
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(TRIAL_WAIT_SECONDS)
+        while (System.nanoTime() < deadline) {
+            if (rows(query).single().getValue("n").toInt() >= required) return
+            Thread.sleep(20)
+        }
+        error("$required lookup writers did not reach the held workspace guard")
+    }
+
+    private fun assertLookupPinRefusal(
+        response: Response,
+        suffix: String,
+    ) {
+        withClue(response.asString().take(EXCERPT)) {
+            response.statusCode shouldBe 409
+            response.jsonPath().getString("error.code") shouldBe "template.in_use"
+            response.jsonPath().getList<String>("error.details.referencing_dashboards") shouldBe listOf("dphist/boards/$suffix")
+        }
+    }
+
+    private fun assertNoBoard(suffix: String) {
+        rows("SELECT id FROM dashboards WHERE name = 'dphist/boards/$suffix' AND workspace_id = '$WORKSPACE_ID'").shouldBeEmpty()
+    }
+
+    private fun writeDuringLookupTrial(
+        suffix: String,
+        template: String,
+        datasource: String,
+        change: () -> Unit,
+    ): Response {
+        val executor = Executors.newSingleThreadExecutor()
+        try {
+            DriverManager.getConnection(source.jdbcUrl, source.username, source.password).use { blocker ->
+                blocker.autoCommit = false
+                blocker.createStatement().use { it.execute("LOCK TABLE accounts IN ACCESS EXCLUSIVE MODE") }
+                val pending = executor.submit<Response> { createLookupBoard(suffix, template, datasource) }
+                awaitLookupTrial()
+                change()
+                pending.isDone shouldBe false
+                blocker.rollback()
+                return pending.get(TRIAL_WAIT_SECONDS, TimeUnit.SECONDS)
+            }
+        } finally {
+            executor.shutdownNow()
+        }
+    }
+
+    private fun awaitLookupTrial() {
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(TRIAL_WAIT_SECONDS)
+        DriverManager.getConnection(source.jdbcUrl, source.username, source.password).use { probe ->
+            while (System.nanoTime() < deadline) {
+                if (lookupTrialIsWaiting(probe)) return
+                Thread.sleep(20)
+            }
+        }
+        error("the lookup trial did not reach the datasource lock")
+    }
+
+    private fun lookupTrialIsWaiting(probe: Connection): Boolean {
+        val query =
+            "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = current_database() " +
+                "AND wait_event_type = 'Lock' AND query LIKE '%FROM accounts%')"
+        return probe.createStatement().use { statement ->
+            statement.executeQuery(query).use { it.next() && it.getBoolean(1) }
+        }
+    }
+
+    private fun createLookupBoard(
+        suffix: String,
+        template: String,
+        datasource: String = DATASOURCE,
+        version: Int = 1,
+    ): Response {
+        val document = (mapper.readTree(board()) as ObjectNode).put("name", "dphist/boards/$suffix")
+        (document.at("/end_user_lookup/template") as ObjectNode).put("id", template).put("version", version)
+        (document.path("end_user_lookup") as ObjectNode).put("datasource", datasource)
+        return admin().contentType(ContentType.JSON).body(document.toString()).post("/api/v1/dashboards")
+    }
+
+    private fun seedLookupAccounts() {
+        DriverManager.getConnection(source.jdbcUrl, source.username, source.password).use { connection ->
+            connection.createStatement().use { statement ->
+                statement.execute("CREATE TABLE accounts (account_id INTEGER NOT NULL, display_name TEXT NOT NULL)")
+                statement.execute("INSERT INTO accounts VALUES (42, 'Anna')")
+            }
         }
     }
 
@@ -337,12 +842,12 @@ class DashboardEndUserHistoryE2eTest {
         sql("INSERT INTO workspace_members (workspace_id, user_id, role) VALUES ('$WORKSPACE_ID', '$SETUP_ID', 'workspace_admin')")
     }
 
-    private fun registerDatasource() {
+    private fun registerDatasource(name: String = DATASOURCE) {
         val created =
             admin()
                 .contentType(ContentType.JSON)
                 .body(
-                    """{"name":"$DATASOURCE","display_name":"History source","dialect":"POSTGRES",""" +
+                    """{"name":"$name","display_name":"History source","dialect":"POSTGRES",""" +
                         """"jdbc_url":"${source.jdbcUrl}","username":"${source.username}","password":"${source.password}"}""",
                 ).post("/api/v1/datasources")
         withClue(created.asString().take(EXCERPT)) { created.statusCode shouldBe CREATED }
@@ -352,7 +857,15 @@ class DashboardEndUserHistoryE2eTest {
         name: String,
         body: String,
     ) {
-        val document =
+        val response = admin().contentType(ContentType.JSON).body(templateDocument(name, body)).post("/api/v1/templates")
+        withClue(response.asString().take(EXCERPT)) { response.statusCode shouldBe CREATED }
+    }
+
+    private fun templateDocument(
+        name: String,
+        body: String,
+    ): String =
+        mapper.writeValueAsString(
             mapOf(
                 "id" to name,
                 "dialect" to "POSTGRES",
@@ -360,10 +873,8 @@ class DashboardEndUserHistoryE2eTest {
                 "description" to "",
                 "imports" to emptyList<String>(),
                 "body" to body,
-            )
-        val response = admin().contentType(ContentType.JSON).body(mapper.writeValueAsString(document)).post("/api/v1/templates")
-        withClue(response.asString().take(EXCERPT)) { response.statusCode shouldBe CREATED }
-    }
+            ),
+        )
 
     private fun createPipeline(
         name: String,
@@ -584,6 +1095,7 @@ class DashboardEndUserHistoryE2eTest {
             """"visualizations":[{"name":"v1","type":"visualization","visualization":{"name":"$VIZ","version":1},""" +
             """"inputs":{"main":{"source":"s1"}}}],""" +
             (override?.let { """"outgoing_overrides":{"s1":{$it}},""" } ?: "") +
+            """"end_user_lookup":{"template":{"id":"$T_LOOKUP","version":1},"datasource":"$DATASOURCE"},""" +
             """"layout":{"grid":[{"name":"v1","x":0,"y":0,"w":6,"h":4}],"columns":12}}"""
 
     private fun seedBoard(
@@ -643,6 +1155,7 @@ class DashboardEndUserHistoryE2eTest {
         private const val OK = 200
         private const val CREATED = 201
         private const val BAD_REQUEST = 400
+        private const val TRIAL_WAIT_SECONDS = 12L
         private const val NAME = "end_user_id"
         private const val FIELD = "parameters.$NAME"
         private const val SHAPE_CODE = "pipeline.validation.end_user_parameter_shape"
@@ -662,6 +1175,7 @@ class DashboardEndUserHistoryE2eTest {
         private const val T_READS = "dphist/templates/reads.sql"
         private const val T_OPTIONS = "dphist/templates/options.sql"
         private const val T_ORPHAN = "dphist/templates/orphan.sql"
+        private const val T_LOOKUP = "dphist/templates/lookup.sql"
         private const val BINDS_UNPINNED = "SELECT CAST(:end_user_id AS TEXT) AS who, ''later'' AS region"
 
         private const val P_READS = "dphist/pipelines/reads"
@@ -693,6 +1207,9 @@ class DashboardEndUserHistoryE2eTest {
                 T_READS to "SELECT CAST(:end_user_id AS TEXT) AS who, 'any' AS region",
                 T_OPTIONS to "SELECT 'north' AS value, 'North' AS display_value WHERE CAST(:end_user_id AS TEXT) IS NOT NULL",
                 T_ORPHAN to "SELECT CAST(:end_user_id AS TEXT) AS who, 'any' AS region",
+                T_LOOKUP to "SELECT CAST(account_id AS TEXT) AS value, CAST(display_name AS TEXT) AS display_value " +
+                    "FROM accounts WHERE strpos(CAST(account_id AS TEXT), :search) > 0 " +
+                    "OR strpos(lower(display_name), lower(:search)) > 0 ORDER BY display_name, account_id",
             )
 
         private val END_USER = mapOf(NAME to mapOf("type" to "STRING", "required" to true))

@@ -26,17 +26,19 @@ class TemplatesUsedByTool(
         McpTools.tool(
             name = "templates_used_by",
             description =
-                "Which pipelines, parameter sets AND visualizations pin a given template version in their working version (the " +
+                "Which pipelines, parameter sets, visualizations and dashboards pin a given template version " +
+                    "in their working version (the " +
                     "draft when unreleased edits exist, else the latest released). Returns one reference per node — " +
                     "pipeline name and id, node id, and the pipeline version carrying the pin — plus the distinct " +
                     "pipeline count, and one row per pinning parameter set (#194: set name and id, the parameter, " +
                     "the set version carrying the pin), and one row per pinning visualization (#320: its `transform.template` " +
-                    "pin — visualization name and id, the visualization version carrying the pin and its status). Use it " +
+                    "pin — visualization name and id, the visualization version carrying the pin and its status). " +
+                    "Dashboard lookup pins add dashboard_references with name, id, version and status when any are visible. Use it " +
                     "before editing or retiring a template version to see who you would affect. It does not answer " +
                     "'is it safe to delete' (that scan includes historical pipeline versions and lives in the " +
                     "delete refusal), and it never changes anything." +
                     " A promoter's key sees only RELEASED templates newer than the promotion target's (the promoter " +
-                    "lens); every other template resolves as not-found, and pinning pipelines, sets or visualizations it " +
+                    "lens); every other template resolves as not-found, and pinning pipelines, sets, visualizations or dashboards it " +
                     "cannot see are left out of the answer.",
             schema =
                 """
@@ -107,14 +109,15 @@ class TemplatesUsedByTool(
             emptyMap()
         } else {
             mapOf(
-                "dashboard_references" to used.dashboardReferences.map {
-                    mapOf(
-                        "dashboard" to it.name,
-                        "dashboard_id" to it.artifactId.toString(),
-                        "dashboard_version" to it.version,
-                        "dashboard_version_status" to it.status.name,
-                    )
-                },
+                "dashboard_references" to
+                    used.dashboardReferences.map {
+                        mapOf(
+                            "dashboard" to it.name,
+                            "dashboard_id" to it.artifactId.toString(),
+                            "dashboard_version" to it.version,
+                            "dashboard_version_status" to it.status.name,
+                        )
+                    },
             )
         }
 }

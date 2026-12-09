@@ -2708,14 +2708,14 @@ test("a failed empty draw stays failed through later no-data frames of the same 
   }
 });
 
-function viewAsHarness(t, config = { requires_end_user_id: true }) {
+function viewAsHarness(t, config = { requires_end_user_id: true }, sharedHost = false) {
   const doc = installDom();
   const runtime = require(runtimePath);
   if (!runtime._internal.renderers().stub) {
     runtime.registerRenderer({ kind: "stub", version: 1, create: () => ({ renderData: () => "rendered" }) });
   }
   const chart = doc.createElement("div");
-  const filters = doc.createElement("div");
+  const filters = sharedHost ? chart : doc.createElement("div");
   const notifications = [];
   const kinds = [];
   const fetcher = fakeFetch();
@@ -2774,8 +2774,8 @@ function barrier() {
   return { promise, release };
 }
 
-test("View as detaches both old roots before teardown and isolates independent late paints", async (t) => {
-  const h = viewAsHarness(t);
+async function assertViewAsLatePaints(t, sharedHost) {
+  const h = viewAsHarness(t, undefined, sharedHost);
   const paintedA = barrier();
   const paintA = barrier();
   const filtersA = barrier();
@@ -2786,6 +2786,7 @@ test("View as detaches both old roots before teardown and isolates independent l
   const detached = [];
   const instance = h.init({
     endUserId: "PERSON-A",
+    ...(sharedHost ? { parametersContainer: undefined } : {}),
     adapterFactory(roots) {
       assert.deepEqual(Object.keys(roots).sort(), ["container", "parametersContainer"]);
       const first = mounts.length === 0;
@@ -2838,16 +2839,18 @@ test("View as detaches both old roots before teardown and isolates independent l
   await pick;
   assert.equal(instance.ready, ready);
   await settle();
-  assert.equal(h.chart.children[1].textContent, "chart-PERSON-B");
-  assert.equal(h.filters.children[1].textContent, "filters-PERSON-B");
+  assert.equal(mounts[1].container.parentNode, h.chart);
+  assert.equal(mounts[1].parametersContainer.parentNode, h.filters);
+  assert.equal(mounts[1].container.textContent, "chart-PERSON-B");
+  assert.equal(mounts[1].parametersContainer.textContent, "filters-PERSON-B");
 
   const eventCount = h.notifications.length;
   paintA.release();
   filtersA.release();
   mounts[0].adapter.actionCb({ action: "unknown" });
   await settle();
-  assert.equal(h.chart.children[1].textContent, "chart-PERSON-B");
-  assert.equal(h.filters.children[1].textContent, "filters-PERSON-B");
+  assert.equal(mounts[1].container.textContent, "chart-PERSON-B");
+  assert.equal(mounts[1].parametersContainer.textContent, "filters-PERSON-B");
   assert.equal(h.notifications.length, eventCount);
   assert.doesNotMatch(JSON.stringify(h.notifications), /PERSON-[AB]/);
 
@@ -2855,8 +2858,8 @@ test("View as detaches both old roots before teardown and isolates independent l
   await instance.setEndUserId("PERSON-B");
   assert.equal(h.fetcher.calls.length, before);
   const stop = instance.setEndUserId(null);
-  assert.deepEqual(h.chart.children, [chartControl]);
-  assert.deepEqual(h.filters.children, [filterControl]);
+  assert.deepEqual(h.chart.children, sharedHost ? [chartControl, filterControl] : [chartControl]);
+  if (!sharedHost) assert.deepEqual(h.filters.children, [filterControl]);
   await stop;
   await instance.setEndUserId(null);
   assert.equal(h.fetcher.calls.filter(({ url }) => url.includes("/visualizations")).length, 2);
@@ -2866,6 +2869,14 @@ test("View as detaches both old roots before teardown and isolates independent l
     if (url.includes("/config") || url.includes("/abort")) assert.equal(init.headers["DP-End-User-Id"], undefined);
     else assert.match(init.headers["DP-End-User-Id"], /^PERSON-[AB]$/);
   }
+}
+
+test("View as detaches both old roots before teardown and isolates late paints on separate hosts", async (t) => {
+  await assertViewAsLatePaints(t, false);
+});
+
+test("View as keeps host controls and isolates late paints when both roots share one host", async (t) => {
+  await assertViewAsLatePaints(t, true);
 });
 
 test("View as rejects invalid modes and adapter forms before claiming the mount or sending", async (t) => {
@@ -3009,3 +3020,137 @@ test("View as detaches the shipped composite's roots on suspension, local Stop a
   assert.throws(() => instance.setEndUserId(null), { code: "dashboard.disposed" });
   streams.forEach((release) => release(""));
 });
+
+test("View as retry after a draft edit only restarts ordinary work with the new false config", async (t) => {
+  const h = viewAsHarness(t);
+  let requiresIdentity = true;
+  h.fetcher.on("/runtime/config", () => h.fetcher.envelope(configPayload({
+    parameter_set: { name: "filters" },
+    visualizations: [{ name: "chart", renderer: { kind: "stub", version: "1" } }],
+    requires_end_user_id: requiresIdentity,
+  })));
+  const instance = h.init({ endUserId: "PERSON-B", adapterFactory: () => scriptedAdapter() });
+  const ready = instance.ready;
+  await ready;
+  const sends = () => h.fetcher.calls.filter(({ url }) => /\/(parameters|visualizations)\?/.test(url));
+  await untilRuntime(() => sends().length === 2);
+  await instance.setEndUserId(null);
+  await settle();
+  assert.equal(h.chart.children.length + h.filters.children.length, 0);
+  const original = sends().slice();
+  assert.deepEqual(original.map(({ init }) => init.headers["DP-End-User-Id"]), ["PERSON-B", "PERSON-B"]);
+
+  await instance.recover("retry");
+  assert.deepEqual(sends(), original);
+  requiresIdentity = false;
+  await instance.recover("retry");
+  await untilRuntime(() => sends().length === original.length + 2);
+  assert.equal(instance.ready, ready);
+  const ordinary = sends().slice(original.length);
+  assert.deepEqual(ordinary.map(({ url }) => url.split("/").at(-1)), ["parameters?version=7", "visualizations?version=7"]);
+  assert.ok(ordinary.every(({ init }) => init.headers["DP-End-User-Id"] === undefined));
+});
+
+async function assertRetiredWrites(t, action, composite, sharedHost) {
+  const h = viewAsHarness(t, undefined, sharedHost);
+  const startChart = barrier();
+  const startFilters = barrier();
+  const paintChart = barrier();
+  const paintFilters = barrier();
+  const writes = [];
+  t.after(() => {
+    paintChart.release();
+    paintFilters.release();
+  });
+  const mounts = [];
+  const instance = h.init({
+    endUserId: "PERSON-A",
+    parametersContainer: sharedHost ? undefined : h.filters,
+    adapterFactory(roots) {
+      const adapter = composite
+        ? h.runtime.adapters(roots.container, { parametersContainer: roots.parametersContainer })
+        : scriptedAdapter();
+      const entry = { roots, commit: null, detachedAtDispose: null };
+      const first = mounts.length === 0;
+      mounts.push(entry);
+      const registerCommit = adapter.onCommit.bind(adapter);
+      const renderParameters = adapter.renderParameters.bind(adapter);
+      const mountVisualization = adapter.mountVisualization.bind(adapter);
+      const dispose = adapter.dispose.bind(adapter);
+      adapter.onCommit = (commit) => {
+        entry.commit = commit;
+        return registerCommit(commit);
+      };
+      adapter.renderParameters = async (data, options) => {
+        if (first && data.values.marker === "late-filter") {
+          startFilters.release();
+          await paintFilters.promise;
+          roots.parametersContainer.textContent = "retired filter output";
+          writes.push("filters");
+        }
+        return renderParameters(data, options);
+      };
+      adapter.mountVisualization = async (...args) => {
+        const renderer = await mountVisualization(...args);
+        if (!first) return renderer;
+        const renderData = renderer.renderData.bind(renderer);
+        renderer.renderData = async (...frame) => {
+          startChart.release();
+          await paintChart.promise;
+          roots.container.textContent = "retired chart output";
+          writes.push("chart");
+          return renderData(...frame);
+        };
+        return renderer;
+      };
+      adapter.dispose = () => {
+        entry.detachedAtDispose = [roots.container.parentNode, roots.parametersContainer.parentNode];
+        return dispose();
+      };
+      return adapter;
+    },
+  });
+  await instance.ready;
+  await startChart.promise;
+  h.fetcher.on("/runtime/parameters", (_url, init) => h.fetcher.envelope(evaluatedState({
+    values: { marker: init.headers["DP-End-User-Id"] === "PERSON-A" ? "late-filter" : "replacement-filter" },
+    parents: ["year"],
+  })));
+  mounts[0].commit({ name: "year", type: "parameter" });
+  await startFilters.promise;
+
+  if (action === "switch") await instance.setEndUserId("PERSON-B");
+  if (action === "stop") await instance.setEndUserId(null);
+  if (action === "dispose") instance.dispose();
+  if (action === "suspend") {
+    h.fetcher.on("/abort", () => h.fetcher.error("auth.session_expired", 401));
+    const started = h.fetcher.calls.find(({ url }) => url.includes("/runtime/visualizations"));
+    await instance.abort(JSON.parse(started.init.body).refresh_id);
+  }
+  const activeCharts = [...h.chart.children];
+  const activeFilters = [...h.filters.children];
+  assert.deepEqual(mounts[0].detachedAtDispose, [null, null]);
+  assert.equal(activeCharts.length, action === "switch" ? (sharedHost ? 2 : 1) : 0);
+  assert.equal(activeFilters.length, activeCharts.length);
+
+  paintChart.release();
+  paintFilters.release();
+  await untilRuntime(() => writes.length === 2);
+  assert.deepEqual(h.chart.children, activeCharts);
+  assert.deepEqual(h.filters.children, activeFilters);
+  assert.equal(mounts[0].roots.container.parentNode, null);
+  assert.equal(mounts[0].roots.parametersContainer.parentNode, null);
+  assert.doesNotMatch(JSON.stringify(h.notifications), /retired (chart|filter) output/);
+}
+
+for (const action of ["switch", "stop", "suspend", "dispose"]) {
+  for (const composite of [false, true]) {
+    for (const sharedHost of [false, true]) {
+      const adapter = composite ? "composite" : "custom adapter";
+      const layout = sharedHost ? "shared host" : "separate hosts";
+      test(`View as leaves late chart and filter writes detached across ${action}, ${adapter}, ${layout}`, async (t) => {
+        await assertRetiredWrites(t, action, composite, sharedHost);
+      });
+    }
+  }
+}

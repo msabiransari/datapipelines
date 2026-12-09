@@ -168,9 +168,8 @@ class DashboardUiRenderTest {
 
         html shouldContain "data-page-assets"
         // The catalog opens with the chart scripts, whole and in order: the engine's files from the server's list
-        // (#987 D2: the same files the server draws with), then the runtime, its three renderers and the glue — and
-        // the container carries the dashboard id, the only server value the glue reads. The DEFAULT resolution
-        // writes NO version attribute (the glue's init stays "released").
+        // (#987 D2: the same files the server draws with), then the runtime, its three renderers and the glue.
+        // The container gives the board runtime the dashboard id and the concrete selected version.
         val chartScripts =
             JsRenderedAssetConfig.scripts +
                 listOf(
@@ -190,7 +189,7 @@ class DashboardUiRenderTest {
         catalogScripts.take(chartScripts.size) shouldBe chartScripts
         JsRenderedAssetConfig.scripts.first() shouldBe "/js/js-rendered/00-namespace.js"
         html shouldContain "data-dp-dashboard-id="
-        html shouldNotContain "data-dp-dashboard-version="
+        html shouldContain "data-dp-dashboard-version=\"1\""
         // A booting board has no refusal to show: the region stays hidden, server-side.
         html shouldContain "id=\"dp-board-refusal\" class=\"ds-empty\" hidden=\"hidden\""
         // The tab strip and the glue of the workspace.
@@ -349,8 +348,21 @@ class DashboardUiRenderTest {
         html shouldContain "shared"
     }
 
+    @Test
+    fun `the View as combobox loads the shared CSRF helper before the mount enables it`() {
+        val html = workspacePage(viewAs = true)
+        html shouldContain "id=\"dp-board-person\""
+        val catalog = html.substringAfter("<template data-page-assets>").substringBefore("</template>")
+        catalog shouldContain "/js/csrf.js"
+        (catalog.indexOf("/js/csrf.js") < catalog.indexOf("/js/dashboards-page.js")) shouldBe true
+        workspacePage() shouldNotContain "/js/csrf.js"
+    }
+
     /** The workspace page through the real layout: the chrome plus the board's own model. */
-    private fun workspacePage(namedVersion: Int? = null): String =
+    private fun workspacePage(
+        namedVersion: Int? = null,
+        viewAs: Boolean = false,
+    ): String =
         engine.process(
             "dashboards/board",
             webContext("/dashboards/${board1.id}").apply {
@@ -358,6 +370,7 @@ class DashboardUiRenderTest {
                 setVariable("dashboardName", board1.name)
                 setVariable("chartEngineScripts", JsRenderedAssetConfig.scripts)
                 setVariable("hasSelected", true)
+                setVariable("canViewAs", viewAs)
                 setVariable("viewedVersion", namedVersion ?: 1)
                 setVariable("viewedLabel", if (namedVersion != null) "v2 · draft" else "v1 · released · current")
                 setVariable("viewedIsDraft", namedVersion != null)
@@ -365,7 +378,7 @@ class DashboardUiRenderTest {
                 setVariable("servedVersion", if (namedVersion != null) 1 else null)
                 setVariable("hasDraft", namedVersion != null)
                 setVariable("draftVersion", namedVersion)
-                setVariable("boardVersion", namedVersion)
+                setVariable("boardVersion", namedVersion ?: 1)
                 setVariable("activeTab", "board")
                 setVariable("canRelease", true)
                 setVariable("canManageVersions", true)

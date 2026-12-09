@@ -111,11 +111,20 @@ class ArtifactLifecycle<B : Any>(
     }
 
     /** Checks the write precondition before an external preparation and again under the writer guard. */
-    internal fun requireWriteBase(workspaceId: UUID, id: UUID, name: String, expectedHash: String) {
+    internal fun requireWriteBase(
+        workspaceId: UUID,
+        id: UUID,
+        name: String,
+        expectedHash: String,
+    ) {
         if (workingForWrite(workspaceId, id, name).detail.bodyHash != expectedHash) throw staleBase(workspaceId, id)
     }
 
-    private fun workingForWrite(workspaceId: UUID, id: UUID, name: String): ArtifactVersion<B> {
+    private fun workingForWrite(
+        workspaceId: UUID,
+        id: UUID,
+        name: String,
+    ): ArtifactVersion<B> {
         val working = repository.findWorking(workspaceId, id) ?: throw notFound(id)
         if (name != working.record.name) throw renamed(working.record.name, name)
         return working

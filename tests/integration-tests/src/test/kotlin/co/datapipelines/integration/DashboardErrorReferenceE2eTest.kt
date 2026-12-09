@@ -1657,13 +1657,13 @@ class DashboardErrorReferenceE2eTest {
         ).forEach { (route, body) ->
             val path = "/api/v1/dashboards/$READER/runtime/" + if (route == "parameters") "parameters" else "visualizations"
             refuse(
-                "$route end_user caller_may_not_send (a session sends it)",
+                "$route end_user caller_may_not_send (a session without View as sends it)",
                 post(path, body(), session = VIEWER, endUser = listOf("u-1")),
                 "route",
                 route,
                 403,
                 "dashboard.end_user.refused",
-                "This caller may not send DP-End-User-Id; only a dashboard key (the host's relay) may name an end user.",
+                "This caller may not send DP-End-User-Id. A bound dashboard key or a session with dashboard.view_as may name an end user.",
                 user,
                 details = mapOf("reason" to "caller_may_not_send"),
             )

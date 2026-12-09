@@ -190,6 +190,36 @@ class SelectorPoolTest {
     }
 
     @Test
+    fun `a cancelled queued lookup never starts and running loss keeps its permit until exit`() {
+        val pool = SelectorPool(size = 1, waiting = 1)
+        val lookup = SelectorLabel("dashboard", "end_user_lookup", "warehouse")
+        val waiting = StubJdbc(quick = true)
+        val live = StubJdbc(quick = true)
+        val runningCall = scope.async { pool.run(lookup, jdbc.task()) }
+        waitUntil("the lookup is executing") { jdbc.started() == 1 }
+
+        val lostWhileQueued = scope.async { pool.run(lookup, waiting.task()) }
+        waitUntil("a second lookup is queued") { pool.admitted() == 2 }
+        lostWhileQueued.cancel()
+        bounded { lostWhileQueued.join() }
+        pool.admitted() shouldBe 1
+        waiting.started() shouldBe 0
+
+        runningCall.cancel()
+        bounded { runningCall.join() }
+        waitUntil("the abandoned driver still holds a slot") { pool.abandonedThreadsAlive() == 1 }
+        val liveCall = scope.async { pool.run(lookup, live.task()) }
+        waitUntil("the live lookup can wait without starting") { pool.admitted() == 2 }
+        live.started() shouldBe 0
+
+        jdbc.releaseAll()
+        bounded { liveCall.await() }.shouldBeInstanceOf<SelectorAdmission.Completed>()
+        waiting.started() shouldBe 0
+        live.started() shouldBe 1
+        pool.admitted() shouldBe 0
+    }
+
+    @Test
     fun `a task that completes normally returns both permits`() {
         // Three back-to-back runs on a 1/0 pool: `Completed` must mean the slot is already back
         // (the pool joins its finishing worker before answering) — CI's 2-vCPU runner answered the

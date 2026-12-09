@@ -288,17 +288,22 @@ class DashboardRuntime internal constructor(
         return DashboardValidator.readsEndUser(releases + set) != false
     }
 
-    private fun auditViewAs(principal: AuthenticatedPrincipal, job: RefreshJob, id: EndUserId?) {
+    private fun auditViewAs(
+        principal: AuthenticatedPrincipal,
+        job: RefreshJob,
+        id: EndUserId?,
+    ) {
         if (id == null || !EndUserHeader.mayViewAs(principal)) return
         audit.log(
             event = DashboardAuditEvents.VIEW_AS,
             userId = principal.userId,
-            details = mapOf(
-                "workspace_id" to job.workspaceId.toString(),
-                "dashboard_id" to job.dashboardId.toString(),
-                "dashboard_version" to job.dashboardVersion,
-                "end_user_id" to id.value,
-            ),
+            details =
+                mapOf(
+                    "workspace_id" to job.workspaceId.toString(),
+                    "dashboard_id" to job.dashboardId.toString(),
+                    "dashboard_version" to job.dashboardVersion,
+                    "end_user_id" to id.value,
+                ),
         )
     }
 
@@ -496,6 +501,7 @@ class DashboardRuntime internal constructor(
     )
 
     /** Opens the stream, registers the abort places and starts the engine; the engine ends the row whatever happens. */
+    @Suppress("TooGenericExceptionCaught") // Release the admission and close the stream for every failed start.
     private fun open(
         principal: AuthenticatedPrincipal,
         job: RefreshJob,
@@ -535,7 +541,10 @@ class DashboardRuntime internal constructor(
         return stream.emitter
     }
 
-    private fun cleanFailedStart(refreshId: UUID, failure: Throwable) {
+    private fun cleanFailedStart(
+        refreshId: UUID,
+        failure: Throwable,
+    ) {
         runCatching { streams.close(refreshId) }.onFailure(failure::addSuppressed)
         runCatching { abortSignal.forget(refreshId) }.onFailure(failure::addSuppressed)
         runCatching { refreshes.finish(refreshId, RefreshStatus.FAILED, "{}") }.onFailure(failure::addSuppressed)

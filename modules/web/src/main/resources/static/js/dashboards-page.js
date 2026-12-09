@@ -604,7 +604,10 @@
       ready: function () { pageState.ready = true; },
       failure: reportFailure,
     });
-    cleanups.push(clearSelection);
+    cleanups.push(function () {
+      clearSelection();
+      viewAs.querySelector("#dp-board-person").disabled = true;
+    });
   } else {
     try {
       start().then(function () { pageState.ready = true; }, reportFailure);
@@ -753,6 +756,7 @@
       }
       input.focus();
     });
+    input.disabled = false;
     return clear;
   }
   window.DashboardPageMount = mount;

@@ -85,19 +85,22 @@ class DashboardValidator(
         val setPins = listOfNotNull(body.parameterSet).map { setPinOf(set?.readsEndUser) }
         val reading = readsEndUser(sourcePins + setPins)
         when {
-            reading == true && body.endUserLookup == null ->
+            reading == true && body.endUserLookup == null -> {
                 lookupPresenceFailure(END_USER_LOOKUP_MISSING, "A dashboard that reads the end user requires a lookup.", failures)
+            }
 
-            reading == false && body.endUserLookup != null ->
+            reading == false && body.endUserLookup != null -> {
                 lookupPresenceFailure(END_USER_LOOKUP_UNUSED, "This dashboard has no pin that reads the end user.", failures)
+            }
 
-            reading == null && set != null && set.readsEndUser == null && set.endUserUnsupported.isEmpty() ->
+            reading == null && set != null && set.readsEndUser == null && set.endUserUnsupported.isEmpty() -> {
                 failures.add(
                     DashboardErrorCodes.DEPENDENCY_NOT_FOUND,
                     "parameter_set",
                     "The end-user requirements of the pinned parameter set could not be resolved.",
                     mapOf("kind" to "parameter_set", "reason" to "undecided"),
                 )
+            }
         }
     }
 
@@ -504,7 +507,11 @@ class DashboardValidator(
         )
 
     private fun sourcePinOf(fact: PipelineReleaseFact?): Set<String>? =
-        fact?.takeUnless { it.status == PipelineVersionStatus.DISCARDED }?.parameters?.map { it.name }?.toSet()
+        fact
+            ?.takeUnless { it.status == PipelineVersionStatus.DISCARDED }
+            ?.parameters
+            ?.map { it.name }
+            ?.toSet()
 
     /** The pinned set as one pin of [readsEndUser] (null when it does not resolve, is DISCARDED or is undecided). */
     private fun setPin(

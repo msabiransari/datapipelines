@@ -14,8 +14,8 @@ import co.datapipelines.auth.Permission.DASHBOARD_READ
 import co.datapipelines.auth.Permission.DASHBOARD_RELEASE
 import co.datapipelines.auth.Permission.DASHBOARD_SWITCH_VERSION
 import co.datapipelines.auth.Permission.DASHBOARD_UPDATE
-import co.datapipelines.auth.Permission.DASHBOARD_VIEW_AS
 import co.datapipelines.auth.Permission.DASHBOARD_VERSION_MANAGE
+import co.datapipelines.auth.Permission.DASHBOARD_VIEW_AS
 import co.datapipelines.auth.Permission.DATASOURCE_GRANT
 import co.datapipelines.auth.Permission.DATASOURCE_INTROSPECT
 import co.datapipelines.auth.Permission.DATASOURCE_MANAGE

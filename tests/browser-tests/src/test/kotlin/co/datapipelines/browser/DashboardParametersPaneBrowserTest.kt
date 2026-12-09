@@ -237,7 +237,11 @@ class DashboardParametersPaneBrowserTest : ParameterSetBrowserSuite() {
                     },
                 )
             }
-        page.route("**/runtime/parameters") { route ->
+        val parameters =
+            java.util.function.Predicate<String> { url ->
+                url.substringBefore('?') == "$baseUrl/api/v1/dashboards/$board/runtime/parameters"
+            }
+        page.route(parameters) { route ->
             val response = route.fetch()
             val answer = JsonParser.parseString(response.text()).asJsonObject
             val data = answer.getAsJsonObject("data")
@@ -259,7 +263,7 @@ class DashboardParametersPaneBrowserTest : ParameterSetBrowserSuite() {
             page.getAttribute("$limitRow .dp-dashboard-parameter-error", "data-dp-code") shouldBe
                 "pipeline.node.query_execution_failed parameter.evaluate.something_new"
         } finally {
-            page.unroute("**/runtime/parameters")
+            page.unroute(parameters)
         }
     }
 

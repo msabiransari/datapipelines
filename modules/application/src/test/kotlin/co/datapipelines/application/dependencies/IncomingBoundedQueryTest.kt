@@ -35,6 +35,7 @@ import co.datapipelines.pipeline.WriteMode
 import co.datapipelines.scheduler.Schedule
 import co.datapipelines.templates.TemplateRepository
 import co.datapipelines.visualization.DashboardRepository
+import co.datapipelines.visualization.EndUserLookup
 import co.datapipelines.visualization.VisualizationRepository
 import io.kotest.assertions.withClue
 import io.kotest.matchers.collections.shouldBeEmpty
@@ -55,7 +56,7 @@ import java.time.Instant
 import java.util.UUID
 
 /**
- * #877 §B on a real PostgreSQL, for each of the twelve arms through the production arm catalog: paging V OCCURRENCES at
+ * #877 §B on a real PostgreSQL, for each of the fourteen arms through the production arm catalog: paging V OCCURRENCES at
  * page size P costs exactly `max(1, ⌈V / P⌉)` statements (counted on the connection, [ObservedStatements]), each of
  * which READS at most P + 1 rows from the database (the SQL bound; an in-memory trim of an unbounded read is red); every
  * page holds at most P; the pages concatenate to the one-page answer in the §A.3 total order with every occurrence once; a V
@@ -179,7 +180,7 @@ class IncomingBoundedQueryTest {
     }
 
     /** One dependent [name]@[version] in [status] holding [count] references to the arm's target; its answered name. */
-    @Suppress("CyclomaticComplexMethod") // one branch per arm: the twelve dependent shapes side by side
+    @Suppress("CyclomaticComplexMethod") // one branch per dependent shape
     private fun pin(
         arm: Arm,
         name: String,
@@ -219,6 +220,10 @@ class IncomingBoundedQueryTest {
 
             Arm.DASHBOARD_VISUALIZATION -> {
                 seed.dashboard(name, version, status, visualizations = lib)
+            }
+
+            Arm.DASHBOARD_TEMPLATE, Arm.DASHBOARD_DATASOURCE -> {
+                seed.dashboard(name, version, status, lookup = EndUserLookup(TemplateRef(LIB, 1), WAREHOUSE))
             }
 
             Arm.API_PIPELINE -> {
@@ -393,7 +398,7 @@ class IncomingBoundedQueryTest {
         )
     }
 
-    /** The twelve arms of the §14 table: dependent family → target family; [repeatable] = one version holds two. */
+    /** The fourteen arms of the §14 table: dependent family → target family; [repeatable] = one version holds two. */
     enum class Arm(
         val dependents: FamilyKey,
         val target: FamilyKey,
@@ -409,6 +414,8 @@ class IncomingBoundedQueryTest {
         SCHEDULE_PIPELINE(FamilyKey.SCHEDULE, FamilyKey.PIPELINE, false),
         DASHBOARD_SET(FamilyKey.DASHBOARD, FamilyKey.PARAMETER_SET, false),
         DASHBOARD_VISUALIZATION(FamilyKey.DASHBOARD, FamilyKey.VISUALIZATION, true),
+        DASHBOARD_TEMPLATE(FamilyKey.DASHBOARD, FamilyKey.TEMPLATE, false),
+        DASHBOARD_DATASOURCE(FamilyKey.DASHBOARD, FamilyKey.DATASOURCE, false),
         PIPELINE_DATASOURCE(FamilyKey.PIPELINE, FamilyKey.DATASOURCE, true),
         SET_DATASOURCE(FamilyKey.PARAMETER_SET, FamilyKey.DATASOURCE, true),
     }

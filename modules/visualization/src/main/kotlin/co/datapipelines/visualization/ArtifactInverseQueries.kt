@@ -29,8 +29,11 @@ internal class ArtifactInverseQueries(
     ): List<InverseRow> = occurrences(request, "", "v.body_json$field", "'$path'", keyField = keyField)
 
     /** An unversioned name stored as a JSON string. */
-    fun namePin(request: InverseRequest, field: String, path: String): List<InverseRow> =
-        occurrences(request, "", "v.body_json$field", "'$path'", keyField = null)
+    fun namePin(
+        request: InverseRequest,
+        field: String,
+        path: String,
+    ): List<InverseRow> = occurrences(request, "", "v.body_json$field", "'$path'", keyField = null)
 
     /** A pin at `<array>[i].<element>` for every element of the body's [array]. */
     fun arrayPin(

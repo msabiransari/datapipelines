@@ -264,7 +264,10 @@ class DatasourcesController(
             datasourceRefusalDetails(name, usages),
         )
 
-    private fun datasourceRefusalDetails(name: String, usages: DatasourceUsages): Map<String, Any> =
+    private fun datasourceRefusalDetails(
+        name: String,
+        usages: DatasourceUsages,
+    ): Map<String, Any> =
         buildMap {
             put("datasource_name", name)
             put("referencing_pipelines", usages.referencingPipelines)
@@ -274,33 +277,33 @@ class DatasourcesController(
         }
 
     private fun datasourceReferenceRows(usages: DatasourceUsages): List<Map<String, Any>> =
-                    usages.references.map {
-                        linkedMapOf(
-                            "kind" to "pipeline",
-                            "pipeline" to it.pipelineName,
-                            "node_id" to it.nodeId,
-                            "pipeline_version" to it.pipelineVersion,
-                            "version_status" to it.versionStatus,
-                        )
-                    } +
-                    usages.parameterSetReferences.map {
-                        linkedMapOf(
-                            "kind" to "parameter_set",
-                            "parameter_set" to it.parameterSetName,
-                            "parameter_set_version" to it.parameterSetVersion,
-                            "version_status" to it.versionStatus,
-                            "path" to it.path,
-                        )
-                    } +
-                    usages.dashboardReferences.map {
-                        linkedMapOf(
-                            "kind" to "dashboard",
-                            "dashboard" to it.dashboardName,
-                            "dashboard_version" to it.dashboardVersion,
-                            "version_status" to it.versionStatus,
-                            "path" to it.path,
-                        )
-                    }
+        usages.references.map {
+            linkedMapOf(
+                "kind" to "pipeline",
+                "pipeline" to it.pipelineName,
+                "node_id" to it.nodeId,
+                "pipeline_version" to it.pipelineVersion,
+                "version_status" to it.versionStatus,
+            )
+        } +
+            usages.parameterSetReferences.map {
+                linkedMapOf(
+                    "kind" to "parameter_set",
+                    "parameter_set" to it.parameterSetName,
+                    "parameter_set_version" to it.parameterSetVersion,
+                    "version_status" to it.versionStatus,
+                    "path" to it.path,
+                )
+            } +
+            usages.dashboardReferences.map {
+                linkedMapOf(
+                    "kind" to "dashboard",
+                    "dashboard" to it.dashboardName,
+                    "dashboard_version" to it.dashboardVersion,
+                    "version_status" to it.versionStatus,
+                    "path" to it.path,
+                )
+            }
 
     /**
      * §9.6 — live connectivity probe. A connection failure is **data** (`200` with

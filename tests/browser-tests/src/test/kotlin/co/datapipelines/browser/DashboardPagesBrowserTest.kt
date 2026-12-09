@@ -1,6 +1,9 @@
 package co.datapipelines.browser
 
+import com.google.gson.JsonParser
+import com.microsoft.playwright.BrowserContext
 import com.microsoft.playwright.Page
+import io.kotest.assertions.withClue
 import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
@@ -9,7 +12,11 @@ import org.junit.jupiter.api.MethodOrderer
 import org.junit.jupiter.api.Order
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestMethodOrder
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.ValueSource
+import java.net.URI
 import java.nio.file.Path
+import java.util.function.Predicate
 
 /**
  * #10 L3b — the first-party PAGES in a real browser (ui-screens.md §4.21): the tree page, the
@@ -361,12 +368,16 @@ class DashboardPagesBrowserTest : DashboardBrowserSuite() {
         findPeople()
         page.locator("#dp-board-people [role=option]").first().innerText() shouldBe "Person <b>First</b>"
         page.locator("#dp-board-people b").count() shouldBe 0
-        page.screenshot(Page.ScreenshotOptions().setPath(Path.of("build", "reports", "view-as-searching.png")))
+        leaveViewAsAndCheckSnapshot(board)
+        page.goBack()
+        page.waitForSelector("[data-dp-choose-person]")
+        page.locator("#dp-board-person").inputValue() shouldBe ""
+        findPeople()
         page.keyboard().press("ArrowDown")
         page.keyboard().press("Enter")
         page.locator("[data-dp-person-label]").innerText() shouldBe "Viewing as Person <b>First</b>"
         expectPerson("North")
-        page.screenshot(Page.ScreenshotOptions().setPath(Path.of("build", "reports", "view-as-viewing.png")))
+        page.url() shouldBe "$baseUrl/dashboards/$board"
 
         findPeople()
         page.keyboard().press("ArrowUp")
@@ -374,19 +385,210 @@ class DashboardPagesBrowserTest : DashboardBrowserSuite() {
         page.locator("[data-dp-person-label]").innerText() shouldBe "Viewing as Person Second"
         expectPerson("South")
         versioned.all { it.endsWith("?version=1") } shouldBe true
+        val copied = page.url()
+        copied shouldBe "$baseUrl/dashboards/$board"
 
+        leaveViewAsAndCheckSnapshot(board)
+        val sends = versioned.size
+        page.goBack()
+        expectIdleView()
+        page.goForward()
+        page.waitForURL("**/overview/dashboards")
+        page.navigate(copied)
+        expectIdleView()
+        page.reload()
+        expectIdleView()
+        versioned.size shouldBe sends
+        page.url().substringAfter("/dashboards/") shouldBe board
+    }
+
+    private fun leaveViewAsAndCheckSnapshot(board: String) {
         page.click("a[data-nav-section='/dashboards']")
         page.waitForURL("**/overview/dashboards")
         val saved = page.evaluate("() => sessionStorage.getItem('htmx-history-cache') || ''") as String
         saved shouldContain "/dashboards/$board"
-        listOf("view-as-alpha", "view-as-beta", "Person Second", "Person &lt;b&gt;First").forEach { saved shouldNotContain it }
-        val sends = versioned.size
-        page.goBack()
+        for (marker in listOf("view-as-alpha", "view-as-beta", "Person Second", "Person <b>First", "Person &lt;b&gt;First")) {
+            saved shouldNotContain marker
+            withClue("client storage and cookies contain identity marker $marker") {
+                page.evaluate(
+                    "(marker) => JSON.stringify([localStorage, sessionStorage, document.cookie]).includes(marker)",
+                    marker,
+                ) shouldBe
+                    false
+            }
+        }
+    }
+
+    private fun expectIdleView() {
         page.waitForSelector("[data-dp-choose-person]")
         page.locator("#dp-board .dp-dashboard-card").count() shouldBe 0
         page.locator("#dp-board-filters .dp-dashboard-parameter").count() shouldBe 0
-        versioned.size shouldBe sends
-        page.url().substringAfter("/dashboards/") shouldBe board
+        page.locator("#dp-board-person").inputValue() shouldBe ""
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = [false, true])
+    @Order(10)
+    fun `runtime and search keep the opened version after the current release moves`(explicit: Boolean) {
+        startTrace()
+        val board = seedViewAsBoard()
+        val path = "/api/v1/dashboards/$board"
+        val observed = mutableListOf<Pair<String, String?>>()
+        page.onRequest { request ->
+            val uri = URI.create(request.url())
+            when {
+                uri.path.startsWith("$path/runtime/") -> {
+                    observed += uri.path.removePrefix("$path/runtime/") to uri.query
+                }
+
+                uri.path == "$path/end-users/search" -> {
+                    val version = JsonParser.parseString(request.postData()).asJsonObject.get("version")
+                    observed += "search" to version?.toString()
+                }
+            }
+        }
+        val url = "$baseUrl/dashboards/$board" + if (explicit) "?version=1" else ""
+        page.navigate(url)
+        page.locator("[data-dp-choose-person]").isVisible shouldBe true
+        page.locator("#dp-board").getAttribute("data-dp-dashboard-version") shouldBe "1"
+        observed.shouldBeEmpty()
+        moveViewAsRelease(board)
+
+        findPeople()
+        page.keyboard().press("ArrowDown")
+        page.keyboard().press("Enter")
+        expectPerson("North")
+
+        val refresh = Predicate<String> { URI.create(it).path == "$path/runtime/visualizations" }
+        // Hold a second refresh before the response so Stop must abort an outstanding request.
+        page.route(refresh) { }
+        try {
+            page.waitForRequest({ refresh.test(it.url()) }) {
+                page.evaluate("() => { window.__dpPage.instance.refresh({ scope: 'all' }).catch(() => {}); }")
+            }
+            val abort =
+                page.waitForRequest({ request ->
+                    val pathname = URI.create(request.url()).path
+                    pathname.startsWith("$path/runtime/refreshes/") && pathname.endsWith("/abort")
+                }) { page.locator("[data-dp-view-as-stop]").click() }
+            abort.headers()["dp-end-user-id"] shouldBe null
+        } finally {
+            page.unroute(refresh)
+        }
+        page.locator("[data-dp-viewing]").isVisible shouldBe false
+        page.locator("#dp-board .dp-dashboard-card").count() shouldBe 0
+        page.locator("#dp-board-filters .dp-dashboard-parameter").count() shouldBe 0
+        page.evaluate("() => document.activeElement.id") shouldBe "dp-board-person"
+
+        val byRoute = observed.groupBy({ (route) -> if (route.endsWith("/abort")) "abort" else route }, { it.second })
+        byRoute.keys shouldBe setOf("search", "config", "parameters", "visualizations", "abort")
+        byRoute.getValue("search").toSet() shouldBe setOf("1")
+        for (route in listOf("config", "parameters", "visualizations", "abort")) {
+            byRoute.getValue(route).toSet() shouldBe setOf("version=1")
+        }
+    }
+
+    private fun moveViewAsRelease(board: String) {
+        sql(
+            "INSERT INTO dashboard_versions (dashboard_id, version, body_json, status, body_hash, released_at, released_by, created_by) " +
+                "SELECT dashboard_id, 2, body_json - 'end_user_lookup', status, 'view-as-moved', NOW(), released_by, created_by " +
+                "FROM dashboard_versions WHERE dashboard_id = '$board'::uuid AND version = 1",
+        )
+        sql("UPDATE dashboards SET current_version = 2 WHERE id = '$board'::uuid")
+        val current = page.request().get("$baseUrl/api/v1/dashboards/$board/runtime/config")
+        current.status() shouldBe 200
+        JsonParser
+            .parseString(current.text())
+            .asJsonObject
+            .getAsJsonObject("data")
+            .getAsJsonObject("dashboard")
+            .get("version")
+            .asInt shouldBe 2
+    }
+
+    @Test
+    @Order(11)
+    fun `a search expiry uses the shared sign-in path before the runtime mounts`() {
+        startTrace()
+        val board = seedViewAsBoard()
+        val path = "/api/v1/dashboards/$board"
+        val runtimeRequests = mutableListOf<String>()
+        page.onRequest { request ->
+            if (URI.create(request.url()).path.startsWith("$path/runtime/")) runtimeRequests += request.url()
+        }
+        page.navigate("$baseUrl/dashboards/$board")
+        page.context().clearCookies(BrowserContext.ClearCookiesOptions().setName("dp_session"))
+        val refused =
+            page.waitForResponse({ response -> URI.create(response.url()).path == "$path/end-users/search" }) {
+                page.fill("#dp-board-person", "Person")
+            }
+        refused.status() shouldBe 401
+        page.waitForURL("$baseUrl/login?error=expired")
+        runtimeRequests.shouldBeEmpty()
+    }
+
+    @Test
+    @Order(12)
+    fun `typing below the minimum invalidates a delayed answer and equal labels stay distinct`() {
+        startTrace()
+        val board = seedViewAsBoard()
+        page.navigate("$baseUrl/dashboards/$board")
+        page.waitForSelector("#dp-board-person:enabled")
+        holdFirstSearch()
+        page.fill("#dp-board-person", "Old search")
+        page.waitForFunction("() => typeof window.completeOldSearch === 'function'")
+        page.fill("#dp-board-person", "P")
+        page.evaluate("() => window.completeOldSearch()")
+        page.waitForFunction("() => window.oldSearchDecoded === true")
+        page.locator("#dp-board-person").getAttribute("aria-expanded") shouldBe "false"
+        page.locator("#dp-board-people [role=option]").count() shouldBe 0
+
+        page.fill("#dp-board-person", "Equal labels")
+        page.waitForSelector("#dp-board-people [role=option]:nth-child(2)")
+        page.locator("#dp-board-people [role=option]").allTextContents() shouldBe listOf("Same person label", "Same person label")
+        page.keyboard().press("ArrowUp")
+        page.keyboard().press("Enter")
+        expectPerson("South")
+        page.evaluate("() => document.activeElement.id") shouldBe "dp-board-person"
+    }
+
+    private fun holdFirstSearch() {
+        page.evaluate(
+            """() => {
+              const send = window.fetch.bind(window);
+              const answer = {end_users: [
+                {value: 'view-as-alpha', display_value: 'Same person label'},
+                {value: 'view-as-beta', display_value: 'Same person label'}
+              ], truncated: false};
+              window.fetch = (url, options) => {
+                if (!String(url).endsWith('/end-users/search')) return send(url, options);
+                if (JSON.parse(options.body).search !== 'Old search') {
+                  return Promise.resolve({ok: true, json: () => Promise.resolve(answer)});
+                }
+                return new Promise(resolve => {
+                  window.completeOldSearch = () => {
+                    resolve({ok: true, json: () => Promise.resolve(answer)});
+                    requestAnimationFrame(() => { window.oldSearchDecoded = true; });
+                  };
+                });
+              };
+            }""",
+        )
+    }
+
+    @Test
+    @Order(13)
+    fun `capture the searching and active View as states`() {
+        startTrace()
+        desktopBoard(height = 960)
+        val board = seedViewAsBoard()
+        page.navigate("$baseUrl/dashboards/$board")
+        findPeople()
+        page.screenshot(Page.ScreenshotOptions().setPath(Path.of("build", "reports", "view-as-searching.png")))
+        page.keyboard().press("ArrowDown")
+        page.keyboard().press("Enter")
+        expectPerson("North")
+        page.screenshot(Page.ScreenshotOptions().setPath(Path.of("build", "reports", "view-as-viewing.png")))
     }
 
     private fun findPeople() {
@@ -396,7 +598,7 @@ class DashboardPagesBrowserTest : DashboardBrowserSuite() {
 
     private fun expectPerson(region: String) {
         page.waitForFunction("(region) => document.querySelector('#dp-board .dp-chart')?.textContent.includes(region)", region)
-        page.locator("#dp-board-filters .dp-dashboard-parameter select").inputValue() shouldBe region
+        page.locator("#dp-board-filters .dp-dashboard-parameter select option:checked").textContent() shouldBe region
     }
 
     private fun seedViewAsBoard(): String {

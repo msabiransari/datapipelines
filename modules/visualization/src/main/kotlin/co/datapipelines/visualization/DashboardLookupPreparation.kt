@@ -17,7 +17,11 @@ fun interface DashboardLookupPreparation {
     ): LookupPreparation
 
     /** Metadata-only checks for a definition that has already failed other validation. */
-    fun diagnostics(workspaceId: UUID, lookup: EndUserLookup, requireReleased: Boolean): List<ValidationFailure> = emptyList()
+    fun diagnostics(
+        workspaceId: UUID,
+        lookup: EndUserLookup,
+        requireReleased: Boolean,
+    ): List<ValidationFailure> = emptyList()
 
     companion object {
         internal val UNAVAILABLE_FAILURE =

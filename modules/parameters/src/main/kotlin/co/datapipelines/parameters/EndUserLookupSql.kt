@@ -17,7 +17,11 @@ class EndUserLookupSql private constructor(
         resolver: DatasourceResolver,
     ): SelectorTask = runner.lookupTask(datasource, this, search, maxRows, resolver)
 
-    data class Inspection(val query: EndUserLookupSql?, val bindsValid: Boolean, val ordered: Boolean)
+    data class Inspection(
+        val query: EndUserLookupSql?,
+        val bindsValid: Boolean,
+        val ordered: Boolean,
+    )
 
     /** Indices in the driver's result order, keyed by their canonical meaning. */
     data class Columns(
@@ -25,23 +29,34 @@ class EndUserLookupSql private constructor(
         val displayValue: Int,
     )
 
-    enum class MetadataProblem(val reason: String) {
+    enum class MetadataProblem(
+        val reason: String,
+    ) {
         COLUMNS("columns"),
         TYPE("type"),
     }
 
     sealed interface Metadata {
-        data class Valid(val columns: Columns) : Metadata
-        data class Invalid(val problem: MetadataProblem) : Metadata
+        data class Valid(
+            val columns: Columns,
+        ) : Metadata
+
+        data class Invalid(
+            val problem: MetadataProblem,
+        ) : Metadata
     }
 
     companion object {
         const val SEARCH_BIND = "search"
 
-        fun inspect(sql: String, dialect: Dialect): Inspection {
+        fun inspect(
+            sql: String,
+            dialect: Dialect,
+        ): Inspection {
             val tokens = DialectBindLexer.scan(sql, dialect)
-            val bindsValid = tokens.complete && tokens.placeholders.isEmpty() &&
-                tokens.binds.isNotEmpty() && tokens.binds.all { it.name == SEARCH_BIND }
+            val bindsValid =
+                tokens.complete && tokens.placeholders.isEmpty() &&
+                    tokens.binds.isNotEmpty() && tokens.binds.all { it.name == SEARCH_BIND }
             val ordered = SqlClauseText.containsOrderBy(sql)
             val query = if (bindsValid && ordered) EndUserLookupSql(sql) else null
             return Inspection(query, bindsValid, ordered)

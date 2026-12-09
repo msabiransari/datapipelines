@@ -1,7 +1,7 @@
 package co.datapipelines.web.dashboards.runtime
 
-import co.datapipelines.auth.AuthenticatedPrincipal
 import co.datapipelines.auth.AuthMethod
+import co.datapipelines.auth.AuthenticatedPrincipal
 import co.datapipelines.auth.Permission
 import co.datapipelines.visualization.DashboardEndUserText
 import co.datapipelines.visualization.DashboardErrorCodes

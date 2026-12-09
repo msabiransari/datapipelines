@@ -151,7 +151,11 @@ private class DashboardScan(
         }
     }
 
-    private fun lookupText(node: JsonNode, key: String, path: String) {
+    private fun lookupText(
+        node: JsonNode,
+        key: String,
+        path: String,
+    ) {
         scan.requiredText(node, key, path)
         val value = node.path(key)
         if (value.isTextual && value.textValue().isBlank()) {

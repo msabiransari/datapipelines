@@ -19,6 +19,7 @@
          the catalog loads in order, once per document (page-assets.mjs's loaded map), so an
          in-shell arrival has it defined before the mount runs. -->
     <script th:src="@{/js/dashboards/events-dock.js}"></script>
+    <script th:if="${canViewAs == true}" th:src="@{/js/csrf.js}"></script>
     <script data-page-mount th:src="@{/js/dashboards-page.js}" defer></script>
   </th:block>
   <!-- #400 — the workspace's tab state (the shared core, and the dashboards glue over it; the
@@ -157,7 +158,7 @@
                 <section th:if="${canViewAs == true}" id="dp-board-view-as" class="dp-board-view-as">
                   <label for="dp-board-person">View as</label>
                   <input id="dp-board-person" class="ds-input" type="text" role="combobox"
-                         autocomplete="off" aria-autocomplete="list" aria-expanded="false"
+                         autocomplete="off" aria-autocomplete="list" aria-expanded="false" disabled
                          aria-controls="dp-board-people">
                   <ul id="dp-board-people" class="dp-board-people" role="listbox" aria-label="End users" hidden></ul>
                   <p data-dp-person-status role="status"></p>

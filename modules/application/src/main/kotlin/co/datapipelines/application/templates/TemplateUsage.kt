@@ -239,12 +239,18 @@ class TemplateUsage(
             .through(view.visualizations) { it.name }
             .filter { visible(view, it.status) }
 
-    fun dashboardsReferencedAnywhere(workspaceId: UUID, view: LensedView, id: String): List<ArtifactPin> =
-        visibleDashboardPins(dashboardPins(workspaceId, id, null, InverseScope.ANY), view)
+    fun dashboardsReferencedAnywhere(
+        workspaceId: UUID,
+        view: LensedView,
+        id: String,
+    ): List<ArtifactPin> = visibleDashboardPins(dashboardPins(workspaceId, id, null, InverseScope.ANY), view)
 
     /** The dashboard rows the template workspace shows for every version of this template. */
-    fun workingDashboardPins(workspaceId: UUID, view: LensedView, id: String): List<ArtifactPin> =
-        visibleDashboardPins(dashboardPins(workspaceId, id, null, InverseScope.WORKING), view)
+    fun workingDashboardPins(
+        workspaceId: UUID,
+        view: LensedView,
+        id: String,
+    ): List<ArtifactPin> = visibleDashboardPins(dashboardPins(workspaceId, id, null, InverseScope.WORKING), view)
 
     /**
      * The pipeline arm of question 2, under the same lens — [TemplateUsageService.referencedAnywhere]'s
@@ -294,10 +300,17 @@ class TemplateUsage(
         }
     }
 
-    private fun dashboardPins(workspaceId: UUID, id: String, version: Int?, scope: InverseScope): List<ArtifactPin> =
-        ArtifactDependents.pinsOf(incoming.rows(workspaceId, InverseArm.TEMPLATE_FROM_DASHBOARD, id, version, scope))
+    private fun dashboardPins(
+        workspaceId: UUID,
+        id: String,
+        version: Int?,
+        scope: InverseScope,
+    ): List<ArtifactPin> = ArtifactDependents.pinsOf(incoming.rows(workspaceId, InverseArm.TEMPLATE_FROM_DASHBOARD, id, version, scope))
 
-    private fun visibleDashboardPins(pins: List<ArtifactPin>, view: LensedView): List<ArtifactPin> =
+    private fun visibleDashboardPins(
+        pins: List<ArtifactPin>,
+        view: LensedView,
+    ): List<ArtifactPin> =
         pins.through(view.dashboards) { it.name }.filter {
             visible(view, it.status) && (view.dashboards.isEverything || it.status == PipelineVersionStatus.RELEASED)
         }

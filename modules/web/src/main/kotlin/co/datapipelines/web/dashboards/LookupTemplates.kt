@@ -12,7 +12,7 @@ import co.datapipelines.templates.TemplateVersion
 import java.util.UUID
 
 /** Resolves and holds the exact stored closure the selector will render, including mutable draft imports. */
-internal class LookupTemplateClosure(
+internal class LookupTemplates(
     private val templates: TemplateRepository,
     private val workspaceId: UUID,
     private val requireReleased: Boolean,
@@ -20,7 +20,10 @@ internal class LookupTemplateClosure(
     private val reads = mutableMapOf<TemplateRef, TemplateVersion>()
     private val unavailable = linkedMapOf<TemplateRef, PipelineVersionStatus?>()
 
-    override fun lookup(id: String, version: Int): TemplateVersion? {
+    override fun lookup(
+        id: String,
+        version: Int,
+    ): TemplateVersion? {
         val ref = TemplateRef(id, version)
         if (ref in unavailable) return null
         reads[ref]?.let { return it }
@@ -38,11 +41,12 @@ internal class LookupTemplateClosure(
 
     override fun existsId(id: String): Boolean = templates.existsId(workspaceId, id)
 
-    fun importsResolve(root: TemplateVersion): Boolean = LibraryResolver { this }.let { resolver ->
-        val failures = mutableListOf<TemplateValidationFailure>()
-        resolver.validate(workspaceId, root.imports, failures)
-        failures.isEmpty()
-    }
+    fun importsResolve(root: TemplateVersion): Boolean =
+        LibraryResolver { this }.let { resolver ->
+            val failures = mutableListOf<TemplateValidationFailure>()
+            resolver.validate(workspaceId, root.imports, failures)
+            failures.isEmpty()
+        }
 
     fun hasInterpolation(): Boolean = reads.values.any { LookupInterpolationPolicy.hasInterpolation(it.body) }
 
@@ -59,6 +63,8 @@ internal class LookupTemplateClosure(
         return null
     }
 
-    private fun eligible(version: TemplateVersion, released: Boolean): Boolean =
-        PipelineVersionStatus.eligibleForPointer(version.status, draftsEligible = !released)
+    private fun eligible(
+        version: TemplateVersion,
+        released: Boolean,
+    ): Boolean = PipelineVersionStatus.eligibleForPointer(version.status, draftsEligible = !released)
 }

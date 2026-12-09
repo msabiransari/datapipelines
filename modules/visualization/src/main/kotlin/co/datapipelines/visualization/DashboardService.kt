@@ -165,8 +165,12 @@ class DashboardService(
             val shape = validator.validate(workspaceId, document, requireReleasedSources = false)
             if (shape is ArtifactValidation.Invalid) {
                 val failures = shape.result.failures
-                val result = if (failures.size > ArtifactFailures.MAX_FAILURES) shape
-                else boundedLookupFailures(failures + lookupPreparation.diagnostics(workspaceId, lookup, requireReleased = false))
+                val result =
+                    if (failures.size > ArtifactFailures.MAX_FAILURES) {
+                        shape
+                    } else {
+                        boundedLookupFailures(failures + lookupPreparation.diagnostics(workspaceId, lookup, requireReleased = false))
+                    }
                 result.orThrow(DashboardErrorCodes.BODY_INVALID)
             }
             checkBase()
@@ -371,10 +375,11 @@ class DashboardService(
         if (lookup == null || candidate?.detail?.bodyHash != stored.detail.bodyHash) {
             throw lifecycle.staleBase(workspaceId, stored.record.id)
         }
-        val failure = when (lookup) {
-            is LookupPreparation.Refused -> lookup.failure
-            is LookupPreparation.Ready -> lookup.prepared.recheck(requireReleased = true)
-        }
+        val failure =
+            when (lookup) {
+                is LookupPreparation.Refused -> lookup.failure
+                is LookupPreparation.Ready -> lookup.prepared.recheck(requireReleased = true)
+            }
         failure?.let { refuseLookup(withRestoreDetails(it, stored.record.name, stored.detail.version), importing = false) }
     }
 
@@ -384,7 +389,10 @@ class DashboardService(
         version: Int,
     ): List<ValidationFailure> {
         val validation = validator.validate(workspaceId, DashboardDocument(stored.record.name, stored.body), requireReleasedSources = false)
-        return (validation as? ArtifactValidation.Invalid)?.result?.failures.orEmpty()
+        return (validation as? ArtifactValidation.Invalid)
+            ?.result
+            ?.failures
+            .orEmpty()
             .filter { it.details["reason"] in RESTORE_LOOKUP_REASONS }
             .map { withRestoreDetails(it, stored.record.name, version) }
     }
@@ -480,12 +488,13 @@ class DashboardService(
         val lookup = export.body.endUserLookup ?: return null
         // The native importer can satisfy these pins only after landing its nested visualizations.
         val suppliedPaths =
-            export.body.visualizations.mapIndexedNotNull { index, occurrence ->
-                val pin = occurrence.visualization
-                "visualizations[$index].visualization".takeIf {
-                    visualizations.any { item -> item.name == pin.name && (item.version == null || item.version == pin.version) }
-                }
-            }.toSet()
+            export.body.visualizations
+                .mapIndexedNotNull { index, occurrence ->
+                    val pin = occurrence.visualization
+                    "visualizations[$index].visualization".takeIf {
+                        visualizations.any { item -> item.name == pin.name && (item.version == null || item.version == pin.version) }
+                    }
+                }.toSet()
         val document = DashboardDocument(export.name, export.body)
         val validation = validator.validate(workspaceId, document, requireReleasedSources = true)
         val failure =
@@ -493,12 +502,17 @@ class DashboardService(
                 it.code != DashboardErrorCodes.DEPENDENCY_NOT_FOUND || it.path !in suppliedPaths
             }
         // Defer a refusal until the guarded native judges have run in their existing order.
-        return if (failure == null) lookupPreparation.prepare(workspaceId, lookup, requireReleased = true)
-        else LookupPreparation.Refused(failure)
+        return if (failure == null) {
+            lookupPreparation.prepare(workspaceId, lookup, requireReleased = true)
+        } else {
+            LookupPreparation.Refused(failure)
+        }
     }
 
-    fun validateForImport(workspaceId: UUID, document: DashboardDocument): DashboardDocument =
-        validateForImport(workspaceId, document, lookup = null)
+    fun validateForImport(
+        workspaceId: UUID,
+        document: DashboardDocument,
+    ): DashboardDocument = validateForImport(workspaceId, document, lookup = null)
 
     /** The rules against THIS deployment with the import lens: a pin it lacks is `import.missing_dependency`. */
     private fun validateForImport(
@@ -527,23 +541,34 @@ class DashboardService(
         workspaceId: UUID,
         lookup: EndUserLookup?,
         requireReleased: Boolean,
-    ): PreparedDashboardLookup? = lookup?.let {
-        when (val result = lookupPreparation.prepare(workspaceId, it, requireReleased)) {
-            is LookupPreparation.Ready -> result.prepared
-            is LookupPreparation.Refused -> refuseLookup(result.failures, importing = false)
+    ): PreparedDashboardLookup? =
+        lookup?.let {
+            when (val result = lookupPreparation.prepare(workspaceId, it, requireReleased)) {
+                is LookupPreparation.Ready -> result.prepared
+                is LookupPreparation.Refused -> refuseLookup(result.failures, importing = false)
+            }
         }
-    }
 
-    private fun refuseLookup(failure: ValidationFailure, importing: Boolean): Nothing {
+    private fun refuseLookup(
+        failure: ValidationFailure,
+        importing: Boolean,
+    ): Nothing {
         refuseLookup(listOf(failure), importing)
     }
 
-    private fun refuseLookup(failures: List<ValidationFailure>, importing: Boolean): Nothing {
+    private fun refuseLookup(
+        failures: List<ValidationFailure>,
+        importing: Boolean,
+    ): Nothing {
         val validation = boundedLookupFailures(failures).result
         throw ArtifactValidationException(if (importing) importLens(validation) else validation, DashboardErrorCodes.BODY_INVALID)
     }
 
-    private fun recheckLookup(lookup: PreparedDashboardLookup?, requireReleased: Boolean, importing: Boolean = false) {
+    private fun recheckLookup(
+        lookup: PreparedDashboardLookup?,
+        requireReleased: Boolean,
+        importing: Boolean = false,
+    ) {
         lookup?.recheck(requireReleased)?.let { refuseLookup(it, importing) }
     }
 
@@ -811,8 +836,11 @@ class DashboardService(
         val END_USER_REASONS = setOf(DashboardValidator.REASON_END_USER_BOUND, DashboardValidator.REASON_END_USER_OVERRIDDEN)
         val RESTORE_LOOKUP_REASONS = setOf(DashboardValidator.END_USER_LOOKUP_MISSING, DashboardValidator.END_USER_LOOKUP_UNUSED)
 
-        fun withRestoreDetails(failure: ValidationFailure, name: String, version: Int): ValidationFailure =
-            failure.copy(details = failure.details + mapOf("dashboard" to name, "version" to version))
+        fun withRestoreDetails(
+            failure: ValidationFailure,
+            name: String,
+            version: Int,
+        ): ValidationFailure = failure.copy(details = failure.details + mapOf("dashboard" to name, "version" to version))
 
         fun dependency(
             kind: String,

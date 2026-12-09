@@ -42,7 +42,7 @@
     </span>
   </div>
 
-  <div class="tplx-vrow" data-used-by-dashboard th:each="p : ${usedByVisualizations}">
+  <div class="tplx-vrow" data-used-by-dashboard th:each="p : ${usedByDashboards}">
     <span class="u-mono" th:text="${p.name}">acme/board</span>
     <span class="ds-badge ds-badge-default app-chip-mono" th:text="${'pins v' + p.pinnedVersion}">pins v1</span>
     <span class="tplx-vmeta">

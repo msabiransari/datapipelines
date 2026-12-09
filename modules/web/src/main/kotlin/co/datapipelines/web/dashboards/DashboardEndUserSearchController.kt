@@ -7,6 +7,10 @@ import co.datapipelines.auth.RequiredScope
 import co.datapipelines.pipeline.PipelineErrorCodes
 import co.datapipelines.pipeline.PipelineVersionStatus
 import co.datapipelines.pipeline.ReadLens
+import co.datapipelines.visualization.ArtifactVersion
+import co.datapipelines.visualization.DashboardBody
+import co.datapipelines.visualization.DashboardErrorCodes
+import co.datapipelines.visualization.DashboardService
 import co.datapipelines.web.api.ApiException
 import co.datapipelines.web.api.currentPrincipal
 import co.datapipelines.web.config.WebSurfaceConfiguration
@@ -15,10 +19,6 @@ import co.datapipelines.web.dashboards.runtime.DashboardRuntimeResolver
 import co.datapipelines.web.dashboards.runtime.EndUserHeader
 import co.datapipelines.web.dashboards.runtime.RuntimeRequests
 import co.datapipelines.web.visualizations.ArtifactFamily
-import co.datapipelines.visualization.ArtifactVersion
-import co.datapipelines.visualization.DashboardBody
-import co.datapipelines.visualization.DashboardErrorCodes
-import co.datapipelines.visualization.DashboardService
 import com.fasterxml.jackson.databind.node.ObjectNode
 import jakarta.servlet.http.HttpServletRequest
 import kotlinx.coroutines.CancellationException
@@ -34,8 +34,8 @@ import org.springframework.web.bind.annotation.PostMapping
 import org.springframework.web.bind.annotation.RequestBody
 import org.springframework.web.bind.annotation.RequestMapping
 import org.springframework.web.bind.annotation.RestController
-import org.springframework.web.context.request.async.DeferredResult
 import org.springframework.web.context.request.NativeWebRequest
+import org.springframework.web.context.request.async.DeferredResult
 import org.springframework.web.context.request.async.DeferredResultProcessingInterceptor
 import org.springframework.web.context.request.async.WebAsyncUtils
 import java.util.UUID
@@ -53,6 +53,7 @@ internal class DashboardEndUserSearchController(
     private val audit: AuditEventSink,
     private val scope: WebSurfaceConfiguration.ExecutionCoroutineScope,
 ) {
+    @Suppress("TooGenericExceptionCaught") // Send work failures through MVC's error handling after recording the outcome.
     @PostMapping("/{id}/end-users/search", consumes = [MediaType.APPLICATION_JSON_VALUE])
     @RequiredScope(Permission.DASHBOARD_VIEW_AS)
     fun search(
@@ -67,22 +68,23 @@ internal class DashboardEndUserSearchController(
         val workspaceId = principal.requireWorkspace().id
         val result = DeferredResult<ResponseEntity<ObjectNode>>(0L)
         val search = SearchCompletion(workspaceId, id, principal.userId, result)
-        val work = scope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
-            try {
-                val searchBody = RuntimeRequests.tree(body)
-                val view = lens.viewFor(principal).dashboards
-                val served = served(workspaceId, view, id, searchBody)
-                search.version.set(served.detail.version)
-                val answer = execute(workspaceId, served, searchBody)
-                search.finish(answer.count) {
-                    result.setResult(ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(answer.body))
+        val work =
+            scope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
+                try {
+                    val searchBody = RuntimeRequests.tree(body)
+                    val view = lens.viewFor(principal).dashboards
+                    val served = served(workspaceId, view, id, searchBody)
+                    search.version.set(served.detail.version)
+                    val answer = execute(workspaceId, served, searchBody)
+                    search.finish(answer.count) {
+                        result.setResult(ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(answer.body))
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    search.finish(0) { result.setErrorResult(failure) }
                 }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (failure: Exception) {
-                search.finish(0) { result.setErrorResult(failure) }
             }
-        }
         result.onError { error ->
             search.cancel(error.javaClass.simpleName, { work.cancel() }, error)
         }
@@ -96,7 +98,10 @@ internal class DashboardEndUserSearchController(
             result,
             object : DeferredResultProcessingInterceptor {
                 // MVC starts the servlet async lifecycle and installs its callbacks before entering this hook.
-                override fun <T> preProcess(request: NativeWebRequest, deferredResult: DeferredResult<T>) {
+                override fun <T> preProcess(
+                    request: NativeWebRequest,
+                    deferredResult: DeferredResult<T>,
+                ) {
                     work.start()
                 }
             },
@@ -104,17 +109,33 @@ internal class DashboardEndUserSearchController(
         return result
     }
 
-    private fun served(workspaceId: UUID, view: ReadLens, id: UUID, body: ObjectNode): ArtifactVersion<DashboardBody> {
+    private fun served(
+        workspaceId: UUID,
+        view: ReadLens,
+        id: UUID,
+        body: ObjectNode,
+    ): ArtifactVersion<DashboardBody> {
         val requested = body.get("version")
         val version = requested?.takeIf { it.isIntegralNumber && it.canConvertToInt() && it.asInt() > 0 }?.asInt()
         if (requested != null && version == null) {
-            dashboards.auditIdentity(workspaceId, view, id) ?: throw ArtifactFamily.DASHBOARD.notFound(id.toString())
-            throw invalid("version")
+            rejectMalformedVersion(workspaceId, view, id)
         }
         val served =
-            if (version == null) dashboards.findServed(workspaceId, view, id)
-            else dashboards.findServedVersion(workspaceId, view, id, version)
+            if (version == null) {
+                dashboards.findServed(workspaceId, view, id)
+            } else {
+                dashboards.findServedVersion(workspaceId, view, id, version)
+            }
         return served ?: throw ArtifactFamily.DASHBOARD.notFound(id.toString(), version)
+    }
+
+    private fun rejectMalformedVersion(
+        workspaceId: UUID,
+        view: ReadLens,
+        id: UUID,
+    ): Nothing {
+        dashboards.auditIdentity(workspaceId, view, id) ?: throw ArtifactFamily.DASHBOARD.notFound(id.toString())
+        throw invalid("version")
     }
 
     private suspend fun execute(
@@ -123,22 +144,35 @@ internal class DashboardEndUserSearchController(
         request: ObjectNode,
     ): EndUserLookupResults.Answer {
         resolveDependencies(workspaceId, served)
-        val term = request.get("search")?.takeIf { it.isTextual }?.asText() ?: throw invalid("search")
-        if (term.codePointCount(0, term.length) !in MIN_SEARCH..MAX_SEARCH) throw invalid("search")
+        val term = searchTerm(request)
         val lookup = served.body.endUserLookup ?: throw lookupError(DashboardErrorCodes.LOOKUP_ABSENT)
         val query =
             try {
                 lookups.inspect(workspaceId, lookup, served.detail.status == PipelineVersionStatus.RELEASED)
             } catch (failure: LookupQueries.CannotPrepare) {
                 throw lookupError(
-                    if (failure.failure.details["reason"] == LookupQueries.Problem.QUERY.reason) DashboardErrorCodes.LOOKUP_QUERY_FAILED
-                    else DashboardErrorCodes.LOOKUP_DEPENDENCY_UNAVAILABLE,
+                    if (failure.failure.details["reason"] == LookupQueries.Problem.QUERY.reason) {
+                        DashboardErrorCodes.LOOKUP_QUERY_FAILED
+                    } else {
+                        DashboardErrorCodes.LOOKUP_DEPENDENCY_UNAVAILABLE
+                    },
                 )
             }
         return EndUserLookupResults.answer(lookups.search(query, term, EndUserLookupResults.CANDIDATE_LIMIT))
     }
 
-    private fun resolveDependencies(workspaceId: UUID, served: ArtifactVersion<DashboardBody>) {
+    private fun searchTerm(request: ObjectNode): String =
+        request
+            .get("search")
+            ?.takeIf { it.isTextual }
+            ?.asText()
+            ?.takeIf { it.codePointCount(0, it.length) in MIN_SEARCH..MAX_SEARCH }
+            ?: throw invalid("search")
+
+    private fun resolveDependencies(
+        workspaceId: UUID,
+        served: ArtifactVersion<DashboardBody>,
+    ) {
         try {
             resolver.resolveDependencies(workspaceId, served)
         } catch (failure: ApiException) {
@@ -161,22 +195,33 @@ internal class DashboardEndUserSearchController(
         private val terminal = AtomicBoolean()
         private val started = System.nanoTime()
 
-        fun finish(count: Int, send: () -> Unit) {
+        fun finish(
+            count: Int,
+            send: () -> Unit,
+        ) {
             if (!terminal.compareAndSet(false, true)) return
             respond(count, send)
         }
 
-        fun cancel(cause: String, stop: () -> Unit, error: Throwable? = null) {
+        fun cancel(
+            cause: String,
+            stop: () -> Unit,
+            error: Throwable? = null,
+        ) {
             val won = terminal.compareAndSet(false, true)
             if (won) stop()
-            if (won || error != null && cause != "work_cancelled") {
+            if (won || (error != null && cause != "work_cancelled")) {
                 log.debug("event=dashboard.end_users.search.cancelled cause={} elapsed_ns={}", cause, System.nanoTime() - started)
             }
             if (!won) return
             respond(0) { if (error != null) response.setErrorResult(error) }
         }
 
-        private fun respond(count: Int, send: () -> Unit) {
+        @Suppress("TooGenericExceptionCaught") // An audit failure must become the single terminal HTTP error.
+        private fun respond(
+            count: Int,
+            send: () -> Unit,
+        ) {
             try {
                 record(count)
             } catch (failure: Throwable) {
@@ -190,12 +235,13 @@ internal class DashboardEndUserSearchController(
             audit.log(
                 event = DashboardAuditEvents.END_USER_SEARCH,
                 userId = userId,
-                details = buildMap {
-                    put("workspace_id", workspaceId.toString())
-                    put("dashboard_id", dashboardId.toString())
-                    version.get()?.let { put("dashboard_version", it) }
-                    put("result_count", count)
-                },
+                details =
+                    buildMap {
+                        put("workspace_id", workspaceId.toString())
+                        put("dashboard_id", dashboardId.toString())
+                        version.get()?.let { put("dashboard_version", it) }
+                        put("result_count", count)
+                    },
             )
         }
     }

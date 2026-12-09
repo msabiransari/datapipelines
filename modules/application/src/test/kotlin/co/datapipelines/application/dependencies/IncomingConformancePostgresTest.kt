@@ -34,6 +34,7 @@ import co.datapipelines.pipeline.TemplateRef
 import co.datapipelines.pipeline.WriteMode
 import co.datapipelines.templates.TemplateRepository
 import co.datapipelines.visualization.DashboardRepository
+import co.datapipelines.visualization.EndUserLookup
 import co.datapipelines.visualization.VisualizationRepository
 import io.kotest.matchers.collections.shouldBeEmpty
 import org.junit.jupiter.api.BeforeEach
@@ -69,7 +70,7 @@ class IncomingConformancePostgresTest {
 
     @Test
     @Suppress("LongMethod") // one declarative seed + case table per target; splitting it hides which rows the cases cover
-    fun `the template target answers its four arms - node pins, imports, selectors, visualization block pins`() {
+    fun `the template target answers its five arms including dashboard lookup pins`() {
         seed.template("lib", 1, library = true)
         seed.template("lib", 2, library = true)
         seed.pipeline("job", 1, RELEASED, templates = listOf("lib" to 1, "lib" to 2, "lib" to 1))
@@ -82,14 +83,18 @@ class IncomingConformancePostgresTest {
         seed.parameterSet("filters", 2, DRAFT, selectors = listOf("lib" to 2, "lib" to 2))
         seed.visualization("chart", 1, RELEASED, transform = "lib" to 1)
         seed.visualization("chart", 2, DRAFT, transform = "lib" to 2)
+        seed.dashboard("people", 1, RELEASED, lookup = EndUserLookup(TemplateRef("lib", 1), WAREHOUSE))
+        seed.dashboard("people", 2, DRAFT, lookup = EndUserLookup(TemplateRef("lib", 2), WAREHOUSE))
         val job = id("pipelines", "job")
         val report = id("templates", "report")
         val filters = id("parameter_sets", "filters")
         val chart = id("visualizations", "chart")
+        val board = id("dashboards", "people")
         val p = FamilyKey.PIPELINE
         val t = FamilyKey.TEMPLATE
         val s = FamilyKey.PARAMETER_SET
         val v = FamilyKey.VISUALIZATION
+        val d = FamilyKey.DASHBOARD
         val provider =
             TemplateReleaseProvider(
                 TemplateRepository(ceiling.jdbc),
@@ -153,6 +158,9 @@ class IncomingConformancePostgresTest {
                     ),
                     Case(exact(t, "lib", 1), v, LIVE, listOf(occ(v, t, chart, 1, "transform.template", 1))),
                     Case(exact(t, "lib", 2), v, LIVE, listOf(occ(v, t, chart, 2, "transform.template", 2))),
+                    Case(exact(t, "lib", 1), d, LIVE, listOf(occ(d, t, board, 1, "end_user_lookup.template", 1))),
+                    Case(exact(t, "lib", 1), d, WORKING, emptyList()),
+                    Case(exact(t, "lib", 2), d, WORKING, listOf(occ(d, t, board, 2, "end_user_lookup.template", 2))),
                 ),
                 unreferenced = entity(t, "nobody"),
             ),
@@ -304,7 +312,7 @@ class IncomingConformancePostgresTest {
     }
 
     @Test
-    fun `the datasource target answers by name only - pipeline source and output, parameter-set selector`() {
+    fun `the datasource target answers by name including dashboard lookup history`() {
         seed.pipelineNodes(
             "loader",
             1,
@@ -316,16 +324,27 @@ class IncomingConformancePostgresTest {
             ),
         )
         seed.parameterSet("filters", 1, RELEASED, selectors = listOf("states" to 1))
+        val lookup = EndUserLookup(TemplateRef("people", 1), WAREHOUSE)
+        seed.dashboard("kept", 1, DISCARDED, lookup = lookup)
+        seed.dashboard("kept", 2, RELEASED)
+        seed.dashboard("gone", 1, DISCARDED, lookup = lookup)
         val loader = id("pipelines", "loader")
         val filters = id("parameter_sets", "filters")
         val p = FamilyKey.PIPELINE
         val s = FamilyKey.PARAMETER_SET
         val ds = FamilyKey.DATASOURCE
+        val d = FamilyKey.DASHBOARD
         val provider =
             DatasourceDependencyFamily.descriptor(
                 DatasourceRepository(ceiling.jdbc),
                 ceiling,
-                incoming = IncomingArmCatalog.datasource(pipelines, ParameterSetRepository(ceiling.jdbc), DashboardRepository(ceiling.jdbc), ceiling),
+                incoming =
+                    IncomingArmCatalog.datasource(
+                        pipelines,
+                        ParameterSetRepository(ceiling.jdbc),
+                        DashboardRepository(ceiling.jdbc),
+                        ceiling,
+                    ),
             )
         conforms(
             Fixture(
@@ -339,6 +358,13 @@ class IncomingConformancePostgresTest {
                         listOf(occ(p, ds, loader, 1, "nodes[0].source", null), occ(p, ds, loader, 1, "nodes[1].output.datasource", null)),
                     ),
                     Case(datasource(WAREHOUSE), s, ANY, listOf(occ(s, ds, filters, 1, "parameters[0].source.datasource", null))),
+                    Case(datasource(WAREHOUSE), d, LIVE, emptyList()),
+                    Case(
+                        datasource(WAREHOUSE),
+                        d,
+                        ANY,
+                        listOf(occ(d, ds, id("dashboards", "kept"), 1, "end_user_lookup.datasource", null)),
+                    ),
                 ),
                 unreferenced = datasource("nobody"),
             ),
