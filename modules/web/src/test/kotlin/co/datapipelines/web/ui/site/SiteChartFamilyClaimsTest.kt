@@ -12,9 +12,11 @@ import org.springframework.web.util.HtmlUtils
 /**
  * #871 (2026-11-12) — the public site names only the chart families the `chart` kind draws.
  *
- * The truth is `docs/dashboards.md` §2.1.2: the chart document v1 has the bar family, and the
- * served schema files are its contract. The served families are read from [ChartSchemas.FILES]
- * (every file but the shared skeleton), so a new family widens this guard with no edit here.
+ * The truth is `docs/dashboards.md` §2.1.2: the chart document v1 has fifteen types (bar, line, area,
+ * scatter, pie, combo, heatmap, histogram, box, waterfall, funnel, gauge, sparkline, radar and treemap;
+ * #1079), and the served schema files are its contract. The served families are read from
+ * [ChartSchemas.FILES] (every file but the shared skeleton). [FAMILY_WORDS] must hold every served
+ * family (rule 3), so a sixteenth type fails here before any page can name it unseen.
  *
  * What is scanned: every page in [SitePages.ALL] rendered through [SitePageRenderer] (the real
  * handlers), HTML comments and `<code>` stripped, tags removed, HTML unescaped — the house shape
@@ -28,6 +30,9 @@ import org.springframework.web.util.HtmlUtils
  *     word `chart`.
  *  2. **Non-vacuity** — at least [MIN_PAGES] pages and at least [MIN_CHART_BLOCKS] chart blocks,
  *     so a changed extraction shape that scanned nothing fails loudly.
+ *  3. **The list holds every served type** (#1079 D14): every served family is a word of
+ *     [FAMILY_WORDS]. A word of [FAMILY_ALIASES] (`donut`, the ring pie draws) is served exactly
+ *     when the family it names is served.
  *
  * Rule 1 has a named exception map, empty today; an entry carries its reason.
  */
@@ -86,14 +91,42 @@ class SiteChartFamilyClaimsTest {
     }
 
     @Test
+    fun `the list holds every served type`() {
+        val words = FAMILY_WORDS.map { it.lowercase() }.toSet()
+        withClue("served chart families missing from FAMILY_WORDS: a page could name them unseen") {
+            served.filter { it.lowercase() !in words }.sorted().shouldBeEmpty()
+        }
+        withClue("non-vacuity: the fifteen types are served") { served.size shouldBeGreaterThanOrEqual FIFTEEN }
+    }
+
+    @Test
+    fun `control - each newly visible type is seen when only bar is served`() {
+        for (name in listOf("combo", "waterfall", "funnel", "gauge", "sparkline", "treemap")) {
+            withClue(name) { unservedFamilyWords("${name.replaceFirstChar { it.uppercase() }} charts.", setOf("bar")) shouldBe listOf(name) }
+        }
+    }
+
+    @Test
+    fun `control - 3D stays unserved with fifteen served`() {
+        unservedFamilyWords("3D charts.", served) shouldBe listOf("3D")
+    }
+
+    @Test
+    fun `control - donut follows pie`() {
+        unservedFamilyWords("Donut charts.", setOf("bar")) shouldBe listOf("donut")
+        unservedFamilyWords("Donut charts.", setOf("bar", "pie")).shouldBeEmpty()
+    }
+
+    @Test
     fun `control - the retired dashboards paragraph names seven unserved families`() {
         unservedFamilyWords(OLD_DASHBOARDS_TEXT, setOf("bar")) shouldBe
             listOf("3D", "box", "heatmap", "histogram", "line", "pie", "scatter")
     }
 
     @Test
-    fun `control - the bar-only paragraph names none`() {
-        unservedFamilyWords(NEW_DASHBOARDS_TEXT, setOf("bar")).shouldBeEmpty()
+    fun `control - the fifteen-type paragraph names none with the fifteen served, and fourteen with bar alone`() {
+        unservedFamilyWords(NEW_DASHBOARDS_TEXT, served).shouldBeEmpty()
+        unservedFamilyWords(NEW_DASHBOARDS_TEXT, setOf("bar")) shouldBe (served - "bar").sorted()
     }
 
     @Test
@@ -117,9 +150,35 @@ class SiteChartFamilyClaimsTest {
         const val SCHEMA_SUFFIX = ".schema.json"
         const val SKELETON_NAME = "skeleton"
 
-        /** The chart-family vocabulary a page might promise; matched as whole words, ignoring case. */
+        /** The fifteen served types: the non-vacuity floor of rule 3. */
+        const val FIFTEEN = 15
+
+        /**
+         * The chart-family vocabulary a page might promise; matched as whole words, ignoring case: the fifteen types
+         * in the record's §4.5 order and `3D`, which no type draws (#1079 D14).
+         */
         val FAMILY_WORDS: List<String> =
-            listOf("bar", "line", "scatter", "pie", "histogram", "box", "heatmap", "area", "donut", "radar", "3D")
+            listOf(
+                "bar",
+                "line",
+                "area",
+                "scatter",
+                "pie",
+                "combo",
+                "heatmap",
+                "histogram",
+                "box",
+                "waterfall",
+                "funnel",
+                "gauge",
+                "sparkline",
+                "radar",
+                "treemap",
+                "3D",
+            )
+
+        /** A word that names a served family's own form: `donut` is the ring pie draws, served exactly when pie is. */
+        val FAMILY_ALIASES: Map<String, String> = mapOf("donut" to "pie")
 
         /** (page path, family word) → reason. Empty: no page may name an unserved family today. */
         val FAMILY_EXCEPTIONS: Map<Pair<String, String>, String> = emptyMap()
@@ -141,19 +200,22 @@ class SiteChartFamilyClaimsTest {
             "A chart, a table or a KPI card, bound to named inputs rather than to one pipeline. The same release can " +
                 "appear on several dashboards. A chart is a library-neutral document, checked at save against a " +
                 "schema the product publishes, so it names what to read and never a charting library's settings. " +
-                "Bar charts are the family available today: vertical or horizontal, grouped, stacked or stacked to 100%."
+                "Fifteen chart types are drawn: bar, line, area, scatter, pie, combo, heatmap, histogram, box, waterfall, " +
+                "funnel, gauge, sparkline, radar and treemap."
 
         /**
          * The family words of [block] that are not in [served], in sorted order, spelled as in
-         * [FAMILY_WORDS]. Family words only: it knows nothing of the charting library.
+         * [FAMILY_WORDS] and [aliases]; an alias is unserved exactly when the family it names is.
+         * Family words only: it knows nothing of the charting library.
          */
         fun unservedFamilyWords(
             block: String,
             served: Set<String>,
+            aliases: Map<String, String> = FAMILY_ALIASES,
         ): List<String> {
             val servedLower = served.map { it.lowercase() }.toSet()
-            return FAMILY_WORDS
-                .filter { it.lowercase() !in servedLower }
+            val unserved = FAMILY_WORDS.filter { it.lowercase() !in servedLower } + aliases.filterValues { it !in servedLower }.keys
+            return unserved
                 .filter { Regex("""\b${Regex.escape(it)}\b""", RegexOption.IGNORE_CASE).containsMatchIn(block) }
                 .sorted()
         }

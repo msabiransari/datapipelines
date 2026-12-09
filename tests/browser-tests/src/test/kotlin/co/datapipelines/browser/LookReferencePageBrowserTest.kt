@@ -82,17 +82,18 @@ class LookReferencePageBrowserTest {
         open(screen).use { s ->
             var cards = 0
             var walks = 0
-            for (theme in listOf("light", "dark")) {
+            for (theme in WALK_THEMES) {
                 s.switchTo(theme)
                 val (problems, opened, walked) = everyCard(s)
                 cards += opened
-                walks += walked
+                walks += walked.size
                 withClue("$screen $theme: cards that differ from the contract's §4.4 (L8)") { problems.shouldBeEmpty() }
+                withClue("$screen $theme: one key walk per wire, every wire (brief 1079 D15)") { walked shouldBe FAMILY }
                 s.clean("after the pointer and the keys under $theme")
             }
             println("LookReference $screen cards opened: $cards, key walks: $walks")
             withClue("non-vacuity: cards opened over both themes") { cards shouldBeGreaterThanOrEqual MIN_CARDS }
-            withClue("non-vacuity: one key walk per type and theme") { walks shouldBe 6 }
+            withClue("non-vacuity: one key walk per wire and theme") { walks shouldBe FAMILY.size * WALK_THEMES.size }
         }
     }
 
@@ -140,23 +141,7 @@ class LookReferencePageBrowserTest {
         open(screen).use { s ->
             for (theme in listOf("light", "dark")) {
                 s.switchTo(theme)
-                for (wire in listOf(
-                    "bar",
-                    "line",
-                    "area",
-                    "scatter",
-                    "pie",
-                    "combo",
-                    "heatmap",
-                    "histogram",
-                    "box",
-                    "waterfall",
-                    "funnel",
-                    "gauge",
-                    "sparkline",
-                    "radar",
-                    "treemap",
-                )) {
+                for (wire in FAMILY) {
                     @Suppress("UNCHECKED_CAST")
                     val r = s.page.evaluate(LookReferenceChecks.HOSTILE_JS, "$wire:hostile") as Map<String, Any?>
                     withClue("$screen $theme $wire hostile: $r") {
@@ -223,21 +208,24 @@ class LookReferencePageBrowserTest {
         return problems
     }
 
-    /** The card opened on every tile under the current theme, and the key walk on each 80 x 24 tile: problems, cards, walks. */
-    private fun everyCard(s: Session): Triple<List<String>, Int, Int> {
+    /**
+     * The card opened on every tile under the current theme, and the key walk on each 80 x 24 tile: problems, cards, the
+     * wires walked in page order. A tile where the pointer finds no point still has its key walk (brief 1079 D15).
+     */
+    private fun everyCard(s: Session): Triple<List<String>, Int, List<String>> {
         val problems = mutableListOf<String>()
         var cards = 0
-        var walks = 0
+        val walked = mutableListOf<String>()
         for (key in s.keys()) {
             val r = s.cardOf(key)
             problems += r.first
             cards += r.second
             if (key.endsWith(":minimal-edge")) {
                 problems += s.walk(key)
-                walks++
+                walked += key.substringBefore(':')
             }
         }
-        return Triple(problems, cards, walks)
+        return Triple(problems, cards, walked)
     }
 
     /** The floors of D8 (non-vacuity): per pass, every type's tiles, and the counts each check saw. */
@@ -431,25 +419,54 @@ class LookReferencePageBrowserTest {
             return Pair(card["problems"] as List<String>, 1)
         }
 
-        /** O-10: on an 80 × 24 tile the arrow keys show each visible series' one-row card in turn (LA13). */
+        /**
+         * O-10: on an 80 × 24 tile the arrow keys step through the chart (LA13), by the wire's measured plan (brief 1079
+         * D15): focused with no target and no card first, then each key a real keyboard event, then the keyboard's
+         * target and the visible fitted card compared after each step; focus is cleared at the end. Bar, line and area
+         * keep their visible-series check: each visible series' one-row card in turn.
+         */
         fun walk(key: String): List<String> {
             @Suppress("UNCHECKED_CAST")
             val snap = page.evaluate("k => DatapipelinesReference.snapshot(k)", key) as Map<String, Any?>
-            val svg = page.locator("#${snap["figure"]} svg.dp-chart")
+            val wire = snap["wire"] as String
+            val figure = snap["figure"] as String
+            val plan = LookReferenceWalks.PLANS[wire] ?: return listOf("$key: no walk plan for the wire $wire")
+            val svg = page.locator("#$figure svg.dp-chart")
             svg.focus()
+            val problems = mutableListOf<String>()
+            if (targetOf(key) != null || cardTexts(figure).isNotEmpty()) problems += "$key: focused, but a target or a card is already shown"
             val shown = mutableListOf<List<String>>()
-
-            @Suppress("UNCHECKED_CAST")
-            val series = (snap["summary"] as Map<String, Any?>)["series"] as List<Map<String, Any?>>
-            val visible = series.filter { it["hidden"] != true }.map { it["title"] as String }
-            visible.indices.forEach { i ->
-                page.keyboard().press(if (i == 0) "ArrowRight" else "ArrowDown")
-                @Suppress("UNCHECKED_CAST")
-                shown += page.evaluate(LookReferenceChecks.CARD_TEXTS_JS, snap["figure"]) as List<String>
+            plan.forEachIndexed { i, step ->
+                page.keyboard().press(step.key)
+                val texts = cardTexts(figure)
+                shown += texts
+                problems += step.check("$key ($wire)", i, targetOf(key), texts)
             }
             page.keyboard().press("Escape")
             svg.blur()
+            if (targetOf(key) != null || cardTexts(figure).isNotEmpty()) problems += "$key: the target or the card outlived the blur"
+            if (wire in LookReferenceWalks.SERIES_WALKS) problems += visibleSeries(key, snap, shown)
+            return problems
+        }
+
+        private fun cardTexts(figure: String): List<String> {
+            @Suppress("UNCHECKED_CAST")
+            return page.evaluate(LookReferenceChecks.CARD_TEXTS_JS, figure) as List<String>
+        }
+
+        private fun targetOf(key: String): Map<*, *>? = page.evaluate("k => DatapipelinesReference.snapshot(k).target", key) as Map<*, *>?
+
+        /** Lane 991's check on bar, line and area: step i shows the i-th visible series' name (or its cut head) and value. */
+        private fun visibleSeries(
+            key: String,
+            snap: Map<String, Any?>,
+            shown: List<List<String>>,
+        ): List<String> {
+            @Suppress("UNCHECKED_CAST")
+            val series = (snap["summary"] as Map<String, Any?>)["series"] as List<Map<String, Any?>>
+            val visible = series.filter { it["hidden"] != true }.map { it["title"] as String }
             val problems = mutableListOf<String>()
+            if (shown.size < visible.size) return listOf("$key: ${shown.size} key steps for ${visible.size} visible series")
             visible.forEachIndexed { i, name ->
                 val head = shown[i].firstOrNull()?.removeSuffix("…") ?: ""
                 if (head.isEmpty() || !name.startsWith(head)) problems += "$key: key step ${i + 1} shows ${shown[i]}, not the series $name"
@@ -557,45 +574,48 @@ class LookReferencePageBrowserTest {
         // 920/936, values 6058/6120, elements 2926/2946, dots 118, labels 164, bars 257, legends 158; 61 cards).
         private const val MIN_TILES = 23
 
-        /** Brief 1068: pie's seven tiles and the 29 sectors drawn across them. */
-        private const val MIN_PIE_TILES = 7
+        // Brief 1079 D15: each of the twelve wires after spec 1 floors at its final tile count (D5: the type lane's
+        // tiles and the seven standard ones appended). The mark, element and aggregate floors stay as their lanes set them.
+
+        /** Brief 1068: pie's fourteen tiles and the 29 sectors drawn across its first seven. */
+        private const val MIN_PIE_TILES = 14
         private const val MIN_SLICES = 29
 
-        /** Brief 1069: seven tiles and 43 circles in the five rendered tiles. */
-        private const val MIN_COMBO_TILES = 7
+        /** Brief 1069: fourteen tiles and 43 circles in the five rendered tiles of its first seven. */
+        private const val MIN_COMBO_TILES = 14
         private const val MIN_COMBO_DOTS = 43
 
-        /** Brief 1062: scatter's seven tiles, and the 53 points of its five tiles that draw points (12 + 8 + 12 + 12 + 9). */
-        private const val MIN_SCATTER_TILES = 7
+        /** Brief 1062: scatter's fourteen tiles (the 53 points of its first five that draw points: 12 + 8 + 12 + 12 + 9). */
+        private const val MIN_SCATTER_TILES = 14
 
         /** Brief 1077: first green page run per theme, 53 scatter + 13 box + 134 radar points. */
-        private const val MIN_RADAR_TILES = 8
+        private const val MIN_RADAR_TILES = 15
         private const val MIN_POINTS = 200
 
-        /** Brief 1071: seven tiles; segments counted from each rendered histogram's mark primitives, per theme. */
-        private const val MIN_HISTOGRAM_TILES = 7
+        /** Brief 1071: fourteen tiles; segments counted from each rendered histogram's mark primitives, per theme. */
+        private const val MIN_HISTOGRAM_TILES = 14
         private const val MIN_HISTOGRAM_SEGMENTS = 40
 
-        /** Brief 1075: eight gauge tiles, seven rendered arcs under each theme. */
-        private const val MIN_GAUGE_TILES = 8
+        /** Brief 1075: fifteen gauge tiles, seven rendered arcs under each theme in its first eight. */
+        private const val MIN_GAUGE_TILES = 15
         private const val MIN_ARCS = 7
 
-        /** Brief 1074: twelve tiles, 43 stages across the nine rendered tiles under each theme. */
-        private const val MIN_FUNNEL_TILES = 12
+        /** Brief 1074: nineteen tiles, 43 stages across the nine rendered tiles of its first twelve under each theme. */
+        private const val MIN_FUNNEL_TILES = 19
         private const val MIN_STAGES = 43
-        private const val MIN_WATERFALL_TILES = 9
+        private const val MIN_WATERFALL_TILES = 16
         private const val MIN_WATERFALL_BARS = 83
-        private const val MIN_BOX_TILES = 10
+        private const val MIN_BOX_TILES = 17
         private const val MIN_BOX_POINTS = 13
 
-        /** Brief 1070: nine heatmap tiles, 145 cells across the seven rendered tiles. */
-        private const val MIN_HEATMAP_TILES = 8
+        /** Brief 1070: sixteen heatmap tiles, 145 cells across the seven rendered tiles of its first nine. */
+        private const val MIN_HEATMAP_TILES = 16
         private const val MIN_CELLS = 241
 
-        /** The ten tiles of tiles/sparkline.json and their end dots under one theme (#1076). */
-        private const val MIN_SPARKLINE_TILES = 10
+        /** The seventeen tiles of tiles/sparkline.json and their end dots under one theme (#1076). */
+        private const val MIN_SPARKLINE_TILES = 17
         private const val MIN_SPARKLINE_DOTS = 8
-        private const val MIN_TREEMAP_TILES = 10
+        private const val MIN_TREEMAP_TILES = 17
         private const val MIN_TEXTS = 850
         private const val MIN_VALUES = 5500
         private const val MIN_ELEMENTS = 2600
@@ -604,6 +624,29 @@ class LookReferencePageBrowserTest {
         private const val MIN_BARS = 240
         private const val MIN_LEGENDS = 150
         private const val MIN_CARDS = 120
+
+        /** The fifteen wires in the record's §4.5 order (brief 1079 D15): the hostile sweep and the key walks, one per wire. */
+        private val FAMILY =
+            listOf(
+                "bar",
+                "line",
+                "area",
+                "scatter",
+                "pie",
+                "combo",
+                "heatmap",
+                "histogram",
+                "box",
+                "waterfall",
+                "funnel",
+                "gauge",
+                "sparkline",
+                "radar",
+                "treemap",
+            )
+
+        /** The themes the card test walks the keys under: one walk per wire under each. */
+        private val WALK_THEMES = listOf("light", "dark")
 
         /** The record's §4.6 levels, each from its lower edge: written here from the record, never read from the engine (D5). */
         private val LEVELS = listOf(listOf("full", 360, 240), listOf("compact", 200, 140), listOf("minimal", 80, 24))
@@ -862,6 +905,14 @@ private object LookReferenceChecks {
         const heatmap = s.wire === "heatmap";
         const pie = s.wire === "pie";
         const sizeEnc = scatter ? s.document.config.encoding.size || null : null;
+        // Brief 1079 D15: an unsized scatter's marks shrink by the pad the plot kept of the pad they asked (each kept pad
+        // at most a quarter of its plot side): the ratio derived here from the plot, the requested radius and the ring.
+        const scatterK = (() => {
+          if (!scatter || sizeEnc !== null || !s.index || !s.index.plot) return 1;
+          const asked = t.n("--chart-point") + 0.75 * t.n("--chart-gap");
+          return Math.min(1, Math.min(asked, s.index.plot.w / 4) / asked, Math.min(asked, s.index.plot.h / 4) / asked);
+        })();
+        const scatterMark = (el) => scatter && el.localName === "circle" && el.classList.contains("dp-mark");
         const widths = [t.n("--chart-line"), t.n("--chart-stroke"), t.n("--chart-gap")].concat(scatter ? [0.75 * t.n("--chart-gap")] : []).concat(radar ? [R.tables.look("radarRingShare") * t.n("--chart-gap")] : []).concat(isBox ? [R.tables.look("boxOutsideRing") * t.n("--chart-gap")] : []);
         const radius = t.n("--chart-bar-radius");
         const has = (list, v) => list.some((x) => Math.abs(x - v) < 1e-6);
@@ -881,10 +932,10 @@ private object LookReferenceChecks {
               case "font-size": ok = has(sizes, Number(v)) || (gauge && Number(v) >= 1.5*t.n("--chart-text") && Number(v) <= 2.5*t.n("--chart-text")); break;
               case "font-weight": ok = has(weights, Number(v)); break;
               case "font-family": ok = v.replace(/["']/g, "").split(",")[0].trim() === t.font; break;
-              case "stroke-width": ok = has(widths, Number(v)) || (gauge && has([R.tables.look("gaugeRingWidth"), R.tables.look("gaugeTargetBack"), gaugeWidth], Number(v))); break;
+              case "stroke-width": ok = has(widths, Number(v)) || (scatterMark(el) && near(Number(v), 0.75 * t.n("--chart-gap") * scatterK, 0.005)) || (gauge && has([R.tables.look("gaugeRingWidth"), R.tables.look("gaugeTargetBack"), gaugeWidth], Number(v))); break;
               case "opacity": ok = has([t.n("--chart-dim")], Number(v)) || (radar && has([R.tables.look("radarFillShare")], Number(v))) || (isBox && el.localName === "circle" && has([R.tables.look("boxOutsideOpacity")], Number(v))); break;
               case "stop-opacity": ok = has([t.n("--chart-area-top"), t.n("--chart-area-bottom")], Number(v)); break;
-              case "r": ok = has([t.n("--chart-point")], Number(v)) || (radar && has([t.n("--chart-point") - R.tables.look("radarDotLess")], Number(v))) || (sparkline && has([t.n("--chart-point") - 0.5], Number(v))) || (isBox && has([Math.max(0, t.n("--chart-point") - R.tables.look("boxOutsideLess"))], Number(v))) || (sizeEnc !== null && Number(v) > 0 && Number(v) <= ((sizeEnc.range || [6, 40])[1]) / 2 + 1e-6); break;
+              case "r": ok = has([t.n("--chart-point")], Number(v)) || (scatterMark(el) && near(Number(v), Math.round(t.n("--chart-point") * scatterK * 100) / 100, 0.005)) || (radar && has([t.n("--chart-point") - R.tables.look("radarDotLess")], Number(v))) || (sparkline && has([t.n("--chart-point") - 0.5], Number(v))) || (isBox && has([Math.max(0, t.n("--chart-point") - R.tables.look("boxOutsideLess"))], Number(v))) || (sizeEnc !== null && Number(v) > 0 && Number(v) <= ((sizeEnc.range || [6, 40])[1]) / 2 + 1e-6); break;
               case "rx":
               case "ry": {
                 // Heatmap corners use the cell token, capped by half either side.
@@ -1026,6 +1077,13 @@ private object LookReferenceChecks {
           if (!onVertex) bad("radar point is not on its series polygon vertex");
         });
         points.forEach((p) => {
+          // Brief 1079 D15: a minimal radar's dots sit on the polygon's vertices at the plot's edge; each whole dot, ring
+          // included (its reach), stays inside the frame. Every other level and type keeps the plot's edge.
+          if (radar && s.level === "minimal") {
+            const reach = p.r + (p.strokeWidth || 0) / 2;
+            if (p.cx - reach < -TOL || p.cx + reach > f.w + TOL || p.cy - reach < -TOL || p.cy + reach > f.h + TOL) bad("the radar point " + p.series + "/" + p.datum + " leaves the frame with its reach");
+            return;
+          }
           if (p.cx - p.r < plot.x - TOL || p.cx + p.r > plot.x + plot.w + TOL || p.cy - p.r < plot.y - TOL || p.cy + p.r > plot.y + plot.h + TOL) bad("the point " + p.series + "/" + p.datum + " crosses the plot's edge");
         });
         // Box points remain within their box column; the plot check above remains shared and unchanged.
@@ -1092,13 +1150,21 @@ private object LookReferenceChecks {
           const edges = R.scales.nice(Math.min(...rows.map(r => Number(r.v))), Math.max(...rows.map(r => Number(r.v))), s.document.config.mark.bins || Math.min(50, Math.max(5, k))).ticks;
           const shown = rows.filter(r => !enc.color || !s.hidden.includes(R.data.keyOf(r.c)));
           const ticks = prims.filter(p => p.k === "text" && p.role === "tick" && p.anchor === "end" && parseShort(p.text));
-          const scale = Math.abs((ticks[1].y - ticks[0].y) / (parseShort(ticks[1].text).v - parseShort(ticks[0].text).v)) * (enc.y.aggregate === "share" ? 100 : 1);
+          // Brief 1079 D15: a minimal histogram draws no value ticks; its scale is then the tallest bin's, from the rows
+          // counted here and that bin's painted extent, and every other bin is held to it. Absent ticks are never read.
+          let scale = ticks.length >= 2 ? Math.abs((ticks[1].y - ticks[0].y) / (parseShort(ticks[1].text).v - parseShort(ticks[0].text).v)) * (enc.y.aggregate === "share" ? 100 : 1) : null;
           const bins = new Map();
           marks.filter(p => p.k === "rect" || p.k === "path").forEach(p => {
             if (!bins.has(p.datum)) bins.set(p.datum, []);
             bins.get(p.datum).push({ p: p, b: boxOf(p) }); counts.histogramSegments++;
           });
           const groups = [...bins.entries()].sort((a, b) => a[0] - b[0]);
+          const inBin = (bin, series) => shown.filter(r => (series === null || !enc.color || R.data.keyOf(r.c) === series) && Number(r.v) >= edges[bin] && (Number(r.v) < edges[bin + 1] || bin === edges.length - 2 && Number(r.v) === edges[bin + 1])).length;
+          if (scale === null && groups.length > 0) {
+            const tallest = groups.reduce((a, g) => (inBin(g[0], null) > inBin(a[0], null) ? g : a));
+            const extent = Math.max(...tallest[1].map(x => x.b.y + x.b.h)) - Math.min(...tallest[1].map(x => x.b.y));
+            scale = extent * (enc.y.aggregate === "share" ? shown.length : 1) / inBin(tallest[0], null);
+          }
           groups.forEach(([bin, parts], groupIndex) => {
             parts.sort((a, b) => s.index.series.findIndex(x => x.id === a.p.series) - s.index.series.findIndex(x => x.id === b.p.series));
             parts.forEach((part, i) => {
@@ -1364,4 +1430,82 @@ private object LookReferenceChecks {
 
     /** The texts of a tile's open card, in their order. */
     val CARD_TEXTS_JS = fn("figure", CARD_TEXTS_BODY, helpers = false)
+}
+
+/**
+ * The key walks of [LookReferencePageBrowserTest] (brief 1079 D15): for each wire, the keys pressed on its 80 × 24
+ * tile and, after each, the keyboard's target and the card's row. Measured on these exact documents with the
+ * interaction layer's keyTarget and scene in Node (the lane's evidence `walks.mjs`), so an example for the fixed tiles,
+ * never a runtime oracle. A step is `key|target id|target datum|row name|row value`; R, D and U are Right, Down, Up.
+ */
+private object LookReferenceWalks {
+    /** The original three keep lane 991's visible-series check as well. */
+    val SERIES_WALKS = setOf("bar", "line", "area")
+
+    private val KEYS = mapOf("R" to "ArrowRight", "D" to "ArrowDown", "U" to "ArrowUp")
+
+    private val SPARK = listOf(12, 18, 15, 22, 30, 28, 35, 31, 26, 24, 29, 40).withIndex().joinToString(";") { (i, v) -> "R|measure|$i|v|$v" }
+
+    private val WRITTEN =
+        mapOf(
+            "bar" to "R|string:Online|0|Online|42;D|string:Retail|0|Retail|30;D|string:Partner|0|Partner|18",
+            "line" to "R|string:Enterprise|0|Enterprise|40;D|string:Team|0|Team|30;D|string:Starter|0|Starter|12",
+            "area" to "R|string:Enterprise|0|Enterprise|40;D|string:Team|0|Team|30;D|string:Starter|0|Starter|12",
+            "scatter" to "R|measure|0|Revenue|3.1;D|measure|1|Revenue|4;D|measure|2|Revenue|4.4",
+            "pie" to "R|string:S1|string:S1|S1|30 (30%);R|string:S2|string:S2|S2|20 (20%);D|string:S2|string:S2|S2|20 (20%)",
+            "combo" to "R|layer:0|0|Revenue|100;D|layer:1|0|Rate|10%;D|layer:1|0|Rate|10%",
+            "heatmap" to "R|null|0|v|0;R|null|1|v|1;D|null|5|v|5",
+            "histogram" to "R|measure|0|Count|6;R|measure|1|Count|16;D|measure|1|Count|16",
+            "box" to "R|measure|0|Middle|50;R|measure|1|Middle|48.5;R|measure|2|Middle|38",
+            "waterfall" to "R|null|0|Opening|100 USD;R|null|1|Increase|40 USD;R|null|2|Decrease|−15 USD",
+            "funnel" to "R|measure|0|Sum of v|12,400;D|measure|1|Sum of v|5,300;D|measure|2|Sum of v|3,100",
+            "gauge" to "R|measure|0|Now|62",
+            "sparkline" to SPARK,
+            "radar" to
+                "R|string:This quarter|string:Speed|This quarter|82;D|string:Last quarter|string:Speed|Last quarter|70;" +
+                "U|string:This quarter|string:Speed|This quarter|82;R|string:This quarter|string:Cost|This quarter|64",
+            "treemap" to "R|string:North|0|North|50 GB;R|string:South|1|South|30 GB;D|string:South|1|South|30 GB",
+        )
+
+    /** One key and what follows it: the target by its series id and datum, the card's row by its full name and value. */
+    data class Step(
+        val key: String,
+        val id: String,
+        val datum: String,
+        val name: String,
+        val value: String,
+    ) {
+        /**
+         * The target is this step's; the card is one row: the value as written (sign, unit and percent kept), after
+         * the name as the fitting rule leaves it in the browser's font: whole, a head of it with "…", or left out.
+         */
+        fun check(
+            where: String,
+            i: Int,
+            target: Map<*, *>?,
+            texts: List<String>,
+        ): List<String> {
+            val problems = mutableListOf<String>()
+            val step = "$where: key step ${i + 1} ($key)"
+            val got = target?.let { "${said(it["id"])}/${said(it["datum"])}" }
+            if (got != "$id/$datum") problems += "$step: the target is $got, not $id/$datum"
+            if (texts.isEmpty() || texts.size > 2) return problems + "$step: the card is not one row: $texts"
+            if (texts.last() != value) problems += "$step: the card's value is '${texts.last()}', not '$value' ($texts)"
+            if (texts.size == 2 && !fitted(texts.first())) problems += "$step: '${texts.first()}' is no fitted form of the name '$name'"
+            return problems
+        }
+
+        private fun fitted(shown: String): Boolean = shown == name || (shown.endsWith("…") && name.startsWith(shown.dropLast(1)))
+
+        /** A target's id or datum as the plans write it: a whole number without a fraction, null as "null". */
+        private fun said(v: Any?): String = if (v is Number && v.toDouble() == Math.floor(v.toDouble())) v.toLong().toString() else v.toString()
+    }
+
+    val PLANS: Map<String, List<Step>> =
+        WRITTEN.mapValues { (_, plan) ->
+            plan.split(";").map { s ->
+                val (key, id, datum, name, value) = s.split("|")
+                Step(KEYS.getValue(key), id, datum, name, value)
+            }
+        }
 }

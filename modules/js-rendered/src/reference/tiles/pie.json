@@ -553,5 +553,602 @@
    "dots": 0,
    "slices": 0
   }
+ },
+ {
+  "id": "full-edge",
+  "title": "Eight parts, a ring, at 360 \u00d7 240: the lower edge of full",
+  "document": {
+   "display_name": "eight-slices",
+   "renderer": {
+    "kind": "chart",
+    "version": "1"
+   },
+   "inputs": {
+    "result": {
+     "columns": [
+      {
+       "name": "s",
+       "type": "STRING",
+       "nullable": false
+      },
+      {
+       "name": "v",
+       "type": "INTEGER",
+       "nullable": true
+      }
+     ]
+    }
+   },
+   "config": {
+    "mark": {
+     "type": "pie"
+    },
+    "encoding": {
+     "theta": {
+      "field": "v",
+      "type": "quantitative",
+      "aggregate": "sum"
+     },
+     "color": {
+      "field": "s",
+      "type": "nominal",
+      "sort": null
+     }
+    }
+   }
+  },
+  "columns": {
+   "s": [
+    "S1",
+    "S2",
+    "S3",
+    "S4",
+    "S5",
+    "S6",
+    "S7",
+    "S8"
+   ],
+   "v": [
+    30,
+    20,
+    15,
+    10,
+    9,
+    8,
+    5,
+    3
+   ]
+  },
+  "types": {
+   "s": "STRING",
+   "v": "INTEGER"
+  },
+  "frame": {
+   "w": 360,
+   "h": 240
+  },
+  "hidden": [],
+  "expect": {
+   "state": "rendered",
+   "level": "full",
+   "legend": "top",
+   "struck": [],
+   "dots": 0,
+   "slices": 8
+  }
+ },
+ {
+  "id": "full-below",
+  "title": "Eight parts, a ring, at 359 \u00d7 240: one pixel below full",
+  "document": {
+   "display_name": "eight-slices",
+   "renderer": {
+    "kind": "chart",
+    "version": "1"
+   },
+   "inputs": {
+    "result": {
+     "columns": [
+      {
+       "name": "s",
+       "type": "STRING",
+       "nullable": false
+      },
+      {
+       "name": "v",
+       "type": "INTEGER",
+       "nullable": true
+      }
+     ]
+    }
+   },
+   "config": {
+    "mark": {
+     "type": "pie"
+    },
+    "encoding": {
+     "theta": {
+      "field": "v",
+      "type": "quantitative",
+      "aggregate": "sum"
+     },
+     "color": {
+      "field": "s",
+      "type": "nominal",
+      "sort": null
+     }
+    }
+   }
+  },
+  "columns": {
+   "s": [
+    "S1",
+    "S2",
+    "S3",
+    "S4",
+    "S5",
+    "S6",
+    "S7",
+    "S8"
+   ],
+   "v": [
+    30,
+    20,
+    15,
+    10,
+    9,
+    8,
+    5,
+    3
+   ]
+  },
+  "types": {
+   "s": "STRING",
+   "v": "INTEGER"
+  },
+  "frame": {
+   "w": 359,
+   "h": 240
+  },
+  "hidden": [],
+  "expect": {
+   "state": "rendered",
+   "level": "compact",
+   "legend": "bottom",
+   "struck": [],
+   "dots": 0,
+   "slices": 8
+  }
+ },
+ {
+  "id": "compact-edge",
+  "title": "Eight parts, a ring, at 200 \u00d7 140: the lower edge of compact",
+  "document": {
+   "display_name": "eight-slices",
+   "renderer": {
+    "kind": "chart",
+    "version": "1"
+   },
+   "inputs": {
+    "result": {
+     "columns": [
+      {
+       "name": "s",
+       "type": "STRING",
+       "nullable": false
+      },
+      {
+       "name": "v",
+       "type": "INTEGER",
+       "nullable": true
+      }
+     ]
+    }
+   },
+   "config": {
+    "mark": {
+     "type": "pie"
+    },
+    "encoding": {
+     "theta": {
+      "field": "v",
+      "type": "quantitative",
+      "aggregate": "sum"
+     },
+     "color": {
+      "field": "s",
+      "type": "nominal",
+      "sort": null
+     }
+    }
+   }
+  },
+  "columns": {
+   "s": [
+    "S1",
+    "S2",
+    "S3",
+    "S4",
+    "S5",
+    "S6",
+    "S7",
+    "S8"
+   ],
+   "v": [
+    30,
+    20,
+    15,
+    10,
+    9,
+    8,
+    5,
+    3
+   ]
+  },
+  "types": {
+   "s": "STRING",
+   "v": "INTEGER"
+  },
+  "frame": {
+   "w": 200,
+   "h": 140
+  },
+  "hidden": [],
+  "expect": {
+   "state": "rendered",
+   "level": "compact",
+   "legend": "bottom",
+   "struck": [],
+   "dots": 0,
+   "slices": 8
+  }
+ },
+ {
+  "id": "compact-below",
+  "title": "Eight parts, a ring, at 199 \u00d7 140: one pixel below compact",
+  "document": {
+   "display_name": "eight-slices",
+   "renderer": {
+    "kind": "chart",
+    "version": "1"
+   },
+   "inputs": {
+    "result": {
+     "columns": [
+      {
+       "name": "s",
+       "type": "STRING",
+       "nullable": false
+      },
+      {
+       "name": "v",
+       "type": "INTEGER",
+       "nullable": true
+      }
+     ]
+    }
+   },
+   "config": {
+    "mark": {
+     "type": "pie"
+    },
+    "encoding": {
+     "theta": {
+      "field": "v",
+      "type": "quantitative",
+      "aggregate": "sum"
+     },
+     "color": {
+      "field": "s",
+      "type": "nominal",
+      "sort": null
+     }
+    }
+   }
+  },
+  "columns": {
+   "s": [
+    "S1",
+    "S2",
+    "S3",
+    "S4",
+    "S5",
+    "S6",
+    "S7",
+    "S8"
+   ],
+   "v": [
+    30,
+    20,
+    15,
+    10,
+    9,
+    8,
+    5,
+    3
+   ]
+  },
+  "types": {
+   "s": "STRING",
+   "v": "INTEGER"
+  },
+  "frame": {
+   "w": 199,
+   "h": 140
+  },
+  "hidden": [],
+  "expect": {
+   "state": "rendered",
+   "level": "minimal",
+   "legend": "none",
+   "struck": [],
+   "dots": 0,
+   "slices": 8
+  }
+ },
+ {
+  "id": "minimal-edge",
+  "title": "Eight parts, a ring, at 80 \u00d7 24: the lower edge of minimal",
+  "document": {
+   "display_name": "eight-slices",
+   "renderer": {
+    "kind": "chart",
+    "version": "1"
+   },
+   "inputs": {
+    "result": {
+     "columns": [
+      {
+       "name": "s",
+       "type": "STRING",
+       "nullable": false
+      },
+      {
+       "name": "v",
+       "type": "INTEGER",
+       "nullable": true
+      }
+     ]
+    }
+   },
+   "config": {
+    "mark": {
+     "type": "pie"
+    },
+    "encoding": {
+     "theta": {
+      "field": "v",
+      "type": "quantitative",
+      "aggregate": "sum"
+     },
+     "color": {
+      "field": "s",
+      "type": "nominal",
+      "sort": null
+     }
+    }
+   }
+  },
+  "columns": {
+   "s": [
+    "S1",
+    "S2",
+    "S3",
+    "S4",
+    "S5",
+    "S6",
+    "S7",
+    "S8"
+   ],
+   "v": [
+    30,
+    20,
+    15,
+    10,
+    9,
+    8,
+    5,
+    3
+   ]
+  },
+  "types": {
+   "s": "STRING",
+   "v": "INTEGER"
+  },
+  "frame": {
+   "w": 80,
+   "h": 24
+  },
+  "hidden": [],
+  "expect": {
+   "state": "rendered",
+   "level": "minimal",
+   "legend": "none",
+   "struck": [],
+   "dots": 0,
+   "slices": 8
+  }
+ },
+ {
+  "id": "minimal-below",
+  "title": "Eight parts, a ring, at 79 \u00d7 24: one pixel below minimal: too small",
+  "document": {
+   "display_name": "eight-slices",
+   "renderer": {
+    "kind": "chart",
+    "version": "1"
+   },
+   "inputs": {
+    "result": {
+     "columns": [
+      {
+       "name": "s",
+       "type": "STRING",
+       "nullable": false
+      },
+      {
+       "name": "v",
+       "type": "INTEGER",
+       "nullable": true
+      }
+     ]
+    }
+   },
+   "config": {
+    "mark": {
+     "type": "pie"
+    },
+    "encoding": {
+     "theta": {
+      "field": "v",
+      "type": "quantitative",
+      "aggregate": "sum"
+     },
+     "color": {
+      "field": "s",
+      "type": "nominal",
+      "sort": null
+     }
+    }
+   }
+  },
+  "columns": {
+   "s": [
+    "S1",
+    "S2",
+    "S3",
+    "S4",
+    "S5",
+    "S6",
+    "S7",
+    "S8"
+   ],
+   "v": [
+    30,
+    20,
+    15,
+    10,
+    9,
+    8,
+    5,
+    3
+   ]
+  },
+  "types": {
+   "s": "STRING",
+   "v": "INTEGER"
+  },
+  "frame": {
+   "w": 79,
+   "h": 24
+  },
+  "hidden": [],
+  "expect": {
+   "state": "too-small"
+  }
+ },
+ {
+  "id": "fluid",
+  "title": "Eight parts, a ring: the phone's tile, the card's width",
+  "document": {
+   "display_name": "eight-slices",
+   "renderer": {
+    "kind": "chart",
+    "version": "1"
+   },
+   "inputs": {
+    "result": {
+     "columns": [
+      {
+       "name": "s",
+       "type": "STRING",
+       "nullable": false
+      },
+      {
+       "name": "v",
+       "type": "INTEGER",
+       "nullable": true
+      }
+     ]
+    }
+   },
+   "config": {
+    "mark": {
+     "type": "pie"
+    },
+    "encoding": {
+     "theta": {
+      "field": "v",
+      "type": "quantitative",
+      "aggregate": "sum"
+     },
+     "color": {
+      "field": "s",
+      "type": "nominal",
+      "sort": null
+     }
+    }
+   }
+  },
+  "columns": {
+   "s": [
+    "S1",
+    "S2",
+    "S3",
+    "S4",
+    "S5",
+    "S6",
+    "S7",
+    "S8"
+   ],
+   "v": [
+    30,
+    20,
+    15,
+    10,
+    9,
+    8,
+    5,
+    3
+   ]
+  },
+  "types": {
+   "s": "STRING",
+   "v": "INTEGER"
+  },
+  "frame": {
+   "fluid": true,
+   "h": 240
+  },
+  "hidden": [],
+  "expect": {
+   "full": {
+    "state": "rendered",
+    "level": "full",
+    "legend": "top",
+    "struck": [],
+    "dots": 0,
+    "slices": 8
+   },
+   "compact": {
+    "state": "rendered",
+    "level": "compact",
+    "legend": "bottom",
+    "struck": [],
+    "dots": 0,
+    "slices": 8
+   },
+   "minimal": {
+    "state": "rendered",
+    "level": "minimal",
+    "legend": "none",
+    "struck": [],
+    "dots": 0,
+    "slices": 8
+   },
+   "too-small": {
+    "state": "too-small"
+   }
+  }
  }
 ]
