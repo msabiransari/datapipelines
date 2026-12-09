@@ -727,6 +727,9 @@ private class TlsFixtureCluster : AutoCloseable {
                 } else {
                     envoyEventCount() - afterWarmupEnvoy
                 }
+            if (proxyAddress != null && readEnvoyDelta == 0) {
+                logEnvoyDebug(mode, proxyAddress, beforeEnvoy, afterWarmupEnvoy, beforeRelay, afterWarmupRelay)
+            }
             return parseClientResult(
                 resultJson = json.readTree(resultFile.readText()),
                 warmupStoreDelta = afterWarmupRelay.storeConnections - beforeRelay.storeConnections,
@@ -742,6 +745,25 @@ private class TlsFixtureCluster : AutoCloseable {
         } finally {
             runCatching { client.stop() }
         }
+    }
+
+    private fun logEnvoyDebug(
+        mode: String,
+        proxyAddress: String,
+        beforeEnvoy: Int,
+        afterWarmupEnvoy: Int,
+        beforeRelay: RelayStats,
+        afterWarmupRelay: RelayStats,
+    ) {
+        val afterReadRelay = relayStats()
+        println(
+            "TLS_ENVOY_DEBUG mode=$mode proxy=$proxyAddress beforeEnvoy=$beforeEnvoy " +
+                "afterWarmupEnvoy=$afterWarmupEnvoy nowEnvoy=${envoyEventCount()} " +
+                "storeBefore=${beforeRelay.storeConnections} storeWarmup=${afterWarmupRelay.storeConnections} " +
+                "storeAfter=${afterReadRelay.storeConnections}\n" +
+                "ENVOY_STDOUT:\n${envoy.getLogs(OutputFrame.OutputType.STDOUT)}\n" +
+                "ENVOY_STDERR_TAIL:\n${envoy.getLogs(OutputFrame.OutputType.STDERR).takeLast(1500)}",
+        )
     }
 
     private fun buildClientContainer(
@@ -1273,7 +1295,8 @@ private object TlsCertGenerator {
         dir: Path,
         vararg args: String,
     ) {
-        val proc = ProcessBuilder(*args).directory(dir.toFile()).redirectErrorStream(true).start()
+        val cmd = listOf("sh", "-c", "exec \"\$@\"", "--") + args.toList()
+        val proc = ProcessBuilder(cmd).directory(dir.toFile()).redirectErrorStream(true).start()
         val out = proc.inputStream.bufferedReader().readText()
         val rc = proc.waitFor()
         check(rc == 0) { "Command ${args.joinToString(" ")} failed (exit $rc): $out" }

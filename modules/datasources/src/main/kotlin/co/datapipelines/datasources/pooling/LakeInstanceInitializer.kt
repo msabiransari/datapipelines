@@ -130,13 +130,13 @@ class LakeInstanceInitializer(
             connection.createStatement().use { it.execute(ManagedLakeGeneration.CA_BUNDLE_WARMUP_SQL) }
         } catch (e: SQLException) {
             log.debug(
-                "event=lake.ca_bundle_warmup_completed datasource={} status=expected_failure error={}",
+                "Managed-lake pre-lock CA warm-up completed with expected failure for datasource={} error={}",
                 datasourceName,
                 FailureShape.cause(e),
             )
         } catch (e: RuntimeException) {
             log.debug(
-                "event=lake.ca_bundle_warmup_completed datasource={} status=expected_failure error={}",
+                "Managed-lake pre-lock CA warm-up completed with expected failure for datasource={} error={}",
                 datasourceName,
                 FailureShape.cause(e),
             )
