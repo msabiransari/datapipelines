@@ -465,16 +465,11 @@ class ManagedLakeTlsWarmupTest {
                     LakeViewPlan.View(
                         table =
                             LakeRegisteredTable(
-                                id = UUID.randomUUID(),
-                                namespace = "sales",
+                                namespace = listOf("sales"),
                                 name = "trips",
                                 format = "parquet",
                                 location = "s3://bucket/trips.parquet",
-                                partitionColumns = emptyList(),
-                                isStale = false,
-                                lastError = null,
                             ),
-                        qualifiedName = "sales.trips",
                         sql = VIEW_SQL,
                         emissionError = null,
                     ),
@@ -715,8 +710,12 @@ private class TlsFixtureCluster : AutoCloseable {
             val resultFile = runCoord.resolve("result.json")
             awaitFile(resultFile, Duration.ofSeconds(60), "result.json ($mode)")
             awaitStopped(client, Duration.ofSeconds(15))
+            if (proxyAddress != null) {
+                // Wait past Envoy's 1s file access-log flush interval so all closed tunnels flush before returning.
+                Thread.sleep(ENVOY_FLUSH_WAIT_MS)
+            }
             val readEnvoyDelta =
-                if (proxyAddress != null && mode != "proxied-untrusted") {
+                if (proxyAddress != null) {
                     awaitEnvoyDelta(afterWarmupEnvoy, Duration.ofSeconds(8))
                 } else {
                     envoyEventCount() - afterWarmupEnvoy
@@ -1549,7 +1548,7 @@ internal object ManagedLakeTlsRelayMain {
             }
 
             "down" -> {
-                Unit
+                // Listener intentionally left closed.
             }
 
             else -> {
@@ -1592,7 +1591,7 @@ internal object ManagedLakeTlsRelayMain {
             }
 
             "closed" -> {
-                Unit
+                // Listener intentionally left closed.
             }
 
             else -> {
