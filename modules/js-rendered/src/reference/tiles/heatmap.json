@@ -1101,7 +1101,7 @@
  },
  {
   "id": "refused",
-  "title": "one cell",
+  "title": "1,001 cells, one more than the cap of 1,000: refused",
   "document": {
    "display_name": "single",
    "renderer": {
