@@ -13,11 +13,12 @@ import co.datapipelines.pipeline.release.ReleasedDependency
 import co.datapipelines.typesystem.DatapipelinesException
 import co.datapipelines.visualization.ArtifactRef
 import co.datapipelines.visualization.ArtifactVersion
-import co.datapipelines.visualization.DashboardBody
 import co.datapipelines.visualization.DashboardErrorCodes
 import co.datapipelines.visualization.DashboardReleaseCoordination
 import co.datapipelines.visualization.DashboardReleased
 import co.datapipelines.visualization.DashboardService
+import co.datapipelines.visualization.DashboardBody
+import co.datapipelines.visualization.PreparedDashboardRelease
 import co.datapipelines.web.pipelines.LifecycleVerbs
 import org.springframework.transaction.TransactionStatus
 import java.util.UUID
@@ -44,7 +45,7 @@ class DashboardReleaseParticipant(
         node: ClosureNode,
         expectedHash: String,
         val actor: UUID,
-        val draft: ArtifactVersion<DashboardBody>,
+        val artifact: PreparedDashboardRelease,
     ) : PreparedRelease(node, expectedHash)
 
     override fun rootIdentity(
@@ -74,8 +75,8 @@ class DashboardReleaseParticipant(
         val dashboard = prepared as Prepared
         val workspaceId = dashboard.node.identity.workspaceId
         val flipped =
-            dashboards.commitRelease(workspaceId, dashboard.draft, dashboard.expectedHash, dashboard.actor)
-                ?: throw dashboards.staleRelease(workspaceId, dashboard.draft.record.id)
+            dashboards.commitRelease(workspaceId, dashboard.artifact, dashboard.expectedHash, dashboard.actor)
+                ?: throw dashboards.staleRelease(workspaceId, dashboard.artifact.draft.record.id)
         return ReleaseFlip(dashboard.node, flipped)
     }
 

@@ -11,6 +11,7 @@ import co.datapipelines.pipeline.TemplateReleaser
 import co.datapipelines.pipeline.TemplateVersionStatuses
 import co.datapipelines.pipeline.release.ReleaseMutationGuard
 import co.datapipelines.visualization.DashboardReader
+import co.datapipelines.visualization.DashboardLookupPreparation
 import co.datapipelines.visualization.DashboardRepository
 import co.datapipelines.visualization.DashboardRuntimeConfig
 import co.datapipelines.visualization.DashboardService
@@ -188,6 +189,7 @@ class VisualizationConfiguration {
         // #873 §D.1 — the restore recheck walks the stored body's whole closure (the shared port) and its blocker bound.
         restoreGuard: co.datapipelines.pipeline.release.RestoreDependencyGuard,
         bounds: co.datapipelines.pipeline.release.ReleaseBounds,
+        lookupPreparation: DashboardLookupPreparation,
     ): DashboardService =
         DashboardService(
             repository,
@@ -202,6 +204,7 @@ class VisualizationConfiguration {
                     .coordination { coordinator.getObject() },
             restoreGuard = restoreGuard,
             maxBlockers = bounds.maxBlockers,
+            lookupPreparation = lookupPreparation,
         )
 
     /**

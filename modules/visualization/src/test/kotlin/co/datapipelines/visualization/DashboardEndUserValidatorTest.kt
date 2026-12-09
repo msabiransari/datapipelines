@@ -3,6 +3,7 @@ package co.datapipelines.visualization
 import co.datapipelines.parameters.EndUserReading
 import co.datapipelines.pipeline.EndUserParameter
 import co.datapipelines.pipeline.PipelineVersionStatus
+import co.datapipelines.pipeline.TemplateRef
 import co.datapipelines.pipeline.ValidationFailure
 import co.datapipelines.visualization.DocumentFixtures.obj
 import com.fasterxml.jackson.databind.node.ArrayNode
@@ -41,19 +42,31 @@ class DashboardEndUserValidatorTest {
     }
 
     @Test
-    fun `a required end_user_id the document does not bind is not parameter_unbound`() {
-        failures(declaring = true) {}.reasons() shouldBe emptyList()
+    fun `a version that reads the end user must provide a lookup`() {
+        validate(fakes(declaring = true), body(DocumentFixtures.dashboard()))
+            .shouldBeInstanceOf<ArtifactValidation.Invalid>()
+            .result.failures.reasons() shouldBe listOf(Triple(DashboardErrorCodes.BODY_INVALID, "end_user_lookup", "end_user_lookup_missing"))
     }
 
     @Test
-    fun `a document that would be valid without the binding is valid without it`() {
-        fakes(declaring = true)
-            .dashboardValidator()
-            .validate(
-                ValidatorFakes.WORKSPACE,
-                ValidatorFakes.dashboardDocument(DocumentFixtures.dashboard()),
-                requireReleasedSources = true,
-            ).shouldBeInstanceOf<ArtifactValidation.Valid<DashboardDocument>>()
+    fun `a required end_user_id is supplied at runtime when the reading version has a lookup`() {
+        validate(fakes(declaring = true), body(DocumentFixtures.dashboard()).copy(endUserLookup = LOOKUP))
+            .shouldBeInstanceOf<ArtifactValidation.Valid<DashboardDocument>>()
+    }
+
+    @Test
+    fun `a lookup on a known nonreader is refused as unused`() {
+        validate(fakes(declaring = false), body(DocumentFixtures.dashboard()).copy(endUserLookup = LOOKUP))
+            .shouldBeInstanceOf<ArtifactValidation.Invalid>()
+            .result.failures.reasons() shouldBe listOf(Triple(DashboardErrorCodes.BODY_INVALID, "end_user_lookup", "end_user_lookup_unused"))
+    }
+
+    @Test
+    fun `a lookup on an unresolved source retains only the dependency failure`() {
+        val draft = body(withSecondSource(DocumentFixtures.dashboard())).copy(endUserLookup = LOOKUP)
+        validate(fakes(declaring = false), draft)
+            .shouldBeInstanceOf<ArtifactValidation.Invalid>()
+            .result.failures.reasons() shouldBe listOf(Triple(DashboardErrorCodes.DEPENDENCY_NOT_FOUND, "sources[1].pipeline", null))
     }
 
     @Test
@@ -138,16 +151,21 @@ class DashboardEndUserValidatorTest {
         declaring: Boolean,
         mutate: (ObjectNode) -> Unit,
     ): List<ValidationFailure> =
-        fakes(declaring)
-            .dashboardValidator()
-            .validate(
-                ValidatorFakes.WORKSPACE,
-                ValidatorFakes.dashboardDocument(DocumentFixtures.dashboard().also(mutate)),
-                requireReleasedSources = true,
-            ).let { it as? ArtifactValidation.Invalid }
+        validate(fakes(declaring), body(DocumentFixtures.dashboard().also(mutate)).copy(endUserLookup = LOOKUP.takeIf { declaring }))
+            .let { it as? ArtifactValidation.Invalid }
             ?.result
             ?.failures
             .orEmpty()
+
+    private fun validate(
+        fakes: ValidatorFakes.Fakes,
+        body: DashboardBody,
+    ): ArtifactValidation<DashboardDocument> =
+        fakes.dashboardValidator().validate(
+            ValidatorFakes.WORKSPACE,
+            DashboardDocument("finance/monthly_revenue", body),
+            requireReleasedSources = true,
+        )
 
     private fun List<ValidationFailure>.reasons() = map { Triple(it.code, it.path, it.details["reason"]) }
 
@@ -164,5 +182,6 @@ class DashboardEndUserValidatorTest {
     private companion object {
         const val END_USER = EndUserParameter.NAME
         val SECOND_REF = ArtifactRef("finance/pipelines/people", 2)
+        val LOOKUP = EndUserLookup(TemplateRef("people/search.sql", 2), "school")
     }
 }

@@ -1,11 +1,13 @@
 package co.datapipelines.web.visualizations
 
 import co.datapipelines.pipeline.TemplateRef
+import co.datapipelines.pipeline.PipelineErrorCodes
 import co.datapipelines.templates.ScriptBlocks
 import co.datapipelines.templates.Template
 import co.datapipelines.templates.TemplateJson
 import co.datapipelines.templates.TemplateRepository
 import co.datapipelines.visualization.TemplateBundle
+import co.datapipelines.typesystem.DatapipelinesException
 import co.datapipelines.web.templates.TemplateImportService
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.node.ObjectNode
@@ -61,6 +63,27 @@ internal class TemplateBundleAdapter(
         root.set<JsonNode>("templates", MAPPER.createArrayNode().addAll(templates))
         templateImport.import(MAPPER.writeValueAsString(root), workspaceId, actor)
     }
+
+    override fun importDependenciesFirst(workspaceId: UUID, templates: List<JsonNode>, actor: UUID) {
+        val remaining = templates.groupBy(::pinOf).toMutableMap()
+        val ordered = mutableListOf<JsonNode>()
+        while (remaining.isNotEmpty()) {
+            val ready =
+                remaining.filterValues { entries ->
+                    entries.none { entry -> entry.path("imports").any { import -> pinOf(import) in remaining } }
+                }
+            if (ready.isEmpty()) {
+                throw DatapipelinesException(PipelineErrorCodes.Template.IMPORT_CYCLE, "The incoming template bundle contains an import cycle.")
+            }
+            ready.forEach { (pin, entries) ->
+                ordered.addAll(entries)
+                remaining.remove(pin)
+            }
+        }
+        import(workspaceId, ordered, actor)
+    }
+
+    private fun pinOf(entry: JsonNode): Pair<String, Int> = entry.path("id").asText() to entry.path("version").asInt()
 
     private fun visit(
         workspaceId: UUID,

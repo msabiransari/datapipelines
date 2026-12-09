@@ -97,6 +97,10 @@ class ArtifactTransferService(
         val envelope = MAPPER.createObjectNode()
         envelope.set<JsonNode>("dashboard", payloadOf(version))
         envelope.set<JsonNode>("visualizations", MAPPER.createArrayNode().addAll(bundled))
+        val lookup = version.body.endUserLookup
+        lookup?.let {
+            envelope.set<JsonNode>("templates", MAPPER.createArrayNode().addAll(bundle.export(workspaceId, listOf(it.template))))
+        }
         envelope.set<JsonNode>(
             "manifest",
             manifest("dashboard", version).also { manifest ->
@@ -110,6 +114,9 @@ class ArtifactTransferService(
                     ),
                 )
                 manifest.set<JsonNode>("parameter_set_pin", MAPPER.valueToTree(version.body.parameterSet))
+                lookup?.let {
+                    manifest.set<JsonNode>("end_user_lookup", MAPPER.valueToTree(it))
+                }
             },
         )
         return envelope
@@ -145,23 +152,36 @@ class ArtifactTransferService(
         val root = objectOrRefuse(envelope, DashboardErrorCodes.BODY_INVALID, "")
         val dashboard = dashboardEntry(objectOrRefuse(root.get("dashboard"), DashboardErrorCodes.BODY_INVALID, "dashboard"))
         val bundled = optionalArray(root, "visualizations", DashboardErrorCodes.BODY_INVALID).map(::parseVisualization)
+        val lookupTemplates = optionalArray(root, "templates", DashboardErrorCodes.BODY_INVALID)
+        val incoming = lookupTemplates + bundled.flatMap { it.templates }
+        val lookup = dashboards.prepareImportLookup(workspaceId, dashboard.body, lookupTemplates)
         // The whole act, or nothing (F1): the inner `transactions.execute` of every landing JOINS this
         // transaction (the transfer E2E's case 8 proves the join at the receive; the same mechanism here).
         return checkNotNull(
             transactions.execute {
                 guard.acquire(workspaceId, ReleaseFamily.DASHBOARD)
-                bundled.forEach { parsed ->
-                    // O2: each bundled artifact lands RELEASED — the RELEASE rules judge its pins first.
-                    releaseRules.judgeVisualization(workspaceId, parsed.export.body)
-                    bundle.import(workspaceId, parsed.templates, actor)
-                }
+                landDashboardTemplates(workspaceId, bundled, incoming, lookup != null, actor)
                 val landed = bundled.map { visualizations.import(workspaceId, it.export, actor) }
                 // The dashboard's own pins — the set, and every visualization it pins (the bundle just
                 // landed) — are judged RELEASE before its landing (O2), inside the same transaction.
                 releaseRules.judgeDashboard(workspaceId, dashboard.body)
-                DashboardImport(dashboards.import(workspaceId, dashboard, actor), landed)
+                DashboardImport(dashboards.importPrepared(workspaceId, dashboard, actor, lookup), landed)
             },
         )
+    }
+
+    private fun landDashboardTemplates(
+        workspaceId: UUID,
+        bundled: List<ParsedVisualization>,
+        incoming: List<JsonNode>,
+        hasLookup: Boolean,
+        actor: UUID,
+    ) {
+        if (hasLookup) bundle.importDependenciesFirst(workspaceId, incoming, actor)
+        bundled.forEach { parsed ->
+            releaseRules.judgeVisualization(workspaceId, parsed.export.body)
+            if (!hasLookup) bundle.import(workspaceId, parsed.templates, actor)
+        }
     }
 
     // ---- envelopes ---------------------------------------------------------------------------------------

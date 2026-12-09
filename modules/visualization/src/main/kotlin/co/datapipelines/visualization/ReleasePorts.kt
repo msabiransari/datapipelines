@@ -75,4 +75,7 @@ interface TemplateBundle {
         templates: List<JsonNode>,
         actor: UUID,
     )
+
+    /** A native dashboard bundle can bring both an importer and its library. */
+    fun importDependenciesFirst(workspaceId: UUID, templates: List<JsonNode>, actor: UUID) = import(workspaceId, templates, actor)
 }

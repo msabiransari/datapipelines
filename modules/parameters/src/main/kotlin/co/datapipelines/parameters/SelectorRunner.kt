@@ -194,6 +194,21 @@ class SelectorRunner(
         }
     }
 
+    /** One already rendered lookup. The ordinary selector bind translator and leased statement own execution. */
+    internal fun lookupTask(
+        datasource: Datasource,
+        query: EndUserLookupSql,
+        search: String,
+        maxRows: Int,
+    ): SelectorTask =
+        Execution(
+            sql = query.sql,
+            datasourceName = datasource.name,
+            binds = mapOf(EndUserLookupSql.SEARCH_BIND to search),
+            maxRows = maxRows,
+            resolver = { name -> datasource.takeIf { it.name == name } },
+        )
+
     override fun task(
         request: SelectorRequest,
         resolver: DatasourceResolver,

@@ -8,8 +8,8 @@ import java.util.UUID
 
 /**
  * The dashboard rules (the spec's §3.2) over a document the [DashboardReader] bound — every failure collected,
- * one code per rule. It runs whole at save, again at release and — against the pinned dependencies' CURRENT
- * state — at every runtime configuration read (L2), so it reads every dependency through a port:
+ * one code per rule. It runs at definition validation, save, release and transfer against the pinned dependencies'
+ * current state, so it reads each dependency through a port:
  * [PipelineReleaseFacts], [ParameterSetFacts] and [VisualizationPins].
  *
  * The namespace (D15): occurrence, group, action and action-control names and the pinned set's parameter
@@ -59,6 +59,7 @@ class DashboardValidator(
         val graph = GroupGraph(body)
         namespace(body, names, failures)
         val sources = sources(workspaceId, body, set, failures, requireReleasedSources)
+        lookupPresence(body, sources, set, failures)
         invocations(body, failures)
         occurrences(workspaceId, body, names, sources, failures)
         groups(body, names, failures)
@@ -73,6 +74,38 @@ class DashboardValidator(
     }
 
     // ---- dependencies ------------------------------------------------------------------------------------
+
+    private fun lookupPresence(
+        body: DashboardBody,
+        sources: Map<String, PipelineReleaseFact>,
+        set: ParameterSetFact?,
+        failures: ArtifactFailures,
+    ) {
+        val sourcePins = body.sources.map { source -> sourcePinOf(sources[source.name]) }
+        val setPins = listOfNotNull(body.parameterSet).map { setPinOf(set?.readsEndUser) }
+        val reading = readsEndUser(sourcePins + setPins)
+        when {
+            reading == true && body.endUserLookup == null ->
+                lookupPresenceFailure(END_USER_LOOKUP_MISSING, "A dashboard that reads the end user requires a lookup.", failures)
+
+            reading == false && body.endUserLookup != null ->
+                lookupPresenceFailure(END_USER_LOOKUP_UNUSED, "This dashboard has no pin that reads the end user.", failures)
+
+            reading == null && set != null && set.readsEndUser == null && set.endUserUnsupported.isEmpty() ->
+                failures.add(
+                    DashboardErrorCodes.DEPENDENCY_NOT_FOUND,
+                    "parameter_set",
+                    "The end-user requirements of the pinned parameter set could not be resolved.",
+                    mapOf("kind" to "parameter_set", "reason" to "undecided"),
+                )
+        }
+    }
+
+    private fun lookupPresenceFailure(
+        reason: String,
+        message: String,
+        failures: ArtifactFailures,
+    ) = failures.add(DashboardErrorCodes.BODY_INVALID, "end_user_lookup", message, mapOf("reason" to reason))
 
     private fun parameterSet(
         workspaceId: UUID,
@@ -466,15 +499,12 @@ class DashboardValidator(
         body: DashboardBody,
     ): Boolean? =
         readsEndUser(
-            body.sources.map { source ->
-                pipelines
-                    .releaseOf(workspaceId, source.pipeline)
-                    ?.takeUnless { it.status == PipelineVersionStatus.DISCARDED }
-                    ?.parameters
-                    ?.map { it.name }
-                    ?.toSet()
-            } + body.parameterSet.let { ref -> if (ref == null) emptyList() else listOf(setPin(workspaceId, ref)) },
+            body.sources.map { source -> sourcePinOf(pipelines.releaseOf(workspaceId, source.pipeline)) } +
+                listOfNotNull(body.parameterSet).map { setPin(workspaceId, it) },
         )
+
+    private fun sourcePinOf(fact: PipelineReleaseFact?): Set<String>? =
+        fact?.takeUnless { it.status == PipelineVersionStatus.DISCARDED }?.parameters?.map { it.name }?.toSet()
 
     /** The pinned set as one pin of [readsEndUser] (null when it does not resolve, is DISCARDED or is undecided). */
     private fun setPin(
@@ -554,6 +584,9 @@ class DashboardValidator(
 
         /** #1135 r5 F3 — `details.reason` of a pinned set whose picker an H2 datasource cannot serve. */
         const val END_USER_UNSUPPORTED = "end_user_unsupported"
+
+        const val END_USER_LOOKUP_MISSING = "end_user_lookup_missing"
+        const val END_USER_LOOKUP_UNUSED = "end_user_lookup_unused"
 
         /**
          * #1124 D4(d), record U7 — "does this dashboard version read the end user", ONE pure answer the validate surfaces
