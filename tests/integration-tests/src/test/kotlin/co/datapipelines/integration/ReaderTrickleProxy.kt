@@ -5,6 +5,7 @@ import software.amazon.awssdk.services.s3.S3Client
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
+import java.lang.reflect.InvocationHandler
 import java.lang.reflect.Proxy
 import java.net.InetAddress
 import java.net.ServerSocket
@@ -137,11 +138,65 @@ internal class ReaderTrickleProxy(
     ) {
         val upstream = Socket(host, port)
         sockets += upstream
-        val forwardedHead = forceConnectionClose(request.rawHead)
-        upstream.getOutputStream().write(forwardedHead.toByteArray(StandardCharsets.ISO_8859_1))
-        upstream.getOutputStream().flush()
-        daemon { copy(client.getInputStream(), upstream) }
-        copy(upstream.getInputStream(), client)
+        try {
+            val forwardedHead = forceConnectionClose(request.rawHead)
+            upstream.getOutputStream().write(forwardedHead.toByteArray(StandardCharsets.ISO_8859_1))
+            upstream.getOutputStream().flush()
+            daemon { copy(client.getInputStream(), upstream) }
+            val upstreamIn = upstream.getInputStream()
+            val rawResponseHead = readHeader(upstreamIn)
+            val responseHead = forceConnectionClose(rawResponseHead)
+            client.getOutputStream().write(responseHead.toByteArray(StandardCharsets.ISO_8859_1))
+            client.getOutputStream().flush()
+            val bodyLength = responseBodyLength(request.method, rawResponseHead)
+            if (bodyLength != null) {
+                copyBytes(upstreamIn, client, bodyLength)
+            } else {
+                copy(upstreamIn, client)
+            }
+        } finally {
+            runCatching { upstream.close() }
+            runCatching { client.shutdownOutput() }
+        }
+    }
+
+    private fun responseBodyLength(
+        requestMethod: String,
+        responseHead: String,
+    ): Long? {
+        val lines = responseHead.removeSuffix("\r\n\r\n").split("\r\n")
+        val statusCode =
+            lines
+                .firstOrNull()
+                ?.split(" ")
+                ?.getOrNull(1)
+                ?.toIntOrNull()
+        val hasNoBody = requestMethod.equals("HEAD", ignoreCase = true) || statusCode == HTTP_NO_CONTENT || statusCode == HTTP_NOT_MODIFIED
+        val contentLength =
+            lines
+                .drop(1)
+                .firstOrNull { it.startsWith("content-length:", ignoreCase = true) }
+                ?.substringAfter(':')
+                ?.trim()
+                ?.toLongOrNull()
+        return if (hasNoBody) 0L else contentLength
+    }
+
+    private fun copyBytes(
+        input: InputStream,
+        target: Socket,
+        maxBytes: Long,
+    ) {
+        val output = target.getOutputStream()
+        val buffer = ByteArray(CHUNK)
+        var remaining = maxBytes
+        while (remaining > 0L) {
+            val read = input.read(buffer, 0, minOf(buffer.size.toLong(), remaining).toInt())
+            if (read < 0) break
+            output.write(buffer, 0, read)
+            remaining -= read
+        }
+        output.flush()
     }
 
     private fun forceConnectionClose(rawHead: String): String {
@@ -239,6 +294,8 @@ internal class ReaderTrickleProxy(
         private const val CHUNK = 4096
         private const val SECOND_MILLIS = 1000L
         private const val HEADER_LIMIT = 65_536
+        private const val HTTP_NO_CONTENT = 204
+        private const val HTTP_NOT_MODIFIED = 304
         internal const val MIN_TRICKLE_RANGE_BYTES = 65_536L
         internal const val FULL_RESPONSE_BYTES = 10_000_000L
         private val CLOSED_RANGE_REGEX = Regex("^bytes=(\\d+)-(\\d+)$", RegexOption.IGNORE_CASE)
@@ -320,8 +377,8 @@ internal object TrickleTripsSnapshot {
             var currentMeta: Any = initialMeta
             val ops =
                 createTableOperations(io, tableLocation, { currentMeta }) { next ->
-                    currentMeta = next
                     overwriteMetadata(io, metadataUri, next)
+                    currentMeta = readMetadata(io, metadataUri)
                     written += metadataUri
                 }
             val table =
@@ -329,20 +386,12 @@ internal object TrickleTripsSnapshot {
                     .getConstructor(cls("org.apache.iceberg.TableOperations"), String::class.java)
                     .newInstance(ops, "sales.trips")
             val dataFile = buildDataFile(spec, dataUri, parquetBytes)
-            val append = table.javaClass.getMethod("newAppend").invoke(table)
-            append.javaClass.getMethod("appendFile", cls("org.apache.iceberg.DataFile")).invoke(append, dataFile)
-            append.javaClass.getMethod("commit").invoke(append)
-
-            val snapshot = currentMeta.javaClass.getMethod("currentSnapshot").invoke(currentMeta)
-            val manifestListUri = snapshot.javaClass.getMethod("manifestListLocation").invoke(snapshot) as String
-            written += manifestListUri
-            val manifests =
-                snapshot.javaClass
-                    .getMethod("allManifests", cls("org.apache.iceberg.io.FileIO"))
-                    .invoke(snapshot, io) as List<*>
-            manifests.forEach { mf ->
-                written += mf!!.javaClass.getMethod("path").invoke(mf) as String
-            }
+            val append = cls("org.apache.iceberg.Table").getMethod("newAppend").invoke(table)
+            cls("org.apache.iceberg.AppendFiles")
+                .getMethod("appendFile", cls("org.apache.iceberg.DataFile"))
+                .invoke(append, dataFile)
+            cls("org.apache.iceberg.PendingUpdate").getMethod("commit").invoke(append)
+            written += collectSnapshotUris(table, io)
             written.distinct().forEach { uri ->
                 val bytes = readInMemoryBytes(io, uri)
                 val key = uri.removePrefix("s3://$bucket/")
@@ -350,10 +399,26 @@ internal object TrickleTripsSnapshot {
             }
             return metadataUri
         } finally {
+            val deleteFile = cls("org.apache.iceberg.io.FileIO").getMethod("deleteFile", String::class.java)
             written.distinct().forEach { uri ->
-                runCatching { io.javaClass.getMethod("deleteFile", String::class.java).invoke(io, uri) }
+                runCatching { deleteFile.invoke(io, uri) }
             }
         }
+    }
+
+    private fun collectSnapshotUris(
+        table: Any,
+        io: Any,
+    ): List<String> {
+        val snapshot = cls("org.apache.iceberg.Table").getMethod("currentSnapshot").invoke(table)
+        val snapshotCls = cls("org.apache.iceberg.Snapshot")
+        val manifestListUri = snapshotCls.getMethod("manifestListLocation").invoke(snapshot) as String
+        val manifests =
+            snapshotCls
+                .getMethod("allManifests", cls("org.apache.iceberg.io.FileIO"))
+                .invoke(snapshot, io) as List<*>
+        val pathMethod = cls("org.apache.iceberg.ManifestFile").getMethod("path")
+        return listOf(manifestListUri) + manifests.map { mf -> pathMethod.invoke(mf!!) as String }
     }
 
     private fun tripsSchema(): Any {
@@ -379,11 +444,12 @@ internal object TrickleTripsSnapshot {
             cls("org.apache.iceberg.DataFiles")
                 .getMethod("builder", cls("org.apache.iceberg.PartitionSpec"))
                 .invoke(null, spec)
-        builder.javaClass.getMethod("withPath", String::class.java).invoke(builder, dataUri)
-        builder.javaClass.getMethod("withFileSizeInBytes", Long::class.javaPrimitiveType).invoke(builder, parquetBytes)
-        builder.javaClass.getMethod("withRecordCount", Long::class.javaPrimitiveType).invoke(builder, ROWS)
-        builder.javaClass.getMethod("withFormat", String::class.java).invoke(builder, "PARQUET")
-        return builder.javaClass.getMethod("build").invoke(builder)
+        val builderCls = cls("org.apache.iceberg.DataFiles\$Builder")
+        builderCls.getMethod("withPath", String::class.java).invoke(builder, dataUri)
+        builderCls.getMethod("withFileSizeInBytes", Long::class.javaPrimitiveType).invoke(builder, parquetBytes)
+        builderCls.getMethod("withRecordCount", Long::class.javaPrimitiveType).invoke(builder, ROWS)
+        builderCls.getMethod("withFormat", String::class.java).invoke(builder, "PARQUET")
+        return builderCls.getMethod("build").invoke(builder)
     }
 
     private fun createTableOperations(
@@ -397,7 +463,7 @@ internal object TrickleTripsSnapshot {
             cls("org.apache.iceberg.LocationProviders")
                 .getMethod("locationsFor", String::class.java, Map::class.java)
                 .invoke(null, tableLocation, emptyMap<String, String>())
-        return Proxy.newProxyInstance(opsType.classLoader, arrayOf(opsType)) { _, method, args ->
+        return Proxy.newProxyInstance(opsType.classLoader, arrayOf(opsType)) { proxy, method, args ->
             when (method.name) {
                 "current", "refresh" -> {
                     getCurrent()
@@ -420,12 +486,24 @@ internal object TrickleTripsSnapshot {
                     null
                 }
 
-                "newSnapshotId" -> {
-                    1_000_001L
+                "toString" -> {
+                    "TrickleTableOperations($tableLocation)"
+                }
+
+                "hashCode" -> {
+                    System.identityHashCode(proxy)
+                }
+
+                "equals" -> {
+                    proxy === args?.firstOrNull()
                 }
 
                 else -> {
-                    null
+                    if (method.isDefault) {
+                        InvocationHandler.invokeDefault(proxy, method, *(args ?: emptyArray()))
+                    } else {
+                        error("Unexpected TableOperations call: ${method.name}")
+                    }
                 }
             }
         }
@@ -436,18 +514,26 @@ internal object TrickleTripsSnapshot {
         metadataUri: String,
         metadata: Any,
     ) {
-        val outputFile = io.javaClass.getMethod("newOutputFile", String::class.java).invoke(io, metadataUri)
+        val outputFile = cls("org.apache.iceberg.io.FileIO").getMethod("newOutputFile", String::class.java).invoke(io, metadataUri)
         cls("org.apache.iceberg.TableMetadataParser")
             .getMethod("overwrite", cls("org.apache.iceberg.TableMetadata"), cls("org.apache.iceberg.io.OutputFile"))
             .invoke(null, metadata, outputFile)
     }
 
+    private fun readMetadata(
+        io: Any,
+        metadataUri: String,
+    ): Any =
+        cls("org.apache.iceberg.TableMetadataParser")
+            .getMethod("read", cls("org.apache.iceberg.io.FileIO"), String::class.java)
+            .invoke(null, io, metadataUri)
+
     private fun readInMemoryBytes(
         io: Any,
         uri: String,
     ): ByteArray {
-        val inputFile = io.javaClass.getMethod("newInputFile", String::class.java).invoke(io, uri)
-        val stream = inputFile.javaClass.getMethod("newStream").invoke(inputFile) as InputStream
+        val inputFile = cls("org.apache.iceberg.io.FileIO").getMethod("newInputFile", String::class.java).invoke(io, uri)
+        val stream = cls("org.apache.iceberg.io.InputFile").getMethod("newStream").invoke(inputFile) as InputStream
         return stream.use { it.readAllBytes() }
     }
 

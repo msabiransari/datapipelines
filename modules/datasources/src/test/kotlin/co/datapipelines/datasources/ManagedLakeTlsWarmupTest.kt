@@ -436,7 +436,10 @@ class ManagedLakeTlsWarmupTest {
             closed.get() shouldBe true
             duplicateInvoked.get() shouldBe false
         }
-        // Also verify ConnectionPoolManager.buildHikariPool rejects pool creation on real DuckDB when lockdown fails.
+        // The LakeInstanceOwner.open spy checks above inject failures at `SET http_proxy = ''`, `SET http_proxy = '...'`
+        // restore, and each of the 3 LOCKDOWN_STATEMENTS. Here, exercise ConnectionPoolManager.buildHikariPool on real
+        // in-memory DuckDB to prove an openLakeInstance initializer failure aborts pool construction before returning a
+        // HikariDataSource.
         if (label == "lockdown_0") {
             val ds =
                 Datasource(
@@ -1175,8 +1178,19 @@ private object TlsCertGenerator {
         generateSignedServer(dir, "ca-b", "server-b", relayAlias)
         runCmd(
             dir,
-            "openssl", "pkcs12", "-export", "-in", "server-b.crt", "-inkey", "server-b.key",
-            "-certfile", "ca-b.crt", "-out", "server-b.p12", "-passout", "pass:$caBStorePass",
+            "openssl",
+            "pkcs12",
+            "-export",
+            "-in",
+            "server-b.crt",
+            "-inkey",
+            "server-b.key",
+            "-certfile",
+            "ca-b.crt",
+            "-out",
+            "server-b.p12",
+            "-passout",
+            "pass:$caBStorePass",
         )
     }
 
@@ -1187,11 +1201,24 @@ private object TlsCertGenerator {
     ) {
         runCmd(
             dir,
-            "openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
-            "-keyout", "$prefix.key", "-out", "$prefix.crt", "-days", "1",
-            "-subj", "/CN=$commonName",
-            "-addext", "basicConstraints=critical,CA:TRUE",
-            "-addext", "keyUsage=critical,keyCertSign,cRLSign",
+            "openssl",
+            "req",
+            "-x509",
+            "-newkey",
+            "rsa:2048",
+            "-nodes",
+            "-keyout",
+            "$prefix.key",
+            "-out",
+            "$prefix.crt",
+            "-days",
+            "1",
+            "-subj",
+            "/CN=$commonName",
+            "-addext",
+            "basicConstraints=critical,CA:TRUE",
+            "-addext",
+            "keyUsage=critical,keyCertSign,cRLSign",
         )
     }
 
@@ -1203,14 +1230,36 @@ private object TlsCertGenerator {
     ) {
         runCmd(
             dir,
-            "openssl", "req", "-newkey", "rsa:2048", "-nodes",
-            "-keyout", "$serverPrefix.key", "-out", "$serverPrefix.csr", "-subj", "/CN=$commonName",
+            "openssl",
+            "req",
+            "-newkey",
+            "rsa:2048",
+            "-nodes",
+            "-keyout",
+            "$serverPrefix.key",
+            "-out",
+            "$serverPrefix.csr",
+            "-subj",
+            "/CN=$commonName",
         )
         runCmd(
             dir,
-            "openssl", "x509", "-req", "-in", "$serverPrefix.csr",
-            "-CA", "$caPrefix.crt", "-CAkey", "$caPrefix.key", "-CAcreateserial",
-            "-out", "$serverPrefix.crt", "-days", "1", "-extfile", "san.cnf",
+            "openssl",
+            "x509",
+            "-req",
+            "-in",
+            "$serverPrefix.csr",
+            "-CA",
+            "$caPrefix.crt",
+            "-CAkey",
+            "$caPrefix.key",
+            "-CAcreateserial",
+            "-out",
+            "$serverPrefix.crt",
+            "-days",
+            "1",
+            "-extfile",
+            "san.cnf",
         )
     }
 

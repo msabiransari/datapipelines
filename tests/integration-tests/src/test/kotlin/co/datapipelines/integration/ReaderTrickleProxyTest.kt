@@ -1,16 +1,26 @@
 package co.datapipelines.integration
 
+import io.kotest.matchers.collections.shouldHaveSize
+import io.kotest.matchers.ints.shouldBeGreaterThanOrEqual
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldStartWith
 import org.junit.jupiter.api.Test
+import software.amazon.awssdk.core.sync.RequestBody
+import software.amazon.awssdk.services.s3.S3Client
+import software.amazon.awssdk.services.s3.model.PutObjectRequest
+import software.amazon.awssdk.services.s3.model.PutObjectResponse
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
+import java.lang.reflect.InvocationHandler
+import java.lang.reflect.Proxy
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.URI
 import java.nio.charset.StandardCharsets
+import java.nio.file.Files
+import java.nio.file.Path
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
 import java.util.concurrent.TimeUnit
@@ -36,12 +46,23 @@ class ReaderTrickleProxyTest {
 
     @Test
     fun `pass-through Connection close prevents a second parquet GET on the same socket from bypassing trickle`() {
-        withKeepAliveUpstream { proxy, requestsServedByUpstream, served ->
+        val avroReq = "GET /manifest.avro HTTP/1.1\r\nHost: localhost\r\nConnection: keep-alive\r\n\r\n"
+        withKeepAliveUpstream(ignoreRequestClose = false) { proxy, requestsServedByUpstream, served ->
             proxy.arm()
-            val avroReq = "GET /manifest.avro HTTP/1.1\r\nHost: localhost\r\nConnection: keep-alive\r\n\r\n"
             val first = sendExpectingEof(proxy, avroReq)
             first.head shouldStartWith "HTTP/1.1 200 OK"
             first.head.lowercase() shouldContain "connection: close"
+            served.get(WAIT_SECONDS, TimeUnit.SECONDS)
+            requestsServedByUpstream.get() shouldBe 1
+        }
+        // Even if upstream ignores request Connection: close and emits Connection: keep-alive on a live socket,
+        // the proxy rewrites the downstream response header to Connection: close and closes downstream at body EOF.
+        withKeepAliveUpstream(ignoreRequestClose = true) { proxy, requestsServedByUpstream, served ->
+            proxy.arm()
+            val first = sendExpectingEof(proxy, avroReq)
+            first.head shouldStartWith "HTTP/1.1 200 OK"
+            first.head.lowercase() shouldContain "connection: close"
+            String(first.body, StandardCharsets.US_ASCII) shouldBe UPSTREAM_BODY
             served.get(WAIT_SECONDS, TimeUnit.SECONDS)
             requestsServedByUpstream.get() shouldBe 1
         }
@@ -61,12 +82,18 @@ class ReaderTrickleProxyTest {
         }
     }
 
-    private fun withKeepAliveUpstream(block: (ReaderTrickleProxy, AtomicInteger, Future<*>) -> Unit) {
+    private fun withKeepAliveUpstream(
+        ignoreRequestClose: Boolean = false,
+        block: (ReaderTrickleProxy, AtomicInteger, Future<*>) -> Unit,
+    ) {
         ServerSocket(0, 1, InetAddress.getLoopbackAddress()).use { upstream ->
             val requestsServedByUpstream = AtomicInteger()
             val worker = Executors.newSingleThreadExecutor()
             try {
-                val served = worker.submit { answerHonoringKeepAlive(upstream, requestsServedByUpstream) }
+                val served =
+                    worker.submit {
+                        answerHonoringKeepAlive(upstream, requestsServedByUpstream, ignoreRequestClose)
+                    }
                 ReaderTrickleProxy(upstream.inetAddress.hostAddress, upstream.localPort, chunkDelayMillis = 0L).use { proxy ->
                     block(proxy, requestsServedByUpstream, served)
                 }
@@ -130,6 +157,61 @@ class ReaderTrickleProxyTest {
         }
     }
 
+    @Test
+    fun `TrickleTripsSnapshot seeds multi-MB Iceberg snapshot idempotently without Docker and cleans temp dir`() {
+        val uploaded = linkedMapOf<String, ByteArray>()
+        val stubS3 = inMemoryS3Client(uploaded)
+        val tmpRoot = Path.of(System.getProperty("java.io.tmpdir"))
+        val beforeTmp = listTrickleTempDirs(tmpRoot)
+
+        val firstUri = TrickleTripsSnapshot.seed(stubS3, TEST_BUCKET)
+        assertSeededArtifacts(uploaded)
+        uploaded.clear()
+
+        val secondUri = TrickleTripsSnapshot.seed(stubS3, TEST_BUCKET)
+        assertSeededArtifacts(uploaded)
+        secondUri shouldBe firstUri
+        listTrickleTempDirs(tmpRoot) shouldBe beforeTmp
+    }
+
+    private fun inMemoryS3Client(uploaded: MutableMap<String, ByteArray>): S3Client =
+        Proxy.newProxyInstance(S3Client::class.java.classLoader, arrayOf(S3Client::class.java)) { proxy, method, args ->
+            when {
+                method.name == "putObject" && args != null && args.size == 2 && args[0] is PutObjectRequest -> {
+                    val req = args[0] as PutObjectRequest
+                    val body = args[1] as RequestBody
+                    val bytes = body.contentStreamProvider().newStream().use { it.readAllBytes() }
+                    uploaded["${req.bucket()}/${req.key()}"] = bytes
+                    PutObjectResponse.builder().build()
+                }
+
+                method.isDefault -> {
+                    InvocationHandler.invokeDefault(proxy, method, *(args ?: emptyArray()))
+                }
+
+                else -> {
+                    error("Unexpected S3Client call: ${method.name}")
+                }
+            }
+        } as S3Client
+
+    private fun assertSeededArtifacts(uploaded: Map<String, ByteArray>) {
+        val parquet = uploaded.entries.filter { it.key.endsWith(".parquet") }
+        parquet shouldHaveSize 1
+        parquet.single().value.size shouldBeGreaterThanOrEqual MIN_PARQUET_BYTES
+        val metadata = uploaded.entries.filter { it.key.endsWith(".metadata.json") }
+        metadata shouldHaveSize 1
+        val manifestLists = uploaded.keys.filter { it.contains("/snap-") && it.endsWith(".avro") }
+        manifestLists shouldHaveSize 1
+        val manifests = uploaded.keys.filter { !it.contains("/snap-") && it.endsWith(".avro") }
+        manifests shouldHaveSize 1
+    }
+
+    private fun listTrickleTempDirs(tmpRoot: Path): Set<Path> =
+        Files.list(tmpRoot).use { stream ->
+            stream.filter { it.fileName.toString().startsWith("dp1228-trickle-trips") }.toList().toSet()
+        }
+
     private fun assertClosedResponse(
         proxy: ReaderTrickleProxy,
         served: Future<*>,
@@ -155,12 +237,14 @@ class ReaderTrickleProxyTest {
     }
 
     /**
-     * Mimics an HTTP/1.1 keep-alive server (like MinIO): closes after the response only when the forwarded request
-     * carries `Connection: close`; otherwise stays open for a second pipelined/reused request on the same socket.
+     * Mimics an HTTP/1.1 keep-alive server: when [ignoreRequestClose] is false (like MinIO), closes after the
+     * response only when the forwarded request carries `Connection: close`; when true, always answers with
+     * `Connection: keep-alive` and stays open until the proxy closes upstream after forwarding the body.
      */
     private fun answerHonoringKeepAlive(
         upstream: ServerSocket,
         counter: AtomicInteger,
+        ignoreRequestClose: Boolean,
     ) {
         upstream.accept().use { socket ->
             socket.soTimeout = READ_TIMEOUT_MILLIS
@@ -168,7 +252,7 @@ class ReaderTrickleProxyTest {
             while (true) {
                 val head = readHeadOrNull(input) ?: return
                 counter.incrementAndGet()
-                val wantsClose = head.lineSequence().any { it.equals("Connection: close", ignoreCase = true) }
+                val wantsClose = !ignoreRequestClose && head.lineSequence().any { it.equals("Connection: close", ignoreCase = true) }
                 val connHeader = if (wantsClose) "Connection: close" else "Connection: keep-alive"
                 val reply =
                     "HTTP/1.1 200 OK\r\nContent-Length: ${UPSTREAM_BODY.length}\r\n$connHeader\r\n\r\n$UPSTREAM_BODY"
@@ -217,6 +301,8 @@ class ReaderTrickleProxyTest {
     companion object {
         private const val RESPONSE = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
         private const val UPSTREAM_BODY = "upstream-ok"
+        private const val TEST_BUCKET = "dp-lake-it"
+        private const val MIN_PARQUET_BYTES = 4_000_000
         private const val READ_TIMEOUT_MILLIS = 5_000
         private const val WAIT_SECONDS = 5L
     }
