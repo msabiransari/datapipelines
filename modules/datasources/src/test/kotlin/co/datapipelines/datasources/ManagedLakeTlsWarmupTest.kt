@@ -705,7 +705,7 @@ private class TlsFixtureCluster : AutoCloseable {
             client.start()
             val warmupDone = runCoord.resolve("warmup.done")
             awaitFile(warmupDone, Duration.ofSeconds(30), "warmup.done ($mode)")
-            // Wait past Envoy's 1s file access-log flush interval before closing the warm-up observation window.
+            // Wait past Envoy's configured 100 ms --file-flush-interval-msec interval before closing the warm-up window.
             Thread.sleep(ENVOY_FLUSH_WAIT_MS)
             val afterWarmupRelay = relayStats()
             val afterWarmupEnvoy = envoyEventCount()
@@ -717,7 +717,7 @@ private class TlsFixtureCluster : AutoCloseable {
             runCatching { client.stop() }
             if (proxyAddress != null) {
                 // Close any half-open relay tunnel sockets after the client has exited so Envoy completes the
-                // CONNECT stream and flushes its FileAccessLog deterministically before we sample the observer.
+                // CONNECT stream and flushes its FileAccessLog within the configured 100 ms --file-flush-interval-msec.
                 closeActiveTunnels()
                 Thread.sleep(ENVOY_FLUSH_WAIT_MS)
             }
@@ -926,8 +926,15 @@ private class TlsFixtureCluster : AutoCloseable {
             GenericContainer(DockerImageName.parse(envoyImage))
                 .withNetwork(network)
                 .withNetworkAliases(ENVOY_ALIAS)
-                .withCommand("-c", "/etc/envoy/envoy.yaml", "--disable-hot-restart")
-                .withCopyToContainer(Transferable.of(envoyConfig, OCTAL_0644), "/etc/envoy/envoy.yaml")
+                .withCommand(
+                    "-c",
+                    "/etc/envoy/envoy.yaml",
+                    "--disable-hot-restart",
+                    "--file-flush-interval-msec",
+                    "100",
+                    "--file-flush-min-size-kb",
+                    "0",
+                ).withCopyToContainer(Transferable.of(envoyConfig, OCTAL_0644), "/etc/envoy/envoy.yaml")
                 .waitingFor(Wait.forLogMessage(".*all clusters initialized.*", 1).withStartupTimeout(Duration.ofSeconds(60)))
                 .also { it.start() }
     }
@@ -1036,7 +1043,7 @@ private class TlsFixtureCluster : AutoCloseable {
         private const val OCTAL_0644 = 420
         private const val HTTP_OK = 200
         private const val POLL_MS = 100L
-        private const val ENVOY_FLUSH_WAIT_MS = 1_300L
+        private const val ENVOY_FLUSH_WAIT_MS = 400L
         private const val CONTROL_TIMEOUT_MS = 5_000
     }
 }
