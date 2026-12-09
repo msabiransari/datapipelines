@@ -186,3 +186,23 @@ condition = "AND"
 paths = ['''tests/integration-tests/src/test/kotlin/co/datapipelines/integration/McpSaveWorkspaceDatasourceE2eTest\.kt$''']
 regexTarget = "secret"
 regexes = ['''^lane134-other$''']
+
+# examples/dashboard-relay-spring RelayUnderTest.kt — `relay-test-key-…` is the
+# marker the relay's tests assert never appears in an answer, a log or an error.
+# It is deliberately not in the real key's form and unlocks nothing. (2026-12-08)
+[[allowlists]]
+description = "RelayUnderTest.kt: test marker standing in for a relay key (2026-12-08)"
+condition = "AND"
+paths = ['''examples/dashboard-relay-spring/src/test/kotlin/com/example/dashboardrelay/RelayUnderTest\.kt$''']
+regexTarget = "secret"
+regexes = ['''^relay-test-key-7f3a9c$''']
+
+# docs/dashboard-relay.md history — the generic rule reads the setting
+# `RELAY_SIGN_IN=header` as a secret because it follows a placeholder that ends
+# in "secret store>" in a sample command. A setting, not a credential. (2026-12-08)
+[[allowlists]]
+description = "dashboard-relay.md history: sign-in setting after a placeholder (2026-12-08)"
+condition = "AND"
+paths = ['''docs/dashboard-relay\.md$''']
+regexTarget = "secret"
+regexes = ['''^RELAY_SIGN_IN=header$''']

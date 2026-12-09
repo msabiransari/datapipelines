@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; frame-src 'self'; base-uri 'none'; form-action 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Look reference — bar, line, area, scatter, pie, combo, heatmap, histogram, box, waterfall, funnel, gauge, sparkline, radar and treemap at look v1</title>
+  <title>Look reference — the fifteen chart types at look v1</title>
   <link rel="stylesheet" href="vendor/design-system/tokens.css">
   <link rel="stylesheet" id="theme-link" href="vendor/design-system/themes/light.css">
   <link rel="stylesheet" href="vendor/design-system/base.css">
@@ -15,9 +15,10 @@
 </head>
 <body class="ref-page" data-page="reference">
   <header class="ref-header">
-    <h1>Look reference: bar, line, area, scatter, pie, combo, heatmap, histogram, box, waterfall, funnel, gauge, sparkline, radar and treemap at look v1</h1>
-    <p class="ref-lede">The js-rendered engine draws every tile below directly (<code>JsRendered.render</code>, then <code>JsRendered.writeDom</code>), with the product's interaction layer over it and the product's own stylesheets around it. Each tile's expectation is written by hand from the look contract and the design record; the browser test checks every tile against it. Spec 1 ends when the owner confirms this page.</p>
+    <h1>Look reference: the fifteen chart types at look v1</h1>
+    <p class="ref-lede">The js-rendered engine draws every tile below directly (<code>JsRendered.render</code>, then <code>JsRendered.writeDom</code>), with the product's interaction layer over it and the product's own stylesheets around it. Each tile's expectation is written by hand from the look contract and the design record; the browser test checks every tile against it. Spec 2 ends when the owner confirms this page.</p>
     <p class="ref-line">The owner's pick: <code>look v1 | start=quiet | colours=jewel | grid=both | axis=frame | corners=round | bars=full | gaps=gap | line=smooth | weight=2 | points=end | area=fade | legend=direct | labels=on | donut=ring | density=roomy | tooltip=card</code></p>
+    <p class="ref-line">The owner's second pick, for the nine types the first study did not draw (look contract, ruling L9): <code>look v1 types | combo=all | hist=gap | box=solid | caps=on | wfall=steady | links=on | funnel=bars | fcolour=one | gauge=ring | status=signal | spark=fill | last=value | web=polygon | rfill=on | tree=flat | div=blue-orange</code></p>
     <div class="ref-actions">
       <button type="button" id="theme-switch" class="ds-button ds-button-secondary ds-button-sm" aria-pressed="false">Switch to dark</button>
     </div>
@@ -28,6 +29,19 @@
         <li><a href="#dashboard-row">O-3: a chart card in a dashboard row</a>, beside a table and a KPI</li>
         <li><a href="#levels">O-4: the levels' edge tiles</a>, the phone's screen (open this page 390 px wide) and <a href="#study">C1's amber</a> beside the study's stacked bar and line</li>
         <li><a href="#small-cards">O-10: the card on the small tiles</a> (200 × 140 and 80 × 24; hover, or focus and use the arrow keys)</li>
+        <li>O-9: the nine types the first study did not draw, each under the second pick: <a href="#combo">combo</a>, <a href="#histogram">histogram</a>, <a href="#box">box</a>, <a href="#waterfall">waterfall</a>, <a href="#funnel">funnel</a>, <a href="#gauge">gauge</a>, <a href="#sparkline">sparkline</a>, <a href="#radar">radar</a> and <a href="#treemap">treemap</a></li>
+        <li>O-11: the nine at a phone's width and at the compact and minimal levels (the fluid tile, then 200 × 140, then 80 × 24):
+          combo <a href="#tile-combo-fluid">fluid</a>, <a href="#tile-combo-compact-edge">compact</a>, <a href="#tile-combo-minimal-edge">minimal</a>;
+          histogram <a href="#tile-histogram-fluid">fluid</a>, <a href="#tile-histogram-compact-edge">compact</a>, <a href="#tile-histogram-minimal-edge">minimal</a>;
+          box <a href="#tile-box-fluid">fluid</a>, <a href="#tile-box-compact-edge">compact</a>, <a href="#tile-box-minimal-edge">minimal</a>;
+          waterfall <a href="#tile-waterfall-fluid">fluid</a>, <a href="#tile-waterfall-compact-edge">compact</a>, <a href="#tile-waterfall-minimal-edge">minimal</a>;
+          funnel <a href="#tile-funnel-fluid">fluid</a>, <a href="#tile-funnel-compact-edge">compact</a>, <a href="#tile-funnel-minimal-edge">minimal</a>;
+          gauge <a href="#tile-gauge-fluid">fluid</a>, <a href="#tile-gauge-compact-edge">compact</a>, <a href="#tile-gauge-minimal-edge">minimal</a>;
+          sparkline <a href="#tile-sparkline-fluid">fluid</a>, <a href="#tile-sparkline-compact-edge">compact</a>, <a href="#tile-sparkline-minimal-edge">minimal</a>;
+          radar <a href="#tile-radar-fluid">fluid</a>, <a href="#tile-radar-compact-edge">compact</a>, <a href="#tile-radar-minimal-edge">minimal</a>;
+          treemap <a href="#tile-treemap-fluid">fluid</a>, <a href="#tile-treemap-compact-edge">compact</a>, <a href="#tile-treemap-minimal-edge">minimal</a></li>
+        <li>O-12: the rules taken where the study page had no case: the two-sided scale (<a href="#tile-heatmap-diverging">heatmap</a>, <a href="#tile-treemap-diverging">treemap</a>), a funnel stage against the largest and its zero stage (<a href="#tile-funnel-zero-stage">funnel</a>), a treemap coloured by an authored field (<a href="#tile-treemap-shade">treemap</a>), the outside point's card (<a href="#tile-box-plain">box</a>) and the sparkline's card and last value (<a href="#tile-sparkline-value">sparkline</a>)</li>
+        <li><a href="#box-keys">O-14: a box's outside points by the keys</a></li>
       </ul>
     </nav>
   </header>
@@ -39,8 +53,8 @@
     </section>
     <section id="levels" class="ref-section" aria-labelledby="levels-title">
       <h2 id="levels-title">The levels, each at its lower edge and one pixel below</h2>
-      <p class="ref-text">The record's §4.6 numbers: <code>full</code> from 360 × 240, <code>compact</code> from 200 × 140, <code>minimal</code> from 80 × 24; below that nothing is drawn and the draw carries the warning <code>chart.frame-too-small</code>. The edge tiles are the "Three series at …" tiles of each type below; the owner freezes the numbers by confirming them. On a phone the fluid tile of each type is drawn at the card's width.</p>
-      <p id="small-cards" class="ref-text">The card on the small tiles (contract §4.4, ruling L8): on the 200 × 140 tiles a card that fits is shown whole; on the 80 × 24 tiles the card shows what fits — the hovered series first — and the arrow keys step through each series' value.</p>
+      <p class="ref-text">The record's §4.6 numbers: <code>full</code> from 360 × 240, <code>compact</code> from 200 × 140, <code>minimal</code> from 80 × 24; below that nothing is drawn and the draw carries the warning <code>chart.frame-too-small</code>. The edge tiles of bar, line and area are their "Three series at …" tiles; each of the other twelve types draws its first tile's document again at the same six frames ("…, at 360 × 240: the lower edge of full" and so on), and its fluid tile is that document at the card's width. The owner freezes the numbers by confirming them. On a phone the fluid tile of each type is drawn at the card's width.</p>
+      <p id="small-cards" class="ref-text">The card on the small tiles (contract §4.4, ruling L8): on the 200 × 140 tiles a card that fits is shown whole; on the 80 × 24 tiles the card shows what fits — the hovered item first — and the arrow keys step through the chart's values by each type's own keys.</p>
     </section>
     <section id="bar" class="ref-section" aria-labelledby="bar-title">
       <h2 id="bar-title">Bar</h2>
@@ -119,6 +133,7 @@
     </section>
     <section id="box" class="ref-section" aria-labelledby="box-title">
       <h2 id="box-title">Box</h2>
+      <p id="box-keys" class="ref-text">O-14, a box's outside points by the keys: the keys step from box to box, and an outside point's own value is read by the pointer. The box lane's account: "Keyboard access to every outside point would add up to 1,000 stops and require ordering/enter/exit rules including coincident points; O-14 defers that. The box card already counts every outside point."</p>
       <div id="tiles-box" class="ref-grid"></div>
     </section>
     <section id="waterfall" class="ref-section" aria-labelledby="waterfall-title">
@@ -156,7 +171,7 @@
     </section>
     <section id="tokens" class="ref-section" aria-labelledby="tokens-title">
       <h2 id="tokens-title">Tokens valued in this lane</h2>
-      <p class="ref-text">None. Every token bar, line, area and the interaction layer read has a value in the look contract's §3.</p>
+      <p class="ref-text">None. Every token the fifteen chart types and the interaction layer read has a value in the look contract's §3.</p>
     </section>
   </main>
   <!-- js-rendered: engine scripts -->

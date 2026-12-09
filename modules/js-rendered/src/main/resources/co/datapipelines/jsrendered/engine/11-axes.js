@@ -95,8 +95,9 @@
    * label never lacks room beside its neighbours (lane 1087); on a row whose labels may be cut min(the widest label,
    * labelMinEm). When the rule ends at k = n on a row of whole labels the first label is kept alone and has no neighbour:
    * its room is the frame's edges alone. A kept label is then left out only where the frame's edge leaves it less than
-   * its width, or by the corner rule; the rule counts from the first label and has no second choice, so a row whose
-   * kept labels all stand at the frame's edges is empty even when a label it did not keep would fit (issue #1092).
+   * its width, or by the corner rule. If counting from the first label places nothing on an unrotated whole-label
+   * row, try each later start with the same step and rooms. Keep the start that places the most labels, taking the
+   * lowest start on a tie, and apply the corner rule to that row (issue #1092).
    */
   function labelRow(h, o) {
     var s = h.text, a = h.ascent(s), d = h.descent(s), gap = h.em("labelGap"), tg = h.em("tickGap");
@@ -150,16 +151,25 @@
       res.height = top - (o.plot.y + o.plot.h) + cos * (a + d) + sin * Math.min(maxLen, rotatedWidest(h, labels));
       return res;
     }
-    var placed = [];
-    var prevUnder = null;
-    for (var j = 0; j < n; j += k) {
-      var x = labels[j].x;
-      var roomJ = Math.min(alone ? Infinity : k * step - gap, 2 * (x - x0), 2 * (x1 - x));
-      var sh = roomJ > 0 ? h.fit(labels[j].text, s, 400, roomJ) : "";
-      if (sh === "" || (o.whole === true && sh !== labels[j].text)) continue;
-      var under = labels[j].under !== null && labels[j].under !== undefined && (placed.length === 0 || labels[j].under !== prevUnder) ? labels[j].under : null;
-      if (labels[j].under !== null && labels[j].under !== undefined) prevUnder = labels[j].under;
-      placed.push({ i: j, x: x, shown: sh, w: h.width(sh, s), room: roomJ, under: under });
+    function placeFrom(start) {
+      var row = [], prevUnder = null;
+      for (var j = start; j < n; j += k) {
+        var x = labels[j].x;
+        var roomJ = Math.min(alone ? Infinity : k * step - gap, 2 * (x - x0), 2 * (x1 - x));
+        var sh = roomJ > 0 ? h.fit(labels[j].text, s, 400, roomJ) : "";
+        if (sh === "" || (o.whole === true && sh !== labels[j].text)) continue;
+        var under = labels[j].under !== null && labels[j].under !== undefined && (row.length === 0 || labels[j].under !== prevUnder) ? labels[j].under : null;
+        if (labels[j].under !== null && labels[j].under !== undefined) prevUnder = labels[j].under;
+        row.push({ i: j, x: x, shown: sh, w: h.width(sh, s), room: roomJ, under: under });
+      }
+      return row;
+    }
+    var placed = placeFrom(0);
+    if (o.whole === true && placed.length === 0) {
+      for (var start = 1; start < k; start++) {
+        var candidate = placeFrom(start);
+        if (candidate.length > placed.length) placed = candidate;
+      }
     }
     var dy = 0;
     if (cz !== null && placed.length > 0) {

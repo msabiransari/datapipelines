@@ -1,6 +1,6 @@
 # Enumerations Reference
 
-**Status:** v1.81 (living document — updated as enums evolve)
+**Status:** v1.82 (living document — updated as enums evolve)
 **Owner:** datapipelines.co core
 **Purpose:** Single source of truth for every enum value used across the system. Prevents spelling drift across specs and across the codebase.
 
@@ -882,7 +882,7 @@ The CHECK (`chk_executions_executed_by_key_kind`) admits these four and NULL. V3
 
 | Value | Meaning |
 |---|---|
-| `chart` | A chart document v1 (`renderer.version` `"1"`): a library-neutral `mark` + `encoding`, judged by the JSON Schema served at `/schemas/chart/1/` and drawn by the runtime's converter; v1 has the bar family |
+| `chart` | A chart document v1 (`renderer.version` `"1"`): a library-neutral `mark` + `encoding`, judged by the JSON Schema served at `/schemas/chart/1/` and drawn by the product's own chart engine; v1 has the fifteen types of [§63](#63-charttype--the-chart-types-the-engine-draws-985) |
 | `table` | A table of labelled columns ([Dashboards §2.1.2](dashboards.md)) |
 | `kpi` | A single value with no label of its own, titled by its card heading; optional format and comparison (`comparison.label` names the comparison line) |
 | `html` | RESERVED — authored HTML (D13, D46); refused in round one |
@@ -900,7 +900,7 @@ The CHECK (`chk_executions_executed_by_key_kind`) admits these four and NULL. V3
 | Value | Argument | Meaning |
 |---|---|---|
 | `rendered` | — | The renderer reported completion; on a chart the mechanical check judges it from the chart engine's canonical render (`state` `rendered` with at least one mark, or `no-data` over zero rows) |
-| `mark_count` | `equals` (≥ 0) | A chart's drawn marks — for a bar, the distinct category × series cells with a non-null value; the mechanical check judges it from the chart engine's canonical render of the case's rows at 640 × 400 (a `refused` or `too-small` render fails it) |
+| `mark_count` | `equals` (≥ 0) | A chart's drawn marks, counted by its type — for a bar, one of the fifteen types of [§63](#63-charttype--the-chart-types-the-engine-draws-985), the distinct category × series cells with a non-null value; every type's count is the visualization tools' `tests` description ([MCP server §6.2.52](mcp-server.md#6252-visualizations_create)); the mechanical check judges it from the chart engine's canonical render of the case's rows at 640 × 400 (a `refused` or `too-small` render fails it) |
 | `no_console_errors` | — | No console error while rendering |
 | `text_visible` | `text` | A title, legend or cell string is visible; on a chart the mechanical check judges it against the texts the canonical render SHOWS (a cut label shows its cut text) and fails it when none contains the string — unjudged only on a host without the JavaScript runtime |
 | `no_data` | — | The case expects the empty state (a chart: no mark to draw) |
@@ -1442,6 +1442,7 @@ The `floor` of a cleanup part's `parts_json` entry and of `lake.cleanup.stopped`
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-09 | v1.82 | 1079 (#1079, conformance and docs) | **§31:** the `chart` row says the product's own chart engine draws it and names the fifteen types of §63 (it still said one family and a converter). **§32:** `mark_count` is counted by the chart's type; the bar's cells are the example of one of fifteen, the visualization tools' `tests` description the count of every type; the 640 × 400 rule unchanged. |
 | 2026-12-04 | v1.81 | promotion-tree-walk, APIs as rows | `auth.promotion.accepted`: an `objects` row's `family` may be `api_endpoint` (level 2; `id` the route key). `pipeline.promotion.step_malformed`'s reasons gain `entry_invalid` ([REST §18.2](rest-api.md#182-promotion-push) row 10a). |
 | 2026-12-02 | v1.80 | #523 promotion walks the tree | `auth.promotion.accepted`: one row per saved STEP, inside the step's transaction; `details` gains `run_id` and `objects` (the answer's rows, in its order and keys); the per-arm counts named. |
 | 2026-12-01 | v1.79 | #791 promotion lake check | `auth.promotion.accepted`: `details` gains `lake_compared` and `lake_warnings`. |

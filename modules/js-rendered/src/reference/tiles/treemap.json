@@ -1217,5 +1217,574 @@
       "dots": 0,
       "code": "chart.rule.negative-part"
     }
+  },
+  {
+    "document": {
+      "display_name": "plain",
+      "renderer": {
+        "kind": "chart",
+        "version": "1"
+      },
+      "inputs": {
+        "result": {
+          "columns": [
+            {
+              "name": "a",
+              "type": "STRING",
+              "nullable": false
+            },
+            {
+              "name": "v",
+              "type": "INTEGER",
+              "nullable": true
+            }
+          ]
+        }
+      },
+      "config": {
+        "mark": {
+          "type": "treemap"
+        },
+        "encoding": {
+          "path": [
+            {
+              "field": "a"
+            }
+          ],
+          "size": {
+            "field": "v",
+            "aggregate": "sum",
+            "type": "quantitative",
+            "unit": "GB"
+          }
+        },
+        "title": {
+          "text": "Storage by region"
+        }
+      }
+    },
+    "columns": {
+      "a": [
+        "North",
+        "South",
+        "East",
+        "West"
+      ],
+      "v": [
+        50,
+        30,
+        15,
+        5
+      ]
+    },
+    "types": {
+      "a": "STRING",
+      "v": "INTEGER"
+    },
+    "id": "full-edge",
+    "title": "one level, four cells, no colour channel, labels by default, at 360 \u00d7 240: the lower edge of full",
+    "frame": {
+      "w": 360,
+      "h": 240
+    },
+    "hidden": [],
+    "expect": {
+      "state": "rendered",
+      "level": "full",
+      "legend": "top",
+      "struck": [],
+      "dots": 0,
+      "cells": 4
+    }
+  },
+  {
+    "document": {
+      "display_name": "plain",
+      "renderer": {
+        "kind": "chart",
+        "version": "1"
+      },
+      "inputs": {
+        "result": {
+          "columns": [
+            {
+              "name": "a",
+              "type": "STRING",
+              "nullable": false
+            },
+            {
+              "name": "v",
+              "type": "INTEGER",
+              "nullable": true
+            }
+          ]
+        }
+      },
+      "config": {
+        "mark": {
+          "type": "treemap"
+        },
+        "encoding": {
+          "path": [
+            {
+              "field": "a"
+            }
+          ],
+          "size": {
+            "field": "v",
+            "aggregate": "sum",
+            "type": "quantitative",
+            "unit": "GB"
+          }
+        },
+        "title": {
+          "text": "Storage by region"
+        }
+      }
+    },
+    "columns": {
+      "a": [
+        "North",
+        "South",
+        "East",
+        "West"
+      ],
+      "v": [
+        50,
+        30,
+        15,
+        5
+      ]
+    },
+    "types": {
+      "a": "STRING",
+      "v": "INTEGER"
+    },
+    "id": "full-below",
+    "title": "one level, four cells, no colour channel, labels by default, at 359 \u00d7 240: one pixel below full",
+    "frame": {
+      "w": 359,
+      "h": 240
+    },
+    "hidden": [],
+    "expect": {
+      "state": "rendered",
+      "level": "compact",
+      "legend": "bottom",
+      "struck": [],
+      "dots": 0,
+      "cells": 4
+    }
+  },
+  {
+    "document": {
+      "display_name": "plain",
+      "renderer": {
+        "kind": "chart",
+        "version": "1"
+      },
+      "inputs": {
+        "result": {
+          "columns": [
+            {
+              "name": "a",
+              "type": "STRING",
+              "nullable": false
+            },
+            {
+              "name": "v",
+              "type": "INTEGER",
+              "nullable": true
+            }
+          ]
+        }
+      },
+      "config": {
+        "mark": {
+          "type": "treemap"
+        },
+        "encoding": {
+          "path": [
+            {
+              "field": "a"
+            }
+          ],
+          "size": {
+            "field": "v",
+            "aggregate": "sum",
+            "type": "quantitative",
+            "unit": "GB"
+          }
+        },
+        "title": {
+          "text": "Storage by region"
+        }
+      }
+    },
+    "columns": {
+      "a": [
+        "North",
+        "South",
+        "East",
+        "West"
+      ],
+      "v": [
+        50,
+        30,
+        15,
+        5
+      ]
+    },
+    "types": {
+      "a": "STRING",
+      "v": "INTEGER"
+    },
+    "id": "compact-edge",
+    "title": "one level, four cells, no colour channel, labels by default, at 200 \u00d7 140: the lower edge of compact",
+    "frame": {
+      "w": 200,
+      "h": 140
+    },
+    "hidden": [],
+    "expect": {
+      "state": "rendered",
+      "level": "compact",
+      "legend": "bottom",
+      "struck": [],
+      "dots": 0,
+      "cells": 4
+    }
+  },
+  {
+    "document": {
+      "display_name": "plain",
+      "renderer": {
+        "kind": "chart",
+        "version": "1"
+      },
+      "inputs": {
+        "result": {
+          "columns": [
+            {
+              "name": "a",
+              "type": "STRING",
+              "nullable": false
+            },
+            {
+              "name": "v",
+              "type": "INTEGER",
+              "nullable": true
+            }
+          ]
+        }
+      },
+      "config": {
+        "mark": {
+          "type": "treemap"
+        },
+        "encoding": {
+          "path": [
+            {
+              "field": "a"
+            }
+          ],
+          "size": {
+            "field": "v",
+            "aggregate": "sum",
+            "type": "quantitative",
+            "unit": "GB"
+          }
+        },
+        "title": {
+          "text": "Storage by region"
+        }
+      }
+    },
+    "columns": {
+      "a": [
+        "North",
+        "South",
+        "East",
+        "West"
+      ],
+      "v": [
+        50,
+        30,
+        15,
+        5
+      ]
+    },
+    "types": {
+      "a": "STRING",
+      "v": "INTEGER"
+    },
+    "id": "compact-below",
+    "title": "one level, four cells, no colour channel, labels by default, at 199 \u00d7 140: one pixel below compact",
+    "frame": {
+      "w": 199,
+      "h": 140
+    },
+    "hidden": [],
+    "expect": {
+      "state": "rendered",
+      "level": "minimal",
+      "legend": "none",
+      "struck": [],
+      "dots": 0,
+      "cells": 4
+    }
+  },
+  {
+    "document": {
+      "display_name": "plain",
+      "renderer": {
+        "kind": "chart",
+        "version": "1"
+      },
+      "inputs": {
+        "result": {
+          "columns": [
+            {
+              "name": "a",
+              "type": "STRING",
+              "nullable": false
+            },
+            {
+              "name": "v",
+              "type": "INTEGER",
+              "nullable": true
+            }
+          ]
+        }
+      },
+      "config": {
+        "mark": {
+          "type": "treemap"
+        },
+        "encoding": {
+          "path": [
+            {
+              "field": "a"
+            }
+          ],
+          "size": {
+            "field": "v",
+            "aggregate": "sum",
+            "type": "quantitative",
+            "unit": "GB"
+          }
+        },
+        "title": {
+          "text": "Storage by region"
+        }
+      }
+    },
+    "columns": {
+      "a": [
+        "North",
+        "South",
+        "East",
+        "West"
+      ],
+      "v": [
+        50,
+        30,
+        15,
+        5
+      ]
+    },
+    "types": {
+      "a": "STRING",
+      "v": "INTEGER"
+    },
+    "id": "minimal-edge",
+    "title": "one level, four cells, no colour channel, labels by default, at 80 \u00d7 24: the lower edge of minimal",
+    "frame": {
+      "w": 80,
+      "h": 24
+    },
+    "hidden": [],
+    "expect": {
+      "state": "rendered",
+      "level": "minimal",
+      "legend": "none",
+      "struck": [],
+      "dots": 0,
+      "cells": 4
+    }
+  },
+  {
+    "document": {
+      "display_name": "plain",
+      "renderer": {
+        "kind": "chart",
+        "version": "1"
+      },
+      "inputs": {
+        "result": {
+          "columns": [
+            {
+              "name": "a",
+              "type": "STRING",
+              "nullable": false
+            },
+            {
+              "name": "v",
+              "type": "INTEGER",
+              "nullable": true
+            }
+          ]
+        }
+      },
+      "config": {
+        "mark": {
+          "type": "treemap"
+        },
+        "encoding": {
+          "path": [
+            {
+              "field": "a"
+            }
+          ],
+          "size": {
+            "field": "v",
+            "aggregate": "sum",
+            "type": "quantitative",
+            "unit": "GB"
+          }
+        },
+        "title": {
+          "text": "Storage by region"
+        }
+      }
+    },
+    "columns": {
+      "a": [
+        "North",
+        "South",
+        "East",
+        "West"
+      ],
+      "v": [
+        50,
+        30,
+        15,
+        5
+      ]
+    },
+    "types": {
+      "a": "STRING",
+      "v": "INTEGER"
+    },
+    "id": "minimal-below",
+    "title": "one level, four cells, no colour channel, labels by default, at 79 \u00d7 24: one pixel below minimal: too small",
+    "frame": {
+      "w": 79,
+      "h": 24
+    },
+    "hidden": [],
+    "expect": {
+      "state": "too-small"
+    }
+  },
+  {
+    "document": {
+      "display_name": "plain",
+      "renderer": {
+        "kind": "chart",
+        "version": "1"
+      },
+      "inputs": {
+        "result": {
+          "columns": [
+            {
+              "name": "a",
+              "type": "STRING",
+              "nullable": false
+            },
+            {
+              "name": "v",
+              "type": "INTEGER",
+              "nullable": true
+            }
+          ]
+        }
+      },
+      "config": {
+        "mark": {
+          "type": "treemap"
+        },
+        "encoding": {
+          "path": [
+            {
+              "field": "a"
+            }
+          ],
+          "size": {
+            "field": "v",
+            "aggregate": "sum",
+            "type": "quantitative",
+            "unit": "GB"
+          }
+        },
+        "title": {
+          "text": "Storage by region"
+        }
+      }
+    },
+    "columns": {
+      "a": [
+        "North",
+        "South",
+        "East",
+        "West"
+      ],
+      "v": [
+        50,
+        30,
+        15,
+        5
+      ]
+    },
+    "types": {
+      "a": "STRING",
+      "v": "INTEGER"
+    },
+    "id": "fluid",
+    "title": "one level, four cells, no colour channel, labels by default: the phone's tile, the card's width",
+    "frame": {
+      "fluid": true,
+      "h": 240
+    },
+    "hidden": [],
+    "expect": {
+      "full": {
+        "state": "rendered",
+        "level": "full",
+        "legend": "top",
+        "struck": [],
+        "dots": 0,
+        "cells": 4
+      },
+      "compact": {
+        "state": "rendered",
+        "level": "compact",
+        "legend": "bottom",
+        "struck": [],
+        "dots": 0,
+        "cells": 4
+      },
+      "minimal": {
+        "state": "rendered",
+        "level": "minimal",
+        "legend": "none",
+        "struck": [],
+        "dots": 0,
+        "cells": 4
+      },
+      "too-small": {
+        "state": "too-small"
+      }
+    }
   }
 ]

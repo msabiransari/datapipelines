@@ -1101,7 +1101,7 @@
  },
  {
   "id": "refused",
-  "title": "one cell",
+  "title": "1,001 cells, one more than the cap of 1,000: refused",
   "document": {
    "display_name": "single",
    "renderer": {
@@ -4183,6 +4183,862 @@
    "labels": "none",
    "cells": 0,
    "code": "chart.too_many_marks"
+  }
+ },
+ {
+  "id": "full-edge",
+  "title": "a full grid with a title, at 360 \u00d7 240: the lower edge of full",
+  "document": {
+   "display_name": "grid-4x3",
+   "renderer": {
+    "kind": "chart",
+    "version": "1"
+   },
+   "inputs": {
+    "result": {
+     "columns": [
+      {
+       "name": "x",
+       "type": "STRING",
+       "nullable": false
+      },
+      {
+       "name": "y",
+       "type": "STRING",
+       "nullable": false
+      },
+      {
+       "name": "v",
+       "type": "INTEGER",
+       "nullable": true
+      }
+     ]
+    }
+   },
+   "config": {
+    "mark": {
+     "type": "heatmap"
+    },
+    "encoding": {
+     "x": {
+      "field": "x",
+      "type": "nominal",
+      "sort": null
+     },
+     "y": {
+      "field": "y",
+      "type": "nominal",
+      "sort": null
+     },
+     "color": {
+      "field": "v",
+      "aggregate": "sum",
+      "type": "quantitative",
+      "scale": "sequential"
+     }
+    },
+    "title": {
+     "text": "Orders by day and hour"
+    }
+   }
+  },
+  "columns": {
+   "x": [
+    "c01",
+    "c02",
+    "c03",
+    "c04",
+    "c01",
+    "c02",
+    "c03",
+    "c04",
+    "c01",
+    "c02",
+    "c03",
+    "c04"
+   ],
+   "y": [
+    "r01",
+    "r01",
+    "r01",
+    "r01",
+    "r02",
+    "r02",
+    "r02",
+    "r02",
+    "r03",
+    "r03",
+    "r03",
+    "r03"
+   ],
+   "v": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11
+   ]
+  },
+  "types": {
+   "x": "STRING",
+   "y": "STRING",
+   "v": "INTEGER"
+  },
+  "frame": {
+   "w": 360,
+   "h": 240
+  },
+  "hidden": [],
+  "expect": {
+   "state": "rendered",
+   "level": "full",
+   "legend": "top",
+   "struck": [],
+   "dots": 0,
+   "cells": 12
+  }
+ },
+ {
+  "id": "full-below",
+  "title": "a full grid with a title, at 359 \u00d7 240: one pixel below full",
+  "document": {
+   "display_name": "grid-4x3",
+   "renderer": {
+    "kind": "chart",
+    "version": "1"
+   },
+   "inputs": {
+    "result": {
+     "columns": [
+      {
+       "name": "x",
+       "type": "STRING",
+       "nullable": false
+      },
+      {
+       "name": "y",
+       "type": "STRING",
+       "nullable": false
+      },
+      {
+       "name": "v",
+       "type": "INTEGER",
+       "nullable": true
+      }
+     ]
+    }
+   },
+   "config": {
+    "mark": {
+     "type": "heatmap"
+    },
+    "encoding": {
+     "x": {
+      "field": "x",
+      "type": "nominal",
+      "sort": null
+     },
+     "y": {
+      "field": "y",
+      "type": "nominal",
+      "sort": null
+     },
+     "color": {
+      "field": "v",
+      "aggregate": "sum",
+      "type": "quantitative",
+      "scale": "sequential"
+     }
+    },
+    "title": {
+     "text": "Orders by day and hour"
+    }
+   }
+  },
+  "columns": {
+   "x": [
+    "c01",
+    "c02",
+    "c03",
+    "c04",
+    "c01",
+    "c02",
+    "c03",
+    "c04",
+    "c01",
+    "c02",
+    "c03",
+    "c04"
+   ],
+   "y": [
+    "r01",
+    "r01",
+    "r01",
+    "r01",
+    "r02",
+    "r02",
+    "r02",
+    "r02",
+    "r03",
+    "r03",
+    "r03",
+    "r03"
+   ],
+   "v": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11
+   ]
+  },
+  "types": {
+   "x": "STRING",
+   "y": "STRING",
+   "v": "INTEGER"
+  },
+  "frame": {
+   "w": 359,
+   "h": 240
+  },
+  "hidden": [],
+  "expect": {
+   "state": "rendered",
+   "level": "compact",
+   "legend": "bottom",
+   "struck": [],
+   "dots": 0,
+   "cells": 12
+  }
+ },
+ {
+  "id": "compact-edge",
+  "title": "a full grid with a title, at 200 \u00d7 140: the lower edge of compact",
+  "document": {
+   "display_name": "grid-4x3",
+   "renderer": {
+    "kind": "chart",
+    "version": "1"
+   },
+   "inputs": {
+    "result": {
+     "columns": [
+      {
+       "name": "x",
+       "type": "STRING",
+       "nullable": false
+      },
+      {
+       "name": "y",
+       "type": "STRING",
+       "nullable": false
+      },
+      {
+       "name": "v",
+       "type": "INTEGER",
+       "nullable": true
+      }
+     ]
+    }
+   },
+   "config": {
+    "mark": {
+     "type": "heatmap"
+    },
+    "encoding": {
+     "x": {
+      "field": "x",
+      "type": "nominal",
+      "sort": null
+     },
+     "y": {
+      "field": "y",
+      "type": "nominal",
+      "sort": null
+     },
+     "color": {
+      "field": "v",
+      "aggregate": "sum",
+      "type": "quantitative",
+      "scale": "sequential"
+     }
+    },
+    "title": {
+     "text": "Orders by day and hour"
+    }
+   }
+  },
+  "columns": {
+   "x": [
+    "c01",
+    "c02",
+    "c03",
+    "c04",
+    "c01",
+    "c02",
+    "c03",
+    "c04",
+    "c01",
+    "c02",
+    "c03",
+    "c04"
+   ],
+   "y": [
+    "r01",
+    "r01",
+    "r01",
+    "r01",
+    "r02",
+    "r02",
+    "r02",
+    "r02",
+    "r03",
+    "r03",
+    "r03",
+    "r03"
+   ],
+   "v": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11
+   ]
+  },
+  "types": {
+   "x": "STRING",
+   "y": "STRING",
+   "v": "INTEGER"
+  },
+  "frame": {
+   "w": 200,
+   "h": 140
+  },
+  "hidden": [],
+  "expect": {
+   "state": "rendered",
+   "level": "compact",
+   "legend": "bottom",
+   "struck": [],
+   "dots": 0,
+   "cells": 12
+  }
+ },
+ {
+  "id": "compact-below",
+  "title": "a full grid with a title, at 199 \u00d7 140: one pixel below compact",
+  "document": {
+   "display_name": "grid-4x3",
+   "renderer": {
+    "kind": "chart",
+    "version": "1"
+   },
+   "inputs": {
+    "result": {
+     "columns": [
+      {
+       "name": "x",
+       "type": "STRING",
+       "nullable": false
+      },
+      {
+       "name": "y",
+       "type": "STRING",
+       "nullable": false
+      },
+      {
+       "name": "v",
+       "type": "INTEGER",
+       "nullable": true
+      }
+     ]
+    }
+   },
+   "config": {
+    "mark": {
+     "type": "heatmap"
+    },
+    "encoding": {
+     "x": {
+      "field": "x",
+      "type": "nominal",
+      "sort": null
+     },
+     "y": {
+      "field": "y",
+      "type": "nominal",
+      "sort": null
+     },
+     "color": {
+      "field": "v",
+      "aggregate": "sum",
+      "type": "quantitative",
+      "scale": "sequential"
+     }
+    },
+    "title": {
+     "text": "Orders by day and hour"
+    }
+   }
+  },
+  "columns": {
+   "x": [
+    "c01",
+    "c02",
+    "c03",
+    "c04",
+    "c01",
+    "c02",
+    "c03",
+    "c04",
+    "c01",
+    "c02",
+    "c03",
+    "c04"
+   ],
+   "y": [
+    "r01",
+    "r01",
+    "r01",
+    "r01",
+    "r02",
+    "r02",
+    "r02",
+    "r02",
+    "r03",
+    "r03",
+    "r03",
+    "r03"
+   ],
+   "v": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11
+   ]
+  },
+  "types": {
+   "x": "STRING",
+   "y": "STRING",
+   "v": "INTEGER"
+  },
+  "frame": {
+   "w": 199,
+   "h": 140
+  },
+  "hidden": [],
+  "expect": {
+   "state": "rendered",
+   "level": "minimal",
+   "legend": "none",
+   "struck": [],
+   "dots": 0,
+   "cells": 12
+  }
+ },
+ {
+  "id": "minimal-edge",
+  "title": "a full grid with a title, at 80 \u00d7 24: the lower edge of minimal",
+  "document": {
+   "display_name": "grid-4x3",
+   "renderer": {
+    "kind": "chart",
+    "version": "1"
+   },
+   "inputs": {
+    "result": {
+     "columns": [
+      {
+       "name": "x",
+       "type": "STRING",
+       "nullable": false
+      },
+      {
+       "name": "y",
+       "type": "STRING",
+       "nullable": false
+      },
+      {
+       "name": "v",
+       "type": "INTEGER",
+       "nullable": true
+      }
+     ]
+    }
+   },
+   "config": {
+    "mark": {
+     "type": "heatmap"
+    },
+    "encoding": {
+     "x": {
+      "field": "x",
+      "type": "nominal",
+      "sort": null
+     },
+     "y": {
+      "field": "y",
+      "type": "nominal",
+      "sort": null
+     },
+     "color": {
+      "field": "v",
+      "aggregate": "sum",
+      "type": "quantitative",
+      "scale": "sequential"
+     }
+    },
+    "title": {
+     "text": "Orders by day and hour"
+    }
+   }
+  },
+  "columns": {
+   "x": [
+    "c01",
+    "c02",
+    "c03",
+    "c04",
+    "c01",
+    "c02",
+    "c03",
+    "c04",
+    "c01",
+    "c02",
+    "c03",
+    "c04"
+   ],
+   "y": [
+    "r01",
+    "r01",
+    "r01",
+    "r01",
+    "r02",
+    "r02",
+    "r02",
+    "r02",
+    "r03",
+    "r03",
+    "r03",
+    "r03"
+   ],
+   "v": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11
+   ]
+  },
+  "types": {
+   "x": "STRING",
+   "y": "STRING",
+   "v": "INTEGER"
+  },
+  "frame": {
+   "w": 80,
+   "h": 24
+  },
+  "hidden": [],
+  "expect": {
+   "state": "rendered",
+   "level": "minimal",
+   "legend": "none",
+   "struck": [],
+   "dots": 0,
+   "cells": 12
+  }
+ },
+ {
+  "id": "minimal-below",
+  "title": "a full grid with a title, at 79 \u00d7 24: one pixel below minimal: too small",
+  "document": {
+   "display_name": "grid-4x3",
+   "renderer": {
+    "kind": "chart",
+    "version": "1"
+   },
+   "inputs": {
+    "result": {
+     "columns": [
+      {
+       "name": "x",
+       "type": "STRING",
+       "nullable": false
+      },
+      {
+       "name": "y",
+       "type": "STRING",
+       "nullable": false
+      },
+      {
+       "name": "v",
+       "type": "INTEGER",
+       "nullable": true
+      }
+     ]
+    }
+   },
+   "config": {
+    "mark": {
+     "type": "heatmap"
+    },
+    "encoding": {
+     "x": {
+      "field": "x",
+      "type": "nominal",
+      "sort": null
+     },
+     "y": {
+      "field": "y",
+      "type": "nominal",
+      "sort": null
+     },
+     "color": {
+      "field": "v",
+      "aggregate": "sum",
+      "type": "quantitative",
+      "scale": "sequential"
+     }
+    },
+    "title": {
+     "text": "Orders by day and hour"
+    }
+   }
+  },
+  "columns": {
+   "x": [
+    "c01",
+    "c02",
+    "c03",
+    "c04",
+    "c01",
+    "c02",
+    "c03",
+    "c04",
+    "c01",
+    "c02",
+    "c03",
+    "c04"
+   ],
+   "y": [
+    "r01",
+    "r01",
+    "r01",
+    "r01",
+    "r02",
+    "r02",
+    "r02",
+    "r02",
+    "r03",
+    "r03",
+    "r03",
+    "r03"
+   ],
+   "v": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11
+   ]
+  },
+  "types": {
+   "x": "STRING",
+   "y": "STRING",
+   "v": "INTEGER"
+  },
+  "frame": {
+   "w": 79,
+   "h": 24
+  },
+  "hidden": [],
+  "expect": {
+   "state": "too-small"
+  }
+ },
+ {
+  "id": "fluid",
+  "title": "a full grid with a title: the phone's tile, the card's width",
+  "document": {
+   "display_name": "grid-4x3",
+   "renderer": {
+    "kind": "chart",
+    "version": "1"
+   },
+   "inputs": {
+    "result": {
+     "columns": [
+      {
+       "name": "x",
+       "type": "STRING",
+       "nullable": false
+      },
+      {
+       "name": "y",
+       "type": "STRING",
+       "nullable": false
+      },
+      {
+       "name": "v",
+       "type": "INTEGER",
+       "nullable": true
+      }
+     ]
+    }
+   },
+   "config": {
+    "mark": {
+     "type": "heatmap"
+    },
+    "encoding": {
+     "x": {
+      "field": "x",
+      "type": "nominal",
+      "sort": null
+     },
+     "y": {
+      "field": "y",
+      "type": "nominal",
+      "sort": null
+     },
+     "color": {
+      "field": "v",
+      "aggregate": "sum",
+      "type": "quantitative",
+      "scale": "sequential"
+     }
+    },
+    "title": {
+     "text": "Orders by day and hour"
+    }
+   }
+  },
+  "columns": {
+   "x": [
+    "c01",
+    "c02",
+    "c03",
+    "c04",
+    "c01",
+    "c02",
+    "c03",
+    "c04",
+    "c01",
+    "c02",
+    "c03",
+    "c04"
+   ],
+   "y": [
+    "r01",
+    "r01",
+    "r01",
+    "r01",
+    "r02",
+    "r02",
+    "r02",
+    "r02",
+    "r03",
+    "r03",
+    "r03",
+    "r03"
+   ],
+   "v": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11
+   ]
+  },
+  "types": {
+   "x": "STRING",
+   "y": "STRING",
+   "v": "INTEGER"
+  },
+  "frame": {
+   "fluid": true,
+   "h": 240
+  },
+  "hidden": [],
+  "expect": {
+   "full": {
+    "state": "rendered",
+    "level": "full",
+    "legend": "top",
+    "struck": [],
+    "dots": 0,
+    "cells": 12
+   },
+   "compact": {
+    "state": "rendered",
+    "level": "compact",
+    "legend": "bottom",
+    "struck": [],
+    "dots": 0,
+    "cells": 12
+   },
+   "minimal": {
+    "state": "rendered",
+    "level": "minimal",
+    "legend": "none",
+    "struck": [],
+    "dots": 0,
+    "cells": 12
+   },
+   "too-small": {
+    "state": "too-small"
+   }
   }
  }
 ]

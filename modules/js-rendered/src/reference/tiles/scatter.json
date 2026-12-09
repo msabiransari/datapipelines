@@ -652,5 +652,567 @@
    "points": 9,
    "labels": "none"
   }
+ },
+ {
+  "id": "full-edge",
+  "title": "One series: a point per row, at 360 \u00d7 240: the lower edge of full",
+  "document": {
+   "display_name": "Revenue by visits",
+   "renderer": {
+    "kind": "chart",
+    "version": "1"
+   },
+   "config": {
+    "mark": {
+     "type": "scatter"
+    },
+    "encoding": {
+     "x": {
+      "field": "x",
+      "type": "quantitative",
+      "title": "Visits"
+     },
+     "y": {
+      "field": "y",
+      "type": "quantitative",
+      "title": "Revenue"
+     }
+    },
+    "title": {
+     "text": "Revenue by visits"
+    }
+   }
+  },
+  "columns": {
+   "x": [
+    12,
+    18,
+    25,
+    31,
+    40,
+    46,
+    52,
+    60,
+    67,
+    75,
+    82,
+    90
+   ],
+   "y": [
+    3.1,
+    4.0,
+    4.4,
+    5.2,
+    6.8,
+    6.1,
+    7.5,
+    8.2,
+    8.0,
+    9.6,
+    10.4,
+    11.2
+   ]
+  },
+  "types": {
+   "x": "DOUBLE",
+   "y": "DOUBLE"
+  },
+  "frame": {
+   "w": 360,
+   "h": 240
+  },
+  "hidden": [],
+  "expect": {
+   "state": "rendered",
+   "level": "full",
+   "legend": "none",
+   "struck": [],
+   "dots": 0,
+   "points": 12
+  }
+ },
+ {
+  "id": "full-below",
+  "title": "One series: a point per row, at 359 \u00d7 240: one pixel below full",
+  "document": {
+   "display_name": "Revenue by visits",
+   "renderer": {
+    "kind": "chart",
+    "version": "1"
+   },
+   "config": {
+    "mark": {
+     "type": "scatter"
+    },
+    "encoding": {
+     "x": {
+      "field": "x",
+      "type": "quantitative",
+      "title": "Visits"
+     },
+     "y": {
+      "field": "y",
+      "type": "quantitative",
+      "title": "Revenue"
+     }
+    },
+    "title": {
+     "text": "Revenue by visits"
+    }
+   }
+  },
+  "columns": {
+   "x": [
+    12,
+    18,
+    25,
+    31,
+    40,
+    46,
+    52,
+    60,
+    67,
+    75,
+    82,
+    90
+   ],
+   "y": [
+    3.1,
+    4.0,
+    4.4,
+    5.2,
+    6.8,
+    6.1,
+    7.5,
+    8.2,
+    8.0,
+    9.6,
+    10.4,
+    11.2
+   ]
+  },
+  "types": {
+   "x": "DOUBLE",
+   "y": "DOUBLE"
+  },
+  "frame": {
+   "w": 359,
+   "h": 240
+  },
+  "hidden": [],
+  "expect": {
+   "state": "rendered",
+   "level": "compact",
+   "legend": "none",
+   "struck": [],
+   "dots": 0,
+   "points": 12
+  }
+ },
+ {
+  "id": "compact-edge",
+  "title": "One series: a point per row, at 200 \u00d7 140: the lower edge of compact",
+  "document": {
+   "display_name": "Revenue by visits",
+   "renderer": {
+    "kind": "chart",
+    "version": "1"
+   },
+   "config": {
+    "mark": {
+     "type": "scatter"
+    },
+    "encoding": {
+     "x": {
+      "field": "x",
+      "type": "quantitative",
+      "title": "Visits"
+     },
+     "y": {
+      "field": "y",
+      "type": "quantitative",
+      "title": "Revenue"
+     }
+    },
+    "title": {
+     "text": "Revenue by visits"
+    }
+   }
+  },
+  "columns": {
+   "x": [
+    12,
+    18,
+    25,
+    31,
+    40,
+    46,
+    52,
+    60,
+    67,
+    75,
+    82,
+    90
+   ],
+   "y": [
+    3.1,
+    4.0,
+    4.4,
+    5.2,
+    6.8,
+    6.1,
+    7.5,
+    8.2,
+    8.0,
+    9.6,
+    10.4,
+    11.2
+   ]
+  },
+  "types": {
+   "x": "DOUBLE",
+   "y": "DOUBLE"
+  },
+  "frame": {
+   "w": 200,
+   "h": 140
+  },
+  "hidden": [],
+  "expect": {
+   "state": "rendered",
+   "level": "compact",
+   "legend": "none",
+   "struck": [],
+   "dots": 0,
+   "points": 12
+  }
+ },
+ {
+  "id": "compact-below",
+  "title": "One series: a point per row, at 199 \u00d7 140: one pixel below compact",
+  "document": {
+   "display_name": "Revenue by visits",
+   "renderer": {
+    "kind": "chart",
+    "version": "1"
+   },
+   "config": {
+    "mark": {
+     "type": "scatter"
+    },
+    "encoding": {
+     "x": {
+      "field": "x",
+      "type": "quantitative",
+      "title": "Visits"
+     },
+     "y": {
+      "field": "y",
+      "type": "quantitative",
+      "title": "Revenue"
+     }
+    },
+    "title": {
+     "text": "Revenue by visits"
+    }
+   }
+  },
+  "columns": {
+   "x": [
+    12,
+    18,
+    25,
+    31,
+    40,
+    46,
+    52,
+    60,
+    67,
+    75,
+    82,
+    90
+   ],
+   "y": [
+    3.1,
+    4.0,
+    4.4,
+    5.2,
+    6.8,
+    6.1,
+    7.5,
+    8.2,
+    8.0,
+    9.6,
+    10.4,
+    11.2
+   ]
+  },
+  "types": {
+   "x": "DOUBLE",
+   "y": "DOUBLE"
+  },
+  "frame": {
+   "w": 199,
+   "h": 140
+  },
+  "hidden": [],
+  "expect": {
+   "state": "rendered",
+   "level": "minimal",
+   "legend": "none",
+   "struck": [],
+   "dots": 0,
+   "points": 12
+  }
+ },
+ {
+  "id": "minimal-edge",
+  "title": "One series: a point per row, at 80 \u00d7 24: the lower edge of minimal",
+  "document": {
+   "display_name": "Revenue by visits",
+   "renderer": {
+    "kind": "chart",
+    "version": "1"
+   },
+   "config": {
+    "mark": {
+     "type": "scatter"
+    },
+    "encoding": {
+     "x": {
+      "field": "x",
+      "type": "quantitative",
+      "title": "Visits"
+     },
+     "y": {
+      "field": "y",
+      "type": "quantitative",
+      "title": "Revenue"
+     }
+    },
+    "title": {
+     "text": "Revenue by visits"
+    }
+   }
+  },
+  "columns": {
+   "x": [
+    12,
+    18,
+    25,
+    31,
+    40,
+    46,
+    52,
+    60,
+    67,
+    75,
+    82,
+    90
+   ],
+   "y": [
+    3.1,
+    4.0,
+    4.4,
+    5.2,
+    6.8,
+    6.1,
+    7.5,
+    8.2,
+    8.0,
+    9.6,
+    10.4,
+    11.2
+   ]
+  },
+  "types": {
+   "x": "DOUBLE",
+   "y": "DOUBLE"
+  },
+  "frame": {
+   "w": 80,
+   "h": 24
+  },
+  "hidden": [],
+  "expect": {
+   "state": "rendered",
+   "level": "minimal",
+   "legend": "none",
+   "struck": [],
+   "dots": 0,
+   "points": 12
+  }
+ },
+ {
+  "id": "minimal-below",
+  "title": "One series: a point per row, at 79 \u00d7 24: one pixel below minimal: too small",
+  "document": {
+   "display_name": "Revenue by visits",
+   "renderer": {
+    "kind": "chart",
+    "version": "1"
+   },
+   "config": {
+    "mark": {
+     "type": "scatter"
+    },
+    "encoding": {
+     "x": {
+      "field": "x",
+      "type": "quantitative",
+      "title": "Visits"
+     },
+     "y": {
+      "field": "y",
+      "type": "quantitative",
+      "title": "Revenue"
+     }
+    },
+    "title": {
+     "text": "Revenue by visits"
+    }
+   }
+  },
+  "columns": {
+   "x": [
+    12,
+    18,
+    25,
+    31,
+    40,
+    46,
+    52,
+    60,
+    67,
+    75,
+    82,
+    90
+   ],
+   "y": [
+    3.1,
+    4.0,
+    4.4,
+    5.2,
+    6.8,
+    6.1,
+    7.5,
+    8.2,
+    8.0,
+    9.6,
+    10.4,
+    11.2
+   ]
+  },
+  "types": {
+   "x": "DOUBLE",
+   "y": "DOUBLE"
+  },
+  "frame": {
+   "w": 79,
+   "h": 24
+  },
+  "hidden": [],
+  "expect": {
+   "state": "too-small"
+  }
+ },
+ {
+  "id": "fluid",
+  "title": "One series: a point per row: the phone's tile, the card's width",
+  "document": {
+   "display_name": "Revenue by visits",
+   "renderer": {
+    "kind": "chart",
+    "version": "1"
+   },
+   "config": {
+    "mark": {
+     "type": "scatter"
+    },
+    "encoding": {
+     "x": {
+      "field": "x",
+      "type": "quantitative",
+      "title": "Visits"
+     },
+     "y": {
+      "field": "y",
+      "type": "quantitative",
+      "title": "Revenue"
+     }
+    },
+    "title": {
+     "text": "Revenue by visits"
+    }
+   }
+  },
+  "columns": {
+   "x": [
+    12,
+    18,
+    25,
+    31,
+    40,
+    46,
+    52,
+    60,
+    67,
+    75,
+    82,
+    90
+   ],
+   "y": [
+    3.1,
+    4.0,
+    4.4,
+    5.2,
+    6.8,
+    6.1,
+    7.5,
+    8.2,
+    8.0,
+    9.6,
+    10.4,
+    11.2
+   ]
+  },
+  "types": {
+   "x": "DOUBLE",
+   "y": "DOUBLE"
+  },
+  "frame": {
+   "fluid": true,
+   "h": 240
+  },
+  "hidden": [],
+  "expect": {
+   "full": {
+    "state": "rendered",
+    "level": "full",
+    "legend": "none",
+    "struck": [],
+    "dots": 0,
+    "points": 12
+   },
+   "compact": {
+    "state": "rendered",
+    "level": "compact",
+    "legend": "none",
+    "struck": [],
+    "dots": 0,
+    "points": 12
+   },
+   "minimal": {
+    "state": "rendered",
+    "level": "minimal",
+    "legend": "none",
+    "struck": [],
+    "dots": 0,
+    "points": 12
+   },
+   "too-small": {
+    "state": "too-small"
+   }
+  }
  }
 ]
