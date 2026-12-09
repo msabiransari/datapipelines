@@ -123,6 +123,14 @@ class TemplatesPurgeDraftTool(
             "template version(s)",
             "referencing_templates",
         )
+        refuseArm(
+            id,
+            usage.dashboardsReferencedAnywhere(workspaceId, everything, id).map { it.name },
+            caller.dashboards,
+            "dashboard version(s)",
+            "referencing_dashboards",
+            omitEmpty = true,
+        )
     }
 
     /**
@@ -135,6 +143,7 @@ class TemplatesPurgeDraftTool(
         lens: co.datapipelines.pipeline.ReadLens,
         kind: String,
         detailsKey: String,
+        omitEmpty: Boolean = false,
     ) {
         val names = pinners.distinct()
         if (names.isEmpty()) return
@@ -147,7 +156,7 @@ class TemplatesPurgeDraftTool(
             details =
                 buildMap {
                     put("template_id", id)
-                    put(detailsKey, admitted)
+                    if (!omitEmpty || admitted.isNotEmpty()) put(detailsKey, admitted)
                     if (hidden > 0) put("pins_hidden", true)
                 },
         )

@@ -99,6 +99,22 @@ class TemplatesUsedByTool(
                         "visualization_version_status" to it.status.name,
                     )
                 },
-        )
+        ) + dashboardReferences(used)
     }
+
+    private fun dashboardReferences(used: TemplateUsage.Combined): Map<String, Any> =
+        if (used.dashboardReferences.isEmpty()) {
+            emptyMap()
+        } else {
+            mapOf(
+                "dashboard_references" to used.dashboardReferences.map {
+                    mapOf(
+                        "dashboard" to it.name,
+                        "dashboard_id" to it.artifactId.toString(),
+                        "dashboard_version" to it.version,
+                        "dashboard_version_status" to it.status.name,
+                    )
+                },
+            )
+        }
 }

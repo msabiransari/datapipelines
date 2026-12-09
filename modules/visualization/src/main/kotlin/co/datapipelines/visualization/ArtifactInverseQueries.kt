@@ -74,7 +74,7 @@ internal class ArtifactInverseQueries(
     ): List<InverseRow> {
         val stored = if (keyField == null) "NULL::integer" else InverseSql.jsonInt("$ref->'version'")
         val key = if (keyField == null) "$ref #>> '{}'" else "$ref->>'$keyField'"
-        val kind =
+        val jsonTypePredicate =
             when (keyField) {
                 null -> "AND jsonb_typeof($ref) = 'string'"
                 "id" -> "AND jsonb_typeof($ref->'id') = 'string'"
@@ -90,7 +90,7 @@ internal class ArtifactInverseQueries(
               $lateral
              WHERE s.workspace_id = :workspaceId AND ${InverseSql.scope(request.scope, kind.versions, kind.fk)}
                $prefilter
-               AND $key = :targetKey $kind
+               AND $key = :targetKey $jsonTypePredicate
                $exact
             """.trimIndent()
         val binds =

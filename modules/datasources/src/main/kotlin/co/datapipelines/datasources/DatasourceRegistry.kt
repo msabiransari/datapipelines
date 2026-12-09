@@ -334,6 +334,15 @@ data class ParameterSetDatasourceReference(
     val workspaceId: UUID,
 )
 
+/** A dashboard version's explicit lookup datasource, scoped by the dashboard's workspace. */
+data class DashboardDatasourceReference(
+    val dashboardName: String,
+    val dashboardVersion: Int,
+    val versionStatus: String,
+    val path: String,
+    val workspaceId: UUID,
+)
+
 /**
  * Supplies the pipeline references that block a datasource delete, for the §6.2 in-use guard.
  *
@@ -365,6 +374,8 @@ fun interface DatasourceReferences {
      * the parameter-set repository's scan beside the pipeline one.
      */
     fun parameterSetReferencesTo(datasourceName: String): List<ParameterSetDatasourceReference> = emptyList()
+
+    fun dashboardReferencesTo(datasourceName: String): List<DashboardDatasourceReference> = emptyList()
 
     companion object {
         val NONE = DatasourceReferences { emptyList() }
