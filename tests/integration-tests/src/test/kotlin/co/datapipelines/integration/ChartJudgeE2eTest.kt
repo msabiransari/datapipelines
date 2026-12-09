@@ -30,8 +30,8 @@ import java.util.UUID
  *
  * One case per row: a green and a red case for each assertion kind (`rendered`, `mark_count`, `no_data`,
  * `text_visible`), each judged from the source §4.12's table names; and one case per `state` the server can reach —
- * zero rows and every measure null (`no-data`), an over-cap chart and a ninth series (`refused`). Not reachable here:
- * `too-small` (the judge's frame is fixed at 640 × 400) and a negative pie (no pie type exists yet).
+ * zero rows and every measure null (`no-data`), an over-cap chart, a ninth series and a negative pie (`refused`).
+ * Not reachable here: `too-small` (the judge's frame is fixed at 640 × 400).
  */
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 @SpringBootTest(
@@ -65,6 +65,14 @@ class ChartJudgeE2eTest {
         val report = check(save(SERIES_NAME, seriesDocument()))
         report.path("unjudged").size() shouldBe 0
         assertCases(report, SERIES_EXPECT)
+    }
+
+    @Test
+    fun `pie aggregates determine refusal and zero parts do not draw marks`() {
+        seed()
+        val report = check(save(PIE_NAME, pieDocument()))
+        report.path("unjudged").size() shouldBe 0
+        assertCases(report, PIE_EXPECT)
     }
 
     private fun assertCases(
@@ -156,6 +164,36 @@ class ChartJudgeE2eTest {
                 case("a ninth series", products(MAX_SERIES + 1), RENDERED, marks(MAX_SERIES + 1)),
             )
         return document(SERIES_NAME, color = true, cases)
+    }
+
+    private fun pieDocument(): String {
+        val cases =
+            listOf(
+                case("pie nonnegative", listOf(row("North", 3), row("South", 4)), RENDERED, marks(2)),
+                case("pie negative aggregate", listOf(row("North", 3), row("South", -4)), RENDERED, marks(2), NO_DATA, text("North")),
+                case(
+                    "pie negative row, nonnegative aggregate",
+                    listOf(row("North", 5), row("North", -2), row("South", 4)),
+                    RENDERED,
+                    marks(2),
+                ),
+                case("pie zero part", listOf(row("North", 3), row("South", 0)), RENDERED, marks(1)),
+            )
+        val tree =
+            mapper.readTree(
+                """
+                {"name":"$PREFIX/$PIE_NAME","display_name":"Chart judge","description":"#1138",
+                 "renderer":{"kind":"chart","version":"1"},
+                 "inputs":{"revenue":{"columns":[{"name":"region","type":"STRING","nullable":false},
+                                                 {"name":"amount","type":"DECIMAL","nullable":true}]}},
+                 "config":{"title":{"text":"Regional revenue"},"mark":{"type":"pie"},
+                           "encoding":{"theta":{"field":"amount","type":"quantitative","aggregate":"sum"},
+                                       "color":{"field":"region","type":"nominal","sort":null}}},
+                 "bindings":{"amount":"amount","region":"region"},"tests":{"cases":[]}}
+                """.trimIndent(),
+            ) as ObjectNode
+        (tree.path("tests").path("cases") as ArrayNode).addAll(cases)
+        return mapper.writeValueAsString(tree)
     }
 
     private fun document(
@@ -250,6 +288,7 @@ class ChartJudgeE2eTest {
         const val PREFIX = "test/chartjudge"
         const val KINDS_NAME = "kinds"
         const val SERIES_NAME = "series"
+        const val PIE_NAME = "pie"
         val JWT_SECRET = E2eSession.newSecret()
         val ENCRYPTION_KEY = E2eSession.newSecret()
 
@@ -299,6 +338,26 @@ class ChartJudgeE2eTest {
                                 "The chart was not drawn at $FRAME (state refused, chart.too_many_series); the case asserts 9 marks.",
                         ),
                     ),
+            )
+
+        val PIE_EXPECT =
+            linkedMapOf(
+                "pie nonnegative" to Expect("rendered"),
+                "pie negative aggregate" to
+                    Expect(
+                        "refused",
+                        listOf(
+                            ".assertions[0]" to "The chart was not drawn at $FRAME (state refused, chart.rule.negative-part).",
+                            ".assertions[1]" to
+                                "The chart was not drawn at $FRAME (state refused, chart.rule.negative-part); the case asserts 2 marks.",
+                            ".assertions[2]" to
+                                "The case expects the empty state; " +
+                                "the chart was not drawn at $FRAME (state refused, chart.rule.negative-part).",
+                            ".assertions[3]" to "The text is not in any text the chart shows at $FRAME.",
+                        ),
+                    ),
+                "pie negative row, nonnegative aggregate" to Expect("rendered"),
+                "pie zero part" to Expect("rendered"),
             )
 
         private val postgres get() = SharedE2e.postgres
