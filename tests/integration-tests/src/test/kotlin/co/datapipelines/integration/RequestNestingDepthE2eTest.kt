@@ -117,6 +117,7 @@ class RequestNestingDepthE2eTest {
                 DASHBOARD_MALFORMED,
             ),
             StringRoute("POST", "/api/v1/dashboards/import", DASHBOARD_MALFORMED),
+            StringRoute("POST", "/api/v1/dashboards/${UUID.randomUUID()}/end-users/search", DASHBOARD_MALFORMED),
             // #323 (lane 321): the parameter-set routes read their body the #291 way too — swept, no longer allowlisted.
             StringRoute("POST", "/api/v1/parameter-sets", PARAMETER_MALFORMED),
             StringRoute("PUT", "/api/v1/parameter-sets/${UUID.randomUUID()}", PARAMETER_MALFORMED),
@@ -204,6 +205,7 @@ class RequestNestingDepthE2eTest {
                 "VisualizationsController.kt" to 4,
                 "DashboardsController.kt" to 4,
                 "DashboardRuntimeController.kt" to 3,
+                "DashboardEndUserSearchController.kt" to 1,
                 "ParameterSetsController.kt" to 5,
                 // #10 L1c: the transfer routes read their envelope bodies themselves.
                 "VisualizationTransferController.kt" to 1,
@@ -221,7 +223,7 @@ class RequestNestingDepthE2eTest {
             found.entries.map { it.key to it.value } shouldContainExactlyInAnyOrder
                 (swept + ALLOWLISTED).entries.map { it.key to it.value }
         }
-        // 39 routes sweep themselves, no allowlist (#323, #10 L1c, #353, #375, #517, #786, #873, #1043)
+        // 40 routes sweep themselves, no allowlist (#323, #10 L1c, #353, #375, #517, #786, #873, #1043, #1133)
         stringRoutes.size shouldBe swept.values.sum()
     }
 

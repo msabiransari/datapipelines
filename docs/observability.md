@@ -1,9 +1,9 @@
 # Observability Specification
 
-**Status:** v1.96 draft (to be elaborated before production hardening — the rules marked **normative** below are already binding)
+**Status:** v1.97 draft (to be elaborated before production hardening — the rules marked **normative** below are already binding)
 **Owner:** datapipelines.co core
 **Depends on:** all other specs
-**Last updated:** 2026-12-05
+**Last updated:** 2026-12-09
 
 ---
 
@@ -364,6 +364,7 @@ The dashboard runtime ([Dashboards §5](dashboards.md#5-the-runtime)) logs at th
 | WARN | `dashboard.refresh_tick_failed` | The registry heartbeat/disconnect-grace tick threw; the timer survives and the next tick retries at `datapipelines.sse.heartbeat-interval-seconds`. One line per failed tick | `error` (exception class) |
 | DEBUG | `dashboard.refresh_stream_gone` | An SSE frame or heartbeat write threw IOException, or a heartbeat found the emitter already completed; marks the stream disconnected. One line per failed write; throwable attached | `refresh_id`, `while` (frame event name or `heartbeat`), `state=completed` on the already-completed heartbeat variant |
 | DEBUG | `dashboard.refresh_stream_closed` | A frame write found the emitter already completed (IllegalStateException); marks the stream disconnected. One line per failed frame write; throwable attached | `refresh_id`, `while` (frame event name) |
+| DEBUG | `dashboard.end_users.search.cancelled` | Cancellation ended an in-flight end-user search, or the asynchronous request reported an error after the search had ended | `cause` (exception class, `request_completed` or `work_cancelled`), `elapsed_ns` (nanoseconds since search start) |
 
 #### 3.4K The live-write outage events (#336)
 
@@ -913,6 +914,7 @@ This is a construction rule, not a filter — the redacting encoder covers logs,
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-09 | v1.97 | #1133 View as | **§3.4J** documents the DEBUG event `dashboard.end_users.search.cancelled` with `cause` and `elapsed_ns`. |
 | 2026-12-05 | v1.96 | #1167 #1168 #1169 the target client's answers are bounded | **§3.4D:** `pipeline.promotion.lens_unavailable` names four new `reason` words — `workspace_mismatch`, `answer_too_large`, `answer_deadline`, `client_closed`; `pipeline.promotion.push_failed` carries the reason word as `cause` where the ending has no exception, and `limit_bytes` with `answer_too_large`; NEW INFO `pipeline.promotion.answer_refused` for a fresh inventory read or a lake question whose answer is refused. |
 | 2026-12-04 | v1.95 | #888 the tree shows what the target holds | **§3.4D, `pipeline.promotion.lens_unavailable`:** the probe can also be made by a dependency tree's target marks, so the WARN can follow a tree read by an author, a workspace admin or a super admin; a viewer's tree never probes, and no probe is made for marks without a configured target. **§4.1, `datapipelines.promotion.lens.inventory`:** it counts every cached inventory read — the lens's and the tree marks' share the one cache. No event, metric or field added. |
 | 2026-12-04 | v1.94 | promotion-tree-walk, APIs as rows | **§3.4F:** `endpoint.promotion_legacy_omitted` and its sentence retired — a legacy row is never a promotion row, so no batch omits one. |
