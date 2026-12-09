@@ -437,7 +437,11 @@ class LookReferencePageBrowserTest {
             val svg = page.locator("#$figure svg.dp-chart")
             svg.focus()
             val problems = mutableListOf<String>()
-            if (targetOf(key) != null || cardTexts(figure).isNotEmpty()) problems += "$key: focused, but a target or a card is already shown"
+            if (targetOf(key) != null ||
+                cardTexts(figure).isNotEmpty()
+            ) {
+                problems += "$key: focused, but a target or a card is already shown"
+            }
             val shown = mutableListOf<List<String>>()
             plan.forEachIndexed { i, step ->
                 page.keyboard().press(step.key)
@@ -1447,7 +1451,21 @@ private object LookReferenceWalks {
 
     private val KEYS = mapOf("R" to "ArrowRight", "D" to "ArrowDown", "U" to "ArrowUp")
 
-    private val SPARK = listOf(12, 18, 15, 22, 30, 28, 35, 31, 26, 24, 29, 40).withIndex().joinToString(";") { (i, v) -> "R|measure|$i|v|$v" }
+    private val SPARK =
+        listOf(
+            12,
+            18,
+            15,
+            22,
+            30,
+            28,
+            35,
+            31,
+            26,
+            24,
+            29,
+            40,
+        ).withIndex().joinToString(";") { (i, v) -> "R|measure|$i|v|$v" }
 
     private val WRITTEN =
         mapOf(
@@ -1501,7 +1519,14 @@ private object LookReferenceWalks {
         private fun fitted(shown: String): Boolean = shown == name || (shown.endsWith("…") && name.startsWith(shown.dropLast(1)))
 
         /** A target's id or datum as the plans write it: a whole number without a fraction, null as "null". */
-        private fun said(v: Any?): String = if (v is Number && v.toDouble() == Math.floor(v.toDouble())) v.toLong().toString() else v.toString()
+        private fun said(v: Any?): String =
+            if (v is Number &&
+                v.toDouble() == Math.floor(v.toDouble())
+            ) {
+                v.toLong().toString()
+            } else {
+                v.toString()
+            }
     }
 
     val PLANS: Map<String, List<Step>> =

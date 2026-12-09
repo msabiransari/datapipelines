@@ -102,7 +102,9 @@ class SiteChartFamilyClaimsTest {
     @Test
     fun `control - each newly visible type is seen when only bar is served`() {
         for (name in listOf("combo", "waterfall", "funnel", "gauge", "sparkline", "treemap")) {
-            withClue(name) { unservedFamilyWords("${name.replaceFirstChar { it.uppercase() }} charts.", setOf("bar")) shouldBe listOf(name) }
+            withClue(
+                name,
+            ) { unservedFamilyWords("${name.replaceFirstChar { it.uppercase() }} charts.", setOf("bar")) shouldBe listOf(name) }
         }
     }
 
