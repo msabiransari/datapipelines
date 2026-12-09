@@ -81,19 +81,22 @@ class LookReferencePageBrowserTest {
     ) {
         open(screen).use { s ->
             var cards = 0
-            var walks = 0
+            val walkedPerTheme = mutableMapOf<String, List<String>>()
             for (theme in WALK_THEMES) {
                 s.switchTo(theme)
                 val (problems, opened, walked) = everyCard(s)
                 cards += opened
-                walks += walked.size
+                walkedPerTheme[theme] = walked
                 withClue("$screen $theme: cards that differ from the contract's §4.4 (L8)") { problems.shouldBeEmpty() }
-                withClue("$screen $theme: one key walk per wire, every wire (brief 1079 D15)") { walked shouldBe FAMILY }
                 s.clean("after the pointer and the keys under $theme")
             }
+            val walks = walkedPerTheme.values.sumOf { it.size }
             println("LookReference $screen cards opened: $cards, key walks: $walks")
             withClue("non-vacuity: cards opened over both themes") { cards shouldBeGreaterThanOrEqual MIN_CARDS }
-            withClue("non-vacuity: one key walk per wire and theme") { walks shouldBe FAMILY.size * WALK_THEMES.size }
+            withClue("non-vacuity: one key walk per wire and theme: $walkedPerTheme") { walks shouldBe FAMILY.size * WALK_THEMES.size }
+            withClue("$screen: one key walk per wire, every wire, under each theme (brief 1079 D15)") {
+                walkedPerTheme shouldBe WALK_THEMES.associateWith { FAMILY }
+            }
         }
     }
 
