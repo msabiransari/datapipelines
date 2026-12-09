@@ -21,6 +21,40 @@ class DashboardReaderTest {
     private val reader = DashboardReader()
 
     @Test
+    fun `lookup pins use the exact selector shape and survive stored round trips`() {
+        val tree = DocumentFixtures.dashboard()
+        val lookup = tree.putObject("end_user_lookup")
+        lookup.putObject("template").put("id", "people/search.sql").put("version", 2)
+        lookup.put("datasource", "school")
+        val body = read(tree).body
+        val stored = ArtifactJson.writeBody(body)
+        ArtifactJson.mapper.readTree(stored).get("end_user_lookup") shouldBe lookup
+        ArtifactJson.readDashboard(stored) shouldBe body
+    }
+
+    @Test
+    fun `lookup refuses unknown keys and wrong pin and datasource shapes`() {
+        val tree = DocumentFixtures.dashboard()
+        val lookup = tree.putObject("end_user_lookup").put("datasource", 42).put("search", "ignored")
+        lookup.putObject("template").put("name", "people/search.sql").put("version", "2")
+        refused(tree).map { it.path } shouldContainExactlyInAnyOrder
+            listOf(
+                "end_user_lookup.search",
+                "end_user_lookup.datasource",
+                "end_user_lookup.template.name",
+                "end_user_lookup.template.id",
+                "end_user_lookup.template.version",
+            )
+    }
+
+    @Test
+    fun `a historical dashboard round trips without adding a lookup member`() {
+        val historical = ArtifactJson.writeBody(read(DocumentFixtures.dashboard()).body)
+        ArtifactJson.mapper.readTree(historical).has("end_user_lookup") shouldBe false
+        ArtifactJson.writeBody(ArtifactJson.readDashboard(historical)) shouldBe historical
+    }
+
+    @Test
     fun `the spec's worked document binds unchanged - every field where the spec puts it`() {
         val document = read(DocumentFixtures.dashboard())
         document.name shouldBe DocumentFixtures.DASHBOARD_NAME
@@ -203,6 +237,7 @@ class DashboardReaderTest {
     @Test
     fun `the pre-scan's key tables are exactly the binding's properties - one definition, no drift`() {
         withClue("document (+ the name)") { propertiesOf(DashboardBody::class.java) + "name" shouldBe DashboardReader.DOCUMENT_KEYS }
+        withClue("lookup") { propertiesOf(EndUserLookup::class.java) shouldBe DashboardReader.END_USER_LOOKUP_KEYS }
         withClue("source") { propertiesOf(DashboardSource::class.java) shouldBe DashboardReader.SOURCE_KEYS }
         withClue("parameter binding") { propertiesOf(ParameterBinding::class.java) shouldBe DashboardReader.PARAMETER_BINDING_KEYS }
         withClue("occurrence") { propertiesOf(VisualizationOccurrence::class.java) shouldBe DashboardReader.OCCURRENCE_KEYS }

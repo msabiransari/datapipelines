@@ -1,5 +1,8 @@
 package co.datapipelines.visualization
 
+import co.datapipelines.pipeline.TemplateRef
+import com.fasterxml.jackson.annotation.JsonAutoDetect
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties
 import com.fasterxml.jackson.databind.DeserializationFeature
 import com.fasterxml.jackson.databind.MapperFeature
 import com.fasterxml.jackson.databind.ObjectMapper
@@ -45,6 +48,7 @@ object ArtifactJson {
                     config.setCoercion(it, CoercionAction.Fail)
                 }
             }.withCoercionConfig(JacksonBoolean) { it.setCoercion(CoercionInputShape.Integer, CoercionAction.Fail) }
+            .addMixIn(TemplateRef::class.java, StrictTemplateRef::class.java)
             .build()
 
     /**
@@ -58,4 +62,9 @@ object ArtifactJson {
 
     /** Binds a STORED dashboard body. Throws on anything else. */
     fun readDashboard(json: String): DashboardBody = mapper.readValue(json, DashboardBody::class.java)
+
+    /** Keep the pin's declared keys and omit the derived registry lookup key. */
+    @JsonIgnoreProperties(ignoreUnknown = false)
+    @JsonAutoDetect(getterVisibility = JsonAutoDetect.Visibility.NONE, isGetterVisibility = JsonAutoDetect.Visibility.NONE)
+    private abstract class StrictTemplateRef
 }
