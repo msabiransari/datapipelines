@@ -488,15 +488,7 @@ class DashboardEndUserHistoryE2eTest {
         val live = "/api/v1/dashboards/$boardId"
         val purge = admin().queryParam("name", template).queryParam("version", 2).delete("/api/v1/templates/version")
         assertLookupPinRefusal(purge, suffix)
-        val releasedTemplate =
-            admin()
-                .header("If-Match", templateHash(template, 2))
-                .contentType(ContentType.JSON)
-                .body("""{"name":"$template"}""")
-                .post("/api/v1/templates/release")
-        withClue(releasedTemplate.asString().take(EXCERPT)) { releasedTemplate.statusCode shouldBe OK }
-        val released = admin().header("If-Match", board.jsonPath().getString("data.body_hash")).post("$live/release")
-        withClue(released.asString().take(EXCERPT)) { released.statusCode shouldBe OK }
+        releaseBoardWithLookupPlan(boardId, board.jsonPath().getString("data.body_hash"), template)
         val discard = {
             admin().contentType(ContentType.JSON).body("""{"name":"$template","version":2}""").post("/api/v1/templates/version/discard")
         }
@@ -514,6 +506,58 @@ class DashboardEndUserHistoryE2eTest {
         }
         lifecycle("dashboard_versions", "dashboards", "dashboard_id", boardId) shouldBe before
     }
+
+    private fun releaseBoardWithLookupPlan(
+        boardId: String,
+        hash: String,
+        template: String,
+    ) {
+        val preview = admin().get("/partials/dashboards/$boardId/lifecycle/release")
+        preview.statusCode shouldBe OK
+        val html = preview.asString()
+        html shouldContain "data-name=\"$template\""
+        val treeHash = releasePlanInput(html, "tree_hash")
+        val selected = listOf(releasePlanInput(html, "include_dependencies"))
+        val emptyConsent = postLookupReleasePlan(boardId, hash, treeHash, emptyList())
+        emptyConsent.statusCode shouldBe 409
+        emptyConsent.jsonPath().getString("error.code") shouldBe "dashboard.release.dependency_not_released"
+        val staleHash = treeHash.dropLast(1) + if (treeHash.endsWith('0')) '1' else '0'
+        val stalePlan = postLookupReleasePlan(boardId, hash, staleHash, selected)
+        withClue(stalePlan.asString().take(EXCERPT)) {
+            stalePlan.statusCode shouldBe 409
+            stalePlan.jsonPath().getString("error.code") shouldBe "dashboard.release.plan_conflict"
+        }
+        val staleBody = postLookupReleasePlan(boardId, "0".repeat(64), treeHash, selected)
+        staleBody.statusCode shouldBe 409
+        staleBody.jsonPath().getString("error.code") shouldBe "dashboard.version.conflict"
+        val templateId = idOf("templates", template)
+        status("template_versions", "template_id", templateId, 2) shouldBe DRAFT
+        status("dashboard_versions", "dashboard_id", boardId, 1) shouldBe DRAFT
+        val released = postLookupReleasePlan(boardId, hash, treeHash, selected)
+        withClue(released.asString().take(EXCERPT)) { released.statusCode shouldBe OK }
+        status("template_versions", "template_id", templateId, 2) shouldBe RELEASED
+        status("dashboard_versions", "dashboard_id", boardId, 1) shouldBe RELEASED
+    }
+
+    private fun releasePlanInput(
+        html: String,
+        name: String,
+    ): String {
+        val input = Regex("""<input\b(?=[^>]*\bname="$name")[^>]*\bvalue="([^"]+)"""")
+        return checkNotNull(input.find(html)?.groupValues?.get(1)) { "the release dialog omitted $name" }
+    }
+
+    private fun postLookupReleasePlan(
+        boardId: String,
+        hash: String,
+        treeHash: String,
+        selection: List<String>,
+    ): Response =
+        admin()
+            .header("If-Match", hash)
+            .contentType(ContentType.JSON)
+            .body(mapper.writeValueAsString(mapOf("tree_hash" to treeHash, "include_dependencies" to selection)))
+            .post("/api/v1/dashboards/$boardId/release")
 
     private fun templateHash(
         template: String,
