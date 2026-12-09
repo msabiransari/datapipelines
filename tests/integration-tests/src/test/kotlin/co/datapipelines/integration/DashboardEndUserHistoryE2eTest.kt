@@ -264,6 +264,11 @@ class DashboardEndUserHistoryE2eTest {
             listOf(
                 LookupDiagnostic("quoted", "bind", "SELECT ':search' AS value, 'Label' AS display_value /* :search */ ORDER BY value"),
                 LookupDiagnostic("identity", "bind", "SELECT CAST(:end_user_id AS TEXT) AS value, 'Label' AS display_value ORDER BY value"),
+                LookupDiagnostic(
+                    "interpolation",
+                    "bind",
+                    "SELECT CAST(:search AS TEXT) AS value, '\${search}' AS display_value ORDER BY value",
+                ),
                 LookupDiagnostic("unordered", "order", "SELECT CAST(:search AS TEXT) AS value, 'Label' AS display_value"),
                 LookupDiagnostic(
                     "column_type",
@@ -276,6 +281,13 @@ class DashboardEndUserHistoryE2eTest {
                     "query",
                     "SELECT id AS value, label AS display_value FROM missing_lookup_table " +
                         "WHERE strpos(label, :search) > 0 ORDER BY id",
+                ),
+                LookupDiagnostic(
+                    "write",
+                    "query",
+                    "WITH changed AS (UPDATE accounts SET display_name = 'changed' WHERE length(CAST(:search AS TEXT)) > 0 " +
+                        "RETURNING account_id, display_name) " +
+                        "SELECT CAST(account_id AS TEXT) AS value, display_name AS display_value FROM changed ORDER BY account_id",
                 ),
             )
         for ((name, reason, query) in cases) {
@@ -290,6 +302,19 @@ class DashboardEndUserHistoryE2eTest {
             rows(
                 "SELECT id FROM dashboards WHERE name = 'dphist/boards/refused_$name' AND workspace_id = '$WORKSPACE_ID'",
             ).shouldBeEmpty()
+        }
+        assertLookupTrialLeavesAccountsAlone()
+    }
+
+    private fun assertLookupTrialLeavesAccountsAlone() {
+        DriverManager.getConnection(source.jdbcUrl, source.username, source.password).use { connection ->
+            connection.createStatement().use { statement ->
+                statement.executeQuery("SELECT display_name FROM accounts").use { rows ->
+                    rows.next() shouldBe true
+                    rows.getString(1) shouldBe "Anna"
+                    rows.next() shouldBe false
+                }
+            }
         }
     }
 
