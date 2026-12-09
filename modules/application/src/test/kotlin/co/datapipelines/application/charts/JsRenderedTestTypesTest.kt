@@ -6,6 +6,10 @@ import io.kotest.matchers.shouldBe
 import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
+import java.util.concurrent.Callable
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 /**
  * The types for tests only across the runtimes (brief 1049 D5; design record 2026-11-14-js-rendered-charts §8 A2, A3,
@@ -42,9 +46,31 @@ class JsRenderedTestTypesTest {
             .groupBy({ it.substringBeforeLast('/') }, { it.substringAfterLast('/') })
     }
 
-    private fun typeSource(name: String): String = ChartGuardFiles.resource("$TYPES/$name.js")
+    private val typeSources = ConcurrentHashMap<String, String>()
+
+    private fun typeSource(name: String): String = typeSources.computeIfAbsent(name) { ChartGuardFiles.resource("$TYPES/$it.js") }
 
     private fun emitted(path: String): String = ChartGuardFiles.resource("${ChartGuardFiles.EMITTED}/_types/$path")
+
+    private fun <T, R> mapBounded(
+        items: List<T>,
+        work: (T) -> R,
+    ): List<R> {
+        val workers = minOf(workerCount(), items.size)
+        if (workers <= 1) return items.map(work)
+        val pool = Executors.newFixedThreadPool(workers)
+        return try {
+            items.map { item -> pool.submit(Callable { work(item) }) }.map { it.get() }
+        } finally {
+            pool.shutdownNow()
+            check(pool.awaitTermination(EXECUTOR_DRAIN_SECONDS, TimeUnit.SECONDS)) {
+                "chart guard worker pool did not drain within ${EXECUTOR_DRAIN_SECONDS}s"
+            }
+        }
+    }
+
+    private fun workerCount(): Int =
+        (System.getProperty("dp.chart.guard.workers")?.toIntOrNull() ?: DEFAULT_WORKERS).coerceIn(1, MAX_WORKERS)
 
     @Test
     fun `Node emitted every fixture of every test type at the same frames, and the product's guards do not see them`() {
@@ -65,20 +91,23 @@ class JsRenderedTestTypesTest {
 
     @Test
     fun `(i) each test type's picture in the sandbox is Node's, byte for byte`() {
-        var compared = 0
-        val different = mutableListOf<String>()
-        for ((fixture, frames) in pictures) {
-            val name = fixture.substringBefore('/')
-            val inputs = frames.map { emitted("$fixture/$it.input.json") }
+        val entries = pictures.entries.toList()
+        val outcomes =
+            mapBounded(entries) { (fixture, frames) ->
+                val name = fixture.substringBefore('/')
+                val inputs = frames.map { emitted("$fixture/$it.input.json") }
 
-            @Suppress("UNCHECKED_CAST")
-            val answers = sandbox.evaluate(typeSource(name) + "\n" + RENDER_ALL, mapOf("inputs" to inputs)) as List<String>
-            answers.size shouldBe frames.size
-            frames.forEachIndexed { i, frame ->
-                compared++
-                if (answers[i] != emitted("$fixture/$frame.output.json")) different += "$fixture/$frame"
+                @Suppress("UNCHECKED_CAST")
+                val answers = sandbox.evaluate(typeSource(name) + "\n" + RENDER_ALL, mapOf("inputs" to inputs)) as List<String>
+                answers.size shouldBe frames.size
+                val diffs =
+                    frames.mapIndexedNotNull { i, frame ->
+                        if (answers[i] != emitted("$fixture/$frame.output.json")) "$fixture/$frame" else null
+                    }
+                frames.size to diffs
             }
-        }
+        val compared = outcomes.sumOf { it.first }
+        val different = outcomes.flatMap { it.second }
         println(
             "JsRenderedTestTypesTest identity: ${typeNames().size} test types, " +
                 "${pictures.size} fixtures x $FRAMES frames = $compared pictures",
@@ -98,23 +127,37 @@ class JsRenderedTestTypesTest {
         // The Node sweep's lists (invariants.test.mjs, types.test.mjs through geometry.mjs), as emit.mjs wrote them.
         widths shouldBe (240..1600 step 40).toList()
         heights shouldBe listOf(100, 140, 200, 240, 480)
-        val seen = IntArray(4)
-        val violations = mutableListOf<String>()
-        for (fixture in pictures.keys) {
-            val name = fixture.substringBefore('/')
-            val base = emitted("$fixture/960x540.input.json")
-            val expect = expectedMarks(name, fixture.substringAfter('/'))
-            for (h in heights) {
+        val tasks =
+            pictures.keys.flatMap { fixture ->
+                val name = fixture.substringBefore('/')
+                val base = emitted("$fixture/960x540.input.json")
+                val expect = expectedMarks(name, fixture.substringAfter('/'))
+                heights.map { h -> SweepTask(fixture, name, base, expect, h) }
+            }
+        val outcomes =
+            mapBounded(tasks) { task ->
                 @Suppress("UNCHECKED_CAST")
                 val r =
                     sandbox.evaluate(
-                        typeSource(name) + "\n" + SWEEP,
-                        mapOf("base" to base, "widths" to widths, "h" to h, "expect" to expect),
+                        typeSource(task.typeName) + "\n" + SWEEP,
+                        mapOf("base" to task.base, "widths" to widths, "h" to task.height, "expect" to task.expect),
                         withInvariants = true,
                     ) as Map<String, Any?>
-                listOf("pictures", "rendered", "texts", "marks").forEachIndexed { i, k -> seen[i] += (r[k] as Number).toInt() }
-                (r["violations"] as List<*>).forEach { violations += "$fixture $it" }
+                val counts =
+                    intArrayOf(
+                        (r["pictures"] as Number).toInt(),
+                        (r["rendered"] as Number).toInt(),
+                        (r["texts"] as Number).toInt(),
+                        (r["marks"] as Number).toInt(),
+                    )
+                val taskViolations = (r["violations"] as List<*>).map { "${task.fixture} $it" }
+                counts to taskViolations
             }
+        val seen = IntArray(4)
+        val violations = mutableListOf<String>()
+        for ((counts, taskViolations) in outcomes) {
+            for (i in seen.indices) seen[i] += counts[i]
+            violations += taskViolations
         }
         println(
             "JsRenderedTestTypesTest sweep: ${pictures.size} fixtures x ${widths.size * heights.size} frames = ${seen[0]} pictures " +
@@ -217,8 +260,19 @@ class JsRenderedTestTypesTest {
             .asInt(-1)
     }
 
+    private data class SweepTask(
+        val fixture: String,
+        val typeName: String,
+        val base: String,
+        val expect: Int,
+        val height: Int,
+    )
+
     private companion object {
         const val TYPES = "co/datapipelines/jsrendered/test/types"
+        const val DEFAULT_WORKERS = 4
+        const val MAX_WORKERS = 4
+        const val EXECUTOR_DRAIN_SECONDS = 30L
 
         /**
          * Brief 1049's three test types, brief 1052's test_marks, brief 1051's five (test_points, test_grid, test_two_axes,

@@ -18,9 +18,11 @@
 // (G2). "Nothing else moved" compares every picture with both changes and the second choice disabled.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { engine, engineWith, testTypes, typeFixtures, typeInputOf, chartFixtures, inputOf, canonical } from "./engine.mjs";
+import { testTypes, typeFixtures, typeInputOf, chartFixtures } from "./engine.mjs";
 import { WIDTHS, HEIGHTS } from "./geometry.mjs";
 import { plant } from "./forms.mjs";
+import { runSweep } from "./sweep-pool.mjs";
+import { recording as recordingWithNames } from "./sweep-worker.mjs";
 
 const AXES = "11-axes.js";
 const WANT_NOW = 'var k = 1, want = (o.whole === true ? widest : Math.min(widest, look("labelMinEm") * s)) + gap;';
@@ -33,12 +35,6 @@ const UNDO_SECOND_CHOICE = (s) => plant(s, AXES, SECOND_CHOICE, "if (false) {");
 const UNDO_D1 = (s) => plant(s, AXES, WANT_NOW, WANT_BASE);
 /** G2's plant: a label kept alone keeps the neighbours' term of its room. */
 const UNDO_D2 = (s) => plant(s, AXES, ROOM_NOW, ROOM_BASE);
-/** The engine before #1087, with both room rules and the later second choice reverted. */
-const BASE = (s) => {
-  UNDO_D1(s);
-  UNDO_D2(s);
-  UNDO_SECOND_CHOICE(s);
-};
 
 const NAMES = testTypes();
 /** The sweep's frames: the harness's 35 widths × 5 heights, and the minimal and compact frames 80 × 24 and 200 × 140. */
@@ -51,37 +47,8 @@ const COMPARED = [...new Map(FRAMES.concat(EMITTED).map((f) => [f.join("x"), f])
  * An engine with every test type (planted by `edit` first) that records the LAST whole-label row of a render with what
  * the step rule and second choice expect of it, computed from the arguments the layout handed the row.
  */
-function recording(edit, E = engineWith(NAMES, edit)) {
-  const orig = E.axes.labelRow, box = { last: null };
-  E.axes.labelRow = function (h, o) {
-    const res = orig.apply(this, arguments);
-    if (o.whole === true) {
-      const s = h.text, gap = h.em("labelGap"), n = o.labels.length, w = o.labels.map((l) => h.width(l.text, s));
-      let step = o.plot.w;
-      for (let i = 1; i < n; i++) step = Math.min(step, o.labels[i].x - o.labels[i - 1].x);
-      if (!(step > 0)) step = 1;
-      const widest = Math.max(0, ...w);
-      let k = 1;
-      while (k * step < widest + gap && k < n) k++;
-      const fits = Array.from(o.labels, (label, i) => {
-        const room = 2 * Math.min(label.x - o.bounds.x0, o.bounds.x1 - label.x);
-        return label.text !== "" && room > 0 && room >= w[i];
-      });
-      // Each fitting label belongs to one start, given by its index modulo k.
-      const starts = Array.from({ length: k }, () => []);
-      fits.forEach((fit, i) => { if (fit) starts[i % k].push(i); });
-      const bestFirst = starts.reduce((best, row) => row.length > best.length ? row : best);
-      const secondChoice = starts[0].length === 0 && bestFirst.length > 0;
-      const expected = secondChoice ? bestFirst : starts[0];
-      const tied = secondChoice && starts.filter((row) => row.length === bestFirst.length).length > 1;
-      box.last = {
-        n, k, step, widest, gap, expected, rotated: res.rotated, corner: res.corner, secondChoice, tied, fits,
-        drawn: [...res.drawn], texts: [...res.drawn].map((i) => o.labels[i].text),
-      };
-    }
-    return res;
-  };
-  return { E, box };
+function recording(edit) {
+  return recordingWithNames(NAMES, edit);
 }
 
 /** The sweep: every test type, every fixture, every frame; the rows of the levels that draw tick labels. */
@@ -220,38 +187,44 @@ test("generated long edges exercise the second choice and ties between starts (#
   assert.ok(t.ties > 0, "second-choice ties: " + t.ties);
 });
 
-/** The texts of a picture as a multiset {text: count}. */
-function textCounts(r) {
-  const m = new Map();
-  for (const p of r.primitives) if (p.k === "text") m.set(p.text, (m.get(p.text) || 0) + 1);
-  return m;
-}
-
-test("A.3 nothing else moved: every product picture is the base's byte for byte; a test-type picture differs only where its label row was empty at the base, and gains tick labels and loses no text (D4, D5)", () => {
-  const Now = engine(), Base = engine(BASE);
+test("A.3 nothing else moved: every product picture is the base's byte for byte; a test-type picture differs only where its label row was empty at the base, and gains tick labels and loses no text (D4, D5)", async () => {
+  const basePlants = [
+    { file: AXES, from: WANT_NOW, to: WANT_BASE },
+    { file: AXES, from: ROOM_NOW, to: ROOM_BASE },
+    { file: AXES, from: SECOND_CHOICE, to: "if (false) {" },
+  ];
+  const productItems = chartFixtures().map((_, fixtureIdx) => ({ order: fixtureIdx, fixtureIdx }));
+  const productChunks = await runSweep("label-row-a3-product", productItems, { frames: COMPARED, plants: basePlants });
   let compared = 0;
-  const productDiff = [];
-  for (const f of chartFixtures()) for (const [w, h] of COMPARED) {
-    compared++;
-    if (canonical(Now.render(inputOf(f.fixture, w, h))) !== canonical(Base.render(inputOf(f.fixture, w, h)))) productDiff.push(`${f.wire}/${f.name} ${w}x${h}`);
+  const diffEntries = [];
+  for (const chunk of productChunks) {
+    compared += chunk.compared;
+    diffEntries.push(...chunk.diffByOrder);
   }
-  const now = recording(null), base = recording(BASE);
+  diffEntries.sort((a, b) => a.order - b.order);
+  const productDiff = diffEntries.flatMap((e) => e.diffs);
+
+  const typeItems = [];
+  for (const name of NAMES) {
+    const fxs = typeFixtures(name);
+    for (let fixtureIdx = 0; fixtureIdx < fxs.length; fixtureIdx++) {
+      typeItems.push({ order: typeItems.length, typeName: name, fixtureIdx });
+    }
+  }
+  const typeChunks = await runSweep("label-row-a3-types", typeItems, { names: NAMES, frames: COMPARED, plants: basePlants });
   let typeCompared = 0;
-  const changed = {}, bad = [];
-  for (const name of NAMES) for (const f of typeFixtures(name)) for (const [w, h] of COMPARED) {
-    typeCompared++;
-    now.box.last = base.box.last = null;
-    const a = base.E.render(typeInputOf(f.fixture, w, h)), b = now.E.render(typeInputOf(f.fixture, w, h));
-    if (canonical(a) === canonical(b)) continue;
-    const id = `${name}/${f.name}`;
-    (changed[id] ||= []).push(`${w}x${h}`);
-    const A = base.box.last, B = now.box.last;
-    if (!A || A.drawn.length !== 0) bad.push(`${id} ${w}x${h}: the base's label row was not empty: ${JSON.stringify(A && A.texts)}`);
-    if (!B || B.drawn.length === 0) bad.push(`${id} ${w}x${h}: no label drawn after`);
-    const ta = textCounts(a), tb = textCounts(b);
-    for (const [text, c] of ta) if ((tb.get(text) || 0) < c) bad.push(`${id} ${w}x${h}: loses the text ${JSON.stringify(text)}`);
-    for (const [text, c] of tb) if (c > (ta.get(text) || 0) && !(B && B.texts.includes(text))) bad.push(`${id} ${w}x${h}: gains the text ${JSON.stringify(text)}, not a label of the row`);
+  const typeResults = [];
+  for (const chunk of typeChunks) {
+    typeCompared += chunk.typeCompared;
+    typeResults.push(...chunk.results);
   }
+  typeResults.sort((a, b) => a.order - b.order);
+  const changed = {}, bad = [];
+  for (const r of typeResults) {
+    if (r.changedFrames.length > 0) (changed[r.id] ||= []).push(...r.changedFrames);
+    bad.push(...r.bad);
+  }
+
   const nChanged = Object.values(changed).reduce((x, l) => x + l.length, 0);
   console.log(`A.3: ${COMPARED.length} frames; product pictures compared ${compared}, differing ${productDiff.length}; test-type pictures compared ${typeCompared}, differing ${nChanged}`);
   for (const [id, frames] of Object.entries(changed)) console.log(`  changed ${id} (${frames.length}): ${frames.join(" ")}`);

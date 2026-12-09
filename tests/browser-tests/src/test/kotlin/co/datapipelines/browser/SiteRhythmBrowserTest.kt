@@ -77,7 +77,7 @@ class SiteRhythmBrowserTest : BrowserSuite() {
     fun `no two blocks of text touch on any linked page at both widths`() {
         startTrace()
         page.navigate("$baseUrl/")
-        page.waitForLoadState(com.microsoft.playwright.options.LoadState.NETWORKIDLE)
+        waitForSitePageReady(page)
         @Suppress("UNCHECKED_CAST")
         val routes = (page.evaluate(LINKED_ROUTES_JS) as List<String>).distinct().sorted()
         withClue("route discovery is non-vacuous") { (routes.size >= MIN_LINKED_ROUTES) shouldBe true }
@@ -125,7 +125,7 @@ class SiteRhythmBrowserTest : BrowserSuite() {
         offenders: MutableList<String>,
     ) {
         page.navigate("$baseUrl$route")
-        page.waitForLoadState(com.microsoft.playwright.options.LoadState.NETWORKIDLE)
+        waitForSitePageReady(page)
         @Suppress("UNCHECKED_CAST")
         val gaps = page.evaluate(HEAD_GAPS_JS) as List<Map<String, Any>>
         withClue("$route at ${w}x$h: no section h2 with a following element — the sweep checked nothing") {
@@ -150,7 +150,7 @@ class SiteRhythmBrowserTest : BrowserSuite() {
         offenders: MutableList<String>,
     ) {
         page.navigate("$baseUrl$route")
-        page.waitForLoadState(com.microsoft.playwright.options.LoadState.NETWORKIDLE)
+        waitForSitePageReady(page)
         @Suppress("UNCHECKED_CAST")
         val paddings =
             page.evaluate(
@@ -171,7 +171,7 @@ class SiteRhythmBrowserTest : BrowserSuite() {
         h: Int,
     ) {
         page.navigate("$baseUrl/how-it-works")
-        page.waitForLoadState(com.microsoft.playwright.options.LoadState.NETWORKIDLE)
+        waitForSitePageReady(page)
         @Suppress("UNCHECKED_CAST")
         val rows = page.evaluate(ROW_HEIGHTS_JS) as List<List<List<Any>>>
         withClue("how-it-works at ${w}x$h: no grid rows found — the sweep checked nothing") {
@@ -199,7 +199,7 @@ class SiteRhythmBrowserTest : BrowserSuite() {
         offenders: MutableList<String>,
     ) {
         page.navigate("$baseUrl$route")
-        page.waitForLoadState(com.microsoft.playwright.options.LoadState.NETWORKIDLE)
+        waitForSitePageReady(page)
         // The whole document is the scroll container on the site (no app shell); any pixel
         // of horizontal overflow is a defect at either width.
         val over =

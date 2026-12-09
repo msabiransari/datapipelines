@@ -58,6 +58,7 @@ fun runNode(
     log: File,
     minutes: Long,
     task: String,
+    extraEnv: Map<String, String> = emptyMap(),
 ): Int {
     try {
         return OwnedProcessRun().run(
@@ -66,10 +67,36 @@ fun runNode(
             log = log.toPath(),
             bound = Duration.ofMinutes(minutes),
             record = File(log.parentFile, "${log.name}.owner").toPath(),
+            environment = extraEnv,
         )
     } catch (timeout: OwnedProcessRun.TimedOut) {
         throw GradleException("$task: node ran past $minutes min (log: $log)", timeout)
     }
+}
+
+/** `--test-concurrency` shipped in Node 18.19.0, 20.10.0, and 21.0.0+. */
+fun supportsTestConcurrency(version: String): Boolean {
+    val parts = version.removePrefix("v").split(".")
+    val major = parts.getOrNull(0)?.toIntOrNull() ?: return false
+    val minor = parts.getOrNull(1)?.toIntOrNull() ?: return false
+    return when {
+        major >= 21 -> true
+        major == 20 -> minor >= 10
+        major == 18 -> minor >= 19
+        else -> false
+    }
+}
+
+fun parsePositiveIntProp(
+    name: String,
+    raw: String?,
+): Int? {
+    if (raw == null) return null
+    val parsed = raw.trim().toIntOrNull()
+    if (parsed == null || parsed < 1) {
+        throw GradleException("$name must be a positive integer, got: '$raw'")
+    }
+    return parsed
 }
 
 val jsRenderedTestResult = layout.buildDirectory.file("js-rendered-test/result.txt")
@@ -96,6 +123,37 @@ tasks.register("jsRenderedTest") {
         .withPathSensitivity(PathSensitivity.RELATIVE)
         .withPropertyName("referencePage")
     inputs.property("nodeVersion", nodeVersion)
+    val availableCpus = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
+    val maxGradleWorkers = gradle.startParameter.maxWorkerCount.coerceAtLeast(1)
+    val totalBudget = if (maxGradleWorkers == 1) 1 else minOf(availableCpus, maxGradleWorkers * 2)
+    val rawFileConcurrency = providers.gradleProperty("dp.test.js.rendered.concurrency")
+    val rawSweepWorkers = providers.gradleProperty("dp.test.js.rendered.sweep.workers")
+    val effectiveFileConcurrency =
+        providers.provider {
+            val requested = parsePositiveIntProp("dp.test.js.rendered.concurrency", rawFileConcurrency.orNull)
+            if (!supportsTestConcurrency(nodeVersion.get())) {
+                1
+            } else {
+                (requested ?: minOf(8, totalBudget)).coerceIn(1, minOf(16, totalBudget))
+            }
+        }
+    val effectiveSweepWorkers =
+        providers.provider {
+            val requested = parsePositiveIntProp("dp.test.js.rendered.sweep.workers", rawSweepWorkers.orNull)
+            if (!supportsTestConcurrency(nodeVersion.get())) {
+                // Without --test-concurrency, Node fans out files on its own; keep sweep workers at 1 to avoid multiplication.
+                1
+            } else {
+                val fileSlots = effectiveFileConcurrency.get()
+                val sweepFiles = minOf(3, fileSlots)
+                val ordinarySlots = maxOf(0, fileSlots - sweepFiles)
+                val remainingForSweeps = maxOf(1, totalBudget - ordinarySlots)
+                val maxPerSweep = maxOf(1, remainingForSweeps / sweepFiles)
+                (requested ?: minOf(12, maxPerSweep)).coerceIn(1, minOf(32, maxPerSweep))
+            }
+        }
+    inputs.property("testConcurrency", effectiveFileConcurrency)
+    inputs.property("sweepWorkers", effectiveSweepWorkers)
     outputs.file(jsRenderedTestResult).withPropertyName("result")
     outputs.cacheIf { true }
     val result = jsRenderedTestResult
@@ -109,8 +167,29 @@ tasks.register("jsRenderedTest") {
         // a test was never counted).
         val floor = files.sumOf { f -> Regex("""(^|[^.\w])test\(""").findAll(f.readText()).count() }
         val tap = File(temporaryDir, "tap.log")
-        // Full suite (50 files, 1352 tests): measured at 21m10s alone; allow 1.5x headroom under clean-build contention (#1145).
-        val exit = runNode(node, listOf("--test", "--test-reporter=tap") + files.map { it.absolutePath }, tap, 35, "jsRenderedTest")
+        // Full suite (50 files, 1352 tests): keep one aggregate concurrency budget honoring Gradle's worker cap
+        // so Node does not oversubscribe host CPUs inside a cgroup-capped verification slice.
+        val version = versionOf(node)
+        val fileConcurrency = effectiveFileConcurrency.get()
+        val sweepWorkers = effectiveSweepWorkers.get()
+        val nodeArgs =
+            buildList {
+                add("--test")
+                if (supportsTestConcurrency(version)) {
+                    add("--test-concurrency=$fileConcurrency")
+                }
+                add("--test-reporter=tap")
+                addAll(files.map { it.absolutePath })
+            }
+        val exit =
+            runNode(
+                node,
+                nodeArgs,
+                tap,
+                35,
+                "jsRenderedTest",
+                extraEnv = mapOf("DP_JS_RENDERED_SWEEP_WORKERS" to sweepWorkers.toString()),
+            )
         val text = tap.readText()
 
         fun count(key: String): Int =

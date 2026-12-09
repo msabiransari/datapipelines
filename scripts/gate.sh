@@ -267,6 +267,118 @@ done
 # failure both report. A lint finding is never a resolution failure: when the
 # log carries ktlint's or detekt's finding line, the offline skip does not apply.
 source "$ROOT/scripts/lib/scan-tools.sh"
+
+# Start non-Gradle post-cycle guards in parallel with buildSrc/security-assurance while keeping
+# Gradle strictly single-actor. Each runs in its own session (setsid) with lock FDs 9/10/11 closed
+# so an interrupted gate signals and reaps every descendant (including nested process groups such
+# as GNU timeout) before releasing the verification lock.
+set +m
+stest_pid=
+stest_sid=
+scan_pid=
+scan_sid=
+gate_own_pgid="$(ps -o pgid= -p $$ 2>/dev/null | tr -d ' ')"
+gate_own_sid="$(ps -o sid= -p $$ 2>/dev/null | tr -d ' ')"
+gate_collect_sessions() {
+  local root="$1" child sid
+  [ -n "${gate_own_sid:-}" ] || return 0
+  sid="$(ps -o sid= -p "$root" 2>/dev/null | tr -d ' ')"
+  if [ -n "${sid:-}" ] && [ "$sid" != "0" ] && [ "$sid" != "$gate_own_sid" ]; then
+    printf '%s\n' "$sid"
+  fi
+  for child in $(ps -o pid= --ppid "$root" 2>/dev/null); do
+    gate_collect_sessions "$child"
+  done
+}
+gate_signal_sessions() {
+  local sig="$1" target="$2" p g s
+  [ -n "${gate_own_sid:-}" ] && [ -n "${gate_own_pgid:-}" ] && [ "$target" != "$gate_own_sid" ] || return 0
+  while read -r p g s; do
+    [ "$s" = "$target" ] || continue
+    if [ -n "${g:-}" ] && [ "$g" != "0" ] && [ "$g" != "$gate_own_pgid" ]; then
+      kill "-$sig" -- "-$g" 2>/dev/null || true
+    fi
+    kill "-$sig" "$p" 2>/dev/null || true
+  done < <(ps -eo pid=,pgid=,sid= 2>/dev/null)
+}
+gate_session_alive() {
+  local target="$1"
+  ps -eo sid= 2>/dev/null | awk -v s="$target" '$1 == s { found=1; exit } END { exit !found }'
+}
+gate_cleanup_bg() {
+  local pid sid any=0 i alive
+  local -A seen_sids=() seen_pids=()
+  gate_scan_sids() {
+    for sid in "${stest_sid:-}" "${scan_sid:-}"; do
+      [ -n "$sid" ] && [ -n "${gate_own_sid:-}" ] && [ "$sid" != "$gate_own_sid" ] && seen_sids["$sid"]=1
+    done
+    for pid in "${stest_pid:-}" "${scan_pid:-}"; do
+      [ -n "$pid" ] || continue
+      seen_pids["$pid"]=1
+      while read -r sid; do
+        [ -n "${sid:-}" ] && seen_sids["$sid"]=1
+      done < <(gate_collect_sessions "$pid")
+    done
+  }
+  for pid in "${stest_pid:-}" "${scan_pid:-}" "${stest_sid:-}" "${scan_sid:-}"; do [ -n "$pid" ] && any=1; done
+  if [ "$any" -eq 1 ]; then
+    gate_scan_sids
+    for pid in "${stest_pid:-}" "${scan_pid:-}"; do
+      [ -n "$pid" ] || continue
+      # Signal the wrapper first so pregate.sh --self-test runs its own nested cleanup trap cleanly.
+      kill -TERM "$pid" 2>/dev/null || true
+    done
+    for i in 1 2 3 4 5 6 7 8 9 10; do
+      gate_scan_sids
+      alive=0
+      for sid in "${!seen_sids[@]}"; do gate_session_alive "$sid" && alive=1; done
+      for pid in "${!seen_pids[@]}"; do kill -0 "$pid" 2>/dev/null && alive=1; done
+      [ "$alive" -eq 1 ] || break
+      sleep 0.2
+    done
+    gate_scan_sids
+    for sid in "${!seen_sids[@]}"; do gate_signal_sessions TERM "$sid"; done
+    for pid in "${!seen_pids[@]}"; do kill -TERM "$pid" 2>/dev/null || true; done
+    sleep 0.3
+    for i in 1 2 3 4 5 6 7 8 9 10; do
+      gate_scan_sids
+      alive=0
+      for sid in "${!seen_sids[@]}"; do
+        if gate_session_alive "$sid"; then
+          gate_signal_sessions KILL "$sid"
+          alive=1
+        fi
+      done
+      for pid in "${!seen_pids[@]}"; do
+        if kill -0 "$pid" 2>/dev/null; then
+          kill -KILL "$pid" 2>/dev/null || true
+          alive=1
+        fi
+      done
+      [ "$alive" -eq 1 ] || break
+      sleep 0.1
+    done
+    for pid in "${stest_pid:-}" "${scan_pid:-}"; do
+      [ -n "$pid" ] || continue
+      wait "$pid" 2>/dev/null || true
+    done
+  fi
+}
+gate_launching=1
+gate_interrupted=0
+trap gate_cleanup_bg EXIT
+trap 'gate_interrupted=1; [ "$gate_launching" -eq 0 ] && exit 143' TERM INT
+
+setsid -w ./scripts/pregate.sh --self-test 9>&- 10>&- 11>&- > "$LOGDIR/pregate-selftest.log" 2>&1 &
+stest_pid=$!
+[ -z "${gate_own_sid:-}" ] || [ "$stest_pid" = "$gate_own_sid" ] || stest_sid="$stest_pid"
+setsid -w ./scripts/vuln-scan.sh 9>&- 10>&- 11>&- > "$LOGDIR/vuln-scan.log" 2>&1 &
+scan_pid=$!
+[ -z "${gate_own_sid:-}" ] || [ "$scan_pid" = "$gate_own_sid" ] || scan_sid="$scan_pid"
+gate_launching=0
+trap - TERM INT
+[ "$gate_interrupted" -eq 0 ] || exit 143
+
 echo
 bnet="$(scan_tools_classify_network gate https://repo.maven.apache.org/maven2/)"
 btest=$(run "$LOGDIR/buildsrc-test.log" :buildSrc:cleanTest :buildSrc:test :buildSrc:ktlintCheck :buildSrc:detekt --continue)
@@ -302,7 +414,9 @@ esac
 # gate's held slots are not contended. No crash class: a non-zero exit is a FAIL.
 echo
 stest=0
-./scripts/pregate.sh --self-test 9>&- 10>&- 11>&- > "$LOGDIR/pregate-selftest.log" 2>&1 || stest=$?
+wait "$stest_pid" || stest=$?
+stest_pid=
+gate_session_alive "${stest_sid:-}" || stest_sid=
 if [ "$stest" -eq 0 ]; then
   echo "  pregate self-test  PASS — slots, floor, planner and evidence guards (log: $LOGDIR/pregate-selftest.log)"
 else
@@ -328,15 +442,24 @@ fi
 echo
 SEC_CLASSES=(EntryInventoryE2eTest PublicContractE2eTest PermissionSeamE2eTest PackagedResolverTest)
 SEC_RESULTS="$ROOT/tests/integration-tests/build/test-results/securityAssuranceTest"
-sec=$(run "$LOGDIR/security-assurance.log" :tests:integration-tests:securityAssuranceTest)
-sec_verdict="$(python3 - "$SEC_RESULTS" "${SEC_CLASSES[@]}" <<'SECPY'
+SEC_MARKER="$LOGDIR/security-assurance.marker"
+if ! rm -rf "$SEC_RESULTS" || [ -e "$SEC_RESULTS" ] || ! touch "$SEC_MARKER"; then
+  fails=$((fails + 1))
+  echo "  security-assurance  EXIT=1  (could not clear prior result directory $SEC_RESULTS before run)"
+else
+  sec=$(run "$LOGDIR/security-assurance.log" :tests:integration-tests:securityAssuranceTest)
+  sec_verdict="$(python3 - "$SEC_RESULTS" "$SEC_MARKER" "${SEC_CLASSES[@]}" <<'SECPY'
 import os, sys, xml.etree.ElementTree as ET
-results, classes = sys.argv[1], sys.argv[2:]
+results, marker, classes = sys.argv[1], sys.argv[2], sys.argv[3:]
+marker_mtime = os.path.getmtime(marker)
 tests, problems = 0, []
 for c in classes:
     path = os.path.join(results, f"TEST-co.datapipelines.integration.{c}.xml")
     if not os.path.exists(path):
         problems.append(f"{c}: no result file")
+        continue
+    if os.path.getmtime(path) < marker_mtime:
+        problems.append(f"{c}: stale result file")
         continue
     r = ET.parse(path).getroot()
     n, f, e, s = (int(r.get(k, "0")) for k in ("tests", "failures", "errors", "skipped"))
@@ -350,21 +473,21 @@ for c in classes:
 print(("PASS " + str(tests)) if not problems else ("FAIL " + "; ".join(problems)))
 SECPY
 )"
-case "$sec_verdict" in
-  PASS*)
+  if [ "$sec" -eq 0 ] && [[ "$sec_verdict" == PASS* ]]; then
     echo "  security-assurance  PASS — ${#SEC_CLASSES[@]} classes, ${sec_verdict#PASS } tests (entry inventory, public contract, isolated-permission witness, packaged seam)"
-    ;;
-  *)
+  else
     fails=$((fails + 1))
     if [ "$sec" -ne 0 ] && gate_crashed "$LOGDIR/security-assurance.log"; then
       crashes=$((crashes + 1))
       echo "  security-assurance  EXIT=$sec  ** TOOLING CRASH — no verdict, not a test failure **"
       gate_crash_explain "$LOGDIR/security-assurance.log" "$LOGDIR/security-assurance.log.started" "$ROOT" | sed 's/^/        /'
     else
-      echo "  security-assurance  EXIT=$sec  (${sec_verdict#FAIL }; log: $LOGDIR/security-assurance.log)"
+      sec_detail="${sec_verdict#FAIL }"
+      [ "$sec_detail" != "$sec_verdict" ] || sec_detail="gradle exited $sec after writing XML"
+      echo "  security-assurance  EXIT=$sec  (${sec_detail}; log: $LOGDIR/security-assurance.log)"
     fi
-    ;;
-esac
+  fi
+fi
 
 # ---- dependency vulnerability scan (OSV-Scanner) -----------------------------
 # Scans the committed lockfiles (DEVELOPMENT.md §10.2). Needs network: when
@@ -378,7 +501,9 @@ esac
 # affirmative PASS.
 echo
 scan=0
-./scripts/vuln-scan.sh > "$LOGDIR/vuln-scan.log" 2>&1 || scan=$?
+wait "$scan_pid" || scan=$?
+scan_pid=
+gate_session_alive "${scan_sid:-}" || scan_sid=
 if [ "$scan" -eq 0 ]; then
   echo "  vuln-scan  PASS — no known vulnerabilities in the committed lockfiles"
 elif [ "$scan" -eq "$SCAN_EXIT_OFFLINE" ]; then

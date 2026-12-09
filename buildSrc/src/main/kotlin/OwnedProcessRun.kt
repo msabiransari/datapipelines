@@ -28,13 +28,14 @@ class OwnedProcessRun(
         log: Path,
         bound: Duration,
         record: Path,
+        environment: Map<String, String> = emptyMap(),
     ): Int {
         require(!bound.isNegative) { "Negative process bound: $bound" }
         val owner = OwnerRecord(record)
         Files.createDirectories(record.toAbsolutePath().parent)
         Files.createDirectories(log.toAbsolutePath().parent)
         return try {
-            withOwnerLock(owner) { launch(command, directory, log, bound, owner) }
+            withOwnerLock(owner) { launch(command, directory, log, bound, owner, environment) }
         } catch (interrupt: ClosedByInterruptException) {
             // Cancellation may land during an owner-record refresh as well as during Process.waitFor.
             Thread.currentThread().interrupt()
@@ -58,14 +59,21 @@ class OwnedProcessRun(
     }
 
     @Suppress("TooGenericExceptionCaught") // Cleanup must also run when the wait throws an Error.
-    private fun launch(command: List<String>, directory: Path, log: Path, bound: Duration, owner: OwnerRecord): Int {
+    private fun launch(
+        command: List<String>,
+        directory: Path,
+        log: Path,
+        bound: Duration,
+        owner: OwnerRecord,
+        environment: Map<String, String>,
+    ): Int {
         val active = ActiveRun(owner)
         val runtime = Runtime.getRuntime()
         val hook = Thread({ active.finish(terminate = true) }, "owned-process-cleanup")
         runtime.addShutdownHook(hook)
         var failure: Throwable? = null
         try {
-            val process = active.start(command, directory, log)
+            val process = active.start(command, directory, log, environment)
             return await(process, bound, active)
         } catch (thrown: Throwable) {
             failure = thrown
@@ -122,14 +130,18 @@ class OwnedProcessRun(
             command: List<String>,
             directory: Path,
             log: Path,
+            environment: Map<String, String>,
         ): Process {
             check(!finished) { "JVM shut down before process launch" }
-            val process =
+            val builder =
                 ProcessBuilder(command)
                     .directory(directory.toFile())
                     .redirectErrorStream(true)
                     .redirectOutput(log.toFile())
-                    .start()
+            if (environment.isNotEmpty()) {
+                builder.environment().putAll(environment)
+            }
+            val process = builder.start()
             root = process
             refresh()
             return process
