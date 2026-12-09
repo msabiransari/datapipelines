@@ -16,7 +16,9 @@
 //   jsRenderedEmit — Node's render result for every chart fixture at the fixed frames, one file per fixture, under
 //     build/. The JVM identity guard (modules/application JsRenderedIdentityTest) compares the sandbox's result with
 //     these files byte for byte (I6/A3), reading them from this module's jsRenderedTestData configuration.
+import java.nio.file.Files
 import java.security.MessageDigest
+import java.util.UUID
 import java.util.concurrent.TimeUnit
 
 plugins {
@@ -51,6 +53,82 @@ val jsFixtures = file("src/test/fixtures")
 fun requireNode(task: String): File =
     findNode() ?: throw GradleException("$task needs node on PATH (Node >= 18): the js-rendered engine's tests run on node")
 
+data class NodeSession(
+    val setsid: File?,
+    val sidFile: File?,
+    val runToken: String,
+    val ownSid: Long?,
+)
+
+fun buildNodeCommand(
+    node: File,
+    args: List<String>,
+    session: NodeSession,
+): List<String> =
+    if (session.setsid != null && session.sidFile != null) {
+        // Validate and record an authenticated numeric session ID before exec'ing node; abort before node starts if ps fails.
+        val wrapper =
+            "sid=\$(ps -o sid= -p \$\$) || exit 1; " +
+                "sid=\$(printf '%s' \"\$sid\" | tr -d '[:space:]'); " +
+                "case \"\$sid\" in ''|*[!0-9]*) exit 1 ;; esac; " +
+                "printf '%s %s\\n' \"\$2\" \"\$sid\" > \"\$1\" && shift 2 && exec \"\$@\""
+        listOf(
+            session.setsid.absolutePath,
+            "-w",
+            "sh",
+            "-c",
+            wrapper,
+            "_",
+            session.sidFile.absolutePath,
+            session.runToken,
+            node.absolutePath,
+        ) + args
+    } else {
+        listOf(node.absolutePath) + args
+    }
+
+fun readRecordedSid(session: NodeSession): Long? =
+    session.ownSid
+        ?.takeIf { it > 0L }
+        ?.let { ownSid ->
+            session.sidFile
+                ?.takeIf { it.isFile }
+                ?.runCatching { readText().trim().split(Regex("\\s+")) }
+                ?.getOrNull()
+                ?.takeIf { parts -> parts.size == 2 && parts[0] == session.runToken }
+                ?.get(1)
+                ?.toLongOrNull()
+                ?.takeIf { sid -> sid > 0L && sid != ownSid }
+        }
+
+fun cleanupNodeProcess(
+    process: Process,
+    handle: ProcessHandle,
+    session: NodeSession,
+) {
+    val childSid =
+        if (session.setsid != null) {
+            readRecordedSid(session) ?: resolveOwnedSessionId(handle, session.ownSid)
+        } else {
+            null
+        }
+    val descendants = handle.descendants().toList()
+    if (process.isAlive) {
+        descendants.forEach { it.destroyForcibly() }
+        process.destroyForcibly()
+        process.waitFor(5, TimeUnit.SECONDS)
+    } else {
+        descendants.filter { it.isAlive }.forEach { it.destroyForcibly() }
+    }
+    descendants.filter { it.isAlive }.forEach { d ->
+        runCatching { d.onExit().get(5, TimeUnit.SECONDS) }
+    }
+    if (childSid != null) {
+        reapSessionProcesses(childSid)
+    }
+    session.sidFile?.delete()
+}
+
 /** Runs node with [args] in this module's directory, output to [log], bounded by [minutes]; returns the exit code. */
 fun runNode(
     node: File,
@@ -58,19 +136,113 @@ fun runNode(
     log: File,
     minutes: Long,
     task: String,
+    extraEnv: Map<String, String> = emptyMap(),
 ): Int {
     log.parentFile.mkdirs()
-    val process =
-        ProcessBuilder(listOf(node.absolutePath) + args)
+    val setsid = File("/usr/bin/setsid").takeIf { it.canExecute() }
+    val sidFile =
+        if (setsid != null) {
+            Files.createTempFile(log.parentFile.toPath(), "node-sid-", ".tmp").toFile()
+        } else {
+            null
+        }
+    val session = NodeSession(setsid, sidFile, UUID.randomUUID().toString(), readSessionId(ProcessHandle.current().pid()))
+    val builder =
+        ProcessBuilder(buildNodeCommand(node, args, session))
             .directory(projectDir)
             .redirectErrorStream(true)
             .redirectOutput(log)
-            .start()
-    if (!process.waitFor(minutes, TimeUnit.MINUTES)) {
-        process.destroyForcibly()
-        throw GradleException("$task: node ran past $minutes min (log: $log)")
+    builder.environment().putAll(extraEnv)
+    var started: Process? = null
+    try {
+        started = builder.start()
+        val handle = started.toHandle()
+        try {
+            if (!started.waitFor(minutes, TimeUnit.MINUTES)) {
+                throw GradleException("$task: node ran past $minutes min (log: $log)")
+            }
+            return started.exitValue()
+        } finally {
+            cleanupNodeProcess(started, handle, session)
+        }
+    } finally {
+        if (started == null) {
+            sidFile?.delete()
+        }
     }
-    return process.exitValue()
+}
+
+fun readSessionId(pid: Long): Long? =
+    runCatching {
+        ProcessBuilder("ps", "-o", "sid=", "-p", pid.toString())
+            .start()
+            .inputStream
+            .bufferedReader()
+            .readText()
+            .trim()
+            .toLongOrNull()
+    }.getOrNull()
+
+fun resolveOwnedSessionId(
+    handle: ProcessHandle,
+    ownSid: Long?,
+): Long? {
+    // Require positive proof of both our own SID and a distinct child SID before any session-wide termination.
+    if (ownSid == null || ownSid <= 0L) return null
+    val candidatePids = listOf(handle.pid()) + handle.descendants().map { it.pid() }.toList()
+    for (pid in candidatePids) {
+        val sid = readSessionId(pid)
+        if (sid != null && sid > 0L && sid != ownSid) return sid
+    }
+    return null
+}
+
+fun reapSessionProcesses(sid: Long) {
+    fun sessionPids(): List<Long> =
+        runCatching {
+            ProcessBuilder("ps", "-eo", "pid=,sid=")
+                .start()
+                .inputStream
+                .bufferedReader()
+                .readLines()
+                .mapNotNull { line ->
+                    val cols = line.trim().split(Regex("\\s+"))
+                    if (cols.size >= 2 && cols[1].toLongOrNull() == sid) cols[0].toLongOrNull() else null
+                }
+        }.getOrDefault(emptyList())
+
+    val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+    while (System.nanoTime() < deadline) {
+        val alive = sessionPids()
+        if (alive.isEmpty()) return
+        alive.forEach { pid -> ProcessHandle.of(pid).ifPresent { it.destroyForcibly() } }
+        Thread.sleep(50)
+    }
+}
+
+/** `--test-concurrency` shipped in Node 18.19.0, 20.10.0, and 21.0.0+. */
+fun supportsTestConcurrency(version: String): Boolean {
+    val parts = version.removePrefix("v").split(".")
+    val major = parts.getOrNull(0)?.toIntOrNull() ?: return false
+    val minor = parts.getOrNull(1)?.toIntOrNull() ?: return false
+    return when {
+        major >= 21 -> true
+        major == 20 -> minor >= 10
+        major == 18 -> minor >= 19
+        else -> false
+    }
+}
+
+fun parsePositiveIntProp(
+    name: String,
+    raw: String?,
+): Int? {
+    if (raw == null) return null
+    val parsed = raw.trim().toIntOrNull()
+    if (parsed == null || parsed < 1) {
+        throw GradleException("$name must be a positive integer, got: '$raw'")
+    }
+    return parsed
 }
 
 val jsRenderedTestResult = layout.buildDirectory.file("js-rendered-test/result.txt")
@@ -97,6 +269,37 @@ tasks.register("jsRenderedTest") {
         .withPathSensitivity(PathSensitivity.RELATIVE)
         .withPropertyName("referencePage")
     inputs.property("nodeVersion", nodeVersion)
+    val availableCpus = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
+    val maxGradleWorkers = gradle.startParameter.maxWorkerCount.coerceAtLeast(1)
+    val totalBudget = if (maxGradleWorkers == 1) 1 else minOf(availableCpus, maxGradleWorkers * 2)
+    val rawFileConcurrency = providers.gradleProperty("dp.test.js.rendered.concurrency")
+    val rawSweepWorkers = providers.gradleProperty("dp.test.js.rendered.sweep.workers")
+    val effectiveFileConcurrency =
+        providers.provider {
+            val requested = parsePositiveIntProp("dp.test.js.rendered.concurrency", rawFileConcurrency.orNull)
+            if (!supportsTestConcurrency(nodeVersion.get())) {
+                1
+            } else {
+                (requested ?: minOf(8, totalBudget)).coerceIn(1, minOf(16, totalBudget))
+            }
+        }
+    val effectiveSweepWorkers =
+        providers.provider {
+            val requested = parsePositiveIntProp("dp.test.js.rendered.sweep.workers", rawSweepWorkers.orNull)
+            if (!supportsTestConcurrency(nodeVersion.get())) {
+                // Without --test-concurrency, Node fans out files on its own; keep sweep workers at 1 to avoid multiplication.
+                1
+            } else {
+                val fileSlots = effectiveFileConcurrency.get()
+                val sweepFiles = minOf(3, fileSlots)
+                val ordinarySlots = maxOf(0, fileSlots - sweepFiles)
+                val remainingForSweeps = maxOf(1, totalBudget - ordinarySlots)
+                val maxPerSweep = maxOf(1, remainingForSweeps / sweepFiles)
+                (requested ?: minOf(12, maxPerSweep)).coerceIn(1, minOf(32, maxPerSweep))
+            }
+        }
+    inputs.property("testConcurrency", effectiveFileConcurrency)
+    inputs.property("sweepWorkers", effectiveSweepWorkers)
     outputs.file(jsRenderedTestResult).withPropertyName("result")
     outputs.cacheIf { true }
     val result = jsRenderedTestResult
@@ -110,8 +313,29 @@ tasks.register("jsRenderedTest") {
         // a test was never counted).
         val floor = files.sumOf { f -> Regex("""(^|[^.\w])test\(""").findAll(f.readText()).count() }
         val tap = File(temporaryDir, "tap.log")
-        // Full suite (50 files, 1352 tests): measured at 21m10s alone; allow 1.5x headroom under clean-build contention (#1145).
-        val exit = runNode(node, listOf("--test", "--test-reporter=tap") + files.map { it.absolutePath }, tap, 35, "jsRenderedTest")
+        // Full suite (50 files, 1352 tests): keep one aggregate concurrency budget honoring Gradle's worker cap
+        // so Node does not oversubscribe host CPUs inside a cgroup-capped verification slice.
+        val version = versionOf(node)
+        val fileConcurrency = effectiveFileConcurrency.get()
+        val sweepWorkers = effectiveSweepWorkers.get()
+        val nodeArgs =
+            buildList {
+                add("--test")
+                if (supportsTestConcurrency(version)) {
+                    add("--test-concurrency=$fileConcurrency")
+                }
+                add("--test-reporter=tap")
+                addAll(files.map { it.absolutePath })
+            }
+        val exit =
+            runNode(
+                node,
+                nodeArgs,
+                tap,
+                35,
+                "jsRenderedTest",
+                extraEnv = mapOf("DP_JS_RENDERED_SWEEP_WORKERS" to sweepWorkers.toString()),
+            )
         val text = tap.readText()
 
         fun count(key: String): Int =

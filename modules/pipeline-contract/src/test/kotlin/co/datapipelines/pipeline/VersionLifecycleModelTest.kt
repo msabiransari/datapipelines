@@ -1,14 +1,24 @@
 package co.datapipelines.pipeline
 
 import co.datapipelines.typesystem.DatapipelinesException
+import com.zaxxer.hikari.HikariDataSource
 import io.kotest.assertions.withClue
 import io.kotest.matchers.shouldBe
+import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
+import java.sql.DriverManager
+import java.util.ArrayDeque
+import java.util.Properties
 import java.util.UUID
+import java.util.concurrent.Callable
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.Future
+import java.util.concurrent.TimeUnit
 import kotlin.random.Random
 
 /**
@@ -81,23 +91,100 @@ import kotlin.random.Random
 )
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class VersionLifecycleModelTest {
+    private var modelPool: HikariDataSource? = null
+    private var modelPoolUnquiesced: Throwable? = null
     private lateinit var jdbc: NamedParameterJdbcTemplate
     private lateinit var repository: PipelineRepository
     private val actor: UUID = UUID.randomUUID()
     private val deserializer = PipelineDeserializer()
-    private var generatedDraftPins = 0
-    private var refusedPinnedDraftPurges = 0
 
     private val dev: PipelineService by lazy { serviceFor(authoring = true) }
     private val hard: PipelineService by lazy { serviceFor(authoring = false) }
 
+    private fun awaitTerminationUninterruptibly(
+        pool: ExecutorService,
+        timeoutNanos: Long,
+    ): Pair<Boolean, Boolean> {
+        val deadlineNanos = System.nanoTime() + timeoutNanos.coerceAtLeast(0L)
+        var interrupted = false
+        while (true) {
+            val remainingNanos = (deadlineNanos - System.nanoTime()).coerceAtLeast(0L)
+            try {
+                return pool.awaitTermination(remainingNanos, TimeUnit.NANOSECONDS) to interrupted
+            } catch (_: InterruptedException) {
+                interrupted = true
+            }
+        }
+    }
+
+    private fun terminateStrandedModelBackends(): Throwable? =
+        runCatching {
+            val props =
+                Properties().apply {
+                    setProperty("user", SharedPostgres.postgres.username)
+                    setProperty("password", SharedPostgres.postgres.password)
+                    setProperty("connectTimeout", TERMINATE_TIMEOUT_SECONDS.toString())
+                    setProperty("socketTimeout", TERMINATE_SOCKET_SECONDS.toString())
+                }
+            DriverManager.getConnection(SharedPostgres.postgres.jdbcUrl, props).use { conn ->
+                conn
+                    .prepareStatement(
+                        """
+                        SELECT pg_terminate_backend(pid, ?)
+                          FROM pg_stat_activity
+                         WHERE application_name = ?
+                           AND pid <> pg_backend_pid()
+                        """.trimIndent(),
+                    ).use { stmt ->
+                        stmt.queryTimeout = TERMINATE_SOCKET_SECONDS
+                        stmt.setLong(1, TERMINATE_TIMEOUT_SECONDS * MILLIS_PER_SECOND)
+                        stmt.setString(2, MODEL_POOL_NAME)
+                        stmt.executeQuery().close()
+                    }
+                val remaining =
+                    conn
+                        .prepareStatement(
+                            """
+                            SELECT COUNT(*)
+                              FROM pg_stat_activity
+                             WHERE application_name = ?
+                               AND pid <> pg_backend_pid()
+                            """.trimIndent(),
+                        ).use { stmt ->
+                            stmt.queryTimeout = TERMINATE_TIMEOUT_SECONDS
+                            stmt.setString(1, MODEL_POOL_NAME)
+                            stmt.executeQuery().use { rs ->
+                                if (rs.next()) rs.getInt(1) else 0
+                            }
+                        }
+                if (remaining > 0) {
+                    IllegalStateException(
+                        "$remaining stranded lifecycle model Postgres backend(s) remained active after termination",
+                    )
+                } else {
+                    null
+                }
+            }
+        }.getOrElse { it }
+
     @BeforeAll
     fun connect() {
-        jdbc = NamedParameterJdbcTemplate(SharedPostgres.pooledDataSource())
+        val pool = SharedPostgres.newPooledDataSource(MAX_WORKERS, MODEL_POOL_NAME)
+        modelPool = pool
+        jdbc = NamedParameterJdbcTemplate(pool)
+    }
+
+    @AfterAll
+    fun disconnect() {
+        modelPool?.close()
+        modelPool = null
     }
 
     @BeforeEach
     fun setUp() {
+        modelPoolUnquiesced?.let { prior ->
+            throw IllegalStateException("prior lifecycle model sweep did not drain cleanly", prior)
+        }
         repository = PipelineRepository(jdbc)
         jdbc.jdbcTemplate.execute("TRUNCATE pipelines, users CASCADE")
         jdbc.jdbcTemplate.execute(
@@ -197,38 +284,113 @@ class VersionLifecycleModelTest {
     // Phase 2 — random sequences per posture
     // ---------------------------------------------------------------------------------------------
 
+    @Suppress("TooGenericExceptionCaught") // capture loop exception so finally attaches drain errors without masking
     @Test
     fun `random event sequences satisfy the model and the invariants in both postures`() {
         val sequences = System.getProperty("versionLifecycle.sequences")?.toIntOrNull() ?: DEFAULT_SEQUENCES
+        val workers =
+            (System.getProperty("versionLifecycle.workers")?.toIntOrNull() ?: DEFAULT_WORKERS)
+                .coerceIn(1, MAX_WORKERS)
         val started = System.nanoTime()
-        var events = 0L
-        generatedDraftPins = 0
-        refusedPinnedDraftPurges = 0
+        val tasks =
+            listOf("dev" to dev, "hard" to hard).flatMap { (posture, service) ->
+                val seedBase = SEED_BASE + (if (posture == "dev") 0L else 1_000_000_000L)
+                (0 until sequences).map { seq -> SeqTask(seedBase + seq, posture, service) }
+            }
 
-        listOf("dev" to dev, "hard" to hard).forEach { (posture, service) ->
-            val seedBase = SEED_BASE + (if (posture == "dev") 0L else 1_000_000_000L)
-            repeat(sequences) { seq ->
-                val seed = seedBase + seq
-                val failure = runSequence(seed, posture, service) { events += it }
-                if (failure != null) {
-                    val shrunk = shrink(failure, posture)
-                    throw AssertionError(
-                        buildString {
-                            appendLine("version-lifecycle model violation (seed=$seed, posture=$posture)")
-                            appendLine("shrunk counterexample:")
-                            shrunk.events.forEachIndexed {
-                                i,
-                                ev,
-                                ->
-                                appendLine("  $i. $ev ${if (i == shrunk.index) "-> FAILED here" else ""}")
-                            }
-                            append("expected code=${shrunk.expected} actual=${shrunk.actual}; ")
-                            append("expected state=${shrunk.expectedState} actual=${shrunk.actualState}; ")
-                            appendLine("diagnostics: ${shrunk.diagnostics}")
-                        },
-                    )
+        var events = 0L
+        var generatedDraftPins = 0
+        var refusedPinnedDraftPurges = 0
+        var firstFailure: SeqOutcome? = null
+        var drainError: Throwable? = null
+
+        if (workers <= 1) {
+            for (task in tasks) {
+                val outcome = runSequenceOutcome(task.seed, task.posture, task.service)
+                if (outcome.error != null || outcome.failure != null) {
+                    firstFailure = outcome
+                    break
+                }
+                events += outcome.events
+                generatedDraftPins += outcome.generatedDraftPins
+                refusedPinnedDraftPurges += outcome.refusedPinnedDraftPurges
+            }
+        } else {
+            val pool = Executors.newFixedThreadPool(minOf(workers, tasks.size))
+            val inFlight = ArrayDeque<Future<SeqOutcome>>()
+            val iterator = tasks.iterator()
+            var loopError: Throwable? = null
+            try {
+                repeat(minOf(workers, tasks.size)) {
+                    if (iterator.hasNext()) {
+                        val task = iterator.next()
+                        inFlight.addLast(pool.submit(Callable { runSequenceOutcome(task.seed, task.posture, task.service) }))
+                    }
+                }
+                while (inFlight.isNotEmpty()) {
+                    val outcome = inFlight.removeFirst().get(SEQUENCE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                    if (outcome.error != null || outcome.failure != null) {
+                        firstFailure = outcome
+                        break
+                    }
+                    events += outcome.events
+                    generatedDraftPins += outcome.generatedDraftPins
+                    refusedPinnedDraftPurges += outcome.refusedPinnedDraftPurges
+                    if (iterator.hasNext()) {
+                        val task = iterator.next()
+                        inFlight.addLast(pool.submit(Callable { runSequenceOutcome(task.seed, task.posture, task.service) }))
+                    }
+                }
+            } catch (err: Throwable) {
+                loopError = err
+                throw err
+            } finally {
+                // Use one shared cleanup deadline for all remaining in-flight workers, terminating any
+                // wedged Postgres backends so no worker writes into shrink() or the next test's TRUNCATE,
+                // and never mask an already-known seed failure with a cleanup exception.
+                val drainDeadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(EXECUTOR_DRAIN_SECONDS)
+                var drainInterrupted = false
+                pool.shutdown()
+                while (inFlight.isNotEmpty()) {
+                    val remaining = (drainDeadlineNanos - System.nanoTime()).coerceAtLeast(0L)
+                    runCatching { inFlight.removeFirst().get(remaining, TimeUnit.NANOSECONDS) }
+                        .onFailure { if (it is InterruptedException) drainInterrupted = true }
+                }
+                val remainingDrain = (drainDeadlineNanos - System.nanoTime()).coerceAtLeast(0L)
+                val (drained, intr1) = awaitTerminationUninterruptibly(pool, remainingDrain)
+                if (intr1) drainInterrupted = true
+                if (!drained) {
+                    terminateStrandedModelBackends()
+                    pool.shutdownNow()
+                    val (terminated, intr2) =
+                        awaitTerminationUninterruptibly(pool, TimeUnit.SECONDS.toNanos(TERMINATE_GRACE_SECONDS))
+                    if (intr2) drainInterrupted = true
+                    if (!terminated) {
+                        drainError =
+                            IllegalStateException(
+                                "lifecycle model worker pool did not drain within ${EXECUTOR_DRAIN_SECONDS}s",
+                            )
+                        modelPoolUnquiesced = drainError
+                        // Clear any pending interrupt while closing the pool and terminating server-side backends
+                        // so HikariDataSource.close() completes cleanly and backend exit is confirmed.
+                        if (Thread.interrupted()) drainInterrupted = true
+                        val closeFailure = runCatching { modelPool?.close() }.exceptionOrNull()
+                        modelPool = null
+                        if (Thread.interrupted()) drainInterrupted = true
+                        val backendFailure = terminateStrandedModelBackends()
+                        if (closeFailure != null) drainError.addSuppressed(closeFailure)
+                        if (backendFailure != null) drainError.addSuppressed(backendFailure)
+                    }
+                }
+                if (drainInterrupted) Thread.currentThread().interrupt()
+                if (drainError != null && loopError != null) {
+                    loopError.addSuppressed(drainError)
                 }
             }
+        }
+
+        if (firstFailure != null || drainError != null) {
+            throwModelFailure(firstFailure, drainError)
         }
 
         withClue("462 sweep must actually pin drafts") { (generatedDraftPins > 0) shouldBe true }
@@ -241,13 +403,54 @@ class VersionLifecycleModelTest {
         )
     }
 
-    /** One generated sequence; null on success, the failure (for shrinking) on violation. */
+    private fun throwModelFailure(
+        firstFailure: SeqOutcome?,
+        drainError: Throwable?,
+    ): Nothing {
+        val toThrow: Throwable =
+            if (firstFailure == null) {
+                checkNotNull(drainError)
+            } else if (firstFailure.error != null) {
+                firstFailure.error.also { if (drainError != null) it.addSuppressed(drainError) }
+            } else {
+                val failure = checkNotNull(firstFailure.failure)
+                // Skip shrink() when worker quiescence could not be established so shrink never races live DB work.
+                val reported = if (drainError == null) shrink(failure, firstFailure.posture) else failure
+                val label = if (drainError == null) "shrunk counterexample:" else "unshrunk counterexample (worker drain failed):"
+                AssertionError(
+                    buildString {
+                        appendLine("version-lifecycle model violation (seed=${firstFailure.seed}, posture=${firstFailure.posture})")
+                        appendLine(label)
+                        reported.events.forEachIndexed { i, ev ->
+                            appendLine("  $i. $ev ${if (i == reported.index) "-> FAILED here" else ""}")
+                        }
+                        append("expected code=${reported.expected} actual=${reported.actual}; ")
+                        append("expected state=${reported.expectedState} actual=${reported.actualState}; ")
+                        appendLine("diagnostics: ${reported.diagnostics}")
+                    },
+                ).also { if (drainError != null) it.addSuppressed(drainError) }
+            }
+        throw toThrow
+    }
+
+    @Suppress("TooGenericExceptionCaught") // preserve deterministic seed-order reporting across parallel workers
+    private fun runSequenceOutcome(
+        seed: Long,
+        posture: String,
+        service: PipelineService,
+    ): SeqOutcome =
+        try {
+            runSequence(seed, posture, service)
+        } catch (err: Throwable) {
+            SeqOutcome(seed, posture, 0, 0, 0, null, err)
+        }
+
+    /** One generated sequence; returns per-sequence counters and any failure (for deterministic shrinking). */
     private fun runSequence(
         seed: Long,
         posture: String,
         service: PipelineService,
-        countEvents: (Int) -> Unit = {},
-    ): SeqFailure? {
+    ): SeqOutcome {
         val random = Random(seed)
         val length = random.nextInt(1, 26)
         val name = "test/lc$seed/p"
@@ -256,6 +459,9 @@ class VersionLifecycleModelTest {
         var model = readState(id).let { (versions, pointer, _) -> ref.initial(versions, pointer) }
         val fired = mutableListOf<Ev>()
         val successfulPurges = mutableSetOf<Int>()
+        var events = 0
+        var generatedDraftPins = 0
+        var refusedPinnedDraftPurges = 0
 
         repeat(length) {
             val ev = generateEvent(random, model)
@@ -265,7 +471,7 @@ class VersionLifecycleModelTest {
                 refusedPinnedDraftPurges++
             }
             fired.add(ev)
-            countEvents(1)
+            events++
             if (ev is Ev.Purge && outcome.code == null) successfulPurges.add(ev.version)
 
             val (expectedCode, expectedState) = ref.step(model, ev)
@@ -279,12 +485,23 @@ class VersionLifecycleModelTest {
                 // Diagnostics: what the pin scan sees at the moment of divergence — the
                 // counterexample's first reader.
                 val diag = diagnostics(id)
-                return SeqFailure(seed, fired.toList(), fired.lastIndex, expectedCode, outcome.code, expectedState, actualState, diag)
+                val failure =
+                    SeqFailure(
+                        seed,
+                        fired.toList(),
+                        fired.lastIndex,
+                        expectedCode,
+                        outcome.code,
+                        expectedState,
+                        actualState,
+                        diag,
+                    )
+                return SeqOutcome(seed, posture, events, generatedDraftPins, refusedPinnedDraftPurges, failure, null)
             }
             assertInvariants(id, expectedState, posture, fired, successfulPurges)
             model = expectedState
         }
-        return null
+        return SeqOutcome(seed, posture, events, generatedDraftPins, refusedPinnedDraftPurges, null, null)
     }
 
     /** Delta-debugging shrink: drop events while the failure reproduces. */
@@ -312,6 +529,19 @@ class VersionLifecycleModelTest {
                     """
                     DELETE FROM pipeline_executions
                      WHERE pipeline_id IN (SELECT id FROM pipelines WHERE name = :n AND workspace_id = :ws)
+                    """.trimIndent(),
+                    mapOf("n" to shrinkName, "ws" to WORKSPACE),
+                )
+                jdbc.update(
+                    """
+                    DELETE FROM pipelines
+                     WHERE workspace_id = :ws
+                       AND id IN (
+                           SELECT pv.pipeline_id
+                             FROM pipeline_versions pv
+                            CROSS JOIN LATERAL jsonb_array_elements(pv.body_json->'nodes') AS pnode
+                            WHERE pnode->'pipeline'->>'name' = :n
+                       )
                     """.trimIndent(),
                     mapOf("n" to shrinkName, "ws" to WORKSPACE),
                 )
@@ -454,17 +684,22 @@ class VersionLifecycleModelTest {
         val rowName: String? = jdbc.queryForObject("SELECT name FROM pipelines WHERE id = :id", mapOf("id" to id), String::class.java)
         val scan = repository.findLiveParentsPinningVersion(WORKSPACE, rowName ?: "?", 2).map { it.pipelineName }
         val rawPins =
-            jdbc.query(
-                """SELECT pp.name AS parent, pnode->'pipeline'->>'name' AS pinned_name,
-                          (pnode->'pipeline'->>'version') AS pinned_version, pv.status AS pv_status
-                     FROM pipelines pp JOIN pipeline_versions pv ON pv.pipeline_id = pp.id
-                    CROSS JOIN LATERAL jsonb_array_elements(pv.body_json->'nodes') AS pnode
-                    WHERE pp.workspace_id = :ws AND pnode->'pipeline'->>'name' IS NOT NULL""",
-                mapOf("ws" to WORKSPACE),
-            ) { rs, _ ->
-                "${rs.getString(
-                    "parent",
-                )}->${rs.getString("pinned_name")}@${rs.getString("pinned_version")}(${rs.getString("pv_status")})"
+            if (rowName == null) {
+                emptyList()
+            } else {
+                jdbc.query(
+                    """SELECT pp.name AS parent, pnode->'pipeline'->>'name' AS pinned_name,
+                              (pnode->'pipeline'->>'version') AS pinned_version, pv.status AS pv_status
+                         FROM pipelines pp JOIN pipeline_versions pv ON pv.pipeline_id = pp.id
+                        CROSS JOIN LATERAL jsonb_array_elements(pv.body_json->'nodes') AS pnode
+                        WHERE pp.workspace_id = :ws AND pnode->'pipeline'->>'name' = :rowName
+                        ORDER BY parent, pinned_version""",
+                    mapOf("ws" to WORKSPACE, "rowName" to rowName),
+                ) { rs, _ ->
+                    "${rs.getString(
+                        "parent",
+                    )}->${rs.getString("pinned_name")}@${rs.getString("pinned_version")}(${rs.getString("pv_status")})"
+                }
             }
         return "rowName=$rowName pinScan(v2)=$scan rawPins=$rawPins"
     }
@@ -598,6 +833,22 @@ class VersionLifecycleModelTest {
             Outcome(e.code)
         }
     }
+
+    private data class SeqTask(
+        val seed: Long,
+        val posture: String,
+        val service: PipelineService,
+    )
+
+    private data class SeqOutcome(
+        val seed: Long,
+        val posture: String,
+        val events: Int,
+        val generatedDraftPins: Int,
+        val refusedPinnedDraftPurges: Int,
+        val failure: SeqFailure?,
+        val error: Throwable?,
+    )
 
     private data class SeqFailure(
         val seed: Long,
@@ -802,7 +1053,7 @@ class VersionLifecycleModelTest {
         version: Int,
     ) {
         val parentId = UUID.randomUUID()
-        val parentName = "test/lc${parentId.toString().substring(0, 8)}/parent"
+        val parentName = "test/lc${parentId.toString().replace("-", "").substring(0, 16)}/parent"
         jdbc.update(
             """
             INSERT INTO pipelines (id, name, display_name, description, owner_id, workspace_id, current_version)
@@ -886,6 +1137,15 @@ class VersionLifecycleModelTest {
          * a quick local pass; the pregate passes 200. Prints the count and the time.
          */
         const val DEFAULT_SEQUENCES = 2000
+        const val DEFAULT_WORKERS = 8
+        const val MAX_WORKERS = 8
+        const val SEQUENCE_TIMEOUT_SECONDS = 60L
+        const val EXECUTOR_DRAIN_SECONDS = 30L
+        const val TERMINATE_GRACE_SECONDS = 10L
+        const val TERMINATE_TIMEOUT_SECONDS = 5
+        const val TERMINATE_SOCKET_SECONDS = 10
+        const val MILLIS_PER_SECOND = 1000L
+        const val MODEL_POOL_NAME = "version-lifecycle-model-pool"
 
         /** In every failure report — reproduction is a re-run, never a guess. */
         const val SEED_BASE = 2026_09_08_101L

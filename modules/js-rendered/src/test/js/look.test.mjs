@@ -4,7 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { engine, engineWith, chartFixtures, inputOf, canonical, typeFixtures, typeInputOf } from "./engine.mjs";
-import { violations, WIDTHS, HEIGHTS } from "./geometry.mjs";
+import { runSweep } from "./sweep-pool.mjs";
 
 const R = engine();
 const FIXTURES = chartFixtures();
@@ -71,22 +71,25 @@ const A14_FRAMES = [[960, 540], [480, 360], [372, 250], [300, 180], [240, 160], 
 // legendKeyPoint left this table with brief 1062: scatter's legend reads it, so a product picture proves it (D8).
 const A14_ON_TYPE = {};
 
-test("A14 (render half): changing any one look field changes the primitives of at least one chart fixture", () => {
-  const base = new Map();
-  // A fixture's name is unique within its type only (line/, area/ and bar/ each have an `empty` and a `hostile`): the
-  // key carries the type, or one type's picture would be compared with another's and every field would look alive.
-  const key = (f, w, h) => f.wire + "/" + f.name + "@" + w + "x" + h;
-  for (const f of FIXTURES) for (const [w, h] of A14_FRAMES) base.set(key(f, w, h), canonical(R.render(inputOf(f.fixture, w, h))));
-  const dead = [];
-  const typeBase = new Map();
+test("A14 (render half): changing any one look field changes the primitives of at least one chart fixture", async () => {
+  const renderFields = Object.keys(R.tables.LOOK).filter((n) => R.tables.LOOK[n].consumer === "render");
+  const onTypeFields = renderFields.filter((n) => Object.prototype.hasOwnProperty.call(A14_ON_TYPE, n));
+  const regularFields = renderFields.filter((n) => !Object.prototype.hasOwnProperty.call(A14_ON_TYPE, n));
+  const orderOf = new Map(renderFields.map((n, i) => [n, i]));
+  const deadByOrder = [];
   let onType = 0, productKept = 0;
-  for (const name of Object.keys(R.tables.LOOK).filter((n) => R.tables.LOOK[n].consumer === "render")) {
-    if (Object.prototype.hasOwnProperty.call(A14_ON_TYPE, name)) {
+
+  if (onTypeFields.length > 0) {
+    const base = new Map();
+    const key = (f, w, h) => f.wire + "/" + f.name + "@" + w + "x" + h;
+    for (const f of FIXTURES) for (const [w, h] of A14_FRAMES) base.set(key(f, w, h), canonical(R.render(inputOf(f.fixture, w, h))));
+    const typeBase = new Map();
+    for (const name of onTypeFields) {
       const type = A14_ON_TYPE[name], fxs = typeFixtures(type), T0 = engineWith([type]), T = engineWith([type]);
       for (const f of fxs) for (const [w, h] of A14_FRAMES) if (!typeBase.has(key(f, w, h))) typeBase.set(key(f, w, h), canonical(T0.render(typeInputOf(f.fixture, w, h))));
       T.tables.LOOK[name].value = other(name, T.tables.LOOK[name].value);
       const first = fxs.flatMap((f) => A14_FRAMES.map(([w, h]) => [f, w, h])).find(([f, w, h]) => canonical(T.render(typeInputOf(f.fixture, w, h))) !== typeBase.get(key(f, w, h)));
-      if (first === undefined) dead.push(name);
+      if (first === undefined) deadByOrder.push({ order: orderOf.get(name), name });
       else console.log(`A14 ${name}: first changed on ${type}/${first[0].name} at ${first[1]} x ${first[2]}`);
       const E = engine();
       E.tables.LOOK[name].value = other(name, E.tables.LOOK[name].value);
@@ -97,22 +100,15 @@ test("A14 (render half): changing any one look field changes the primitives of a
         }
       }
       onType++;
-      continue;
     }
-    const E = engine();
-    E.tables.LOOK[name].value = other(name, E.tables.LOOK[name].value);
-    let changed = false;
-    for (const f of FIXTURES) {
-      for (const [w, h] of A14_FRAMES) {
-        if (canonical(E.render(inputOf(f.fixture, w, h))) !== base.get(key(f, w, h))) {
-          changed = true;
-          break;
-        }
-      }
-      if (changed) break;
-    }
-    if (!changed) dead.push(name);
   }
+
+  const items = regularFields.map((name) => ({ order: orderOf.get(name), name }));
+  const chunks = await runSweep("look-a14", items, { frames: A14_FRAMES, otherMap: OTHER });
+  for (const chunk of chunks) deadByOrder.push(...chunk.dead);
+  deadByOrder.sort((a, b) => a.order - b.order);
+  const dead = deadByOrder.map((d) => d.name);
+
   assert.deepEqual(dead, [], "look fields whose change no chart fixture (or, for A14_ON_TYPE, no fixture of its test type) shows");
   assert.ok(Object.keys(R.tables.LOOK).length >= 37, "fields checked");
   assert.equal(onType, Object.keys(A14_ON_TYPE).length, "every field of A14_ON_TYPE is in the table and proven on its type");
@@ -282,47 +278,47 @@ test("LA2: --font-sans changes no primitive; it reaches the written picture's fo
 const LENGTHS = Object.entries(R.theme.TOKENS).filter(([, s]) => s[0] === "length");
 
 for (const [end, at] of [["low", 3], ["high", 4]]) {
-  test(`LA3: every length token at the ${end} end of its range, every chart fixture meets I1, I2, I5 at every frame`, () => {
+  test(`LA3: every length token at the ${end} end of its range, every chart fixture meets I1, I2, I5 at every frame`, async () => {
     const tokens = Object.fromEntries(LENGTHS.map(([n, s]) => [n, s[at]]));
     assert.ok(LENGTHS.length >= 10, "length tokens: " + LENGTHS.length);
-    const bad = [], levels = new Set();
+    const items = FIXTURES.map((_, fixtureIdx) => ({ order: fixtureIdx, fixtureIdx }));
+    const chunks = await runSweep("look-la3-end", items, { tokens });
+    const levels = new Set();
+    const badEntries = [];
     let pictures = 0, texts = 0;
-    for (const f of FIXTURES) {
-      for (const w of WIDTHS) {
-        // 900: at the high end the level numbers rise with the text (10-chrome.js level), so the full level needs it.
-        for (const h of [...HEIGHTS, 900]) {
-          const r = R.render(inputOf(f.fixture, w, h, { theme: { base: "light", tokens } }));
-          const v = violations(r.primitives, w, h);
-          pictures++;
-          texts += v.texts;
-          levels.add(r.level);
-          for (const x of v.violations) if (x.inv !== "I4") bad.push(`${x.inv} ${f.name} ${w}x${h}: ${x.what}`);
-        }
-      }
+    for (const chunk of chunks) {
+      pictures += chunk.pictures;
+      texts += chunk.texts;
+      for (const l of chunk.levels) levels.add(l);
+      badEntries.push(...chunk.badByOrder);
     }
+    badEntries.sort((a, b) => a.order - b.order);
+    const bad = badEntries.flatMap((e) => e.bad);
     assert.ok(pictures >= 43 * 35 * 6 && texts > 10000, `pictures ${pictures}, texts ${texts}`);
     assert.deepEqual([...levels].sort(), ["compact", "full", "minimal"], "every level is met");
     assert.deepEqual(bad.slice(0, 10), [], bad.length + " violations");
   });
 }
 
-test("LA3 between the ends: each text size low or high on its own (the eight corners and the middle), I1, I2, I5 hold", () => {
+test("LA3 between the ends: each text size low or high on its own (the eight corners and the middle), I1, I2, I5 hold", async () => {
   const sizes = ["--chart-text", "--chart-text-small", "--chart-title"], corners = [];
   for (let c = 0; c < 8; c++) corners.push(Object.fromEntries(sizes.map((t, i) => [t, R.theme.TOKENS[t][(c >> i) & 1 ? 4 : 3]])));
   corners.push({ "--chart-text": 20, "--chart-text-small": 20, "--chart-title": 28 });
-  const bad = [];
-  let pictures = 0;
-  for (const tokens of corners) {
-    for (const f of FIXTURES) {
-      for (let w = 240; w <= 1600; w += 120) {
-        for (const h of [100, 200, 300, 480, 700]) {
-          const v = violations(R.render(inputOf(f.fixture, w, h, { theme: { base: "light", tokens } })).primitives, w, h);
-          pictures++;
-          for (const x of v.violations) if (x.inv !== "I4") bad.push(`${JSON.stringify(tokens)} ${x.inv} ${f.name} ${w}x${h}: ${x.what}`);
-        }
-      }
+  const items = [];
+  for (let cornerIdx = 0; cornerIdx < corners.length; cornerIdx++) {
+    for (let fixtureIdx = 0; fixtureIdx < FIXTURES.length; fixtureIdx++) {
+      items.push({ order: items.length, cornerIdx, fixtureIdx });
     }
   }
+  const chunks = await runSweep("look-la3-between", items, { corners });
+  let pictures = 0;
+  const badEntries = [];
+  for (const chunk of chunks) {
+    pictures += chunk.pictures;
+    badEntries.push(...chunk.badByOrder);
+  }
+  badEntries.sort((a, b) => a.order - b.order);
+  const bad = badEntries.flatMap((e) => e.bad);
   assert.ok(pictures >= 9 * 43 * 60, "pictures " + pictures);
   assert.deepEqual(bad.slice(0, 10), [], bad.length + " violations");
 });

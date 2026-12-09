@@ -288,6 +288,8 @@ class CommonConventionsPlugin : Plugin<Project> {
                 "junit.jupiter.testclass.order.default",
                 "junit.jupiter.execution.order.random.seed",
                 "versionLifecycle.sequences",
+                "versionLifecycle.workers",
+                "dp.chart.guard.workers",
             ).forEach { key ->
                 project.providers
                     .gradleProperty(key)

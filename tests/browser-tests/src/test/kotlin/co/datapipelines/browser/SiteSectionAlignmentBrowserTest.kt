@@ -1,7 +1,6 @@
 package co.datapipelines.browser
 
 import com.microsoft.playwright.Page
-import com.microsoft.playwright.options.LoadState
 import io.kotest.assertions.withClue
 import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.collections.shouldContain
@@ -122,8 +121,7 @@ class SiteSectionAlignmentBrowserTest : BrowserSuite() {
 
     private fun measure(route: String): Shape {
         page.navigate("$baseUrl$route")
-        page.waitForLoadState(LoadState.NETWORKIDLE)
-        page.evaluate("async () => { await document.fonts.ready; }")
+        waitForSitePageReady(page)
         return currentShape()
     }
 
@@ -143,7 +141,7 @@ class SiteSectionAlignmentBrowserTest : BrowserSuite() {
         selector: String,
     ): Map<String, Any> {
         page.navigate("$baseUrl$route")
-        page.waitForLoadState(LoadState.NETWORKIDLE)
+        waitForSitePageReady(page)
         val found = page.evaluate(PROBE_JS, selector) as Map<String, Any>?
         return checkNotNull(found) { "$route renders no $selector — the negative control would be vacuous" }
     }

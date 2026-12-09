@@ -12,6 +12,7 @@ import com.microsoft.playwright.Request
 import com.microsoft.playwright.Response
 import com.microsoft.playwright.TimeoutError
 import com.microsoft.playwright.Tracing
+import com.microsoft.playwright.options.LoadState
 import de.mkammerer.argon2.Argon2Factory
 import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.AfterEach
@@ -27,6 +28,7 @@ import java.nio.file.StandardOpenOption
 import java.security.SecureRandom
 import java.sql.DriverManager
 import java.util.Base64
+import java.util.concurrent.atomic.AtomicLong
 import java.util.function.Consumer
 
 /**
@@ -62,15 +64,17 @@ abstract class BrowserSuite {
 
     @BeforeEach
     fun freshPage() {
+        tracingThisTest = false
         context = newBrowserContext()
         page = context.newPage().patient()
     }
 
     @AfterEach
-    fun closePage() {
-        // The trace covers exactly one test; stopped here (and saved) if one was started.
+    fun closePage(testInfo: TestInfo) {
+        // The trace covers one test and is saved with a collision-safe name before context.close()
+        // so any test, Spring teardown, CSP, or class-level connection-budget failure retains its trace.
         if (tracingThisTest) {
-            context.tracing().stop(Tracing.StopOptions().setPath(tracePath()))
+            context.tracing().stop(Tracing.StopOptions().setPath(tracePath(testInfo)))
             tracingThisTest = false
         }
         context.close()
@@ -91,10 +95,37 @@ abstract class BrowserSuite {
         tracingThisTest = true
     }
 
-    private fun tracePath() =
-        Paths.get("build", "reports", "browser-traces", "trace-${System.currentTimeMillis()}.zip").also {
-            it.parent.toFile().mkdirs()
+    /**
+     * Explicit, bounded readiness for public marketing and docs geometry/contrast checks:
+     * waits for `load`, then uses Playwright's timeout-bounded `waitForFunction` (never an
+     * unbounded Promise in `evaluate`) until every `link[data-late-style]` is flipped to
+     * `media="all"` and loaded, `document.fonts` is loaded, eager or in-viewport images
+     * are complete, and finite entrance animations have settled. On timeout, reports the route
+     * without an unbounded RPC into a potentially stalled renderer.
+     */
+    protected fun waitForSitePageReady(on: Page = page) {
+        on.waitForLoadState(LoadState.LOAD)
+        named(on, "site page readiness (${on.url()})", ::siteReadyFacts) {
+            on.waitForFunction(SITE_READY_PREDICATE_JS)
         }
+    }
+
+    private fun siteReadyFacts(on: Page): String =
+        "url=${on.url()} (page readiness predicate did not settle: late styles, fonts, visible images, or entrance animations)"
+
+    private fun tracePath(testInfo: TestInfo): java.nio.file.Path {
+        val rawName =
+            buildString {
+                testInfo.testClass.ifPresent { append(it.simpleName).append('-') }
+                testInfo.testMethod.ifPresent { append(it.name) }
+            }.ifBlank { "test" }
+        val safeName = rawName.replace(Regex("[^A-Za-z0-9._-]+"), "_").take(MAX_TRACE_NAME_CHARS)
+        val seq = TRACE_SEQUENCE.incrementAndGet()
+        val pid = ProcessHandle.current().pid()
+        return Paths
+            .get("build", "reports", "browser-traces", "trace-$safeName-p$pid-$seq-${System.currentTimeMillis()}.zip")
+            .also { it.parent.toFile().mkdirs() }
+    }
 
     private var tracingThisTest = false
 
@@ -750,6 +781,38 @@ abstract class BrowserSuite {
         /** #825: the create form's name input and submit button, ONE spelling for the shared create flow. */
         private const val WORKSPACE_NAME_INPUT = "form[action*='/workspaces/create'] input[name=name]"
         private const val WORKSPACE_CREATE_SUBMIT = "form[action*='/workspaces/create'] button[type=submit]"
+        private const val MAX_TRACE_NAME_CHARS = 80
+        private val TRACE_SEQUENCE = AtomicLong(0L)
+
+        private const val SITE_READY_PREDICATE_JS =
+            """
+            () => {
+              if (document.readyState !== 'complete') return false;
+              const lateLinks = Array.from(document.querySelectorAll('link[data-late-style]'));
+              for (const link of lateLinks) {
+                if (link.media !== 'all') return false;
+                if (!link.sheet) {
+                  const fetched = link.href && performance.getEntriesByName(link.href, 'resource').length > 0;
+                  if (!fetched) return false;
+                }
+              }
+              if (document.fonts && document.fonts.status !== 'loaded') return false;
+              const vh = window.innerHeight || document.documentElement.clientHeight;
+              for (const img of Array.from(document.images)) {
+                if (img.complete) continue;
+                const rect = img.getBoundingClientRect();
+                const inView = rect.bottom >= 0 && rect.top <= vh && rect.width > 0 && rect.height > 0;
+                if (img.loading !== 'lazy' || inView) return false;
+              }
+              if (document.getAnimations) {
+                for (const anim of document.getAnimations()) {
+                  const timing = anim.effect && anim.effect.getComputedTiming ? anim.effect.getComputedTiming() : null;
+                  if (anim.playState === 'running' && timing && timing.iterations !== Infinity) return false;
+                }
+              }
+              return true;
+            }
+            """
 
         private fun randomSecret(): String =
             Base64.getEncoder().encodeToString(ByteArray(SECRET_BYTES).also { SECURE_RANDOM.nextBytes(it) })
@@ -784,14 +847,16 @@ abstract class BrowserSuite {
                         // Preview URLs carry capabilities: preserve the console, never the page's query.
                         val safeLocation = sourceUrl.substringBefore('?') + location.removePrefix(sourceUrl)
                         val event = "${page.url().substringBefore('?')} — ${message.type()} location=$safeLocation — $text"
+                        // Record CSP violations before diagnostic file I/O so an I/O failure can never hide one.
+                        if (text.contains("Content Security Policy")) {
+                            cspViolations += event
+                        }
                         Files.writeString(
                             consolePath,
                             "$event\n",
                             StandardOpenOption.CREATE,
                             StandardOpenOption.APPEND,
                         )
-                        if (!text.contains("Content Security Policy")) return@onConsoleMessage
-                        cspViolations += event
                     }
                 }
             }

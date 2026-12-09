@@ -98,6 +98,12 @@ tasks.register<JavaExec>("siteShots") {
 // Chromium (SharedBrowserE2e is per JVM), so the count is dp.test.forks.e2e — the RAM-priced
 // knob — not the ordinary dp.test.forks. DEVELOPMENT.md §9.5.
 tasks.named<Test>("test") {
+    // Allow an explicit browser-specific heap override (-Pdp.test.heap.browser=2g) while preserving
+    // gradle.properties / CI's dp.test.heap=1g cap and falling back to 2g when neither is set.
+    maxHeapSize =
+        providers.gradleProperty("dp.test.heap.browser").orNull
+            ?: providers.gradleProperty("dp.test.heap").orNull
+            ?: "2g"
     // #991: the look reference page is a declared input, so a changed page reruns the class that checks it.
     inputs.files(lookReference).withPropertyName("lookReference").withPathSensitivity(PathSensitivity.RELATIVE)
     jvmArgumentProviders.add(CommandLineArgumentProvider { listOf("-Ddp.reference.dir=" + lookReference.singleFile.absolutePath) })
