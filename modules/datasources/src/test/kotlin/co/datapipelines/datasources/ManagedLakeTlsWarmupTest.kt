@@ -346,7 +346,7 @@ class ManagedLakeTlsWarmupTest {
                     "TLS_WARMUP_STORE_OUTAGE topology=$label warmup_ms=${run.warmupMs} read_ms=${run.readMs} " +
                         "lo_delta=${run.warmupLoTxDelta} non_loopback_sockets=${run.warmupNonLoopbackSockets} " +
                         "envoy_warmup_delta=${run.warmupEnvoyDelta} envoy_read_delta=${run.readEnvoyDelta} " +
-                        "same_generation=${run.sameGeneration} value=${run.trustedValue}",
+                        "same_generation=${run.sameGeneration} http_proxy=${run.observedHttpProxy} value=${run.trustedValue}",
                 )
                 assertAll(
                     { run.warmupMs shouldBeLessThan STARTUP_BUDGET_MS },
@@ -661,6 +661,10 @@ private class TlsFixtureCluster : AutoCloseable {
         controlPost("/proxy/$mode")
     }
 
+    fun closeActiveTunnels() {
+        controlPost("/close-tunnels")
+    }
+
     fun relayStats(): RelayStats {
         val node = json.readTree(controlGet("/stats"))
         return RelayStats(
@@ -710,8 +714,11 @@ private class TlsFixtureCluster : AutoCloseable {
             val resultFile = runCoord.resolve("result.json")
             awaitFile(resultFile, Duration.ofSeconds(60), "result.json ($mode)")
             awaitStopped(client, Duration.ofSeconds(15))
+            runCatching { client.stop() }
             if (proxyAddress != null) {
-                // Wait past Envoy's 1s file access-log flush interval so all closed tunnels flush before returning.
+                // Close any half-open relay tunnel sockets after the client has exited so Envoy completes the
+                // CONNECT stream and flushes its FileAccessLog deterministically before we sample the observer.
+                closeActiveTunnels()
                 Thread.sleep(ENVOY_FLUSH_WAIT_MS)
             }
             val readEnvoyDelta =
@@ -1600,6 +1607,14 @@ internal object ManagedLakeTlsRelayMain {
         }
     }
 
+    @Synchronized
+    private fun closeActiveTunnels() {
+        storeSockets.forEach { runCatching { it.close() } }
+        storeSockets.clear()
+        proxySockets.forEach { runCatching { it.close() } }
+        proxySockets.clear()
+    }
+
     private fun acceptTcpRelay(
         server: ServerSocket,
         counter: AtomicInteger,
@@ -1660,6 +1675,11 @@ internal object ManagedLakeTlsRelayMain {
 
                     path.startsWith("/proxy/") -> {
                         applyProxyMode(path.removePrefix("/proxy/"))
+                        "ok"
+                    }
+
+                    path == "/close-tunnels" -> {
+                        closeActiveTunnels()
                         "ok"
                     }
 
