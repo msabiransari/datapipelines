@@ -33,7 +33,7 @@ class ChartFamilyDocsTest {
         served("dashboards") shouldContain "`dashboards-charts` reference"
         val charts = served("dashboards-charts")
         charts shouldContain "**Five bar forms.**"
-        charts shouldContain "## Treemap"
+        charts shouldContain "**Treemap?**"
     }
 
     @Test
