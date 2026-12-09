@@ -82,9 +82,12 @@
   function expectLine(e) {
     if (!e || !e.state) return "";
     if (e.state !== "rendered") return "expect: " + e.state + (e.code ? " (" + e.code + ")" : "");
-    var parts = ["rendered", e.level, "legend " + e.legend];
+    // Each optional field is said only when the tile gives it (brief 1079 D4); a given 0 end dots is said.
+    var parts = ["rendered"];
+    if (e.level) parts.push(e.level);
+    if (e.legend) parts.push("legend " + e.legend);
     if (e.struck && e.struck.length) parts.push("struck " + e.struck.join(", "));
-    parts.push(e.dots + (e.dots === 1 ? " end dot" : " end dots"));
+    if (typeof e.dots === "number") parts.push(e.dots + (e.dots === 1 ? " end dot" : " end dots"));
     parts.push("labels " + (e.labels === undefined ? "not asserted" : e.labels));
     return "expect: " + parts.join(" · ");
   }
@@ -433,6 +436,8 @@
           summary: m.out.summary,
           sentence: m.out.state === "refused" ? R.sentence(m.out.summary.refusal) : null,
           message: m.card.message.textContent,
+          // The keyboard's target on this tile (the layer's read-only copy), for the key walks (brief 1079 D15).
+          target: m.layer === null ? null : m.layer.target(),
           expect: m.tile.expect,
           columns: m.tile.columns,
           document: m.tile.document,

@@ -1717,5 +1717,1351 @@
    "points": 2
   },
   "hidden": []
+ },
+ {
+  "id": "full-edge",
+  "title": "three boxes, outside points on two, at 360 \u00d7 240: the lower edge of full",
+  "document": {
+   "display_name": "plain",
+   "renderer": {
+    "kind": "chart",
+    "version": "1"
+   },
+   "inputs": {
+    "result": {
+     "columns": [
+      {
+       "name": "c",
+       "type": "STRING",
+       "nullable": false
+      },
+      {
+       "name": "v",
+       "type": "DECIMAL",
+       "nullable": true
+      }
+     ]
+    }
+   },
+   "config": {
+    "mark": {
+     "type": "box"
+    },
+    "encoding": {
+     "x": {
+      "field": "c",
+      "type": "nominal",
+      "sort": null
+     },
+     "y": {
+      "field": "v",
+      "type": "quantitative"
+     }
+    }
+   }
+  },
+  "columns": {
+   "c": [
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "South",
+    "South",
+    "South",
+    "South",
+    "South",
+    "South",
+    "South",
+    "South",
+    "South",
+    "South",
+    "South",
+    "South",
+    "South",
+    "South",
+    "South",
+    "South",
+    "South",
+    "South",
+    "South",
+    "South",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East"
+   ],
+   "v": [
+    40,
+    42,
+    44,
+    46,
+    48,
+    50,
+    52,
+    54,
+    56,
+    58,
+    60,
+    40,
+    42,
+    44,
+    46,
+    48,
+    50,
+    52,
+    54,
+    56,
+    120,
+    35,
+    38,
+    41,
+    44,
+    47,
+    50,
+    53,
+    56,
+    59,
+    62,
+    65,
+    35,
+    38,
+    41,
+    44,
+    47,
+    50,
+    53,
+    56,
+    59,
+    30,
+    32,
+    34,
+    36,
+    38,
+    40,
+    42,
+    44,
+    46,
+    48,
+    50,
+    30,
+    32,
+    34,
+    36,
+    38,
+    40,
+    42,
+    44,
+    46,
+    -30
+   ]
+  },
+  "types": {
+   "c": "STRING",
+   "v": "DECIMAL"
+  },
+  "frame": {
+   "w": 360,
+   "h": 240
+  },
+  "expect": {
+   "state": "rendered",
+   "level": "full",
+   "legend": "none",
+   "struck": [],
+   "dots": 0,
+   "points": 2
+  },
+  "hidden": []
+ },
+ {
+  "id": "full-below",
+  "title": "three boxes, outside points on two, at 359 \u00d7 240: one pixel below full",
+  "document": {
+   "display_name": "plain",
+   "renderer": {
+    "kind": "chart",
+    "version": "1"
+   },
+   "inputs": {
+    "result": {
+     "columns": [
+      {
+       "name": "c",
+       "type": "STRING",
+       "nullable": false
+      },
+      {
+       "name": "v",
+       "type": "DECIMAL",
+       "nullable": true
+      }
+     ]
+    }
+   },
+   "config": {
+    "mark": {
+     "type": "box"
+    },
+    "encoding": {
+     "x": {
+      "field": "c",
+      "type": "nominal",
+      "sort": null
+     },
+     "y": {
+      "field": "v",
+      "type": "quantitative"
+     }
+    }
+   }
+  },
+  "columns": {
+   "c": [
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "South",
+    "South",
+    "South",
+    "South",
+    "South",
+    "South",
+    "South",
+    "South",
+    "South",
+    "South",
+    "South",
+    "South",
+    "South",
+    "South",
+    "South",
+    "South",
+    "South",
+    "South",
+    "South",
+    "South",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East"
+   ],
+   "v": [
+    40,
+    42,
+    44,
+    46,
+    48,
+    50,
+    52,
+    54,
+    56,
+    58,
+    60,
+    40,
+    42,
+    44,
+    46,
+    48,
+    50,
+    52,
+    54,
+    56,
+    120,
+    35,
+    38,
+    41,
+    44,
+    47,
+    50,
+    53,
+    56,
+    59,
+    62,
+    65,
+    35,
+    38,
+    41,
+    44,
+    47,
+    50,
+    53,
+    56,
+    59,
+    30,
+    32,
+    34,
+    36,
+    38,
+    40,
+    42,
+    44,
+    46,
+    48,
+    50,
+    30,
+    32,
+    34,
+    36,
+    38,
+    40,
+    42,
+    44,
+    46,
+    -30
+   ]
+  },
+  "types": {
+   "c": "STRING",
+   "v": "DECIMAL"
+  },
+  "frame": {
+   "w": 359,
+   "h": 240
+  },
+  "expect": {
+   "state": "rendered",
+   "level": "compact",
+   "legend": "none",
+   "struck": [],
+   "dots": 0,
+   "points": 2
+  },
+  "hidden": []
+ },
+ {
+  "id": "compact-edge",
+  "title": "three boxes, outside points on two, at 200 \u00d7 140: the lower edge of compact",
+  "document": {
+   "display_name": "plain",
+   "renderer": {
+    "kind": "chart",
+    "version": "1"
+   },
+   "inputs": {
+    "result": {
+     "columns": [
+      {
+       "name": "c",
+       "type": "STRING",
+       "nullable": false
+      },
+      {
+       "name": "v",
+       "type": "DECIMAL",
+       "nullable": true
+      }
+     ]
+    }
+   },
+   "config": {
+    "mark": {
+     "type": "box"
+    },
+    "encoding": {
+     "x": {
+      "field": "c",
+      "type": "nominal",
+      "sort": null
+     },
+     "y": {
+      "field": "v",
+      "type": "quantitative"
+     }
+    }
+   }
+  },
+  "columns": {
+   "c": [
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "South",
+    "South",
+    "South",
+    "South",
+    "South",
+    "South",
+    "South",
+    "South",
+    "South",
+    "South",
+    "South",
+    "South",
+    "South",
+    "South",
+    "South",
+    "South",
+    "South",
+    "South",
+    "South",
+    "South",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East"
+   ],
+   "v": [
+    40,
+    42,
+    44,
+    46,
+    48,
+    50,
+    52,
+    54,
+    56,
+    58,
+    60,
+    40,
+    42,
+    44,
+    46,
+    48,
+    50,
+    52,
+    54,
+    56,
+    120,
+    35,
+    38,
+    41,
+    44,
+    47,
+    50,
+    53,
+    56,
+    59,
+    62,
+    65,
+    35,
+    38,
+    41,
+    44,
+    47,
+    50,
+    53,
+    56,
+    59,
+    30,
+    32,
+    34,
+    36,
+    38,
+    40,
+    42,
+    44,
+    46,
+    48,
+    50,
+    30,
+    32,
+    34,
+    36,
+    38,
+    40,
+    42,
+    44,
+    46,
+    -30
+   ]
+  },
+  "types": {
+   "c": "STRING",
+   "v": "DECIMAL"
+  },
+  "frame": {
+   "w": 200,
+   "h": 140
+  },
+  "expect": {
+   "state": "rendered",
+   "level": "compact",
+   "legend": "none",
+   "struck": [],
+   "dots": 0,
+   "points": 2
+  },
+  "hidden": []
+ },
+ {
+  "id": "compact-below",
+  "title": "three boxes, outside points on two, at 199 \u00d7 140: one pixel below compact",
+  "document": {
+   "display_name": "plain",
+   "renderer": {
+    "kind": "chart",
+    "version": "1"
+   },
+   "inputs": {
+    "result": {
+     "columns": [
+      {
+       "name": "c",
+       "type": "STRING",
+       "nullable": false
+      },
+      {
+       "name": "v",
+       "type": "DECIMAL",
+       "nullable": true
+      }
+     ]
+    }
+   },
+   "config": {
+    "mark": {
+     "type": "box"
+    },
+    "encoding": {
+     "x": {
+      "field": "c",
+      "type": "nominal",
+      "sort": null
+     },
+     "y": {
+      "field": "v",
+      "type": "quantitative"
+     }
+    }
+   }
+  },
+  "columns": {
+   "c": [
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "South",
+    "South",
+    "South",
+    "South",
+    "South",
+    "South",
+    "South",
+    "South",
+    "South",
+    "South",
+    "South",
+    "South",
+    "South",
+    "South",
+    "South",
+    "South",
+    "South",
+    "South",
+    "South",
+    "South",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East"
+   ],
+   "v": [
+    40,
+    42,
+    44,
+    46,
+    48,
+    50,
+    52,
+    54,
+    56,
+    58,
+    60,
+    40,
+    42,
+    44,
+    46,
+    48,
+    50,
+    52,
+    54,
+    56,
+    120,
+    35,
+    38,
+    41,
+    44,
+    47,
+    50,
+    53,
+    56,
+    59,
+    62,
+    65,
+    35,
+    38,
+    41,
+    44,
+    47,
+    50,
+    53,
+    56,
+    59,
+    30,
+    32,
+    34,
+    36,
+    38,
+    40,
+    42,
+    44,
+    46,
+    48,
+    50,
+    30,
+    32,
+    34,
+    36,
+    38,
+    40,
+    42,
+    44,
+    46,
+    -30
+   ]
+  },
+  "types": {
+   "c": "STRING",
+   "v": "DECIMAL"
+  },
+  "frame": {
+   "w": 199,
+   "h": 140
+  },
+  "expect": {
+   "state": "rendered",
+   "level": "minimal",
+   "legend": "none",
+   "struck": [],
+   "dots": 0,
+   "points": 2
+  },
+  "hidden": []
+ },
+ {
+  "id": "minimal-edge",
+  "title": "three boxes, outside points on two, at 80 \u00d7 24: the lower edge of minimal",
+  "document": {
+   "display_name": "plain",
+   "renderer": {
+    "kind": "chart",
+    "version": "1"
+   },
+   "inputs": {
+    "result": {
+     "columns": [
+      {
+       "name": "c",
+       "type": "STRING",
+       "nullable": false
+      },
+      {
+       "name": "v",
+       "type": "DECIMAL",
+       "nullable": true
+      }
+     ]
+    }
+   },
+   "config": {
+    "mark": {
+     "type": "box"
+    },
+    "encoding": {
+     "x": {
+      "field": "c",
+      "type": "nominal",
+      "sort": null
+     },
+     "y": {
+      "field": "v",
+      "type": "quantitative"
+     }
+    }
+   }
+  },
+  "columns": {
+   "c": [
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "South",
+    "South",
+    "South",
+    "South",
+    "South",
+    "South",
+    "South",
+    "South",
+    "South",
+    "South",
+    "South",
+    "South",
+    "South",
+    "South",
+    "South",
+    "South",
+    "South",
+    "South",
+    "South",
+    "South",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East"
+   ],
+   "v": [
+    40,
+    42,
+    44,
+    46,
+    48,
+    50,
+    52,
+    54,
+    56,
+    58,
+    60,
+    40,
+    42,
+    44,
+    46,
+    48,
+    50,
+    52,
+    54,
+    56,
+    120,
+    35,
+    38,
+    41,
+    44,
+    47,
+    50,
+    53,
+    56,
+    59,
+    62,
+    65,
+    35,
+    38,
+    41,
+    44,
+    47,
+    50,
+    53,
+    56,
+    59,
+    30,
+    32,
+    34,
+    36,
+    38,
+    40,
+    42,
+    44,
+    46,
+    48,
+    50,
+    30,
+    32,
+    34,
+    36,
+    38,
+    40,
+    42,
+    44,
+    46,
+    -30
+   ]
+  },
+  "types": {
+   "c": "STRING",
+   "v": "DECIMAL"
+  },
+  "frame": {
+   "w": 80,
+   "h": 24
+  },
+  "expect": {
+   "state": "rendered",
+   "level": "minimal",
+   "legend": "none",
+   "struck": [],
+   "dots": 0,
+   "points": 2
+  },
+  "hidden": []
+ },
+ {
+  "id": "minimal-below",
+  "title": "three boxes, outside points on two, at 79 \u00d7 24: one pixel below minimal: too small",
+  "document": {
+   "display_name": "plain",
+   "renderer": {
+    "kind": "chart",
+    "version": "1"
+   },
+   "inputs": {
+    "result": {
+     "columns": [
+      {
+       "name": "c",
+       "type": "STRING",
+       "nullable": false
+      },
+      {
+       "name": "v",
+       "type": "DECIMAL",
+       "nullable": true
+      }
+     ]
+    }
+   },
+   "config": {
+    "mark": {
+     "type": "box"
+    },
+    "encoding": {
+     "x": {
+      "field": "c",
+      "type": "nominal",
+      "sort": null
+     },
+     "y": {
+      "field": "v",
+      "type": "quantitative"
+     }
+    }
+   }
+  },
+  "columns": {
+   "c": [
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "South",
+    "South",
+    "South",
+    "South",
+    "South",
+    "South",
+    "South",
+    "South",
+    "South",
+    "South",
+    "South",
+    "South",
+    "South",
+    "South",
+    "South",
+    "South",
+    "South",
+    "South",
+    "South",
+    "South",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East"
+   ],
+   "v": [
+    40,
+    42,
+    44,
+    46,
+    48,
+    50,
+    52,
+    54,
+    56,
+    58,
+    60,
+    40,
+    42,
+    44,
+    46,
+    48,
+    50,
+    52,
+    54,
+    56,
+    120,
+    35,
+    38,
+    41,
+    44,
+    47,
+    50,
+    53,
+    56,
+    59,
+    62,
+    65,
+    35,
+    38,
+    41,
+    44,
+    47,
+    50,
+    53,
+    56,
+    59,
+    30,
+    32,
+    34,
+    36,
+    38,
+    40,
+    42,
+    44,
+    46,
+    48,
+    50,
+    30,
+    32,
+    34,
+    36,
+    38,
+    40,
+    42,
+    44,
+    46,
+    -30
+   ]
+  },
+  "types": {
+   "c": "STRING",
+   "v": "DECIMAL"
+  },
+  "frame": {
+   "w": 79,
+   "h": 24
+  },
+  "expect": {
+   "state": "too-small"
+  },
+  "hidden": []
+ },
+ {
+  "id": "fluid",
+  "title": "three boxes, outside points on two: the phone's tile, the card's width",
+  "document": {
+   "display_name": "plain",
+   "renderer": {
+    "kind": "chart",
+    "version": "1"
+   },
+   "inputs": {
+    "result": {
+     "columns": [
+      {
+       "name": "c",
+       "type": "STRING",
+       "nullable": false
+      },
+      {
+       "name": "v",
+       "type": "DECIMAL",
+       "nullable": true
+      }
+     ]
+    }
+   },
+   "config": {
+    "mark": {
+     "type": "box"
+    },
+    "encoding": {
+     "x": {
+      "field": "c",
+      "type": "nominal",
+      "sort": null
+     },
+     "y": {
+      "field": "v",
+      "type": "quantitative"
+     }
+    }
+   }
+  },
+  "columns": {
+   "c": [
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "North",
+    "South",
+    "South",
+    "South",
+    "South",
+    "South",
+    "South",
+    "South",
+    "South",
+    "South",
+    "South",
+    "South",
+    "South",
+    "South",
+    "South",
+    "South",
+    "South",
+    "South",
+    "South",
+    "South",
+    "South",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East",
+    "East"
+   ],
+   "v": [
+    40,
+    42,
+    44,
+    46,
+    48,
+    50,
+    52,
+    54,
+    56,
+    58,
+    60,
+    40,
+    42,
+    44,
+    46,
+    48,
+    50,
+    52,
+    54,
+    56,
+    120,
+    35,
+    38,
+    41,
+    44,
+    47,
+    50,
+    53,
+    56,
+    59,
+    62,
+    65,
+    35,
+    38,
+    41,
+    44,
+    47,
+    50,
+    53,
+    56,
+    59,
+    30,
+    32,
+    34,
+    36,
+    38,
+    40,
+    42,
+    44,
+    46,
+    48,
+    50,
+    30,
+    32,
+    34,
+    36,
+    38,
+    40,
+    42,
+    44,
+    46,
+    -30
+   ]
+  },
+  "types": {
+   "c": "STRING",
+   "v": "DECIMAL"
+  },
+  "frame": {
+   "fluid": true,
+   "h": 240
+  },
+  "expect": {
+   "full": {
+    "state": "rendered",
+    "level": "full",
+    "legend": "none",
+    "struck": [],
+    "dots": 0,
+    "points": 2
+   },
+   "compact": {
+    "state": "rendered",
+    "level": "compact",
+    "legend": "none",
+    "struck": [],
+    "dots": 0,
+    "points": 2
+   },
+   "minimal": {
+    "state": "rendered",
+    "level": "minimal",
+    "legend": "none",
+    "struck": [],
+    "dots": 0,
+    "points": 2
+   },
+   "too-small": {
+    "state": "too-small"
+   }
+  },
+  "hidden": []
  }
 ]

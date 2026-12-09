@@ -7,7 +7,8 @@
 // Two Node tasks (record §5.5, brief 985 D10):
 //   jsRenderedTest — the engine's Node suite (`node --test`, src/test/js/*.test.mjs). A plain, CACHEABLE task with a
 //     CLOSED input list: the engine (src/main/resources), the tests (src/test/js), the fixtures (src/test/fixtures), the
-//     interaction layer's one file that scatter.test.mjs loads (modules/web) and the `node --version` string; its one
+//     interaction layer's one file that scatter.test.mjs loads (modules/web), the reference page's tiles, script and
+//     page that reference-conformance.test.mjs reads (brief 1079) and the `node --version` string; its one
 //     output is the counts file. A recorded green run (up to date here, or from
 //     the build cache under --build-cache) is not run again for the same inputs (R15); an edit outside those inputs
 //     never re-runs it. A machine without node FAILS it (unlike modules/web's editorJsTest, which skips): the engine
@@ -85,6 +86,16 @@ tasks.register("jsRenderedTest") {
         .file(rootProject.file("modules/web/src/main/resources/static/js/datapipelines-chart-interactions.js"))
         .withPathSensitivity(PathSensitivity.RELATIVE)
         .withPropertyName("interactionLayer")
+    // reference-conformance.test.mjs reads the look reference page's tiles, script and page (brief 1079 D3): inputs, so
+    // a changed tile or wire list runs this cached suite again.
+    inputs
+        .dir(file("src/reference/tiles"))
+        .withPathSensitivity(PathSensitivity.RELATIVE)
+        .withPropertyName("referenceTiles")
+    inputs
+        .files(file("src/reference/reference.js"), file("src/reference/index.html"))
+        .withPathSensitivity(PathSensitivity.RELATIVE)
+        .withPropertyName("referencePage")
     inputs.property("nodeVersion", nodeVersion)
     outputs.file(jsRenderedTestResult).withPropertyName("result")
     outputs.cacheIf { true }
@@ -342,8 +353,14 @@ val jsRenderedReference =
             }
             if (sinks.values.any { it != 0 }) throw GradleException("jsRenderedReference: reference.js names a markup or code sink: $sinks")
 
-            // 5. The tiles: one file per type, every tile with its hand-written expect.
-            listOf("bar", "line", "area", "scatter", "pie", "combo", "heatmap", "histogram", "box", "waterfall", "funnel", "gauge", "sparkline", "radar", "treemap").forEach { wire ->
+            // 5. The tiles: one file per wire of the page script's WIRES (brief 1079 D3), every tile with its hand-written expect.
+            val wiresDeclaration =
+                Regex("""var WIRES = \[([^\]]*)\];""").find(script)
+                    ?: throw GradleException("jsRenderedReference: reference.js declares no `var WIRES = [...]`")
+            val wires = Regex(""""([^"]+)"""").findAll(wiresDeclaration.groupValues[1]).map { it.groupValues[1] }.toList()
+            if (wires.isEmpty()) throw GradleException("jsRenderedReference: reference.js declares an empty WIRES")
+            report += "wires (reference.js WIRES): ${wires.joinToString(" ")}"
+            wires.forEach { wire ->
                 @Suppress("UNCHECKED_CAST")
                 val tiles = groovy.json.JsonSlurper().parse(File(source, "tiles/$wire.json")) as List<Map<String, Any?>>
                 val missing = tiles.filter { it["expect"] !is Map<*, *> || (it["expect"] as Map<*, *>).isEmpty() }.map { it["id"] }

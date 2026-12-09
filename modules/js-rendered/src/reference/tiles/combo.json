@@ -948,5 +948,1014 @@
       "labels": "none",
       "code": "chart.too_many_series"
     }
+  },
+  {
+    "document": {
+      "display_name": "bar-line",
+      "renderer": {
+        "kind": "chart",
+        "version": "1"
+      },
+      "inputs": {
+        "result": {
+          "columns": [
+            {
+              "name": "m",
+              "type": "STRING",
+              "nullable": true
+            },
+            {
+              "name": "rev",
+              "type": "INTEGER",
+              "nullable": true
+            },
+            {
+              "name": "cost",
+              "type": "INTEGER",
+              "nullable": true
+            },
+            {
+              "name": "rate",
+              "type": "DOUBLE",
+              "nullable": true
+            },
+            {
+              "name": "n",
+              "type": "INTEGER",
+              "nullable": true
+            }
+          ]
+        }
+      },
+      "config": {
+        "mark": {
+          "type": "combo"
+        },
+        "encoding": {
+          "x": {
+            "field": "m",
+            "type": "nominal",
+            "sort": null
+          },
+          "layers": [
+            {
+              "mark": "bar",
+              "y": {
+                "field": "rev",
+                "type": "quantitative",
+                "aggregate": "sum",
+                "title": "Revenue"
+              },
+              "title": "Revenue"
+            },
+            {
+              "mark": "line",
+              "axis": "right",
+              "y": {
+                "field": "rate",
+                "type": "quantitative",
+                "aggregate": "mean",
+                "title": "Rate",
+                "format": "percent"
+              },
+              "title": "Rate"
+            }
+          ]
+        },
+        "title": {
+          "text": "Revenue and rate"
+        }
+      }
+    },
+    "columns": {
+      "m": [
+        "Jan",
+        "Feb",
+        "Mar",
+        "Apr",
+        "May",
+        "Jun"
+      ],
+      "rev": [
+        100,
+        150,
+        120,
+        180,
+        90,
+        210
+      ],
+      "cost": [
+        60,
+        80,
+        70,
+        110,
+        50,
+        120
+      ],
+      "rate": [
+        0.1,
+        0.15,
+        0.12,
+        0.2,
+        0.09,
+        0.21
+      ],
+      "n": [
+        3,
+        5,
+        4,
+        8,
+        2,
+        9
+      ]
+    },
+    "types": {
+      "m": "STRING",
+      "rev": "INTEGER",
+      "cost": "INTEGER",
+      "rate": "DOUBLE",
+      "n": "INTEGER"
+    },
+    "id": "full-edge",
+    "title": "bar-line, at 360 \u00d7 240: the lower edge of full",
+    "frame": {
+      "w": 360,
+      "h": 240
+    },
+    "hidden": [],
+    "expect": {
+      "state": "rendered",
+      "level": "full",
+      "legend": "top",
+      "struck": [],
+      "dots": 6
+    }
+  },
+  {
+    "document": {
+      "display_name": "bar-line",
+      "renderer": {
+        "kind": "chart",
+        "version": "1"
+      },
+      "inputs": {
+        "result": {
+          "columns": [
+            {
+              "name": "m",
+              "type": "STRING",
+              "nullable": true
+            },
+            {
+              "name": "rev",
+              "type": "INTEGER",
+              "nullable": true
+            },
+            {
+              "name": "cost",
+              "type": "INTEGER",
+              "nullable": true
+            },
+            {
+              "name": "rate",
+              "type": "DOUBLE",
+              "nullable": true
+            },
+            {
+              "name": "n",
+              "type": "INTEGER",
+              "nullable": true
+            }
+          ]
+        }
+      },
+      "config": {
+        "mark": {
+          "type": "combo"
+        },
+        "encoding": {
+          "x": {
+            "field": "m",
+            "type": "nominal",
+            "sort": null
+          },
+          "layers": [
+            {
+              "mark": "bar",
+              "y": {
+                "field": "rev",
+                "type": "quantitative",
+                "aggregate": "sum",
+                "title": "Revenue"
+              },
+              "title": "Revenue"
+            },
+            {
+              "mark": "line",
+              "axis": "right",
+              "y": {
+                "field": "rate",
+                "type": "quantitative",
+                "aggregate": "mean",
+                "title": "Rate",
+                "format": "percent"
+              },
+              "title": "Rate"
+            }
+          ]
+        },
+        "title": {
+          "text": "Revenue and rate"
+        }
+      }
+    },
+    "columns": {
+      "m": [
+        "Jan",
+        "Feb",
+        "Mar",
+        "Apr",
+        "May",
+        "Jun"
+      ],
+      "rev": [
+        100,
+        150,
+        120,
+        180,
+        90,
+        210
+      ],
+      "cost": [
+        60,
+        80,
+        70,
+        110,
+        50,
+        120
+      ],
+      "rate": [
+        0.1,
+        0.15,
+        0.12,
+        0.2,
+        0.09,
+        0.21
+      ],
+      "n": [
+        3,
+        5,
+        4,
+        8,
+        2,
+        9
+      ]
+    },
+    "types": {
+      "m": "STRING",
+      "rev": "INTEGER",
+      "cost": "INTEGER",
+      "rate": "DOUBLE",
+      "n": "INTEGER"
+    },
+    "id": "full-below",
+    "title": "bar-line, at 359 \u00d7 240: one pixel below full",
+    "frame": {
+      "w": 359,
+      "h": 240
+    },
+    "hidden": [],
+    "expect": {
+      "state": "rendered",
+      "level": "compact",
+      "legend": "bottom",
+      "struck": [],
+      "dots": 6
+    }
+  },
+  {
+    "document": {
+      "display_name": "bar-line",
+      "renderer": {
+        "kind": "chart",
+        "version": "1"
+      },
+      "inputs": {
+        "result": {
+          "columns": [
+            {
+              "name": "m",
+              "type": "STRING",
+              "nullable": true
+            },
+            {
+              "name": "rev",
+              "type": "INTEGER",
+              "nullable": true
+            },
+            {
+              "name": "cost",
+              "type": "INTEGER",
+              "nullable": true
+            },
+            {
+              "name": "rate",
+              "type": "DOUBLE",
+              "nullable": true
+            },
+            {
+              "name": "n",
+              "type": "INTEGER",
+              "nullable": true
+            }
+          ]
+        }
+      },
+      "config": {
+        "mark": {
+          "type": "combo"
+        },
+        "encoding": {
+          "x": {
+            "field": "m",
+            "type": "nominal",
+            "sort": null
+          },
+          "layers": [
+            {
+              "mark": "bar",
+              "y": {
+                "field": "rev",
+                "type": "quantitative",
+                "aggregate": "sum",
+                "title": "Revenue"
+              },
+              "title": "Revenue"
+            },
+            {
+              "mark": "line",
+              "axis": "right",
+              "y": {
+                "field": "rate",
+                "type": "quantitative",
+                "aggregate": "mean",
+                "title": "Rate",
+                "format": "percent"
+              },
+              "title": "Rate"
+            }
+          ]
+        },
+        "title": {
+          "text": "Revenue and rate"
+        }
+      }
+    },
+    "columns": {
+      "m": [
+        "Jan",
+        "Feb",
+        "Mar",
+        "Apr",
+        "May",
+        "Jun"
+      ],
+      "rev": [
+        100,
+        150,
+        120,
+        180,
+        90,
+        210
+      ],
+      "cost": [
+        60,
+        80,
+        70,
+        110,
+        50,
+        120
+      ],
+      "rate": [
+        0.1,
+        0.15,
+        0.12,
+        0.2,
+        0.09,
+        0.21
+      ],
+      "n": [
+        3,
+        5,
+        4,
+        8,
+        2,
+        9
+      ]
+    },
+    "types": {
+      "m": "STRING",
+      "rev": "INTEGER",
+      "cost": "INTEGER",
+      "rate": "DOUBLE",
+      "n": "INTEGER"
+    },
+    "id": "compact-edge",
+    "title": "bar-line, at 200 \u00d7 140: the lower edge of compact",
+    "frame": {
+      "w": 200,
+      "h": 140
+    },
+    "hidden": [],
+    "expect": {
+      "state": "rendered",
+      "level": "compact",
+      "legend": "bottom",
+      "struck": [],
+      "dots": 6
+    }
+  },
+  {
+    "document": {
+      "display_name": "bar-line",
+      "renderer": {
+        "kind": "chart",
+        "version": "1"
+      },
+      "inputs": {
+        "result": {
+          "columns": [
+            {
+              "name": "m",
+              "type": "STRING",
+              "nullable": true
+            },
+            {
+              "name": "rev",
+              "type": "INTEGER",
+              "nullable": true
+            },
+            {
+              "name": "cost",
+              "type": "INTEGER",
+              "nullable": true
+            },
+            {
+              "name": "rate",
+              "type": "DOUBLE",
+              "nullable": true
+            },
+            {
+              "name": "n",
+              "type": "INTEGER",
+              "nullable": true
+            }
+          ]
+        }
+      },
+      "config": {
+        "mark": {
+          "type": "combo"
+        },
+        "encoding": {
+          "x": {
+            "field": "m",
+            "type": "nominal",
+            "sort": null
+          },
+          "layers": [
+            {
+              "mark": "bar",
+              "y": {
+                "field": "rev",
+                "type": "quantitative",
+                "aggregate": "sum",
+                "title": "Revenue"
+              },
+              "title": "Revenue"
+            },
+            {
+              "mark": "line",
+              "axis": "right",
+              "y": {
+                "field": "rate",
+                "type": "quantitative",
+                "aggregate": "mean",
+                "title": "Rate",
+                "format": "percent"
+              },
+              "title": "Rate"
+            }
+          ]
+        },
+        "title": {
+          "text": "Revenue and rate"
+        }
+      }
+    },
+    "columns": {
+      "m": [
+        "Jan",
+        "Feb",
+        "Mar",
+        "Apr",
+        "May",
+        "Jun"
+      ],
+      "rev": [
+        100,
+        150,
+        120,
+        180,
+        90,
+        210
+      ],
+      "cost": [
+        60,
+        80,
+        70,
+        110,
+        50,
+        120
+      ],
+      "rate": [
+        0.1,
+        0.15,
+        0.12,
+        0.2,
+        0.09,
+        0.21
+      ],
+      "n": [
+        3,
+        5,
+        4,
+        8,
+        2,
+        9
+      ]
+    },
+    "types": {
+      "m": "STRING",
+      "rev": "INTEGER",
+      "cost": "INTEGER",
+      "rate": "DOUBLE",
+      "n": "INTEGER"
+    },
+    "id": "compact-below",
+    "title": "bar-line, at 199 \u00d7 140: one pixel below compact",
+    "frame": {
+      "w": 199,
+      "h": 140
+    },
+    "hidden": [],
+    "expect": {
+      "state": "rendered",
+      "level": "minimal",
+      "legend": "none",
+      "struck": [],
+      "dots": 6
+    }
+  },
+  {
+    "document": {
+      "display_name": "bar-line",
+      "renderer": {
+        "kind": "chart",
+        "version": "1"
+      },
+      "inputs": {
+        "result": {
+          "columns": [
+            {
+              "name": "m",
+              "type": "STRING",
+              "nullable": true
+            },
+            {
+              "name": "rev",
+              "type": "INTEGER",
+              "nullable": true
+            },
+            {
+              "name": "cost",
+              "type": "INTEGER",
+              "nullable": true
+            },
+            {
+              "name": "rate",
+              "type": "DOUBLE",
+              "nullable": true
+            },
+            {
+              "name": "n",
+              "type": "INTEGER",
+              "nullable": true
+            }
+          ]
+        }
+      },
+      "config": {
+        "mark": {
+          "type": "combo"
+        },
+        "encoding": {
+          "x": {
+            "field": "m",
+            "type": "nominal",
+            "sort": null
+          },
+          "layers": [
+            {
+              "mark": "bar",
+              "y": {
+                "field": "rev",
+                "type": "quantitative",
+                "aggregate": "sum",
+                "title": "Revenue"
+              },
+              "title": "Revenue"
+            },
+            {
+              "mark": "line",
+              "axis": "right",
+              "y": {
+                "field": "rate",
+                "type": "quantitative",
+                "aggregate": "mean",
+                "title": "Rate",
+                "format": "percent"
+              },
+              "title": "Rate"
+            }
+          ]
+        },
+        "title": {
+          "text": "Revenue and rate"
+        }
+      }
+    },
+    "columns": {
+      "m": [
+        "Jan",
+        "Feb",
+        "Mar",
+        "Apr",
+        "May",
+        "Jun"
+      ],
+      "rev": [
+        100,
+        150,
+        120,
+        180,
+        90,
+        210
+      ],
+      "cost": [
+        60,
+        80,
+        70,
+        110,
+        50,
+        120
+      ],
+      "rate": [
+        0.1,
+        0.15,
+        0.12,
+        0.2,
+        0.09,
+        0.21
+      ],
+      "n": [
+        3,
+        5,
+        4,
+        8,
+        2,
+        9
+      ]
+    },
+    "types": {
+      "m": "STRING",
+      "rev": "INTEGER",
+      "cost": "INTEGER",
+      "rate": "DOUBLE",
+      "n": "INTEGER"
+    },
+    "id": "minimal-edge",
+    "title": "bar-line, at 80 \u00d7 24: the lower edge of minimal",
+    "frame": {
+      "w": 80,
+      "h": 24
+    },
+    "hidden": [],
+    "expect": {
+      "state": "rendered",
+      "level": "minimal",
+      "legend": "none",
+      "struck": [],
+      "dots": 6
+    }
+  },
+  {
+    "document": {
+      "display_name": "bar-line",
+      "renderer": {
+        "kind": "chart",
+        "version": "1"
+      },
+      "inputs": {
+        "result": {
+          "columns": [
+            {
+              "name": "m",
+              "type": "STRING",
+              "nullable": true
+            },
+            {
+              "name": "rev",
+              "type": "INTEGER",
+              "nullable": true
+            },
+            {
+              "name": "cost",
+              "type": "INTEGER",
+              "nullable": true
+            },
+            {
+              "name": "rate",
+              "type": "DOUBLE",
+              "nullable": true
+            },
+            {
+              "name": "n",
+              "type": "INTEGER",
+              "nullable": true
+            }
+          ]
+        }
+      },
+      "config": {
+        "mark": {
+          "type": "combo"
+        },
+        "encoding": {
+          "x": {
+            "field": "m",
+            "type": "nominal",
+            "sort": null
+          },
+          "layers": [
+            {
+              "mark": "bar",
+              "y": {
+                "field": "rev",
+                "type": "quantitative",
+                "aggregate": "sum",
+                "title": "Revenue"
+              },
+              "title": "Revenue"
+            },
+            {
+              "mark": "line",
+              "axis": "right",
+              "y": {
+                "field": "rate",
+                "type": "quantitative",
+                "aggregate": "mean",
+                "title": "Rate",
+                "format": "percent"
+              },
+              "title": "Rate"
+            }
+          ]
+        },
+        "title": {
+          "text": "Revenue and rate"
+        }
+      }
+    },
+    "columns": {
+      "m": [
+        "Jan",
+        "Feb",
+        "Mar",
+        "Apr",
+        "May",
+        "Jun"
+      ],
+      "rev": [
+        100,
+        150,
+        120,
+        180,
+        90,
+        210
+      ],
+      "cost": [
+        60,
+        80,
+        70,
+        110,
+        50,
+        120
+      ],
+      "rate": [
+        0.1,
+        0.15,
+        0.12,
+        0.2,
+        0.09,
+        0.21
+      ],
+      "n": [
+        3,
+        5,
+        4,
+        8,
+        2,
+        9
+      ]
+    },
+    "types": {
+      "m": "STRING",
+      "rev": "INTEGER",
+      "cost": "INTEGER",
+      "rate": "DOUBLE",
+      "n": "INTEGER"
+    },
+    "id": "minimal-below",
+    "title": "bar-line, at 79 \u00d7 24: one pixel below minimal: too small",
+    "frame": {
+      "w": 79,
+      "h": 24
+    },
+    "hidden": [],
+    "expect": {
+      "state": "too-small"
+    }
+  },
+  {
+    "document": {
+      "display_name": "bar-line",
+      "renderer": {
+        "kind": "chart",
+        "version": "1"
+      },
+      "inputs": {
+        "result": {
+          "columns": [
+            {
+              "name": "m",
+              "type": "STRING",
+              "nullable": true
+            },
+            {
+              "name": "rev",
+              "type": "INTEGER",
+              "nullable": true
+            },
+            {
+              "name": "cost",
+              "type": "INTEGER",
+              "nullable": true
+            },
+            {
+              "name": "rate",
+              "type": "DOUBLE",
+              "nullable": true
+            },
+            {
+              "name": "n",
+              "type": "INTEGER",
+              "nullable": true
+            }
+          ]
+        }
+      },
+      "config": {
+        "mark": {
+          "type": "combo"
+        },
+        "encoding": {
+          "x": {
+            "field": "m",
+            "type": "nominal",
+            "sort": null
+          },
+          "layers": [
+            {
+              "mark": "bar",
+              "y": {
+                "field": "rev",
+                "type": "quantitative",
+                "aggregate": "sum",
+                "title": "Revenue"
+              },
+              "title": "Revenue"
+            },
+            {
+              "mark": "line",
+              "axis": "right",
+              "y": {
+                "field": "rate",
+                "type": "quantitative",
+                "aggregate": "mean",
+                "title": "Rate",
+                "format": "percent"
+              },
+              "title": "Rate"
+            }
+          ]
+        },
+        "title": {
+          "text": "Revenue and rate"
+        }
+      }
+    },
+    "columns": {
+      "m": [
+        "Jan",
+        "Feb",
+        "Mar",
+        "Apr",
+        "May",
+        "Jun"
+      ],
+      "rev": [
+        100,
+        150,
+        120,
+        180,
+        90,
+        210
+      ],
+      "cost": [
+        60,
+        80,
+        70,
+        110,
+        50,
+        120
+      ],
+      "rate": [
+        0.1,
+        0.15,
+        0.12,
+        0.2,
+        0.09,
+        0.21
+      ],
+      "n": [
+        3,
+        5,
+        4,
+        8,
+        2,
+        9
+      ]
+    },
+    "types": {
+      "m": "STRING",
+      "rev": "INTEGER",
+      "cost": "INTEGER",
+      "rate": "DOUBLE",
+      "n": "INTEGER"
+    },
+    "id": "fluid",
+    "title": "bar-line: the phone's tile, the card's width",
+    "frame": {
+      "fluid": true,
+      "h": 240
+    },
+    "hidden": [],
+    "expect": {
+      "full": {
+        "state": "rendered",
+        "level": "full",
+        "legend": "top",
+        "struck": [],
+        "dots": 6
+      },
+      "compact": {
+        "state": "rendered",
+        "level": "compact",
+        "legend": "bottom",
+        "struck": [],
+        "dots": 6
+      },
+      "minimal": {
+        "state": "rendered",
+        "level": "minimal",
+        "legend": "none",
+        "struck": [],
+        "dots": 6
+      },
+      "too-small": {
+        "state": "too-small"
+      }
+    }
   }
 ]
