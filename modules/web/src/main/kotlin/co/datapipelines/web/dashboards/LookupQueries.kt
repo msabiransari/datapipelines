@@ -1,6 +1,6 @@
 package co.datapipelines.web.dashboards
 
-import co.datapipelines.datasources.Datasource
+import co.datapipelines.datasources.DatasourceGraphFacts
 import co.datapipelines.datasources.DatasourceRepository
 import co.datapipelines.pipeline.PipelineVersionStatus
 import co.datapipelines.pipeline.TemplateRef
@@ -14,23 +14,22 @@ import co.datapipelines.parameters.SelectorRunner
 import co.datapipelines.pipeline.TemplateType
 import co.datapipelines.pipeline.ValidationFailure
 import co.datapipelines.templates.TemplateRenderException
+import co.datapipelines.templates.TemplateRepository
 import co.datapipelines.templates.TemplateVersion
 import co.datapipelines.templates.WorkspaceTemplateEngines
 import co.datapipelines.visualization.DashboardErrorCodes
 import co.datapipelines.visualization.DashboardLookupPreparation
 import co.datapipelines.visualization.EndUserLookup
 import co.datapipelines.visualization.LookupPreparation
-import com.fasterxml.jackson.databind.JsonNode
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
-import java.time.Instant
 import java.util.UUID
 import kotlin.time.Duration.Companion.seconds
 
 /** The same inspected SQL and the same selector pool serve trial runs and authorized searches. */
 internal class LookupQueries(
-    private val templates: LookupTemplates,
+    private val templates: TemplateRepository,
     private val engines: WorkspaceTemplateEngines,
     private val datasources: DatasourceRepository,
     private val runner: SelectorRunner,
@@ -39,8 +38,7 @@ internal class LookupQueries(
 ) : DashboardLookupPreparation {
     data class Query(
         val sql: EndUserLookupSql,
-        val datasource: Datasource,
-        val datasourceMark: Pair<Instant, Instant>,
+        val datasource: DatasourceGraphFacts,
         val templates: LookupTemplateClosure,
         val workspaceId: UUID,
     )
@@ -64,11 +62,10 @@ internal class LookupQueries(
         workspaceId: UUID,
         lookup: EndUserLookup,
         requireReleased: Boolean,
-        incomingTemplates: List<JsonNode>,
     ): LookupPreparation {
         val query =
             try {
-                inspect(workspaceId, lookup, requireReleased, incomingTemplates)
+                inspect(workspaceId, lookup, requireReleased)
             } catch (e: CannotPrepare) {
                 return LookupPreparation.Refused(e.failure)
             }
@@ -83,14 +80,14 @@ internal class LookupQueries(
         workspaceId: UUID,
         lookup: EndUserLookup,
         requireReleased: Boolean,
-        incoming: List<JsonNode> = emptyList(),
     ): Query {
-        val datasource = datasources.findVisibleByName(lookup.datasource, workspaceId)
+        val datasource = visibleDatasource(lookup.datasource, workspaceId)
             ?: throw CannotPrepare(missingDatasource(lookup.datasource))
-        val closure = templates.capture(workspaceId, incoming, requireReleased)
+        val closure = LookupTemplateClosure(templates, workspaceId, requireReleased)
         val ref = lookup.template
-        val root = closure.lookup(ref.id, ref.version) ?: throw CannotPrepare(missingTemplate(ref, closure.statusOf(ref), requireReleased))
-        if (root.type != TemplateType.SQL || root.isLibrary || !closure.importsResolve(root)) refuse(Problem.TEMPLATE)
+        val root = closure.lookup(ref.id, ref.version) ?: refuseUnavailable(closure, requireReleased)
+        if (root.type != TemplateType.SQL || root.isLibrary) refuse(Problem.TEMPLATE)
+        if (!closure.importsResolve(root)) refuseUnavailable(closure, requireReleased)
         if (root.dialect != datasource.dialect) refuse(Problem.DATASOURCE)
         if (!closure.usesOnly(ref, EndUserLookupSql.SEARCH_BIND)) refuse(Problem.BINDS)
         val rendered =
@@ -105,34 +102,47 @@ internal class LookupQueries(
                 EndUserLookupSql.Inspection.Refused.ORDER -> refuse(Problem.ORDER)
                 is EndUserLookupSql.Inspection.Accepted -> verdict.query
             }
-        return Query(sql, datasource.toDatasource(), datasource.createdAt to datasource.updatedAt, closure, workspaceId)
+        return Query(sql, datasource, closure, workspaceId)
     }
 
     suspend fun search(query: Query, text: String, maxRows: Int): SelectorAdmission =
         withTimeout(config.evaluateTimeoutSeconds.seconds) { run(query, text, maxRows) }
 
-    private suspend fun run(query: Query, text: String, maxRows: Int): SelectorAdmission =
-        pool.run(
+    private suspend fun run(query: Query, text: String, maxRows: Int): SelectorAdmission {
+        val resolver = runner.resolver(query.workspaceId)
+        return pool.run(
             SelectorLabel("dashboard", "end_user_lookup", query.datasource.name),
-            query.sql.task(runner, query.datasource, text, maxRows) { name ->
-                datasources.findVisibleByName(name, query.workspaceId)
-                    ?.takeIf { (it.createdAt to it.updatedAt) == query.datasourceMark }
-                    ?.toDatasource()
+            query.sql.task(runner, query.datasource.name, text, maxRows) { name ->
+                val datasource = resolver.resolve(name)
+                val facts = visibleDatasource(name, query.workspaceId)
+                datasource?.takeIf { facts != null && facts.matches(query.datasource) && it.dialect == facts.dialect }
             },
         )
+    }
 
     private fun recheck(query: Query, requireReleased: Boolean): ValidationFailure? {
         val name = query.datasource.name
-        val current = datasources.findVisibleByName(name, query.workspaceId)
+        val current = visibleDatasource(name, query.workspaceId)
         return when {
             current == null -> missingDatasource(name)
             current.dialect != query.datasource.dialect -> Problem.DATASOURCE.failure()
-            (current.createdAt to current.updatedAt) != query.datasourceMark -> changed("datasource")
+            !current.matches(query.datasource) -> changed("datasource")
             else -> query.templates.recheck(requireReleased, ::missingTemplate) { changed("template") }
         }
     }
 
+    private fun visibleDatasource(name: String, workspaceId: UUID): DatasourceGraphFacts? =
+        datasources.findVisibleGraphFacts(listOf(name), workspaceId).singleOrNull()
+
+    private fun DatasourceGraphFacts.matches(captured: DatasourceGraphFacts): Boolean =
+        incarnationId == captured.incarnationId && generation == captured.generation
+
     private fun refuse(problem: Problem): Nothing = throw CannotPrepare(problem.failure())
+
+    private fun refuseUnavailable(closure: LookupTemplateClosure, released: Boolean): Nothing {
+        val missing = closure.firstUnavailable() ?: refuse(Problem.TEMPLATE)
+        throw CannotPrepare(missingTemplate(missing.key, missing.value, released))
+    }
 
     private fun missingTemplate(ref: TemplateRef, status: PipelineVersionStatus?, released: Boolean): ValidationFailure =
         ValidationFailure(

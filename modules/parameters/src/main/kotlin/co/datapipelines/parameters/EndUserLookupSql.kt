@@ -1,6 +1,5 @@
 package co.datapipelines.parameters
 
-import co.datapipelines.datasources.Datasource
 import co.datapipelines.templates.DialectBindLexer
 import co.datapipelines.typesystem.ColumnSchema
 import co.datapipelines.typesystem.Dialect
@@ -12,7 +11,7 @@ class EndUserLookupSql private constructor(
 ) {
     fun task(
         runner: SelectorRunner,
-        datasource: Datasource,
+        datasource: String,
         search: String,
         maxRows: Int,
         resolver: DatasourceResolver,

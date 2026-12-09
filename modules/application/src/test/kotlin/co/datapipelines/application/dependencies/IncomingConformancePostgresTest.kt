@@ -99,6 +99,7 @@ class IncomingConformancePostgresTest {
                     TemplateRepository(ceiling.jdbc),
                     ParameterSetRepository(ceiling.jdbc),
                     VisualizationRepository(ceiling.jdbc),
+                    DashboardRepository(ceiling.jdbc),
                     ceiling,
                 ),
             )
@@ -324,7 +325,7 @@ class IncomingConformancePostgresTest {
             DatasourceDependencyFamily.descriptor(
                 DatasourceRepository(ceiling.jdbc),
                 ceiling,
-                incoming = IncomingArmCatalog.datasource(pipelines, ParameterSetRepository(ceiling.jdbc), ceiling),
+                incoming = IncomingArmCatalog.datasource(pipelines, ParameterSetRepository(ceiling.jdbc), DashboardRepository(ceiling.jdbc), ceiling),
             )
         conforms(
             Fixture(

@@ -310,7 +310,7 @@ class IncomingBoundedQueryTest {
                 TemplateReleaseProvider(
                     templates,
                     ceiling,
-                    IncomingArmCatalog.template(pipelines, templates, sets, VisualizationRepository(ceiling.jdbc), ceiling),
+                    IncomingArmCatalog.template(pipelines, templates, sets, VisualizationRepository(ceiling.jdbc), dashboards, ceiling),
                 )
             }
 
@@ -340,7 +340,7 @@ class IncomingBoundedQueryTest {
             }
 
             else -> {
-                val arms = IncomingArmCatalog.datasource(pipelines, sets, ceiling)
+                val arms = IncomingArmCatalog.datasource(pipelines, sets, dashboards, ceiling)
                 DatasourceDependencyFamily.descriptor(DatasourceRepository(ceiling.jdbc), ceiling, incoming = arms).provider
             }
         }

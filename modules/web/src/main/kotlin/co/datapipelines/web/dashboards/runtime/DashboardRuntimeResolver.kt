@@ -172,7 +172,7 @@ class DashboardRuntimeResolver(
                             pipelines,
                             templates,
                             ::missing,
-                        ).hashes(workspaceId, visualizations, set, sources),
+                        ).hashes(workspaceId, visualizations, set, sources, served.body.endUserLookup?.template),
                     )
                 }
             }.sorted()

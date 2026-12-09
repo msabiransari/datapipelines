@@ -18,6 +18,8 @@ enum class Relationship(
     PARAMETER_SET(FamilyKey.DASHBOARD, FamilyKey.PARAMETER_SET),
     SOURCE_PIPELINE(FamilyKey.DASHBOARD, FamilyKey.PIPELINE),
     VISUALIZATION(FamilyKey.DASHBOARD, FamilyKey.VISUALIZATION),
+    END_USER_LOOKUP_TEMPLATE(FamilyKey.DASHBOARD, FamilyKey.TEMPLATE),
+    END_USER_LOOKUP_DATASOURCE(FamilyKey.DASHBOARD, FamilyKey.DATASOURCE),
     PIPELINE_PIN(FamilyKey.API_ENDPOINT, FamilyKey.PIPELINE),
     EXECUTOR_TARGET(FamilyKey.SCHEDULE, FamilyKey.PIPELINE),
     ;
@@ -68,7 +70,7 @@ sealed interface Constraint {
         override val kind: ConstraintKind get() = ConstraintKind.DATASOURCE_ACCESS
     }
 
-    /** Parameter set → datasource: the selector's dialect requirement. */
+    /** Parameter set or dashboard → datasource: the pinned query's dialect requirement. */
     data class DatasourceDialect(
         val dialect: String,
     ) : Constraint {

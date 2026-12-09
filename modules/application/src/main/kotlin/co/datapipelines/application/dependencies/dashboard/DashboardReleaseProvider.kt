@@ -3,6 +3,7 @@ package co.datapipelines.application.dependencies.dashboard
 import co.datapipelines.application.dependencies.ArtifactReleaseProvider
 import co.datapipelines.application.dependencies.StatementCeiling
 import co.datapipelines.application.dependencies.StoredVersion
+import co.datapipelines.application.dependencies.prerequisites.DatasourceEdges
 import co.datapipelines.dependencies.Constraint
 import co.datapipelines.dependencies.Reference
 import co.datapipelines.dependencies.WorkMeter
@@ -10,9 +11,13 @@ import co.datapipelines.parameters.ParameterSetBody
 import co.datapipelines.pipeline.release.ReadProgress
 import co.datapipelines.pipeline.release.ReleaseFamily
 import co.datapipelines.pipeline.release.ReleaseNodeIdentity
+import co.datapipelines.templates.TemplateRepository
 import co.datapipelines.visualization.DashboardBody
 import co.datapipelines.visualization.DashboardRepository
 import java.util.UUID
+
+/** The stored dashboard and the declared SQL dialect used by its datasource edge. */
+data class DashboardReleaseBody(val dashboard: DashboardBody, val lookupDialect: String?)
 
 /**
  * The dashboard family's native provider (#873 G2; record §6 dashboard → parameter set / pipeline / visualization): a
@@ -29,38 +34,59 @@ import java.util.UUID
  */
 class DashboardReleaseProvider(
     private val dashboards: DashboardRepository,
+    private val templates: TemplateRepository,
     ceiling: StatementCeiling,
-) : ArtifactReleaseProvider<DashboardBody>(ReleaseFamily.DASHBOARD, ceiling) {
+) : ArtifactReleaseProvider<DashboardReleaseBody>(ReleaseFamily.DASHBOARD, ceiling) {
     override fun read(
         workspaceId: UUID,
         keys: List<Pair<String, Int>>,
         progress: ReadProgress,
-    ): List<StoredVersion<DashboardBody>> =
-        dashboards.findVersionsByName(workspaceId, keys, progress).map { stored ->
+    ): List<StoredVersion<DashboardReleaseBody>> {
+        val stored = dashboards.findVersionsByName(workspaceId, keys, progress)
+        val wanted = linkedSetOf<Pair<String, Int>>()
+        stored.forEach { version ->
+            progress.unit()
+            version.body.endUserLookup?.template?.let { wanted.add(it.id to it.version) }
+        }
+        val dialects =
+            if (wanted.isEmpty()) emptyMap()
+            else templates.findReleaseVersions(workspaceId, wanted, progress).associate { row ->
+                progress.unit()
+                val template = row.template
+                (template.id to template.version) to template.dialect?.wire
+            }
+        return stored.map { version ->
             progress.unit()
             StoredVersion(
-                identity = ReleaseNodeIdentity(workspaceId, ReleaseFamily.DASHBOARD, stored.record.name, stored.detail.version),
-                entityUuid = stored.record.id,
-                name = stored.record.name,
-                status = stored.detail.status,
-                bodyHash = stored.detail.bodyHash,
-                currentVersion = stored.record.currentVersion,
-                body = stored.body,
+                identity = ReleaseNodeIdentity(workspaceId, ReleaseFamily.DASHBOARD, version.record.name, version.detail.version),
+                entityUuid = version.record.id,
+                name = version.record.name,
+                status = version.detail.status,
+                bodyHash = version.detail.bodyHash,
+                currentVersion = version.record.currentVersion,
+                body = DashboardReleaseBody(version.body, version.body.endUserLookup?.template?.let { dialects[it.id to it.version] }),
             )
         }
+    }
 
     override fun references(
-        stored: StoredVersion<DashboardBody>,
+        stored: StoredVersion<DashboardReleaseBody>,
         work: WorkMeter,
     ): List<Reference> {
         val workspaceId = stored.identity.workspaceId
-        val body = stored.body
+        val body = stored.body.dashboard
         val names = parameterNames(body, work)
-        return pinsOf(workspaceId, body, work).map { (target, path) ->
-            work.unit()
-            val constrained = target.family == ReleaseFamily.PARAMETER_SET && names.isNotEmpty()
-            val constraints = if (constrained) listOf(Constraint.ParameterNames(names)) else emptyList()
-            reference(target, path, constraints)
+        return buildList {
+            pinsOf(workspaceId, body, work).forEach { (target, path) ->
+                work.unit()
+                val constrained = target.family == ReleaseFamily.PARAMETER_SET && names.isNotEmpty()
+                val constraints = if (constrained) listOf(Constraint.ParameterNames(names)) else emptyList()
+                add(reference(target, path, constraints))
+            }
+            body.endUserLookup?.let {
+                work.unit()
+                add(DatasourceEdges.ofEndUserLookup(workspaceId, it, stored.body.lookupDialect))
+            }
         }
     }
 
@@ -91,6 +117,10 @@ class DashboardReleaseProvider(
                 val ref = occurrence.visualization
                 pins += ReleaseNodeIdentity(workspaceId, ReleaseFamily.VISUALIZATION, ref.name, ref.version) to
                     "visualizations[$index].visualization"
+            }
+            body.endUserLookup?.template?.let {
+                work.unit()
+                pins += ReleaseNodeIdentity(workspaceId, ReleaseFamily.TEMPLATE, it.id, it.version) to "end_user_lookup.template"
             }
             return pins
         }

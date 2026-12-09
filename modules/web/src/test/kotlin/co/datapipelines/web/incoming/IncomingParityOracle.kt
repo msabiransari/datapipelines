@@ -5,6 +5,7 @@ import co.datapipelines.application.dependencies.ReleaseDependencyFamilies
 import co.datapipelines.application.dependencies.StatementCeiling
 import co.datapipelines.application.dependencies.StoredVersion
 import co.datapipelines.application.dependencies.dashboard.DashboardReleaseProvider
+import co.datapipelines.application.dependencies.dashboard.DashboardReleaseBody
 import co.datapipelines.application.dependencies.parameterset.ParameterSetReleaseBody
 import co.datapipelines.application.dependencies.parameterset.ParameterSetReleaseProvider
 import co.datapipelines.application.dependencies.prerequisites.DatasourceEdges
@@ -78,7 +79,7 @@ class IncomingParityOracle(
     private val templates = TemplateReleaseProvider(TemplateRepository(jdbc), StatementCeiling.NONE)
     private val sets = ParameterSetReleaseProvider(ParameterSetRepository(jdbc), TemplateRepository(jdbc), StatementCeiling.NONE)
     private val visualizations = VisualizationReleaseProvider(VisualizationRepository(jdbc), StatementCeiling.NONE)
-    private val dashboards = DashboardReleaseProvider(DashboardRepository(jdbc), StatementCeiling.NONE)
+    private val dashboards = DashboardReleaseProvider(DashboardRepository(jdbc), TemplateRepository(jdbc), StatementCeiling.NONE)
     private val json = ObjectMapper()
 
     /** Every stored occurrence of every dependent family, with its scope facts. */
@@ -98,7 +99,7 @@ class IncomingParityOracle(
                 visualizations.references(stored(row, ReleaseFamily.VISUALIZATION, BodyCodec.Visualization.read(row.body)))
             } +
             versioned(FamilyKey.DASHBOARD, "dashboards", "dashboard_versions", "dashboard_id", "e.name", BODY) { row ->
-                dashboards.references(stored(row, ReleaseFamily.DASHBOARD, BodyCodec.Dashboard.read(row.body)))
+                dashboards.references(stored(row, ReleaseFamily.DASHBOARD, DashboardReleaseBody(BodyCodec.Dashboard.read(row.body), null)))
             } +
             versioned(
                 FamilyKey.API_ENDPOINT,

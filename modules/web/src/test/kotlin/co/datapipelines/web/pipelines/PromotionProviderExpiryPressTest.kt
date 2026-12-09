@@ -266,7 +266,7 @@ class PromotionProviderExpiryPressTest {
                     release.parameterSetDependencyFamily(ceiling),
                     release.visualizationDependencyFamily(ceiling),
                     // ReleaseConfiguration.dashboardDependencyFamily's own construction, over the spied reader.
-                    DashboardReleaseProvider(dashboards, ceiling).descriptor(),
+                    DashboardReleaseProvider(dashboards, TemplateRepository(ceiling.jdbc), ceiling).descriptor(),
                     DependencyGraphNonArtifactConfiguration().datasourceDependencyFamily(ceiling),
                 ),
             )

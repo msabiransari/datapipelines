@@ -16,7 +16,6 @@ import co.datapipelines.pipeline.release.ReleasePlanRequest
 import co.datapipelines.pipeline.release.RestoreDependencyGuard
 import co.datapipelines.pipeline.release.RestoreRechecks
 import co.datapipelines.typesystem.DatapipelinesException
-import com.fasterxml.jackson.databind.JsonNode
 import org.springframework.transaction.support.TransactionOperations
 import java.util.UUID
 
@@ -136,7 +135,7 @@ class DashboardService(
         val shape = validator.validate(workspaceId, document, requireReleasedSources = false)
         val lookup = document.body.endUserLookup ?: return shape
         if (shape is ArtifactValidation.Invalid) return shape
-        return when (val prepared = lookupPreparation.prepare(workspaceId, lookup, false, emptyList())) {
+        return when (val prepared = lookupPreparation.prepare(workspaceId, lookup, requireReleased = false)) {
             is LookupPreparation.Ready -> shape
             is LookupPreparation.Refused -> ArtifactValidation.Invalid(ValidationResult(listOf(prepared.failure)))
         }
@@ -302,7 +301,7 @@ class DashboardService(
             candidate?.takeIf { it.detail.status == PipelineVersionStatus.DISCARDED }?.let { stored ->
                 stored.body.endUserLookup?.let { definition ->
                     val invalid = restoreDefinitionFailures(workspaceId, stored, version)
-                    if (invalid.isEmpty()) lookupPreparation.prepare(workspaceId, definition, true, emptyList()) else null
+                    if (invalid.isEmpty()) lookupPreparation.prepare(workspaceId, definition, requireReleased = true) else null
                 }
             }
         return guarded(workspaceId) {
@@ -425,30 +424,53 @@ class DashboardService(
         workspaceId: UUID,
         export: ArtifactExport<DashboardBody>,
         actor: UUID,
-    ): ArtifactImported = importPrepared(workspaceId, export, actor, prepareImportLookup(workspaceId, export.body))
+    ): ArtifactImported = importPrepared(workspaceId, export, actor, lookup = null)
 
-    fun importPrepared(
+    internal fun importPrepared(
         workspaceId: UUID,
         export: ArtifactExport<DashboardBody>,
         actor: UUID,
-        lookup: PreparedDashboardLookup?,
+        lookup: LookupPreparation?,
     ): ArtifactImported =
         guarded(workspaceId) {
-            val validated = export.copy(body = validateForImport(workspaceId, DashboardDocument(export.name, export.body), lookup).body)
+            val document = validateForImport(workspaceId, DashboardDocument(export.name, export.body), lookup)
+            val validated = export.copy(body = document.body)
             lifecycle.importValidated(workspaceId, validated, actor)
         }
 
-    fun prepareImportLookup(
+    internal fun prepareImportLookup(
         workspaceId: UUID,
-        body: DashboardBody,
-        incomingTemplates: List<JsonNode> = emptyList(),
-    ): PreparedDashboardLookup? = preparedLookup(workspaceId, body.endUserLookup, true, incomingTemplates, importing = true)
+        export: ArtifactExport<DashboardBody>,
+        visualizations: List<ArtifactExport<VisualizationBody>>,
+    ): LookupPreparation? {
+        val lookup = export.body.endUserLookup ?: return null
+        // The native importer can satisfy these pins only after landing its nested visualizations.
+        val suppliedPaths =
+            export.body.visualizations.mapIndexedNotNull { index, occurrence ->
+                val pin = occurrence.visualization
+                "visualizations[$index].visualization".takeIf {
+                    visualizations.any { item -> item.name == pin.name && (item.version == null || item.version == pin.version) }
+                }
+            }.toSet()
+        val document = DashboardDocument(export.name, export.body)
+        val validation = validator.validate(workspaceId, document, requireReleasedSources = true)
+        val failure =
+            (validation as? ArtifactValidation.Invalid)?.result?.failures?.firstOrNull {
+                it.code != DashboardErrorCodes.DEPENDENCY_NOT_FOUND || it.path !in suppliedPaths
+            }
+        // Defer a refusal until the guarded native judges have run in their existing order.
+        return if (failure == null) lookupPreparation.prepare(workspaceId, lookup, requireReleased = true)
+        else LookupPreparation.Refused(failure)
+    }
+
+    fun validateForImport(workspaceId: UUID, document: DashboardDocument): DashboardDocument =
+        validateForImport(workspaceId, document, lookup = null)
 
     /** The rules against THIS deployment with the import lens: a pin it lacks is `import.missing_dependency`. */
-    fun validateForImport(
+    private fun validateForImport(
         workspaceId: UUID,
         document: DashboardDocument,
-        lookup: PreparedDashboardLookup? = null,
+        lookup: LookupPreparation?,
     ): DashboardDocument {
         val validation = validator.validate(workspaceId, document, requireReleasedSources = true)
         if (validation is ArtifactValidation.Invalid) {
@@ -457,10 +479,13 @@ class DashboardService(
                 DashboardErrorCodes.BODY_INVALID,
             )
         }
-        if (document.body.endUserLookup != null && lookup == null) {
-            refuseLookup(DashboardLookupPreparation.UNAVAILABLE_FAILURE, importing = true)
+        if (document.body.endUserLookup != null) {
+            when (lookup) {
+                is LookupPreparation.Ready -> recheckLookup(lookup.prepared, requireReleased = true, importing = true)
+                is LookupPreparation.Refused -> refuseLookup(lookup.failure, importing = true)
+                null -> refuseLookup(DashboardLookupPreparation.UNAVAILABLE_FAILURE, importing = true)
+            }
         }
-        recheckLookup(lookup, requireReleased = true, importing = true)
         return document
     }
 
@@ -468,12 +493,10 @@ class DashboardService(
         workspaceId: UUID,
         lookup: EndUserLookup?,
         requireReleased: Boolean,
-        incoming: List<JsonNode> = emptyList(),
-        importing: Boolean = false,
     ): PreparedDashboardLookup? = lookup?.let {
-        when (val result = lookupPreparation.prepare(workspaceId, it, requireReleased, incoming)) {
+        when (val result = lookupPreparation.prepare(workspaceId, it, requireReleased)) {
             is LookupPreparation.Ready -> result.prepared
-            is LookupPreparation.Refused -> refuseLookup(result.failure, importing)
+            is LookupPreparation.Refused -> refuseLookup(result.failure, importing = false)
         }
     }
 

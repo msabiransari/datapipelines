@@ -1,7 +1,6 @@
 package co.datapipelines.visualization
 
 import co.datapipelines.pipeline.ValidationFailure
-import com.fasterxml.jackson.databind.JsonNode
 import java.util.UUID
 
 /** A checked lookup can be revalidated using metadata alone while the workspace writer lock is held. */
@@ -15,7 +14,6 @@ fun interface DashboardLookupPreparation {
         workspaceId: UUID,
         lookup: EndUserLookup,
         requireReleased: Boolean,
-        incomingTemplates: List<JsonNode>,
     ): LookupPreparation
 
     companion object {
@@ -26,7 +24,7 @@ fun interface DashboardLookupPreparation {
                 "The lookup template could not be checked in this workspace.",
             )
 
-        val UNAVAILABLE = DashboardLookupPreparation { _, _, _, _ -> LookupPreparation.Refused(UNAVAILABLE_FAILURE) }
+        val UNAVAILABLE = DashboardLookupPreparation { _, _, _ -> LookupPreparation.Refused(UNAVAILABLE_FAILURE) }
     }
 }
 

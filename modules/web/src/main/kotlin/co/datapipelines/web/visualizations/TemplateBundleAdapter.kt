@@ -1,14 +1,11 @@
 package co.datapipelines.web.visualizations
 
-import co.datapipelines.pipeline.PipelineErrorCodes
-import co.datapipelines.pipeline.PipelineVersionStatus
 import co.datapipelines.pipeline.TemplateRef
 import co.datapipelines.templates.ScriptBlocks
 import co.datapipelines.templates.Template
 import co.datapipelines.templates.TemplateJson
 import co.datapipelines.templates.TemplateRepository
 import co.datapipelines.visualization.TemplateBundle
-import co.datapipelines.typesystem.DatapipelinesException
 import co.datapipelines.web.templates.TemplateImportService
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.node.ObjectNode
@@ -54,40 +51,6 @@ internal class TemplateBundleAdapter(
         return found.map(::payloadOf)
     }
 
-    override fun exportReleasedClosure(workspaceId: UUID, root: TemplateRef): List<JsonNode>? {
-        val seen = mutableSetOf<TemplateRef>()
-        val queue = ArrayDeque(listOf(root))
-        val payloads = mutableListOf<JsonNode>()
-        while (queue.isNotEmpty()) {
-            val pin = queue.removeFirst()
-            if (!seen.add(pin)) continue
-            val version = templates.findVersion(workspaceId, pin.id, pin.version) ?: return null
-            if (version.status != PipelineVersionStatus.RELEASED) return null
-            payloads.add(payloadOf(version))
-            version.imports.forEach { queue.addLast(TemplateRef(it.id, it.version)) }
-        }
-        return payloads
-    }
-
-    override fun dashboardBundlePins(workspaceId: UUID, roots: List<TemplateRef>, incoming: List<JsonNode>): Set<TemplateRef> {
-        val supplied = incoming.filterIsInstance<ObjectNode>().filter { it.path("version").isInt && it.path("id").isTextual }
-            .associateBy { TemplateRef(it.path("id").textValue(), it.path("version").intValue()) }
-        val seen = mutableSetOf<TemplateRef>()
-        val queue = ArrayDeque(roots)
-        while (queue.isNotEmpty()) {
-            val pin = queue.removeFirst()
-            if (!seen.add(pin)) continue
-            val local = templates.lookupVersion(workspaceId, pin.id, pin.version)
-            if (local != null) {
-                local.imports.forEach { queue.addLast(TemplateRef(it.id, it.version)) }
-            } else {
-                val payload = supplied[pin] ?: continue
-                templateImport.readStepEntry(payload).draft.imports.forEach { queue.addLast(TemplateRef(it.id, it.version)) }
-            }
-        }
-        return seen
-    }
-
     override fun import(
         workspaceId: UUID,
         templates: List<JsonNode>,
@@ -98,27 +61,6 @@ internal class TemplateBundleAdapter(
         root.set<JsonNode>("templates", MAPPER.createArrayNode().addAll(templates))
         templateImport.import(MAPPER.writeValueAsString(root), workspaceId, actor)
     }
-
-    override fun importDependenciesFirst(workspaceId: UUID, templates: List<JsonNode>, actor: UUID) {
-        val remaining = templates.groupBy(::pinOf).toMutableMap()
-        val ordered = mutableListOf<JsonNode>()
-        while (remaining.isNotEmpty()) {
-            val ready =
-                remaining.filterValues { entries ->
-                    entries.none { entry -> entry.path("imports").any { import -> pinOf(import) in remaining } }
-                }
-            if (ready.isEmpty()) {
-                throw DatapipelinesException(PipelineErrorCodes.Template.IMPORT_CYCLE, "The incoming template bundle contains an import cycle.")
-            }
-            ready.forEach { (pin, entries) ->
-                ordered.addAll(entries)
-                remaining.remove(pin)
-            }
-        }
-        import(workspaceId, ordered, actor)
-    }
-
-    private fun pinOf(entry: JsonNode): Pair<String, Int> = entry.path("id").asText() to entry.path("version").asInt()
 
     private fun visit(
         workspaceId: UUID,
