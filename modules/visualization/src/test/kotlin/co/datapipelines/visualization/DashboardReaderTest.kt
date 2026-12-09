@@ -48,6 +48,21 @@ class DashboardReaderTest {
     }
 
     @Test
+    fun `lookup collects blank strings and nonpositive pin versions in the reader`() {
+        val tree = DocumentFixtures.dashboard()
+        val lookup = tree.putObject("end_user_lookup").put("datasource", " \t")
+        lookup.putObject("template").put("id", "  ").put("version", 0)
+        val failures = refused(tree)
+        failures.map { it.code }.distinct() shouldBe listOf(DashboardErrorCodes.BODY_INVALID)
+        failures.associate { it.path to it.details["reason"] } shouldBe
+            mapOf(
+                "end_user_lookup.datasource" to "blank",
+                "end_user_lookup.template.id" to "blank",
+                "end_user_lookup.template.version" to "out_of_range",
+            )
+    }
+
+    @Test
     fun `a historical dashboard round trips without adding a lookup member`() {
         val historical = ArtifactJson.writeBody(read(DocumentFixtures.dashboard()).body)
         ArtifactJson.mapper.readTree(historical).has("end_user_lookup") shouldBe false

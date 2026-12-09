@@ -78,4 +78,10 @@ interface TemplateBundle {
 
     /** A native dashboard bundle can bring both an importer and its library. */
     fun importDependenciesFirst(workspaceId: UUID, templates: List<JsonNode>, actor: UUID) = import(workspaceId, templates, actor)
+
+    /** The exact released closure, or null when an exact pin cannot be exported. */
+    fun exportReleasedClosure(workspaceId: UUID, root: TemplateRef): List<JsonNode>? = null
+
+    /** Reachable exact template pins when resolving the dashboard and its bundled visualization roots. */
+    fun dashboardBundlePins(workspaceId: UUID, roots: List<TemplateRef>, incoming: List<JsonNode>): Set<TemplateRef> = emptySet()
 }

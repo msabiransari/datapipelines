@@ -3,6 +3,7 @@ package co.datapipelines.web.dashboards
 import co.datapipelines.pipeline.PipelineVersionStatus
 import co.datapipelines.pipeline.TemplateRef
 import co.datapipelines.pipeline.TemplateType
+import co.datapipelines.pipeline.ValidationFailure
 import co.datapipelines.templates.ClosureInterpolationScan
 import co.datapipelines.templates.LibraryResolver
 import co.datapipelines.templates.SqlBindScanner
@@ -34,7 +35,7 @@ internal class LookupTemplates(
 
     private fun incomingVersion(entry: JsonNode): TemplateVersion {
         if (entry !is ObjectNode || !entry.path("id").isTextual || !entry.path("version").isInt || entry.path("version").asInt() < 1) {
-            throw LookupQueries.CannotPrepare(LookupQueries.Problem.TEMPLATE)
+            throw LookupQueries.CannotPrepare(LookupQueries.Problem.TEMPLATE.failure())
         }
         val release = imports.readStepEntry(entry)
         val draft = release.draft
@@ -65,10 +66,14 @@ internal class LookupTemplateClosure(
 
     override fun lookup(id: String, version: Int): TemplateVersion? {
         val ref = TemplateRef(id, version)
-        return reads[ref] ?: (overlay[ref] ?: templates.lookupVersion(workspaceId, id, version))
+        return reads[ref] ?: effective(ref)
             ?.takeIf { eligible(it, requireReleased) }
             ?.also { reads[ref] = it }
     }
+
+    private fun effective(ref: TemplateRef): TemplateVersion? = templates.lookupVersion(workspaceId, ref.id, ref.version) ?: overlay[ref]
+
+    fun statusOf(ref: TemplateRef): PipelineVersionStatus? = effective(ref)?.status
 
     override fun existsId(id: String): Boolean = overlay.keys.any { it.id == id } || templates.existsId(workspaceId, id)
 
@@ -82,11 +87,18 @@ internal class LookupTemplateClosure(
         reads.values.all { version -> SqlBindScanner.scan(version.body).all { it == bind } } &&
             ClosureInterpolationScan.scan(this, ref, setOf(bind), setOf(bind)).isEmpty()
 
-    fun stillMatches(released: Boolean): Boolean =
-        reads.all { (ref, read) ->
+    fun recheck(
+        released: Boolean,
+        unavailable: (TemplateRef, PipelineVersionStatus?, Boolean) -> ValidationFailure,
+        changed: () -> ValidationFailure,
+    ): ValidationFailure? {
+        reads.forEach { (ref, read) ->
             val stored = templates.lookupVersion(workspaceId, ref.id, ref.version)
-            stored != null && eligible(stored, released) && stored.bodyHash == read.bodyHash && stored.type == read.type
+            if (stored == null || !eligible(stored, released)) return unavailable(ref, stored?.status, released)
+            if (stored.bodyHash != read.bodyHash || stored.type != read.type) return changed()
         }
+        return null
+    }
 
     private fun eligible(version: TemplateVersion, released: Boolean): Boolean =
         PipelineVersionStatus.eligibleForPointer(version.status, draftsEligible = !released)

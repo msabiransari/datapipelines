@@ -133,12 +133,30 @@ private class DashboardScan(
     private fun endUserLookup(node: JsonNode) {
         val path = "end_user_lookup"
         scan.unknownKeys(node, DashboardReader.END_USER_LOOKUP_KEYS, path)
-        scan.requiredText(node, "datasource", "$path.datasource")
+        lookupText(node, "datasource", "$path.datasource")
         val templatePath = "$path.template"
         val template = scan.objectAt(node, "template", templatePath, required = true) ?: return
         scan.unknownKeys(template, DashboardReader.LOOKUP_TEMPLATE_KEYS, templatePath)
-        scan.requiredText(template, "id", "$templatePath.id")
-        scan.requiredInt(template, "version", "$templatePath.version")
+        lookupText(template, "id", "$templatePath.id")
+        val versionPath = "$templatePath.version"
+        scan.requiredInt(template, "version", versionPath)
+        val version = template.path("version")
+        if (JsonScan.isInt(version) && version.intValue() <= 0) {
+            failures.add(
+                DashboardErrorCodes.BODY_INVALID,
+                versionPath,
+                "The lookup template version must be positive.",
+                mapOf("reason" to "out_of_range"),
+            )
+        }
+    }
+
+    private fun lookupText(node: JsonNode, key: String, path: String) {
+        scan.requiredText(node, key, path)
+        val value = node.path(key)
+        if (value.isTextual && value.textValue().isBlank()) {
+            failures.add(DashboardErrorCodes.BODY_INVALID, path, "The lookup field must not be blank.", mapOf("reason" to "blank"))
+        }
     }
 
     /**

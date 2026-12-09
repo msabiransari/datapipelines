@@ -200,13 +200,14 @@ class SelectorRunner(
         query: EndUserLookupSql,
         search: String,
         maxRows: Int,
+        resolver: DatasourceResolver,
     ): SelectorTask =
         Execution(
             sql = query.sql,
             datasourceName = datasource.name,
             binds = mapOf(EndUserLookupSql.SEARCH_BIND to search),
             maxRows = maxRows,
-            resolver = { name -> datasource.takeIf { it.name == name } },
+            resolver = resolver,
         )
 
     override fun task(

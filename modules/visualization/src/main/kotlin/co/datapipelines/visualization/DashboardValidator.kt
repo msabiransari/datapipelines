@@ -59,7 +59,6 @@ class DashboardValidator(
         val graph = GroupGraph(body)
         namespace(body, names, failures)
         val sources = sources(workspaceId, body, set, failures, requireReleasedSources)
-        lookupPresence(body, sources, set, failures)
         invocations(body, failures)
         occurrences(workspaceId, body, names, sources, failures)
         groups(body, names, failures)
@@ -69,6 +68,7 @@ class DashboardValidator(
         overrides(body, names, sources, failures)
         DashboardLayoutRules(body, names, graph, failures).check()
         timeouts(body, failures)
+        lookupPresence(body, sources, set, failures)
         val result = failures.toResult()
         return if (result.isValid) ArtifactValidation.Valid(document) else ArtifactValidation.Invalid(result)
     }

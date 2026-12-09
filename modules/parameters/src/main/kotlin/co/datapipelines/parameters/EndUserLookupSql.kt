@@ -15,7 +15,8 @@ class EndUserLookupSql private constructor(
         datasource: Datasource,
         search: String,
         maxRows: Int,
-    ): SelectorTask = runner.lookupTask(datasource, this, search, maxRows)
+        resolver: DatasourceResolver,
+    ): SelectorTask = runner.lookupTask(datasource, this, search, maxRows, resolver)
 
     sealed interface Inspection {
         data class Accepted(

@@ -70,6 +70,32 @@ class DashboardEndUserValidatorTest {
     }
 
     @Test
+    fun `a resolved reader still requires a lookup beside a missing source`() {
+        val draft = body(withSecondSource(DocumentFixtures.dashboard()))
+        validate(fakes(declaring = true), draft)
+            .shouldBeInstanceOf<ArtifactValidation.Invalid>()
+            .result.failures.reasons() shouldBe
+            listOf(
+                Triple(DashboardErrorCodes.DEPENDENCY_NOT_FOUND, "sources[1].pipeline", null),
+                Triple(DashboardErrorCodes.BODY_INVALID, "end_user_lookup", "end_user_lookup_missing"),
+            )
+    }
+
+    @Test
+    fun `a resolved set whose reading is undecidable gives a definition dependency failure`() {
+        val undecided = fakes(declaring = false)
+        val set = undecided.sets.getValue(ValidatorFakes.SET_REF)
+        undecided.sets[ValidatorFakes.SET_REF] = set.copy(readsEndUser = null)
+        validate(undecided, body(DocumentFixtures.dashboard()).copy(endUserLookup = LOOKUP))
+            .shouldBeInstanceOf<ArtifactValidation.Invalid>()
+            .result.failures.single().let { failure ->
+                failure.code shouldBe DashboardErrorCodes.DEPENDENCY_NOT_FOUND
+                failure.path shouldBe "parameter_set"
+                failure.details shouldBe mapOf("kind" to "parameter_set", "reason" to "undecided")
+            }
+    }
+
+    @Test
     fun `reads the end user - a dashboard pinning two pipelines of which one declares the name`() {
         val fakes = fakes(declaring = false)
         fakes.pipelines[SECOND_REF] = declaringRelease()

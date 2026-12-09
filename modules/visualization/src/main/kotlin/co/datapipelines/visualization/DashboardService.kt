@@ -300,21 +300,60 @@ class DashboardService(
         val candidate = repository.findVersion(workspaceId, id, version)
         val lookup =
             candidate?.takeIf { it.detail.status == PipelineVersionStatus.DISCARDED }?.let { stored ->
-                refuseDanglingPins(workspaceId, id, version, stored.body)
-                preparedLookup(workspaceId, stored.body.endUserLookup, requireReleased = true)
+                stored.body.endUserLookup?.let { definition ->
+                    val invalid = restoreDefinitionFailures(workspaceId, stored, version)
+                    if (invalid.isEmpty()) lookupPreparation.prepare(workspaceId, definition, true, emptyList()) else null
+                }
             }
         return guarded(workspaceId) {
             val stored = repository.findVersion(workspaceId, id, version)
             if (stored != null && stored.detail.status == PipelineVersionStatus.DISCARDED) {
                 refuseDanglingPins(workspaceId, id, version, stored.body)
                 refuseUnreleasedClosure(workspaceId, id, version)
-                if (stored.body.endUserLookup != null && (lookup == null || candidate?.detail?.bodyHash != stored.detail.bodyHash)) {
-                    throw lifecycle.staleBase(workspaceId, id)
-                }
-                recheckLookup(lookup, requireReleased = true)
+                restoreLookup(workspaceId, stored, candidate, lookup)
             }
             lifecycle.restoreVersion(workspaceId, id, version)
         }
+    }
+
+    private fun restoreLookup(
+        workspaceId: UUID,
+        stored: ArtifactVersion<DashboardBody>,
+        candidate: ArtifactVersion<DashboardBody>?,
+        lookup: LookupPreparation?,
+    ) {
+        val version = stored.detail.version
+        val failures = restoreDefinitionFailures(workspaceId, stored, version)
+        if (failures.isNotEmpty()) throw ArtifactValidationException(ValidationResult(failures), DashboardErrorCodes.BODY_INVALID)
+        if (stored.body.endUserLookup == null) return
+        checkRestoreLookup(workspaceId, stored, candidate, lookup)
+    }
+
+    private fun checkRestoreLookup(
+        workspaceId: UUID,
+        stored: ArtifactVersion<DashboardBody>,
+        candidate: ArtifactVersion<DashboardBody>?,
+        lookup: LookupPreparation?,
+    ) {
+        if (lookup == null || candidate?.detail?.bodyHash != stored.detail.bodyHash) {
+            throw lifecycle.staleBase(workspaceId, stored.record.id)
+        }
+        val failure = when (lookup) {
+            is LookupPreparation.Refused -> lookup.failure
+            is LookupPreparation.Ready -> lookup.prepared.recheck(requireReleased = true)
+        }
+        failure?.let { refuseLookup(withRestoreDetails(it, stored.record.name, stored.detail.version), importing = false) }
+    }
+
+    private fun restoreDefinitionFailures(
+        workspaceId: UUID,
+        stored: ArtifactVersion<DashboardBody>,
+        version: Int,
+    ): List<ValidationFailure> {
+        val validation = validator.validate(workspaceId, DashboardDocument(stored.record.name, stored.body), requireReleasedSources = false)
+        return (validation as? ArtifactValidation.Invalid)?.result?.failures.orEmpty()
+            .filter { it.details["reason"] in RESTORE_LOOKUP_REASONS }
+            .map { withRestoreDetails(it, stored.record.name, version) }
     }
 
     /**
@@ -370,7 +409,7 @@ class DashboardService(
         val endUser =
             invalid.result.failures
                 .filter { it.details["reason"] in END_USER_REASONS }
-                .map { it.copy(details = it.details + mapOf("dashboard" to record.name, "version" to version)) }
+                .map { withRestoreDetails(it, record.name, version) }
         val blocking = dangling + endUser
         if (blocking.isNotEmpty()) throw ArtifactValidationException(ValidationResult(blocking), DashboardErrorCodes.BODY_INVALID)
     }
@@ -708,13 +747,11 @@ class DashboardService(
 
     private companion object {
         /** Definition rules for naming an end user also apply when restoring stored versions. */
-        val END_USER_REASONS =
-            setOf(
-                DashboardValidator.REASON_END_USER_BOUND,
-                DashboardValidator.REASON_END_USER_OVERRIDDEN,
-                DashboardValidator.END_USER_LOOKUP_MISSING,
-                DashboardValidator.END_USER_LOOKUP_UNUSED,
-            )
+        val END_USER_REASONS = setOf(DashboardValidator.REASON_END_USER_BOUND, DashboardValidator.REASON_END_USER_OVERRIDDEN)
+        val RESTORE_LOOKUP_REASONS = setOf(DashboardValidator.END_USER_LOOKUP_MISSING, DashboardValidator.END_USER_LOOKUP_UNUSED)
+
+        fun withRestoreDetails(failure: ValidationFailure, name: String, version: Int): ValidationFailure =
+            failure.copy(details = failure.details + mapOf("dashboard" to name, "version" to version))
 
         fun dependency(
             kind: String,

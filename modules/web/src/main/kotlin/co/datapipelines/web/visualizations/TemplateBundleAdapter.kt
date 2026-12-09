@@ -1,7 +1,8 @@
 package co.datapipelines.web.visualizations
 
-import co.datapipelines.pipeline.TemplateRef
 import co.datapipelines.pipeline.PipelineErrorCodes
+import co.datapipelines.pipeline.PipelineVersionStatus
+import co.datapipelines.pipeline.TemplateRef
 import co.datapipelines.templates.ScriptBlocks
 import co.datapipelines.templates.Template
 import co.datapipelines.templates.TemplateJson
@@ -51,6 +52,40 @@ internal class TemplateBundleAdapter(
             if (seen.add(ref.key)) visit(workspaceId, ref, queue, found)
         }
         return found.map(::payloadOf)
+    }
+
+    override fun exportReleasedClosure(workspaceId: UUID, root: TemplateRef): List<JsonNode>? {
+        val seen = mutableSetOf<TemplateRef>()
+        val queue = ArrayDeque(listOf(root))
+        val payloads = mutableListOf<JsonNode>()
+        while (queue.isNotEmpty()) {
+            val pin = queue.removeFirst()
+            if (!seen.add(pin)) continue
+            val version = templates.findVersion(workspaceId, pin.id, pin.version) ?: return null
+            if (version.status != PipelineVersionStatus.RELEASED) return null
+            payloads.add(payloadOf(version))
+            version.imports.forEach { queue.addLast(TemplateRef(it.id, it.version)) }
+        }
+        return payloads
+    }
+
+    override fun dashboardBundlePins(workspaceId: UUID, roots: List<TemplateRef>, incoming: List<JsonNode>): Set<TemplateRef> {
+        val supplied = incoming.filterIsInstance<ObjectNode>().filter { it.path("version").isInt && it.path("id").isTextual }
+            .associateBy { TemplateRef(it.path("id").textValue(), it.path("version").intValue()) }
+        val seen = mutableSetOf<TemplateRef>()
+        val queue = ArrayDeque(roots)
+        while (queue.isNotEmpty()) {
+            val pin = queue.removeFirst()
+            if (!seen.add(pin)) continue
+            val local = templates.lookupVersion(workspaceId, pin.id, pin.version)
+            if (local != null) {
+                local.imports.forEach { queue.addLast(TemplateRef(it.id, it.version)) }
+            } else {
+                val payload = supplied[pin] ?: continue
+                templateImport.readStepEntry(payload).draft.imports.forEach { queue.addLast(TemplateRef(it.id, it.version)) }
+            }
+        }
+        return seen
     }
 
     override fun import(

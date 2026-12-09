@@ -98,9 +98,8 @@ class ArtifactTransferService(
         envelope.set<JsonNode>("dashboard", payloadOf(version))
         envelope.set<JsonNode>("visualizations", MAPPER.createArrayNode().addAll(bundled))
         val lookup = version.body.endUserLookup
-        lookup?.let {
-            envelope.set<JsonNode>("templates", MAPPER.createArrayNode().addAll(bundle.export(workspaceId, listOf(it.template))))
-        }
+        val lookupTemplates = lookup?.let { exportLookupTemplates(workspaceId, it) }
+        lookupTemplates?.let { envelope.set<JsonNode>("templates", MAPPER.createArrayNode().addAll(it)) }
         envelope.set<JsonNode>(
             "manifest",
             manifest("dashboard", version).also { manifest ->
@@ -114,13 +113,29 @@ class ArtifactTransferService(
                     ),
                 )
                 manifest.set<JsonNode>("parameter_set_pin", MAPPER.valueToTree(version.body.parameterSet))
-                lookup?.let {
-                    manifest.set<JsonNode>("end_user_lookup", MAPPER.valueToTree(it))
+                if (lookup != null && lookupTemplates != null) {
+                    val templatePins = manifest.putArray("template_pins")
+                    lookupTemplates.forEach { entry ->
+                        templatePins.addObject().put("id", entry.path("id").textValue()).put("version", entry.path("version").intValue())
+                    }
+                    manifest.put("datasource", lookup.datasource)
                 }
             },
         )
         return envelope
     }
+
+    private fun exportLookupTemplates(workspaceId: UUID, lookup: EndUserLookup): List<JsonNode> =
+        bundle.exportReleasedClosure(workspaceId, lookup.template) ?: throw DatapipelinesException(
+            DashboardErrorCodes.DEPENDENCY_NOT_FOUND,
+            "The end-user lookup does not have a complete released template closure.",
+            mapOf(
+                "path" to "end_user_lookup.template",
+                "kind" to "template",
+                "name" to lookup.template.id.safeEcho(),
+                "version" to lookup.template.version,
+            ),
+        )
 
     /** Imports a visualization envelope: its templates first, then the visualization (id kept, hash verified). */
     fun importVisualization(
@@ -152,9 +167,12 @@ class ArtifactTransferService(
         val root = objectOrRefuse(envelope, DashboardErrorCodes.BODY_INVALID, "")
         val dashboard = dashboardEntry(objectOrRefuse(root.get("dashboard"), DashboardErrorCodes.BODY_INVALID, "dashboard"))
         val bundled = optionalArray(root, "visualizations", DashboardErrorCodes.BODY_INVALID).map(::parseVisualization)
-        val lookupTemplates = optionalArray(root, "templates", DashboardErrorCodes.BODY_INVALID)
+        val lookupTemplates = dashboard.body.endUserLookup?.let {
+            optionalArray(root, "templates", DashboardErrorCodes.BODY_INVALID)
+        }.orEmpty()
         val incoming = lookupTemplates + bundled.flatMap { it.templates }
-        val lookup = dashboards.prepareImportLookup(workspaceId, dashboard.body, lookupTemplates)
+        dashboard.body.endUserLookup?.let { checkLookupMembership(workspaceId, it, bundled, lookupTemplates, incoming) }
+        val lookup = dashboards.prepareImportLookup(workspaceId, dashboard.body, incoming)
         // The whole act, or nothing (F1): the inner `transactions.execute` of every landing JOINS this
         // transaction (the transfer E2E's case 8 proves the join at the receive; the same mechanism here).
         return checkNotNull(
@@ -168,6 +186,32 @@ class ArtifactTransferService(
                 DashboardImport(dashboards.importPrepared(workspaceId, dashboard, actor, lookup), landed)
             },
         )
+    }
+
+    private fun checkLookupMembership(
+        workspaceId: UUID,
+        lookup: EndUserLookup,
+        bundled: List<ParsedVisualization>,
+        topLevel: List<JsonNode>,
+        incoming: List<JsonNode>,
+    ) {
+        val indexedPins = topLevel.mapIndexed { index, entry -> lookupBundlePin(entry, index) }
+        val roots = listOf(lookup.template) + bundled.mapNotNull { it.export.body.transform?.template?.let { ref ->
+            TemplateRef(ref.name, ref.version)
+        } }
+        val reachable = bundle.dashboardBundlePins(workspaceId, roots, incoming)
+        indexedPins.forEachIndexed { index, pin ->
+            if (pin !in reachable) throw malformed(DashboardErrorCodes.BODY_INVALID, "templates[$index]")
+        }
+    }
+
+    private fun lookupBundlePin(entry: JsonNode, index: Int): TemplateRef {
+        val id = entry.path("id")
+        val version = entry.path("version")
+        if (!entry.isObject || !id.isTextual || !version.isInt || version.intValue() <= 0) {
+            throw malformed(DashboardErrorCodes.BODY_INVALID, "templates[$index]")
+        }
+        return TemplateRef(id.textValue(), version.intValue())
     }
 
     private fun landDashboardTemplates(
