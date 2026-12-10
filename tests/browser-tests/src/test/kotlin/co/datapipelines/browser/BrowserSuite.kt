@@ -73,9 +73,9 @@ abstract class BrowserSuite {
     fun closePage(testInfo: TestInfo) {
         // The trace covers one test and is saved with a collision-safe name before context.close()
         // so any test, Spring teardown, CSP, or class-level connection-budget failure retains its trace.
-        // Always close both the primary context and any secondary contexts opened via newSession() /
-        // newBrowserContext() in finally so fork-wide Chromium reuse never leaks live pages or late
-        // console/CSP listeners into subsequent tests or classes.
+        // Always close the primary context and any distinct secondary contexts opened via newSession() /
+        // newBrowserContext(), preserving any close failure without closing a failed primary context twice.
+        var teardownFailure: Throwable? = null
         try {
             if (tracingThisTest) {
                 tracingThisTest = false
@@ -83,8 +83,12 @@ abstract class BrowserSuite {
                     context.tracing().stop(Tracing.StopOptions().setPath(tracePath(testInfo)))
                 }
             }
-        } finally {
-            closeAllOpenContexts()
+        } catch (err: Throwable) {
+            teardownFailure = err
+        }
+        val closeError = closeAllOpenContexts()
+        if (closeError != null) {
+            if (teardownFailure == null) teardownFailure = closeError else teardownFailure.addSuppressed(closeError)
         }
         // 188 (#188): ZERO Content-Security-Policy violations across every page every test
         // visited — the live counterpart of InlineScriptAuditTest. Chromium reports a refused
@@ -92,19 +96,38 @@ abstract class BrowserSuite {
         // any context of this suite opens is watched (newBrowserContext), and the test that
         // caused one fails here by name, with the page URL and the browser's own sentence.
         val violations = drainCspViolations()
-        if (violations.isNotEmpty()) {
-            throw AssertionError("Content-Security-Policy violations during this test:\n" + violations.joinToString("\n"))
+        val cspError =
+            if (violations.isNotEmpty()) {
+                AssertionError("Content-Security-Policy violations during this test:\n" + violations.joinToString("\n"))
+            } else {
+                null
+            }
+        if (teardownFailure != null) {
+            if (cspError != null) teardownFailure.addSuppressed(cspError)
+            throw teardownFailure
         }
+        if (cspError != null) throw cspError
     }
 
-    private fun closeAllOpenContexts() {
-        if (::context.isInitialized) {
-            runCatching { context.close() }
+    private fun closeAllOpenContexts(): Throwable? {
+        val primary = if (::context.isInitialized) context else null
+        var firstFailure: Throwable? = null
+        if (primary != null) {
+            runCatching { primary.close() }.exceptionOrNull()?.let { firstFailure = it }
         }
-        val remaining = synchronized(browserLock) { runCatching { browserHolder?.contexts()?.toList() }.getOrNull().orEmpty() }
+        val remaining =
+            synchronized(browserLock) {
+                runCatching { browserHolder?.contexts()?.toList() }.getOrNull().orEmpty()
+            }.filter { it !== primary }
         for (extra in remaining) {
-            runCatching { extra.close() }
+            runCatching { extra.close() }.exceptionOrNull()?.let { err ->
+                if (firstFailure == null) firstFailure = err else firstFailure!!.addSuppressed(err)
+            }
         }
+        if (firstFailure != null) {
+            retirePoisonedBrowser()
+        }
+        return firstFailure
     }
 
     /** Subclass tests call this FIRST so a failing run leaves a diagnoseable trace. */
@@ -980,6 +1003,35 @@ abstract class BrowserSuite {
                 runCatching { playwright?.close() }
                 playwright = null
             }
+
+        private const val POISONED_BROWSER_CLOSE_JOIN_MS = 2_000L
+
+        /**
+         * Detaches a browser whose context failed to close so the next test launches a clean instance,
+         * running the potentially wedged close calls on a bounded daemon thread.
+         */
+        @JvmStatic
+        private fun retirePoisonedBrowser() {
+            val (staleBrowser, stalePlaywright) =
+                synchronized(browserLock) {
+                    val b = browserHolder
+                    val p = playwright
+                    browserHolder = null
+                    playwright = null
+                    b to p
+                }
+            if (staleBrowser == null && stalePlaywright == null) return
+            val closer =
+                Thread(
+                    {
+                        runCatching { staleBrowser?.close() }
+                        runCatching { stalePlaywright?.close() }
+                    },
+                    "browser-suite-retire-poisoned",
+                ).apply { isDaemon = true }
+            closer.start()
+            runCatching { closer.join(POISONED_BROWSER_CLOSE_JOIN_MS) }
+        }
 
         /**
          * #933 — the connection budget's tripwire, once per class after its cases: the shared

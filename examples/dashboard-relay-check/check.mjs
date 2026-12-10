@@ -312,7 +312,7 @@ function apiRequest(route, id, opts) {
           done = true;
           resolve({
             status: res.statusCode, headers: res.headers, chunks, marks, bytes, sha: hash.digest("hex"),
-            ended, errCode: errCode || null, t0, tHeaders, tFirst, tEnd: Date.now(),
+            ended, errCode: errCode || null, t0, sentMono, endedMono: performance.now(), tHeaders, tFirst, tEnd: Date.now(),
             body: () => Buffer.concat(chunks),
             text: () => Buffer.concat(chunks).toString("utf8"),
           });
@@ -325,11 +325,13 @@ function apiRequest(route, id, opts) {
         if (o.timeoutMs) req.setTimeout(o.timeoutMs, () => { settle("timeout", "timeout"); req.destroy(); });
       },
     );
+    let sentMono = null;
+    const markSent = () => { sentMono = performance.now(); };
     req.on("error", (e) => {
       // A request that never got a response must fail the rule, not crash the check: resolve
       // the full answer shape with failure semantics (status 0, no headers, empty body).
       resolve({
-        networkError: e.code || e.message, t0, ended: "error", status: 0, headers: {},
+        networkError: e.code || e.message, t0, sentMono, endedMono: performance.now(), ended: "error", status: 0, headers: {},
         chunks: [], marks: [], bytes: 0, sha: null, errCode: e.code || e.message, tEnd: Date.now(),
         body: () => Buffer.alloc(0), text: () => "",
       });
@@ -339,9 +341,9 @@ function apiRequest(route, id, opts) {
         // a genuine two-chunk request: Transfer-Encoding: chunked, no Content-Length
         const half = Math.floor(o.body.length / 2);
         req.write(o.body.subarray(0, half));
-        setTimeout(() => { try { req.end(o.body.subarray(half)); } catch { /* already gone */ } }, 30);
-      } else req.end(o.body);
-    } else req.end();
+        setTimeout(() => { try { req.end(o.body.subarray(half), markSent); } catch { /* already gone */ } }, 30);
+      } else req.end(o.body, markSent);
+    } else req.end(markSent);
   });
 }
 
@@ -736,7 +738,23 @@ async function main() {
       route: "parameters", dashboard: ID.main, stream: false,
     }) : null;
     const bound = T.connectMs + T.late + 5000;
-    const probeLogStart = OPT.logFile ? (() => { try { return fs.statSync(OPT.logFile).size; } catch { return 0; } })() : null;
+    const probePreWindowCorr = new Set();
+    const probeLogStart = OPT.logFile ? (() => {
+      try {
+        const preBuf = fs.readFileSync(OPT.logFile);
+        for (const line of preBuf.toString("utf8").split("\n")) {
+          const trimmed = line.trim();
+          if (!trimmed.startsWith("{")) continue;
+          try {
+            const g = JSON.parse(trimmed);
+            if (typeof g.correlation === "string" && g.correlation) probePreWindowCorr.add(g.correlation);
+          } catch { /* not JSON */ }
+        }
+        return preBuf.length;
+      } catch {
+        return 0;
+      }
+    })() : null;
     const t0 = Date.now();
     const answer = await Promise.race([
       apiRequest("parameters", ID.main, {
@@ -786,37 +804,59 @@ async function main() {
       // check says so below: the record is refused as unverifiable, naming the relay's log as
       // the missing independent account (D6: a property nobody can vouch for is not verified).
       const dialCorrelations = new Set();
-      if (OPT.logFile && rec && probeLogStart !== null) {
+      let probeAmbiguous = null;
+      if (OPT.logFile && rec && probeLogStart !== null && typeof answer.status === "number" && answer.status > 0) {
         // Scope the scan to log bytes written during THIS probe exchange (probeLogStart onward,
-        // matching R9.tls's drivenLogStart) so an earlier parameters line already in OPT.logFile
-        // cannot satisfy or pollute the driven request's binding, and poll up to 1 s for tee/pipe
-        // stdout forwarding until the record's correlation flushes.
-        const targetCorr = typeof rec.correlation_id === "string" && rec.correlation_id ? rec.correlation_id : null;
-        const logDeadline = Date.now() + 1000;
+        // matching R9.tls's drivenLogStart), pair with answer.status, exclude correlations logged
+        // before the probe started, and NEVER let rec.correlation_id stop the scan early: wait a
+        // fixed post-arrival settle window (so any concurrent same-route exchange also flushes)
+        // and refuse an ambiguous window with >1 matching line rather than over-admitting.
+        const maxLogWaitUntil = Date.now() + 1000;
+        let settleUntil = null;
+        let matchingLineCount = 0;
         for (;;) {
           let logBuf = null;
           try { logBuf = fs.readFileSync(OPT.logFile); } catch { /* not written yet */ }
-          if (logBuf !== null) {
-            const sliceOffset = logBuf.length >= probeLogStart ? probeLogStart : 0;
-            const logText = logBuf.subarray(sliceOffset).toString("utf8");
+          dialCorrelations.clear();
+          matchingLineCount = 0;
+          if (logBuf !== null && logBuf.length >= probeLogStart) {
+            const logText = logBuf.subarray(probeLogStart).toString("utf8");
             for (const line of logText.split("\n")) {
               const trimmed = line.trim();
               if (!trimmed.startsWith("{")) continue;
               try {
                 const g = JSON.parse(trimmed);
-                if (g.route === "parameters" && g.dashboard === ID.main && typeof g.correlation === "string" && g.correlation) dialCorrelations.add(g.correlation);
+                if (
+                  g.route === "parameters" &&
+                  g.dashboard === ID.main &&
+                  g.status === answer.status &&
+                  typeof g.correlation === "string" &&
+                  g.correlation &&
+                  !probePreWindowCorr.has(g.correlation)
+                ) {
+                  matchingLineCount++;
+                  dialCorrelations.add(g.correlation);
+                }
               } catch { /* not JSON */ }
             }
           }
-          if ((targetCorr !== null && dialCorrelations.has(targetCorr)) || Date.now() >= logDeadline) break;
-          await delay(15);
+          const now = Date.now();
+          if (matchingLineCount > 0 && settleUntil === null) {
+            settleUntil = Math.min(maxLogWaitUntil, now + 250);
+          }
+          if (now >= maxLogWaitUntil || (settleUntil !== null && now >= settleUntil)) break;
+          await delay(20);
+        }
+        if (matchingLineCount > 1 || dialCorrelations.size > 1) {
+          probeAmbiguous = `the pending-connect window's log scan found ${Math.max(matchingLineCount, dialCorrelations.size)} parameters lines for dashboard ${JSON.stringify(ID.main)} completing with status ${answer.status}, and the driver issued exactly one probe request — which line is that request's own completion cannot be told apart, and an ambiguous association is never over-admitted`;
+          dialCorrelations.clear();
         }
       }
       // C4 (r9): the correlations this scan found are the ones the token's exchange actually
       // traveled under — bound to the ledger entry before the record is read, so the token
       // names THIS dial's evidence, never another exchange's.
       bindTokenCorrelations(token, dialCorrelations);
-      const bad = rec ? validateObservation(rec, obsClaim, {
+      const bad = probeAmbiguous ? null : (rec ? validateObservation(rec, obsClaim, {
         token,
         case: "R9.connect-timer",
         request_id: "POST " + apiPath("parameters", ID.main).slice(OPT.basePath.length),
@@ -824,8 +864,11 @@ async function main() {
         dashboard: ID.main,
         stream: false,
         ...(dialCorrelations.size > 0 ? { correlations: dialCorrelations } : {}),
-      }) : "no observation record was left for this dial";
-      if (bad) {
+      }) : "no observation record was left for this dial");
+      if (probeAmbiguous) {
+        status = "UNVERIFIED";
+        text = `the relay answered ${answer.status} ${code} and its record arrived, but ${probeAmbiguous}`;
+      } else if (bad) {
         status = "UNVERIFIED";
         text = `the relay answered ${answer.status} ${code} but ${bad}`;
       } else if (dialCorrelations.size === 0) {
@@ -1165,8 +1208,25 @@ async function main() {
     await pollRecords();
     const rec = (await recordsFor(ID.trickle)).at(-1);
     const startMono = rec ? (rec.acceptMono ?? rec.mono) : null;
-    const cutAt = rec && startMono != null && rec.closedMono != null ? rec.closedMono - startMono : null;
-    const inWindow = cutAt !== null && cutAt >= T.answerMs - T.early && cutAt <= T.answerMs + T.late;
+    const standInCut = rec && startMono != null && rec.closedMono != null ? rec.closedMono - startMono : null;
+    const clientCut = a.sentMono != null && a.endedMono != null ? a.endedMono - a.sentMono : null;
+    // Universal two-sided certification using two intra-process performance.now() intervals:
+    // standInCut (TCP accept -> upstream close, TLS handshake included) <= trueRelayCut <= clientCut
+    // (request flush on connected relay socket -> downstream cut). Requiring standInCut >= floor AND
+    // max(standInCut, clientCut) <= ceiling guarantees every point in [standInCut, clientCut] lies
+    // inside [T.answerMs - T.early, T.answerMs + T.late], rejecting both early cuts after pre-relay
+    // delay and late cuts hidden in pre-accept DNS/connect wait or TLS handshakes.
+    const floor = T.answerMs - T.early;
+    const ceiling = T.answerMs + T.late;
+    let cutAt = standInCut;
+    if (standInCut !== null && clientCut !== null && standInCut >= floor && clientCut > ceiling) {
+      cutAt = Math.max(standInCut, clientCut);
+    }
+    const inWindow =
+      standInCut !== null &&
+      clientCut !== null &&
+      standInCut >= floor &&
+      Math.max(standInCut, clientCut) <= ceiling;
     const ok = a.ended === "error" && inWindow;
     sub("R10", "R10.non-stream-total", ok ? "PASS" : "FAIL",
       `a drip that outlives the total-answer deadline: the read ended ${a.ended} at ${cutAt === null ? "?" : cutAt} ms (expected ${T.answerMs} ± ${T.early}/${T.late}); ${a.bytes} bytes arrived`);

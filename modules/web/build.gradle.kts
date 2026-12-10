@@ -785,12 +785,16 @@ abstract class EditorJsWork : WorkAction<EditorJsParameters> {
         )
         val offenders = results.mapNotNull { it.offence() }
         if (offenders.isNotEmpty()) {
-            val preserved = preserveFailedTapFiles(tapDir, results)
+            val archiveAttempt = runCatching { preserveFailedTapFiles(tapDir, results) }
+            val preserved = archiveAttempt.getOrNull()
             val preservedNote = if (preserved != null) "; preserved under ${preserved.absolutePath}" else ""
-            throw GradleException(
-                "editorJsTest FAILED — ${offenders.size} of ${results.size} file(s) offended (per-file TAP under " +
-                    "$tapDisplayPath$preservedNote):\n  " + offenders.joinToString("\n  "),
-            )
+            val failure =
+                GradleException(
+                    "editorJsTest FAILED — ${offenders.size} of ${results.size} file(s) offended (per-file TAP under " +
+                        "$tapDisplayPath$preservedNote):\n  " + offenders.joinToString("\n  "),
+                )
+            archiveAttempt.exceptionOrNull()?.let(failure::addSuppressed)
+            throw failure
         }
     }
 

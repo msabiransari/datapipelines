@@ -265,7 +265,9 @@ tasks.register("jsRenderedTest") {
                                 append = true,
                             )
                         } catch (timeout: OwnedProcessRun.TimedOut) {
-                            val preserved = preserveFailedTap(tap)
+                            val archiveAttempt = runCatching { preserveFailedTap(tap) }
+                            archiveAttempt.exceptionOrNull()?.let(timeout::addSuppressed)
+                            val preserved = archiveAttempt.getOrNull()
                             val preservedNote = if (preserved != null) ", preserved=$preserved" else ""
                             throw GradleException(
                                 "jsRenderedTest: node ran past $suiteBoundMinutes min (log: $tap$preservedNote, $name)",
@@ -296,10 +298,17 @@ tasks.register("jsRenderedTest") {
                     }
                 }
             } catch (err: Throwable) {
-                val preserved = preserveFailedTap(tap)
-                if (preserved != null && err !is OwnedProcessRun.TimedOut) {
-                    err.addSuppressed(GradleException("preservedTap=$preserved"))
-                }
+                val archiveAttempt = runCatching { preserveFailedTap(tap) }
+                archiveAttempt.fold(
+                    onSuccess = { preserved ->
+                        if (preserved != null && err !is OwnedProcessRun.TimedOut) {
+                            err.addSuppressed(GradleException("preservedTap=$preserved"))
+                        }
+                    },
+                    onFailure = { archiveErr ->
+                        err.addSuppressed(archiveErr)
+                    },
+                )
                 if (failedBatchDetails.isNotEmpty()) {
                     val prior = formatFailedBatchExcerpts(failedBatchDetails)
                     err.addSuppressed(GradleException("priorFailedBatches=$failedBatchLogs\n$prior"))
@@ -313,7 +322,8 @@ tasks.register("jsRenderedTest") {
                     "skipped=$skipped todo=$todo directives=$directives floor=$floor node=$version"
             val hasFailures = fail != 0 || cancelled != 0 || skipped != 0 || todo != 0 || directives != 0
             if (exit != 0 || hasFailures || pass < floor) {
-                val preserved = preserveFailedTap(tap)
+                val archiveAttempt = runCatching { preserveFailedTap(tap) }
+                val preserved = archiveAttempt.getOrNull()
                 val preservedNote = if (preserved != null) " preservedTap=$preserved" else ""
                 val detail =
                     if (failedBatchDetails.isNotEmpty()) {
@@ -321,7 +331,9 @@ tasks.register("jsRenderedTest") {
                     } else {
                         "\n${text.takeLast(8000)}"
                     }
-                throw GradleException("jsRenderedTest FAILED: $summary exit=$exit$preservedNote$detail")
+                val failure = GradleException("jsRenderedTest FAILED: $summary exit=$exit$preservedNote$detail")
+                archiveAttempt.exceptionOrNull()?.let(failure::addSuppressed)
+                throw failure
             }
             out.parentFile.mkdirs()
             out.writeText("$summary\n$text")

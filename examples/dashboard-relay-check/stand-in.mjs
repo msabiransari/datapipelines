@@ -225,16 +225,31 @@ function untrustedOnRequest(req, res) {
   onRequest(req, res);
 }
 function wireUntracked(serverLike, isTls = false) {
-  serverLike.on("connection", (s) => {
+  const pendingAcceptByPeer = new Map();
+  serverLike.on("connection", (rawSock) => {
     const now = performance.now();
-    s.relayCheckAcceptMono = now;
-    if (!isTls) s.relayCheckConnMono = now;
-    liveSockets.add(s);
-    s.on("close", () => liveSockets.delete(s));
+    rawSock.relayCheckAcceptMono = now;
+    const peerKey = isTls && rawSock.remoteAddress && rawSock.remotePort
+      ? `${rawSock.remoteAddress}:${rawSock.remotePort}`
+      : null;
+    if (peerKey) pendingAcceptByPeer.set(peerKey, now);
+    if (!isTls) rawSock.relayCheckConnMono = now;
+    liveSockets.add(rawSock);
+    rawSock.on("close", () => {
+      liveSockets.delete(rawSock);
+      if (peerKey) pendingAcceptByPeer.delete(peerKey);
+    });
   });
   if (isTls) {
-    serverLike.on("secureConnection", (s) => {
-      s.relayCheckConnMono = performance.now();
+    serverLike.on("secureConnection", (tlsSock) => {
+      const peerKey = tlsSock.remoteAddress && tlsSock.remotePort
+        ? `${tlsSock.remoteAddress}:${tlsSock.remotePort}`
+        : null;
+      const accepted = (peerKey ? pendingAcceptByPeer.get(peerKey) : undefined)
+        ?? (tlsSock._parent && tlsSock._parent.relayCheckAcceptMono);
+      if (peerKey) pendingAcceptByPeer.delete(peerKey);
+      if (typeof accepted === "number") tlsSock.relayCheckAcceptMono = accepted;
+      tlsSock.relayCheckConnMono = performance.now();
     });
   }
 }

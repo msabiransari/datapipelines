@@ -15,6 +15,9 @@ import org.junit.jupiter.api.TestFactory
 import org.junit.jupiter.api.TestInstance
 import java.math.BigDecimal
 import java.time.Duration
+import java.util.ArrayDeque
+import java.util.Collections
+import java.util.IdentityHashMap
 import java.util.concurrent.Callable
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutionException
@@ -342,11 +345,21 @@ class JsRenderedIdentityTest {
     }
 
     private fun shouldRethrowBatchFailure(error: Throwable): Boolean =
-        when {
-            error is Error || error is InterruptedException -> true
-            error.suppressed.any { it is Error || it is InterruptedException } -> true
-            else -> Thread.currentThread().isInterrupted || poolUnquiesced != null
+        isFatalFailure(error) || Thread.currentThread().isInterrupted || poolUnquiesced != null
+
+    private fun isFatalFailure(root: Throwable): Boolean {
+        val seen = Collections.newSetFromMap(IdentityHashMap<Throwable, Boolean>())
+        val queue = ArrayDeque<Throwable>()
+        queue.add(root)
+        while (queue.isNotEmpty()) {
+            val current = queue.removeFirst()
+            if (!seen.add(current)) continue
+            if (current is Error || current is InterruptedException) return true
+            current.cause?.let(queue::addLast)
+            current.suppressed.forEach(queue::addLast)
         }
+        return false
+    }
 
     private fun workerCount(): Int =
         (System.getProperty("dp.chart.guard.workers")?.toIntOrNull() ?: DEFAULT_WORKERS).coerceIn(1, MAX_WORKERS)
@@ -407,20 +420,24 @@ class JsRenderedIdentityTest {
         }
     }
 
-    private fun aggregateOutcomeFailures(outcomes: List<FrameWaitOutcome>): Throwable? {
-        val fatal =
-            outcomes.firstNotNullOfOrNull { outcome ->
-                outcome.failure?.takeIf { it is Error || it is InterruptedException }
-            }
-        var primary = fatal ?: outcomes.firstNotNullOfOrNull { it.failure }
-        for (outcome in outcomes) {
-            val extra = outcome.failure
-            if (extra != null && extra !== primary) {
+    private fun mergeFailures(candidates: List<Throwable?>): Throwable? {
+        val nonNull = candidates.filterNotNull()
+        val fatal = nonNull.firstOrNull(::isFatalFailure)
+        var primary = fatal ?: nonNull.firstOrNull()
+        for (extra in nonNull) {
+            if (extra !== primary) {
                 primary = attachFailure(primary, extra)
             }
         }
         return primary
     }
+
+    private fun harvestDoneFutureFailures(futures: List<Future<TimedFrame>>): List<Throwable> =
+        futures.mapNotNull { future ->
+            if (!future.isDone || future.isCancelled) return@mapNotNull null
+            val err = runCatching { future.get() }.exceptionOrNull() ?: return@mapNotNull null
+            if (err is ExecutionException) err.cause ?: err else err
+        }
 
     private fun renderFrames(inputs: List<String>): List<String> {
         requireQuiesced()
@@ -428,12 +445,25 @@ class JsRenderedIdentityTest {
         // Start the batch deadline BEFORE submission and verify every worker's completion timestamp
         // against it so a frame completed after the deadline can never pass as on-time.
         val deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(FRAME_WAIT_SECONDS)
-        val futures = inputs.map { input -> pool.submit(Callable { TimedFrame(chartEngine.renderText(input), System.nanoTime()) }) }
+        val futures =
+            inputs.map { input ->
+                pool.submit(
+                    Callable {
+                        try {
+                            TimedFrame(chartEngine.renderText(input), System.nanoTime())
+                        } finally {
+                            // Clear any worker-thread interrupt bit set by ScriptEvaluationPool.awaitInterrupted
+                            // so a reused pool worker never carries a stale interrupt into a later fixture.
+                            Thread.interrupted()
+                        }
+                    },
+                )
+            }
         // Always drain every submitted frame without cancelling (and across interrupts) so
         // ScriptEvaluationPool workers finish and release their permits before the next fixture runs.
         val outcomes = futures.map { awaitFrame(it, deadlineNanos) }
         var interrupted = outcomes.any { it.interrupted }
-        var firstFailure = aggregateOutcomeFailures(outcomes)
+        var firstFailure = mergeFailures(outcomes.map { it.failure })
         var replacePool = false
         if (futures.any { !it.isDone }) {
             pool.shutdown()
@@ -444,7 +474,7 @@ class JsRenderedIdentityTest {
                     "chart identity frame render still in flight after ${FRAME_WAIT_SECONDS}s (quiesced=$terminated)",
                 )
             if (terminated) replacePool = true else recordPoolUnquiesced(drainError)
-            firstFailure = attachFailure(firstFailure, drainError)
+            firstFailure = mergeFailures(listOf(firstFailure, drainError) + harvestDoneFutureFailures(futures))
         }
         // Whenever any failure occurred or an abandoned thread is present, verify every evaluation
         // pool permit has returned (covering both timeout abandonment and interrupted evaluators).
