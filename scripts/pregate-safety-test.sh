@@ -1892,6 +1892,9 @@ printf 'TAP version 13\nnot ok 1 - A.1 reference relay passes\n  ---\n  R10.non-
   > "$tap_case/modules/web/build/editor-js-test-relay/dashboard-relay-check.test.mjs.tap"
 ln -s "$tap_case/modules/web/build/editor-js-test-relay/dashboard-relay-check.test.mjs.tap" \
   "$tap_case/modules/web/build/editor-js-test-relay/linked.tap"
+mkdir -p "$tap_case/outside/editor-js-test" "$tap_case/modules/linked-mod"
+printf 'TAP version 13\nnot ok 1 - outside build tree\n' > "$tap_case/outside/editor-js-test/outside.test.mjs.tap"
+ln -s "$tap_case/outside" "$tap_case/modules/linked-mod/build"
 gate_after_invocation 1 "$tap_case/logs/cycle1-2-build.log" "$tap_case/modules"
 # Simulate cycle1-3-incremental resetTapDirectory wiping and replacing the build directory TAP:
 rm -rf "$tap_case/modules/web/build/editor-js-test-relay"
@@ -1908,6 +1911,8 @@ preserved_tap="$tap_case/logs/cycle1-2-build.log.tap/web/editor-js-test-relay/da
   || fail 'TAP preservation: stale TAP older than <log>.started was falsely archived'
 [ ! -e "$tap_case/logs/cycle1-2-build.log.tap/web/editor-js-test-relay/linked.tap" ] \
   || fail 'TAP preservation: symlinked TAP was archived'
+[ ! -e "$tap_case/logs/cycle1-2-build.log.tap/linked-mod" ] \
+  || fail 'TAP preservation: TAP behind a symlinked build ancestor was archived'
 [ ! -e "$tap_case/logs/cycle1-3-incremental.log.tap" ] \
   || fail 'TAP preservation: green cycle1-3-incremental created a .tap archive'
 gate_after_invocation 0 "$tap_case/logs/cycle1-2-build.log" "$tap_case/modules"

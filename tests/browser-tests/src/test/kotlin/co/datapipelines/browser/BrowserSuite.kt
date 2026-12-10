@@ -73,11 +73,19 @@ abstract class BrowserSuite {
     fun closePage(testInfo: TestInfo) {
         // The trace covers one test and is saved with a collision-safe name before context.close()
         // so any test, Spring teardown, CSP, or class-level connection-budget failure retains its trace.
-        if (tracingThisTest) {
-            context.tracing().stop(Tracing.StopOptions().setPath(tracePath(testInfo)))
-            tracingThisTest = false
+        // Always close both the primary context and any secondary contexts opened via newSession() /
+        // newBrowserContext() in finally so fork-wide Chromium reuse never leaks live pages or late
+        // console/CSP listeners into subsequent tests or classes.
+        try {
+            if (tracingThisTest) {
+                tracingThisTest = false
+                if (::context.isInitialized) {
+                    context.tracing().stop(Tracing.StopOptions().setPath(tracePath(testInfo)))
+                }
+            }
+        } finally {
+            closeAllOpenContexts()
         }
-        context.close()
         // 188 (#188): ZERO Content-Security-Policy violations across every page every test
         // visited — the live counterpart of InlineScriptAuditTest. Chromium reports a refused
         // inline script, handler or style as a console error naming the policy; every page
@@ -86,6 +94,16 @@ abstract class BrowserSuite {
         val violations = drainCspViolations()
         if (violations.isNotEmpty()) {
             throw AssertionError("Content-Security-Policy violations during this test:\n" + violations.joinToString("\n"))
+        }
+    }
+
+    private fun closeAllOpenContexts() {
+        if (::context.isInitialized) {
+            runCatching { context.close() }
+        }
+        val remaining = synchronized(browserLock) { runCatching { browserHolder?.contexts()?.toList() }.getOrNull().orEmpty() }
+        for (extra in remaining) {
+            runCatching { extra.close() }
         }
     }
 
@@ -869,11 +887,26 @@ abstract class BrowserSuite {
         private var browserHolder: Browser? = null
 
         @JvmStatic
-        protected fun newBrowserContext(): BrowserContext = browser.newContext().watchingCsp()
+        protected fun newBrowserContext(): BrowserContext = createBrowserContext(null)
 
         /** A context with options — a public-site arm's reduced motion, dark scheme or no-JS posture (145). */
         @JvmStatic
-        protected fun newBrowserContext(options: Browser.NewContextOptions): BrowserContext = browser.newContext(options).watchingCsp()
+        protected fun newBrowserContext(options: Browser.NewContextOptions): BrowserContext = createBrowserContext(options)
+
+        private fun createBrowserContext(options: Browser.NewContextOptions?): BrowserContext {
+            val active = browser
+            val created =
+                try {
+                    if (options == null) active.newContext() else active.newContext(options)
+                } catch (_: RuntimeException) {
+                    // Playwright's Java client can keep isConnected == true after an abrupt driver
+                    // transport exit; invalidate and relaunch once before propagating any failure.
+                    closeBrowser()
+                    val relaunched = browser
+                    if (options == null) relaunched.newContext() else relaunched.newContext(options)
+                }
+            return created.watchingCsp()
+        }
 
         /** The CSP violations seen since the last drain — see [closePage]. Static: one per test JVM. */
         private val cspViolations = java.util.concurrent.CopyOnWriteArrayList<String>()

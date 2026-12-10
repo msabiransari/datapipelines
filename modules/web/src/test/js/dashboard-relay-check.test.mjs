@@ -71,16 +71,33 @@ if (!STANDIN_DEFAULT) {
 
 // ------------------------------------------------------------------------------------------------ plants
 
+const surgeryCache = new Map();
+let surgerySeq = 0;
+
+function writeCheckedPlant(name, src) {
+  const cached = surgeryCache.get(name);
+  if (cached) {
+    if (cached.src !== src) {
+      throw new Error(`plant ${name}: conflicting source transformations registered under the same name`);
+    }
+    return cached.file;
+  }
+  const file = path.join(TMP, `proxy-${name}.mjs`);
+  const tmpFile = path.join(TMP, `.proxy-${name}.${process.pid}-${++surgerySeq}.mjs`);
+  fs.writeFileSync(tmpFile, src);
+  execFileSync(process.execPath, ["--check", tmpFile], { stdio: "pipe" });
+  fs.renameSync(tmpFile, file);
+  surgeryCache.set(name, { file, src });
+  return file;
+}
+
 function surgery(name, anchor, replacement, source = PROXY_REF) {
   const src = fs.readFileSync(source, "utf8");
   const count = src.split(anchor).length - 1;
   if (count !== 1) {
     throw new Error(`plant ${name}: its anchor appears ${count} times in ${path.basename(source)}, expected exactly 1`);
   }
-  const file = path.join(TMP, `proxy-${name}.mjs`);
-  fs.writeFileSync(file, src.replace(anchor, replacement));
-  execFileSync(process.execPath, ["--check", file], { stdio: "pipe" });
-  return file;
+  return writeCheckedPlant(name, src.replace(anchor, replacement));
 }
 
 // The multi-site plants (the instrumentation, the faults planted on top of it, the R20 rewrite)
@@ -96,10 +113,7 @@ function surgeryAll(name, pairs, source = PROXY_REF) {
     }
     src = src.replace(anchor, replacement);
   }
-  const file = path.join(TMP, `proxy-${name}.mjs`);
-  fs.writeFileSync(file, src);
-  execFileSync(process.execPath, ["--check", file], { stdio: "pipe" });
-  return file;
+  return writeCheckedPlant(name, src);
 }
 
 const PUMP_WRITE = "          if (res.write(chunk)) {";
@@ -885,7 +899,15 @@ const OBS_FAULTS = {
 const OBS_FAULT_NAMES = Object.keys(OBS_FAULTS);
 // an entry is either a single [anchor, replacement] pair (every fault above) or a list of
 // pairs (the r11 concurrent-exchange faults, which compose the delay with the re-wear)
-const faultPath = (name) => surgeryAll(`fault-${name}`, [...OBS_SITES, ...(Array.isArray(OBS_FAULTS[name][0]) ? OBS_FAULTS[name] : [OBS_FAULTS[name]])]);
+const faultPathCache = new Map();
+const faultPath = (name) => {
+  let file = faultPathCache.get(name);
+  if (!file) {
+    file = surgeryAll(`fault-${name}`, [...OBS_SITES, ...(Array.isArray(OBS_FAULTS[name][0]) ? OBS_FAULTS[name] : [OBS_FAULTS[name]])]);
+    faultPathCache.set(name, file);
+  }
+  return file;
+};
 
 // R20: the JSON answers are buffered and rewritten — the envelope loses its correlation_id
 // while the status, headers and byte counts stay honest, which is exactly the passage R20
@@ -3537,7 +3559,10 @@ const HOST_PARALLELISM = typeof os.availableParallelism === "function" ? os.avai
 const hasNameFilter = process.execArgv.some((arg) => /^--test-(name|skip)-pattern(?:=|$)/.test(arg)) ||
   /--test-(name|skip)-pattern/.test(process.env.NODE_OPTIONS || "");
 const OVERLAP_C2_AND_H3 = !FULL && !hasNameFilter && Number(process.versions.node.split(".")[0]) >= 22 && HOST_PARALLELISM >= 8;
-if (OVERLAP_C2_AND_H3) tlsCerts();
+if (OVERLAP_C2_AND_H3) {
+  tlsCerts();
+  for (const name of OBS_FAULT_NAMES) faultPath(name);
+}
 if (OVERLAP_C2_AND_H3) describe("parallelizable qualification window", { concurrency: 5 }, registerQualificationWindow);
 else registerQualificationWindow();
 
@@ -4124,9 +4149,11 @@ const r7JsonRows = (stdout, name) => {
   const j = parseJson(stdout, name);
   return j.rules.find((r) => r.rule === "R7").subchecks.map((x) => ({ id: x.id, status: x.status, text: x.text }));
 };
+const END_USER_FORWARDED = surgery("end-user-forwarded", END_USER_LINE, '  headers["dp-end-user-id"] = req.headers["dp-end-user-id"] || endUser;');
+const END_USER_FIXED = surgery("end-user-fixed", END_USER_LINE, '  if (endUser !== null) headers["dp-end-user-id"] = "everyone";');
 test("#1124 R7 the end user's id is MANUAL on every run: the tool neither sends nor judges it (T1-T4, E-2 to E-5)", { timeout: 240000 }, async (t) => {
-  const forwarded = surgery("end-user-forwarded", END_USER_LINE, '  headers["dp-end-user-id"] = req.headers["dp-end-user-id"] || endUser;');
-  const fixed = surgery("end-user-fixed", END_USER_LINE, '  if (endUser !== null) headers["dp-end-user-id"] = "everyone";');
+  const forwarded = END_USER_FORWARDED;
+  const fixed = END_USER_FIXED;
   const seen = {};
   const human = (key, source) => () => round(`1124 ${key} human`, {
     source,

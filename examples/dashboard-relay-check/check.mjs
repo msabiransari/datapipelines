@@ -312,8 +312,7 @@ function apiRequest(route, id, opts) {
           done = true;
           resolve({
             status: res.statusCode, headers: res.headers, chunks, marks, bytes, sha: hash.digest("hex"),
-            ended, errCode: errCode || null, t0, sentHr, endedHr: Number(process.hrtime.bigint()) / 1e6,
-            tHeaders, tFirst, tEnd: Date.now(),
+            ended, errCode: errCode || null, t0, tHeaders, tFirst, tEnd: Date.now(),
             body: () => Buffer.concat(chunks),
             text: () => Buffer.concat(chunks).toString("utf8"),
           });
@@ -326,14 +325,11 @@ function apiRequest(route, id, opts) {
         if (o.timeoutMs) req.setTimeout(o.timeoutMs, () => { settle("timeout", "timeout"); req.destroy(); });
       },
     );
-    let sentHr = null;
-    const markSent = () => { sentHr = Number(process.hrtime.bigint()) / 1e6; };
     req.on("error", (e) => {
       // A request that never got a response must fail the rule, not crash the check: resolve
       // the full answer shape with failure semantics (status 0, no headers, empty body).
       resolve({
-        networkError: e.code || e.message, t0, sentHr, endedHr: Number(process.hrtime.bigint()) / 1e6,
-        ended: "error", status: 0, headers: {},
+        networkError: e.code || e.message, t0, ended: "error", status: 0, headers: {},
         chunks: [], marks: [], bytes: 0, sha: null, errCode: e.code || e.message, tEnd: Date.now(),
         body: () => Buffer.alloc(0), text: () => "",
       });
@@ -343,9 +339,9 @@ function apiRequest(route, id, opts) {
         // a genuine two-chunk request: Transfer-Encoding: chunked, no Content-Length
         const half = Math.floor(o.body.length / 2);
         req.write(o.body.subarray(0, half));
-        setTimeout(() => { try { req.end(o.body.subarray(half), markSent); } catch { /* already gone */ } }, 30);
-      } else req.end(o.body, markSent);
-    } else req.end(markSent);
+        setTimeout(() => { try { req.end(o.body.subarray(half)); } catch { /* already gone */ } }, 30);
+      } else req.end(o.body);
+    } else req.end();
   });
 }
 
@@ -355,7 +351,7 @@ function openStream(route, id, opts) {
   const method = o.method || "POST";
   const pathname = route === "file" ? filePath(id) : apiPath(route, id, o.refresh);
   const headers = { ...browserHeaders(route === "file" ? "file" : route, { ...o, method }), ...(o.headers || {}) };
-  const ctl = { chunks: [], marks: [], bytes: 0, ended: null, errCode: null, sentHr: null, tHeaders: null, tFirst: null };
+  const ctl = { chunks: [], marks: [], bytes: 0, ended: null, errCode: null, tHeaders: null, tFirst: null };
   // A stream the relay never answers must fail the rule, not crash the check: sha() exists from
   // the start and reports null until the response callback installs the real hash closure.
   ctl.sha = () => null;
@@ -407,8 +403,7 @@ function openStream(route, id, opts) {
     if (o.timeoutMs) req.setTimeout(o.timeoutMs, () => { settle("timeout", "timeout"); req.destroy(); });
     req.on("error", (e) => { ctl.networkError = e.code || e.message; ctl.ended = "error"; resolve(ctl); });
     ctl.destroy = () => { try { req.destroy(); } catch { /* already gone */ } };
-    const markSent = () => { ctl.sentHr = Number(process.hrtime.bigint()) / 1e6; };
-    if (o.body !== undefined && o.body !== null) req.end(o.body, markSent); else req.end(markSent);
+    if (o.body !== undefined && o.body !== null) req.end(o.body); else req.end();
   });
   ctl.pause = () => { if (ctl.res) ctl.res.pause(); };
   ctl.resume = () => { if (ctl.res) ctl.res.resume(); };
@@ -741,6 +736,7 @@ async function main() {
       route: "parameters", dashboard: ID.main, stream: false,
     }) : null;
     const bound = T.connectMs + T.late + 5000;
+    const probeLogStart = OPT.logFile ? (() => { try { return fs.statSync(OPT.logFile).size; } catch { return 0; } })() : null;
     const t0 = Date.now();
     const answer = await Promise.race([
       apiRequest("parameters", ID.main, {
@@ -790,16 +786,19 @@ async function main() {
       // check says so below: the record is refused as unverifiable, naming the relay's log as
       // the missing independent account (D6: a property nobody can vouch for is not verified).
       const dialCorrelations = new Set();
-      if (OPT.logFile && rec) {
-        // When stdout is tee'd or pipe-forwarded into --log (as in the self-test harness or a
-        // process supervisor), the relay's parameters line can land in OPT.logFile a few
-        // milliseconds after records.jsonl is already visible on disk. Poll briefly until the
-        // line flushes, breaking immediately once seen.
-        const logDeadline = Date.now() + 500;
+      if (OPT.logFile && rec && probeLogStart !== null) {
+        // Scope the scan to log bytes written during THIS probe exchange (probeLogStart onward,
+        // matching R9.tls's drivenLogStart) so an earlier parameters line already in OPT.logFile
+        // cannot satisfy or pollute the driven request's binding, and poll up to 1 s for tee/pipe
+        // stdout forwarding until the record's correlation flushes.
+        const targetCorr = typeof rec.correlation_id === "string" && rec.correlation_id ? rec.correlation_id : null;
+        const logDeadline = Date.now() + 1000;
         for (;;) {
-          let logText = null;
-          try { logText = fs.readFileSync(OPT.logFile, "utf8"); } catch { /* not written yet */ }
-          if (logText !== null) {
+          let logBuf = null;
+          try { logBuf = fs.readFileSync(OPT.logFile); } catch { /* not written yet */ }
+          if (logBuf !== null) {
+            const sliceOffset = logBuf.length >= probeLogStart ? probeLogStart : 0;
+            const logText = logBuf.subarray(sliceOffset).toString("utf8");
             for (const line of logText.split("\n")) {
               const trimmed = line.trim();
               if (!trimmed.startsWith("{")) continue;
@@ -809,7 +808,7 @@ async function main() {
               } catch { /* not JSON */ }
             }
           }
-          if (dialCorrelations.size > 0 || Date.now() >= logDeadline) break;
+          if ((targetCorr !== null && dialCorrelations.has(targetCorr)) || Date.now() >= logDeadline) break;
           await delay(15);
         }
       }
@@ -1127,35 +1126,12 @@ async function main() {
   }
 
   // R9.no-headers + R10 are slow-gated (brief line 66).
-  // R10.non-stream-total's plain whole-answer clock starts BEFORE the upstream dial ("the dial
-  // included", docs/dashboard-relay.md §4–§5), after the browser's body is read (browser send time
-  // is on none of the relay's clocks, §5 line 489), while stand-in's rec.mono is stamped in
-  // onRequest after TCP/TLS connect and header parse. Thus the relay's true R10 cut duration is
-  // bracketed by [onStandIn, fromFlush] where onStandIn = rec.closedMono - rec.mono (post-dial
-  // lower bound) and fromFlush = rec.closedHr - sentHr (post-flush upper bound, excluding
-  // downstream browser return travel per C4). When check.mjs and stand-in.mjs share the host
-  // kernel's CLOCK_MONOTONIC — verified by the causal sandwich sentHr <= rec.reqHr <= rec.closedHr
-  // <= endedHr — and CFS throttling makes onStandIn undercount below minMs, we report fromFlush
-  // (which must itself fall inside [T.answerMs - T.early, T.answerMs + T.late]), while keeping
-  // onStandIn for the upper bound so pre-relay socket wait is never charged against the relay.
-  // By contrast, R9.no-headers starts only once the upstream connection is complete (excluding
-  // dial and TLS handshake), so runNoHeaders() uses stand-in's post-connect connMono..closedMono.
-  function dialInclusiveCutMs(rec, sentHr, endedHr, minMs) {
-    if (!rec || rec.mono == null || rec.closedMono == null) return null;
-    const onStandIn = rec.closedMono - rec.mono;
-    if (
-      onStandIn >= minMs ||
-      sentHr == null ||
-      endedHr == null ||
-      rec.reqHr == null ||
-      rec.closedHr == null ||
-      sentHr > rec.reqHr + 1 ||
-      rec.closedHr > endedHr + 1
-    ) {
-      return onStandIn;
-    }
-    return Math.max(onStandIn, rec.closedHr - sentHr);
-  }
+  // Both clocks are measured strictly on stand-in's own intra-process performance.now() timeline
+  // (excluding pre-relay delay and downstream browser return travel, C4):
+  // - R9.no-headers starts once the upstream connection is usable (after TCP connect and any TLS
+  //   handshake, docs/dashboard-relay.md §4 & §7), using connMono..closedMono.
+  // - R10.non-stream-total starts at the upstream request's dial ("the dial included", §4–§5),
+  //   using acceptMono..closedMono so TLS handshake and post-connect request write are included.
   async function runNoHeaders() {
     // C4: the stimulus is a STREAM on the visualizations route. Only the relay's headers
     // deadline can cut a stream that has not answered yet — the answer deadline arms on the
@@ -1188,7 +1164,8 @@ async function main() {
     const a = await apiRequest("parameters", ID.trickle, { body: "{}", timeoutMs: T.answerMs + T.late + 10000 });
     await pollRecords();
     const rec = (await recordsFor(ID.trickle)).at(-1);
-    const cutAt = dialInclusiveCutMs(rec, a.sentHr, a.endedHr, T.answerMs - T.early);
+    const startMono = rec ? (rec.acceptMono ?? rec.mono) : null;
+    const cutAt = rec && startMono != null && rec.closedMono != null ? rec.closedMono - startMono : null;
     const inWindow = cutAt !== null && cutAt >= T.answerMs - T.early && cutAt <= T.answerMs + T.late;
     const ok = a.ended === "error" && inWindow;
     sub("R10", "R10.non-stream-total", ok ? "PASS" : "FAIL",

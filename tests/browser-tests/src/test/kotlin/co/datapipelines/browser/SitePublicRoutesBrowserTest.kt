@@ -40,15 +40,13 @@ class SitePublicRoutesBrowserTest : BrowserSuite() {
 
         val offenders = mutableListOf<String>()
         var visits = 0
-        routes.forEach { route ->
-            val (firstW, firstH) = VIEWPORTS.first()
-            page.setViewportSize(firstW, firstH)
-            val response = page.navigate("$baseUrl$route")
-            val status = response?.status() ?: -1
-            VIEWPORTS.forEach { (w, h) ->
-                page.setViewportSize(w, h)
+        VIEWPORTS.forEach { (w, h) ->
+            page.setViewportSize(w, h)
+            routes.forEach { route ->
+                val response = page.navigate("$baseUrl$route")
                 waitForSitePageReady(page)
                 visits++
+                val status = response?.status() ?: -1
                 if (status != 200) offenders += "$route at ${w}x$h: HTTP $status"
                 if (page.url() != "$baseUrl$route") offenders += "$route at ${w}x$h: landed on ${page.url()}"
                 @Suppress("UNCHECKED_CAST")

@@ -199,7 +199,10 @@ tasks.register("jsRenderedTest") {
             }
         }
 
+        var archivedTap: File? = null
+
         fun preserveFailedTap(source: File): File? {
+            if (archivedTap != null) return archivedTap
             if (Files.isSymbolicLink(source.toPath()) || !source.isFile || source.length() == 0L) return null
             failedTapArchiveDir.mkdirs()
             val archived =
@@ -207,6 +210,7 @@ tasks.register("jsRenderedTest") {
                     "${System.currentTimeMillis()}-${ProcessHandle.current().pid()}-${source.name}",
                 )
             source.copyTo(archived, overwrite = true)
+            archivedTap = archived
             return archived
         }
 
@@ -292,6 +296,10 @@ tasks.register("jsRenderedTest") {
                     }
                 }
             } catch (err: Throwable) {
+                val preserved = preserveFailedTap(tap)
+                if (preserved != null && err !is OwnedProcessRun.TimedOut) {
+                    err.addSuppressed(GradleException("preservedTap=$preserved"))
+                }
                 if (failedBatchDetails.isNotEmpty()) {
                     val prior = formatFailedBatchExcerpts(failedBatchDetails)
                     err.addSuppressed(GradleException("priorFailedBatches=$failedBatchLogs\n$prior"))

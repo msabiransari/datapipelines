@@ -199,17 +199,19 @@ if (browserShard != null) {
                 val forks = browserForkCount
                 doLast {
                     val ordered = BrowserShards.lptRoundRobinOrder(sourceRoot, BrowserShards.testClassNames(sourceRoot), forks)
-                    val compiledTopLevelTests =
+                    val anonymousInnerClass = Regex(""".*\$\d+\.class""")
+                    val compiledDiscoverableTests =
                         rawTestClasses.files
                             .filter { it.isDirectory }
                             .flatMap { dir ->
                                 dir
                                     .walkTopDown()
-                                    .filter { f -> f.isFile && f.name.endsWith("Test.class") && '$' !in f.name }
-                                    .map { f -> f.relativeTo(dir).invariantSeparatorsPath.removeSuffix(".class").replace('/', '.') }
+                                    .filter { f ->
+                                        f.isFile && f.name.endsWith("Test.class") && !anonymousInnerClass.matches(f.name)
+                                    }.map { f -> f.relativeTo(dir).invariantSeparatorsPath.removeSuffix(".class").replace('/', '.') }
                                     .toList()
                             }.toSet()
-                    val unplaced = (compiledTopLevelTests - ordered.toSet()).sorted()
+                    val unplaced = (compiledDiscoverableTests - ordered.toSet()).sorted()
                     if (unplaced.isNotEmpty()) {
                         throw GradleException(
                             "stageBalancedBrowserClasses found compiled *Test.class files absent from BrowserShards: $unplaced",

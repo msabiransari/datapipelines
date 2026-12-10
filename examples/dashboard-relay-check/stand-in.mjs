@@ -122,22 +122,21 @@ const PAUSE_EVIDENCE_BODY = patternBody(0, PAUSE_EVIDENCE_BYTES);
 
 // One record per request, pushed when the request arrives and updated as it progresses. The
 // driver polls GET /records?id=<id>&since=<seq>. Never the key (the stand-in does not check one).
-// The mono* fields are performance.now() stamps on THIS process's monotonic clock (intra-process
-// deltas), while reqHr/closedHr are process.hrtime.bigint() host CLOCK_MONOTONIC stamps used only
-// when causally bracketed by a co-hosted check.mjs driver for R10's dial-inclusive bound.
+// The mono* fields are performance.now() stamps on THIS process's monotonic clock — the driver
+// measures the relay's timer cuts as differences between them, never across processes:
+// acceptMono marks TCP accept (dial start for R10's dial-inclusive answer deadline), connMono
+// marks usable connection completion (post-TLS secureConnection for R9's headers deadline), and
+// mono marks HTTP request header arrival (onRequest). Both socket stamps are consumed on the
+// socket's very first HTTP request (even an unrecorded 404) so keep-alive reuse never inherits one.
 const records = [];
 let recSeq = 0;
-const hrMs = () => Number(process.hrtime.bigint()) / 1e6;
 function newRecord(req, id) {
   const nowMono = performance.now();
-  const sock = req.socket;
-  const connMono = sock && !sock.relayCheckConnUsed && typeof sock.relayCheckConnMono === "number"
-    ? sock.relayCheckConnMono
-    : nowMono;
-  if (sock) sock.relayCheckConnUsed = true;
+  const acceptMono = typeof req.relayCheckAcceptMono === "number" ? req.relayCheckAcceptMono : nowMono;
+  const connMono = typeof req.relayCheckConnMono === "number" ? req.relayCheckConnMono : nowMono;
   const rec = {
-    seq: ++recSeq, id, ts: Date.now(), mono: nowMono, connMono, reqHr: hrMs(),
-    headersMono: null, lastWriteMono: null, closedMono: null, closedHr: null,
+    seq: ++recSeq, id, ts: Date.now(), mono: nowMono, acceptMono, connMono,
+    headersMono: null, lastWriteMono: null, closedMono: null,
     tsEnd: null, method: req.method, path: req.url,
     headers: { ...req.headers }, bodyLen: 0, bodySha: null, answerStatus: null,
     answerHeaders: null, answerBody: null, sentBytes: 0, sentSha: null, drainWaits: 0,
@@ -171,6 +170,12 @@ const liveSockets = new Set();
 // ----------------------------------------------------------------------------------- route handling
 
 function onRequest(req, res) {
+  const sock = req.socket;
+  if (sock && !sock.relayCheckStampsConsumed) {
+    sock.relayCheckStampsConsumed = true;
+    if (typeof sock.relayCheckAcceptMono === "number") req.relayCheckAcceptMono = sock.relayCheckAcceptMono;
+    if (typeof sock.relayCheckConnMono === "number") req.relayCheckConnMono = sock.relayCheckConnMono;
+  }
   const path = (req.url || "").split("?")[0];
   let m = null;
   let route = null;
@@ -221,7 +226,9 @@ function untrustedOnRequest(req, res) {
 }
 function wireUntracked(serverLike, isTls = false) {
   serverLike.on("connection", (s) => {
-    if (!isTls) s.relayCheckConnMono = performance.now();
+    const now = performance.now();
+    s.relayCheckAcceptMono = now;
+    if (!isTls) s.relayCheckConnMono = now;
     liveSockets.add(s);
     s.on("close", () => liveSockets.delete(s));
   });
@@ -269,7 +276,6 @@ function wireClose(res, rec) {
   res.on("close", () => {
     rec.tsEnd = Date.now();
     rec.closedMono = performance.now();
-    rec.closedHr = hrMs();
     rec.closedAt = rec.closedAt || Date.now();
     rec.closeKind = res.writableEnded ? "ended" : rec.closeKind || "closed";
   });
@@ -710,9 +716,9 @@ function cloneRec(r) {
   // field added to a record later (a timer, a stream handle) can never reach this serialization
   // and crash the control channel — a live Timeout is a circular structure to JSON.stringify.
   const c = {
-    seq: r.seq, id: r.id, ts: r.ts, mono: r.mono, connMono: r.connMono, reqHr: r.reqHr,
+    seq: r.seq, id: r.id, ts: r.ts, mono: r.mono, acceptMono: r.acceptMono, connMono: r.connMono,
     headersMono: r.headersMono, untrusted: r.untrusted === true,
-    lastWriteMono: r.lastWriteMono, closedMono: r.closedMono, closedHr: r.closedHr,
+    lastWriteMono: r.lastWriteMono, closedMono: r.closedMono,
     tsEnd: r.tsEnd, method: r.method, path: r.path,
     headers: r.headers, bodyLen: r.bodyLen, bodySha: r.bodySha,
     bodyHead: r.bodyHead ? r.bodyHead.toString("base64") : null,

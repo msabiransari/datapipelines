@@ -344,6 +344,7 @@ class JsRenderedIdentityTest {
     private fun shouldRethrowBatchFailure(error: Throwable): Boolean =
         when {
             error is Error || error is InterruptedException -> true
+            error.suppressed.any { it is Error || it is InterruptedException } -> true
             else -> Thread.currentThread().isInterrupted || poolUnquiesced != null
         }
 
@@ -406,6 +407,21 @@ class JsRenderedIdentityTest {
         }
     }
 
+    private fun aggregateOutcomeFailures(outcomes: List<FrameWaitOutcome>): Throwable? {
+        val fatal =
+            outcomes.firstNotNullOfOrNull { outcome ->
+                outcome.failure?.takeIf { it is Error || it is InterruptedException }
+            }
+        var primary = fatal ?: outcomes.firstNotNullOfOrNull { it.failure }
+        for (outcome in outcomes) {
+            val extra = outcome.failure
+            if (extra != null && extra !== primary) {
+                primary = attachFailure(primary, extra)
+            }
+        }
+        return primary
+    }
+
     private fun renderFrames(inputs: List<String>): List<String> {
         requireQuiesced()
         val pool = frameExecutor
@@ -417,7 +433,7 @@ class JsRenderedIdentityTest {
         // ScriptEvaluationPool workers finish and release their permits before the next fixture runs.
         val outcomes = futures.map { awaitFrame(it, deadlineNanos) }
         var interrupted = outcomes.any { it.interrupted }
-        var firstFailure = outcomes.firstNotNullOfOrNull { it.failure }
+        var firstFailure = aggregateOutcomeFailures(outcomes)
         var replacePool = false
         if (futures.any { !it.isDone }) {
             pool.shutdown()

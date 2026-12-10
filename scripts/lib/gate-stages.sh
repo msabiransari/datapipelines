@@ -253,16 +253,25 @@ gate_crashed() {
 # Regular non-symlink files NOT OLDER than <since-file> only; creates <log>.tap only when at least
 # one fresh report exists. Best-effort and always exits 0.
 gate_preserve_failed_tap() {
-  local log="${1:-}" since="${2:-}" root f rel mod rest dest
+  local log="${1:-}" since="${2:-}" root f rel mod rest dest cur seg symlinked
+  local -a parts=()
   [ -n "$log" ] && [ -f "$since" ] && [ ! -L "$log.tap" ] || return 0
   [ ! -e "$log.tap" ] || [ -d "$log.tap" ] || return 0
   shift 2
   for root in "$@"; do
     [ -n "$root" ] && [ -d "$root" ] && [ ! -L "$root" ] || continue
     for f in "$root"/*/build/editor-js-test*/*.tap "$root"/*/build/tmp/jsRenderedTest/tap.log; do
-      [ -f "$f" ] && [ ! -L "$f" ] && [ ! -L "${f%/*}" ] || continue
+      [ -f "$f" ] && [ ! -L "$f" ] || continue
       [ ! "$f" -ot "$since" ] || continue
       rel="${f#"$root"/}"
+      IFS=/ read -r -a parts <<< "$rel"
+      cur="$root"
+      symlinked=0
+      for seg in "${parts[@]}"; do
+        cur="$cur/$seg"
+        if [ -L "$cur" ]; then symlinked=1; break; fi
+      done
+      [ "$symlinked" -eq 0 ] || continue
       mod="${rel%%/*}"
       rest="${rel#*/build/}"
       case "$rest" in *-failed/*) continue ;; esac
