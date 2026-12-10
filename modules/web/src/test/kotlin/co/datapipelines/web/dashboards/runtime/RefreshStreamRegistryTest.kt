@@ -1,6 +1,7 @@
 package co.datapipelines.web.dashboards.runtime
 
 import co.datapipelines.application.dashboards.RefreshEvent
+import co.datapipelines.auth.ApiKeyKind
 import co.datapipelines.auth.AuthMethod
 import co.datapipelines.auth.AuthenticatedPrincipal
 import co.datapipelines.auth.WorkspaceContext
@@ -8,15 +9,19 @@ import co.datapipelines.auth.WorkspaceRole
 import co.datapipelines.executor.ExecutionCancellationService
 import co.datapipelines.executor.RefreshAbortFlags
 import co.datapipelines.web.CapturingSseEmitter
+import co.datapipelines.web.api.StreamLimitScope
 import co.datapipelines.web.config.SseProperties
 import co.datapipelines.web.sse.ExecutionStreamRegistry
 import co.datapipelines.web.sse.SseJson
 import co.datapipelines.web.sse.StreamVerdict
+import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.matchers.booleans.shouldBeFalse
 import io.kotest.matchers.booleans.shouldBeTrue
 import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldNotContain
+import io.kotest.matchers.types.shouldBeInstanceOf
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
@@ -304,6 +309,153 @@ class RefreshStreamRegistryTest {
         flags.reads shouldBe 2
     }
 
+    // ------------------------------------------------------------------ #1136: the three budgets
+
+    @Test
+    fun `reserve - an identified dashboard key's streams with ids ride the per-person and per-key budgets, not the legacy cap`() {
+        val keyPrincipal = dashboardKey()
+        repeat(6) { n ->
+            registry.reserve(keyPrincipal, EndUserId("person-$n"), UUID.randomUUID()).shouldBeInstanceOf<ReservationResult.Reserved>()
+        }
+
+        // legacy limit is 3: six identified streams counted toward it would have saturated it already
+        registry.activeStreamsFor(keyPrincipal.userId).shouldBe(0)
+        registry.atStreamLimit(keyPrincipal.userId).shouldBeFalse()
+    }
+
+    @Test
+    fun `reserve - identified streams of a key do not fill the legacy per-user budget (#1136)`() {
+        val keyPrincipal = dashboardKey()
+        repeat(6) { n ->
+            registry.reserve(keyPrincipal, EndUserId("person-$n"), UUID.randomUUID()).shouldBeInstanceOf<ReservationResult.Reserved>()
+        }
+
+        // legacy cap is 3: the six identified streams above are excluded from it, so a headerless stream of the SAME
+        // key still reserves - counting identified streams here (the G1 plant) turns this into a USER-scope refusal
+        registry.reserve(keyPrincipal, null, UUID.randomUUID()).shouldBeInstanceOf<ReservationResult.Reserved>()
+
+        // and the reader the cross-family cap and the early preflight use stays at zero with an identified stream OPEN
+        every { authority.access(any()) } returns RefreshStreamAccess(StreamVerdict.ALLOWED, executionRead = false)
+        val opened = registry.open(UUID.randomUUID(), keyPrincipal, authority, EndUserId("person-open"))
+        registry.activeStreamsFor(keyPrincipal.userId).shouldBe(0)
+
+        registry.close(opened.refreshId)
+    }
+
+    @Test
+    fun `reserve - the same person's surplus on one key is refused with scope end_user, a different person still reserves`() {
+        val keyPrincipal = dashboardKey()
+        repeat(6) { registry.reserve(keyPrincipal, PERSON, UUID.randomUUID()).shouldBeInstanceOf<ReservationResult.Reserved>() }
+
+        val atLimit = registry.reserve(keyPrincipal, PERSON, UUID.randomUUID()).shouldBeInstanceOf<ReservationResult.AtLimit>()
+        atLimit.scope shouldBe StreamLimitScope.END_USER
+        atLimit.limit shouldBe 6
+        // the id stays out of the refusal's shape (D3/G3): the result carries the budget, never the person
+        atLimit.toString() shouldNotContain PERSON.value
+
+        registry.reserve(keyPrincipal, EndUserId("someone-else"), UUID.randomUUID())
+            .shouldBeInstanceOf<ReservationResult.Reserved>()
+    }
+
+    @Test
+    fun `reserve - the key-wide budget saturates with scope key across distinct persons`() {
+        val keyRegistry = registryWith(maxStreamsPerDashboardKey = 2)
+        val keyPrincipal = dashboardKey()
+        keyRegistry.reserve(keyPrincipal, EndUserId("a"), UUID.randomUUID()).shouldBeInstanceOf<ReservationResult.Reserved>()
+        keyRegistry.reserve(keyPrincipal, EndUserId("b"), UUID.randomUUID()).shouldBeInstanceOf<ReservationResult.Reserved>()
+
+        val atLimit = keyRegistry.reserve(keyPrincipal, EndUserId("c"), UUID.randomUUID()).shouldBeInstanceOf<ReservationResult.AtLimit>()
+        atLimit.scope shouldBe StreamLimitScope.KEY
+        atLimit.limit shouldBe 2
+    }
+
+    @Test
+    fun `reserve - a member naming an end user (view-as) rides the legacy budget too`() {
+        val member = principal()
+        repeat(3) { registry.reserve(member, PERSON, UUID.randomUUID()).shouldBeInstanceOf<ReservationResult.Reserved>() }
+
+        val atLimit = registry.reserve(member, PERSON, UUID.randomUUID()).shouldBeInstanceOf<ReservationResult.AtLimit>()
+        atLimit.scope shouldBe StreamLimitScope.USER
+        atLimit.limit shouldBe 3
+    }
+
+    @Test
+    fun `reserve - a dashboard key without an id keeps the legacy per-user budget`() {
+        val keyPrincipal = dashboardKey()
+        repeat(3) { registry.reserve(keyPrincipal, null, UUID.randomUUID()).shouldBeInstanceOf<ReservationResult.Reserved>() }
+
+        val atLimit = registry.reserve(keyPrincipal, null, UUID.randomUUID()).shouldBeInstanceOf<ReservationResult.AtLimit>()
+        atLimit.scope shouldBe StreamLimitScope.USER
+        atLimit.limit shouldBe 3
+    }
+
+    @Test
+    fun `open absorbs the held reservation - one refresh, one counted entry`() {
+        every { authority.access(any()) } returns RefreshStreamAccess(StreamVerdict.ALLOWED, executionRead = false)
+        val keyRegistry = registryWith(maxStreamsPerDashboardKey = 1)
+        val keyPrincipal = dashboardKey()
+        val id = UUID.randomUUID()
+        val held = keyRegistry.reserve(keyPrincipal, PERSON, id).shouldBeInstanceOf<ReservationResult.Reserved>()
+
+        val stream = keyRegistry.open(id, keyPrincipal, authority, PERSON)
+        keyRegistry.find(id).shouldNotBeNull()
+
+        // the key's budget sees exactly ONE entry (the open stream) - the absorbed reservation is no longer counted
+        val next = keyRegistry.reserve(keyPrincipal, EndUserId("person-b"), UUID.randomUUID()).shouldBeInstanceOf<ReservationResult.AtLimit>()
+        next.scope shouldBe StreamLimitScope.KEY
+
+        keyRegistry.release(held.reservation) // a stale handle after the absorb: a no-op, never a throw
+        keyRegistry.close(stream.refreshId)
+    }
+
+    @Test
+    fun `release is idempotent and a released slot is reservable again`() {
+        val id = UUID.randomUUID()
+        val result = registry.reserve(principal(), PERSON, id).shouldBeInstanceOf<ReservationResult.Reserved>()
+        registry.release(result.reservation)
+        registry.release(result.reservation)
+
+        registry.reserve(principal(), PERSON, id).shouldBeInstanceOf<ReservationResult.Reserved>()
+    }
+
+    @Test
+    fun `reserve refuses a refresh id that already holds an entry`() {
+        val id = UUID.randomUUID()
+        registry.reserve(principal(), null, id).shouldBeInstanceOf<ReservationResult.Reserved>()
+
+        shouldThrow<IllegalStateException> { registry.reserve(principal(), null, id) }
+    }
+
+    private fun registryWith(
+        maxStreamsPerEndUser: Int = 6,
+        maxStreamsPerDashboardKey: Int = 500,
+    ): RefreshStreamRegistry =
+        RefreshStreamRegistry(
+            SseProperties(
+                heartbeatIntervalSeconds = 1,
+                disconnectGraceSeconds = 2,
+                maxStreamsPerUser = 3,
+                maxStreamsPerEndUser = maxStreamsPerEndUser,
+                maxStreamsPerDashboardKey = maxStreamsPerDashboardKey,
+            ),
+            executionStreams,
+            abort,
+            SseJson.mapper,
+            mockk<ScheduledExecutorService>(relaxed = true),
+            clock::get,
+        )
+
+    private fun dashboardKey(): AuthenticatedPrincipal =
+        AuthenticatedPrincipal(
+            UUID.randomUUID(),
+            "key@example.test",
+            "Key",
+            AuthMethod.API_KEY,
+            keyId = "k1",
+            keyKind = ApiKeyKind.DASHBOARD,
+            workspace = WorkspaceContext(UUID.randomUUID(), "acme", WorkspaceRole.VIEWER),
+        )
+
     private class RecordingFlags : RefreshAbortFlags {
         var set = false
         var reads = 0
@@ -325,5 +477,9 @@ class RefreshStreamRegistryTest {
             cleared += refreshId
             set = false
         }
+    }
+
+    private companion object {
+        val PERSON = EndUserId("person-under-test")
     }
 }

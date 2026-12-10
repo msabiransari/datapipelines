@@ -1,5 +1,6 @@
 package co.datapipelines.web.api
 
+import co.datapipelines.pipeline.PipelineErrorCodes
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.fasterxml.jackson.databind.json.JsonMapper
 import com.fasterxml.jackson.module.kotlin.KotlinModule
@@ -49,5 +50,63 @@ class ApiEnvelopeSerializationTest {
         pagination.get("has_more").asBoolean() shouldBe true
         pagination.get("total").asLong() shouldBe 237L
         pagination.has("hasMore").shouldBe(false)
+    }
+
+    @Test
+    fun `a concurrent-streams refusal at the end-user scope carries the person sentence and the scope (#1136)`() {
+        val error = ApiErrors.streamLimitExceeded(StreamLimitScope.END_USER, 6)
+        val body = ApiErrorResponse.of(error.code, error.message ?: "", error.details).error
+        body.code shouldBe PipelineErrorCodes.Limits.RATE_LIMIT_EXCEEDED
+        body.message shouldBe "Per-end-user limit of 6 concurrent dashboard streams reached."
+        body.userMessage shouldBe "Too many dashboards are loading for this person. Try again in a moment."
+        body.details.keys shouldBe setOf("limit", "window", "scope") // no end-user id may ride the details
+        body.details["scope"] shouldBe "end_user"
+        body.details["window"] shouldBe "concurrent_streams"
+        body.details["limit"] shouldBe 6
+    }
+
+    @Test
+    fun `a concurrent-streams refusal at the key scope carries the application sentence and the scope (#1136)`() {
+        val error = ApiErrors.streamLimitExceeded(StreamLimitScope.KEY, 500)
+        val body = ApiErrorResponse.of(error.code, error.message ?: "", error.details).error
+        body.message shouldBe "Per-key limit of 500 concurrent dashboard streams reached."
+        body.userMessage shouldBe "Too many dashboards are loading in this application. Try again in a moment."
+        body.details["scope"] shouldBe "key"
+    }
+
+    @Test
+    fun `the user scope keeps the catalog sentence byte for byte (#1136 D3)`() {
+        val error = ApiErrors.streamLimitExceeded(50)
+        val body = ApiErrorResponse.of(error.code, error.message ?: "", error.details).error
+        body.message shouldBe "Per-user limit of 50 concurrent execution streams reached."
+        body.userMessage shouldBe ApiErrorCatalog.userMessageFor(
+            PipelineErrorCodes.Limits.RATE_LIMIT_EXCEEDED,
+        )
+        body.details["scope"] shouldBe "user"
+        body.details["window"] shouldBe "concurrent_streams"
+        body.details["limit"] shouldBe 50
+    }
+
+    @Test
+    fun `ordinary request-rate refusals and other codes keep the catalog sentence - the projection does not leak`() {
+        val rate =
+            ApiErrorResponse.of(
+                PipelineErrorCodes.Limits.RATE_LIMIT_EXCEEDED,
+                "technical",
+                mapOf("limit" to 10, "window" to "request_rate"),
+            )
+        rate.error.userMessage shouldBe ApiErrorCatalog.userMessageFor(
+            PipelineErrorCodes.Limits.RATE_LIMIT_EXCEEDED,
+        )
+
+        val other =
+            ApiErrorResponse.of(
+                "pipeline.validation.cycle_detected",
+                "technical",
+                mapOf("window" to "concurrent_streams", "scope" to "end_user"),
+            )
+        other.error.userMessage shouldBe ApiErrorCatalog.userMessageFor(
+            "pipeline.validation.cycle_detected",
+        )
     }
 }
