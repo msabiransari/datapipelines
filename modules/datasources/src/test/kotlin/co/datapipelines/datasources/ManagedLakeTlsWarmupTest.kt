@@ -9,6 +9,7 @@ import co.datapipelines.typesystem.Dialect
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.fasterxml.jackson.databind.node.ObjectNode
 import com.fasterxml.jackson.dataformat.yaml.YAMLFactory
+import com.github.dockerjava.api.exception.NotFoundException
 import com.github.dockerjava.api.model.ExposedPort
 import com.github.dockerjava.api.model.PortBinding
 import com.github.dockerjava.api.model.Ports
@@ -27,9 +28,13 @@ import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldStartWith
 import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.BeforeAll
+import org.junit.jupiter.api.MethodOrderer
+import org.junit.jupiter.api.Order
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
+import org.junit.jupiter.api.TestMethodOrder
 import org.junit.jupiter.api.assertAll
+import org.testcontainers.DockerClientFactory
 import org.testcontainers.containers.BindMode
 import org.testcontainers.containers.GenericContainer
 import org.testcontainers.containers.Network
@@ -94,6 +99,7 @@ import kotlin.io.path.writeText
  *    countable access logger) across direct, shipped-proxy, store-outage, closed-proxy, and stalled-proxy topologies.
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
+@TestMethodOrder(MethodOrderer.OrderAnnotation::class)
 class ManagedLakeTlsWarmupTest {
     private var cluster: TlsFixtureCluster? = null
 
@@ -112,6 +118,15 @@ class ManagedLakeTlsWarmupTest {
     fun tearDownCluster() {
         cluster?.close()
         cluster = null
+    }
+
+    @Test
+    @Order(1)
+    fun `controlled startup failure after loopback relay starts releases containers network and cert directory and preserves error`() {
+        cluster?.close()
+        cluster = null
+        TlsFixtureCleanup.verifyControlledStartupFailureReleasesResources()
+        TlsFixtureCleanup.verifyCleanupFailurePreservesPrimaryDiagnostic()
     }
 
     @Test
@@ -668,6 +683,151 @@ private data class ColdClientResult(
     val resetProxyError: String?,
 )
 
+/** Live resource IDs and host port bindings of a [TlsFixtureCluster], captured while the cluster is still running. */
+private data class LiveFixtureHandles(
+    val workDir: Path,
+    val networkId: String,
+    val minioContainerId: String,
+    val envoyContainerId: String,
+    val relayContainerId: String,
+    val bindings: Map<String, String>,
+)
+
+/**
+ * #1228 (Cadence round 6 `F1`) — fail-closed startup rollback and live-resource verification for
+ * [TlsFixtureCluster.start]: every started fixture container, the Docker bridge network, and the
+ * throwaway-certificate `workDir` are released on any startup failure while the original diagnostic
+ * stays primary (cleanup errors ride along via [Throwable.addSuppressed]).
+ */
+private object TlsFixtureCleanup {
+    const val CONTROLLED_STARTUP_FAILURE = "Simulated post-relay startup failure"
+
+    fun failWithCleanup(
+        primary: Throwable,
+        steps: List<() -> Unit>,
+    ): Nothing {
+        for (step in steps) {
+            try {
+                step()
+            } catch (
+                @Suppress("TooGenericExceptionCaught") cleanupError: Throwable,
+            ) {
+                if (cleanupError !== primary) {
+                    primary.addSuppressed(cleanupError)
+                }
+            }
+        }
+        throw primary
+    }
+
+    fun runBestEffort(steps: List<() -> Unit>) {
+        for (step in steps) {
+            runCatching { step() }
+        }
+    }
+
+    fun isContainerPresent(containerId: String): Boolean {
+        val docker = DockerClientFactory.instance().client()
+        return try {
+            docker.inspectContainerCmd(containerId).exec()
+            true
+        } catch (_: NotFoundException) {
+            false
+        }
+    }
+
+    fun isNetworkPresent(networkId: String): Boolean {
+        val docker = DockerClientFactory.instance().client()
+        return try {
+            docker.inspectNetworkCmd().withNetworkId(networkId).exec()
+            true
+        } catch (_: NotFoundException) {
+            false
+        }
+    }
+
+    fun emergencyCleanupIfLeaked(live: LiveFixtureHandles) {
+        val docker = DockerClientFactory.instance().client()
+        for (containerId in listOf(live.relayContainerId, live.envoyContainerId, live.minioContainerId)) {
+            runCatching {
+                docker
+                    .removeContainerCmd(containerId)
+                    .withRemoveVolumes(true)
+                    .withForce(true)
+                    .exec()
+            }
+        }
+        runCatching { docker.removeNetworkCmd(live.networkId).exec() }
+        runCatching { live.workDir.toFile().deleteRecursively() }
+    }
+
+    fun verifyControlledStartupFailureReleasesResources() {
+        var captured: LiveFixtureHandles? = null
+        try {
+            val failingCluster =
+                TlsFixtureCluster { live ->
+                    captured = live
+                    assertLiveResourcesPresentBeforeFailure(live)
+                    throw IllegalStateException(CONTROLLED_STARTUP_FAILURE)
+                }
+            val thrown = shouldThrow<IllegalStateException> { failingCluster.start() }
+            thrown.message shouldBe CONTROLLED_STARTUP_FAILURE
+            assertLiveResourcesReleasedAfterFailure(captured.shouldNotBeNull())
+        } finally {
+            captured?.let { emergencyCleanupIfLeaked(it) }
+        }
+    }
+
+    fun verifyCleanupFailurePreservesPrimaryDiagnostic() {
+        val primary = IllegalStateException("primary startup rejection")
+        val attempted = mutableListOf<String>()
+        val thrown =
+            shouldThrow<IllegalStateException> {
+                failWithCleanup(
+                    primary,
+                    listOf(
+                        {
+                            attempted += "relay"
+                            failStep(IllegalStateException("relay stop failed"))
+                        },
+                        { attempted += "envoy" },
+                        { attempted += "minio" },
+                        {
+                            attempted += "network"
+                            failStep(IOException("network remove failed"))
+                        },
+                        { attempted += "workdir" },
+                    ),
+                )
+            }
+        (thrown === primary) shouldBe true
+        attempted shouldBe listOf("relay", "envoy", "minio", "network", "workdir")
+        thrown.suppressed.map { it.message } shouldBe listOf("relay stop failed", "network remove failed")
+    }
+
+    private fun assertLiveResourcesPresentBeforeFailure(live: LiveFixtureHandles) {
+        live.bindings.getValue("minio") shouldStartWith "${TlsFixtureCluster.MINIO_PORT}/tcp->127.0.0.1:"
+        live.bindings.getValue("relay") shouldStartWith "${TlsFixtureCluster.CONTROL_PORT}/tcp->127.0.0.1:"
+        live.bindings.getValue("envoy") shouldBe "none"
+        isContainerPresent(live.minioContainerId) shouldBe true
+        isContainerPresent(live.envoyContainerId) shouldBe true
+        isContainerPresent(live.relayContainerId) shouldBe true
+        isNetworkPresent(live.networkId) shouldBe true
+        live.workDir.resolve("certs/ca-a.key").exists() shouldBe true
+    }
+
+    private fun assertLiveResourcesReleasedAfterFailure(live: LiveFixtureHandles) {
+        isContainerPresent(live.relayContainerId) shouldBe false
+        isContainerPresent(live.envoyContainerId) shouldBe false
+        isContainerPresent(live.minioContainerId) shouldBe false
+        isNetworkPresent(live.networkId) shouldBe false
+        live.workDir.exists() shouldBe false
+        println("TLS_FIXTURE_STARTUP_CLEANUP relay_gone=true envoy_gone=true minio_gone=true network_gone=true workdir_gone=true")
+    }
+
+    private fun failStep(error: Throwable): Nothing = throw error
+}
+
 /**
  * Containerized TLS test cluster on an isolated Docker bridge network:
  * - MinIO ([LakeConnectivityIntegrationTest.MINIO_IMAGE]) over HTTPS with throwaway CA A cert
@@ -677,12 +837,14 @@ private data class ColdClientResult(
  *   plus a test-only countable HTTP access logger (`DP_EGRESS_EVENT`) with zero request fields, headers, or credentials
  * - Pre-verified local DuckDB extension bundle (`httpfs` + `aws` checked against `deploy/duckdb-extensions.sha256`)
  */
-private class TlsFixtureCluster : AutoCloseable {
+private class TlsFixtureCluster(
+    private val afterRelayStartedHook: ((LiveFixtureHandles) -> Unit)? = null,
+) : AutoCloseable {
     private val json = ObjectMapper()
     private val yaml = ObjectMapper(YAMLFactory())
     private val repoRoot = findRepoRoot()
-    private val workDir: Path = Files.createTempDirectory("dp1228-tls-fixture")
-    private val coordDir: Path = Files.createDirectories(workDir.resolve("coord")).also { it.toFile().setWritable(true, false) }
+    private lateinit var workDir: Path
+    private lateinit var coordDir: Path
     private val accessKey =
         "dpkey" +
             UUID
@@ -711,24 +873,32 @@ private class TlsFixtureCluster : AutoCloseable {
         private set
 
     fun start() {
-        val certsDir = Files.createDirectories(workDir.resolve("certs"))
-        TlsCertGenerator.generateAll(certsDir, MINIO_ALIAS, RELAY_ALIAS, caBStorePass)
-        caACertPath = certsDir.resolve("ca-a.crt")
-        extensionDir = TlsExtensionStage.prepareVerifiedExtensions(repoRoot, workDir.resolve("extensions"))
-        cpMount = TlsExtensionStage.stageClasspath(workDir.resolve("cp"))
-        startMinio(certsDir)
-        seedKnownObject()
-        startEnvoy()
-        startRelay(certsDir)
-        val bindings = verifyClusterPortBindings()
-        println(
-            "TLS_FIXTURE_PORT_BINDINGS minio=${bindings.getValue("minio")} " +
-                "relay=${bindings.getValue("relay")} envoy=${bindings.getValue("envoy")}",
-        )
-        println(
-            "TLS_FIXTURE_IMAGES minio=${LakeConnectivityIntegrationTest.MINIO_IMAGE} " +
-                "envoy=$envoyImage client=$temurinImage",
-        )
+        try {
+            workDir = Files.createTempDirectory("dp1228-tls-fixture")
+            coordDir = Files.createDirectories(workDir.resolve("coord")).also { it.toFile().setWritable(true, false) }
+            val certsDir = Files.createDirectories(workDir.resolve("certs"))
+            TlsCertGenerator.generateAll(certsDir, MINIO_ALIAS, RELAY_ALIAS, caBStorePass)
+            caACertPath = certsDir.resolve("ca-a.crt")
+            extensionDir = TlsExtensionStage.prepareVerifiedExtensions(repoRoot, workDir.resolve("extensions"))
+            cpMount = TlsExtensionStage.stageClasspath(workDir.resolve("cp"))
+            startMinio(certsDir)
+            seedKnownObject()
+            startEnvoy()
+            startRelay(certsDir)
+            val bindings = verifyClusterPortBindings()
+            println(
+                "TLS_FIXTURE_PORT_BINDINGS minio=${bindings.getValue("minio")} " +
+                    "relay=${bindings.getValue("relay")} envoy=${bindings.getValue("envoy")}",
+            )
+            println(
+                "TLS_FIXTURE_IMAGES minio=${LakeConnectivityIntegrationTest.MINIO_IMAGE} " +
+                    "envoy=$envoyImage client=$temurinImage",
+            )
+        } catch (
+            @Suppress("TooGenericExceptionCaught") primary: Throwable,
+        ) {
+            TlsFixtureCleanup.failWithCleanup(primary, cleanupSteps())
+        }
     }
 
     fun setStoreMode(mode: String) {
@@ -956,7 +1126,7 @@ private class TlsFixtureCluster : AutoCloseable {
     private fun startMinio(certsDir: Path) {
         val publicCrt = Files.readAllBytes(certsDir.resolve("server-a.crt"))
         val privateKey = Files.readAllBytes(certsDir.resolve("server-a.key"))
-        minio =
+        val container =
             GenericContainer(DockerImageName.parse(LakeConnectivityIntegrationTest.MINIO_IMAGE))
                 .withNetwork(network)
                 .withNetworkAliases(MINIO_ALIAS)
@@ -967,7 +1137,8 @@ private class TlsFixtureCluster : AutoCloseable {
                 .withCommand("server", "/data", "--certs-dir", "/certs")
                 .let { TlsHostPortBindingGuard.bindLoopbackOnly(it, MINIO_PORT) }
                 .waitingFor(Wait.forListeningPort().withStartupTimeout(Duration.ofSeconds(60)))
-                .also { it.start() }
+        minio = container
+        container.start()
         TlsHostPortBindingGuard.verifyLiveContainer("minio", minio, setOf(MINIO_PORT))
         awaitMinioHttpsReady()
     }
@@ -1015,7 +1186,7 @@ private class TlsFixtureCluster : AutoCloseable {
 
     private fun startEnvoy() {
         val envoyConfig = TlsEnvoyConfig.renderWithCounter(json, "$RELAY_ALIAS:$STORE_RELAY_PORT", ENVOY_PORT, ENVOY_EVENT_MARKER)
-        envoy =
+        val container =
             GenericContainer(DockerImageName.parse(envoyImage))
                 .withNetwork(network)
                 .withNetworkAliases(ENVOY_ALIAS)
@@ -1029,7 +1200,8 @@ private class TlsFixtureCluster : AutoCloseable {
                     "0",
                 ).withCopyToContainer(Transferable.of(envoyConfig, OCTAL_0644), "/etc/envoy/envoy.yaml")
                 .waitingFor(Wait.forLogMessage(".*all clusters initialized.*", 1).withStartupTimeout(Duration.ofSeconds(60)))
-                .also { it.start() }
+        envoy = container
+        container.start()
         TlsHostPortBindingGuard.verifyLiveContainer("envoy", envoy, emptySet())
     }
 
@@ -1038,7 +1210,7 @@ private class TlsFixtureCluster : AutoCloseable {
         val cmd =
             "exec java -cp '${cpMount.containerClasspath}' ${ManagedLakeTlsRelayMain::class.java.name} " +
                 "$MINIO_ALIAS $MINIO_PORT $ENVOY_ALIAS $ENVOY_PORT /certs/server-b.p12 '$caBStorePass'"
-        relay =
+        val container =
             GenericContainer(DockerImageName.parse(temurinImage))
                 .withNetwork(network)
                 .withNetworkAliases(RELAY_ALIAS)
@@ -1047,8 +1219,10 @@ private class TlsFixtureCluster : AutoCloseable {
                 .let { TlsHostPortBindingGuard.bindLoopbackOnly(it, CONTROL_PORT) }
                 .withCreateContainerCmdModifier { it.withEntrypoint("sh", "-c", cmd) }
                 .waitingFor(Wait.forLogMessage(".*TLS_RELAY_READY.*", 1).withStartupTimeout(Duration.ofSeconds(30)))
-                .also { it.start() }
-        TlsHostPortBindingGuard.verifyLiveContainer("relay", relay, setOf(CONTROL_PORT))
+        relay = container
+        container.start()
+        TlsHostPortBindingGuard.verifyLiveContainer("relay", container, setOf(CONTROL_PORT))
+        afterRelayStartedHook?.invoke(captureLiveHandles())
     }
 
     private fun trustCaAManagerFactory(): TrustManagerFactory {
@@ -1109,12 +1283,33 @@ private class TlsFixtureCluster : AutoCloseable {
         error("Repository root not found from ${Path.of("").toAbsolutePath()}")
     }
 
+    private fun captureLiveHandles(): LiveFixtureHandles =
+        LiveFixtureHandles(
+            workDir = workDir,
+            networkId = network.id,
+            minioContainerId = checkNotNull(minio.containerId),
+            envoyContainerId = checkNotNull(envoy.containerId),
+            relayContainerId = checkNotNull(relay.containerId),
+            bindings = verifyClusterPortBindings(),
+        )
+
+    private fun cleanupSteps(): List<() -> Unit> =
+        listOf(
+            { relay.stop() },
+            { envoy.stop() },
+            { minio.stop() },
+            { network.close() },
+            { deleteWorkDir() },
+        )
+
+    private fun deleteWorkDir() {
+        if (::workDir.isInitialized && Files.exists(workDir) && !workDir.toFile().deleteRecursively()) {
+            throw IOException("Failed to delete TLS fixture workDir: $workDir")
+        }
+    }
+
     override fun close() {
-        runCatching { if (::relay.isInitialized) relay.stop() }
-        runCatching { if (::envoy.isInitialized) envoy.stop() }
-        runCatching { if (::minio.isInitialized) minio.stop() }
-        runCatching { network.close() }
-        runCatching { workDir.toFile().deleteRecursively() }
+        TlsFixtureCleanup.runBestEffort(cleanupSteps())
     }
 
     companion object {
