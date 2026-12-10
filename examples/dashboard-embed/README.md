@@ -41,12 +41,13 @@ relay reads who is calling from the `x-example-user` request header and answers
 `RELAY_ALLOWED_DASHBOARDS` lists the dashboard ids this relay may open (a
 comma-separated list, or `*` for every dashboard the key covers).
 
-One key is one budget: the stream cap and the rate limit are shared by every
-visitor behind the relay. If your relay forwards each visitor's
-`DP-End-User-Id` header, every visitor gets their own slice of the stream
-budget instead — at most a few streams per person, so one stuck viewer cannot
-occupy the whole key's budget. A 429 refusal's `error.details.scope` names
-which budget filled (`end_user`, `key` or `user`).
+Streams are counted by the visitor and requests by the key. A relay that sends
+each visitor's `DP-End-User-Id` header gets a limit per visitor (6 open streams
+by default) and one for the key as a whole (500), so one visitor with too many
+dashboards open refuses nobody else. Without the header, all the key's streams
+share one limit (50). Every visitor shares the key's request rate either way. A
+refused stream is a 429 whose `error.details.scope` names the limit: `end_user`,
+`key` or `user`.
 
 ## The two files
 

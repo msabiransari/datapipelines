@@ -185,10 +185,11 @@ reference.
   dashboard's id, or the host's rule refuses this person.
 - A server 404 on a valid route — the key's folder binding does not cover this dashboard; an
   unbound dashboard is served to no key.
-- Streams failing under load — one key is one budget: every visitor behind it shares its stream cap
-  and rate limit, so one key per host application. If the relay forwards each visitor's
-  `DP-End-User-Id`, every visitor gets their own slice of the stream budget, and the 429's
-  `error.details.scope` says which budget filled (`end_user`, `key` or `user`).
+- Streams refused with 429 — streams are counted by the visitor when the relay sends each visitor's
+  `DP-End-User-Id`: at most 6 a visitor and 500 for the key. Without the header all the key's streams
+  share one limit of 50. `error.details.scope` names the limit: `end_user` (let this visitor try
+  again), `key` (the application is at capacity: raise the setting or add an instance) or `user`.
+  Every visitor shares the key's request rate, so use one key per host application.
 - `host.session_ended` — a route answered 401; the sign-in ended. Sign the person in again and call
   `instance.recover("retry")`.
 - `transport.stalled` — a stream delivered nothing for three heartbeats; a hop between the page and
