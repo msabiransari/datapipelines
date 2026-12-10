@@ -1714,6 +1714,8 @@ function spawnCheckerGroup(exe, args, env) {
     ( IFS= read -r ack <&3 && [ "$ack" = drained ] || kill -KILL 0 ) </dev/null >/dev/null 2>&1 &
     guard=$!
     "$@" </dev/null 3>&- &
+    # A lost caller makes status writes fail; the leader must still signal the group.
+    trap '' PIPE
     wait "$!"
     status=$?
     if [ "$status" -ge 128 ]; then kill -KILL 0; fi
