@@ -78,8 +78,7 @@ class DashboardEndUserStreamCapE2eTest {
 
     // ---- the production registry's own counts, by bean name (module-structure §4.2) --------
 
-    private fun activeTotal(bean: String): Int =
-        context.getBean(bean).let { it.javaClass.getMethod("getActiveStreams").invoke(it) as Int }
+    private fun activeTotal(bean: String): Int = context.getBean(bean).let { it.javaClass.getMethod("getActiveStreams").invoke(it) as Int }
 
     private fun activeFor(
         bean: String,

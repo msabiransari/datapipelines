@@ -43,8 +43,8 @@ import co.datapipelines.visualization.RefreshStatus
 import co.datapipelines.web.api.ApiErrors
 import co.datapipelines.web.api.ApiException
 import co.datapipelines.web.api.PagedData
-import co.datapipelines.web.api.StreamLimitScope
 import co.datapipelines.web.api.Pagination
+import co.datapipelines.web.api.StreamLimitScope
 import co.datapipelines.web.visualizations.ArtifactFamily
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.node.JsonNodeFactory
@@ -217,7 +217,10 @@ class DashboardRuntime internal constructor(
         // a well-formed header rides the per-person and per-key budgets even on a plain board, never the legacy cap.
         val held =
             when (val result = streams.reserve(principal, admittedEndUser, request.refreshId)) {
-                is ReservationResult.Reserved -> result.reservation
+                is ReservationResult.Reserved -> {
+                    result.reservation
+                }
+
                 is ReservationResult.AtLimit -> {
                     metrics.refused(result.scope.metricReason())
                     throw ApiErrors.streamLimitExceeded(result.scope, result.limit)

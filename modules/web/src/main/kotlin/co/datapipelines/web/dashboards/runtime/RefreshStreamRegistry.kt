@@ -69,7 +69,9 @@ class RefreshStreamRegistry(
         /** The legacy cap rides headerless streams and "View as" members' streams, never identified key streams. */
         val countsTowardUserBudget: Boolean get() = endUserId == null || !isDashboardKey
 
-        class Reserved(val reservation: RefreshStreamReservation) : Entry() {
+        class Reserved(
+            val reservation: RefreshStreamReservation,
+        ) : Entry() {
             override val userId get() = reservation.userId
             override val keyId get() = reservation.keyId
             override val isDashboardKey get() = reservation.isDashboardKey
@@ -77,7 +79,9 @@ class RefreshStreamRegistry(
             override val personKey get() = reservation.personKey
         }
 
-        class Open(val stream: RefreshStream) : Entry() {
+        class Open(
+            val stream: RefreshStream,
+        ) : Entry() {
             override val userId get() = stream.userId
             override val keyId get() = stream.keyId
             override val isDashboardKey get() = stream.isDashboardKey
@@ -141,7 +145,9 @@ class RefreshStreamRegistry(
         val keyId = principal.keyId
         val isDashboardKey = principal.isDashboardKey
         synchronized(lock) {
-            if (entries.containsKey(refreshId)) throw IllegalStateException("event=dashboard.refresh_reserve_duplicate refresh_id=$refreshId")
+            if (entries.containsKey(refreshId)) {
+                error("event=dashboard.refresh_reserve_duplicate refresh_id=$refreshId")
+            }
             if (endUserId != null) {
                 val person = personKeyOf(principal.userId, keyId, isDashboardKey, endUserId)
                 val held = entries.values.count { it.personKey == person }
@@ -188,7 +194,8 @@ class RefreshStreamRegistry(
         authority: RefreshStreamAuthority,
         endUserId: EndUserId? = null,
     ): RefreshStream {
-        val stream = RefreshStream(refreshId, subscriber.userId, SseEmitter(NEVER_TIMEOUT), mapper, subscriber, authority, nowMillis, endUserId)
+        val stream =
+            RefreshStream(refreshId, subscriber.userId, SseEmitter(NEVER_TIMEOUT), mapper, subscriber, authority, nowMillis, endUserId)
         // Absorb the reservation atomically: one refresh, one counted entry. A start that skipped [reserve] (only
         // tests do) self-registers with the same identity, so it is still counted by every budget it rides.
         entries.compute(refreshId) { _, existing ->
@@ -306,10 +313,15 @@ class RefreshStreamReservation(
 /** The outcome of asking [RefreshStreamRegistry.reserve] for a stream slot (#1136). */
 sealed class ReservationResult {
     /** A slot is held against every budget this stream rides; open it, or give it back with [release]. */
-    data class Reserved(val reservation: RefreshStreamReservation) : ReservationResult()
+    data class Reserved(
+        val reservation: RefreshStreamReservation,
+    ) : ReservationResult()
 
     /** A budget is full: raise the refusal with this scope and limit (rest-api §12.1). */
-    data class AtLimit(val scope: StreamLimitScope, val limit: Int) : ReservationResult()
+    data class AtLimit(
+        val scope: StreamLimitScope,
+        val limit: Int,
+    ) : ReservationResult()
 }
 
 /**

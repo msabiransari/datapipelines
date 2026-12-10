@@ -90,6 +90,23 @@ class ApiException(
 ) : DatapipelinesException(code, message, details, cause)
 
 /**
+ * Which concurrent-stream budget a 429 hit (rest-api §12.1). [wire] is the value in the
+ * refusal's `details.scope` (#1136).
+ */
+enum class StreamLimitScope(
+    val wire: String,
+) {
+    /** The cross-family per-user cap (`sse.max-streams-per-user`). */
+    USER("user"),
+
+    /** The per-(caller, end user) pair budget (`sse.max-streams-per-end-user`). */
+    END_USER("end_user"),
+
+    /** The per-dashboard-key budget (`sse.max-streams-per-dashboard-key`). */
+    KEY("key"),
+}
+
+/**
  * Constructors for the failures this module raises.
  *
  * ## Known spec gap — reported, not papered over
@@ -102,21 +119,6 @@ class ApiException(
  * ambiguous. The status (400) is right either way; only the code is a stand-in.
  */
 @Suppress("TooManyFunctions") // a catalogue: one constructor per catalogued refusal the surface raises
-/**
- * Which concurrent-stream budget a 429 hit (rest-api §12.1). [wire] is the value in the
- * refusal's `details.scope` (#1136).
- */
-enum class StreamLimitScope(val wire: String) {
-    /** The cross-family per-user cap (`sse.max-streams-per-user`). */
-    USER("user"),
-
-    /** The per-(caller, end user) pair budget (`sse.max-streams-per-end-user`). */
-    END_USER("end_user"),
-
-    /** The per-dashboard-key budget (`sse.max-streams-per-dashboard-key`). */
-    KEY("key"),
-}
-
 object ApiErrors {
     /** `details` key carrying why a 400 was raised when the code alone is a stand-in. */
     const val REASON = "reason"

@@ -79,9 +79,10 @@ class ApiEnvelopeSerializationTest {
         val error = ApiErrors.streamLimitExceeded(50)
         val body = ApiErrorResponse.of(error.code, error.message ?: "", error.details).error
         body.message shouldBe "Per-user limit of 50 concurrent execution streams reached."
-        body.userMessage shouldBe ApiErrorCatalog.userMessageFor(
-            PipelineErrorCodes.Limits.RATE_LIMIT_EXCEEDED,
-        )
+        body.userMessage shouldBe
+            ApiErrorCatalog.userMessageFor(
+                PipelineErrorCodes.Limits.RATE_LIMIT_EXCEEDED,
+            )
         body.details["scope"] shouldBe "user"
         body.details["window"] shouldBe "concurrent_streams"
         body.details["limit"] shouldBe 50
@@ -95,9 +96,10 @@ class ApiEnvelopeSerializationTest {
                 "technical",
                 mapOf("limit" to 10, "window" to "request_rate"),
             )
-        rate.error.userMessage shouldBe ApiErrorCatalog.userMessageFor(
-            PipelineErrorCodes.Limits.RATE_LIMIT_EXCEEDED,
-        )
+        rate.error.userMessage shouldBe
+            ApiErrorCatalog.userMessageFor(
+                PipelineErrorCodes.Limits.RATE_LIMIT_EXCEEDED,
+            )
 
         val other =
             ApiErrorResponse.of(
@@ -105,8 +107,9 @@ class ApiEnvelopeSerializationTest {
                 "technical",
                 mapOf("window" to "concurrent_streams", "scope" to "end_user"),
             )
-        other.error.userMessage shouldBe ApiErrorCatalog.userMessageFor(
-            "pipeline.validation.cycle_detected",
-        )
+        other.error.userMessage shouldBe
+            ApiErrorCatalog.userMessageFor(
+                "pipeline.validation.cycle_detected",
+            )
     }
 }

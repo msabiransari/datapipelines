@@ -353,7 +353,8 @@ class RefreshStreamRegistryTest {
         // the id stays out of the refusal's shape (D3/G3): the result carries the budget, never the person
         atLimit.toString() shouldNotContain PERSON.value
 
-        registry.reserve(keyPrincipal, EndUserId("someone-else"), UUID.randomUUID())
+        registry
+            .reserve(keyPrincipal, EndUserId("someone-else"), UUID.randomUUID())
             .shouldBeInstanceOf<ReservationResult.Reserved>()
     }
 
@@ -401,7 +402,13 @@ class RefreshStreamRegistryTest {
         keyRegistry.find(id).shouldNotBeNull()
 
         // the key's budget sees exactly ONE entry (the open stream) - the absorbed reservation is no longer counted
-        val next = keyRegistry.reserve(keyPrincipal, EndUserId("person-b"), UUID.randomUUID()).shouldBeInstanceOf<ReservationResult.AtLimit>()
+        val next =
+            keyRegistry
+                .reserve(
+                    keyPrincipal,
+                    EndUserId("person-b"),
+                    UUID.randomUUID(),
+                ).shouldBeInstanceOf<ReservationResult.AtLimit>()
         next.scope shouldBe StreamLimitScope.KEY
 
         keyRegistry.release(held.reservation) // a stale handle after the absorb: a no-op, never a throw
