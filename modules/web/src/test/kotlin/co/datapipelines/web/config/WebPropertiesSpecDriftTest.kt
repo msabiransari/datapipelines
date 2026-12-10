@@ -28,6 +28,8 @@ class WebPropertiesSpecDriftTest {
         documented.getValue("datapipelines.sse.heartbeat-interval-seconds") shouldBe props.heartbeatIntervalSeconds.toString()
         documented.getValue("datapipelines.sse.disconnect-grace-seconds") shouldBe props.disconnectGraceSeconds.toString()
         documented.getValue("datapipelines.sse.max-streams-per-user") shouldBe props.maxStreamsPerUser.toString()
+        documented.getValue("datapipelines.sse.max-streams-per-end-user") shouldBe props.maxStreamsPerEndUser.toString()
+        documented.getValue("datapipelines.sse.max-streams-per-dashboard-key") shouldBe props.maxStreamsPerDashboardKey.toString()
     }
 
     @Test

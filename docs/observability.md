@@ -1,9 +1,9 @@
 # Observability Specification
 
-**Status:** v1.98 draft (to be elaborated before production hardening — the rules marked **normative** below are already binding)
+**Status:** v1.99 draft (to be elaborated before production hardening — the rules marked **normative** below are already binding)
 **Owner:** datapipelines.co core
 **Depends on:** all other specs
-**Last updated:** 2026-12-09
+**Last updated:** 2026-12-10
 
 ---
 
@@ -654,7 +654,7 @@ Tag sets below are the complete, normative set for each metric — adding a tag 
 | `http.server.requests` | timer | `method`, `uri`, `status`, `outcome` | HTTP request duration. **Spring Boot's own metric — unprefixed.** `uri` is the templated path (`/api/v1/executions/{id}`), never the expanded one. |
 | `datapipelines.dashboard.refreshes` | counter | `status` (`COMPLETED`/`PARTIAL`/`FAILED`/`ABORTED`/`TIMED_OUT`) | (#10 L2) Dashboard refreshes by terminal status, counted when the refresh ends ([Dashboards §5](dashboards.md#5-the-runtime)). A refresh refused at admission is not one — see `…refresh.refused` |
 | `datapipelines.dashboard.refresh.duration` | timer | `status` | A refresh's wall-clock time from admission to its terminal row |
-| `datapipelines.dashboard.refresh.refused` | counter | `reason` (`saturated`/`never_admissible`/`stream_limit`) | Refreshes refused before they started: `saturated` is the busy `429 dashboard.refresh.saturated` (no room now, or the start marker at its bound; no row written), `never_admissible` the 429 whose `details.reason` is `never_admissible` — retrying cannot succeed until an operator raises the named setting (#771) — and `stream_limit` the per-user stream cap |
+| `datapipelines.dashboard.refresh.refused` | counter | `reason` (`saturated`/`never_admissible`/`stream_limit`/`stream_limit_end_user`/`stream_limit_key`) | Refreshes refused before they started: `saturated` is the busy `429 dashboard.refresh.saturated` (no room now, or the start marker at its bound; no row written), `never_admissible` the 429 whose `details.reason` is `never_admissible` — retrying cannot succeed until an operator raises the named setting (#771) — and the three stream-cap reasons are a concurrent-stream cap: `stream_limit_end_user` one end user's limit, behind a bound dashboard key or a "View as" member, `stream_limit_key` a dashboard key's, `stream_limit` the per-user cap (#1136; `error.details.scope` `end_user`/`key`/`user` on the one 429 `rate_limit.exceeded`). One refusal counts once, under the limit that decided it, and no tag names the person or the key |
 | `datapipelines.dashboard.refreshes.active` | gauge | (none) | Refreshes admitted and not yet ended on THIS instance (the admission counters are JVM-local, [Configuration §3.34](configuration.md)) |
 | `datapipelines.dashboard.executions.reserved` | gauge | (none) | Dashboard executions reserved by those refreshes, against `max-concurrent-dashboard-executions-per-instance` |
 | `datapipelines.dashboard.test.workers.residual` | gauge | (none) | Workers on this instance that still hold test capacity after logical cancellation or expiry. A worker leaves the count when it returns. |
@@ -915,6 +915,7 @@ This is a construction rule, not a filter — the redacting encoder covers logs,
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-10 | v1.99 | #1136 the stream limit follows the person | **§4.1** `datapipelines.dashboard.refresh.refused` gains two values of its `reason` tag beside `stream_limit`: `stream_limit_end_user`, one end user's limit behind a bound dashboard key or a "View as" member, and `stream_limit_key`, a dashboard key's. No new counter or tag. |
 | 2026-12-09 | v1.98 | #1134 | §4.1 records the per-instance dashboard test residual worker gauge. |
 | 2026-12-09 | v1.97 | #1133 View as | **§3.4J** documents the DEBUG event `dashboard.end_users.search.cancelled` with `cause` and `elapsed_ns`. |
 | 2026-12-05 | v1.96 | #1167 #1168 #1169 the target client's answers are bounded | **§3.4D:** `pipeline.promotion.lens_unavailable` names four new `reason` words — `workspace_mismatch`, `answer_too_large`, `answer_deadline`, `client_closed`; `pipeline.promotion.push_failed` carries the reason word as `cause` where the ending has no exception, and `limit_bytes` with `answer_too_large`; NEW INFO `pipeline.promotion.answer_refused` for a fresh inventory read or a lake question whose answer is refused. |

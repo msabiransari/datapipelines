@@ -2,7 +2,7 @@
 
 **Status:** v1.1 (normative: the contract every host's relay follows, in any language)
 **Owner:** datapipelines.co core
-**Last updated:** 2026-12-09
+**Last updated:** 2026-12-10
 
 This document is for a team that shows a released Datapipelines dashboard inside its own application. It tells you
 how to build the small server-side piece that carries the dashboard's requests: the **relay**. You can build it in
@@ -838,9 +838,17 @@ read 2026-11-30), so without it the client cannot read `Retry-After` and cannot 
 
 ## 10. Sizing and limits
 
-- **One key is one budget.** Datapipelines counts streams and requests by the key, not by the person behind it.
-- **Streams:** at most 50 open streams per key on one Datapipelines instance (`datapipelines.sse.max-streams-per-user`;
-  the counters are per instance). A refused stream is 429 with `Retry-After`; the client shows when to try again.
+- **Streams are counted by the person, requests by the key.** Forward `DP-End-User-Id` (section 3.10) and one person's
+  open dashboards never refuse another person. Every request the relay sends counts against one rate, the key's.
+- **Streams:** for each person the relay names, at most 6 open streams of one key
+  (`datapipelines.sse.max-streams-per-end-user`), and for all of them together at most 500
+  (`datapipelines.sse.max-streams-per-dashboard-key`). Streams opened without the header have their own limit instead,
+  50 for the key (`datapipelines.sse.max-streams-per-user`). Each limit is per Datapipelines instance.
+- **A refused stream:** 429 `rate_limit.exceeded` **without** `Retry-After`: nobody knows when a stream will end. Its
+  `error.details.scope` says which limit: `end_user` (this person has too many dashboards loading), `key` (the
+  application has) or `user` (the streams without the header have). Pass it on as it is; the client shows its text and
+  the person tries again. A busy Datapipelines is another answer, 429 `dashboard.refresh.saturated`, **with**
+  `Retry-After`. The relay's own limit (R19) is a third, 503, and is yours to size.
 - **Requests:** 100 per second and 1,000 per minute per key (`datapipelines.rate-limit.requests-per-second`,
   `datapipelines.rate-limit.requests-per-minute`), shared by all instances. Above it: 429 `rate_limit.exceeded`.
 - **A refresh's limit:** the dashboard's `timeouts.refresh_seconds`, 600 s when the dashboard states none, 900 s at
@@ -850,9 +858,10 @@ read 2026-11-30), so without it the client cannot read `Retry-After` and cannot 
 - **Connections per origin:** over HTTP/1.1 a browser holds at most six connections to one origin, and each running
   refresh holds one (H5). Serve the relay over HTTP/2.
 - **Many people at once:** each person who has the dashboard open while it refreshes holds one stream. Ask the
-  Datapipelines operator to size `datapipelines.sse.max-streams-per-user` for your peak, and size your own relay's
-  stream limit (R19) the same way. Use one key per application and environment (R6), so one application's peak does
-  not use another's budget.
+  Datapipelines operator to size the key's limit for your peak — `datapipelines.sse.max-streams-per-dashboard-key` when
+  the relay sends `DP-End-User-Id`, `datapipelines.sse.max-streams-per-user` when it does not — and size your own
+  relay's stream limit (R19) the same way. Use one key per application and environment (R6), so one application's peak
+  does not use another's limit.
 
 ## 11. When it goes wrong
 
@@ -867,7 +876,7 @@ can give, with what to do. Then this table, for what a code cannot show.
 | The person is asked to sign in again and again (401 loops) | The cookie is not sent: another origin without `credentials: "include"`, or `SameSite` | R3, R25 | The request's cookies in the browser's network panel |
 | The relay's own 404 on a valid dashboard | The path under `B` is wrong, the id is the name, or your rule refuses this person | R1, R2, R4 | The relay's log line; the id from section 2 |
 | Datapipelines' 404 `dashboard.not_found` on a valid route | The key's folders do not cover this dashboard, or it has no release | R1 | Ask the person to check the key's folders and the release |
-| 429 under load | The key's stream or rate budget is used up | R19, section 10 | `Retry-After`; the number of open streams |
+| 429 under load | A stream limit is full, the key's request rate is spent, or Datapipelines is busy | Section 10 | The code; `error.details.scope` names a full stream limit; `Retry-After` is there for the other two |
 | A refresh keeps running after the tab closed | The relay does not close the upstream when the browser leaves | R16 | Tool: `R16` |
 | The relay's memory grows | No back-pressure: the relay reads faster than the browser takes | R18 | Tool: `R18`; ten slow readers at once |
 | The relay stops answering while streams are open | Each stream holds a worker | R19 | Your server's worker model (section 7) |
@@ -1094,5 +1103,6 @@ given. In those two it is R7's only row, so R7 reads `MANUAL R7`; their exit cod
 | Date | Version | Change |
 |---|---|---|
 | 2026-11-30 | v1.0 | First version: the relay rules R1 to R25, the client's files S1 to S6, the hops H1 to H7, the timers, the reference algorithm, the ten steps, the stack and hop tables, sizing, the troubleshooting table, the security checklist, the examples and the tool. |
+| 2026-12-10 | v1.1 clarification | Section 10: with `DP-End-User-Id` forwarded, streams are counted by the person and then by the key, in place of the limit for streams without the header; which setting to size; a refused stream's 429 carries no `Retry-After`, a busy Datapipelines' does. |
 | 2026-12-09 | v1.1 clarification | Section 3.10 distinguishes the Datapipelines View-as session sender from the bound dashboard key used by the relay. |
 | 2026-12-04 | v1.1 | The end user's id: R7 and section 3.6 add `DP-End-User-Id`, built from the relay's own sign-in; the reference algorithm sets it; section 3.10 "The end user's id" (where it comes from, who may send it and who is refused first, what the relay's own tests assert, form, missing, what is recorded (each execution's parameters and its own `execution_started` event's parameter list, nothing else), adoption over the pipeline, parameter-set, dashboard and template versions, and rollback); the checking tool sends no end user's id and prints `MANUAL R7.end-user` in every report, the connect-limit probe and the early stop at a 401 with no sign-in included (R7's row, section 13); section 14 no longer says per-person values are unavailable. |

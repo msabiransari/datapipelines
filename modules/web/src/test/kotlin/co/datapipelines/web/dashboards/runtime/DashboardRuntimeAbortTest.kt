@@ -108,6 +108,7 @@ class DashboardRuntimeAbortTest {
         every { principal.userId } returns userId
         // A session principal (no key): the L5 ownership split asks the key id first.
         every { principal.keyId } returns null
+        every { principal.isDashboardKey } returns false
         every { principal.requireWorkspace() } returns WorkspaceContext(workspaceId, "acme", role)
         every { principal.holds(Permission.EXECUTION_CANCEL_ALL) } returns false
         return principal
@@ -141,6 +142,10 @@ class DashboardRuntimeAbortTest {
         every { refreshes.find(workspaceId, refreshId) } returns null
         every { streams.atStreamLimit(userId) } returns false
         every { streams.maxStreamsPerUser } returns MARKER_BOUND
+        every { streams.reserve(any(), any(), any()) } answers {
+            ReservationResult.Reserved(RefreshStreamReservation(refreshId, userId, null, false, null))
+        }
+        every { streams.release(any()) } returns Unit
         every { resolver.resolve(workspaceId, any(), dashboardId) } returns resolvedDashboard
         every { startMarkers.register(any(), ttlSeconds = any(), perPrincipalLimit = MARKER_BOUND) } returns
             StartMarkerRegistration.REGISTERED
@@ -341,7 +346,7 @@ class DashboardRuntimeAbortTest {
         coEvery { admission.admit(workspaceId, 0) } returns AdmissionResult.Admitted(granted)
         every { refreshes.insertRunning(any()) } returns true
         every { refreshes.finish(refreshId, RefreshStatus.FAILED, "{}") } returns true
-        every { streams.open(refreshId, any(), any()) } returns mockk()
+        every { streams.open(refreshId, any(), any(), any()) } returns mockk()
         every { streams.close(refreshId) } returns Unit
         val failure = IllegalStateException("fixture audit sink unavailable")
         every { audit.log(DashboardAuditEvents.VIEW_AS, userId, details = any()) } throws failure

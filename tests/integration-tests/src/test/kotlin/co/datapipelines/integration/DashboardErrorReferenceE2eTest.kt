@@ -1613,7 +1613,7 @@ class DashboardErrorReferenceE2eTest {
                 "Per-user limit of $STREAM_CAP concurrent execution streams reached.",
                 "You're sending requests faster than we allow. Wait a moment and try again.",
                 vars = mapOf("max" to "$STREAM_CAP"),
-                details = mapOf("limit" to STREAM_CAP, "window" to "concurrent_streams"),
+                details = mapOf("limit" to STREAM_CAP, "window" to "concurrent_streams", "scope" to "user"),
             )
             // the workspace's two refresh places are held: another person's refresh waits max-wait-seconds, then is busy
             refuse(

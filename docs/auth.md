@@ -1,6 +1,6 @@
 # Auth & Security Specification
 
-**Status:** v3.99 (revised — see Change Log)
+**Status:** v3.100 (revised — see Change Log)
 **Owner:** datapipelines.co core
 **Depends on:** [Type System](type-system.md)
 **Last updated:** 2026-12-10
@@ -1063,7 +1063,7 @@ A binding names a **folder of the dashboard name space**, not a pattern: `financ
 
 The runtime's reads for a `dashboard_viewer` principal go through the key's lens — the admitted names are what the R-EP2 walk admits, computed per request from the key's workspace bindings. The refresh records of a key principal carry `principal_key_id` (V43's column; `principal_user_id` stays NULL — the CHECK wants exactly one), and the executions it delegates carry `executed_by` = the key's identity with `executed_by_key_kind = 'dashboard'` (D50).
 
-One key = one budget, deliberately: the SSE stream cap (`datapipelines.sse.max-streams-per-user`) and the §11A rate limit are keyed on the principal's identity, so every end user behind one key shares that key's budget. Size `max-streams-per-user` for the host application's concurrency ([Configuration §3.6](configuration.md)); the reference proxy's README says the same.
+A key's refresh streams are counted by the person each is for (#1136): a request carrying an admitted `DP-End-User-Id` ([REST API §23.3](rest-api.md#233-the-runtime-and-the-refresh-routes)) is judged by that person's limit on that key (`datapipelines.sse.max-streams-per-end-user`), then by the key's (`datapipelines.sse.max-streams-per-dashboard-key`), in place of `datapipelines.sse.max-streams-per-user`, which keeps judging the streams the key opens for nobody in particular. Two keys one person issued are two identities and share neither. A member's "View as" refresh is judged by the person's limit and then by the member's own `max-streams-per-user`. The §11A rate limit stays keyed on the principal's identity, so everybody behind one key shares the key's request rate. Size the key's limit for the host application's concurrency ([Configuration §3.6](configuration.md#36-sse)).
 
 #### Hierarchical bindings (ruling R-EP2)
 
@@ -2005,6 +2005,7 @@ All auth tables accessed via `JdbcTemplate` + `RowMapper`. No JPA. See [Metadata
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-10 | v3.100 | #1136 | **Dashboard delegated runtime reads:** a key's refresh streams are counted by the end user each names and then by the key, in place of the per-user cap; a "View as" member's by the person and then by the member. The request rate stays the key's. §7.6 unchanged: no action, no permission. |
 | 2026-12-10 | v3.99 | #1134 | §7.6 names both dashboard test tools on the existing View as permission. §8.6.1 updates the `mcpTransport` servlet row to `DashboardMcpServlet` (wrapping `HttpServletStatelessServerTransport` for async dashboard tool lifecycle). §10.1 records named MCP test starts. |
 | 2026-12-09 | v3.98 | #1133 | **§7.6 and §10.1:** Author and administrator access to View as, lookup and refresh-start audit events. |
 | 2026-12-06 | v3.97 | 1135 (#1135, a picker that reads the end user) | **Dashboard delegated runtime reads:** a `dashboard` key's parameters answer projects each inline error (code, fixed sentence, allowlisted reason); a set whose pickers read the end user is refused `409` on `parameter_set.evaluate`'s three surfaces after their authorization. **§7.6: no row added or removed, no cell changed** (no new action, no permission). |

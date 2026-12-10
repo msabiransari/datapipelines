@@ -44,6 +44,7 @@ import co.datapipelines.web.api.ApiErrors
 import co.datapipelines.web.api.ApiException
 import co.datapipelines.web.api.PagedData
 import co.datapipelines.web.api.Pagination
+import co.datapipelines.web.api.StreamLimitScope
 import co.datapipelines.web.visualizations.ArtifactFamily
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.node.JsonNodeFactory
@@ -64,9 +65,9 @@ import java.util.UUID
  *
  * ## Order of a refresh, and why (spec §18 premise 3)
  * 1. shape and stream cap; 2. resolve the served dashboard through the caller's lens (a hidden one is the family's 404)
- * and check `configuration_id`; 3. evaluate the selections (an invalid selection is a 400 before anything is held);
+ * and check `configuration_id`, then hold the stream's place in the caller's budgets (#1136); 3. evaluate the selections;
  * 4. plan; 5. **admission** — the slots come first; 6. only then the `RUNNING` row; 7. the stream and the engine. A
- * refresh refused at 5 writes nothing, and a failure between 5 and 7 gives every place back.
+ * refresh refused at 5 writes nothing, and a failure after 2 gives every place back.
  *
  * ## The end user's id (#1124)
  * The parameters and refresh routes pass every occurrence of `DP-End-User-Id` the request carried; right after the
@@ -197,7 +198,12 @@ class DashboardRuntime internal constructor(
         endUserHeader: List<String> = emptyList(),
     ): SseEmitter {
         requireSessionForVersion(principal, version)
-        if (streams.atStreamLimit(principal.userId)) {
+        // #1136: a caller who may name an end user and sent a well-formed header is judged at the reserve below, where
+        // the person's budget comes first — this early cap would refuse a whole key on one person's saturation, and a
+        // "View as" member under the wrong scope. A headerless, malformed or unauthorized header keeps this check, so
+        // the 429-before-header-error precedence holds.
+        val identified = EndUserHeader.parse(endUserHeader) is EndUserHeader.Parsed.Present && EndUserHeader.mayNameEndUser(principal)
+        if (!identified && streams.atStreamLimit(principal.userId)) {
             metrics.refused(DashboardMetrics.REASON_STREAM_LIMIT)
             throw ApiErrors.streamLimitExceeded(streams.maxStreamsPerUser)
         }
@@ -209,13 +215,25 @@ class DashboardRuntime internal constructor(
         val admittedEndUser = EndUserHeader.admit(principal, endUserHeader, needsEndUser)
         val decided = admittedEndUser.takeIf { needsEndUser }
         // #1135 r3 F5: with the header's decision, before any refresh work — and on a dashboard that pins no set too.
+        // These checks cost nothing, so they keep their answers at a full budget: the slot is held after them.
         SelectionKeys.refuseReserved(request.selections)
         val endUser = endUserArgument(resolved, decided)
         requireCurrent(resolved, request.configurationId)
-        registerStartMarker(principal, workspaceId, resolved, request)
+        val held = reserve(principal, admittedEndUser, request.refreshId)
         var opened = false
         var admitted: Admission? = null
+        var markerRegistered = false
         try {
+            // #1136: an identified dashboard key's refreshes ride budgets ABOVE the legacy per-user cap, so the
+            // start-marker bound must admit them; a saturated marker registry is still a distinct refusal.
+            val markerLimit =
+                if (principal.isDashboardKey && admittedEndUser != null) {
+                    maxOf(streams.maxStreamsPerUser, streams.maxStreamsPerDashboardKey)
+                } else {
+                    streams.maxStreamsPerUser
+                }
+            registerStartMarker(principal, workspaceId, resolved, request, markerLimit)
+            markerRegistered = true
             val values = evaluatedValues(principal, resolved, request, preflight, decided)
             val plan = planner.plan(resolved.served.body, request.scope, request.targets, values, endUser)
             val granted = admit(workspaceId, resolved, plan)
@@ -226,14 +244,43 @@ class DashboardRuntime internal constructor(
             return open(principal, job, granted, admittedEndUser).also { opened = true }
         } finally {
             // The window is closed: from here the row (or the refusal) is the only authority an abort consults, so
-            // the in-flight start's marker is removed on EVERY exit (#356). A refresh that fails after an abort was
-            // already recorded leaves its TTL'd flag behind — inert, the id is single-use.
-            // Admission first: the place is the scarce thing, the marker is TTL'd — a fault in the store's clear
-            // that is not a DataAccessException must not skip the close (356 merge follow-up).
+            // the in-flight start's marker is removed on every exit AFTER its registration (#356) — a refusal before
+            // the marker exists never touches it. A refresh that fails after an abort was already recorded leaves
+            // its TTL'd flag behind — inert, the id is single-use.
+            // The held slot (#1136) first, in memory and unable to fail: a leaked one would sit in the budgets for
+            // ever. Then the admission: the place is the scarce thing, the marker is TTL'd — a fault in the store's
+            // clear that is not a DataAccessException must not skip the close (356 merge follow-up).
+            if (!opened) streams.release(held) // the held slot comes back on every exit that did not open (#1136)
             if (!opened) admitted?.close() // nothing was started: every place taken comes back
-            startMarkers.clear(workspaceId, principal.userId, request.refreshId)
+            if (markerRegistered) startMarkers.clear(workspaceId, principal.userId, request.refreshId)
         }
     }
+
+    /**
+     * Holds this start's stream slot (#1136) before any costly work, counted with the ADMITTED id: a caller that names
+     * an end user rides the person's budget even on a plain board. A refresh id that already holds a slot is a replay
+     * of a start still in flight (the row check cannot see it yet) — the reused-id 400, and the first start's slot and
+     * marker are not this caller's to touch.
+     */
+    private fun reserve(
+        principal: AuthenticatedPrincipal,
+        endUserId: EndUserId?,
+        refreshId: UUID,
+    ): RefreshStreamReservation =
+        when (val result = streams.reserve(principal, endUserId, refreshId)) {
+            is ReservationResult.Reserved -> {
+                result.reservation
+            }
+
+            is ReservationResult.AtLimit -> {
+                metrics.refused(result.scope.metricReason())
+                throw ApiErrors.streamLimitExceeded(result.scope, result.limit)
+            }
+
+            ReservationResult.AlreadyInFlight -> {
+                throw RuntimeRequests.bad("refresh_id", RuntimeRequests.REUSED)
+            }
+        }
 
     /** Runs the resolved dashboard test without opening a dashboard stream. */
     internal suspend fun testRefresh(test: DashboardTestRefresh): Any = testExecution.run(test)
@@ -254,6 +301,7 @@ class DashboardRuntime internal constructor(
         workspaceId: UUID,
         resolved: ResolvedDashboard,
         request: RefreshRequest,
+        perPrincipalLimit: Int,
     ) {
         val registration =
             startMarkers.register(
@@ -265,7 +313,7 @@ class DashboardRuntime internal constructor(
                     dashboardId = resolved.served.record.id,
                 ),
                 ttlSeconds = (config.maxRefreshSeconds + FLAG_GRACE_SECONDS).toLong(),
-                perPrincipalLimit = streams.maxStreamsPerUser,
+                perPrincipalLimit = perPrincipalLimit,
             )
         when (registration) {
             StartMarkerRegistration.REGISTERED -> Unit
@@ -484,7 +532,9 @@ class DashboardRuntime internal constructor(
     ): SseEmitter {
         val stream =
             try {
-                streams.open(job.refreshId, principal, streamAuthority).also {
+                // The opened stream carries the ADMITTED end user's id (#1136): the reservation this start held is
+                // absorbed here, one refresh, one counted entry — the same identity reserve counted, byte for byte.
+                streams.open(job.refreshId, principal, streamAuthority, endUserId).also {
                     abortSignal.register(job.refreshId)
                     auditViewAs(principal, job, endUserId)
                 }
@@ -738,3 +788,11 @@ class DashboardRuntime internal constructor(
         const val REASON_NEVER_ADMISSIBLE = "never_admissible"
     }
 }
+
+/** The refusal metric's reason per budget scope (#1136 D4), beside the legacy `stream_limit`. No id in any tag. */
+private fun StreamLimitScope.metricReason(): String =
+    when (this) {
+        StreamLimitScope.USER -> DashboardMetrics.REASON_STREAM_LIMIT
+        StreamLimitScope.END_USER -> DashboardMetrics.REASON_STREAM_LIMIT_END_USER
+        StreamLimitScope.KEY -> DashboardMetrics.REASON_STREAM_LIMIT_KEY
+    }

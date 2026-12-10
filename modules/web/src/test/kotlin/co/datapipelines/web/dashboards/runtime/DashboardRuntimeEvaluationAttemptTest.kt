@@ -81,6 +81,7 @@ class DashboardRuntimeEvaluationAttemptTest {
         val principal = mockk<AuthenticatedPrincipal>()
         every { principal.userId } returns userId
         every { principal.keyId } returns keyId
+        every { principal.isDashboardKey } returns false
         every { principal.requireWorkspace() } returns WorkspaceContext(workspaceId, "acme", WorkspaceRole.VIEWER)
         return principal
     }
@@ -126,6 +127,10 @@ class DashboardRuntimeEvaluationAttemptTest {
         every { refreshes.find(workspaceId, refreshId) } returns null
         every { streams.atStreamLimit(userId) } returns false
         every { streams.maxStreamsPerUser } returns MARKER_BOUND
+        every { streams.reserve(any(), any(), any()) } answers {
+            ReservationResult.Reserved(RefreshStreamReservation(refreshId, userId, null, false, null))
+        }
+        every { streams.release(any()) } returns Unit
         every { startMarkers.register(any(), ttlSeconds = any(), perPrincipalLimit = MARKER_BOUND) } returns
             StartMarkerRegistration.REGISTERED
         val request =
