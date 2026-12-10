@@ -23,7 +23,7 @@ import java.util.UUID
 
 /**
  * #1234 — a dashboard's end-user lookup travels with it: what the export carries, and the order in which a native import
- * judges, tries and lands. The template side is [FakeLookupBundle]; `LookupBundleTest` (web) proves the real one.
+ * judges, tries and lands. The template side is [FakeLookupBundle]; `LookupBundleIntegrationTest` (web) proves the real one.
  */
 class ArtifactTransferLookupTest {
     private val prepared = mutableListOf<EndUserLookup>()

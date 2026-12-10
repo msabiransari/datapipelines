@@ -191,6 +191,14 @@ returns `requires_end_user_id: false`. For View as with custom rendering, use
 `adapterFactory({container, parametersContainer})` to create fresh chart and filter roots for each identity.
 The factory receives the containers. View as is available to the privileged session client.
 
+The lookup travels with the released dashboard. A person's export carries the lookup's template and every library it
+imports at their exact released versions, and the NAME of its datasource. No credential, address or row travels. The
+other server must already have a datasource of that name, granted to the importing workspace, with the tables the
+lookup's SQL reads, and the pipelines and parameter set the dashboard pins. Its import runs the lookup once and saves
+the templates, the visualizations and the dashboard together, or nothing. A promotion sends the libraries, then the
+lookup's template, then the dashboard, and refuses before the first step when the target lacks the datasource. Neither
+brings test evidence or a chosen person: tell the person who moves the dashboard which datasource to register there.
+
 ## 10. A dashboard per person
 
 1. **Agree on the identity.** Use `datasources_list` and `datasources_get_columns` on the datasource to find the

@@ -685,22 +685,40 @@ without a lookup has none of them: `templates`, the lookup's template and every 
 released version it pins; `manifest.template_pins`, the same list as `{id, version}`; and `manifest.datasource`, the
 NAME of the lookup's datasource. The datasource is local to each server: its address, its credentials and its rows
 never travel. The server that imports the dashboard needs, in the importing workspace, the pinned pipelines and set,
-and a datasource of that name, granted to it, whose tables the lookup's SQL can read. The three members of one export,
-each template payload's other fields left out (`body`, `body_hash`, `is_library`, `imports` and the rest, as §12's
-template payloads carry them):
+and a datasource of that name, granted to it, whose tables the lookup's SQL can read. One real export, its
+`visualizations` and the libraries' other members shortened:
 
 ```json
 {
-  "dashboard": { "id": "8d0f…", "name": "acme/boards/people", "version": 1,
-                 "end_user_lookup": { "template": { "id": "acme/lookup/people.sql", "version": 1 }, "datasource": "accounts" } },
+  "dashboard": { "id": "a27be0d8-79a8-495a-8d9f-b6a84d622c64", "name": "dltx/boards/people", "version": 1,
+                 "end_user_lookup": { "template": { "id": "dltx/lookup/people.sql", "version": 1 }, "datasource": "dltx-customers" } },
   "visualizations": [],
-  "templates": [ { "id": "acme/lookup/people.sql", "version": 1 }, { "id": "acme/lookup/search.sql", "version": 1 } ],
+  "templates": [
+    { "schema_version": 1, "id": "dltx/lookup/people.sql", "engine": "freemarker", "type": "sql", "dialect": "POSTGRES",
+      "display_name": "people.sql", "description": "", "is_library": false, "version": 1,
+      "body": "SELECT CAST(account_id AS TEXT) AS value, display_name AS display_value FROM accounts WHERE <@by_name.match/> OR <@by_id.match/> ORDER BY display_name, account_id",
+      "body_hash": "9c131a5ee14788cd863768e80f622d3f5d24046457e9b5efb9e4b23dcb1fce17",
+      "imports": [ { "id": "dltx/lookup/by_name.sql", "version": 1, "alias": "by_name" },
+                   { "id": "dltx/lookup/by_id.sql", "version": 1, "alias": "by_id" } ] },
+    { "id": "dltx/lookup/by_name.sql", "version": 1 },
+    { "id": "dltx/lookup/by_id.sql", "version": 1 },
+    { "id": "dltx/lookup/search.sql", "version": 1 }
+  ],
   "manifest": {
-    "template_pins": [ { "id": "acme/lookup/people.sql", "version": 1 }, { "id": "acme/lookup/search.sql", "version": 1 } ],
-    "datasource": "accounts"
+    "dashboard_id": "a27be0d8-79a8-495a-8d9f-b6a84d622c64", "dashboard_version": 1,
+    "dashboard_body_hash": "aaf903cf33ae7d100c7bea0ee0b3ca943ab16f9d29003d64d914120a4544c178",
+    "exported_at": "2026-12-10T14:00:30.394189412Z", "evidence": null,
+    "visualization_pins": [ { "name": "dltx/charts/first", "version": 1 }, { "name": "dltx/charts/second", "version": 1 } ],
+    "pipeline_pins": [ { "name": "dltx/pipelines/reads", "version": 1 } ],
+    "parameter_set_pin": null,
+    "template_pins": [ { "id": "dltx/lookup/people.sql", "version": 1 }, { "id": "dltx/lookup/by_name.sql", "version": 1 },
+                       { "id": "dltx/lookup/by_id.sql", "version": 1 }, { "id": "dltx/lookup/search.sql", "version": 1 } ],
+    "datasource": "dltx-customers"
   }
 }
 ```
+
+Both libraries import `search.sql`, which is one entry: a template is listed once however many import it.
 
 **What its import reads.** Two places may hold a template: the envelope's own `templates` and each visualization's.
 Either may supply what the other's document needs, and a template already released in the workspace needs no copy. The
