@@ -140,6 +140,7 @@ function newRecord(req, id) {
   const rec = {
     seq: ++recSeq, id, ts: Date.now(), mono: nowMono, acceptMono, acceptHr, connMono, reqHr: nowHr,
     headersMono: null, lastWriteMono: null, closedMono: null, closedHr: null,
+    trickleTokens: null, trickleWriteHrs: null,
     tsEnd: null, method: req.method, path: req.url,
     headers: { ...req.headers }, bodyLen: 0, bodySha: null, answerStatus: null,
     answerHeaders: null, answerBody: null, sentBytes: 0, sentSha: null, drainWaits: 0,
@@ -524,54 +525,94 @@ async function serveBig(res, rec) {
   rec.upstreamEnded = true;
 }
 
-function trackTrickleSocketOpen(req, res, rec) {
-  const sock = req.socket;
-  const isClosed = () =>
-    rec.closedHr !== undefined ||
-    res.destroyed ||
-    res.writableEnded ||
-    !sock ||
-    sock.destroyed ||
-    sock.readableEnded ||
-    Boolean(sock._parent && (sock._parent.destroyed || sock._parent.readableEnded));
-  let stopped = false;
-  res.once("close", () => { stopped = true; });
-  const step = () => {
-    if (stopped || isClosed()) return;
-    const candidateHr = hrMs();
-    setImmediate(() => {
-      if (stopped || isClosed()) return;
-      rec.lastOpenHr = candidateHr;
-      setTimeout(step, 1);
-    });
-  };
-  step();
-}
+const TRICKLE_PAD = "x".repeat(999);
 
 function serveTrickle(req, res, rec) {
-  // R10's non-stream answer: headers and a first byte at once, then a slow drip that outlives
-  // the relay's total-answer deadline. The relay must cut the browser's read, not wait it out.
+  // R10's non-stream answer: headers and a first 1 KiB chunk at once, then CSPRNG-authenticated
+  // 1 KiB drips (>= 1024 bytes so small-chunk frame-delay plants do not hold them) whose per-chunk
+  // monotonic write timestamps stay private to stand-in's control channel until the exchange ends.
+  // Because no chunk k can be predicted or traverse the relay after the relay cuts, the last
+  // complete authenticated chunk received by the checker establishes an unforgeable, hop-invariant
+  // causal lower bound on the relay's actual cutoff time.
+  if (req.socket && typeof req.socket.setNoDelay === "function") req.socket.setNoDelay(true);
+  if (req.socket && req.socket._parent && typeof req.socket._parent.setNoDelay === "function") {
+    req.socket._parent.setNoDelay(true);
+  }
   rec.answerStatus = 200;
   rec.answerHeaders = { "content-type": "text/plain" };
+  rec.trickleTokens = [];
+  rec.trickleWriteHrs = [];
   const sent = crypto.createHash("sha256");
-  const write = (s) => {
-    if (res.destroyed) return;
-    sent.update(s);
-    rec.sentBytes += Buffer.byteLength(s);
+  const startHr = rec.acceptHr ?? rec.reqHr;
+  const totalMs = P.trickleMs * P.trickleCount + 50;
+  const fineStartMs = PROFILE === "fast" ? 265 : 59850;
+  const fineEndMs = PROFILE === "fast" ? 325 : 60050;
+  const fineStepMs = PROFILE === "fast" ? 0.5 : 2;
+  const coarseStepMs = PROFILE === "fast" ? 10 : 250;
+  let stopped = false;
+  let timer = null;
+  const stop = () => {
+    stopped = true;
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+  };
+  const emitChunk = () => {
+    if (stopped || res.destroyed || res.writableEnded) return false;
+    const idx = rec.trickleTokens.length;
+    const tok = crypto.randomBytes(8).toString("hex");
+    const line = `${tok}:${String(idx).padStart(6, "0")}:${TRICKLE_PAD}\n`;
+    const wHr = hrMs();
+    rec.trickleTokens.push(tok);
+    rec.trickleWriteHrs.push(wHr);
+    sent.update(line);
+    rec.sentBytes += 1024;
     rec.lastWriteMono = performance.now();
-    res.write(s);
+    res.write(line);
+    return wHr;
   };
   res.writeHead(200, rec.answerHeaders);
   rec.headersMono = performance.now();
-  trackTrickleSocketOpen(req, res, rec);
-  write("0123456789");
-  let i = 1;
-  const timer = setInterval(() => {
-    if (res.destroyed) { clearInterval(timer); return; }
-    write(`0123456789` + i);
-    if (++i > P.trickleCount) { clearInterval(timer); res.end(); rec.upstreamEnded = true; rec.sentSha = sent.digest("hex"); }
-  }, P.trickleMs);
-  res.on("close", () => { clearInterval(timer); if (!rec.sentSha) rec.sentSha = sent.digest("hex"); });
+  let lastDripHr = emitChunk();
+  const scheduleNext = () => {
+    if (stopped || res.destroyed || res.writableEnded || lastDripHr === false) return;
+    const elapsed = hrMs() - startHr;
+    if (elapsed >= totalMs) {
+      stop();
+      res.end();
+      rec.upstreamEnded = true;
+      rec.sentSha = sent.digest("hex");
+      return;
+    }
+    if (elapsed >= fineStartMs && elapsed <= fineEndMs) {
+      setImmediate(() => {
+        if (stopped || res.destroyed || res.writableEnded) return;
+        if (hrMs() - lastDripHr >= fineStepMs) {
+          const w = emitChunk();
+          if (w === false) return;
+          lastDripHr = w;
+        }
+        scheduleNext();
+      });
+    } else {
+      const waitMs = elapsed < fineStartMs
+        ? Math.max(1, Math.min(coarseStepMs, Math.ceil(fineStartMs - elapsed)))
+        : coarseStepMs;
+      timer = setTimeout(() => {
+        timer = null;
+        const w = emitChunk();
+        if (w === false) return;
+        lastDripHr = w;
+        scheduleNext();
+      }, waitMs);
+    }
+  };
+  scheduleNext();
+  res.on("close", () => {
+    stop();
+    if (!rec.sentSha) rec.sentSha = sent.digest("hex");
+  });
 }
 
 // ---------------------------------------------------------------------------- the client's files (S)
@@ -768,7 +809,8 @@ function cloneRec(r) {
     seq: r.seq, id: r.id, ts: r.ts, mono: r.mono, acceptMono: r.acceptMono, acceptHr: r.acceptHr,
     connMono: r.connMono, reqHr: r.reqHr,
     headersMono: r.headersMono, untrusted: r.untrusted === true,
-    lastWriteMono: r.lastWriteMono, lastOpenHr: r.lastOpenHr, closedMono: r.closedMono, closedHr: r.closedHr,
+    lastWriteMono: r.lastWriteMono, trickleTokens: r.trickleTokens, trickleWriteHrs: r.trickleWriteHrs,
+    closedMono: r.closedMono, closedHr: r.closedHr,
     tsEnd: r.tsEnd, method: r.method, path: r.path,
     headers: r.headers, bodyLen: r.bodyLen, bodySha: r.bodySha,
     bodyHead: r.bodyHead ? r.bodyHead.toString("base64") : null,

@@ -295,29 +295,6 @@ function apiRequest(route, id, opts) {
     const t0 = Date.now();
     const hrNow = () => Number(process.hrtime.bigint()) / 1e6;
     let sentMono = null;
-    let lastOpenHr = null;
-    let stopOpenWatch = false;
-    let settled = false;
-    const startOpenWatch = (sock) => {
-      if (route !== "parameters") return;
-      const isClosed = () =>
-        settled ||
-        stopOpenWatch ||
-        !sock ||
-        sock.destroyed ||
-        sock.readableEnded ||
-        Boolean(sock._parent && (sock._parent.destroyed || sock._parent.readableEnded));
-      const step = () => {
-        if (isClosed()) return;
-        const candidateHr = hrNow();
-        setImmediate(() => {
-          if (isClosed()) return;
-          lastOpenHr = candidateHr;
-          setTimeout(step, 1);
-        });
-      };
-      step();
-    };
     const req = httpModule.request(
       { hostname: relayUrl.hostname, port: relayPort, path: pathname, method, headers },
       (res) => {
@@ -335,11 +312,9 @@ function apiRequest(route, id, opts) {
         const settle = (ended, errCode) => {
           if (done) return;
           done = true;
-          settled = true;
-          stopOpenWatch = true;
           resolve({
             status: res.statusCode, headers: res.headers, chunks, marks, bytes, sha: hash.digest("hex"),
-            ended, errCode: errCode || null, t0, sentMono, lastOpenHr,
+            ended, errCode: errCode || null, t0, sentMono,
             endedMono: performance.now(), endedHr: hrNow(),
             tHeaders, tFirst, tEnd: Date.now(),
             body: () => Buffer.concat(chunks),
@@ -354,21 +329,14 @@ function apiRequest(route, id, opts) {
         if (o.timeoutMs) req.setTimeout(o.timeoutMs, () => { settle("timeout", "timeout"); req.destroy(); });
       },
     );
-    req.on("socket", (sock) => {
-      if (sock.connecting) sock.once("connect", () => startOpenWatch(sock));
-      else if (sock.secureConnecting) sock.once("secureConnect", () => startOpenWatch(sock));
-      else startOpenWatch(sock);
-    });
     const markSent = () => {
       sentMono = performance.now();
     };
     req.on("error", (e) => {
       // A request that never got a response must fail the rule, not crash the check: resolve
       // the full answer shape with failure semantics (status 0, no headers, empty body).
-      settled = true;
-      stopOpenWatch = true;
       resolve({
-        networkError: e.code || e.message, t0, sentMono, lastOpenHr,
+        networkError: e.code || e.message, t0, sentMono,
         endedMono: performance.now(), endedHr: hrNow(),
         ended: "error", status: 0, headers: {},
         chunks: [], marks: [], bytes: 0, sha: null, errCode: e.code || e.message, tEnd: Date.now(),
@@ -1259,19 +1227,43 @@ async function main() {
     const startMono = rec ? (rec.acceptMono ?? rec.mono) : null;
     const standInCut = rec && startMono != null && rec.closedMono != null ? rec.closedMono - startMono : null;
     const clientCut = a.sentMono != null && a.endedMono != null ? a.endedMono - a.sentMono : null;
-    // Tighten the lower bound against paused close callbacks in EITHER or BOTH observer processes:
-    // stand-in.mjs is spawned locally by this process (same OS CLOCK_MONOTONIC), the relay cuts
-    // both sockets together, and both sides sample `lastOpenHr` right before a libuv `uv__io_poll`
-    // (`setImmediate`) that confirmed the socket had not yet received FIN/RST. Therefore the true
-    // cut timestamp cannot be earlier than `max(rec.lastOpenHr, a.lastOpenHr)` (even if both
-    // stand-in and checker are SIGSTOPped across an early cut) and cannot be later than
-    // `min(rec.closedHr, a.endedHr)`, while `upperCut = max(standInCut, clientCut)`.
+    // Certify the lower bound causally via CSPRNG-authenticated 1 KiB drip lines that actually
+    // traversed `stand-in -> relay -> checker`: each line k carries a 64-bit random token whose
+    // list (`rec.trickleTokens`) and pre-write monotonic timestamp (`rec.trickleWriteHrs[k]`) stay
+    // on stand-in's control channel until after the exchange ends. Because no chunk written after
+    // the relay cuts can pass through the destroyed relay — even under single/dual observer pauses
+    // or delayed FIN delivery across upstream/downstream proxy hops — the last authenticated line
+    // received by the checker establishes an unforgeable causal lower bound on the relay's cut.
     const startHr = rec ? (rec.acceptHr ?? rec.reqHr) : null;
-    const openSamples = [rec && rec.lastOpenHr, a.lastOpenHr].filter((v) => typeof v === "number");
-    const provenOpenCut =
-      startHr != null
-        ? (openSamples.length > 0 ? Math.max(0, Math.max(...openSamples) - startHr) : 0)
-        : null;
+    const rawBody =
+      typeof a.text === "function"
+        ? a.text()
+        : typeof a.text === "string"
+          ? a.text
+          : Array.isArray(a.chunks)
+            ? Buffer.concat(a.chunks.map((c) => (Buffer.isBuffer(c) ? c : Buffer.from((c && c.data) || [])))).toString("utf8")
+            : "";
+    let provenOpenCut = null;
+    if (
+      startHr != null &&
+      rec &&
+      Array.isArray(rec.trickleTokens) &&
+      Array.isArray(rec.trickleWriteHrs) &&
+      rec.trickleTokens.length === rec.trickleWriteHrs.length
+    ) {
+      const nlIdx = rawBody.lastIndexOf("\n");
+      const completeLines = nlIdx >= 0 ? rawBody.slice(0, nlIdx).split("\n") : [];
+      const padExpected = "x".repeat(999);
+      let valid = completeLines.length > 0 && completeLines.length <= rec.trickleTokens.length;
+      for (let j = 0; valid && j < completeLines.length; j++) {
+        const expected = `${rec.trickleTokens[j]}:${String(j).padStart(6, "0")}:${padExpected}`;
+        if (completeLines[j] !== expected || typeof rec.trickleWriteHrs[j] !== "number") {
+          valid = false;
+        }
+      }
+      const lastWriteHr = valid ? rec.trickleWriteHrs[completeLines.length - 1] : null;
+      provenOpenCut = lastWriteHr !== null ? Math.max(0, lastWriteHr - startHr) : 0;
+    }
     let lowerCut = standInCut;
     if (lowerCut !== null && startHr != null && rec.closedHr != null && a.endedHr != null) {
       lowerCut = Math.min(lowerCut, Math.min(rec.closedHr, a.endedHr) - startHr);
