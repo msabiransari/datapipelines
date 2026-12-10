@@ -35,7 +35,8 @@ import java.util.concurrent.TimeUnit
  * into a workspace of its own that holds the pipelines, the datasource's grant and nothing the lookup or the script needs.
  *
  * **Zero trials** is observed by holding the customer table the lookup reads and watching the customer's database for as
- * long as the import runs: a trial would be seen waiting. **Zero writes** is the whole transfer state, row for row, and the import audits, before and after.
+ * long as the import runs: a trial would be seen waiting. **Zero writes** is the whole transfer state, row for row, and the
+ * import audits, before and after.
  */
 @SpringBootTest(
     classes = [DatapipelinesApplication::class],
@@ -134,7 +135,11 @@ class DashboardLookupTransferE2eTest {
     @Test
     fun `A - a lookup-free export carries none of the three members, and a closure over the target's bound is whole`() {
         plain.fieldNames().asSequence().toList() shouldBe listOf("dashboard", "visualizations", "manifest")
-        plain.path("manifest").fieldNames().asSequence().toList() shouldBe
+        plain
+            .path("manifest")
+            .fieldNames()
+            .asSequence()
+            .toList() shouldBe
             listOf(
                 "dashboard_id",
                 "dashboard_version",
@@ -245,7 +250,8 @@ class DashboardLookupTransferE2eTest {
             "templates[0]",
         )
         withClue("its own hash is bad") { refused(short().also { top(it).add(damaged(extra)) }, "templates[$last]") }
-        withClue("its body is bad") { refused(short().also { top(it).add(extra.deepCopy().put("body", "SELECT \${")) }, "templates[$last]") }
+        val badBody = extra.deepCopy().put("body", "SELECT \${")
+        withClue("its body is bad") { refused(short().also { top(it).add(badBody) }, "templates[$last]") }
         withClue("the target already holds it") {
             createTemplate(target, WIDE, LOOKUP_TEMPLATES.getValue(ROOT).copy(imports = emptyList(), body = "SELECT 1 AS n"))
             releaseTemplate(target, WIDE)
@@ -290,7 +296,10 @@ class DashboardLookupTransferE2eTest {
         over.jsonPath().getString("error.details.reason") shouldBe "too_many"
         withClue("a lookup-free body never reads its own") {
             landed(plain.deepCopy().also { it.put("templates", "not even an array") })
-            count("template_versions v JOIN templates t ON t.id = v.template_id", "t.workspace_id = '${target.id}' AND t.name = '$ROOT'") shouldBe 0
+            count(
+                "template_versions v JOIN templates t ON t.id = v.template_id",
+                "t.workspace_id = '${target.id}' AND t.name = '$ROOT'",
+            ) shouldBe 0
         }
     }
 
@@ -337,14 +346,16 @@ class DashboardLookupTransferE2eTest {
         for (envelope in listOf(board, plain)) {
             freshTarget()
             val extra = payload(wide, NARROW)
-            val versionless = payload(wide, NARROW).also { listOf("version", "body_hash").forEach(it::remove) }.put("id", "dltx/lookup/more.sql")
+            val versionless = payload(wide, NARROW).put("id", "dltx/lookup/more.sql")
+            listOf("version", "body_hash").forEach(versionless::remove)
             landed(envelope.deepCopy().also { nested(it, 0).add(payload(board, SEARCH)).add(extra).add(versionless) })
             versions(SEARCH) shouldBe listOf(1)
             versions(NARROW) shouldBe listOf(1)
             versions("dltx/lookup/more.sql") shouldBe listOf(1)
             freshTarget()
             listOf(mapper.readTree("0"), mapper.readTree("\"1\""), mapper.nullNode()).forEach { version ->
-                val malformed = envelope.deepCopy().also { nested(it, 0).add(payload(board, SEARCH).also { t -> t.set<JsonNode>("version", version) }) }
+                val malformed = envelope.deepCopy()
+                nested(malformed, 0).add(payload(board, SEARCH).also { it.set<JsonNode>("version", version) })
                 refused(malformed, BAD_REQUEST, "pipeline.execution.invalid_parameter_type", null)
             }
         }
@@ -364,10 +375,17 @@ class DashboardLookupTransferE2eTest {
             listOf<(ObjectNode) -> Unit>(
                 { it.remove("manifest") },
                 { (it.path("manifest") as ObjectNode).remove("template_pins") },
-                { (it.path("manifest") as ObjectNode).putArray("template_pins").addObject().put("id", "dltx/lookup/none.sql").put("version", 9) },
+                {
+                    val pins = (it.path("manifest") as ObjectNode).putArray("template_pins")
+                    pins.addObject().put("id", "dltx/lookup/none.sql").put("version", 9)
+                },
                 { (it.path("manifest") as ObjectNode).put("datasource", "dltx-elsewhere") },
                 { it.set<JsonNode>("manifest", reversed(it.path("manifest") as ObjectNode)) },
-                { (it.path("manifest") as ObjectNode).putArray("template_pins").also { pins -> repeat(2) { pins.addObject().put("id", ROOT) } } },
+                {
+                    (it.path("manifest") as ObjectNode).putArray("template_pins").also { pins ->
+                        repeat(2) { pins.addObject().put("id", ROOT) }
+                    }
+                },
             )
         edits.forEach { edit ->
             freshTarget()
@@ -582,8 +600,9 @@ class DashboardLookupTransferE2eTest {
         for (name in listOf(ROOT, BY_NAME, BY_ID, SEARCH)) {
             val stored =
                 rows(
-                    "SELECT v.version, v.status, v.body_hash, t.current_version, v.imports_json::text AS imports FROM template_versions v " +
-                        "JOIN templates t ON t.id = v.template_id WHERE t.name = '$name' AND t.workspace_id = '${target.id}' AND v.version = 1",
+                    "SELECT v.version, v.status, v.body_hash, t.current_version, v.imports_json::text AS imports " +
+                        "FROM template_versions v JOIN templates t ON t.id = v.template_id " +
+                        "WHERE t.name = '$name' AND t.workspace_id = '${target.id}' AND v.version = 1",
                 ).single()
             val sent = payload(board, name)
             withClue("$name $stored") {
@@ -702,14 +721,7 @@ class DashboardLookupTransferE2eTest {
         try {
             connection().use { blocker ->
                 blocker.autoCommit = false
-                val pid =
-                    blocker.createStatement().use { statement ->
-                        statement.execute("SELECT id FROM workspaces WHERE id = '${target.id}' FOR NO KEY UPDATE")
-                        statement.executeQuery("SELECT pg_backend_pid()").use { result ->
-                            check(result.next())
-                            result.getInt(1)
-                        }
-                    }
+                val pid = holdGuard(blocker)
                 val mark = landedVersions()
                 val pending = executor.submit<Response> { import(board) }
                 awaitWaiter(pid)
@@ -722,6 +734,16 @@ class DashboardLookupTransferE2eTest {
             executor.shutdownNow()
         }
     }
+
+    /** The workspace's writer guard, held by [blocker]'s transaction; its backend pid. */
+    private fun holdGuard(blocker: Connection): Int =
+        blocker.createStatement().use { statement ->
+            statement.execute("SELECT id FROM workspaces WHERE id = '${target.id}' FOR NO KEY UPDATE")
+            statement.executeQuery("SELECT pg_backend_pid()").use { result ->
+                check(result.next())
+                result.getInt(1)
+            }
+        }
 
     private fun awaitWaiter(pid: Int) {
         val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(WAIT_SECONDS)
@@ -943,7 +965,8 @@ class DashboardLookupTransferE2eTest {
             "display_name" to name.substringAfterLast('/'),
             "description" to "",
             "is_library" to template.library,
-            "imports" to template.imports.map { mapOf("id" to it, "version" to 1, "alias" to it.substringAfterLast('/').removeSuffix(".sql")) },
+            "imports" to
+                template.imports.map { mapOf("id" to it, "version" to 1, "alias" to it.substringAfterLast('/').removeSuffix(".sql")) },
             "body" to template.body,
         )
 
@@ -970,8 +993,8 @@ class DashboardLookupTransferE2eTest {
     ): String {
         if (count("visualizations", "workspace_id = '${workspace.id}'") == 0) VISUALIZATIONS.forEach { visualization(workspace, it) }
         val charts =
-            VISUALIZATIONS.mapIndexed { i, it ->
-                """{"name":"v$i","type":"visualization","visualization":{"name":"$it","version":1},"inputs":{"main":{"source":"s1"}}}"""
+            VISUALIZATIONS.mapIndexed { i, chart ->
+                """{"name":"v$i","type":"visualization","visualization":{"name":"$chart","version":1},"inputs":{"main":{"source":"s1"}}}"""
             }
         val grid = VISUALIZATIONS.indices.joinToString(",") { """{"name":"v$it","x":0,"y":${it * 4},"w":6,"h":4}""" }
         val ending = lookup?.let { """"end_user_lookup":{"template":{"id":"$it","version":1},"datasource":"$DATASOURCE"},""" }.orEmpty()
@@ -1012,7 +1035,8 @@ class DashboardLookupTransferE2eTest {
         workspace: Workspace,
         name: String,
     ) {
-        sql("UPDATE template_versions SET status = 'RELEASED' WHERE version = 1 AND template_id = ${objectId(workspace, "templates", name)}")
+        val id = objectId(workspace, "templates", name)
+        sql("UPDATE template_versions SET status = 'RELEASED' WHERE version = 1 AND template_id = $id")
         sql("UPDATE templates SET current_version = 1 WHERE id = ${objectId(workspace, "templates", name)}")
     }
 
@@ -1120,7 +1144,12 @@ class DashboardLookupTransferE2eTest {
             linkedMapOf(
                 SEARCH to Sql("<#macro text>lower(:search)</#macro>", library = true),
                 BY_NAME to Sql("<#macro match>strpos(lower(display_name), <@search.text/>) > 0</#macro>", listOf(SEARCH), library = true),
-                BY_ID to Sql("<#macro match>strpos(CAST(account_id AS TEXT), <@search.text/>) > 0</#macro>", listOf(SEARCH), library = true),
+                BY_ID to
+                    Sql(
+                        "<#macro match>strpos(CAST(account_id AS TEXT), <@search.text/>) > 0</#macro>",
+                        listOf(SEARCH),
+                        library = true,
+                    ),
                 ROOT to Sql("$SELECT<@by_name.match/> OR <@by_id.match/> ORDER BY display_name, account_id", listOf(BY_NAME, BY_ID)),
                 NARROW to Sql("<#macro adults>account_id > 0</#macro>", library = true),
                 WIDE to

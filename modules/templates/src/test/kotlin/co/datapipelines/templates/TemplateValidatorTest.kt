@@ -187,10 +187,10 @@ class TemplateValidatorTest {
         over.validate(draft.copy(body = "SELECT 1"), workspaceId).isValid.shouldBeTrue()
         withClue("its other rules and limits are the first one's") {
             over.validate(draft.copy(body = "SELECT 12"), workspaceId).codes shouldBe
-                bounded.over(LibraryResolver { _ -> InMemoryTemplateRegistry(emptyList()) }).validate(
-                    TemplateFixtures.draft(body = "SELECT 12"),
-                    workspaceId,
-                ).codes
+                bounded
+                    .over(LibraryResolver { _ -> InMemoryTemplateRegistry(emptyList()) })
+                    .validate(TemplateFixtures.draft(body = "SELECT 12"), workspaceId)
+                    .codes
             over.validate(draft.copy(body = "SELECT 12"), workspaceId).isValid shouldBe false
         }
     }

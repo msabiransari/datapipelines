@@ -162,7 +162,8 @@ class PromotionTreeWalkE2eTest {
         val found = fixtures.post(portUat, "/api/v1/dashboards/$id/end-users/search", """{"search":"ann"}""")
         withClue(found.asString()) {
             found.statusCode shouldBe HTTP_OK
-            found.jsonPath().getList<String>("data.end_users.value").orEmpty() + found.jsonPath().getList<String>("end_users.value").orEmpty() shouldBe
+            found.jsonPath().getList<String>("data.end_users.value").orEmpty() +
+                found.jsonPath().getList<String>("end_users.value").orEmpty() shouldBe
                 listOf("42")
         }
     }
@@ -231,7 +232,9 @@ class PromotionTreeWalkE2eTest {
         datasource: String = DATASOURCE,
     ): Reading {
         fixtures.template(portDev, n.lib, "<#macro search>:search</#macro>", isLibrary = true)
-        val people = "SELECT '42' AS \"value\", 'Anna' AS \"display_value\" FROM (SELECT 1 AS n) WHERE <@lib.search/> IS NOT NULL ORDER BY 1"
+        val people =
+            "SELECT '42' AS \"value\", 'Anna' AS \"display_value\" FROM (SELECT 1 AS n) " +
+                "WHERE <@lib.search/> IS NOT NULL ORDER BY 1"
         fixtures.template(portDev, n.root, people, imports = listOf(n.lib))
         val reads =
             mapOf(

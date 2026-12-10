@@ -46,7 +46,8 @@ internal class LookupBundle(
     TemplateRegistry {
     private val topLevel = supplied.topLevel.map(::Payload)
     private val payloads = topLevel + supplied.nested.map(::Payload)
-    private val copies: Map<TemplateRef, List<Payload>> = payloads.mapNotNull { it.pin?.let { pin -> pin to it } }.groupBy({ it.first }, { it.second })
+    private val copies: Map<TemplateRef, List<Payload>> =
+        payloads.mapNotNull { payload -> payload.pin?.let { it to payload } }.groupBy({ it.first }, { it.second })
     private val versionless: Set<String> = payloads.mapNotNull { it.versionlessId }.toSet()
 
     /** What this workspace held at each pin read so far, null included: one answer per pin for the whole import. */
@@ -178,7 +179,10 @@ internal class LookupBundle(
         private val id: String? = node.path("id").takeIf { it.isTextual }?.asText()
 
         /** The exact release this payload supplies; null when it carries no version, or none the import admits. */
-        val pin: TemplateRef? = node.path("version").takeIf { it.isInt && it.asInt() > 0 }?.let { v -> id?.let { TemplateRef(it, v.asInt()) } }
+        val pin: TemplateRef? =
+            node.path("version").takeIf { it.isInt && it.asInt() > 0 }?.let { v ->
+                id?.let { TemplateRef(it, v.asInt()) }
+            }
 
         val versionlessId: String? = id.takeUnless { node.has("version") }
 

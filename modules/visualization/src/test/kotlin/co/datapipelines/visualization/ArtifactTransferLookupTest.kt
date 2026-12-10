@@ -88,8 +88,12 @@ class ArtifactTransferLookupTest {
         val refusal = shouldThrow<ArtifactValidationException> { transfer().exportDashboard(WORKSPACE, id) }
 
         refusal.code shouldBe DashboardErrorCodes.DEPENDENCY_NOT_FOUND
-        refusal.result.failures.single().path shouldBe "end_user_lookup.template"
-        refusal.result.failures.single().details shouldBe mapOf("kind" to "template", "name" to "acme/people/search.sql", "version" to 1)
+        refusal.result.failures
+            .single()
+            .path shouldBe "end_user_lookup.template"
+        refusal.result.failures
+            .single()
+            .details shouldBe mapOf("kind" to "template", "name" to "acme/people/search.sql", "version" to 1)
     }
 
     @Test
@@ -177,7 +181,9 @@ class ArtifactTransferLookupTest {
         val refusal = shouldThrow<ArtifactValidationException> { transfer().importDashboard(OTHER_WORKSPACE, envelope, AUTHOR) }
 
         refusal.code shouldBe DashboardErrorCodes.IMPORT_MISSING_DEPENDENCY
-        refusal.result.failures.single().path shouldBe "end_user_lookup.template"
+        refusal.result.failures
+            .single()
+            .path shouldBe "end_user_lookup.template"
         bundle.missing = null
         withClue("with the closure complete the unrelated one is next, before its content is judged") {
             refusedAt(envelope) shouldBe "templates[0]"
@@ -204,7 +210,9 @@ class ArtifactTransferLookupTest {
 
         val refusal = shouldThrow<ArtifactValidationException> { transfer(failing).importDashboard(OTHER_WORKSPACE, envelope, AUTHOR) }
 
-        refusal.result.failures.single().details shouldBe mapOf("reason" to "end_user_lookup_query")
+        refusal.result.failures
+            .single()
+            .details shouldBe mapOf("reason" to "end_user_lookup_query")
         failing.events shouldBe listOf("open", "validate", "trial")
         landed() shouldBe 0
     }
@@ -242,7 +250,11 @@ class ArtifactTransferLookupTest {
         refusal.code shouldBe VisualizationErrorCodes.TRANSFORM_BINDING_INVALID
         bundle.events shouldBe listOf("open", "validate")
         bundle.pins[TRANSFORM] = TemplatePin.Transform(PipelineVersionStatus.RELEASED, CONTRACT)
-        transfer().importDashboard(OTHER_WORKSPACE, envelope, AUTHOR).visualizations.single().created shouldBe true
+        transfer()
+            .importDashboard(OTHER_WORKSPACE, envelope, AUTHOR)
+            .visualizations
+            .single()
+            .created shouldBe true
     }
 
     @Test

@@ -415,7 +415,8 @@ class LookupBundleIntegrationTest {
             }
         }
 
-    private fun damaged(payload: JsonNode): ObjectNode = (payload.deepCopy<JsonNode>() as ObjectNode).put("body_hash", "0".repeat(HASH_CHARS))
+    private fun damaged(payload: JsonNode): ObjectNode =
+        (payload.deepCopy<JsonNode>() as ObjectNode).put("body_hash", "0".repeat(HASH_CHARS))
 
     private fun script(id: String): ObjectNode {
         val entry =

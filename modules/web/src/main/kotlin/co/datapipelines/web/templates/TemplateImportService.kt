@@ -128,7 +128,8 @@ class TemplateImportService(
     )
 
     /** #1234 — the one entry of [body], read by [import]'s own reader. */
-    internal fun readBundleEntry(body: String): BundleEntry = importEntries(body).single().let { (draft, preserved) -> BundleEntry(draft, preserved) }
+    internal fun readBundleEntry(body: String): BundleEntry =
+        importEntries(body).single().let { (draft, preserved) -> BundleEntry(draft, preserved) }
 
     /** #1234 — the release an exact [entry] lands as, its declared hash verified against its content first. */
     internal fun bundleVersion(
@@ -420,6 +421,7 @@ class TemplateImportService(
     }
 
     /** Preserved-version import — §9.2's table, mirrored. */
+    @Suppress("ThrowsCount") // each §9.2 row is its own refusal
     private fun importPreserved(
         workspaceId: UUID,
         draft: TemplateDraft,

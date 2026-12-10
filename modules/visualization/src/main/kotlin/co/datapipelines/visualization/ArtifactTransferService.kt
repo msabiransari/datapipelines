@@ -252,7 +252,7 @@ class ArtifactTransferService(
         if (pin != null && templates.mayBring(pin)) return
         val document = VisualizationDocument(export.name, export.body)
         val incoming = pin?.let(templates::pinOf)
-        val valid = if (incoming == null) visualizations.validateForImport(workspaceId, document) else valid(workspaceId, document, incoming)
+        val valid = incoming?.let { valid(workspaceId, document, it) } ?: visualizations.validateForImport(workspaceId, document)
         judgeLanding(visualizations.repository, workspaceId, export.copy(body = valid.body))
     }
 
@@ -286,8 +286,7 @@ class ArtifactTransferService(
     private fun VisualizationBody.transformRef(): TemplateRef? = transform?.template?.let { TemplateRef(it.name, it.version) }
 
     /** An object with a textual `id` and a positive integer `version`: what a top-level template of a lookup must be. */
-    private fun JsonNode.isExactPin(): Boolean =
-        isObject && path("id").isTextual && path("version").isInt && path("version").asInt() > 0
+    private fun JsonNode.isExactPin(): Boolean = isObject && path("id").isTextual && path("version").isInt && path("version").asInt() > 0
 
     // ---- envelopes ---------------------------------------------------------------------------------------
 

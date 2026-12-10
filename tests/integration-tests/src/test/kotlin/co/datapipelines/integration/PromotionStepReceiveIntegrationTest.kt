@@ -1456,7 +1456,7 @@ class PromotionStepReceiveIntegrationTest {
         }
     }
 
-    /** One case's dashboard that reads the person: its library, lookup template, source and chart landed by steps, its releases made here. */
+    /** One case's dashboard that reads the person: its library, lookup template, source and chart landed by steps. */
     private inner class Reading(
         private val prefix: String,
     ) {
@@ -1475,7 +1475,9 @@ class PromotionStepReceiveIntegrationTest {
 
         /** The lookup's release [version], landed. */
         fun landPeople(version: Int) {
-            val body = "SELECT id AS \"value\", label AS \"display_value\" FROM r1234_people WHERE <@lib.search/> IS NOT NULL AND $version = $version ORDER BY id"
+            val body =
+                "SELECT id AS \"value\", label AS \"display_value\" FROM r1234_people " +
+                    "WHERE <@lib.search/> IS NOT NULL AND $version = $version ORDER BY id"
             val entry = lookupTemplate("${prefix}_people.sql", version, body, listOf(library))
             val (status, answer) = push(stepOf(Fam.TEMPLATE, entry))
             withClue("the lookup's template lands: $answer") { status shouldBe 200 }
@@ -1490,7 +1492,8 @@ class PromotionStepReceiveIntegrationTest {
         ): ObjectNode {
             val pin = this.people.getValue(people)
             val document = dashboardDocument(id, "${prefix}_board", salt, board)
-            document.putObject("end_user_lookup").put("datasource", DATASOURCE).putObject("template").put("id", pin["id"].asText()).put("version", people)
+            val lookup = document.putObject("end_user_lookup").put("datasource", DATASOURCE)
+            lookup.putObject("template").put("id", pin["id"].asText()).put("version", people)
             (document["pins"] as ArrayNode).add(templatePin(pin))
             return artifactRelease(Fam.DASHBOARD, document, version)
         }
@@ -1528,7 +1531,11 @@ class PromotionStepReceiveIntegrationTest {
                 val number = it["version"].asInt()
                 // `key` is in the stored import and so in the hash.
                 val imported = (this["imports"] as ArrayNode).addObject()
-                imported.put("id", id).put("version", number).put("alias", "lib").put("key", "$id@$number")
+                imported
+                    .put("id", id)
+                    .put("version", number)
+                    .put("alias", "lib")
+                    .put("key", "$id@$number")
                 (this["pins"] as ArrayNode).add(templatePin(it))
             }
             put("body_hash", templateHash(this))
@@ -1544,7 +1551,9 @@ class PromotionStepReceiveIntegrationTest {
     private fun people(there: Boolean) =
         DriverManager.getConnection(h2Url(), "sa", "sa").use { connection ->
             connection.createStatement().use { statement ->
-                statement.execute("CREATE ALIAS IF NOT EXISTS r1234_tried FOR '${PromotionStepReceiveIntegrationTest::class.java.name}.tried'")
+                statement.execute(
+                    "CREATE ALIAS IF NOT EXISTS r1234_tried FOR '${PromotionStepReceiveIntegrationTest::class.java.name}.tried'",
+                )
                 statement.execute(
                     if (there) {
                         "CREATE VIEW IF NOT EXISTS r1234_people AS SELECT 'a' AS id, 'Anna' AS label WHERE r1234_tried()"
