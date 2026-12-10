@@ -144,6 +144,7 @@ class KtlintCacheBoundaryTest {
             "--no-parallel",
             "--max-workers=1",
             "-Porg.gradle.java.installations.paths=$jdk21Home",
+            "-Pkotlin.compiler.execution.strategy=in-process",
         )
 
     @Test

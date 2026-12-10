@@ -788,15 +788,32 @@ abstract class BrowserSuite {
             """
             () => {
               if (document.readyState !== 'complete') return false;
+              const sheetReady = (link) => {
+                if (!link.sheet) return false;
+                if (link.href && window.performance && performance.getEntriesByName) {
+                  const entries = performance.getEntriesByName(link.href, 'resource');
+                  if (entries.length > 0) {
+                    const last = entries[entries.length - 1];
+                    if (typeof last.responseStatus === 'number' && last.responseStatus >= 400) return false;
+                  }
+                }
+                try {
+                  return link.sheet.cssRules.length > 0;
+                } catch (_crossOrigin) {
+                  return true;
+                }
+              };
               const lateLinks = Array.from(document.querySelectorAll('link[data-late-style]'));
               for (const link of lateLinks) {
-                if (link.media !== 'all') return false;
-                if (!link.sheet) {
-                  const fetched = link.href && performance.getEntriesByName(link.href, 'resource').length > 0;
-                  if (!fetched) return false;
-                }
+                if (link.media !== 'all' || link.disabled || !sheetReady(link)) return false;
               }
-              if (document.fonts && document.fonts.status !== 'loaded') return false;
+              const styleLinks = Array.from(document.querySelectorAll('link[rel="stylesheet"]:not([data-late-style])'));
+              for (const link of styleLinks) {
+                if (link.disabled) continue;
+                const media = (link.media || '').trim();
+                const active = !media || media === 'all' || media === 'screen' || (window.matchMedia && window.matchMedia(media).matches);
+                if (active && !sheetReady(link)) return false;
+              }
               const vh = window.innerHeight || document.documentElement.clientHeight;
               for (const img of Array.from(document.images)) {
                 if (img.complete) continue;
@@ -804,10 +821,38 @@ abstract class BrowserSuite {
                 const inView = rect.bottom >= 0 && rect.top <= vh && rect.width > 0 && rect.height > 0;
                 if (img.loading !== 'lazy' || inView) return false;
               }
+              const layoutRoot = document.body || document.documentElement;
+              if (layoutRoot && layoutRoot.getBoundingClientRect) {
+                void layoutRoot.getBoundingClientRect();
+              }
+              if (document.fonts && document.fonts.status !== 'loaded') return false;
+              if ('IntersectionObserver' in window) {
+                const viewKey = (window.innerWidth || 0) + 'x' + (window.innerHeight || 0) +
+                  '@' + (window.scrollX || 0) + ',' + (window.scrollY || 0);
+                let gate = window.__dpSiteReadyIo;
+                if (!gate || gate.key !== viewKey) {
+                  if (gate && gate.observer) gate.observer.disconnect();
+                  gate = { key: viewKey, settled: false, observer: null };
+                  window.__dpSiteReadyIo = gate;
+                  const obs = new IntersectionObserver(() => {
+                    obs.disconnect();
+                    gate.observer = null;
+                    setTimeout(() => {
+                      requestAnimationFrame(() => {
+                        if (window.__dpSiteReadyIo === gate) gate.settled = true;
+                      });
+                    }, 0);
+                  });
+                  gate.observer = obs;
+                  obs.observe(document.documentElement);
+                  return false;
+                }
+                if (!gate.settled) return false;
+              }
               if (document.getAnimations) {
                 for (const anim of document.getAnimations()) {
                   const timing = anim.effect && anim.effect.getComputedTiming ? anim.effect.getComputedTiming() : null;
-                  if (anim.playState === 'running' && timing && timing.iterations !== Infinity) return false;
+                  if ((anim.playState === 'running' || anim.pending) && timing && timing.iterations !== Infinity) return false;
                 }
               }
               return true;

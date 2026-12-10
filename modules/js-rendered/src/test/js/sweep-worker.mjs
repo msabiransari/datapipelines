@@ -78,10 +78,23 @@ export function runChunk(kind, items, payload) {
     return { pictures, texts, levels: [...levels], badByOrder };
   }
 
+  if (kind === "look-a14-base") {
+    const R = engine();
+    const fixtures = chartFixtures();
+    const { frames } = payload;
+    const rendered = [];
+    for (const { fixtureIdx } of items) {
+      const f = fixtures[fixtureIdx];
+      const frameBuffers = frames.map(([w, h]) => Buffer.from(canonical(R.render(inputOf(f.fixture, w, h))), "utf8"));
+      rendered.push({ fixtureIdx, frameBuffers });
+    }
+    return { rendered };
+  }
+
   if (kind === "look-a14") {
     const R = engine();
     const fixtures = chartFixtures();
-    const { frames, otherMap } = payload;
+    const { frames, otherMap, baseSab = null, baseOffsets = null } = payload;
     const otherValue = (name, v) => {
       if (Object.prototype.hasOwnProperty.call(otherMap, name)) return otherMap[name];
       if (typeof v === "boolean") return !v;
@@ -89,19 +102,36 @@ export function runChunk(kind, items, payload) {
       if (Array.isArray(v)) return v.map((x) => x * 1.25);
       throw new Error("A14 has no other value for " + name);
     };
-    const key = (f, w, h) => f.wire + "/" + f.name + "@" + w + "x" + h;
-    const base = new Map();
-    for (const f of fixtures) {
-      for (const [w, h] of frames) base.set(key(f, w, h), canonical(R.render(inputOf(f.fixture, w, h))));
-    }
+    const baseView = baseSab ? new Uint8Array(baseSab) : null;
+    const lazyBase = baseView ? null : new Map();
+    const frameCount = frames.length;
+    const differsFromBase = (fixtureIdx, frameIdx, f, w, h, candidateCanonical) => {
+      if (baseView) {
+        const slot = (fixtureIdx * frameCount + frameIdx) * 2;
+        const start = baseOffsets[slot];
+        const end = baseOffsets[slot + 1];
+        const candBuf = Buffer.from(candidateCanonical, "utf8");
+        if (candBuf.length !== end - start) return true;
+        return Buffer.compare(candBuf, baseView.subarray(start, end)) !== 0;
+      }
+      const k = fixtureIdx * frameCount + frameIdx;
+      let expected = lazyBase.get(k);
+      if (expected === undefined) {
+        expected = canonical(R.render(inputOf(f.fixture, w, h)));
+        lazyBase.set(k, expected);
+      }
+      return candidateCanonical !== expected;
+    };
     const dead = [];
     for (const { order, name } of items) {
       const E = engine();
       E.tables.LOOK[name].value = otherValue(name, E.tables.LOOK[name].value);
       let changed = false;
-      for (const f of fixtures) {
-        for (const [w, h] of frames) {
-          if (canonical(E.render(inputOf(f.fixture, w, h))) !== base.get(key(f, w, h))) {
+      for (let fi = 0; fi < fixtures.length; fi++) {
+        const f = fixtures[fi];
+        for (let fr = 0; fr < frameCount; fr++) {
+          const [w, h] = frames[fr];
+          if (differsFromBase(fi, fr, f, w, h, canonical(E.render(inputOf(f.fixture, w, h))))) {
             changed = true;
             break;
           }

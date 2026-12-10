@@ -1,5 +1,10 @@
 package co.datapipelines.application.charts
 
+import co.datapipelines.scripting.Availability
+import co.datapipelines.scripting.EvaluationLimits
+import co.datapipelines.scripting.JavaScriptEngine
+import co.datapipelines.scripting.JavaScriptRuntime
+import co.datapipelines.scripting.ScriptEvaluationPool
 import io.kotest.matchers.ints.shouldBeGreaterThan
 import io.kotest.matchers.ints.shouldBeGreaterThanOrEqual
 import io.kotest.matchers.shouldBe
@@ -9,13 +14,16 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestFactory
 import org.junit.jupiter.api.TestInstance
 import java.math.BigDecimal
+import java.time.Duration
 import java.util.concurrent.Callable
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * I6 / A3 (design record 2026-11-14-js-rendered-charts §8; brief 985 A.5, G3; on the product's entry since brief 986
@@ -31,15 +39,134 @@ import java.util.concurrent.TimeoutException
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class JsRenderedIdentityTest {
     private val sandbox = JsRenderedSandbox()
-    private var frameExecutor: ExecutorService? = newFrameExecutor()
+
+    // Dedicated Graal isolate and evaluation pool at the product's exact sizes (4 running, 64 queued,
+    // 30 s grace) so any timeout, interruption, or native Graal stall here stays isolated from other
+    // chart test classes sharing ChartEngines.
+    private val identityRuntime =
+        JavaScriptRuntime().also { runtime ->
+            val availability = runtime.availability()
+            check(
+                availability is Availability.Available,
+            ) { "the JavaScript isolate is unavailable, the chart identity tests cannot run: $availability" }
+        }
+    private val evaluationPool =
+        ScriptEvaluationPool(POOL_SIZE, POOL_QUEUE, Duration.ofSeconds(GRACE_SECONDS), ScriptEvaluationPool.SYSTEM)
+    private val chartEngine =
+        JsRenderedChartEngine(JavaScriptEngine(identityRuntime), evaluationPool, JsRenderedSandbox.LIMITS)
+    private var frameExecutor: ExecutorService = newFrameExecutor()
     private var poolUnquiesced: Throwable? = null
 
-    private fun newFrameExecutor(): ExecutorService? =
-        workerCount().let { workers -> if (workers > 1) Executors.newFixedThreadPool(workers) else null }
+    private fun newDaemonPool(
+        size: Int,
+        prefix: String,
+    ): ExecutorService {
+        val seq = AtomicInteger(0)
+        return Executors.newFixedThreadPool(size) { task ->
+            Thread(task, "$prefix-${seq.incrementAndGet()}").apply { isDaemon = true }
+        }
+    }
+
+    private fun newFrameExecutor(): ExecutorService = newDaemonPool(workerCount(), "chart-identity-frame")
 
     private fun requireQuiesced() {
         poolUnquiesced?.let { prior ->
             throw IllegalStateException("prior chart fixture did not reach quiescence", prior)
+        }
+        val abandonedAlive = evaluationPool.abandonedThreadsAlive()
+        check(abandonedAlive == 0) {
+            "prior chart evaluation left $abandonedAlive abandoned script-eval thread(s) alive"
+        }
+    }
+
+    private fun awaitAbandonedEvalThreads(deadlineNanos: Long): Pair<Int, Boolean> {
+        var alive = evaluationPool.abandonedThreadsAlive()
+        if (alive == 0) return 0 to false
+        var interrupted = false
+        while (alive > 0) {
+            val remainingNanos = deadlineNanos - System.nanoTime()
+            if (remainingNanos <= 0L) break
+            val sleepMillis = minOf(ABANDONED_POLL_MILLIS, TimeUnit.NANOSECONDS.toMillis(remainingNanos).coerceAtLeast(1L))
+            try {
+                Thread.sleep(sleepMillis)
+            } catch (_: InterruptedException) {
+                interrupted = true
+            }
+            alive = evaluationPool.abandonedThreadsAlive()
+        }
+        return alive to interrupted
+    }
+
+    private fun runPermitProbeAttempt(
+        probePool: ExecutorService,
+        attemptMs: Long,
+        deadlineNanos: Long,
+    ): Pair<Boolean, Boolean> {
+        val entered = CountDownLatch(POOL_SIZE)
+        val probeLimits = EvaluationLimits(wallClock = Duration.ofMillis(attemptMs), maxDepth = 1)
+        val futures =
+            List(POOL_SIZE) {
+                probePool.submit(
+                    Callable {
+                        evaluationPool.run(probeLimits, "identity-quiesce-probe") {
+                            entered.countDown()
+                            entered.await(attemptMs, TimeUnit.MILLISECONDS)
+                        }
+                    },
+                )
+            }
+        var batchSucceeded = true
+        var interrupted = false
+        for (future in futures) {
+            val (ok, intr) = awaitFramePermitProbe(future, deadlineNanos)
+            if (intr) interrupted = true
+            if (!ok) batchSucceeded = false
+        }
+        return batchSucceeded to interrupted
+    }
+
+    /**
+     * Proves every permit of [evaluationPool] is free by acquiring all [POOL_SIZE] running slots
+     * simultaneously with a short barrier. Catches both timeout-abandoned threads and any evaluator
+     * thread whose caller was interrupted before permit handover.
+     */
+    private fun awaitAllPoolPermitsFree(deadlineNanos: Long): Pair<Boolean, Boolean> {
+        val probePool = newDaemonPool(POOL_SIZE, "chart-identity-permit-probe")
+        var interrupted = false
+        var allAcquired = false
+        try {
+            while (!allAcquired) {
+                val remainingNanos = deadlineNanos - System.nanoTime()
+                if (remainingNanos <= 0L) break
+                val attemptMs = minOf(PERMIT_PROBE_MILLIS, TimeUnit.NANOSECONDS.toMillis(remainingNanos).coerceAtLeast(1L))
+                val (ok, intr) = runPermitProbeAttempt(probePool, attemptMs, deadlineNanos)
+                if (intr) interrupted = true
+                if (ok) allAcquired = true
+            }
+        } finally {
+            probePool.shutdown()
+            val (_, drainInterrupted) = awaitTerminationUninterruptibly(probePool, EXECUTOR_DRAIN_SECONDS)
+            if (drainInterrupted) interrupted = true
+        }
+        return allAcquired to interrupted
+    }
+
+    private fun awaitFramePermitProbe(
+        future: Future<Boolean>,
+        deadlineNanos: Long,
+    ): Pair<Boolean, Boolean> {
+        var interrupted = false
+        while (true) {
+            val remainingNanos = (deadlineNanos - System.nanoTime()).coerceAtLeast(0L)
+            try {
+                return future.get(remainingNanos, TimeUnit.NANOSECONDS) to interrupted
+            } catch (_: InterruptedException) {
+                interrupted = true
+            } catch (_: ExecutionException) {
+                return false to interrupted
+            } catch (_: TimeoutException) {
+                return false to interrupted
+            }
         }
     }
 
@@ -59,20 +186,114 @@ class JsRenderedIdentityTest {
         }
     }
 
-    @AfterAll
-    fun close() {
-        try {
-            frameExecutor?.let { pool ->
-                pool.shutdown()
-                val (terminated, interrupted) = awaitTerminationUninterruptibly(pool, EXECUTOR_DRAIN_SECONDS)
-                if (interrupted) Thread.currentThread().interrupt()
-                check(terminated) {
-                    "chart identity frame executor did not drain within ${EXECUTOR_DRAIN_SECONDS}s"
+    private fun recordPoolUnquiesced(error: Throwable) {
+        val prior = poolUnquiesced
+        if (prior == null) poolUnquiesced = error else prior.addSuppressed(error)
+    }
+
+    private fun attachFailure(
+        primary: Throwable?,
+        secondary: Throwable,
+    ): Throwable {
+        if (primary == null) return secondary
+        primary.addSuppressed(secondary)
+        return primary
+    }
+
+    private fun drainEvaluationPool(): Pair<Throwable?, Boolean> {
+        val deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(EXECUTOR_DRAIN_SECONDS)
+        val (alive, intr1) = awaitAbandonedEvalThreads(deadlineNanos)
+        val (allPermitsFree, intr2) =
+            if (alive == 0) awaitAllPoolPermitsFree(deadlineNanos) else (false to false)
+        val interrupted = intr1 || intr2
+        val error =
+            when {
+                alive > 0 -> {
+                    IllegalStateException(
+                        "chart evaluation pool still has $alive abandoned script-eval thread(s) alive after ${EXECUTOR_DRAIN_SECONDS}s",
+                    )
+                }
+
+                !allPermitsFree -> {
+                    IllegalStateException(
+                        "chart evaluation pool did not return all $POOL_SIZE running permits within ${EXECUTOR_DRAIN_SECONDS}s",
+                    )
+                }
+
+                else -> {
+                    null
                 }
             }
-        } finally {
-            sandbox.close()
+        return error to interrupted
+    }
+
+    private fun closeBoundedDaemon(
+        threadName: String,
+        action: () -> Unit,
+    ): Boolean {
+        val closer = Thread({ runCatching(action) }, threadName).apply { isDaemon = true }
+        closer.start()
+        return try {
+            closer.join(CLOSE_TIMEOUT_MILLIS)
+            false
+        } catch (_: InterruptedException) {
+            true
         }
+    }
+
+    private fun closeResources(
+        unquiesced: Boolean,
+        priorFailure: Throwable?,
+    ): Pair<Throwable?, Boolean> {
+        var failure = priorFailure
+        var interrupted = false
+        if (unquiesced) {
+            if (closeBoundedDaemon("chart-identity-sandbox-close") { sandbox.close() }) interrupted = true
+            if (closeBoundedDaemon("chart-identity-runtime-close") { identityRuntime.close() }) interrupted = true
+            return failure to interrupted
+        }
+        runCatching { sandbox.close() }.exceptionOrNull()?.let { failure = attachFailure(failure, it) }
+        runCatching { identityRuntime.close() }.exceptionOrNull()?.let { failure = attachFailure(failure, it) }
+        return failure to interrupted
+    }
+
+    private fun drainFrameExecutorForClose(): Pair<Throwable?, Boolean> {
+        if (poolUnquiesced != null) {
+            frameExecutor.shutdownNow()
+            val (_, drainIntr) = awaitTerminationUninterruptibly(frameExecutor, CLOSE_DRAIN_SECONDS)
+            return null to drainIntr
+        }
+        frameExecutor.shutdown()
+        val (terminated, drainInterrupted) = awaitTerminationUninterruptibly(frameExecutor, EXECUTOR_DRAIN_SECONDS)
+        var interrupted = drainInterrupted
+        var failure: Throwable? =
+            if (terminated) {
+                null
+            } else {
+                IllegalStateException("chart identity frame executor did not drain within ${EXECUTOR_DRAIN_SECONDS}s")
+            }
+        if (failure != null || evaluationPool.abandonedThreadsAlive() > 0) {
+            val (poolError, poolInterrupted) = drainEvaluationPool()
+            if (poolInterrupted) interrupted = true
+            if (poolError != null) failure = attachFailure(failure, poolError)
+        }
+        return failure to interrupted
+    }
+
+    @AfterAll
+    fun close() {
+        var interrupted = false
+        var closeFailure: Throwable? = null
+        try {
+            val (drainFailure, drainInterrupted) = drainFrameExecutorForClose()
+            closeFailure = drainFailure
+            interrupted = drainInterrupted
+        } finally {
+            val (finalFailure, closeInterrupted) = closeResources(poolUnquiesced != null || closeFailure != null, closeFailure)
+            closeFailure = finalFailure
+            if (interrupted || closeInterrupted) Thread.currentThread().interrupt()
+        }
+        closeFailure?.let { throw it }
     }
 
     /** `bar/<name>/<w>x<h>` → grouped by `bar/<name>`, frames in emitted order. */
@@ -103,22 +324,51 @@ class JsRenderedIdentityTest {
     private fun workerCount(): Int =
         (System.getProperty("dp.chart.guard.workers")?.toIntOrNull() ?: DEFAULT_WORKERS).coerceIn(1, MAX_WORKERS)
 
+    private data class TimedFrame(
+        val value: String,
+        val completedNanos: Long,
+    )
+
     private data class FrameWaitOutcome(
         val value: String?,
         val failure: Throwable?,
         val interrupted: Boolean,
     )
 
+    private fun resolveTimedFrame(
+        timed: TimedFrame,
+        deadlineNanos: Long,
+        firstFailure: Throwable?,
+        interrupted: Boolean,
+    ): FrameWaitOutcome {
+        val failure =
+            firstFailure
+                ?: if (timed.completedNanos > deadlineNanos) {
+                    TimeoutException("chart identity frame completed past ${FRAME_WAIT_SECONDS}s deadline")
+                } else {
+                    null
+                }
+        return FrameWaitOutcome(if (failure == null) timed.value else null, failure, interrupted)
+    }
+
     private fun awaitFrame(
-        future: Future<String>,
+        future: Future<TimedFrame>,
         deadlineNanos: Long,
     ): FrameWaitOutcome {
         var interrupted = false
         var firstFailure: Throwable? = null
         while (true) {
-            val remainingNanos = (deadlineNanos - System.nanoTime()).coerceAtLeast(0L)
+            val remainingNanos = deadlineNanos - System.nanoTime()
+            if (remainingNanos <= 0L && !future.isDone) {
+                return FrameWaitOutcome(
+                    null,
+                    firstFailure ?: TimeoutException("chart identity frame render exceeded ${FRAME_WAIT_SECONDS}s deadline"),
+                    interrupted,
+                )
+            }
             try {
-                return FrameWaitOutcome(future.get(remainingNanos, TimeUnit.NANOSECONDS), firstFailure, interrupted)
+                val timed = future.get(remainingNanos.coerceAtLeast(0L), TimeUnit.NANOSECONDS)
+                return resolveTimedFrame(timed, deadlineNanos, firstFailure, interrupted)
             } catch (e: InterruptedException) {
                 interrupted = true
                 if (firstFailure == null) firstFailure = e
@@ -132,14 +382,17 @@ class JsRenderedIdentityTest {
 
     private fun renderFrames(inputs: List<String>): List<String> {
         requireQuiesced()
-        val pool = frameExecutor ?: return inputs.map { ChartEngines.engine.renderText(it) }
-        val futures = inputs.map { input -> pool.submit(Callable { ChartEngines.engine.renderText(input) }) }
+        val pool = frameExecutor
+        // Start the batch deadline BEFORE submission and verify every worker's completion timestamp
+        // against it so a frame completed after the deadline can never pass as on-time.
+        val deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(FRAME_WAIT_SECONDS)
+        val futures = inputs.map { input -> pool.submit(Callable { TimedFrame(chartEngine.renderText(input), System.nanoTime()) }) }
         // Always drain every submitted frame without cancelling (and across interrupts) so
         // ScriptEvaluationPool workers finish and release their permits before the next fixture runs.
-        val deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(FRAME_WAIT_SECONDS)
         val outcomes = futures.map { awaitFrame(it, deadlineNanos) }
         var interrupted = outcomes.any { it.interrupted }
         var firstFailure = outcomes.firstNotNullOfOrNull { it.failure }
+        var replacePool = false
         if (futures.any { !it.isDone }) {
             pool.shutdown()
             val (terminated, drainInterrupted) = awaitTerminationUninterruptibly(pool, EXECUTOR_DRAIN_SECONDS)
@@ -148,14 +401,23 @@ class JsRenderedIdentityTest {
                 IllegalStateException(
                     "chart identity frame render still in flight after ${FRAME_WAIT_SECONDS}s (quiesced=$terminated)",
                 )
-            if (terminated) {
-                // Quiescence was restored; replace the retired pool so subsequent fixtures still run.
-                frameExecutor = newFrameExecutor()
-            } else {
-                // Keep frameExecutor pointing at the unquiesced pool so @AfterAll still attempts to join it.
-                poolUnquiesced = drainError
+            if (terminated) replacePool = true else recordPoolUnquiesced(drainError)
+            firstFailure = attachFailure(firstFailure, drainError)
+        }
+        // Whenever any failure occurred or an abandoned thread is present, verify every evaluation
+        // pool permit has returned (covering both timeout abandonment and interrupted evaluators).
+        if (firstFailure != null || evaluationPool.abandonedThreadsAlive() > 0) {
+            val (poolError, poolInterrupted) = drainEvaluationPool()
+            if (poolInterrupted) interrupted = true
+            if (poolError != null) {
+                recordPoolUnquiesced(poolError)
+                firstFailure = attachFailure(firstFailure, poolError)
+                replacePool = false
             }
-            if (firstFailure == null) firstFailure = drainError else firstFailure.addSuppressed(drainError)
+        }
+        if (replacePool) {
+            // Quiescence was restored; replace the retired pool so subsequent fixtures still run.
+            frameExecutor = newFrameExecutor()
         }
         if (interrupted) Thread.currentThread().interrupt()
         firstFailure?.let { throw it }
@@ -200,11 +462,10 @@ class JsRenderedIdentityTest {
 
     @Test
     fun `the checker the sandbox runs sees texts and marks (non-vacuity)`() {
-        requireQuiesced()
         val fixture = pictures.keys.first { it.startsWith("bar/") }
         val frame = pictures.getValue(fixture).first()
         val input = ChartGuardFiles.resource("${ChartGuardFiles.EMITTED}/$fixture/$frame.input.json")
-        val r = checked(listOf(input), listOf(ChartEngines.engine.renderText(input)))
+        val r = checked(listOf(input), renderFrames(listOf(input)))
         (r.single()["texts"] as Number).toInt() shouldBeGreaterThan 0
         (r.single()["marks"] as Number).toInt() shouldBeGreaterThan 0
     }
@@ -280,10 +541,17 @@ class JsRenderedIdentityTest {
     }
 
     private companion object {
+        const val POOL_SIZE = 4
+        const val POOL_QUEUE = 64
+        const val GRACE_SECONDS = 30L
         const val DEFAULT_WORKERS = 4
         const val MAX_WORKERS = 4
         const val FRAME_WAIT_SECONDS = 60L
         const val EXECUTOR_DRAIN_SECONDS = 60L
+        const val ABANDONED_POLL_MILLIS = 50L
+        const val PERMIT_PROBE_MILLIS = 500L
+        const val CLOSE_DRAIN_SECONDS = 2L
+        const val CLOSE_TIMEOUT_MILLIS = 2_000L
 
         /** The short form's unit letters, each a thousand times the one before it, and the places one letter moves. */
         const val SHORT_UNITS = "KMBT"

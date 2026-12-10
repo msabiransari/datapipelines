@@ -56,6 +56,7 @@ class KtlintRemovedOnlyTest {
                     "--no-parallel",
                     "--max-workers=1",
                     "-Porg.gradle.java.installations.paths=${System.getProperty("probe.jdk21")}",
+                    "-Pkotlin.compiler.execution.strategy=in-process",
                 )
         val result = if (fails) runner.buildAndFail() else runner.build()
         evidence.resolve("$name.log").writeText(result.output)

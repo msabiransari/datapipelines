@@ -55,7 +55,8 @@ class SiteRhythmBrowserTest : BrowserSuite() {
         viewports.forEach { (w, h) ->
             val expectedPadding = if (w >= 1024) DESKTOP_CARD_PADDING else PHONE_CARD_PADDING
             page.setViewportSize(w, h)
-            sitePages.forEach { route -> cardPadding(route, w, h, expectedPadding, offenders) }
+            (sitePages - "/how-it-works").forEach { route -> cardPadding(route, w, h, expectedPadding, offenders) }
+            cardPadding("/how-it-works", w, h, expectedPadding, offenders)
             rowStretch(offenders, w, h)
         }
         withClue("card padding / row-stretch offenders") { offenders.shouldBeEmpty() }
@@ -87,7 +88,7 @@ class SiteRhythmBrowserTest : BrowserSuite() {
             page.setViewportSize(w, h)
             routes.forEach { route ->
                 page.navigate("$baseUrl$route")
-                page.waitForLoadState(com.microsoft.playwright.options.LoadState.NETWORKIDLE)
+                waitForSitePageReady(page)
                 @Suppress("UNCHECKED_CAST")
                 val result = page.evaluate(TIGHT_PAIRS_JS) as Map<String, Any>
                 pairsSeen += (result["pairs"] as Number).toLong()
@@ -107,7 +108,8 @@ class SiteRhythmBrowserTest : BrowserSuite() {
         val offenders = mutableListOf<String>()
         viewports.forEach { (w, h) ->
             page.setViewportSize(w, h)
-            sitePages.forEach { route -> sideways(route, w, h, offenders) }
+            (sitePages - "/").forEach { route -> sideways(route, w, h, offenders) }
+            sideways("/", w, h, offenders)
             aboveFold(w, h, offenders)
         }
         withClue("fold / overflow offenders") { offenders.shouldBeEmpty() }
@@ -170,8 +172,6 @@ class SiteRhythmBrowserTest : BrowserSuite() {
         w: Int,
         h: Int,
     ) {
-        page.navigate("$baseUrl/how-it-works")
-        waitForSitePageReady(page)
         @Suppress("UNCHECKED_CAST")
         val rows = page.evaluate(ROW_HEIGHTS_JS) as List<List<List<Any>>>
         withClue("how-it-works at ${w}x$h: no grid rows found — the sweep checked nothing") {
@@ -235,8 +235,6 @@ class SiteRhythmBrowserTest : BrowserSuite() {
         h: Int,
         offenders: MutableList<String>,
     ) {
-        page.navigate("$baseUrl/")
-        page.waitForLoadState(com.microsoft.playwright.options.LoadState.NETWORKIDLE)
         val selector = if (w >= 768) "#example" else ".hero-copy .btn-primary"
         val top =
             (

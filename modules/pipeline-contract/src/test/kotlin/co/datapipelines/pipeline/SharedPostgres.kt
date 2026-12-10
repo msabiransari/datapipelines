@@ -114,6 +114,7 @@ internal object SharedPostgres {
                 password = postgres.password
                 driverClassName = postgres.driverClassName
                 maximumPoolSize = maxPoolSize
+                minimumIdle = 0
                 this.poolName = poolName
                 addDataSourceProperty("ApplicationName", poolName)
             },

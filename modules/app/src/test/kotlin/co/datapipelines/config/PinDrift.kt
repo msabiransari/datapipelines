@@ -86,13 +86,13 @@ internal object PinDrift {
         allow: List<AllowRow>,
     ): Map<String, Array<AllowRow?>?> =
         lines.mapValues { (path, text) ->
-            val fileAllows = allow.filter { it.path.containsMatchIn(path) }
+            val fileAllows = allow.filter { it.matchesPath(path) }
             if (fileAllows.isEmpty()) {
                 null
             } else {
                 Array(text.size) { index ->
                     val line = text[index]
-                    fileAllows.firstOrNull { it.line?.containsMatchIn(line) ?: true }
+                    fileAllows.firstOrNull { it.matchesLine(line) }
                 }
             }
         }
@@ -253,10 +253,14 @@ internal data class AllowRow(
     val reason: String,
     val line: Regex? = null,
 ) {
+    fun matchesPath(file: String): Boolean = path.containsMatchIn(file)
+
+    fun matchesLine(text: String): Boolean = line?.containsMatchIn(text) ?: true
+
     fun owns(
         file: String,
         text: String,
-    ): Boolean = path.containsMatchIn(file) && (line?.containsMatchIn(text) ?: true)
+    ): Boolean = matchesPath(file) && matchesLine(text)
 
     /** `<path>[:<line>] — <reason>`: the row as a reader finds it in the allowlist. */
     override fun toString(): String = "${path.pattern}${line?.let { ":${it.pattern}" }.orEmpty()} — $reason"

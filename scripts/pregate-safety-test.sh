@@ -1009,14 +1009,46 @@ gate_after_invocation 1 "$d/two.log" "$d/modules" "$d/tests" "$d/buildSrc" || tr
 gc_check C17a crash "$(gc_rc gate_crashed "$d/one.log")"
 gc_check C17b nocrash "$(gc_rc gate_crashed "$d/two.log")"
 
-# C18: gate.sh's run() classifies right after its ./gradlew line, output discarded, before
-# the echo that IS run()'s stdout.
-wiring="$(sed -n '/^run() {/,/^}/p' "$ROOT/scripts/gate.sh" | awk '
-  /^[[:space:]]*\.\/gradlew / { g = NR }
+# C18: the stage runner must return (including the workstation child drain) before
+# classification, and classification must precede publication of the stage result.
+wiring="$(sed -n '/^run_stage() {/,/^}/p' "$ROOT/scripts/gate.sh" | awk '
+  /^[[:space:]]*verification::run_stage \.\/gradlew .*\|\| rc=\$\?/ { g = NR }
+  /^[[:space:]]*verification::require_stage_owner / { d = NR }
   /^[[:space:]]*gate_after_invocation .*> \/dev\/null 2>&1/ { a = NR }
-  /^[[:space:]]*echo / { e = NR }
-  END { print ((g && a && e && g < a && a < e) ? "wired" : "unwired") }')"
+  /^[[:space:]]*printf -v "\$out_var"/ { e = NR }
+  END { print ((g && d && a && e && g < d && d < a && a < e) ? "wired" : "unwired") }')"
 gc_check C18 wired "$wiring"
+
+# Losing the stage owner must also stop a diagnostic or formatter run.
+stage_failure=0
+(
+  source "$ROOT/scripts/lib/verification-lock.sh"
+  workstation_stage() { return 125; }
+  rc=0
+  verification::run_stage true > "$d/stage.log" 2>&1 || rc=$?
+  verification::require_stage_owner "$rc" "$d/stage.log"
+  touch "$d/continued-after-owner-loss"
+) 2> "$d/owner-loss.log" || stage_failure=$?
+[[ $stage_failure == 125 && ! -e "$d/continued-after-owner-loss" ]] || fail 'advanced after losing the stage owner'
+
+grep -qF "$d/stage.log" "$d/owner-loss.log" || fail 'ownership failure omitted the stage log from stderr'
+(
+  source "$ROOT/scripts/lib/verification-lock.sh"
+  rc=0; verification::run_stage bash -c 'exit 125' || rc=$?
+  verification::require_stage_owner "$rc" "$d/stage.log"
+  [[ $rc == 125 ]]
+) || fail 'portable stage status 125 lost its normal failure handling'
+
+(
+  source "$ROOT/scripts/lib/verification-lock.sh"
+  verification::check_gradle_args -Fstrict -Flenient -Msha256 -- --continuous || exit 1
+  for option in -qt -tq --daemon --foreground --continuous -Dorg.gradle.daemon=TRUE; do
+    if verification::check_gradle_args "$option"; then exit 1; fi
+  done
+  for option in -P --project-prop; do
+    if verification::check_gradle_args "$option" kotlin.compiler.execution.strategy=DAEMON; then exit 1; fi
+  done
+) 2> "$d/argument-validation.log" || fail 'Gradle foreground argument validation'
 
 d="$(gc_case c19)"; gc_log "$d/step.log" 'java.nio.file.NoSuchFileException at FooTest.kt:42'
 gc_xml "$(gc_res "$d")" error 'fixture file missing' 'java.nio.file.NoSuchFileException: /tmp/fixture.csv

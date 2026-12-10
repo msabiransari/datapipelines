@@ -2,9 +2,10 @@
 #
 # gate.sh — the canonical Gate A command.
 #
-#   ./scripts/gate.sh            # 1 cycle
-#   ./scripts/gate.sh 5          # 5 consecutive cycles
-#   ./scripts/gate.sh 5 --strict # also FAIL (not warn) if another build actor is active
+#   ./scripts/gate.sh                             # 1 cycle
+#   ./scripts/gate.sh 5                           # 5 consecutive cycles
+#   ./scripts/gate.sh 5 --strict                  # also FAIL (not warn) if another build actor is active
+#   ./scripts/gate.sh 1 --with-workstation-browser # also run the full browser suite under the same lock
 #
 # One cycle is three BARE gradle invocations:
 #     ./gradlew clean      → must exit 0
@@ -15,8 +16,10 @@
 # `-x :tests:browser-tests:test -x :tests:browser-tests:verifyTestsExecuted`, the
 # same pair CI's gate job uses for the integration module, plus an explicit
 # `:tests:browser-tests:testClasses` so the suite still COMPILES). Owner ruling
-# 2026-10-09: the local full gate runs everything after a merge EXCEPT the browser
-# suite, whose only full run is CI on `next` (DEVELOPMENT.md §9.0, §9.4). Every
+# 2026-10-09: the default local Gate A runs everything after a merge EXCEPT the
+# browser suite, whose only default full run is CI on `next` (DEVELOPMENT.md §9.0,
+# §9.4); `--with-workstation-browser` optionally appends the full browser suite
+# after the Gate A stages under the same verification lock and process owner. Every
 # other test task `build` carries still runs here — the unit and integration
 # suites, scripting's breachSuite, web's editorJsTest, every coverage floor.
 #
@@ -78,27 +81,59 @@
 
 set -u
 
-CYCLES="${1:-1}"
-STRICT="${2:-}"
-[[ "$CYCLES" =~ ^[0-9]+$ ]] || { echo "usage: $0 [cycles] [--strict]" >&2; exit 2; }
-# 014/F6: `seq 1 0` counts DOWN on BSD seq (prints "1 0"), so a bare `0`
-# here would run TWO full cycles instead of zero — it bit the 013 lane
-# twice. There is no stages-only mode; run the stages by hand if wanted.
-[ "$CYCLES" -ge 1 ] || { echo "usage: $0 [cycles] [--strict] — cycles must be >= 1 (BSD 'seq 1 0' counts down: two cycles, not zero)" >&2; exit 2; }
-
-cd "$(dirname "$0")/.." || exit 2
+CYCLES=1
+STRICT=""
+WITH_WORKSTATION_BROWSER=0
+for arg in "$@"; do
+  [ "$arg" = "--with-workstation-browser" ] && WITH_WORKSTATION_BROWSER=1
+done
+gate_early_exit() {
+  local code="$1"
+  [ "$WITH_WORKSTATION_BROWSER" -eq 0 ] || echo "WORKSTATION GATE FAIL — Gate A exited $code"
+  exit "$code"
+}
+cycles_seen=0
+for arg in "$@"; do
+  case "$arg" in
+    --strict) STRICT="--strict" ;;
+    --with-workstation-browser) ;;
+    *)
+      if [ "$cycles_seen" -eq 0 ] && [[ "$arg" =~ ^0*([1-9][0-9]*)$ ]]; then
+        digits=${BASH_REMATCH[1]}
+        CYCLES=$((10#$digits))
+        # Bash arithmetic wraps. Both the cycle count and the three-invocation
+        # summary must fit, and decimal round-tripping detects wrapped inputs.
+        if [[ $CYCLES != "$digits" ]] || (( CYCLES > 9223372036854775807 / 3 )); then
+          echo "gate: cycle count exceeds the range of the invocation counter" >&2
+          gate_early_exit 2
+        fi
+        cycles_seen=1
+      else
+        echo "usage: $0 [cycles] [--strict] [--with-workstation-browser]" >&2
+        gate_early_exit 2
+      fi
+      ;;
+  esac
+done
+cd "$(dirname "$0")/.." || gate_early_exit 2
 ROOT="$PWD"
 # Shared with pregate, including other worktrees; refuse before clearing evidence.
 # A gate holds every slot (fd 9, 10) and the pre-#485 lock (fd 11): exclusive (#485).
 source "$ROOT/scripts/lib/verification-lock.sh"
-verification::lock gate "$ROOT" || exit $?
+read -r -a GATE_EXTRA_ARGS <<< "${GATE_GRADLE_ARGS:-}"
+verification::check_gradle_args "${GATE_EXTRA_ARGS[@]}" || gate_early_exit 2
+verification::lock gate "$ROOT" || gate_early_exit $?
 LOGDIR="$ROOT/.gate-logs"
 rm -rf "$LOGDIR"; mkdir -p "$LOGDIR"
 
 echo "=============================================================="
 echo " Gate A — $CYCLES cycle(s)   |   $(date '+%Y-%m-%d %H:%M:%S %z')"
 echo " logs: $LOGDIR"
-echo " browser suite: EXCLUDED from the build cycles — CI on next is its only full run (owner ruling 2026-10-09)"
+if [ "$WITH_WORKSTATION_BROWSER" -eq 1 ]; then
+  echo " browser suite: EXCLUDED from the build cycles; full workstation browser run follows under the same lock (--with-workstation-browser)"
+else
+  echo " browser suite: EXCLUDED from the build cycles — CI on next is its only full run (owner ruling 2026-10-09)"
+fi
 echo "=============================================================="
 # Test temp files (#983, DEVELOPMENT.md §9.7), AFTER the lock: empty this checkout's test
 # temp root and sweep the shared temp directory (VERIFICATION_TMP_SWEEP: real by default,
@@ -118,7 +153,7 @@ if [ "${foreign:-0}" -gt 0 ]; then
   echo "     Idle daemons are usually harmless; an ACTIVE build in this tree is not."
   if [ "$STRICT" = "--strict" ]; then
     echo "     --strict given → refusing to run." >&2
-    exit 3
+    gate_early_exit 3
   fi
   echo "     (pass --strict to make this fatal)"
   echo
@@ -137,7 +172,6 @@ fi
 # argument at a time.
 # (`-Pdp.browser.ciPatience=true` is no longer appended: the browser suite does not
 # run in this gate; pregate.sh still passes it for the browser classes it selects.)
-read -r -a GATE_EXTRA_ARGS <<< "${GATE_GRADLE_ARGS:-}"
 [ "${#GATE_EXTRA_ARGS[@]}" -gt 0 ] && echo " gradle args: ${GATE_EXTRA_ARGS[*]}"
 
 # The browser suite is CI's (owner ruling 2026-10-09, header above). Excluding the
@@ -149,18 +183,20 @@ read -r -a GATE_EXTRA_ARGS <<< "${GATE_GRADLE_ARGS:-}"
 # of the module stay in `build` on their own.
 GATE_BUILD_BROWSER_ARGS=(-x :tests:browser-tests:test -x :tests:browser-tests:verifyTestsExecuted :tests:browser-tests:testClasses)
 
-run() { # run <logfile> <args...>  → echoes exit code, never pipes gradle
-  local log="$1" rc; shift
+run_stage() { # run_stage <out_rc_var> <allow_relay_reuse:0|1> <logfile> <args...>
+  local out_var="$1" allow_relay="$2" log="$3" rc=0 relay_flag; shift 3
+  relay_flag="-Pdp.relay.allowUpToDate=false"
+  [ "$allow_relay" -eq 1 ] && relay_flag="-Pdp.relay.allowUpToDate=true"
   # The invocation's start marker (<log>.started): a HotSpot report not older than it is
   # this invocation's (#773, gate_crash_reports). A marker that cannot be written leaves
   # the crash lines unattributed; it never changes the invocation's exit.
   : > "$log.started"
-  ./gradlew "$@" "${GATE_EXTRA_ARGS[@]}" 9>&- 10>&- 11>&- > "$log" 2>&1
-  rc=$?
+  verification::run_stage ./gradlew "$@" "${GATE_EXTRA_ARGS[@]}" "$relay_flag" --no-build-cache > "$log" 2>&1 || rc=$?
+  verification::require_stage_owner "$rc" "$log"
   # Classified NOW (<log>.crashclass, #132): the next invocation rewrites the JUnit XML that
-  # tells a test's own EOFException from a tooling crash. Silent — stdout is the exit code.
+  # tells a test's own EOFException from a tooling crash.
   gate_after_invocation "$rc" "$log" "$ROOT/modules" "$ROOT/tests" "$ROOT/buildSrc" > /dev/null 2>&1 || true
-  echo "$rc"
+  printf -v "$out_var" '%s' "$rc"
 }
 
 # A crash is not a test failure — gate_crashed() detects the signatures we
@@ -194,10 +230,12 @@ for parallel_arg in "${parallel_args[@]}"; do
   [ -n "$parallel_arg" ] && GATE_EXTRA_ARGS+=("$parallel_arg")
 done
 
-for i in $(seq 1 "$CYCLES"); do
-  c=$(run "$LOGDIR/cycle${i}-1-clean.log" clean)
-  b=$(run "$LOGDIR/cycle${i}-2-build.log" build "${GATE_BUILD_BROWSER_ARGS[@]}")
-  n=$(run "$LOGDIR/cycle${i}-3-incremental.log" build "${GATE_BUILD_BROWSER_ARGS[@]}")
+for ((i=1; i<=CYCLES; i++)); do
+  run_stage c 0 "$LOGDIR/cycle${i}-1-clean.log" clean
+  run_stage b 0 "$LOGDIR/cycle${i}-2-build.log" build "${GATE_BUILD_BROWSER_ARGS[@]}"
+  relay_reuse=0
+  [ "$c" -eq 0 ] && [ "$b" -eq 0 ] && relay_reuse=1
+  run_stage n "$relay_reuse" "$LOGDIR/cycle${i}-3-incremental.log" build "${GATE_BUILD_BROWSER_ARGS[@]}"
 
   status="PASS"
   for pair in "clean:$c:1-clean" "build:$b:2-build" "incremental:$n:3-incremental"; do
@@ -268,120 +306,9 @@ done
 # log carries ktlint's or detekt's finding line, the offline skip does not apply.
 source "$ROOT/scripts/lib/scan-tools.sh"
 
-# Start non-Gradle post-cycle guards in parallel with buildSrc/security-assurance while keeping
-# Gradle strictly single-actor. Each runs in its own session (setsid) with lock FDs 9/10/11 closed
-# so an interrupted gate signals and reaps every descendant (including nested process groups such
-# as GNU timeout) before releasing the verification lock.
-set +m
-stest_pid=
-stest_sid=
-scan_pid=
-scan_sid=
-gate_own_pgid="$(ps -o pgid= -p $$ 2>/dev/null | tr -d ' ')"
-gate_own_sid="$(ps -o sid= -p $$ 2>/dev/null | tr -d ' ')"
-gate_collect_sessions() {
-  local root="$1" child sid
-  [ -n "${gate_own_sid:-}" ] || return 0
-  sid="$(ps -o sid= -p "$root" 2>/dev/null | tr -d ' ')"
-  if [ -n "${sid:-}" ] && [ "$sid" != "0" ] && [ "$sid" != "$gate_own_sid" ]; then
-    printf '%s\n' "$sid"
-  fi
-  for child in $(ps -o pid= --ppid "$root" 2>/dev/null); do
-    gate_collect_sessions "$child"
-  done
-}
-gate_signal_sessions() {
-  local sig="$1" target="$2" p g s
-  [ -n "${gate_own_sid:-}" ] && [ -n "${gate_own_pgid:-}" ] && [ "$target" != "$gate_own_sid" ] || return 0
-  while read -r p g s; do
-    [ "$s" = "$target" ] || continue
-    if [ -n "${g:-}" ] && [ "$g" != "0" ] && [ "$g" != "$gate_own_pgid" ]; then
-      kill "-$sig" -- "-$g" 2>/dev/null || true
-    fi
-    kill "-$sig" "$p" 2>/dev/null || true
-  done < <(ps -eo pid=,pgid=,sid= 2>/dev/null)
-}
-gate_session_alive() {
-  local target="$1"
-  ps -eo sid= 2>/dev/null | awk -v s="$target" '$1 == s { found=1; exit } END { exit !found }'
-}
-gate_cleanup_bg() {
-  local pid sid any=0 i alive
-  local -A seen_sids=() seen_pids=()
-  gate_scan_sids() {
-    for sid in "${stest_sid:-}" "${scan_sid:-}"; do
-      [ -n "$sid" ] && [ -n "${gate_own_sid:-}" ] && [ "$sid" != "$gate_own_sid" ] && seen_sids["$sid"]=1
-    done
-    for pid in "${stest_pid:-}" "${scan_pid:-}"; do
-      [ -n "$pid" ] || continue
-      seen_pids["$pid"]=1
-      while read -r sid; do
-        [ -n "${sid:-}" ] && seen_sids["$sid"]=1
-      done < <(gate_collect_sessions "$pid")
-    done
-  }
-  for pid in "${stest_pid:-}" "${scan_pid:-}" "${stest_sid:-}" "${scan_sid:-}"; do [ -n "$pid" ] && any=1; done
-  if [ "$any" -eq 1 ]; then
-    gate_scan_sids
-    for pid in "${stest_pid:-}" "${scan_pid:-}"; do
-      [ -n "$pid" ] || continue
-      # Signal the wrapper first so pregate.sh --self-test runs its own nested cleanup trap cleanly.
-      kill -TERM "$pid" 2>/dev/null || true
-    done
-    for i in 1 2 3 4 5 6 7 8 9 10; do
-      gate_scan_sids
-      alive=0
-      for sid in "${!seen_sids[@]}"; do gate_session_alive "$sid" && alive=1; done
-      for pid in "${!seen_pids[@]}"; do kill -0 "$pid" 2>/dev/null && alive=1; done
-      [ "$alive" -eq 1 ] || break
-      sleep 0.2
-    done
-    gate_scan_sids
-    for sid in "${!seen_sids[@]}"; do gate_signal_sessions TERM "$sid"; done
-    for pid in "${!seen_pids[@]}"; do kill -TERM "$pid" 2>/dev/null || true; done
-    sleep 0.3
-    for i in 1 2 3 4 5 6 7 8 9 10; do
-      gate_scan_sids
-      alive=0
-      for sid in "${!seen_sids[@]}"; do
-        if gate_session_alive "$sid"; then
-          gate_signal_sessions KILL "$sid"
-          alive=1
-        fi
-      done
-      for pid in "${!seen_pids[@]}"; do
-        if kill -0 "$pid" 2>/dev/null; then
-          kill -KILL "$pid" 2>/dev/null || true
-          alive=1
-        fi
-      done
-      [ "$alive" -eq 1 ] || break
-      sleep 0.1
-    done
-    for pid in "${stest_pid:-}" "${scan_pid:-}"; do
-      [ -n "$pid" ] || continue
-      wait "$pid" 2>/dev/null || true
-    done
-  fi
-}
-gate_launching=1
-gate_interrupted=0
-trap gate_cleanup_bg EXIT
-trap 'gate_interrupted=1; [ "$gate_launching" -eq 0 ] && exit 143' TERM INT
-
-setsid -w ./scripts/pregate.sh --self-test 9>&- 10>&- 11>&- > "$LOGDIR/pregate-selftest.log" 2>&1 &
-stest_pid=$!
-[ -z "${gate_own_sid:-}" ] || [ "$stest_pid" = "$gate_own_sid" ] || stest_sid="$stest_pid"
-setsid -w ./scripts/vuln-scan.sh 9>&- 10>&- 11>&- > "$LOGDIR/vuln-scan.log" 2>&1 &
-scan_pid=$!
-[ -z "${gate_own_sid:-}" ] || [ "$scan_pid" = "$gate_own_sid" ] || scan_sid="$scan_pid"
-gate_launching=0
-trap - TERM INT
-[ "$gate_interrupted" -eq 0 ] || exit 143
-
 echo
 bnet="$(scan_tools_classify_network gate https://repo.maven.apache.org/maven2/)"
-btest=$(run "$LOGDIR/buildsrc-test.log" :buildSrc:cleanTest :buildSrc:test :buildSrc:ktlintCheck :buildSrc:detekt --continue)
+run_stage btest 0 "$LOGDIR/buildsrc-test.log" :buildSrc:cleanTest :buildSrc:test :buildSrc:ktlintCheck :buildSrc:detekt --continue
 bverdict="$(gate_classify_buildsrc "$btest" "$LOGDIR/buildsrc-test.log" "$ROOT/buildSrc/build/test-results/test" "$bnet")"
 if [ "$bverdict" = skip ] \
   && grep -qE 'KtLint found code style violations|Analysis failed with [0-9]+ weighted issues' "$LOGDIR/buildsrc-test.log"; then
@@ -414,9 +341,8 @@ esac
 # gate's held slots are not contended. No crash class: a non-zero exit is a FAIL.
 echo
 stest=0
-wait "$stest_pid" || stest=$?
-stest_pid=
-gate_session_alive "${stest_sid:-}" || stest_sid=
+verification::run_stage ./scripts/pregate.sh --self-test > "$LOGDIR/pregate-selftest.log" 2>&1 || stest=$?
+verification::require_stage_owner "$stest" "$LOGDIR/pregate-selftest.log"
 if [ "$stest" -eq 0 ]; then
   echo "  pregate self-test  PASS — slots, floor, planner and evidence guards (log: $LOGDIR/pregate-selftest.log)"
 else
@@ -447,7 +373,8 @@ if ! rm -rf "$SEC_RESULTS" || [ -e "$SEC_RESULTS" ] || ! touch "$SEC_MARKER"; th
   fails=$((fails + 1))
   echo "  security-assurance  EXIT=1  (could not clear prior result directory $SEC_RESULTS before run)"
 else
-  sec=$(run "$LOGDIR/security-assurance.log" :tests:integration-tests:securityAssuranceTest)
+  run_stage sec 0 "$LOGDIR/security-assurance.log" :tests:integration-tests:securityAssuranceTest
+  sec_py_rc=0
   sec_verdict="$(python3 - "$SEC_RESULTS" "$SEC_MARKER" "${SEC_CLASSES[@]}" <<'SECPY'
 import os, sys, xml.etree.ElementTree as ET
 results, marker, classes = sys.argv[1], sys.argv[2], sys.argv[3:]
@@ -472,7 +399,10 @@ for c in classes:
         problems.append(f"{c}: {s} skipped")
 print(("PASS " + str(tests)) if not problems else ("FAIL " + "; ".join(problems)))
 SECPY
-)"
+)" || sec_py_rc=$?
+  if [ "$sec_py_rc" -ne 0 ]; then
+    sec_verdict="FAIL security-assurance XML verification exited $sec_py_rc"
+  fi
   if [ "$sec" -eq 0 ] && [[ "$sec_verdict" == PASS* ]]; then
     echo "  security-assurance  PASS — ${#SEC_CLASSES[@]} classes, ${sec_verdict#PASS } tests (entry inventory, public contract, isolated-permission witness, packaged seam)"
   else
@@ -501,9 +431,8 @@ fi
 # affirmative PASS.
 echo
 scan=0
-wait "$scan_pid" || scan=$?
-scan_pid=
-gate_session_alive "${scan_sid:-}" || scan_sid=
+verification::run_stage ./scripts/vuln-scan.sh > "$LOGDIR/vuln-scan.log" 2>&1 || scan=$?
+verification::require_stage_owner "$scan" "$LOGDIR/vuln-scan.log"
 if [ "$scan" -eq 0 ]; then
   echo "  vuln-scan  PASS — no known vulnerabilities in the committed lockfiles"
 elif [ "$scan" -eq "$SCAN_EXIT_OFFLINE" ]; then
@@ -524,13 +453,14 @@ fi
 # `:modules:mcp-server:docsExport` renders from the tree under gate. Both
 # steps write their own log; the export's failure is its own verdict line.
 echo
-dexp=$(run "$LOGDIR/docs-export.log" :modules:mcp-server:docsExport -q)
+run_stage dexp 0 "$LOGDIR/docs-export.log" :modules:mcp-server:docsExport -q
 if [ "$dexp" -ne 0 ]; then
   fails=$((fails + 1))
   echo "  docs-audit  EXIT=$dexp  (docsExport failed — log: $LOGDIR/docs-export.log)"
 else
   daudit=0
-  ./scripts/docs-audit.sh > "$LOGDIR/docs-audit.log" 2>&1 || daudit=$?
+  verification::run_stage ./scripts/docs-audit.sh > "$LOGDIR/docs-audit.log" 2>&1 || daudit=$?
+  verification::require_stage_owner "$daudit" "$LOGDIR/docs-audit.log"
   if [ "$daudit" -eq 0 ]; then
     echo "  docs-audit  PASS — $(tail -n 1 "$LOGDIR/docs-audit.log")"
   else
@@ -550,9 +480,80 @@ else
 fi
 if [ "$fails" -eq 0 ]; then
   echo "  GATE A PASS — $CYCLES cycle(s), $((CYCLES * 3)) invocations, 0 failures${skip_note}"
+  if [ "$WITH_WORKSTATION_BROWSER" -eq 0 ]; then
+    exit 0
+  fi
+
+  # Workstation browser tail (invoked only via dp-test gate --with-workstation-browser):
+  # runs under the SAME held gate lock without releasing slots between Gate A and Browser,
+  # keeping browser argv independent of GATE_GRADLE_ARGS.
+  echo
+  BROWSER_RESULTS="$ROOT/tests/browser-tests/build/test-results/test"
+  BROWSER_MARKER="$LOGDIR/browser.marker"
+  BROWSER_LOG="$LOGDIR/browser.log"
+  if ! rm -rf "$BROWSER_RESULTS" || [ -e "$BROWSER_RESULTS" ] || ! touch "$BROWSER_MARKER"; then
+    echo "WORKSTATION GATE FAIL — could not clear prior browser results under $BROWSER_RESULTS"
+    exit 1
+  fi
+  browser_avail="$(verification::_mem_avail_mb)"
+  browser_floor="$(verification::_mem_floor_mb)"
+  if [ "${browser_floor:-0}" -gt 0 ]; then
+    if [ -z "${browser_avail:-}" ]; then
+      echo "WORKSTATION GATE FAIL — cannot read memory availability before browser phase"
+      exit 2
+    fi
+    if [ "$browser_avail" -lt "$browser_floor" ]; then
+      echo "WORKSTATION GATE FAIL — available memory ${browser_avail} MB below floor ${browser_floor} MB before browser phase"
+      exit 75
+    fi
+  fi
+  browser_args=(--no-daemon -Pkotlin.compiler.execution.strategy=in-process -Dorg.gradle.jvmargs=-Xmx5g --no-build-cache -Pdp.browser.ciPatience=true)
+  if [[ "${browser_avail:-0}" =~ ^[0-9]+$ ]] && [ "$browser_avail" -ge $((112 * 1024)) ]; then
+    browser_args+=(--max-workers=16 -Pdp.test.forks.e2e=12)
+  fi
+  echo "Running the full browser suite on $(git rev-parse --short HEAD). Log: $BROWSER_LOG"
+  : > "$BROWSER_LOG.started"
+  brc=0
+  verification::run_stage ./gradlew "${browser_args[@]}" :tests:browser-tests:test --rerun :tests:browser-tests:verifyTestsExecuted > "$BROWSER_LOG" 2>&1 || brc=$?
+  verification::require_stage_owner "$brc" "$BROWSER_LOG"
+  if [ "$brc" -ne 0 ]; then
+    echo "WORKSTATION GATE FAIL — browser verification exited $brc; see $BROWSER_LOG"
+    exit "$brc"
+  fi
+  fresh_rc=0
+  stale_browser="$(python3 - "$BROWSER_RESULTS" "$BROWSER_MARKER" <<'BRPY'
+import glob, os, sys
+res_dir, marker = sys.argv[1], sys.argv[2]
+m = os.path.getmtime(marker)
+xmls = sorted(glob.glob(os.path.join(res_dir, "TEST-*.xml")))
+if not xmls:
+    print("no browser XML files produced")
+else:
+    stale = [os.path.basename(p) for p in xmls if os.path.getmtime(p) < m]
+    if stale:
+        print("stale browser XML: " + ", ".join(stale[:5]))
+BRPY
+)" || fresh_rc=$?
+  if [ "$fresh_rc" -ne 0 ] || [ -n "$stale_browser" ]; then
+    echo "WORKSTATION GATE FAIL — browser results not fresh (rc=$fresh_rc): ${stale_browser:-freshness check failed}"
+    exit 1
+  fi
+  if ! recount="$(./scripts/test-recount.sh tests/browser-tests/build/test-results/test)" ||
+     [[ ! "$recount" =~ ^files=[1-9][0-9]*" tests="[1-9][0-9]*" failures=0 errors=0 skipped=0 unreadable=0"$ ]]; then
+    echo "WORKSTATION GATE FAIL — incomplete, skipped, or failing browser results: ${recount:-<recount failed>}"
+    exit 1
+  fi
+  echo "Browser suite: $recount"
+  # The workstation launcher reports PASS after the service has stopped.
+  if declare -F workstation_gate_pass >/dev/null; then
+    workstation_gate_pass || exit 1
+  else
+    echo "WORKSTATION GATE PASS — Gate A and the full browser suite passed"
+  fi
   exit 0
 fi
 echo "  GATE A FAIL — $fails failed invocation(s), of which $crashes were tooling crashes${skip_note}"
 [ "$crashes" -gt 0 ] && echo "  A tooling crash is NOT a red test suite. Re-run before drawing any conclusion,"
 [ "$crashes" -gt 0 ] && echo "  and confirm no other build actor was touching this tree."
+[ "$WITH_WORKSTATION_BROWSER" -eq 0 ] || echo "WORKSTATION GATE FAIL — Gate A exited 1"
 exit 1

@@ -45,7 +45,7 @@ internal class JsRenderedSandbox : AutoCloseable {
     ): Any? {
         val checker = if (withInvariants) geometrySource + "\nvar G = JsRenderedInvariants(JsRendered);\n" else ""
         val body = JsRenderedChartEngine.TEXT + ";\n" + checker + tail
-        val script = compiledScripts[body] ?: engine.compile(body).also { compiledScripts.putIfAbsent(body, it) }
+        val script = compiledScripts.computeIfAbsent(body) { engine.compile(it) }
         return engine.evaluate(script, input, LIMITS)
     }
 

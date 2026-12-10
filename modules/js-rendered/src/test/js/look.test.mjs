@@ -4,7 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { engine, engineWith, chartFixtures, inputOf, canonical, typeFixtures, typeInputOf } from "./engine.mjs";
-import { runSweep } from "./sweep-pool.mjs";
+import { runSweep, sweepWorkerCount } from "./sweep-pool.mjs";
 
 const R = engine();
 const FIXTURES = chartFixtures();
@@ -104,7 +104,38 @@ test("A14 (render half): changing any one look field changes the primitives of a
   }
 
   const items = regularFields.map((name) => ({ order: orderOf.get(name), name }));
-  const chunks = await runSweep("look-a14", items, { frames: A14_FRAMES, otherMap: OTHER });
+  const sweepPayload = { frames: A14_FRAMES, otherMap: OTHER };
+  if (sweepWorkerCount(items.length) > 1) {
+    // Compute the 3,950 baseline renders ONCE across workers and share them zero-copy via SharedArrayBuffer.
+    const fixtureItems = FIXTURES.map((_, fixtureIdx) => ({ fixtureIdx }));
+    const baseChunks = await runSweep("look-a14-base", fixtureItems, { frames: A14_FRAMES });
+    const byFixture = new Array(FIXTURES.length);
+    let totalBytes = 0;
+    for (const chunk of baseChunks) {
+      for (const { fixtureIdx, frameBuffers } of chunk.rendered) {
+        byFixture[fixtureIdx] = frameBuffers;
+        for (const buf of frameBuffers) totalBytes += buf.byteLength;
+      }
+    }
+    const baseSab = new SharedArrayBuffer(totalBytes);
+    const baseView = new Uint8Array(baseSab);
+    const baseOffsets = new Uint32Array(FIXTURES.length * A14_FRAMES.length * 2);
+    let pos = 0;
+    for (let fi = 0; fi < FIXTURES.length; fi++) {
+      const frameBuffers = byFixture[fi];
+      for (let fr = 0; fr < A14_FRAMES.length; fr++) {
+        const buf = frameBuffers[fr];
+        const slot = (fi * A14_FRAMES.length + fr) * 2;
+        baseOffsets[slot] = pos;
+        baseView.set(buf, pos);
+        pos += buf.byteLength;
+        baseOffsets[slot + 1] = pos;
+      }
+    }
+    sweepPayload.baseSab = baseSab;
+    sweepPayload.baseOffsets = baseOffsets;
+  }
+  const chunks = await runSweep("look-a14", items, sweepPayload);
   for (const chunk of chunks) deadByOrder.push(...chunk.dead);
   deadByOrder.sort((a, b) => a.order - b.order);
   const dead = deadByOrder.map((d) => d.name);

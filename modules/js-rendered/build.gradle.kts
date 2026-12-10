@@ -16,6 +16,8 @@
 //   jsRenderedEmit — Node's render result for every chart fixture at the fixed frames, one file per fixture, under
 //     build/. The JVM identity guard (modules/application JsRenderedIdentityTest) compares the sandbox's result with
 //     these files byte for byte (I6/A3), reading them from this module's jsRenderedTestData configuration.
+import java.io.RandomAccessFile
+import java.nio.file.Files
 import java.security.MessageDigest
 import java.time.Duration
 
@@ -51,14 +53,13 @@ val jsFixtures = file("src/test/fixtures")
 fun requireNode(task: String): File =
     findNode() ?: throw GradleException("$task needs node on PATH (Node >= 18): the js-rendered engine's tests run on node")
 
-/** Runs node with [args] in this module's directory, output to [log], bounded by [minutes]; returns the exit code. */
+/** Runs node in this module, capturing its output to [log] within [minutes]. */
 fun runNode(
     node: File,
     args: List<String>,
     log: File,
     minutes: Long,
     task: String,
-    extraEnv: Map<String, String> = emptyMap(),
 ): Int {
     try {
         return OwnedProcessRun().run(
@@ -67,7 +68,6 @@ fun runNode(
             log = log.toPath(),
             bound = Duration.ofMinutes(minutes),
             record = File(log.parentFile, "${log.name}.owner").toPath(),
-            environment = extraEnv,
         )
     } catch (timeout: OwnedProcessRun.TimedOut) {
         throw GradleException("$task: node ran past $minutes min (log: $log)", timeout)
@@ -125,7 +125,7 @@ tasks.register("jsRenderedTest") {
     inputs.property("nodeVersion", nodeVersion)
     val availableCpus = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
     val maxGradleWorkers = gradle.startParameter.maxWorkerCount.coerceAtLeast(1)
-    val totalBudget = if (maxGradleWorkers == 1) 1 else minOf(availableCpus, maxGradleWorkers * 2)
+    val totalBudget = if (maxGradleWorkers == 1) 1 else minOf(availableCpus.toLong(), maxGradleWorkers * 2L).toInt()
     val rawFileConcurrency = providers.gradleProperty("dp.test.js.rendered.concurrency")
     val rawSweepWorkers = providers.gradleProperty("dp.test.js.rendered.sweep.workers")
     val effectiveFileConcurrency =
@@ -134,14 +134,22 @@ tasks.register("jsRenderedTest") {
             if (!supportsTestConcurrency(nodeVersion.get())) {
                 1
             } else {
-                (requested ?: minOf(8, totalBudget)).coerceIn(1, minOf(16, totalBudget))
+                val sweepWidth = parsePositiveIntProp("dp.test.js.rendered.sweep.workers", rawSweepWorkers.orNull)
+                // Three files contain worker-thread sweeps. Leave at least two threads per sweep when possible,
+                // or the requested width, before filling the remaining budget with ordinary files.
+                val reserve = (sweepWidth ?: 2).coerceIn(1, minOf(32, totalBudget))
+                val automaticFiles =
+                    (minOf(8, totalBudget) downTo 1).first { files ->
+                        files + minOf(3, files) * (reserve - 1) <= totalBudget
+                    }
+                (requested ?: automaticFiles).coerceIn(1, minOf(16, totalBudget))
             }
         }
     val effectiveSweepWorkers =
         providers.provider {
             val requested = parsePositiveIntProp("dp.test.js.rendered.sweep.workers", rawSweepWorkers.orNull)
             if (!supportsTestConcurrency(nodeVersion.get())) {
-                // Without --test-concurrency, Node fans out files on its own; keep sweep workers at 1 to avoid multiplication.
+                // Without --test-concurrency, files run one per Node invocation; keep sweep workers at 1 on legacy Node.
                 1
             } else {
                 val fileSlots = effectiveFileConcurrency.get()
@@ -160,53 +168,137 @@ tasks.register("jsRenderedTest") {
     doLast {
         val node = requireNode("jsRenderedTest")
         val out = result.get().asFile
-        out.delete()
         val files = jsTests.listFiles { f -> f.name.endsWith(".test.mjs") }.orEmpty().sortedBy { it.name }
         if (files.isEmpty()) throw GradleException("jsRenderedTest found no *.test.mjs under src/test/js: the suite ran vacuously")
         // The static floor: every `test(` call site must be reported at least once (a loop reports more; fewer means
         // a test was never counted).
         val floor = files.sumOf { f -> Regex("""(^|[^.\w])test\(""").findAll(f.readText()).count() }
         val tap = File(temporaryDir, "tap.log")
-        // Full suite (50 files, 1352 tests): keep one aggregate concurrency budget honoring Gradle's worker cap
+        // Full suite (50+ files, 1352+ tests): keep one aggregate concurrency budget honoring Gradle's worker cap
         // so Node does not oversubscribe host CPUs inside a cgroup-capped verification slice.
+        // On older supported Node releases without `--test-concurrency` (18.17-18.18, 20.0-20.9), run bounded
+        // file batches of size `fileConcurrency` so `--max-workers=1` truly serializes execution.
         val version = versionOf(node)
         val fileConcurrency = effectiveFileConcurrency.get()
         val sweepWorkers = effectiveSweepWorkers.get()
-        val nodeArgs =
-            buildList {
-                add("--test")
-                if (supportsTestConcurrency(version)) {
-                    add("--test-concurrency=$fileConcurrency")
-                }
-                add("--test-reporter=tap")
-                addAll(files.map { it.absolutePath })
-            }
-        val exit =
-            runNode(
-                node,
-                nodeArgs,
-                tap,
-                35,
-                "jsRenderedTest",
-                extraEnv = mapOf("DP_JS_RENDERED_SWEEP_WORKERS" to sweepWorkers.toString()),
-            )
-        val text = tap.readText()
+        val useFlag = supportsTestConcurrency(version)
+        val batches = if (useFlag) listOf(files) else files.chunked(fileConcurrency)
+        // Preserve the base revision's owner record name (`tap.log.owner`) across modern and legacy runs
+        // so an interrupted prior process is always reaped before a new run writes logs.
+        val ownerRecord = File(temporaryDir, "${tap.name}.owner")
+        val suiteBoundMinutes = 35L
+        val suiteDeadlineNanos = System.nanoTime() + TimeUnit.MINUTES.toNanos(suiteBoundMinutes)
 
-        fun count(key: String): Int =
-            Regex("""^# $key (\d+)$""", RegexOption.MULTILINE).find(text)?.groupValues?.get(1)?.toInt()
-                ?: throw GradleException("jsRenderedTest: the TAP summary has no '# $key' line (exit $exit):\n${text.takeLast(4000)}")
-        val pass = count("pass")
-        val fail = count("fail")
-        val cancelled = count("cancelled")
-        val skipped = count("skipped")
-        val todo = count("todo")
-        val summary = "files=${files.size} pass=$pass fail=$fail cancelled=$cancelled skipped=$skipped todo=$todo floor=$floor node=${versionOf(node)}"
-        if (exit != 0 || fail != 0 || cancelled != 0 || skipped != 0 || todo != 0 || pass < floor) {
-            throw GradleException("jsRenderedTest FAILED: $summary exit=$exit\n${text.takeLast(8000)}")
+        fun formatFailedBatchExcerpts(entries: List<Pair<String, String>>): String {
+            if (entries.isEmpty()) return ""
+            val perBatch = maxOf(500, 7500 / entries.size)
+            return entries.joinToString("\n") { (header, body) ->
+                "$header\n${body.takeLast(perBatch)}"
+            }
         }
-        out.parentFile.mkdirs()
-        out.writeText("$summary\n$text")
-        logger.lifecycle("jsRenderedTest: {}", summary)
+
+        fun countFrom(
+            tapText: String,
+            key: String,
+            batchExit: Int,
+            batchLog: File,
+        ): Int =
+            Regex("""^# $key (\d+)$""", RegexOption.MULTILINE)
+                .find(tapText)
+                ?.groupValues
+                ?.get(1)
+                ?.toInt()
+                ?: throw GradleException(
+                    "jsRenderedTest: the TAP summary in ${batchLog.name} has no '# $key' line (exit $batchExit):\n" +
+                        tapText.takeLast(4000),
+                )
+
+        OwnedProcessRun(deadlineNanos = suiteDeadlineNanos).withRecord(ownerRecord.toPath()) { session ->
+            Files.deleteIfExists(out.toPath())
+            tap.writeText("")
+            var pass = 0
+            var fail = 0
+            var cancelled = 0
+            var skipped = 0
+            var todo = 0
+            var directives = 0
+            var firstNonZeroExit = 0
+            val failedBatchLogs = mutableListOf<String>()
+            val failedBatchDetails = mutableListOf<Pair<String, String>>()
+            try {
+                batches.forEachIndexed { idx, batch ->
+                    val name = if (batches.size == 1) tap.name else "batch ${idx + 1} (${batch.first().name})"
+                    val offset = tap.length()
+                    val args =
+                        buildList {
+                            add(node.absolutePath)
+                            add("--test")
+                            if (useFlag) add("--test-concurrency=$fileConcurrency")
+                            add("--test-reporter=tap")
+                            addAll(batch.map { it.absolutePath })
+                        }
+                    val batchExit =
+                        try {
+                            session.run(
+                                args,
+                                projectDir.toPath(),
+                                tap.toPath(),
+                                Duration.ofMinutes(suiteBoundMinutes),
+                                mapOf("DP_JS_RENDERED_SWEEP_WORKERS" to sweepWorkers.toString()),
+                                append = true,
+                            )
+                        } catch (timeout: OwnedProcessRun.TimedOut) {
+                            throw GradleException("jsRenderedTest: node ran past $suiteBoundMinutes min (log: $tap, $name)", timeout)
+                        }
+                    val batchText =
+                        RandomAccessFile(tap, "r").use { file ->
+                            file.seek(offset)
+                            ByteArray(Math.toIntExact(file.length() - offset)).also(file::readFully).toString(Charsets.UTF_8)
+                        }
+                    if (batchExit != 0 && firstNonZeroExit == 0) firstNonZeroExit = batchExit
+                    val batchPass = countFrom(batchText, "pass", batchExit, tap)
+                    val batchFail = countFrom(batchText, "fail", batchExit, tap)
+                    val batchCancelled = countFrom(batchText, "cancelled", batchExit, tap)
+                    val batchSkipped = countFrom(batchText, "skipped", batchExit, tap)
+                    val batchTodo = countFrom(batchText, "todo", batchExit, tap)
+                    val batchDirectives = NodeTap.countSkippedOrTodoResults(batchText)
+                    pass += batchPass
+                    fail += batchFail
+                    cancelled += batchCancelled
+                    skipped += batchSkipped
+                    todo += batchTodo
+                    directives += batchDirectives
+                    if (batchExit != 0 || batchFail + batchCancelled + batchSkipped + batchTodo + batchDirectives != 0) {
+                        failedBatchLogs += name
+                        failedBatchDetails += "=== $name (exit=$batchExit) ===" to batchText
+                    }
+                }
+            } catch (err: Throwable) {
+                if (failedBatchDetails.isNotEmpty()) {
+                    val prior = formatFailedBatchExcerpts(failedBatchDetails)
+                    err.addSuppressed(GradleException("priorFailedBatches=$failedBatchLogs\n$prior"))
+                }
+                throw err
+            }
+            val exit = firstNonZeroExit
+            val text = tap.readText()
+            val summary =
+                "files=${files.size} pass=$pass fail=$fail cancelled=$cancelled " +
+                    "skipped=$skipped todo=$todo directives=$directives floor=$floor node=$version"
+            val hasFailures = fail != 0 || cancelled != 0 || skipped != 0 || todo != 0 || directives != 0
+            if (exit != 0 || hasFailures || pass < floor) {
+                val detail =
+                    if (failedBatchDetails.isNotEmpty()) {
+                        " failedBatches=$failedBatchLogs\n${formatFailedBatchExcerpts(failedBatchDetails)}"
+                    } else {
+                        "\n${text.takeLast(8000)}"
+                    }
+                throw GradleException("jsRenderedTest FAILED: $summary exit=$exit$detail")
+            }
+            out.parentFile.mkdirs()
+            out.writeText("$summary\n$text")
+            logger.lifecycle("jsRenderedTest: {}", summary)
+        }
     }
 }
 

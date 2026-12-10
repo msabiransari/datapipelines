@@ -44,131 +44,11 @@ if [ "$selftest" -eq 1 ]; then
   # (CI's 7 GB runner sits under the default floor). The floor's own cases set it.
   unset DATAPIPELINES_PREGATE_PROFILE
   export DATAPIPELINES_VERIFICATION_MEM_FLOOR_MB=0
-  set +m
-  st_dir="$(mktemp -d)" || exit 2
-  st_pids=()
-  st_sids=()
-  st_own_pgid="$(ps -o pgid= -p $$ 2>/dev/null | tr -d ' ')"
-  st_own_sid="$(ps -o sid= -p $$ 2>/dev/null | tr -d ' ')"
-  st_collect_sessions() {
-    local root="$1" child sid
-    [ -n "${st_own_sid:-}" ] || return 0
-    sid="$(ps -o sid= -p "$root" 2>/dev/null | tr -d ' ')"
-    if [ -n "${sid:-}" ] && [ "$sid" != "0" ] && [ "$sid" != "$st_own_sid" ]; then
-      printf '%s\n' "$sid"
-    fi
-    for child in $(ps -o pid= --ppid "$root" 2>/dev/null); do
-      st_collect_sessions "$child"
-    done
-  }
-  st_signal_sessions() {
-    local sig="$1" target="$2" p g s
-    [ -n "${st_own_sid:-}" ] && [ -n "${st_own_pgid:-}" ] && [ "$target" != "$st_own_sid" ] || return 0
-    while read -r p g s; do
-      [ "$s" = "$target" ] || continue
-      if [ -n "${g:-}" ] && [ "$g" != "0" ] && [ "$g" != "$st_own_pgid" ]; then
-        kill "-$sig" -- "-$g" 2>/dev/null || true
-      fi
-      kill "-$sig" "$p" 2>/dev/null || true
-    done < <(ps -eo pid=,pgid=,sid= 2>/dev/null)
-  }
-  st_session_alive() {
-    local target="$1"
-    ps -eo sid= 2>/dev/null | awk -v s="$target" '$1 == s { found=1; exit } END { exit !found }'
-  }
-  st_register() {
-    local idx="$1" pid="$2" sid
-    st_pids[$idx]="$pid"
-    if [ -n "${st_own_sid:-}" ] && [ "$pid" != "$st_own_sid" ]; then
-      sid="$(ps -o sid= -p "$pid" 2>/dev/null | tr -d ' ')"
-      if [ -n "${sid:-}" ] && [ "$sid" != "0" ] && [ "$sid" != "$st_own_sid" ]; then
-        st_sids[$idx]="$sid"
-      else
-        # With set +m, setsid -w becomes session leader sid=pid once exec'd; remember pid as owned sid candidate.
-        st_sids[$idx]="$pid"
-      fi
-    fi
-  }
-  st_cleanup() {
-    local pid sid any=0 i alive
-    local -A seen_sids=() seen_pids=()
-    st_scan_sids() {
-      for sid in "${st_sids[@]}"; do
-        [ -n "$sid" ] && [ -n "${st_own_sid:-}" ] && [ "$sid" != "$st_own_sid" ] && seen_sids["$sid"]=1
-      done
-      for pid in "${st_pids[@]}"; do
-        [ -n "$pid" ] || continue
-        seen_pids["$pid"]=1
-        while read -r sid; do
-          [ -n "${sid:-}" ] && seen_sids["$sid"]=1
-        done < <(st_collect_sessions "$pid")
-      done
-    }
-    for pid in "${st_pids[@]}"; do [ -n "$pid" ] && any=1; done
-    for sid in "${st_sids[@]}"; do [ -n "$sid" ] && any=1; done
-    if [ "$any" -eq 1 ]; then
-      st_scan_sids
-      for sid in "${!seen_sids[@]}"; do st_signal_sessions TERM "$sid"; done
-      for pid in "${!seen_pids[@]}"; do kill -TERM "$pid" 2>/dev/null || true; done
-      for i in 1 2 3 4 5; do
-        st_scan_sids
-        alive=0
-        for sid in "${!seen_sids[@]}"; do
-          if st_session_alive "$sid"; then
-            st_signal_sessions TERM "$sid"
-            alive=1
-          fi
-        done
-        for pid in "${!seen_pids[@]}"; do kill -0 "$pid" 2>/dev/null && alive=1; done
-        [ "$alive" -eq 1 ] || break
-        sleep 0.1
-      done
-      for i in 1 2 3 4 5 6 7 8 9 10; do
-        st_scan_sids
-        alive=0
-        for sid in "${!seen_sids[@]}"; do
-          if st_session_alive "$sid"; then
-            st_signal_sessions KILL "$sid"
-            alive=1
-          fi
-        done
-        for pid in "${!seen_pids[@]}"; do
-          if kill -0 "$pid" 2>/dev/null; then
-            kill -KILL "$pid" 2>/dev/null || true
-            alive=1
-          fi
-        done
-        [ "$alive" -eq 1 ] || break
-        sleep 0.1
-      done
-      for pid in "${st_pids[@]}"; do
-        [ -n "$pid" ] || continue
-        wait "$pid" 2>/dev/null || true
-      done
-    fi
-    rm -rf "$st_dir"
-  }
-  st_launching=1
-  st_interrupted=0
-  trap st_cleanup EXIT
-  trap 'st_interrupted=1; [ "$st_launching" -eq 0 ] && exit 143' TERM INT
-  setsid -w bash -c 'source "$1/scripts/pregate-2b-lib.sh"; pg2b::self_test' _ "$ROOT" >"$st_dir/sel.out" 2>"$st_dir/sel.err" & p_sel=$!; st_register 0 "$p_sel"
-  setsid -w bash -c 'source "$1/scripts/pregate-results-lib.sh"; pgres::self_test' _ "$ROOT" >"$st_dir/res.out" 2>"$st_dir/res.err" & p_res=$!; st_register 1 "$p_res"
-  setsid -w bash "$ROOT/scripts/pregate-safety-test.sh" >"$st_dir/safe.out" 2>"$st_dir/safe.err" & p_safe=$!; st_register 2 "$p_safe"
-  setsid -w bash "$ROOT/scripts/temp-hygiene-test.sh" >"$st_dir/hyg.out" 2>"$st_dir/hyg.err" & p_hyg=$!; st_register 3 "$p_hyg"
-  setsid -w bash -c 'source "$1/scripts/lib/scan-tools.sh"; scan_tools::self_test' _ "$ROOT" >"$st_dir/scan.out" 2>"$st_dir/scan.err" & p_scan=$!; st_register 4 "$p_scan"
-  st_launching=0
-  trap - TERM INT
-  [ "$st_interrupted" -eq 0 ] || exit 143
-  wait "$p_sel"; s_sel=$?; st_pids[0]=; st_session_alive "${st_sids[0]:-}" || st_sids[0]=
-  wait "$p_res"; s_res=$?; st_pids[1]=; st_session_alive "${st_sids[1]:-}" || st_sids[1]=
-  wait "$p_safe"; s_safe=$?; st_pids[2]=; st_session_alive "${st_sids[2]:-}" || st_sids[2]=
-  wait "$p_hyg"; s_hyg=$?; st_pids[3]=; st_session_alive "${st_sids[3]:-}" || st_sids[3]=
-  wait "$p_scan"; s_scan=$?; st_pids[4]=; st_session_alive "${st_sids[4]:-}" || st_sids[4]=
-  for st_name in sel res safe hyg scan; do
-    [ ! -s "$st_dir/$st_name.out" ] || cat "$st_dir/$st_name.out"
-    [ ! -s "$st_dir/$st_name.err" ] || cat "$st_dir/$st_name.err" >&2
-  done
+  (pg2b::self_test); s_sel=$?
+  (pgres::self_test); s_res=$?
+  bash "$ROOT/scripts/pregate-safety-test.sh"; s_safe=$?
+  bash "$ROOT/scripts/temp-hygiene-test.sh"; s_hyg=$?
+  (scan_tools::self_test); s_scan=$?
   [ "$s_scan" -eq 0 ] && [ "$s_sel" -eq 0 ] && [ "$s_res" -eq 0 ] && [ "$s_safe" -eq 0 ] && [ "$s_hyg" -eq 0 ]; exit $?
 fi
 [ "$preview" -eq 0 ] || [ "$diagnostic" -eq 0 ] || { usage >&2; exit 2; }
@@ -230,7 +110,8 @@ pregate_lint() { # only|fix → 0 PASS, 1 FAIL or refused
     if [ "${#projects[@]}" -gt 0 ]; then
       tasks=("${projects[@]/%/:ktlintFormat}")
       pregate_lint_hashes before || { echo 'lint: cannot hash the working tree' >&2; return 1; }
-      ./gradlew "${tasks[@]}" --continue "${PG_COMMON[@]}" 9>&- 10>&- 11>&- >> "$log" 2>&1; fmt_rc=$?
+      verification::run_stage ./gradlew "${tasks[@]}" --continue "${PG_COMMON[@]}" >> "$log" 2>&1; fmt_rc=$?
+      verification::require_stage_owner "$fmt_rc" "$log"
       pregate_lint_hashes after || { echo 'lint: cannot hash the working tree' >&2; return 1; }
       for p in "${PG_RAW_FILES[@]}"; do planned["$p"]=1; done
       for p in "${!after[@]}"; do
@@ -257,7 +138,8 @@ pregate_lint() { # only|fix → 0 PASS, 1 FAIL or refused
   fi
   porcelain="$(git status --porcelain)" || return 1
   dirty="$(printf '%s' "$porcelain" | grep -c '')"
-  ./gradlew "${largs[@]}" 9>&- 10>&- 11>&- >> "$log" 2>&1; lint_rc=$?
+  verification::run_stage ./gradlew "${largs[@]}" >> "$log" 2>&1; lint_rc=$?
+  verification::require_stage_owner "$lint_rc" "$log"
   finish="$(pgres::now_ms)" || return 1
   outcome=FAIL
   [ "$lint_rc" -ne 0 ] || outcome=PASS
@@ -410,13 +292,14 @@ for stage in "${PG_STAGES[@]}"; do
       # The step's start marker: a HotSpot report not older than it is this step's (#773).
       : > "$RUN_DIR/stage-$stage.start" || snap=1
       if [ "$stage" = 0 ]; then
-        "${args[@]}" 9>&- 10>&- 11>&- > "$LOGDIR/${logs[$stage]}" 2>&1; rc=$?
+        verification::run_stage "${args[@]}" > "$LOGDIR/${logs[$stage]}" 2>&1; rc=$?
       else
-        ./gradlew "${args[@]}" 9>&- 10>&- 11>&- > "$LOGDIR/${logs[$stage]}" 2>&1; rc=$?
+        verification::run_stage ./gradlew "${args[@]}" > "$LOGDIR/${logs[$stage]}" 2>&1; rc=$?
         if [[ $stage == 2 && $PG_JOIN_TESTS == 1 ]]; then joined_tests_ran=1; fi
       fi
       # Preserve the actual stage log before any later stage or invocation overwrites it.
       cp "$LOGDIR/${logs[$stage]}" "$RUN_DIR/${logs[$stage]}" || snap=1
+      verification::require_stage_owner "$rc" "$LOGDIR/${logs[$stage]}"
     else
       status=not-run; rc=125
     fi

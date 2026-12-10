@@ -43,12 +43,17 @@ verification::_mem_floor_mb() {
   fi
 }
 
+# Prints MemAvailable in MiB (or empty if /proc/meminfo is unreadable).
+verification::_mem_avail_mb() {
+  awk '/^MemAvailable:/ { print int($2 / 1024); exit }' /proc/meminfo 2>/dev/null
+}
+
 # Returns 0 when admitted, 75 below the floor, 2 when MemAvailable is unreadable.
 verification::_check_memory() {
   local floor avail
   floor="$(verification::_mem_floor_mb)"
   [ "$floor" -gt 0 ] || return 0
-  avail="$(awk '/^MemAvailable:/ { print int($2 / 1024); exit }' /proc/meminfo 2>/dev/null)"
+  avail="$(verification::_mem_avail_mb)"
   if [ -z "$avail" ]; then
     echo "verification refused: cannot read MemAvailable from /proc/meminfo (set DATAPIPELINES_VERIFICATION_MEM_FLOOR_MB=0 to skip the floor)" >&2
     return 2
@@ -95,7 +100,7 @@ verification::_record() { # file kind root
     "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" > "$1"
 }
 
-verification::lock() {
+verification::_acquire() {
   local kind="$1" root="$2"
   local dir="${XDG_CACHE_HOME:-$HOME/.cache}/datapipelines" rc=0 slot taken= same
   command -v flock >/dev/null 2>&1 || {
@@ -156,4 +161,78 @@ verification::lock() {
     verification::_live_holders "$dir" >&2
     return 75
   fi
+}
+
+# Register only an admitted lease. A refused acquisition has already closed
+# its provisional descriptors and must never leave a slot in the service.
+verification::lock() {
+  verification::_acquire "$@" || return $?
+  if declare -F workstation_hold_verification >/dev/null; then
+    workstation_hold_verification || return 125
+  fi
+}
+
+# The workstation service declares a delegated stage cgroup. Its non-exported
+# shell function moves each command there and returns only after the cgroup is
+# empty. Portable standalone runs keep the foreground command and its status.
+verification::run_stage() {
+  if declare -F workstation_stage >/dev/null; then
+    workstation_stage_confirmed=0
+    workstation_stage "$@" 9>&- 10>&- 11>&-
+  else
+    "$@" 9>&- 10>&- 11>&-
+  fi
+}
+
+# Print on the caller's stderr once its redirection has ended and (for a
+# pregate run) the stage log has been archived. A portable command can return
+# 125 as an ordinary failure, eligible for the requested diagnostic run.
+verification::require_stage_owner() {
+  if declare -F workstation_stage >/dev/null && [[ ${workstation_stage_confirmed:-0} != 1 ]]; then
+    echo "verification: stage ownership failed (exit $1), aborting verification. Log: $2" >&2
+    exit 125
+  fi
+}
+
+# Gradle accepts clustered single-letter switches and separate property values.
+# Stop scanning a cluster at an option whose remainder is its value.
+verification::check_gradle_args() {
+  local arg cluster property value
+  while (( $# )); do
+    arg=$1; shift
+    cluster= property=
+    case "$arg" in
+      --) return 0 ;;
+      --continuous|--daemon|--foreground) ;;
+      --project-prop|--system-prop) property=${1-}; (( $# == 0 )) || shift ;;
+      --project-prop=*|--system-prop=*) property=${arg#*=} ;;
+      --*) continue ;;
+      -?*)
+        cluster=${arg#-}
+        while [[ -n $cluster ]]; do
+          case "$cluster" in
+            t*) break ;;
+            [DP]*)
+              property=${cluster:1}
+              if [[ -z $property && $# -gt 0 ]]; then property=$1; shift; fi
+              break ;;
+            [pgcIxbFM]*) break ;;
+          esac
+          cluster=${cluster:1}
+        done
+        [[ $cluster == t* || -n $property ]] || continue ;;
+      *) continue ;;
+    esac
+    if [[ $property == *=* ]]; then
+      value=${property#*=}
+      property=${property%%=*}=${value,,}
+    fi
+    case "$property" in
+      '') [[ $arg == --daemon || $arg == --continuous || $arg == --foreground || $cluster == t* ]] || continue ;;
+      org.gradle.daemon=true|kotlin.compiler.execution.strategy=daemon) ;;
+      *) continue ;;
+    esac
+    echo "verification: persistent Gradle mode is unsupported: $arg ${property:-}" >&2
+    return 2
+  done
 }

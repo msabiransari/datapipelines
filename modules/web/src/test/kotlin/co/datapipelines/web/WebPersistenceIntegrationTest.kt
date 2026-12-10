@@ -477,34 +477,41 @@ class WebPersistenceIntegrationTest {
             val user = UUID.randomUUID()
             limiter.consume(user).allowed shouldBe true
 
+            // Prepare the filter collaborators before stopping Redis so the outage timer
+            // measures the two stopped-Redis refusals (including real error serialization)
+            // rather than first-time MockK/Jackson initialization under high parallel load.
+            val request = MockHttpServletRequest("GET", "/api/v1/pipelines")
+            val response = MockHttpServletResponse()
+            val chain = mockk<jakarta.servlet.FilterChain>(relaxed = true)
+            val filter = RateLimitFilter(limiter, AuthErrorWriter(JsonMapper.builder().build()))
+            val authentication = UsernamePasswordAuthenticationToken(principalFor(user), null, emptyList())
+
             disposable.stopServer()
 
             val startedAt = System.nanoTime()
             val decision = limiter.consume(user)
-            decision.allowed shouldBe false
-            decision.unavailable shouldBe true
+            val firstCallMs = (System.nanoTime() - startedAt) / 1_000_000
 
             // Through the real filter, because the CODE is the filter's half of the contract.
-            val response = MockHttpServletResponse()
-            val chain = mockk<jakarta.servlet.FilterChain>(relaxed = true)
-            SecurityContextHolder.getContext().authentication =
-                UsernamePasswordAuthenticationToken(principalFor(user), null, emptyList())
+            SecurityContextHolder.getContext().authentication = authentication
             try {
-                RateLimitFilter(limiter, AuthErrorWriter(JsonMapper.builder().build()))
-                    .doFilter(MockHttpServletRequest("GET", "/api/v1/pipelines"), response, chain)
+                filter.doFilter(request, response, chain)
             } finally {
                 SecurityContextHolder.clearContext()
             }
+            val elapsedMs = (System.nanoTime() - startedAt) / 1_000_000
 
+            decision.allowed shouldBe false
+            decision.unavailable shouldBe true
             response.status shouldBe 429
             response.getHeader("Retry-After") shouldBe "1"
             response.contentAsString shouldContain "\"code\":\"rate_limit.unavailable\""
             verify(exactly = 0) { chain.doFilter(any(), any()) }
 
-            val elapsedMs = (System.nanoTime() - startedAt) / 1_000_000
             println(
                 "#482: two consume calls against a stopped Redis refused in ${elapsedMs}ms " +
-                    "(bound $OUTAGE_BOUND_MS ms = 5 x command timeout ${TestRedis.COMMAND_TIMEOUT.toMillis()}ms)",
+                    "(direct=${firstCallMs}ms, filter=${elapsedMs - firstCallMs}ms; " +
+                    "bound $OUTAGE_BOUND_MS ms = 5 x command timeout ${TestRedis.COMMAND_TIMEOUT.toMillis()}ms)",
             )
             elapsedMs.shouldBeLessThan(OUTAGE_BOUND_MS)
         } finally {
