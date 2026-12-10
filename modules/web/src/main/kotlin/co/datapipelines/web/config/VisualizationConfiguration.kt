@@ -216,9 +216,11 @@ class VisualizationConfiguration {
     fun templateBundle(
         templates: co.datapipelines.templates.TemplateRepository,
         templateImport: co.datapipelines.web.templates.TemplateImportService,
+        // #1234 — the trial of a lookup whose templates a dashboard import brings.
+        lookupTrial: co.datapipelines.web.dashboards.LookupTrial,
     ): co.datapipelines.visualization.TemplateBundle =
         co.datapipelines.web.visualizations
-            .TemplateBundleAdapter(templates, templateImport)
+            .TemplateBundleAdapter(templates, templateImport, lookupTrial)
 
     /**
      * The export/import acts of both families (rest-api §22/§23) — the import and the promotion receive bind

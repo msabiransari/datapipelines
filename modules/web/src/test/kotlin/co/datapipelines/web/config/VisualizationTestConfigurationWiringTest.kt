@@ -77,6 +77,12 @@ class VisualizationTestConfigurationWiringTest {
         @Bean
         fun dashboardLookupPreparation(): DashboardLookupPreparation = DashboardLookupPreparation.UNAVAILABLE
 
+        /** #1234 — the import's lookup trial; nothing here imports a lookup. */
+        @Bean
+        fun lookupTrial(): co.datapipelines.web.dashboards.LookupTrial =
+            co.datapipelines.web.dashboards
+                .LookupTrial { _, _, _, _ -> error("no lookup is imported here") }
+
         /** #517 — the workspace writer guard the services now require; the graph, not the lock, is under test here. */
         @Bean
         fun releaseMutationGuard(): co.datapipelines.pipeline.release.ReleaseMutationGuard =

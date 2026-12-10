@@ -7,7 +7,6 @@ import co.datapipelines.typesystem.DatapipelinesException
 import co.datapipelines.visualization.VisualizationTestDb.AUTHOR
 import co.datapipelines.visualization.VisualizationTestDb.OTHER_WORKSPACE
 import co.datapipelines.visualization.VisualizationTestDb.WORKSPACE
-import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.node.ArrayNode
 import com.fasterxml.jackson.databind.node.ObjectNode
 import io.kotest.assertions.throwables.shouldThrow
@@ -34,7 +33,8 @@ class ArtifactTransferImportEndUserTest {
             LifecycleHarness(
                 lookupPreparation =
                     DashboardLookupPreparation { workspace, lookup, _ ->
-                        require(workspace == WORKSPACE || workspace == OTHER_WORKSPACE)
+                        // #1234: an import tries its lookup through the bundle it opened, never through the stored releases.
+                        require(workspace == WORKSPACE)
                         require(lookup == LOOKUP)
                         LookupPreparation.Ready { null }
                     },
@@ -43,7 +43,7 @@ class ArtifactTransferImportEndUserTest {
             ArtifactTransferService(
                 h.visualizations,
                 h.dashboards,
-                EmptyBundle,
+                FakeLookupBundle(),
                 VisualizationReader(),
                 DashboardReader(),
                 transactions = h.transactions,
@@ -144,19 +144,5 @@ class ArtifactTransferImportEndUserTest {
 
     private companion object {
         val LOOKUP = EndUserLookup(TemplateRef("acme/people/search.sql", 1), "people")
-    }
-
-    /** A TemplateBundle that records and answers nothing; these cases carry no templates. */
-    private object EmptyBundle : TemplateBundle {
-        override fun export(
-            workspaceId: UUID,
-            pins: List<TemplateRef>,
-        ): List<JsonNode> = emptyList()
-
-        override fun import(
-            workspaceId: UUID,
-            templates: List<JsonNode>,
-            actor: UUID,
-        ) = Unit
     }
 }

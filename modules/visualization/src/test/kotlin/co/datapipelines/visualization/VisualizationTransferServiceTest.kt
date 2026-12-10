@@ -30,7 +30,7 @@ class VisualizationTransferServiceTest {
     private lateinit var transfer: ArtifactTransferService
 
     /** Records every import in order; exports one node per pin. */
-    private class RecordingBundle : TemplateBundle {
+    private class RecordingBundle : LookupFreeBundle {
         val imported = mutableListOf<List<JsonNode>>()
         val events = mutableListOf<String>()
 

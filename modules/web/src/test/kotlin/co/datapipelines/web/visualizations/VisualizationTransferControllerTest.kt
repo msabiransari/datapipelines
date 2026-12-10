@@ -333,7 +333,7 @@ internal class RealExportPath {
         ArtifactTransferService(
             visualizations,
             DashboardService(dashboardRepository, mockk(), visualizations, { _, _ -> null }, AuthoringGuard(true)),
-            TemplateBundleAdapter(templates, mockk()),
+            TemplateBundleAdapter(templates, mockk(), mockk()),
             VisualizationReader(),
             DashboardReader(),
             releaseRules = mockk(),

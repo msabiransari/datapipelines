@@ -497,28 +497,32 @@ class DashboardService(
             lifecycle.importValidated(workspaceId, validated, actor)
         }
 
-    internal fun prepareImportLookup(
+    /** #1234 — the native import's static rules, before its lookup's trial: the bundled [visualizations] are not stored yet. */
+    internal fun requireImportable(
         workspaceId: UUID,
         export: ArtifactExport<DashboardBody>,
         visualizations: List<ArtifactExport<VisualizationBody>>,
+    ) {
+        val failures = importFailures(workspaceId, DashboardDocument(export.name, export.body), visualizations)
+        if (failures.isNotEmpty()) {
+            throw ArtifactValidationException(importLens(ValidationResult(failures)), DashboardErrorCodes.BODY_INVALID)
+        }
+    }
+
+    /** #1234 — an import refused for its lookup, with the import lens every other dependency of a dashboard gets. */
+    internal fun refuseImportLookup(failure: ValidationFailure): Nothing = refuseLookup(failure, importing = true)
+
+    /**
+     * #1234 — the lookup of a dashboard a promotion step is about to save, tried over the releases stored here and outside
+     * the step's transaction; null without a lookup. A refusal is answered, not thrown: [validateForImport] raises it under
+     * the guard, after the step's own refusals.
+     */
+    fun prepareImportLookup(
+        workspaceId: UUID,
+        document: DashboardDocument,
     ): LookupPreparation? {
-        val lookup = export.body.endUserLookup ?: return null
-        // The native importer can satisfy these pins only after landing its nested visualizations.
-        val suppliedPaths =
-            export.body.visualizations
-                .mapIndexedNotNull { index, occurrence ->
-                    val pin = occurrence.visualization
-                    "visualizations[$index].visualization".takeIf {
-                        visualizations.any { item -> item.name == pin.name && (item.version == null || item.version == pin.version) }
-                    }
-                }.toSet()
-        val document = DashboardDocument(export.name, export.body)
-        val validation = validator.validate(workspaceId, document, requireReleasedSources = true)
-        val failure =
-            (validation as? ArtifactValidation.Invalid)?.result?.failures?.firstOrNull {
-                it.code != DashboardErrorCodes.DEPENDENCY_NOT_FOUND || it.path !in suppliedPaths
-            }
-        // Defer a refusal until the guarded native judges have run in their existing order.
+        val lookup = document.body.endUserLookup ?: return null
+        val failure = importFailures(workspaceId, document, emptyList()).firstOrNull()
         return if (failure == null) {
             lookupPreparation.prepare(workspaceId, lookup, requireReleased = true)
         } else {
@@ -526,16 +530,31 @@ class DashboardService(
         }
     }
 
+    private fun importFailures(
+        workspaceId: UUID,
+        document: DashboardDocument,
+        visualizations: List<ArtifactExport<VisualizationBody>>,
+    ): List<ValidationFailure> {
+        // The native importer can satisfy these pins only after landing its nested visualizations.
+        val suppliedPaths =
+            document.body.visualizations
+                .mapIndexedNotNull { index, occurrence ->
+                    val pin = occurrence.visualization
+                    "visualizations[$index].visualization".takeIf {
+                        visualizations.any { item -> item.name == pin.name && (item.version == null || item.version == pin.version) }
+                    }
+                }.toSet()
+        val validation = validator.validate(workspaceId, document, requireReleasedSources = true)
+        return (validation as? ArtifactValidation.Invalid)?.result?.failures.orEmpty().filter {
+            it.code != DashboardErrorCodes.DEPENDENCY_NOT_FOUND || it.path !in suppliedPaths
+        }
+    }
+
+    /** The rules against THIS deployment with the import lens: a pin it lacks is `import.missing_dependency`. */
     fun validateForImport(
         workspaceId: UUID,
         document: DashboardDocument,
-    ): DashboardDocument = validateForImport(workspaceId, document, lookup = null)
-
-    /** The rules against THIS deployment with the import lens: a pin it lacks is `import.missing_dependency`. */
-    private fun validateForImport(
-        workspaceId: UUID,
-        document: DashboardDocument,
-        lookup: LookupPreparation?,
+        lookup: LookupPreparation? = null,
     ): DashboardDocument {
         val validation = validator.validate(workspaceId, document, requireReleasedSources = true)
         if (validation is ArtifactValidation.Invalid) {

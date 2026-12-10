@@ -2,6 +2,8 @@ package co.datapipelines.visualization
 
 import co.datapipelines.pipeline.PipelineVersionStatus
 import co.datapipelines.pipeline.TemplateRef
+import co.datapipelines.pipeline.ValidationFailure
+import co.datapipelines.pipeline.ValidationResult
 import co.datapipelines.pipeline.release.GuardedTransaction
 import co.datapipelines.pipeline.release.ReleaseFamily
 import co.datapipelines.pipeline.release.ReleaseMutationGuard
@@ -94,9 +96,12 @@ class ArtifactTransferService(
                         ?: throw notReleased(visualizations.repository.kind, pin.name)
                 visualizationEnvelope(workspaceId, releasedAt(visualizations.repository, workspaceId, record, pin.version))
             }
+        val lookup = version.body.endUserLookup
+        val templates = lookup?.let { lookupTemplates(workspaceId, it.template) }
         val envelope = MAPPER.createObjectNode()
         envelope.set<JsonNode>("dashboard", payloadOf(version))
         envelope.set<JsonNode>("visualizations", MAPPER.createArrayNode().addAll(bundled))
+        templates?.let { envelope.set<JsonNode>("templates", MAPPER.createArrayNode().addAll(it)) }
         envelope.set<JsonNode>(
             "manifest",
             manifest("dashboard", version).also { manifest ->
@@ -110,10 +115,39 @@ class ArtifactTransferService(
                     ),
                 )
                 manifest.set<JsonNode>("parameter_set_pin", MAPPER.valueToTree(version.body.parameterSet))
+                templates?.let { manifest.set<JsonNode>("template_pins", pinsOf(it)) }
+                lookup?.let { manifest.put("datasource", it.datasource) }
             },
         )
         return envelope
     }
+
+    /** #1234 — the lookup's released closure; a source that no longer holds all of it exports nothing. */
+    private fun lookupTemplates(
+        workspaceId: UUID,
+        root: TemplateRef,
+    ): List<JsonNode> =
+        bundle.exportReleased(workspaceId, root) ?: throw ArtifactValidationException(
+            ValidationResult(
+                listOf(
+                    ValidationFailure(
+                        DashboardErrorCodes.DEPENDENCY_NOT_FOUND,
+                        "end_user_lookup.template",
+                        "The lookup template and every library it imports must be released to be exported.",
+                        mapOf("kind" to "template", "name" to root.id.safeEcho(), "version" to root.version),
+                    ),
+                ),
+            ),
+            DashboardErrorCodes.BODY_INVALID,
+        )
+
+    /** The `{"id", "version"}` pin of each exported template payload, in its order. */
+    private fun pinsOf(templates: List<JsonNode>): ArrayNode =
+        MAPPER.createArrayNode().also { pins ->
+            templates.forEach { template ->
+                pins.addObject().put("id", template.path("id").asText()).put("version", template.path("version").asInt())
+            }
+        }
 
     /** Imports a visualization envelope: its templates first, then the visualization (id kept, hash verified). */
     fun importVisualization(
@@ -135,7 +169,8 @@ class ArtifactTransferService(
 
     /**
      * Imports a dashboard envelope: ONE transaction around every template, every bundled visualization and the
-     * dashboard (F1) — a refused dashboard leaves nothing landed.
+     * dashboard (F1) — a refused dashboard leaves nothing landed. A dashboard with an end-user lookup is judged and its
+     * lookup tried BEFORE that transaction ([prepareLookup], #1234); without one the envelope's own `templates` is ignored.
      */
     fun importDashboard(
         workspaceId: UUID,
@@ -145,7 +180,8 @@ class ArtifactTransferService(
         val root = objectOrRefuse(envelope, DashboardErrorCodes.BODY_INVALID, "")
         val dashboard = dashboardEntry(objectOrRefuse(root.get("dashboard"), DashboardErrorCodes.BODY_INVALID, "dashboard"))
         val bundled = optionalArray(root, "visualizations", DashboardErrorCodes.BODY_INVALID).map(::parseVisualization)
-        val lookup = dashboards.prepareImportLookup(workspaceId, dashboard, bundled.map { it.export })
+        val templates = dashboard.body.endUserLookup?.let { openTemplates(workspaceId, root, it, bundled) }
+        val lookup = templates?.let { prepareLookup(workspaceId, dashboard, bundled, it) }
         // The whole act, or nothing (F1): the inner `transactions.execute` of every landing JOINS this
         // transaction (the transfer E2E's case 8 proves the join at the receive; the same mechanism here).
         return checkNotNull(
@@ -154,8 +190,10 @@ class ArtifactTransferService(
                 bundled.forEach { parsed ->
                     // O2: each bundled artifact lands RELEASED — the RELEASE rules judge its pins first.
                     releaseRules.judgeVisualization(workspaceId, parsed.export.body)
-                    bundle.import(workspaceId, parsed.templates, actor)
+                    if (templates == null) bundle.import(workspaceId, parsed.templates, actor)
                 }
+                // #1234: the lookup's templates and every nested one, in one dependency order.
+                templates?.land(actor)
                 val landed = bundled.map { visualizations.import(workspaceId, it.export, actor) }
                 // The dashboard's own pins — the set, and every visualization it pins (the bundle just
                 // landed) — are judged RELEASE before its landing (O2), inside the same transaction.
@@ -164,6 +202,92 @@ class ArtifactTransferService(
             },
         )
     }
+
+    // ---- a lookup-bearing import, before its transaction (#1234) ----------------------------------------------
+
+    /** The envelope's own `templates` — each an exact pin, or the first that is not refused by its index — opened. */
+    private fun openTemplates(
+        workspaceId: UUID,
+        root: ObjectNode,
+        lookup: EndUserLookup,
+        bundled: List<ParsedVisualization>,
+    ): IncomingTemplates {
+        val topLevel = optionalArray(root, "templates", DashboardErrorCodes.BODY_INVALID)
+        val malformed = topLevel.indexOfFirst { !it.isExactPin() }
+        if (malformed >= 0) throw malformed(DashboardErrorCodes.BODY_INVALID, "templates[$malformed]")
+        val transforms = bundled.mapNotNull { it.export.body.transformRef() }
+        return bundle.open(workspaceId, DashboardTemplates(lookup.template, transforms, topLevel, bundled.flatMap { it.templates }))
+    }
+
+    /**
+     * Every refusal that needs no query, then the lookup's trial. The order is the owner's (2026-12-09): an input the
+     * lookup's closure needs, an unrelated top-level template, the supplied templates' own content, then the documents.
+     */
+    private fun prepareLookup(
+        workspaceId: UUID,
+        dashboard: ArtifactExport<DashboardBody>,
+        bundled: List<ParsedVisualization>,
+        templates: IncomingTemplates,
+    ): LookupPreparation {
+        templates.missing?.let { dashboards.refuseImportLookup(it) }
+        templates.firstUnrelated?.let { throw malformed(DashboardErrorCodes.BODY_INVALID, "templates[$it]") }
+        bundled.forEach { releaseRules.judgeVisualization(workspaceId, it.export.body) }
+        templates.validate()
+        bundled.forEach { judgeBundled(workspaceId, it.export, templates) }
+        releaseRules.judgeDashboard(workspaceId, dashboard.body)
+        dashboards.requireImportable(workspaceId, dashboard, bundled.map { it.export })
+        judgeLanding(dashboards.repository, workspaceId, dashboard)
+        val prepared = templates.prepare(checkNotNull(dashboard.body.endUserLookup))
+        if (prepared is LookupPreparation.Refused) dashboards.refuseImportLookup(prepared.failure)
+        return prepared
+    }
+
+    /** A bundled visualization judged before anything lands — over the script the envelope brings, when it brings one. */
+    private fun judgeBundled(
+        workspaceId: UUID,
+        export: ArtifactExport<VisualizationBody>,
+        templates: IncomingTemplates,
+    ) {
+        val pin = export.body.transformRef()
+        if (pin != null && templates.mayBring(pin)) return
+        val document = VisualizationDocument(export.name, export.body)
+        val incoming = pin?.let(templates::pinOf)
+        val valid = if (incoming == null) visualizations.validateForImport(workspaceId, document) else valid(workspaceId, document, incoming)
+        judgeLanding(visualizations.repository, workspaceId, export.copy(body = valid.body))
+    }
+
+    /** The save rules over [document] whose script is [incoming]: supplied by the envelope and not stored yet. */
+    private fun valid(
+        workspaceId: UUID,
+        document: VisualizationDocument,
+        incoming: TemplatePin,
+    ): VisualizationDocument =
+        when (val verdict = VisualizationValidator({ _, _ -> incoming }).validate(workspaceId, document)) {
+            is ArtifactValidation.Valid -> verdict.document
+            is ArtifactValidation.Invalid -> throw ArtifactValidationException(verdict.result, VisualizationErrorCodes.BODY_INVALID)
+        }
+
+    /** What the landing of [export] would refuse from the rows stored here now: its hash, its name, its version. */
+    private fun <B : Any> judgeLanding(
+        repository: ArtifactRepository<B>,
+        workspaceId: UUID,
+        export: ArtifactExport<B>,
+    ) {
+        val landing = ArtifactStepImport(repository)
+        val hash = export.version?.let { landing.stepHash(export.body, export.bodyHash) }
+        landing.checkStepName(workspaceId, export.id, listOf(export.name))
+        val version = export.version ?: return
+        val occupant = repository.findVersionDetail(workspaceId, export.id, version) ?: return
+        if (occupant.status != PipelineVersionStatus.RELEASED || occupant.bodyHash != hash) {
+            throw landing.stepConflict(workspaceId, export.id, version)
+        }
+    }
+
+    private fun VisualizationBody.transformRef(): TemplateRef? = transform?.template?.let { TemplateRef(it.name, it.version) }
+
+    /** An object with a textual `id` and a positive integer `version`: what a top-level template of a lookup must be. */
+    private fun JsonNode.isExactPin(): Boolean =
+        isObject && path("id").isTextual && path("version").isInt && path("version").asInt() > 0
 
     // ---- envelopes ---------------------------------------------------------------------------------------
 
