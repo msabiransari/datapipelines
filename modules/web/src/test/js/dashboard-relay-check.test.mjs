@@ -186,6 +186,40 @@ const NOCLOSE = surgeryAll("no-upstream-close", [
   ],
 ]);
 
+// R10 trickle timing regression plant:
+// - PLANT_R10_UPSTREAM_CLOSE_DELAY_MS delays closing the trickle upstream socket after downstream
+//   `res.destroy()`, forcing `runTrickle()` to observe `rec.closedMono === null` on its initial
+//   `pollRecords()` and poll `waitRecord` until upstream closure settles.
+// - PLANT_R10_PREWARM_MS opens the trickle upstream TCP connection immediately after reading the
+//   browser request body (post-dispatch) and waits before entering `relayUpstream` (where the R10
+//   `answerTimer` starts), exercising pre-warmed socket acceptance before timer start.
+const R10_TIMING_PLANT = surgeryAll("r10-timing-plant", [
+  [
+    'import fs from "node:fs";',
+    'import fs from "node:fs";\nimport net from "node:net";',
+  ],
+  [
+    "    const { path, headers, passHeaders, setHeaders, stream, cors, meta } = opts;",
+    "    const { path, headers, passHeaders, setHeaders, stream, cors, meta, createConnection } = opts;",
+  ],
+  [
+    "    const destroyUpstream = () => {\n      if (upstreamRes) { try { upstreamRes.destroy(); } catch { /* already gone */ } }\n      if (upstreamReq) { try { upstreamReq.destroy(); } catch { /* already gone */ } }\n    };",
+    '    let upstreamCloseScheduled = false;\n    const destroyUpstream = () => {\n      const closeNow = () => {\n        if (upstreamRes) { try { upstreamRes.destroy(); } catch { /* already gone */ } }\n        if (upstreamReq) { try { upstreamReq.destroy(); } catch { /* already gone */ } }\n      };\n      const delayMs = path.includes("aaaaaaaaaa32") ? Number(process.env.PLANT_R10_UPSTREAM_CLOSE_DELAY_MS || "0") : 0;\n      if (delayMs > 0) {\n        if (!upstreamCloseScheduled) { upstreamCloseScheduled = true; setTimeout(closeNow, delayMs); }\n        return;\n      }\n      closeNow();\n    };',
+  ],
+  [
+    "    upstreamReq = mod.request(dpOrigin + path, { method: req.method, headers }, (response) => {",
+    "    upstreamReq = mod.request(dpOrigin + path, { method: req.method, headers, ...(createConnection ? { createConnection } : {}) }, (response) => {",
+  ],
+  [
+    "        for await (const chunk of upstreamRes) {\n          if (finished || finalized) return;",
+    '        for await (const chunk of upstreamRes) {\n          if (finished || finalized) {\n            if (path.includes("aaaaaaaaaa32") && Number(process.env.PLANT_R10_UPSTREAM_CLOSE_DELAY_MS || "0") > 0) continue;\n            return;\n          }',
+  ],
+  [
+    "  await relayUpstream(req, res, {\n    path: relPath,",
+    '  if (!globalThis.__r10WarmSocket && process.env.PLANT_R10_EARLY_PREWARM === "1") {\n    const u = new URL(dpOrigin);\n    const s = net.createConnection({ host: u.hostname, port: Number(u.port) });\n    s.on("error", () => {});\n    globalThis.__r10WarmSocket = s;\n  }\n  let prewarmedSocket = null;\n  if (relPath.includes("aaaaaaaaaa32") && globalThis.__r10WarmSocket) {\n    prewarmedSocket = globalThis.__r10WarmSocket;\n    globalThis.__r10WarmSocket = null;\n  } else if (relPath.includes("aaaaaaaaaa32") && Number(process.env.PLANT_R10_PREWARM_MS || "0") > 0) {\n    const u = new URL(dpOrigin);\n    prewarmedSocket = net.createConnection({ host: u.hostname, port: Number(u.port) });\n    prewarmedSocket.on("error", () => {});\n    await new Promise((r) => setTimeout(r, Number(process.env.PLANT_R10_PREWARM_MS)));\n  }\n  await relayUpstream(req, res, {\n    createConnection: prewarmedSocket ? () => prewarmedSocket : undefined,\n    path: relPath,',
+  ],
+]);
+
 // The reference instrumentation for the --observations contract (round 2 shape: tokens.json is
 // a JSON array of the tokens the check publishes per case, and records.jsonl one record per
 // relayed answer whose events array is the answer's life story). Eight sites, two of them with
@@ -3831,6 +3865,66 @@ test("A.4 every rule turns red when its behavior is removed (the G2 ledger)", { 
         assert.match(out, /^  FAIL R10\.non-stream-total /m, "the trickle finishes normally at ~810 ms - outside the [290,400] window");
         assert.match(out, /^  PASS R10\.stream-idle /m, "the silence cut is a different timer and stays green");
         assert.match(out, /^FAIL R10$/m);
+      },
+    }),
+    () => round("A.4 answer-260 early cut", {
+      relayEnv: { RELAY_ANSWER_MS: "260" },
+      args: ["--only", "R10"],
+      verify: (code, out) => {
+        assert.equal(code, 1);
+        assert.match(out, /^  FAIL R10\.non-stream-total /m, "an early 260 ms non-stream cut fails below the 290 ms floor");
+        assert.match(out, /^  PASS R10\.stream-idle /m);
+        assert.match(out, /^  PASS R10\.idle-reset /m);
+        assert.match(out, /^FAIL R10$/m);
+      },
+    }),
+    () => round("A.4 answer-450 late cut", {
+      relayEnv: { RELAY_ANSWER_MS: "450" },
+      args: ["--only", "R10"],
+      verify: (code, out) => {
+        assert.equal(code, 1);
+        assert.match(out, /^  FAIL R10\.non-stream-total /m, "a late 450 ms non-stream cut fails above the 400 ms ceiling");
+        assert.match(out, /^  PASS R10\.stream-idle /m);
+        assert.match(out, /^  PASS R10\.idle-reset /m);
+        assert.match(out, /^FAIL R10$/m);
+      },
+    }),
+    () => round("A.4 R10 pending upstream close polls waitRecord", {
+      source: R10_TIMING_PLANT,
+      relayEnv: { PLANT_R10_UPSTREAM_CLOSE_DELAY_MS: "180" },
+      args: ["--only", "R10"],
+      verify: (code, out) => {
+        assert.equal(code, 1, "delayed upstream close leaves R10 unverified (exit 1), never an uncaught exit 2");
+        assert.doesNotMatch(out, /TypeError|\? ms/, "waitRecord must poll until closedMono settles without throwing");
+        assert.match(out, /^  UNVERIFIED R10\.non-stream-total .*leaving the upper bound uncertified; \d+ bytes arrived$/m);
+        assert.doesNotMatch(out, /^  PASS R10\.non-stream-total /m);
+        assert.match(out, /^  PASS R10\.stream-idle /m);
+        assert.match(out, /^  PASS R10\.idle-reset /m);
+      },
+    }),
+    () => round("A.4 R10 post-dispatch prewarmed socket early cut", {
+      source: R10_TIMING_PLANT,
+      relayEnv: { PLANT_R10_PREWARM_MS: "65", RELAY_ANSWER_MS: "260" },
+      args: ["--only", "R10"],
+      verify: (code, out) => {
+        assert.equal(code, 1);
+        assert.match(out, /^  UNVERIFIED R10\.non-stream-total .*leaving the lower bound uncertified; \d+ bytes arrived$/m);
+        assert.doesNotMatch(out, /^  PASS R10\.non-stream-total /m, "pre-timer socket warm time after browser dispatch must not credit an early 260 ms cut");
+        assert.match(out, /^  PASS R10\.stream-idle /m);
+        assert.match(out, /^  PASS R10\.idle-reset /m);
+      },
+    }),
+    () => round("A.4 R10 long-prewarmed pooled socket valid cut", {
+      source: R10_TIMING_PLANT,
+      relayEnv: { PLANT_R10_EARLY_PREWARM: "1", RELAY_ANSWER_MS: "300" },
+      args: ["--only", "R10,R13"],
+      verify: (code, out) => {
+        assert.equal(code, 1, "partial run (--only R10,R13) exits 1 while R10 and R13 subchecks pass");
+        assert.match(out, /^  PASS R13\.stream-hash /m);
+        assert.match(out, /^  PASS R10\.non-stream-total /m, "a pooled socket pre-warmed >2 s earlier (>850 ms fast totalMs) still drips across the cut window");
+        assert.match(out, /^  PASS R10\.stream-idle /m);
+        assert.match(out, /^  PASS R10\.idle-reset /m);
+        assert.match(out, /^PASS R10$/m);
       },
     }),
     () => round("A.4 silence-600000", {
