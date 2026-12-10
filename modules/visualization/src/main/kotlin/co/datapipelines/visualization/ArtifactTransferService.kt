@@ -72,6 +72,11 @@ class ArtifactTransferService(
     private val config: VisualizationConfig = VisualizationConfig(),
     /** #517 — the workspace writer guard; [ReleaseMutationGuard.NONE] in a directly constructed test. */
     private val guard: ReleaseMutationGuard = ReleaseMutationGuard.NONE,
+    /**
+     * #1234 — the dashboard rules over other visualization pins, so a lookup's import judges the dashboard against the
+     * visualizations it brings before its trial; null leaves those to their landing (a directly constructed test).
+     */
+    private val dashboardRules: ((VisualizationPins) -> DashboardValidator)? = null,
 ) {
     /** The export envelope of [id]'s CURRENT release. */
     fun exportVisualization(
@@ -235,7 +240,8 @@ class ArtifactTransferService(
         templates.validate()
         bundled.forEach { judgeBundled(workspaceId, it.export, templates) }
         releaseRules.judgeDashboard(workspaceId, dashboard.body)
-        dashboards.requireImportable(workspaceId, dashboard, bundled.map { it.export })
+        val visualizations = bundled.map { it.export }
+        dashboards.requireImportable(workspaceId, dashboard, visualizations, dashboardRules?.invoke(pinsOver(visualizations)))
         judgeLanding(dashboards.repository, workspaceId, dashboard)
         val prepared = templates.prepare(checkNotNull(dashboard.body.endUserLookup))
         if (prepared is LookupPreparation.Refused) dashboards.refuseImportLookup(prepared.failure)
@@ -255,6 +261,15 @@ class ArtifactTransferService(
         val valid = incoming?.let { valid(workspaceId, document, it) } ?: visualizations.validateForImport(workspaceId, document)
         judgeLanding(visualizations.repository, workspaceId, export.copy(body = valid.body))
     }
+
+    /** The visualization pins of this workspace once every versioned one of [bundled] has landed. */
+    private fun pinsOver(bundled: List<ArtifactExport<VisualizationBody>>) =
+        VisualizationPins { workspaceId, ref ->
+            visualizations.repository.pins.pinOf(workspaceId, ref)
+                ?: bundled
+                    .firstOrNull { it.name == ref.name && it.version == ref.version }
+                    ?.let { PinnedVisualization(PipelineVersionStatus.RELEASED, it.body) }
+        }
 
     /** The save rules over [document] whose script is [incoming]: supplied by the envelope and not stored yet. */
     private fun valid(

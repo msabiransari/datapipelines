@@ -122,9 +122,7 @@ class VisualizationConfiguration {
         sets: ParameterSetFacts,
         visualizations: VisualizationRepository,
         runtime: DashboardRuntimeConfig,
-    ): DashboardValidator =
-        // L2: the validator's two runtime limits — the refresh deadline cap and the most distinct executions a refresh runs.
-        DashboardValidator(pipelines, sets, visualizations.pins, runtime.maxRefreshSeconds, runtime.maxExecutionsPerRefresh)
+    ): DashboardValidator = dashboardRules(pipelines, sets, visualizations.pins, runtime)
 
     /**
      * O2 of the L1c pass — an import that lands RELEASED judges its pins by the RELEASE rules: the same
@@ -243,6 +241,10 @@ class VisualizationConfiguration {
         releaseRules: co.datapipelines.visualization.ArtifactImportReleaseRules,
         config: VisualizationConfig,
         guard: ReleaseMutationGuard,
+        // #1234 — a lookup's import judges its dashboard over the visualizations it brings: the same ports, its own pins.
+        pipelines: PipelineReleaseFacts,
+        sets: ParameterSetFacts,
+        runtime: DashboardRuntimeConfig,
     ): co.datapipelines.visualization.ArtifactTransferService =
         co.datapipelines.visualization
             .ArtifactTransferService(
@@ -255,5 +257,14 @@ class VisualizationConfiguration {
                 releaseRules = releaseRules,
                 config = config,
                 guard = guard,
+                dashboardRules = { pins -> dashboardRules(pipelines, sets, pins, runtime) },
             )
+
+    // L2: the validator's two runtime limits — the refresh deadline cap and the most distinct executions a refresh runs.
+    private fun dashboardRules(
+        pipelines: PipelineReleaseFacts,
+        sets: ParameterSetFacts,
+        pins: co.datapipelines.visualization.VisualizationPins,
+        runtime: DashboardRuntimeConfig,
+    ) = DashboardValidator(pipelines, sets, pins, runtime.maxRefreshSeconds, runtime.maxExecutionsPerRefresh)
 }

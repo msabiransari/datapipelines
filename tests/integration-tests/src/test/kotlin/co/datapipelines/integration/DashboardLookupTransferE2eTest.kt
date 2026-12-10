@@ -413,6 +413,15 @@ class DashboardLookupTransferE2eTest {
         refused(badScript, BAD_REQUEST, "template.validation.syntax_error", null)
         val badHash = board.deepCopy().also { (it.path("dashboard") as ObjectNode).put("body_hash", "0".repeat(HASH_CHARS)) }
         refused(badHash, CONFLICT, "dashboard.version.conflict", "hash_mismatch")
+        val unmapped = board.deepCopy()
+        (
+            unmapped
+                .path("dashboard")
+                .path("visualizations")
+                .path(0)
+                .path("inputs") as ObjectNode
+        ).remove("main")
+        refused(unmapped, BAD_REQUEST, "dashboard.validation.input_unbound", "visualizations[0].inputs")
         withClue("a lookup whose query cannot run is the trial's refusal, with nothing written") {
             val state = state()
             customer("ALTER TABLE accounts RENAME TO accounts_away")

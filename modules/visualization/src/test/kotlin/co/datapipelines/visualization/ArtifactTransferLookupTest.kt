@@ -57,6 +57,7 @@ class ArtifactTransferLookupTest {
             DashboardReader(),
             transactions = h.transactions,
             releaseRules = h.importReleaseRules,
+            dashboardRules = { pins -> DashboardValidator(h.fakes.pipelineFacts, h.fakes.setFacts, pins) },
         )
 
     // ---- export -------------------------------------------------------------------------------------------
@@ -271,6 +272,32 @@ class ArtifactTransferLookupTest {
             bundle.arriving += TRANSFORM
             shouldThrow<ArtifactValidationException> { transfer().importDashboard(OTHER_WORKSPACE, envelope, AUTHOR) }
             bundle.events shouldBe listOf("open", "validate", "open", "validate", "trial", "land")
+            landed("visualizations") shouldBe 0
+        }
+    }
+
+    @Test
+    fun `the dashboard's inputs are judged over the bundled visualization before the trial`() {
+        val envelope = envelope()
+        bundle.events.clear()
+        val dashboard = dashboard(envelope)
+        // Versionless, so its declared hash is not what refuses the edit.
+        dashboard.remove("version")
+        val occurrence = dashboard["visualizations"][0] as ObjectNode
+        val inputs = occurrence["inputs"] as ObjectNode
+        inputs.set<JsonNode>("unknown", inputs.remove("revenue"))
+
+        val refusal = shouldThrow<ArtifactValidationException> { transfer().importDashboard(OTHER_WORKSPACE, envelope, AUTHOR) }
+
+        refusal.result.failures
+            .map { it.code }
+            .toSet() shouldBe setOf(DashboardErrorCodes.INPUT_UNBOUND)
+        bundle.events shouldBe listOf("open", "validate")
+        withClue("a versionless visualization has no version to pin yet: its landing decides") {
+            (envelope["visualizations"][0]["visualization"] as ObjectNode).remove("version")
+            bundle.events.clear()
+            shouldThrow<ArtifactValidationException> { transfer().importDashboard(OTHER_WORKSPACE, envelope, AUTHOR) }
+            bundle.events shouldBe listOf("open", "validate", "trial", "land")
             landed("visualizations") shouldBe 0
         }
     }
