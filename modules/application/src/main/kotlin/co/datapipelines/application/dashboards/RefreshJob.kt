@@ -1,6 +1,7 @@
 package co.datapipelines.application.dashboards
 
 import co.datapipelines.executor.ExecutedByKeyKind
+import co.datapipelines.executor.ExecutionTemplatePins
 import co.datapipelines.executor.SlotReservation
 import co.datapipelines.pipeline.Pipeline
 import co.datapipelines.visualization.ActionScope
@@ -57,6 +58,18 @@ class RefreshJob(
     val startedAt: Instant,
     /** Only a session's explicitly selected draft dashboard may execute draft dependencies. */
     val allowDraftDependencies: Boolean = false,
+    /** Exact test-run template contents, shared with composed executions. */
+    val templatePins: ExecutionTemplatePins? = null,
+    val requirePinnedPipeline: ((Pipeline, UUID, Int) -> Unit)? = null,
+    val requirePinnedBodyHash: ((UUID, Int, String) -> Unit)? = null,
+    val correlationId: UUID = refreshId,
+    val physicalWorker: (() -> AutoCloseable)? = null,
+    /** Lets an authoring test keep its logical deadline and the durable refresh's terminal cause in agreement. */
+    val finishTest: (() -> RefreshStatus?)? = null,
+    /** Supplies the outcome before terminal bookkeeping, which may outlive a test's reply bound. */
+    val testResult: ((RefreshStatus) -> Unit)? = null,
+    /** Optional test-run transform using the captured script. */
+    val capturedTransformer: DashboardTransformer? = null,
 )
 
 /** How one target ended. */

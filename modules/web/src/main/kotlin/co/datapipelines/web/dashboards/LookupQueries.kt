@@ -13,6 +13,7 @@ import co.datapipelines.pipeline.PipelineVersionStatus
 import co.datapipelines.pipeline.TemplateRef
 import co.datapipelines.pipeline.TemplateType
 import co.datapipelines.pipeline.ValidationFailure
+import co.datapipelines.templates.TemplateRegistry
 import co.datapipelines.templates.TemplateRenderException
 import co.datapipelines.templates.TemplateRepository
 import co.datapipelines.templates.TemplateVersion
@@ -90,12 +91,18 @@ internal class LookupQueries(
             } catch (e: CannotPrepare) {
                 return LookupPreparation.Refused(e.failure, e.additional)
             }
+        return runBlocking { trial(query) }
+    }
+
+    /** Performs the bounded trial using exactly the SQL and dependencies inspected by the caller. */
+    suspend fun trial(
+        query: Query,
+        worker: (() -> AutoCloseable)? = null,
+    ): LookupPreparation {
         val refusedAtAdmission = AtomicReference<ValidationFailure>()
         val trial =
-            runBlocking {
-                withTimeoutOrNull(config.evaluateTimeoutSeconds.seconds) {
-                    run(query, TRIAL_SEARCH, TRIAL_ROWS, refusedAtAdmission::set)
-                }
+            withTimeoutOrNull(config.evaluateTimeoutSeconds.seconds) {
+                run(query, TRIAL_SEARCH, TRIAL_ROWS, refusedAtAdmission::set, worker)
             }
         refusedAtAdmission.get()?.let { return LookupPreparation.Refused(it) }
         val transcribed =
@@ -111,11 +118,12 @@ internal class LookupQueries(
         workspaceId: UUID,
         lookup: EndUserLookup,
         requireReleased: Boolean,
+        snapshot: TemplateRegistry? = null,
     ): Query {
         val failures = mutableListOf<ValidationFailure>()
         val datasource = visibleDatasource(lookup.datasource, workspaceId)
         if (datasource == null) failures += missingDatasource(lookup.datasource)
-        val closure = LookupTemplates(templates, workspaceId, requireReleased)
+        val closure = LookupTemplates(templates, workspaceId, requireReleased, snapshot)
         val ref = lookup.template
         val sql =
             try {
@@ -171,9 +179,10 @@ internal class LookupQueries(
         text: String,
         maxRows: Int,
         onRefusal: (ValidationFailure) -> Unit = {},
+        worker: (() -> AutoCloseable)? = null,
     ): SelectorAdmission {
         val resolver = runner.resolver(query.workspaceId)
-        return pool.run(
+        return pool.runTracked(
             SelectorLabel("dashboard", "end_user_lookup", query.datasource.name),
             query.sql.task(runner, query.datasource.name, text, maxRows) { name ->
                 val failure = recheck(query, query.requireReleased)
@@ -184,6 +193,7 @@ internal class LookupQueries(
                     null
                 }
             },
+            worker,
         )
     }
 

@@ -93,7 +93,7 @@ class RefreshEngine(
                 if (ports.abort.requested(job.refreshId)) {
                     Ending.ABORTED
                 } else {
-                    withTimeout(Duration.ofSeconds(job.deadlineSeconds.toLong()).toMillis()) { run.work() }
+                    run.workWithinDeadline()
                     // The ending is ABORTED only when the abort CANCELLED work (#370): the flag's
                     // timing alone is not the fact — the watcher may set it (and cancel a body that
                     // has already finished) in the window between the last data frame and the work's
@@ -119,7 +119,13 @@ class RefreshEngine(
                 LOG.error("event=dashboard.refresh_work_failed refresh_id={} error={}", job.refreshId, e.javaClass.simpleName)
                 Ending.FAILED
             }
-        val result = withContext(NonCancellable) { run.finish(ending) }
+        val decided =
+            when (job.finishTest?.invoke()) {
+                RefreshStatus.ABORTED -> Ending.ABORTED
+                RefreshStatus.TIMED_OUT -> Ending.TIMED_OUT
+                else -> ending
+            }
+        val result = withContext(NonCancellable) { run.finish(decided) }
         interrupted?.let { throw it }
         return result
     }
@@ -137,6 +143,15 @@ class RefreshEngine(
         private val sources = ConcurrentHashMap<String, Map<String, Any?>>()
         private val refreshCapReached = AtomicBoolean(false)
         private val startedNanos = System.nanoTime()
+
+        suspend fun workWithinDeadline() {
+            if (job.finishTest == null) {
+                withTimeout(Duration.ofSeconds(job.deadlineSeconds.toLong()).toMillis()) { work() }
+            } else {
+                // The test's single entry deadline includes preflight and queue time.
+                work()
+            }
+        }
 
         fun announce() {
             val shared = job.plan.invocations.associate { inv -> inv.id to inv.shared }
@@ -236,6 +251,11 @@ class RefreshEngine(
                     collector,
                     slot,
                     allowDraftDependencies = job.allowDraftDependencies,
+                    templatePins = job.templatePins,
+                    requirePinnedPipeline = job.requirePinnedPipeline,
+                    requirePinnedBodyHash = job.requirePinnedBodyHash,
+                    correlationId = job.correlationId,
+                    physicalWorker = job.physicalWorker,
                 )
             val outcome =
                 try {
@@ -384,7 +404,10 @@ class RefreshEngine(
                     val started = job.startedAt
                     val out =
                         withContext(blocking) {
-                            if (job.allowDraftDependencies) {
+                            val captured = job.capturedTransformer
+                            if (captured != null) {
+                                captured.transform(job.workspaceId, transform.template, fed, started)
+                            } else if (job.allowDraftDependencies) {
                                 transformer.transformDraft(job.workspaceId, transform.template, fed, started)
                             } else {
                                 transformer.transform(job.workspaceId, transform.template, fed, started)
@@ -493,6 +516,7 @@ class RefreshEngine(
             }
             val status = statusOf(ending)
             val result = RefreshResult(status, job.plan.targets.associateWith { outcomes.getValue(it) }, summary(status, ending))
+            job.testResult?.invoke(status)
             withContext(blocking) {
                 guarded("finish") { ports.ledger.finish(job.refreshId, status, result.summary) }
                 guarded("audit") { ports.audit.record(job, result) }

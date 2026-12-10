@@ -15,6 +15,7 @@ import co.datapipelines.visualization.InputContract
 import co.datapipelines.visualization.InputMapping
 import co.datapipelines.visualization.LiteralValue
 import co.datapipelines.visualization.ParameterBinding
+import co.datapipelines.visualization.RefreshStatus
 import co.datapipelines.visualization.RendererKind
 import co.datapipelines.visualization.RendererSpec
 import co.datapipelines.visualization.TransformBinding
@@ -121,6 +122,8 @@ internal object RefreshFixtures {
         deadlineSeconds: Int = 60,
         values: Map<String, JsonNode?> = emptyMap(),
         slots: ExecutionSlots = ExecutionSlots(maxPerUser = 5, maxPerInstance = 100),
+        finishTest: (() -> RefreshStatus?)? = null,
+        testResult: ((RefreshStatus) -> Unit)? = null,
     ): RefreshJob {
         val plan = plan(body, values)
         val pipeline = mockk<Pipeline>()
@@ -153,6 +156,8 @@ internal object RefreshFixtures {
                     }
                 },
             startedAt = NOW,
+            finishTest = finishTest,
+            testResult = testResult,
         )
     }
 }

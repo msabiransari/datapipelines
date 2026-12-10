@@ -6,9 +6,11 @@ import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -39,6 +41,24 @@ class RefreshAdmissionTest {
         maxConcurrentDashboardExecutionsPerInstance = perInstance,
         maxWaitSeconds = waitSeconds,
     )
+
+    @Test
+    fun `cancelling a queued admission returns its workspace and dashboard counters`() {
+        runBlocking {
+            val slots = ExecutionSlots(maxPerUser = 1, maxPerInstance = 1)
+            val admission = RefreshAdmission(slots, config(waitSeconds = 5))
+            slots.acquire(viewer).use {
+                val waiter = launch(start = CoroutineStart.UNDISPATCHED) { admission.admit(workspace, executions = 1) }
+                admission.refreshesIn(workspace) shouldBe 1
+                waiter.cancelAndJoin()
+                admission.refreshesIn(workspace) shouldBe 0
+                admission.executionsReserved shouldBe 0
+                slots.inFlight shouldBe 1
+            }
+            admission.admit(workspace, executions = 1).admitted().close()
+            slots.inFlight shouldBe 0
+        }
+    }
 
     @Test
     fun `an admitted refresh holds its workspace place, its executions and its instance slots - and gives every one back`() =

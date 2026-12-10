@@ -136,7 +136,7 @@ class DashboardService(
         workspaceId: UUID,
         document: DashboardDocument,
     ): ArtifactValidation<DashboardDocument> {
-        val shape = validator.validate(workspaceId, document, requireReleasedSources = false)
+        val shape = validateDefinition(workspaceId, document)
         val lookup = document.body.endUserLookup ?: return shape
         if (shape is ArtifactValidation.Invalid) {
             if (shape.result.failures.size > ArtifactFailures.MAX_FAILURES) return shape
@@ -148,6 +148,23 @@ class DashboardService(
             is LookupPreparation.Ready -> shape
             is LookupPreparation.Refused -> boundedLookupFailures(prepared.failures)
         }
+    }
+
+    /** Validates the definition's metadata without performing the lookup trial. */
+    fun validateDefinition(
+        workspaceId: UUID,
+        document: DashboardDocument,
+    ): ArtifactValidation<DashboardDocument> = validator.validate(workspaceId, document, requireReleasedSources = false)
+
+    /** Adds diagnostics from the same lookup read to an existing validation verdict. */
+    fun withLookupFailures(
+        shape: ArtifactValidation<DashboardDocument>,
+        failures: List<ValidationFailure>,
+    ): ArtifactValidation<DashboardDocument> {
+        if (failures.isEmpty()) return shape
+        val existing = (shape as? ArtifactValidation.Invalid)?.result?.failures.orEmpty()
+        if (existing.size > ArtifactFailures.MAX_FAILURES) return shape
+        return boundedLookupFailures(existing + failures)
     }
 
     private fun boundedLookupFailures(failures: List<ValidationFailure>): ArtifactValidation.Invalid {

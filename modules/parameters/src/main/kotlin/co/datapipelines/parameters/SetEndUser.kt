@@ -103,8 +103,13 @@ class EndUserReadings(
     fun preflight(
         workspaceId: UUID,
         body: ParameterSetBody,
+    ): SetPreflight = preflightCaptured(body, templates.session(workspaceId))
+
+    /** Classifies a set over the caller's captured template read. */
+    fun preflightCaptured(
+        body: ParameterSetBody,
+        session: TemplateReadSession,
     ): SetPreflight {
-        val session = templates.session(workspaceId)
         if (body.parameters.any { it.name == SetEndUser.NAME }) return SetPreflight(EndUserReading.UNDECIDED, session)
         val readings =
             body.parameters.mapNotNull { parameter -> parameter.source?.template?.let { ref -> session.bindReading(ref, SetEndUser.NAME) } }
@@ -163,6 +168,9 @@ class SetPreflight internal constructor(
 class EvaluationScope(
     val preflight: SetPreflight?,
     val endUser: EndUserBind? = null,
+    val physicalWorker: (() -> AutoCloseable)? = null,
+    val checkTemplate: ((co.datapipelines.pipeline.TemplateRef) -> Unit)? = null,
+    val onParameter: ((String, ParameterState) -> Unit)? = null,
 ) {
     override fun toString(): String = "EvaluationScope(reading=${preflight?.reading}, endUser=${endUser != null})"
 

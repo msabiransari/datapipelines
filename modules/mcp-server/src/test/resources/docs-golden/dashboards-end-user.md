@@ -184,6 +184,67 @@ starts. The search event includes the logical count and resolved version. The st
 View as shows what the dashboard does for the chosen id. The embedding application's own tests must prove that its
 relay maps two distinct sign-ins to the correct ids and replaces any identity header sent by the embedded browser.
 
-## 10. Agent-run previews
+For a custom privileged session, the version-specific configuration reports `requires_end_user_id`.
+MCP validation reports `reads_end_user` for the working version. Configuration and abort do not consume
+the identity header. After Stop, restart without a header only after configuration for the selected version
+returns `requires_end_user_id: false`. For View as with custom rendering, use
+`adapterFactory({container, parametersContainer})` to create fresh chart and filter roots for each identity.
+The factory receives the containers. View as is available to the privileged session client.
 
-Use the signed-in dashboard page for View as. Agent-run dashboard previews require the forthcoming MCP actions.
+## 10. A dashboard per person
+
+1. **Agree on the identity.** Use `datasources_list` and `datasources_get_columns` on the datasource to find the
+   column that represents a sign-in to the embedding application. If two columns could match, ask which value the
+   relay sends and what text form it uses. Use `datasources_get_tables` for the exact table names and namespaces
+   to pass to `datasources_get_columns`. Learn each table the pipeline's SQL reads before creating the pipeline.
+2. **Put ownership in each pipeline's query.** Create the SQL template and pipeline with the required single
+   `end_user_id` parameter of type `STRING`. Put the identity condition in the query's `WHERE`. Call
+   `templates_render` with the pinned `{id,version,context}` before executing the draft. For a SQL node in
+   `pipelines_create`, use `{"id":"read","type":"DQL","source":"accounts","template":{"id":"sales/rows.sql","version":1},"depends_on":[],"output":{"target":"caller"}}`.
+   Run `pipelines_execute` with `{id,parameters:{end_user_id:"42"}}` and with a second real id. Read the results and
+   check that each returns only that person's rows. If a picker also controls the query, include its submitted
+   value and run a cross-person case that must return zero rows.
+3. **Build the pickers.** Create and pin each SQL template that lists person-specific choices, binding
+   `:end_user_id` in the query as described in `parameters`. Reference those templates in `parameter_sets_create`.
+   An optional picker with no choice leaves its mapped pipeline argument unset. Declare that pipeline argument
+   optional with no default when an empty picker should produce an empty card. The pipeline binds SQL `NULL` in
+   that case. A predicate such as `p.child_id = :child_id` matches no rows.
+4. **Try the lookup SQL.** Use the ordered `value` and `display_value` query in section 9. Call `sql_probe` on the
+   lookup's visible datasource with the SQL and a typed search bind. For example,
+   `{"name":"accounts","sql":"SELECT CAST(account_id AS TEXT) AS value, CAST(display_name AS TEXT) AS display_value FROM accounts WHERE strpos(lower(display_name), lower(:search)) > 0 ORDER BY display_name, account_id","parameters":{"search":{"type":"STRING","value":"An"}},"limit":21}`.
+   Confirm the two text columns, ordering and that each value is exactly what the relay sends. Create the lookup
+   template from the tested query.
+5. **Save and validate the board.** Call `dashboards_create` with the parameter set, pinned sources,
+   visualizations, layout and the `end_user_lookup` object in section 9. Call `dashboards_validate` with the
+   returned `id`. Fix the listed failures until it answers `valid: true` and `reads_end_user: true`.
+   The working dashboard draft can use draft pins, including picker and lookup templates. Keep dashboard pins
+   for the set, source pipeline and visualization in `{name,version}` form. SQL picker and lookup templates
+   use `{id,version}`. A source maps an ordinary picker into a pipeline argument with
+   `"parameters":{"child_id":{"parameter":"child_id"}}`. The runtime supplies `end_user_id` independently.
+   See `dashboards` for a table configuration and a one-card grid.
+6. **Find two people.** Call `dashboards_end_users_search` with `{id,search:"An"}`. Keep two returned
+   `end_users[].value` values. Search a more specific term when `truncated` is true. If the lookup has no
+   distinguishing name substring of at least two characters, add an exact id match using the same `:search`
+   bind where the identity has a searchable spelling. Use an authorized fixture with a known exact id for the
+   test run when the lookup cannot distinguish a person.
+7. **Test each view.** Call `dashboards_test_run` separately for each of those values with
+   `{id,end_user_id:"42"}`, replacing the id value each time. Expect each parameter to be `ok` and each card
+   to be `ok` or `empty`. Compare counts where the fixtures differ. Repeat with an id known to be absent and
+   expect empty cards and no failed card. A test returns counts and states, so use step 2 to verify row ownership
+   even when counts match.
+8. **Prove identity is required.** Call `dashboards_test_run` with `{id}`. Expect the error
+   `dashboard.end_user.missing`. The board needs a verified person before it runs.
+9. **Hand it to the person releasing it.** Report the draft and the test outcomes. Release dependencies before
+   the dashboard. The relay sends `DP-End-User-Id`; use `dashboards-relay` for its endpoint contract and
+   `dashboards-embedding` for client configuration. An authorized member can open the dashboard page and choose
+   View as to inspect the result.
+
+### What goes wrong
+
+| Symptom | Cause to check | Fix |
+| --- | --- | --- |
+| Every card is empty for a real person | The lookup's `value` differs from the value the query compares. | Return the exact text the relay sends and compare it to the intended column. |
+| A board meant for everyone returns `dashboard.end_user.missing` | A pinned pipeline declares `end_user_id` or a picker binds it. | Remove the unintended identity dependency, then revalidate the board. |
+| A picker lists everyone | The picker query omits `:end_user_id`. | Use a bound identity condition in the picker's query. |
+
+The standing rule: A value chosen in a browser is a request, never proof. When rows depend on the person, the query checks the request against a value the host's backend sets and returns no rows otherwise.

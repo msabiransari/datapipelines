@@ -123,6 +123,26 @@ object EndUserHeader {
         return (parsed as? Parsed.Present)?.id
     }
 
+    /** The tool already holds dashboard.view_as; use the same value rules as the runtime header. */
+    internal fun toolArgument(
+        value: Any?,
+        required: Boolean,
+    ): EndUserId? =
+        when (
+            val parsed =
+                if (value ==
+                    null
+                ) {
+                    Parsed.Absent
+                } else {
+                    (value as? String)?.let(::parseOne) ?: Parsed.Malformed(REASON_BAD_CHARACTER)
+                }
+        ) {
+            is Parsed.Present -> parsed.id
+            is Parsed.Malformed -> throw refused(parsed.reason)
+            Parsed.Absent -> if (required) throw ApiException(DashboardErrorCodes.END_USER_MISSING, DashboardEndUserText.MISSING) else null
+        }
+
     private fun refused(reason: String): ApiException =
         ApiException(
             DashboardErrorCodes.END_USER_REFUSED,

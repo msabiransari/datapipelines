@@ -2,6 +2,7 @@ package co.datapipelines.application.dashboards
 
 import co.datapipelines.executor.DirectResultSink
 import co.datapipelines.executor.ExecutedByKeyKind
+import co.datapipelines.executor.ExecutionTemplatePins
 import co.datapipelines.executor.SlotLease
 import co.datapipelines.pipeline.Pipeline
 import com.fasterxml.jackson.databind.JsonNode
@@ -50,6 +51,12 @@ data class SourceLaunch(
     val slot: SlotLease,
     /** Lifecycle policy inherited from the explicitly selected dashboard version. */
     val allowDraftDependencies: Boolean = false,
+    /** Exact test-run template contents, shared with composed executions. */
+    val templatePins: ExecutionTemplatePins? = null,
+    val requirePinnedPipeline: ((Pipeline, UUID, Int) -> Unit)? = null,
+    val requirePinnedBodyHash: ((UUID, Int, String) -> Unit)? = null,
+    val correlationId: UUID = refreshId,
+    val physicalWorker: (() -> AutoCloseable)? = null,
 )
 
 /** How one source's execution ended. [executionId] is null only when the run was refused before any execution existed. */

@@ -16,6 +16,7 @@ internal class LookupTemplates(
     private val templates: TemplateRepository,
     private val workspaceId: UUID,
     private val requireReleased: Boolean,
+    private val snapshot: TemplateRegistry? = null,
 ) : TemplateRegistry {
     private val reads = mutableMapOf<TemplateRef, TemplateVersion>()
     private val unavailable = linkedMapOf<TemplateRef, PipelineVersionStatus?>()
@@ -27,7 +28,7 @@ internal class LookupTemplates(
         val ref = TemplateRef(id, version)
         if (ref in unavailable) return null
         reads[ref]?.let { return it }
-        val stored = templates.lookupVersion(workspaceId, id, version)
+        val stored = if (snapshot == null) templates.lookupVersion(workspaceId, id, version) else snapshot.lookup(id, version)
         return if (stored != null && eligible(stored, requireReleased)) {
             reads[ref] = stored
             stored

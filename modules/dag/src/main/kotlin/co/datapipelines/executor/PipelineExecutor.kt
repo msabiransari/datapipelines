@@ -436,13 +436,19 @@ class PipelineExecutor(
         // every task it submits log with the execution's ids. Without this the deadline scope's
         // lines are the one gap in the execution's correlation.
         val scope = CoroutineScope(dispatcher.context + SupervisorJob() + LogContext(run.request.correlationId, run.executionId))
+        val lease = ctx.physicalWorker?.invoke()
         val body = scope.async { nodeRunner.run(node, ctx, startedAt) }
+        if (lease != null) body.invokeOnCompletion { lease.close() }
         try {
             return withTimeout(seconds.seconds) { body.await() }
         } catch (e: TimeoutCancellationException) {
-            throw deadlineOutcome(node, ctx, run, seconds, startedAt, body, e)
+            throw if (ctx.physicalWorker != null && cancelledByAncestor()) {
+                e
+            } else {
+                deadlineOutcome(node, ctx, run, seconds, startedAt, body, e)
+            }
         } catch (e: CancellationException) {
-            throw bodyOutcomeOr(body, e, ctx.handle)
+            throw if (ctx.physicalWorker != null) e else bodyOutcomeOr(body, e, ctx.handle)
         } finally {
             // Every non-timeout exit too: a sibling's failure, a cancel, an ancestor's deadline.
             // The body is done on the success path, so this is a no-op there; on every other it is
@@ -1434,6 +1440,9 @@ class PipelineExecutor(
             privateNodeValues = request.privateNodeValues,
             valueCapture = request.valueCapture,
             endUserIdentity = request.endUserIdentity,
+            templatePins = request.templatePins,
+            requirePinnedBodyHash = request.requirePinnedBodyHash,
+            physicalWorker = workerWithSlot(request),
             // §3.3: the family's transaction — a child inherits the root's through its request;
             // a root uses the one its planning gate enrolled. Null on ordinary runs.
             localWriteTransaction = request.localWriteTransaction ?: run.localWriteTransaction,
@@ -1448,6 +1457,31 @@ class PipelineExecutor(
             // 149: the periodic-sample cadence of `node_progress` (configuration §3.2).
             operations = NodeOperations(sampleIntervalMs = Duration.ofSeconds(config.progressSampleIntervalSeconds).toMillis()),
         )
+    }
+
+    private fun workerWithSlot(request: ExecuteRequest): (() -> AutoCloseable)? {
+        val worker = request.physicalWorker ?: return null
+        val slot = request.slotLease ?: return worker
+        return {
+            val retained = slot.retain()
+            val physical =
+                try {
+                    worker()
+                } catch (
+                    @Suppress("TooGenericExceptionCaught") failure: Exception,
+                ) {
+                    // The worker setup may fail before it can hand back a lease to close.
+                    retained.close()
+                    throw failure
+                }
+            AutoCloseable {
+                try {
+                    retained.close()
+                } finally {
+                    physical.close()
+                }
+            }
+        }
     }
 
     private suspend fun emit(event: ExecutionEvent) = eventEmitter.emit(event)
