@@ -47,8 +47,10 @@ class DashboardMetrics(
     /**
      * A refresh refused before it started: `saturated` (the busy 429 — no room now, or the start
      * marker at its bound), `never_admissible` (the 429 whose `details.reason` is
-     * `never_admissible` — no operator action, no retry can succeed) or `stream_limit` (the
-     * per-user stream cap).
+     * `never_admissible` — no operator action, no retry can succeed) or one of the stream-cap
+     * reasons (`stream_limit` for the per-user cap, `stream_limit_end_user` for the
+     * per-(caller, end user) pair, `stream_limit_key` for the per-key cap — #1136). No reason's
+     * tag ever carries an end user's id or a key's id.
      */
     fun refused(reason: String) {
         registry.counter(REFRESHES_REFUSED, "reason", reason).increment()
@@ -64,5 +66,7 @@ class DashboardMetrics(
         const val REASON_SATURATED = "saturated"
         const val REASON_NEVER_ADMISSIBLE = "never_admissible"
         const val REASON_STREAM_LIMIT = "stream_limit"
+        const val REASON_STREAM_LIMIT_END_USER = "stream_limit_end_user"
+        const val REASON_STREAM_LIMIT_KEY = "stream_limit_key"
     }
 }

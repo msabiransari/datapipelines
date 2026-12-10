@@ -25,7 +25,7 @@ data class ApiErrorResponse(
             code: String,
             message: String,
             details: Map<String, Any?> = emptyMap(),
-            userMessage: String = ApiErrorCatalog.userMessageFor(code),
+            userMessage: String? = null,
         ): ApiErrorResponse =
             ApiErrorResponse(
                 schemaVersion = ApiResponse.SCHEMA_VERSION,
@@ -34,11 +34,29 @@ data class ApiErrorResponse(
                     ApiErrorBody(
                         code = code,
                         message = message,
-                        userMessage = userMessage,
+                        userMessage = userMessage ?: streamScopeUserMessage(code, details) ?: ApiErrorCatalog.userMessageFor(code),
                         details = details,
                         docUrl = ApiErrorCatalog.docUrl(code),
                     ),
             )
+
+        /**
+         * The person sentence for a concurrent-streams refusal at one of the new scopes (#1136).
+         * Fires only when the caller omitted a user message; the `user` scope and the request-rate
+         * window keep the catalog's default byte for byte.
+         */
+        private fun streamScopeUserMessage(
+            code: String,
+            details: Map<String, Any?>,
+        ): String? {
+            if (code != PipelineErrorCodes.Limits.RATE_LIMIT_EXCEEDED) return null
+            if (details["window"] != "concurrent_streams") return null
+            return when (details["scope"] as? String) {
+                StreamLimitScope.END_USER.wire -> "Too many dashboards are loading for this person. Try again in a moment."
+                StreamLimitScope.KEY.wire -> "Too many dashboards are loading in this application. Try again in a moment."
+                else -> null
+            }
+        }
     }
 }
 
@@ -84,6 +102,21 @@ class ApiException(
  * ambiguous. The status (400) is right either way; only the code is a stand-in.
  */
 @Suppress("TooManyFunctions") // a catalogue: one constructor per catalogued refusal the surface raises
+/**
+ * Which concurrent-stream budget a 429 hit (rest-api §12.1). [wire] is the value in the
+ * refusal's `details.scope` (#1136).
+ */
+enum class StreamLimitScope(val wire: String) {
+    /** The cross-family per-user cap (`sse.max-streams-per-user`). */
+    USER("user"),
+
+    /** The per-(caller, end user) pair budget (`sse.max-streams-per-end-user`). */
+    END_USER("end_user"),
+
+    /** The per-dashboard-key budget (`sse.max-streams-per-dashboard-key`). */
+    KEY("key"),
+}
+
 object ApiErrors {
     /** `details` key carrying why a 400 was raised when the code alone is a stand-in. */
     const val REASON = "reason"
@@ -395,11 +428,25 @@ object ApiErrors {
         )
 
     /** The per-user concurrent SSE stream cap (rest-api §12.1, `sse.max-streams-per-user`). */
-    fun streamLimitExceeded(max: Int): ApiException =
+    fun streamLimitExceeded(max: Int): ApiException = streamLimitExceeded(StreamLimitScope.USER, max)
+
+    /** The concurrent dashboard stream caps (#1136): per user, per (caller, end user) pair or per key. */
+    fun streamLimitExceeded(
+        scope: StreamLimitScope,
+        max: Int,
+    ): ApiException =
         ApiException(
             PipelineErrorCodes.Limits.RATE_LIMIT_EXCEEDED,
-            "Per-user limit of $max concurrent execution streams reached.",
-            mapOf("limit" to max, "window" to "concurrent_streams"),
+            when (scope) {
+                StreamLimitScope.USER -> "Per-user limit of $max concurrent execution streams reached."
+                StreamLimitScope.END_USER -> "Per-end-user limit of $max concurrent dashboard streams reached."
+                StreamLimitScope.KEY -> "Per-key limit of $max concurrent dashboard streams reached."
+            },
+            mapOf(
+                "limit" to max,
+                "window" to "concurrent_streams",
+                "scope" to scope.wire,
+            ),
         )
 
     private const val MAX_CAUSE_CHARS = 200

@@ -2,6 +2,7 @@ package co.datapipelines.web.dashboards.runtime
 
 import co.datapipelines.auth.AuthenticatedPrincipal
 import co.datapipelines.executor.RefreshAbortFlags
+import co.datapipelines.web.api.StreamLimitScope
 import co.datapipelines.web.config.SseProperties
 import co.datapipelines.web.sse.ExecutionStreamRegistry
 import com.fasterxml.jackson.databind.ObjectMapper
@@ -13,6 +14,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Every live REFRESH stream on this instance, plus the two timers rest-api §6 requires (the implementation spec's
@@ -31,7 +33,18 @@ import java.util.concurrent.TimeUnit
  *
  * ## Per-user stream cap (§12.1)
  * `datapipelines.sse.max-streams-per-user` counts execution, refresh AND observed-evaluation streams together (#375 D7)
- * — each is an SSE stream like an execution's, so the one cap holds them all.
+ * — each is an SSE stream like an execution's, so the one cap holds them all. Since #1136 only refresh streams that
+ * [RefreshStream.countsTowardUserBudget] ride it: a stream opened by a `dashboard` key WITH an end user's id is counted
+ * by the per-(caller, end user) and per-key budgets instead, at every reader of [activeStreamsFor].
+ *
+ * ## The three budgets (#1136)
+ * [reserve] holds a slot for a refresh BEFORE its costly work, under one lock, checking in order: the
+ * per-(caller, end user) pair (`max-streams-per-end-user`), the key (`max-streams-per-dashboard-key`, dashboard keys
+ * only), then the legacy per-user cap above for streams that still ride it. The slot lives in [entries] until
+ * [open] absorbs it (the stream replaces the reservation — one refresh, one counted entry, never a double count) or
+ * [release] takes it back. The check-and-insert is serialized, so the new budgets have no overshoot; the legacy
+ * term's cross-registry read keeps the bounded overshoot documented at [atStreamLimit]. No map is keyed by end user
+ * id or key id — ids that come and go leave nothing behind.
  */
 class RefreshStreamRegistry(
     private val properties: SseProperties,
@@ -40,12 +53,42 @@ class RefreshStreamRegistry(
     private val mapper: ObjectMapper,
     private val scheduler: ScheduledExecutorService = defaultScheduler(),
     private val nowMillis: () -> Long = System::currentTimeMillis,
-    /** The user's open observed-evaluation streams (#375 D7) — the cap's third term. */
+    /** The user's open observed-evaluation streams (#375 D7) — the legacy cap's third term. */
     private val evaluationStreams: (UUID) -> Int = { 0 },
 ) {
     private val log = LoggerFactory.getLogger(RefreshStreamRegistry::class.java)
-    private val streams = ConcurrentHashMap<UUID, RefreshStream>()
+
+    /** One entry per refresh this instance holds a slot for: a pending [Entry.Reserved] or an opened [Entry.Open]. */
+    private sealed class Entry {
+        abstract val userId: UUID
+        abstract val keyId: String?
+        abstract val isDashboardKey: Boolean
+        abstract val endUserId: EndUserId?
+        abstract val personKey: String?
+
+        /** The legacy cap rides headerless streams and "View as" members' streams, never identified key streams. */
+        val countsTowardUserBudget: Boolean get() = endUserId == null || !isDashboardKey
+
+        class Reserved(val reservation: RefreshStreamReservation) : Entry() {
+            override val userId get() = reservation.userId
+            override val keyId get() = reservation.keyId
+            override val isDashboardKey get() = reservation.isDashboardKey
+            override val endUserId get() = reservation.endUserId
+            override val personKey get() = reservation.personKey
+        }
+
+        class Open(val stream: RefreshStream) : Entry() {
+            override val userId get() = stream.userId
+            override val keyId get() = stream.keyId
+            override val isDashboardKey get() = stream.isDashboardKey
+            override val endUserId get() = stream.endUserId
+            override val personKey get() = personKeyOf(stream.userId, stream.keyId, stream.isDashboardKey, stream.endUserId)
+        }
+    }
+
+    private val entries = ConcurrentHashMap<UUID, Entry>()
     private val disconnectedSince = ConcurrentHashMap<UUID, Long>()
+    private val lock = Any()
 
     @Volatile private var lastTickAtMillis: Long = 0L
 
@@ -54,14 +97,20 @@ class RefreshStreamRegistry(
         scheduler.scheduleAtFixedRate({ tick() }, period, period, TimeUnit.SECONDS)
     }
 
-    /** Refresh streams open on this instance. */
-    val activeStreams: Int get() = streams.size
-
-    fun activeStreamsFor(userId: UUID): Int = streams.values.count { it.userId == userId }
+    /** Refresh streams open on this instance (a pending reservation is not an open stream). */
+    val activeStreams: Int get() = entries.values.count { it is Entry.Open }
 
     /**
-     * True when [userId] is at the shared per-user cap. Check-then-open is not atomic — the same bounded overshoot
-     * [ExecutionStreamRegistry.atStreamLimit] documents.
+     * The refresh streams of [userId] that ride the legacy per-user cap (#1136): identified dashboard-key streams are
+     * excluded, so every reader of this — the cross-family cap wiring and the early preflight — sees the same count.
+     */
+    fun activeStreamsFor(userId: UUID): Int =
+        entries.values.count { it.userId == userId && it is Entry.Open && it.stream.countsTowardUserBudget }
+
+    /**
+     * True when [userId] is at the shared per-user cap. Check-then-open is not atomic across the three registries —
+     * the same bounded overshoot [ExecutionStreamRegistry.atStreamLimit] documents; the refresh registry's own term is
+     * exact because every entry that counts was inserted under [lock].
      */
     fun atStreamLimit(userId: UUID): Boolean =
         executionStreams.activeStreamsFor(userId) + activeStreamsFor(userId) + evaluationStreams(userId) >= properties.maxStreamsPerUser
@@ -71,14 +120,81 @@ class RefreshStreamRegistry(
     /** D12 (#1123) — the heartbeat interval the served configuration carries, read-only, no second setting. */
     val heartbeatIntervalSeconds: Long get() = properties.heartbeatIntervalSeconds
 
+    /** The per-(caller, end user) budget (#1136). */
+    val maxStreamsPerEndUser: Int get() = properties.maxStreamsPerEndUser
+
+    /** The per-dashboard-key budget (#1136). */
+    val maxStreamsPerDashboardKey: Int get() = properties.maxStreamsPerDashboardKey
+
+    /**
+     * Holds a slot for one refresh against every budget it rides (#1136), before the start's costly work. Checks in
+     * order — the per-(caller, end user) pair, the key, then the legacy per-user cap for streams that still ride it —
+     * and inserts the reservation under [lock], so a full budget is never overshot by a new entry. The caller opens
+     * with [open] (which absorbs the reservation) or gives the slot back with [release]; every later refusal in the
+     * start unwinds through [release].
+     */
+    fun reserve(
+        principal: AuthenticatedPrincipal,
+        endUserId: EndUserId?,
+        refreshId: UUID,
+    ): ReservationResult {
+        val keyId = principal.keyId
+        val isDashboardKey = principal.isDashboardKey
+        synchronized(lock) {
+            if (entries.containsKey(refreshId)) throw IllegalStateException("event=dashboard.refresh_reserve_duplicate refresh_id=$refreshId")
+            if (endUserId != null) {
+                val person = personKeyOf(principal.userId, keyId, isDashboardKey, endUserId)
+                val held = entries.values.count { it.personKey == person }
+                if (held >= properties.maxStreamsPerEndUser) {
+                    return ReservationResult.AtLimit(StreamLimitScope.END_USER, properties.maxStreamsPerEndUser)
+                }
+            }
+            if (isDashboardKey && keyId != null) {
+                val held = entries.values.count { it.isDashboardKey && it.keyId == keyId }
+                if (held >= properties.maxStreamsPerDashboardKey) {
+                    return ReservationResult.AtLimit(StreamLimitScope.KEY, properties.maxStreamsPerDashboardKey)
+                }
+            }
+            if (endUserId == null || !isDashboardKey) {
+                val held =
+                    executionStreams.activeStreamsFor(principal.userId) +
+                        entries.values.count { it.countsTowardUserBudget && it.userId == principal.userId } +
+                        evaluationStreams(principal.userId)
+                if (held >= properties.maxStreamsPerUser) {
+                    return ReservationResult.AtLimit(StreamLimitScope.USER, properties.maxStreamsPerUser)
+                }
+            }
+            val reservation = RefreshStreamReservation(refreshId, principal.userId, keyId, isDashboardKey, endUserId)
+            entries[refreshId] = Entry.Reserved(reservation)
+            return ReservationResult.Reserved(reservation)
+        }
+    }
+
+    /**
+     * Gives a [ReservationResult.Reserved] slot back — every start exit that did not open the stream. Idempotent:
+     * a reservation already absorbed by [open] releases nothing (the stream it became IS the slot).
+     */
+    fun release(reservation: RefreshStreamReservation) {
+        if (!reservation.markReleased()) return
+        entries.computeIfPresent(reservation.refreshId) { _, entry ->
+            if (entry is Entry.Reserved && entry.reservation === reservation) null else entry
+        }
+    }
+
     /** Opens and registers the stream for [refreshId]; the emitter never times out (the refresh's deadline bounds the run). */
     fun open(
         refreshId: UUID,
         subscriber: AuthenticatedPrincipal,
         authority: RefreshStreamAuthority,
+        endUserId: EndUserId? = null,
     ): RefreshStream {
-        val stream = RefreshStream(refreshId, subscriber.userId, SseEmitter(NEVER_TIMEOUT), mapper, subscriber, authority, nowMillis)
-        streams[refreshId] = stream
+        val stream = RefreshStream(refreshId, subscriber.userId, SseEmitter(NEVER_TIMEOUT), mapper, subscriber, authority, nowMillis, endUserId)
+        // Absorb the reservation atomically: one refresh, one counted entry. A start that skipped [reserve] (only
+        // tests do) self-registers with the same identity, so it is still counted by every budget it rides.
+        entries.compute(refreshId) { _, existing ->
+            if (existing is Entry.Reserved) existing.reservation.markReleased()
+            Entry.Open(stream)
+        }
         // Completion, timeout and error ALL mean "the client is not reading" and nothing more: the stream stays in the map
         // for the tick to decide (the refresh is terminal → drop it; not → the grace clock runs). Dropping the stream at
         // completion would hide a vanished client from the very timer that exists to abort its refresh.
@@ -88,19 +204,19 @@ class RefreshStreamRegistry(
         return stream
     }
 
-    fun find(refreshId: UUID): RefreshStream? = streams[refreshId]
+    fun find(refreshId: UUID): RefreshStream? = (entries[refreshId] as? Entry.Open)?.stream
 
-    /** Closes and deregisters the stream. Idempotent. */
+    /** Closes and deregisters the stream (and any slot still pending for it). Idempotent. */
     fun close(refreshId: UUID) {
-        val stream = streams.remove(refreshId) ?: return
+        val entry = entries.remove(refreshId) ?: return
         disconnectedSince.remove(refreshId)
-        stream.close()
+        (entry as? Entry.Open)?.stream?.close()
     }
 
     @Suppress("TooGenericExceptionCaught") // a scheduled task that throws is cancelled silently — the timer must survive
     internal fun tick() {
         try {
-            streams.values.forEach(::tickOne)
+            entries.values.filterIsInstance<Entry.Open>().forEach { tickOne(it.stream) }
             lastTickAtMillis = nowMillis()
         } catch (e: RuntimeException) {
             log.warn("event=dashboard.refresh_tick_failed error={}", e.javaClass.simpleName)
@@ -136,7 +252,7 @@ class RefreshStreamRegistry(
     @PreDestroy
     fun shutdown() {
         scheduler.shutdownNow()
-        streams.keys.toList().forEach(::close)
+        entries.keys.toList().forEach(::close)
     }
 
     private companion object {
@@ -146,6 +262,54 @@ class RefreshStreamRegistry(
         fun defaultScheduler(): ScheduledExecutorService =
             Executors.newSingleThreadScheduledExecutor { runnable -> Thread(runnable, "dp-refresh-heartbeat").apply { isDaemon = true } }
     }
+}
+
+/**
+ * The (caller, end user) pair a stream or reservation is counted by (#1136): the key for a dashboard key, the user
+ * otherwise; null for a headerless stream, which has no person bucket. One definition — [RefreshStreamRegistry.Entry]
+ * and [RefreshStreamReservation] must bucket identically or the per-person count is wrong.
+ */
+internal fun personKeyOf(
+    userId: UUID,
+    keyId: String?,
+    isDashboardKey: Boolean,
+    endUserId: EndUserId?,
+): String? =
+    endUserId?.let { id ->
+        if (isDashboardKey) "key:$keyId/${id.value}" else "user:$userId/${id.value}"
+    }
+
+/**
+ * One held stream slot (#1136): the accounting identity [RefreshStreamRegistry.reserve] inserted, carrying the
+ * principal's key facts and the end user's id — [EndUserId] prints nothing of itself, and no metric tag, refusal or
+ * frame ever carries either id. Plain data: the registry owns the slot's life; `released` only guards
+ * [RefreshStreamRegistry.release]'s idempotence and the absorb-at-open race.
+ */
+class RefreshStreamReservation(
+    val refreshId: UUID,
+    val userId: UUID,
+    val keyId: String?,
+    val isDashboardKey: Boolean,
+    val endUserId: EndUserId?,
+) {
+    internal val released = AtomicBoolean(false)
+
+    /** True when this stream still rides the legacy cross-family per-user cap (#1136). */
+    val countsTowardUserBudget: Boolean get() = endUserId == null || !isDashboardKey
+
+    /** The (caller, end user) pair the per-person budget counts, or null for a headerless stream. */
+    val personKey: String? = personKeyOf(userId, keyId, isDashboardKey, endUserId)
+
+    internal fun markReleased(): Boolean = released.compareAndSet(false, true)
+}
+
+/** The outcome of asking [RefreshStreamRegistry.reserve] for a stream slot (#1136). */
+sealed class ReservationResult {
+    /** A slot is held against every budget this stream rides; open it, or give it back with [release]. */
+    data class Reserved(val reservation: RefreshStreamReservation) : ReservationResult()
+
+    /** A budget is full: raise the refusal with this scope and limit (rest-api §12.1). */
+    data class AtLimit(val scope: StreamLimitScope, val limit: Int) : ReservationResult()
 }
 
 /**
