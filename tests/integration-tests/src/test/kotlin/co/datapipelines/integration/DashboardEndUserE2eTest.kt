@@ -1770,7 +1770,7 @@ class DashboardEndUserE2eTest {
             assertSourceEdit(nested, procedure, witness, listOf("fractions"), procedure::editChildImport)
             assertSourceEdit(nested, procedure, witness, listOf("addition", "fractions"), procedure::editChildSql)
             assertScriptEdit(procedure.scriptPipeline(), procedure, "node_shape.jsonata")
-            assertScriptEdit(procedure.transform(), procedure, "visualization_shape.jsonata")
+            assertScriptEdit(procedure.scriptedVisualization(), procedure, "visualization_shape.jsonata")
         } finally {
             Mockito.reset(datasourceRegistry)
         }

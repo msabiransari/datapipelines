@@ -349,41 +349,54 @@ class DashboardRuntime internal constructor(
         request: RefreshRequest,
         preflight: SetPreflight?,
         endUser: EndUserId?,
-    ): Map<String, JsonNode?> = runBlocking { evaluate(principal, resolved, request, preflight, endUser)?.let(::valuesOf).orEmpty() }
-
-    internal suspend fun evaluate(
-        principal: AuthenticatedPrincipal,
-        resolved: ResolvedDashboard,
-        request: RefreshRequest,
-        preflight: SetPreflight?,
-        endUser: EndUserId?,
-        test: DashboardTestRefresh? = null,
-    ): EvaluateResponse? {
-        val set = resolved.set ?: return null
+    ): Map<String, JsonNode?> {
+        val set = resolved.set ?: return emptyMap()
         refuseUndecided(preflight?.reading)
-        // The refresh's own id is the record's correlation id (#376): the history row and the refresh row join on it.
-        val attempt =
-            EvaluationAttempt.of(
-                EvaluationCaller.DASHBOARD,
-                principal.userId,
-                principal.keyId,
-                correlationId = request.refreshId.toString(),
-            )
+        return valuesOf(
+            evaluator.evaluateBlocking(
+                principal.requireWorkspace().id,
+                set,
+                request.selections,
+                evaluationAttempt(principal, request),
+                EvaluationScope(preflight, endUser?.let { EndUserBind(it.value) }),
+            ),
+        )
+    }
+
+    internal suspend fun evaluateTest(
+        test: DashboardTestRefresh,
+        endUser: EndUserId?,
+    ): EvaluateResponse? {
+        val set = test.resolved.set ?: return null
+        val principal = test.ctx.principal
+        refuseUndecided(test.preflight?.reading)
         return evaluator.evaluate(
             principal.requireWorkspace().id,
             set,
-            request.selections,
-            attempt,
+            test.request.selections,
+            evaluationAttempt(principal, test.request),
             scope =
                 EvaluationScope(
-                    preflight,
+                    test.preflight,
                     endUser?.let { EndUserBind(it.value) },
-                    test?.lifetime?.let { run -> run::worker },
-                    test?.pins?.templates?.let { pins -> pins::check },
-                    test?.lifetime?.let { run -> run::parameter },
+                    test.lifetime::worker,
+                    test.pins.templates::check,
+                    test.lifetime::parameter,
                 ),
         )
     }
+
+    /** The refresh ID joins the evaluation history with the refresh row (#376). */
+    private fun evaluationAttempt(
+        principal: AuthenticatedPrincipal,
+        request: RefreshRequest,
+    ): EvaluationAttempt =
+        EvaluationAttempt.of(
+            EvaluationCaller.DASHBOARD,
+            principal.userId,
+            principal.keyId,
+            correlationId = request.refreshId.toString(),
+        )
 
     internal fun valuesOf(response: EvaluateResponse): Map<String, JsonNode?> {
         if (!response.valid) {

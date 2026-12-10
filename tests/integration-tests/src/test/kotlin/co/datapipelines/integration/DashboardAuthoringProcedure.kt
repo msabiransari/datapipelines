@@ -95,7 +95,7 @@ internal class DashboardAuthoringProcedure(
         return dashboard("scripted")
     }
 
-    fun transform(): String {
+    fun scriptedVisualization(): String {
         scripts.create("visualization_shape.jsonata")
         visualization("shaped_scores", "$ROOT/visualization_shape.jsonata")
         return dashboard(visualization = "shaped_scores")
@@ -139,12 +139,16 @@ internal class DashboardAuthoringProcedure(
         name: String = "scores",
         template: String? = null,
     ) {
-        val transform = template?.let { """"transform":{"template":{"name":"$it","version":1},"inputs":{"rows":"main"}},""" }.orEmpty()
+        val scriptBlock =
+            template
+                ?.let {
+                    """"transform":{"template":{"name":"$it","version":1},"inputs":{"rows":"main"}},""" // The `transform.template` pin.
+                }.orEmpty()
         call(
             "visualizations_create",
             """
             {"name":"$ROOT/$name","display_name":"Scores","confirm_new_root":true,"renderer":{"kind":"table","version":"1"},
-             $transform
+             $scriptBlock
              "inputs":{"main":{"columns":[{"name":"lesson","type":"STRING","nullable":false},
                                               {"name":"score","type":"INTEGER","nullable":false}]}},
              "config":{"columns":[{"label":"Lesson","values":[]},{"label":"Score","values":[]}]},

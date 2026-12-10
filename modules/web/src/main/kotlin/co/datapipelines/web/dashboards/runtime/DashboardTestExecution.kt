@@ -33,7 +33,7 @@ internal class DashboardTestExecution(
         val identity = EndUserHeader.toolArgument(test.endUserArgument, reads)
         SelectionKeys.refuseReserved(request.selections)
         val boundIdentity = identity.takeIf { reads }
-        val response = runtime.evaluate(principal, resolved, request, preflight, boundIdentity, test)
+        val response = runtime.evaluateTest(test, boundIdentity)
         if (response != null) {
             test.lifetime.evaluated(response)
             val executionFailure = pickerFailure(response)
