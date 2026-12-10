@@ -1,9 +1,9 @@
 # Auth & Security Specification
 
-**Status:** v3.97 (revised — see Change Log)
+**Status:** v3.99 (revised — see Change Log)
 **Owner:** datapipelines.co core
 **Depends on:** [Type System](type-system.md)
-**Last updated:** 2026-12-09
+**Last updated:** 2026-12-10
 
 ---
 
@@ -1400,7 +1400,7 @@ Handler methods are not listed here: §7.6 is their reviewed table (B3 — one t
 | Family | Name | Type | Pattern / schedule | Purpose | Reachable from a request | Bounded work |
 |---|---|---|---|---|---|---|
 | servlet | `dispatcherServlet` | `DispatcherServlet` | `/` | Spring MVC's front controller: every handler method (§7.6, §8.6.2), the static resources and the error page. | yes | Per request; the handlers' own bounds. |
-| servlet | `mcpTransport` | `HttpServletStatelessServerTransport` | `/mcp` | The MCP JSON-RPC transport ([MCP Server §3](mcp-server.md#3-transport)); an API key only (§8.5), each tool gated by its catalog row. | yes | Per request; the tools' own bounds and the §12 limiter. |
+| servlet | `mcpTransport` | `DashboardMcpServlet` | `/mcp` | The MCP JSON-RPC transport ([MCP Server §3](mcp-server.md#3-transport)), wrapping `HttpServletStatelessServerTransport` to attach async servlet lifecycle and disconnect tracking for `dashboards_end_users_search` and `dashboards_test_run`; an API key only (§8.5), each tool gated by its catalog row. | yes | Per request; the §12 limiter, the request-body cap, and the tools' own bounds (async handoffs complete when `dashboards_end_users_search` finishes under the selector pool's admission and query deadline or disconnect, or when `dashboards_test_run` finishes under the earlier of `datapipelines.executor.execution-timeout-seconds` and effective `refresh_seconds` from tool entry plus one `datapipelines.executor.cancel-grace-seconds` cleanup allowance). |
 | filter | `characterEncodingFilter` | `OrderedCharacterEncodingFilter` | `/* · order -2147483648` | Spring Boot: UTF-8 request and response encoding. | yes | Constant per request. |
 | filter | `webMvcObservationFilter` | `ServerHttpObservationFilter` | `/* · order -2147483647` | Micrometer: the HTTP server observation (metrics) for every request. | yes | Constant per request. |
 | filter | `correlationIdFilterRegistration` | `CorrelationIdFilter` | `/* · order -2147483638` | Adopts or mints the correlation id, into the MDC and the response header ([Observability §3.3](observability.md#33-correlation-id-propagation)). | yes | Constant per request. |
@@ -2005,7 +2005,7 @@ All auth tables accessed via `JdbcTemplate` + `RowMapper`. No JPA. See [Metadata
 
 | Date | Version | Author | Change |
 |---|---|---|---|
-| 2026-12-09 | v3.99 | #1134 | §7.6 names both dashboard test tools on the existing View as permission. §10.1 records named MCP test starts. |
+| 2026-12-10 | v3.99 | #1134 | §7.6 names both dashboard test tools on the existing View as permission. §8.6.1 updates the `mcpTransport` servlet row to `DashboardMcpServlet` (wrapping `HttpServletStatelessServerTransport` for async dashboard tool lifecycle). §10.1 records named MCP test starts. |
 | 2026-12-09 | v3.98 | #1133 | **§7.6 and §10.1:** Author and administrator access to View as, lookup and refresh-start audit events. |
 | 2026-12-06 | v3.97 | 1135 (#1135, a picker that reads the end user) | **Dashboard delegated runtime reads:** a `dashboard` key's parameters answer projects each inline error (code, fixed sentence, allowlisted reason); a set whose pickers read the end user is refused `409` on `parameter_set.evaluate`'s three surfaces after their authorization. **§7.6: no row added or removed, no cell changed** (no new action, no permission). |
 | 2026-12-04 | v3.96 | 888 (#888, the tree shows what the target holds) — renumbered at final sync after #1137's v3.91 | **§7.6, the `promotion.read` row:** its description gains one clause — the permission also decides the target marks inside a dependency tree; without it every node's `target` is `null` and the tree read makes no call to the target. **§11A.1, the lens clause:** the `lens_unavailable` line can also follow a tree read by an author, a workspace admin or a super admin, whose tree answers 200 with its marks `unknown`. No row added or removed, no cell changed, no route moved. |
