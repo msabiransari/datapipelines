@@ -34,8 +34,8 @@ import java.util.concurrent.TimeUnit
  * unmodified export imports elsewhere on this server (an exported id is kept and is unique per server, C29). Each case imports
  * into a workspace of its own that holds the pipelines, the datasource's grant and nothing the lookup or the script needs.
  *
- * **Zero trials** is observed by holding the customer table the lookup reads: a trial would wait on it and end as
- * `end_user_lookup_query`. **Zero writes** is the whole transfer state, row for row, and the import audits, before and after.
+ * **Zero trials** is observed by holding the customer table the lookup reads and watching the customer's database for as
+ * long as the import runs: a trial would be seen waiting. **Zero writes** is the whole transfer state, row for row, and the import audits, before and after.
  */
 @SpringBootTest(
     classes = [DatapipelinesApplication::class],
@@ -176,8 +176,10 @@ class DashboardLookupTransferE2eTest {
         freshTarget()
         val before = audits("dashboard.imported")
 
-        val imported = landed(board)
+        val (imported, tried) = importWatched(board)
 
+        withClue("the control of every refusal's zero trials: this import's trial is seen") { tried shouldBe true }
+        withClue(imported.asString().take(EXCERPT)) { imported.statusCode shouldBe OK }
         imported.jsonPath().getBoolean("data.dashboard.import_created") shouldBe true
         assertBoardLanded()
         audits("dashboard.imported") shouldBe before + 1
@@ -557,21 +559,16 @@ class DashboardLookupTransferE2eTest {
         val before = state()
         val audits = audits("dashboard.imported") + audits("visualization.imported")
         val mark = landedVersions()
-        return customerConnection().use { holder ->
-            holder.autoCommit = false
-            holder.createStatement().use { it.execute("LOCK TABLE accounts IN ACCESS EXCLUSIVE MODE") }
-            val refused = import(envelope)
-            withClue(refused.asString().take(EXCERPT)) {
-                (refused.statusCode to codeOf(refused)) shouldBe (status to code)
-                if (path != null) pathOf(refused) shouldBe path
-            }
-            withClue("no lookup statement ever reached the customer's database") { lookupIsWaiting(holder) shouldBe false }
-            withClue("nothing was inserted, even for a moment") { landedVersions() shouldBe mark }
-            state() shouldBe before
-            audits("dashboard.imported") + audits("visualization.imported") shouldBe audits
-            holder.rollback()
-            refused
+        val (refused, tried) = importWatched(envelope)
+        withClue(refused.asString().take(EXCERPT)) {
+            (refused.statusCode to codeOf(refused)) shouldBe (status to code)
+            if (path != null) pathOf(refused) shouldBe path
         }
+        withClue("no lookup statement ever reached the customer's database") { tried shouldBe false }
+        withClue("nothing was inserted, even for a moment") { landedVersions() shouldBe mark }
+        state() shouldBe before
+        audits("dashboard.imported") + audits("visualization.imported") shouldBe audits
+        return refused
     }
 
     private fun landed(envelope: ObjectNode): Response {
@@ -674,6 +671,30 @@ class DashboardLookupTransferE2eTest {
 
     private fun import(envelope: ObjectNode): Response =
         admin(target).contentType(ContentType.JSON).body(envelope.toString()).post("/api/v1/dashboards/import")
+
+    /**
+     * [envelope] imported while the customer table its lookup reads is held, and whether a lookup statement came to wait
+     * for it: watched for as long as the import runs, since a trial ends (and its wait with it) before the answer does.
+     */
+    private fun importWatched(envelope: ObjectNode): Pair<Response, Boolean> {
+        val executor = Executors.newSingleThreadExecutor()
+        try {
+            customerConnection().use { holder ->
+                holder.autoCommit = false
+                holder.createStatement().use { it.execute("LOCK TABLE accounts IN ACCESS EXCLUSIVE MODE") }
+                val pending = executor.submit<Response> { import(envelope) }
+                var tried = false
+                while (!tried && !pending.isDone) {
+                    tried = lookupIsWaiting(holder)
+                    Thread.sleep(POLL_MS)
+                }
+                holder.rollback()
+                return pending.get(WAIT_SECONDS, TimeUnit.SECONDS) to tried
+            }
+        } finally {
+            executor.shutdownNow()
+        }
+    }
 
     /** `board` imported while the workspace's writer guard is held: [change] runs after its trial and before its first insert. */
     private fun importBehindTheGuard(change: () -> Unit): Response {
