@@ -1878,10 +1878,14 @@ The loader adds no page-policy allowance.
   `DASHBOARD_KEY`, `RELAY_SIGN_IN` and `RELAY_ALLOWED_DASHBOARDS` from env; `node proxy.mjs` — the README beside it
   names every setting, its default and the relay's own answers). Its tests, and the checking tool any relay runs,
   are listed in [the relay document's section 13](dashboard-relay.md#13-the-two-worked-examples-and-the-tool).
-- **One key = one budget.** The stream cap (`datapipelines.sse.max-streams-per-user`,
-  [Configuration §3.6](configuration.md)) and the rate limit count the key, so every person behind one relay shares
-  its budget; a key's refresh records carry `principal_key_id` (never a person) and its executions
-  `executed_by_key_kind = 'dashboard'`.
+- **One key = one budget — one person, one slice of it.** The stream caps
+  ([Configuration §3.6](configuration.md)) and the rate limit count the key, so every person behind one relay shares
+  its budget: `datapipelines.sse.max-streams-per-user` (50) bounds the key's streams as it bounds any principal's, and
+  `datapipelines.sse.max-streams-per-dashboard-key` (500) bounds them again across the key's viewers. Since #1136 a
+  relay that forwards each viewer's `DP-End-User-Id` gets a per-person slice — `datapipelines.sse.max-streams-per-end-user`
+  (6) concurrent streams per end user per key — so one stuck viewer cannot occupy the whole budget; a refusal names
+  which cap with `error.details.scope` (`end_user`, `key` or `user`) and never echoes the id. A key's refresh records
+  carry `principal_key_id` (never a person) and its executions `executed_by_key_kind = 'dashboard'`.
 
 **The relay's contract is [the relay document](dashboard-relay.md).** What the host's backend does to carry the four
 runtime routes and the client's files, in any language — the rules with their reasons and how each is checked, the

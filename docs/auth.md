@@ -1063,7 +1063,12 @@ A binding names a **folder of the dashboard name space**, not a pattern: `financ
 
 The runtime's reads for a `dashboard_viewer` principal go through the key's lens — the admitted names are what the R-EP2 walk admits, computed per request from the key's workspace bindings. The refresh records of a key principal carry `principal_key_id` (V43's column; `principal_user_id` stays NULL — the CHECK wants exactly one), and the executions it delegates carry `executed_by` = the key's identity with `executed_by_key_kind = 'dashboard'` (D50).
 
-One key = one budget, deliberately: the SSE stream cap (`datapipelines.sse.max-streams-per-user`) and the §11A rate limit are keyed on the principal's identity, so every end user behind one key shares that key's budget. Size `max-streams-per-user` for the host application's concurrency ([Configuration §3.6](configuration.md)); the reference proxy's README says the same.
+One key = one budget, deliberately: the SSE stream caps (`datapipelines.sse.max-streams-per-user`,
+`datapipelines.sse.max-streams-per-end-user`, `datapipelines.sse.max-streams-per-dashboard-key`, #1136) and the §11A
+rate limit are keyed on the principal's identity — and, for a key whose requests carry an admitted `DP-End-User-Id`
+(§23.3 of rest-api), per end user per key and across the key — so a relay that forwards each viewer's id gives every
+person behind one key their own slice of its budget instead of one shared pool. Size `max-streams-per-user` for the
+host application's concurrency ([Configuration §3.6](configuration.md)); the reference proxy's README says the same.
 
 #### Hierarchical bindings (ruling R-EP2)
 

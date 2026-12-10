@@ -1852,9 +1852,9 @@ All limits are **per principal** — a signed-in person, or a key acting as its 
 
 - Requests: `rate-limit.requests-per-second` (100), `rate-limit.requests-per-minute` (1000).
 - Pipeline execution: `executor.max-concurrent-executions-per-user` (10) → `pipeline.execution.concurrency_limit`.
-- SSE connections: `sse.max-streams-per-user` (50) concurrent streams per user — execution (§6), refresh (§23.3) and observed-evaluation (§21.5) streams count together. Each of the three registries counts the other two families' open streams, so the one cap holds whichever family a user's streams belong to.
+- SSE connections: `sse.max-streams-per-user` (50) concurrent streams per user — execution (§6), refresh (§23.3) and observed-evaluation (§21.5) streams count together. Each of the three registries counts the other two families' open streams, so the one cap holds whichever family a user's streams belong to. A bound `dashboard` key whose request carries an admitted `DP-End-User-Id` (§23.3) is metered twice more (#1136): `sse.max-streams-per-end-user` (6) concurrent streams per end user per key, and `sse.max-streams-per-dashboard-key` (500) across the key's end users — a relay that forwards each viewer's id stops one stuck viewer from occupying a whole key's budget ([Dashboards §6.5](dashboards.md#65-credentials-session-and-proxy)).
 
-The SSE counters are **per instance**: each of the three registries keeps its open streams in memory, so in a multi-instance deployment `sse.max-streams-per-user` is a per-instance cap, not a cluster-wide one. The check and the later stream registration are not atomic, and neither are the cross-family reads, so under simultaneous admissions a user can briefly exceed the cap (a bounded overshoot, each extra stream ending with its run's timeout or the disconnect grace).
+The SSE counters are **per instance**: each of the three registries keeps its open streams in memory, so in a multi-instance deployment `sse.max-streams-per-user` is a per-instance cap, not a cluster-wide one. The check and the later stream registration are not atomic, and neither are the cross-family reads, so under simultaneous admissions a user can briefly exceed the cap (a bounded overshoot, each extra stream ending with its run's timeout or the disconnect grace). The dashboard-key caps (#1136) are per instance the same way: the per-end-user and per-key counters live in the refresh registry beside the per-user one, a stream's slot is reserved before any source runs and released when the stream closes, and a refusal is the same `429 rate_limit.exceeded` with `error.details.scope` — `end_user` (the person's own budget), `key` (the key's aggregate) or `user` (the per-user cap, every other caller's answer) — and no echo of the end-user id anywhere in the response.
 
 The request-rate counters (`rate-limit.requests-per-second`, `rate-limit.requests-per-minute`) are tracked in Redis, so those limits hold across instances in a multi-instance deployment. The executor concurrency limit is the executor's own (`executor.max-concurrent-executions-per-user`).
 
@@ -3294,7 +3294,7 @@ A refusal ends the stream at that write with a final `: revoked` comment, and th
 | `parameter.not_found` | 404 | No such set, a set the lens hides, or no such version — the identical body §21.3 answers |
 | `parameter.evaluate.unknown_parameter` | 400 | A selections key names no parameter of the set — judged before the stream opens |
 | `parameter.evaluate.end_user_required` | 409 | The set's pickers read the end user, or that cannot be decided (`details.reason` `reads_end_user` / `undecided`) — judged after the selections keys, a reused `evaluation_id` and the stream cap, before the stream opens (#1135) |
-| `rate_limit.exceeded` | 429 | The per-user concurrent-stream cap (§12.1) — execution, refresh and observed-evaluation streams count together; no stream opened |
+| `rate_limit.exceeded` | 429 | The per-user concurrent-stream cap (§12.1) — execution, refresh and observed-evaluation streams count together; `details.scope: user`; no stream opened |
 | `parameter.evaluate.timeout` / `.response_too_large` | — | Inside the stream only: `evaluation_failed` |
 
 ## 22. Visualizations
@@ -3444,7 +3444,9 @@ visibility are checked before the header value. An ineligible caller gets 403
 visible ASCII characters. Invalid values get 400 with reason `empty`, `too_long`, `bad_character`
 or `repeated`. A source or picker that reads the end user requires the header. A dashboard whose
 data is independent of the identity evaluates normally with an admitted header. Config and abort
-ignore the header.
+ignore the header. A refresh stream opened under an admitted header is metered per end user per
+key and across the key (§12.1, #1136); at either cap the POST answers the usual
+`429 rate_limit.exceeded`, with `details.scope` `end_user` or `key`.
 
 A successful config response for an interactive session holding `dashboard.view_as` appends the
 Boolean `requires_end_user_id` after `budgets`. The field follows the same admission decision for
@@ -3477,7 +3479,7 @@ window. A dashboard execution has no stored result: `GET /api/v1/executions/{id}
 | `dashboard.refresh.saturated` | 429 | No room for the refresh within `max-wait-seconds`; carries `Retry-After`; **no row is written** |
 | `dashboard.refresh.result_too_large` | — | Inside the stream only: `source_failed` / a target's `reason` at stage `budget` |
 | `dashboard.refresh.not_found` | 404 | No such refresh for the caller on this dashboard, or it already finished (abort), or it is still starting for someone else — the four answer the identical body |
-| `rate_limit.exceeded` | 429 | The per-user concurrent-stream cap (§12.1) — execution, refresh and observed-evaluation (§21.5) streams count together |
+| `rate_limit.exceeded` | 429 | A concurrent-stream cap (§12.1) — for a bound `dashboard` key with an admitted `DP-End-User-Id`: the person's budget (`details.scope: end_user`) or the key's (`scope: key`), #1136; for every other caller the per-user cap (execution, refresh and observed-evaluation (§21.5) streams count together, `scope: user`) |
 
 ### 23.4 Search for an end user
 
@@ -3815,6 +3817,7 @@ A workspace administrator's temporary, private capture of what a published `POST
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-10 | v2.149 | #1136 the dashboard-key stream caps | **Additive.** §12.1 and §23.3: a bound `dashboard` key whose refresh request carries an admitted `DP-End-User-Id` is metered per end user per key (`sse.max-streams-per-end-user`, 6) and across the key (`sse.max-streams-per-dashboard-key`, 500), beside the existing per-user cap — a relay that forwards each viewer's id stops one stuck viewer from occupying a whole key's budget. Same code, status and envelope: `429 rate_limit.exceeded`, whose `details` gain `scope` — `end_user` (the person's budget), `key` (the key's aggregate), `user` (the per-user cap, the unchanged answer for every other caller, including an observed evaluation). The end-user id is never echoed in a refusal. Per instance; a slot is reserved before any source runs and released when the stream closes. No route, permission or field outside `details.scope`. Wire-proven by `DashboardEndUserStreamCapE2eTest`. |
 | 2026-12-09 | v2.148 | #1133 | **§23:** Member sender, ordered configuration fact and the first-party end-user search. **§9.5:** Visible dashboard lookup references in datasource delete refusals. **§25:** Two dashboard lookup relationships. |
 | 2026-12-06 | v2.147 | 1135 r5 (#1135, H2 pickers never read the end user) | **Additive.** A parameter set's create, update, release, restore and import refuse a picker that reads the end user's id, or cannot be read, on an H2 datasource: `400 parameter.validation.end_user_unsupported` at `parameters[i].source.datasource` (`details.reason` `reads_end_user` / `undecided`; pipeline-contract §13.20). §23.2's validate reports a pinned version holding one (`dashboard.validation.body_invalid`, `end_user_unsupported`). A stored one fails its own picker at runtime (`pipeline.node.query_execution_failed`, `details.reason` `end_user_unsupported`). No route, permission or field. |
 | 2026-12-06 | v2.146 | 1135 (#1135, a picker that reads the end user) | **Additive.** §21.3 and the observed evaluation: `409 parameter.evaluate.end_user_required` (`reads_end_user` / `undecided`, one message for both) after the selections keys, before any selector — on the observed evaluation also after a reused `evaluation_id` and the stream cap; `unknown_parameter` always refuses a key named `end_user_id`. §23: the dashboard's parameters and refresh routes may answer the same code with `undecided`, and a `dashboard` key's inline errors carry a code, a fixed sentence and an allowlisted reason (dashboards.md §5.2). No route, permission or field. |

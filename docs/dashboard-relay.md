@@ -838,9 +838,14 @@ read 2026-11-30), so without it the client cannot read `Retry-After` and cannot 
 
 ## 10. Sizing and limits
 
-- **One key is one budget.** Datapipelines counts streams and requests by the key, not by the person behind it.
+- **One key is one budget — one person, one slice of it.** Datapipelines counts streams and requests by the key, not
+  by the person behind it — unless the relay forwards each viewer's `DP-End-User-Id`, which gives every person their
+  own slice of the stream budget: forward it when you know who is calling.
 - **Streams:** at most 50 open streams per key on one Datapipelines instance (`datapipelines.sse.max-streams-per-user`;
-  the counters are per instance). A refused stream is 429 with `Retry-After`; the client shows when to try again.
+  the counters are per instance). With the id forwarded, at most 6 per person per key
+  (`datapipelines.sse.max-streams-per-end-user`) and 500 across the key (`datapipelines.sse.max-streams-per-dashboard-key`).
+  A refused stream is 429 with `Retry-After`; the envelope's `error.details.scope` says which budget filled — `end_user`
+  (that person's slice), `key` (the key's aggregate) or `user` — and the client shows when to try again.
 - **Requests:** 100 per second and 1,000 per minute per key (`datapipelines.rate-limit.requests-per-second`,
   `datapipelines.rate-limit.requests-per-minute`), shared by all instances. Above it: 429 `rate_limit.exceeded`.
 - **A refresh's limit:** the dashboard's `timeouts.refresh_seconds`, 600 s when the dashboard states none, 900 s at
@@ -867,7 +872,7 @@ can give, with what to do. Then this table, for what a code cannot show.
 | The person is asked to sign in again and again (401 loops) | The cookie is not sent: another origin without `credentials: "include"`, or `SameSite` | R3, R25 | The request's cookies in the browser's network panel |
 | The relay's own 404 on a valid dashboard | The path under `B` is wrong, the id is the name, or your rule refuses this person | R1, R2, R4 | The relay's log line; the id from section 2 |
 | Datapipelines' 404 `dashboard.not_found` on a valid route | The key's folders do not cover this dashboard, or it has no release | R1 | Ask the person to check the key's folders and the release |
-| 429 under load | The key's stream or rate budget is used up | R19, section 10 | `Retry-After`; the number of open streams |
+| 429 under load | The key's stream or rate budget is used up — or, with the id forwarded, one person's slice of it (`error.details.scope` says which) | R19, section 10 | `Retry-After`; `details.scope`; the number of open streams |
 | A refresh keeps running after the tab closed | The relay does not close the upstream when the browser leaves | R16 | Tool: `R16` |
 | The relay's memory grows | No back-pressure: the relay reads faster than the browser takes | R18 | Tool: `R18`; ten slow readers at once |
 | The relay stops answering while streams are open | Each stream holds a worker | R19 | Your server's worker model (section 7) |
