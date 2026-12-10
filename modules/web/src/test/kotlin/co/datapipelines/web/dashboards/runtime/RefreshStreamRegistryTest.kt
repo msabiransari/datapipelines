@@ -378,7 +378,7 @@ class RefreshStreamRegistryTest {
     @Test
     fun `reserve - a member naming an end user (view-as) rides the legacy budget too`() {
         val member = principal()
-        repeat(3) { registry.reserve(member, PERSON, UUID.randomUUID()).shouldBeInstanceOf<ReservationResult.Reserved>() }
+        repeat(3) { registry.opened(member, PERSON) }
 
         val atLimit = registry.reserve(member, PERSON, UUID.randomUUID()).shouldBeInstanceOf<ReservationResult.AtLimit>()
         atLimit.scope shouldBe StreamLimitScope.USER
@@ -388,11 +388,22 @@ class RefreshStreamRegistryTest {
     @Test
     fun `reserve - a dashboard key without an id keeps the legacy per-user budget`() {
         val keyPrincipal = dashboardKey()
-        repeat(3) { registry.reserve(keyPrincipal, null, UUID.randomUUID()).shouldBeInstanceOf<ReservationResult.Reserved>() }
+        repeat(3) { registry.opened(keyPrincipal, null) }
 
         val atLimit = registry.reserve(keyPrincipal, null, UUID.randomUUID()).shouldBeInstanceOf<ReservationResult.AtLimit>()
         atLimit.scope shouldBe StreamLimitScope.USER
         atLimit.limit shouldBe 3
+    }
+
+    @Test
+    fun `reserve - the per-user cap counts open streams, as it always did - a pending start fills it when it opens`() {
+        listOf(dashboardKey() to null, principal() to null, principal() to PERSON).forEach { (caller, person) ->
+            val budgets = registryWith(maxStreamsPerEndUser = 20)
+            repeat(4) { budgets.reserved(caller, person) } // one above the cap: the start markers bound these
+            repeat(3) { budgets.opened(caller, person) }
+
+            budgets.reserve(caller, person, UUID.randomUUID()) shouldBe atLimit(StreamLimitScope.USER, 3)
+        }
     }
 
     @Test
@@ -466,13 +477,13 @@ class RefreshStreamRegistryTest {
         budgets.reserved(keyPrincipal, EndUserId("b"))
         budgets.reserve(keyPrincipal, EndUserId("c"), UUID.randomUUID()) shouldBe atLimit(StreamLimitScope.KEY, 2)
 
-        budgets.opened(keyPrincipal, null)
-        val pending = budgets.reserved(keyPrincipal, null)
-        budgets.opened(keyPrincipal, null)
+        val first = budgets.opened(keyPrincipal, null)
+        budgets.reserved(keyPrincipal, null)
+        repeat(2) { budgets.opened(keyPrincipal, null) }
         budgets.reserve(keyPrincipal, null, UUID.randomUUID()) shouldBe atLimit(StreamLimitScope.USER, 3)
 
-        budgets.release(pending)
-        budgets.reserved(keyPrincipal, null) // the freed headerless place is a headerless place
+        budgets.close(first)
+        budgets.opened(keyPrincipal, null) // the freed headerless place is a headerless place
         budgets.reserve(keyPrincipal, EndUserId("c"), UUID.randomUUID()) shouldBe atLimit(StreamLimitScope.KEY, 2)
     }
 
@@ -480,9 +491,8 @@ class RefreshStreamRegistryTest {
     fun `headerless streams of a key, pending and open, take nothing of its identified budget`() {
         val budgets = registryWith(maxStreamsPerDashboardKey = 2)
         val keyPrincipal = dashboardKey()
-        budgets.opened(keyPrincipal, null)
-        budgets.opened(keyPrincipal, null)
-        budgets.reserved(keyPrincipal, null)
+        repeat(2) { budgets.reserved(keyPrincipal, null) }
+        repeat(3) { budgets.opened(keyPrincipal, null) }
         budgets.reserve(keyPrincipal, null, UUID.randomUUID()) shouldBe atLimit(StreamLimitScope.USER, 3)
 
         budgets.reserved(keyPrincipal, EndUserId("a"))
@@ -522,7 +532,7 @@ class RefreshStreamRegistryTest {
 
         val byUser = registryWith(maxStreamsPerEndUser = 3) // the per-user cap is 3 too
         val member = principal()
-        repeat(3) { byUser.reserved(member, PERSON) }
+        repeat(3) { byUser.opened(member, PERSON) }
         byUser.reserve(member, PERSON, UUID.randomUUID()) shouldBe atLimit(StreamLimitScope.END_USER, 3)
         byUser.reserve(member, EndUserId("other"), UUID.randomUUID()) shouldBe atLimit(StreamLimitScope.USER, 3)
     }
@@ -532,7 +542,7 @@ class RefreshStreamRegistryTest {
         val budgets = registryWith(maxStreamsPerEndUser = 2)
         executionStreams.open(UUID.randomUUID(), user)
         val member = principal()
-        repeat(2) { budgets.reserved(member, PERSON) }
+        repeat(2) { budgets.opened(member, PERSON) }
 
         budgets.reserve(member, PERSON, UUID.randomUUID()) shouldBe atLimit(StreamLimitScope.END_USER, 2)
         budgets.reserve(member, EndUserId("other"), UUID.randomUUID()) shouldBe atLimit(StreamLimitScope.USER, 3)

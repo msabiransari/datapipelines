@@ -45,9 +45,9 @@ import java.util.concurrent.atomic.AtomicBoolean
  * two new budgets count streams that are pending or open: a refresh that wrote its `refresh_completed` has closed its
  * stream and frees its place at once, not at the next tick. The slot lives in [entries] until
  * [open] absorbs it (the stream replaces the reservation — one refresh, one counted entry, never a double count) or
- * [release] takes it back. The check-and-insert is serialized, so the new budgets have no overshoot; the legacy
- * term's cross-registry read keeps the bounded overshoot documented at [atStreamLimit]. No map is keyed by end user
- * id or key id — ids that come and go leave nothing behind.
+ * [release] takes it back. The check-and-insert is serialized, so the new budgets have no overshoot; the legacy cap
+ * counts open streams only, as it always did, and keeps the bounded overshoot documented at [atStreamLimit]. No map
+ * is keyed by end user id or key id — ids that come and go leave nothing behind.
  */
 class RefreshStreamRegistry(
     private val properties: SseProperties,
@@ -68,9 +68,6 @@ class RefreshStreamRegistry(
         abstract val isDashboardKey: Boolean
         abstract val endUserId: EndUserId?
         abstract val personKey: String?
-
-        /** The legacy cap rides headerless streams and "View as" members' streams, never identified key streams. */
-        val countsTowardUserBudget: Boolean get() = endUserId == null || !isDashboardKey
 
         /** The dashboard key whose whole budget this entry fills: only a stream that NAMES an end user fills one. */
         val identifiedKeyId: String? get() = identifiedKeyIdOf(keyId, isDashboardKey, endUserId)
@@ -127,8 +124,8 @@ class RefreshStreamRegistry(
 
     /**
      * True when [userId] is at the shared per-user cap. Check-then-open is not atomic across the three registries —
-     * the same bounded overshoot [ExecutionStreamRegistry.atStreamLimit] documents; the refresh registry's own term is
-     * exact because every entry that counts was inserted under [lock].
+     * the same bounded overshoot [ExecutionStreamRegistry.atStreamLimit] documents — and a start still pending is not
+     * an open stream, here or at [reserve].
      */
     fun atStreamLimit(userId: UUID): Boolean =
         executionStreams.activeStreamsFor(userId) + activeStreamsFor(userId) + evaluationStreams(userId) >= properties.maxStreamsPerUser
@@ -185,14 +182,10 @@ class RefreshStreamRegistry(
                 return ReservationResult.AtLimit(StreamLimitScope.KEY, properties.maxStreamsPerDashboardKey)
             }
         }
-        if (endUserId == null || !principal.isDashboardKey) {
-            val held =
-                executionStreams.activeStreamsFor(principal.userId) +
-                    entries.values.count { it.countsTowardUserBudget && it.userId == principal.userId } +
-                    evaluationStreams(principal.userId)
-            if (held >= properties.maxStreamsPerUser) {
-                return ReservationResult.AtLimit(StreamLimitScope.USER, properties.maxStreamsPerUser)
-            }
+        // The per-user cap is the one it always was — OPEN streams of the three families. The starts still pending are
+        // bounded by the start markers, whose refusal is the saturated 429 (#356), not this one.
+        if (identifiedKeyId == null && atStreamLimit(principal.userId)) {
+            return ReservationResult.AtLimit(StreamLimitScope.USER, properties.maxStreamsPerUser)
         }
         return null
     }
