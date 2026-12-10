@@ -22,13 +22,19 @@ import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.test.web.server.LocalServerPort
 import org.springframework.test.context.DynamicPropertyRegistry
 import org.springframework.test.context.DynamicPropertySource
+import java.lang.reflect.InvocationTargetException
+import java.lang.reflect.Proxy
 import java.nio.file.Files
 import java.nio.file.Paths
 import java.nio.file.StandardOpenOption
 import java.security.SecureRandom
 import java.sql.DriverManager
 import java.util.Base64
+import java.util.Collections
+import java.util.IdentityHashMap
+import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import java.util.function.Consumer
 
 /**
@@ -111,23 +117,55 @@ abstract class BrowserSuite {
 
     private fun closeAllOpenContexts(): Throwable? {
         val primary = if (::context.isInitialized) context else null
-        var firstFailure: Throwable? = null
-        if (primary != null) {
-            runCatching { primary.close() }.exceptionOrNull()?.let { firstFailure = it }
+        var firstFailure = primary?.let(::closeContextBounded)
+        var closeTimedOut = firstFailure is TimeoutException
+        var sawHalfClosedContext = false
+        if (!closeTimedOut) {
+            val (closable, sawHalfClosed) = collectClosableRemainingContexts(primary)
+            sawHalfClosedContext = sawHalfClosed
+            val (mergedFailure, timedOut) = closeExtraContexts(closable, firstFailure)
+            firstFailure = mergedFailure
+            closeTimedOut = timedOut
         }
-        val remaining =
-            synchronized(browserLock) {
-                runCatching { browserHolder?.contexts()?.toList() }.getOrNull().orEmpty()
-            }.filter { it !== primary }
-        for (extra in remaining) {
-            runCatching { extra.close() }.exceptionOrNull()?.let { err ->
-                if (firstFailure == null) firstFailure = err else firstFailure!!.addSuppressed(err)
-            }
-        }
-        if (firstFailure != null) {
-            retirePoisonedBrowser()
+        val hadTrackedCloseFailure = consumeFailedContextCloseFlag()
+        if (firstFailure != null || hadTrackedCloseFailure || sawHalfClosedContext) {
+            retirePoisonedBrowser(skipBrowserRpc = closeTimedOut)
+        } else {
+            clearTrackedContextCloses()
         }
         return firstFailure
+    }
+
+    private fun closeExtraContexts(
+        closable: List<BrowserContext>,
+        initialFailure: Throwable?,
+    ): Pair<Throwable?, Boolean> {
+        var firstFailure = initialFailure
+        for (extra in closable) {
+            val err = closeContextBounded(extra) ?: continue
+            val existing = firstFailure
+            if (existing == null) firstFailure = err else existing.addSuppressed(err)
+            if (err is TimeoutException) return firstFailure to true
+        }
+        return firstFailure to false
+    }
+
+    private fun collectClosableRemainingContexts(primary: BrowserContext?): Pair<List<BrowserContext>, Boolean> {
+        val snapshot =
+            synchronized(browserLock) {
+                runCatching { browserHolder?.contexts()?.toList() }.getOrNull().orEmpty()
+            }
+        val closable = ArrayList<BrowserContext>(snapshot.size)
+        var sawHalfClosed = false
+        for (raw in snapshot) {
+            if (raw === primary) continue
+            if (wasContextCloseAttempted(raw) || isRawContextClosingOrClosed(raw)) {
+                sawHalfClosed = true
+            } else {
+                closable.add(raw)
+            }
+        }
+        return closable to sawHalfClosed
     }
 
     /** Subclass tests call this FIRST so a failing run leaves a diagnoseable trace. */
@@ -916,6 +954,87 @@ abstract class BrowserSuite {
         @JvmStatic
         protected fun newBrowserContext(options: Browser.NewContextOptions): BrowserContext = createBrowserContext(options)
 
+        private val closeAttemptedContexts: MutableSet<BrowserContext> =
+            Collections.synchronizedSet(Collections.newSetFromMap(IdentityHashMap()))
+
+        private val closeFailedContexts: MutableSet<BrowserContext> =
+            Collections.synchronizedSet(Collections.newSetFromMap(IdentityHashMap()))
+
+        @JvmStatic
+        private fun wasContextCloseAttempted(raw: BrowserContext): Boolean = closeAttemptedContexts.contains(raw)
+
+        @JvmStatic
+        private fun isRawContextClosingOrClosed(raw: BrowserContext): Boolean =
+            runCatching {
+                val field = raw.javaClass.getDeclaredField("closingOrClosed")
+                field.trySetAccessible() && field.getBoolean(raw)
+            }.getOrDefault(false)
+
+        @JvmStatic
+        private fun consumeFailedContextCloseFlag(): Boolean {
+            val hadFailure = closeFailedContexts.isNotEmpty()
+            closeFailedContexts.clear()
+            closeAttemptedContexts.clear()
+            return hadFailure
+        }
+
+        @JvmStatic
+        private fun clearTrackedContextCloses() {
+            closeFailedContexts.clear()
+            closeAttemptedContexts.clear()
+        }
+
+        private fun trackBrowserContext(raw: BrowserContext): BrowserContext =
+            Proxy.newProxyInstance(
+                BrowserContext::class.java.classLoader,
+                arrayOf(BrowserContext::class.java),
+            ) { proxy, method, args ->
+                when (method.name) {
+                    "equals" -> {
+                        proxy === args?.getOrNull(0) || raw === args?.getOrNull(0)
+                    }
+
+                    "hashCode" -> {
+                        System.identityHashCode(raw)
+                    }
+
+                    "toString" -> {
+                        raw.toString()
+                    }
+
+                    "close" -> {
+                        if (!closeAttemptedContexts.add(raw)) {
+                            null
+                        } else {
+                            invokeRawContextClose(raw, method, args)
+                        }
+                    }
+
+                    else -> {
+                        try {
+                            if (args == null) method.invoke(raw) else method.invoke(raw, *args)
+                        } catch (e: InvocationTargetException) {
+                            throw e.targetException
+                        }
+                    }
+                }
+            } as BrowserContext
+
+        private fun invokeRawContextClose(
+            raw: BrowserContext,
+            method: java.lang.reflect.Method,
+            args: Array<out Any?>?,
+        ): Any? =
+            try {
+                if (args == null) method.invoke(raw) else method.invoke(raw, *args)
+            } catch (e: InvocationTargetException) {
+                closeFailedContexts.add(raw)
+                throw e.targetException
+            } catch (err: Throwable) {
+                closeFailedContexts.add(raw)
+                throw err
+            }
+
         private fun createBrowserContext(options: Browser.NewContextOptions?): BrowserContext {
             val active = browser
             val created =
@@ -928,7 +1047,7 @@ abstract class BrowserSuite {
                     val relaunched = browser
                     if (options == null) relaunched.newContext() else relaunched.newContext(options)
                 }
-            return created.watchingCsp()
+            return trackBrowserContext(created.watchingCsp())
         }
 
         /** The CSP violations seen since the last drain — see [closePage]. Static: one per test JVM. */
@@ -998,20 +1117,48 @@ abstract class BrowserSuite {
         @JvmStatic
         fun closeBrowser() =
             synchronized(browserLock) {
+                clearTrackedContextCloses()
                 runCatching { browserHolder?.close() }
                 browserHolder = null
                 runCatching { playwright?.close() }
                 playwright = null
             }
 
+        private const val CONTEXT_CLOSE_JOIN_MS = 5_000L
         private const val POISONED_BROWSER_CLOSE_JOIN_MS = 2_000L
+
+        @JvmStatic
+        private fun closeContextBounded(target: BrowserContext): Throwable? {
+            if (!Proxy.isProxyClass(target.javaClass) && !closeAttemptedContexts.add(target)) return null
+            val thrown = AtomicReference<Throwable?>(null)
+            val closer =
+                Thread(
+                    {
+                        try {
+                            target.close()
+                        } catch (err: Throwable) {
+                            thrown.set(err)
+                        }
+                    },
+                    "browser-suite-close-context",
+                ).apply { isDaemon = true }
+            closer.start()
+            closer.join(CONTEXT_CLOSE_JOIN_MS)
+            if (closer.isAlive) {
+                return TimeoutException("Playwright BrowserContext.close() did not complete within ${CONTEXT_CLOSE_JOIN_MS}ms")
+            }
+            return thrown.get()
+        }
 
         /**
          * Detaches a browser whose context failed to close so the next test launches a clean instance,
-         * running the potentially wedged close calls on a bounded daemon thread.
+         * running the potentially wedged close calls on a bounded daemon thread. When a context close
+         * timed out and is still polling the single-threaded Playwright Connection, skip the browser RPC
+         * and close Playwright's PipeTransport directly so the wedged thread unblocks cleanly.
          */
         @JvmStatic
-        private fun retirePoisonedBrowser() {
+        private fun retirePoisonedBrowser(skipBrowserRpc: Boolean = false) {
+            clearTrackedContextCloses()
             val (staleBrowser, stalePlaywright) =
                 synchronized(browserLock) {
                     val b = browserHolder
@@ -1024,7 +1171,9 @@ abstract class BrowserSuite {
             val closer =
                 Thread(
                     {
-                        runCatching { staleBrowser?.close() }
+                        if (!skipBrowserRpc) {
+                            runCatching { staleBrowser?.close() }
+                        }
                         runCatching { stalePlaywright?.close() }
                     },
                     "browser-suite-retire-poisoned",

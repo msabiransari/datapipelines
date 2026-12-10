@@ -474,8 +474,11 @@ class JsRenderedIdentityTest {
                     "chart identity frame render still in flight after ${FRAME_WAIT_SECONDS}s (quiesced=$terminated)",
                 )
             if (terminated) replacePool = true else recordPoolUnquiesced(drainError)
-            firstFailure = mergeFailures(listOf(firstFailure, drainError) + harvestDoneFutureFailures(futures))
+            firstFailure = mergeFailures(listOf(firstFailure, drainError))
         }
+        // Harvest completed futures unconditionally: a worker that threw an Error right after
+        // awaitFrame timed out (and before futures.any { !it.isDone } ran) is already done here.
+        firstFailure = mergeFailures(listOf(firstFailure) + harvestDoneFutureFailures(futures))
         // Whenever any failure occurred or an abandoned thread is present, verify every evaluation
         // pool permit has returned (covering both timeout abandonment and interrupted evaluators).
         if (firstFailure != null || evaluationPool.abandonedThreadsAlive() > 0) {

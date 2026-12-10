@@ -130,13 +130,16 @@ const PAUSE_EVIDENCE_BODY = patternBody(0, PAUSE_EVIDENCE_BYTES);
 // socket's very first HTTP request (even an unrecorded 404) so keep-alive reuse never inherits one.
 const records = [];
 let recSeq = 0;
+const hrMs = () => Number(process.hrtime.bigint()) / 1e6;
 function newRecord(req, id) {
   const nowMono = performance.now();
+  const nowHr = hrMs();
   const acceptMono = typeof req.relayCheckAcceptMono === "number" ? req.relayCheckAcceptMono : nowMono;
+  const acceptHr = typeof req.relayCheckAcceptHr === "number" ? req.relayCheckAcceptHr : nowHr;
   const connMono = typeof req.relayCheckConnMono === "number" ? req.relayCheckConnMono : nowMono;
   const rec = {
-    seq: ++recSeq, id, ts: Date.now(), mono: nowMono, acceptMono, connMono,
-    headersMono: null, lastWriteMono: null, closedMono: null,
+    seq: ++recSeq, id, ts: Date.now(), mono: nowMono, acceptMono, acceptHr, connMono, reqHr: nowHr,
+    headersMono: null, lastWriteMono: null, closedMono: null, closedHr: null,
     tsEnd: null, method: req.method, path: req.url,
     headers: { ...req.headers }, bodyLen: 0, bodySha: null, answerStatus: null,
     answerHeaders: null, answerBody: null, sentBytes: 0, sentSha: null, drainWaits: 0,
@@ -174,6 +177,7 @@ function onRequest(req, res) {
   if (sock && !sock.relayCheckStampsConsumed) {
     sock.relayCheckStampsConsumed = true;
     if (typeof sock.relayCheckAcceptMono === "number") req.relayCheckAcceptMono = sock.relayCheckAcceptMono;
+    if (typeof sock.relayCheckAcceptHr === "number") req.relayCheckAcceptHr = sock.relayCheckAcceptHr;
     if (typeof sock.relayCheckConnMono === "number") req.relayCheckConnMono = sock.relayCheckConnMono;
   }
   const path = (req.url || "").split("?")[0];
@@ -228,11 +232,13 @@ function wireUntracked(serverLike, isTls = false) {
   const pendingAcceptByPeer = new Map();
   serverLike.on("connection", (rawSock) => {
     const now = performance.now();
+    const nowHr = hrMs();
     rawSock.relayCheckAcceptMono = now;
+    rawSock.relayCheckAcceptHr = nowHr;
     const peerKey = isTls && rawSock.remoteAddress && rawSock.remotePort
       ? `${rawSock.remoteAddress}:${rawSock.remotePort}`
       : null;
-    if (peerKey) pendingAcceptByPeer.set(peerKey, now);
+    if (peerKey) pendingAcceptByPeer.set(peerKey, { mono: now, hr: nowHr });
     if (!isTls) rawSock.relayCheckConnMono = now;
     liveSockets.add(rawSock);
     rawSock.on("close", () => {
@@ -245,10 +251,12 @@ function wireUntracked(serverLike, isTls = false) {
       const peerKey = tlsSock.remoteAddress && tlsSock.remotePort
         ? `${tlsSock.remoteAddress}:${tlsSock.remotePort}`
         : null;
-      const accepted = (peerKey ? pendingAcceptByPeer.get(peerKey) : undefined)
-        ?? (tlsSock._parent && tlsSock._parent.relayCheckAcceptMono);
+      const entry = peerKey ? pendingAcceptByPeer.get(peerKey) : undefined;
       if (peerKey) pendingAcceptByPeer.delete(peerKey);
-      if (typeof accepted === "number") tlsSock.relayCheckAcceptMono = accepted;
+      const acceptedMono = entry ? entry.mono : (tlsSock._parent && tlsSock._parent.relayCheckAcceptMono);
+      const acceptedHr = entry ? entry.hr : (tlsSock._parent && tlsSock._parent.relayCheckAcceptHr);
+      if (typeof acceptedMono === "number") tlsSock.relayCheckAcceptMono = acceptedMono;
+      if (typeof acceptedHr === "number") tlsSock.relayCheckAcceptHr = acceptedHr;
       tlsSock.relayCheckConnMono = performance.now();
     });
   }
@@ -291,6 +299,7 @@ function wireClose(res, rec) {
   res.on("close", () => {
     rec.tsEnd = Date.now();
     rec.closedMono = performance.now();
+    rec.closedHr = hrMs();
     rec.closedAt = rec.closedAt || Date.now();
     rec.closeKind = res.writableEnded ? "ended" : rec.closeKind || "closed";
   });
@@ -731,9 +740,10 @@ function cloneRec(r) {
   // field added to a record later (a timer, a stream handle) can never reach this serialization
   // and crash the control channel — a live Timeout is a circular structure to JSON.stringify.
   const c = {
-    seq: r.seq, id: r.id, ts: r.ts, mono: r.mono, acceptMono: r.acceptMono, connMono: r.connMono,
+    seq: r.seq, id: r.id, ts: r.ts, mono: r.mono, acceptMono: r.acceptMono, acceptHr: r.acceptHr,
+    connMono: r.connMono, reqHr: r.reqHr,
     headersMono: r.headersMono, untrusted: r.untrusted === true,
-    lastWriteMono: r.lastWriteMono, closedMono: r.closedMono,
+    lastWriteMono: r.lastWriteMono, closedMono: r.closedMono, closedHr: r.closedHr,
     tsEnd: r.tsEnd, method: r.method, path: r.path,
     headers: r.headers, bodyLen: r.bodyLen, bodySha: r.bodySha,
     bodyHead: r.bodyHead ? r.bodyHead.toString("base64") : null,

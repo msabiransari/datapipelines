@@ -312,7 +312,9 @@ function apiRequest(route, id, opts) {
           done = true;
           resolve({
             status: res.statusCode, headers: res.headers, chunks, marks, bytes, sha: hash.digest("hex"),
-            ended, errCode: errCode || null, t0, sentMono, endedMono: performance.now(), tHeaders, tFirst, tEnd: Date.now(),
+            ended, errCode: errCode || null, t0, sentMono,
+            endedMono: performance.now(), endedHr: Number(process.hrtime.bigint()) / 1e6,
+            tHeaders, tFirst, tEnd: Date.now(),
             body: () => Buffer.concat(chunks),
             text: () => Buffer.concat(chunks).toString("utf8"),
           });
@@ -326,12 +328,16 @@ function apiRequest(route, id, opts) {
       },
     );
     let sentMono = null;
-    const markSent = () => { sentMono = performance.now(); };
+    const markSent = () => {
+      sentMono = performance.now();
+    };
     req.on("error", (e) => {
       // A request that never got a response must fail the rule, not crash the check: resolve
       // the full answer shape with failure semantics (status 0, no headers, empty body).
       resolve({
-        networkError: e.code || e.message, t0, sentMono, endedMono: performance.now(), ended: "error", status: 0, headers: {},
+        networkError: e.code || e.message, t0, sentMono,
+        endedMono: performance.now(), endedHr: Number(process.hrtime.bigint()) / 1e6,
+        ended: "error", status: 0, headers: {},
         chunks: [], marks: [], bytes: 0, sha: null, errCode: e.code || e.message, tEnd: Date.now(),
         body: () => Buffer.alloc(0), text: () => "",
       });
@@ -806,13 +812,10 @@ async function main() {
       const dialCorrelations = new Set();
       let probeAmbiguous = null;
       if (OPT.logFile && rec && probeLogStart !== null && typeof answer.status === "number" && answer.status > 0) {
-        // Scope the scan to log bytes written during THIS probe exchange (probeLogStart onward,
-        // matching R9.tls's drivenLogStart), pair with answer.status, exclude correlations logged
-        // before the probe started, and NEVER let rec.correlation_id stop the scan early: wait a
-        // fixed post-arrival settle window (so any concurrent same-route exchange also flushes)
-        // and refuse an ambiguous window with >1 matching line rather than over-admitting.
-        const maxLogWaitUntil = Date.now() + 1000;
-        let settleUntil = null;
+        // Read the entire fixed 2 s probe window (matching R9.tls's drivenLogStart scan at line 1382,
+        // never stopping early on the first line or on rec.correlation_id), pair with answer.status,
+        // exclude pre-window correlations, and refuse an ambiguous window with >1 matching line.
+        const deadline = Date.now() + 2000;
         let matchingLineCount = 0;
         for (;;) {
           let logBuf = null;
@@ -840,12 +843,8 @@ async function main() {
               } catch { /* not JSON */ }
             }
           }
-          const now = Date.now();
-          if (matchingLineCount > 0 && settleUntil === null) {
-            settleUntil = Math.min(maxLogWaitUntil, now + 250);
-          }
-          if (now >= maxLogWaitUntil || (settleUntil !== null && now >= settleUntil)) break;
-          await delay(20);
+          if (Date.now() > deadline) break;
+          await delay(50);
         }
         if (matchingLineCount > 1 || dialCorrelations.size > 1) {
           probeAmbiguous = `the pending-connect window's log scan found ${Math.max(matchingLineCount, dialCorrelations.size)} parameters lines for dashboard ${JSON.stringify(ID.main)} completing with status ${answer.status}, and the driver issued exactly one probe request — which line is that request's own completion cannot be told apart, and an ambiguous association is never over-admitted`;
@@ -1210,23 +1209,28 @@ async function main() {
     const startMono = rec ? (rec.acceptMono ?? rec.mono) : null;
     const standInCut = rec && startMono != null && rec.closedMono != null ? rec.closedMono - startMono : null;
     const clientCut = a.sentMono != null && a.endedMono != null ? a.endedMono - a.sentMono : null;
-    // Universal two-sided certification using two intra-process performance.now() intervals:
-    // standInCut (TCP accept -> upstream close, TLS handshake included) <= trueRelayCut <= clientCut
-    // (request flush on connected relay socket -> downstream cut). Requiring standInCut >= floor AND
-    // max(standInCut, clientCut) <= ceiling guarantees every point in [standInCut, clientCut] lies
-    // inside [T.answerMs - T.early, T.answerMs + T.late], rejecting both early cuts after pre-relay
-    // delay and late cuts hidden in pre-accept DNS/connect wait or TLS handshakes.
+    // Tighten the lower bound against a paused stand-in close callback: stand-in.mjs is spawned
+    // locally by this process (same OS CLOCK_MONOTONIC) and the relay cuts both sockets together,
+    // so the cut cannot be later than min(rec.closedHr, a.endedHr). Thus
+    // lowerCut = min(standInCut, min(rec.closedHr, a.endedHr) - startHr), while
+    // upperCut = max(standInCut, clientCut). Both bounds must lie inside [floor, ceiling].
+    const startHr = rec ? (rec.acceptHr ?? rec.reqHr) : null;
+    let lowerCut = standInCut;
+    if (lowerCut !== null && startHr != null && rec.closedHr != null && a.endedHr != null) {
+      lowerCut = Math.min(lowerCut, Math.min(rec.closedHr, a.endedHr) - startHr);
+    }
     const floor = T.answerMs - T.early;
     const ceiling = T.answerMs + T.late;
-    let cutAt = standInCut;
-    if (standInCut !== null && clientCut !== null && standInCut >= floor && clientCut > ceiling) {
-      cutAt = Math.max(standInCut, clientCut);
+    const upperCut = standInCut !== null && clientCut !== null ? Math.max(standInCut, clientCut) : null;
+    let cutAt = lowerCut;
+    if (lowerCut !== null && upperCut !== null && lowerCut >= floor && upperCut > ceiling) {
+      cutAt = upperCut;
     }
     const inWindow =
-      standInCut !== null &&
-      clientCut !== null &&
-      standInCut >= floor &&
-      Math.max(standInCut, clientCut) <= ceiling;
+      lowerCut !== null &&
+      upperCut !== null &&
+      lowerCut >= floor &&
+      upperCut <= ceiling;
     const ok = a.ended === "error" && inWindow;
     sub("R10", "R10.non-stream-total", ok ? "PASS" : "FAIL",
       `a drip that outlives the total-answer deadline: the read ended ${a.ended} at ${cutAt === null ? "?" : cutAt} ms (expected ${T.answerMs} ± ${T.early}/${T.late}); ${a.bytes} bytes arrived`);
