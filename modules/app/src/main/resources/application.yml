@@ -361,6 +361,8 @@ datapipelines:
     heartbeat-interval-seconds: ${DATAPIPELINES_SSE_HEARTBEAT_INTERVAL_SECONDS:15}
     disconnect-grace-seconds: ${DATAPIPELINES_SSE_DISCONNECT_GRACE_SECONDS:30}
     max-streams-per-user: ${DATAPIPELINES_SSE_MAX_STREAMS_PER_USER:50}
+    max-streams-per-end-user: ${DATAPIPELINES_SSE_MAX_STREAMS_PER_END_USER:6}
+    max-streams-per-dashboard-key: ${DATAPIPELINES_SSE_MAX_STREAMS_PER_DASHBOARD_KEY:500}
 
   rate-limit:
     requests-per-second: ${DATAPIPELINES_RATE_LIMIT_REQUESTS_PER_SECOND:100}
