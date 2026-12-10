@@ -293,6 +293,31 @@ function apiRequest(route, id, opts) {
   const headers = { ...browserHeaders(route === "file" ? "file" : route, { ...o, method }), ...(o.headers || {}) };
   return new Promise((resolve) => {
     const t0 = Date.now();
+    const hrNow = () => Number(process.hrtime.bigint()) / 1e6;
+    let sentMono = null;
+    let lastOpenHr = null;
+    let stopOpenWatch = false;
+    let settled = false;
+    const startOpenWatch = (sock) => {
+      if (route !== "parameters") return;
+      const isClosed = () =>
+        settled ||
+        stopOpenWatch ||
+        !sock ||
+        sock.destroyed ||
+        sock.readableEnded ||
+        Boolean(sock._parent && (sock._parent.destroyed || sock._parent.readableEnded));
+      const step = () => {
+        if (isClosed()) return;
+        const candidateHr = hrNow();
+        setImmediate(() => {
+          if (isClosed()) return;
+          lastOpenHr = candidateHr;
+          setTimeout(step, 1);
+        });
+      };
+      step();
+    };
     const req = httpModule.request(
       { hostname: relayUrl.hostname, port: relayPort, path: pathname, method, headers },
       (res) => {
@@ -310,10 +335,12 @@ function apiRequest(route, id, opts) {
         const settle = (ended, errCode) => {
           if (done) return;
           done = true;
+          settled = true;
+          stopOpenWatch = true;
           resolve({
             status: res.statusCode, headers: res.headers, chunks, marks, bytes, sha: hash.digest("hex"),
-            ended, errCode: errCode || null, t0, sentMono,
-            endedMono: performance.now(), endedHr: Number(process.hrtime.bigint()) / 1e6,
+            ended, errCode: errCode || null, t0, sentMono, lastOpenHr,
+            endedMono: performance.now(), endedHr: hrNow(),
             tHeaders, tFirst, tEnd: Date.now(),
             body: () => Buffer.concat(chunks),
             text: () => Buffer.concat(chunks).toString("utf8"),
@@ -327,16 +354,22 @@ function apiRequest(route, id, opts) {
         if (o.timeoutMs) req.setTimeout(o.timeoutMs, () => { settle("timeout", "timeout"); req.destroy(); });
       },
     );
-    let sentMono = null;
+    req.on("socket", (sock) => {
+      if (sock.connecting) sock.once("connect", () => startOpenWatch(sock));
+      else if (sock.secureConnecting) sock.once("secureConnect", () => startOpenWatch(sock));
+      else startOpenWatch(sock);
+    });
     const markSent = () => {
       sentMono = performance.now();
     };
     req.on("error", (e) => {
       // A request that never got a response must fail the rule, not crash the check: resolve
       // the full answer shape with failure semantics (status 0, no headers, empty body).
+      settled = true;
+      stopOpenWatch = true;
       resolve({
-        networkError: e.code || e.message, t0, sentMono,
-        endedMono: performance.now(), endedHr: Number(process.hrtime.bigint()) / 1e6,
+        networkError: e.code || e.message, t0, sentMono, lastOpenHr,
+        endedMono: performance.now(), endedHr: hrNow(),
         ended: "error", status: 0, headers: {},
         chunks: [], marks: [], bytes: 0, sha: null, errCode: e.code || e.message, tEnd: Date.now(),
         body: () => Buffer.alloc(0), text: () => "",
@@ -739,9 +772,13 @@ async function main() {
   // be found and bound; without --observations the duration cannot be measured and the check
   // says so (D6: an unmeasured property is UNVERIFIED, not passed).
   if (probeMode) {
+    // Mint a fresh per-probe dashboard UUID so the relay's R24 log line (`g.dashboard`) carries
+    // independent 128-bit evidence tying any single matching log line directly to THIS driven
+    // probe request rather than a concurrent parameters exchange on ID.main.
+    const probeDashboard = crypto.randomUUID();
     const token = obsClaim ? publishToken(OPT.observations, "R9.connect-timer", {
-      request_id: "POST " + apiPath("parameters", ID.main).slice(OPT.basePath.length),
-      route: "parameters", dashboard: ID.main, stream: false,
+      request_id: "POST " + apiPath("parameters", probeDashboard).slice(OPT.basePath.length),
+      route: "parameters", dashboard: probeDashboard, stream: false,
     }) : null;
     const bound = T.connectMs + T.late + 5000;
     const probePreWindowCorr = new Set();
@@ -763,7 +800,7 @@ async function main() {
     })() : null;
     const t0 = Date.now();
     const answer = await Promise.race([
-      apiRequest("parameters", ID.main, {
+      apiRequest("parameters", probeDashboard, {
         body: JSON.stringify({ relay_check_case: token }),
         headers: token ? { "if-none-match": `relay-check-validator-${token}` } : {},
         timeoutMs: bound,
@@ -786,6 +823,9 @@ async function main() {
     } else if (answer.networkError === "timeout") {
       status = "FAIL";
       text = `the relay never gave up within ${bound} ms — the connect deadline looks removed`;
+    } else if (answer.status === 404 && code === "proxy.not_found") {
+      status = "UNVERIFIED";
+      text = `the relay refused the probe's per-run dashboard id ${probeDashboard} with 404 proxy.not_found — allow '*' on your test relay during --expect-pending-connect so the relay's log line is uniquely bound to the driven request`;
     } else if (answer.status !== 502 && answer.status !== 504) {
       status = "FAIL";
       text = `the relay answered ${answer.status} ${code || "(no envelope)"} — its upstream answered instead of staying pending; point the relay's upstream (DP_BASE_URL) at http://127.0.0.1:${OPT.expectPendingConnectPort}`;
@@ -795,33 +835,20 @@ async function main() {
     } else {
       const rec = await waitForObservation(OPT.observations, token, bound);
       // The record binds to the DIAL, not just to the token: the exchange it must describe is
-      // the one this mode issued — the parameters POST above. A tokened, caseed record that
-      // names a different exchange (a wrong route, a wrong dashboard, a request this run never
-      // issued — the round-5 probe-wrong-request counterexample) is another exchange's
-      // timeline, and measuring it would certify a deadline this run never observed. The
-      // correlation binds to the same dial through the relay's own log: the pending upstream
-      // never answers, so the 502 envelope the dial received carries no correlation id to read
-      // back — the log line for THIS run's parameters exchange (route + dashboard, logged when
-      // the relay abandoned the dial, before the record was even written) is the only
-      // independent account of which correlation the dial owned, and a record wearing a
-      // correlation that appears nowhere (the round-6 probe-wrong-correlation counterexample)
-      // is not this dial's record either. With no --log — or a log that carries no parameters
-      // line for this dashboard — the correlation stays unbound rather than guessed, and the
-      // check says so below: the record is refused as unverifiable, naming the relay's log as
-      // the missing independent account (D6: a property nobody can vouch for is not verified).
+      // the one this mode issued — the parameters POST to `probeDashboard` above. Because
+      // `probeDashboard` is minted fresh per probe run and carried on the HTTP request URL, the
+      // relay's R24 log line (`g.dashboard === probeDashboard`) independently ties any matching
+      // log line to THIS driven request rather than a concurrent parameters exchange on ID.main.
       const dialCorrelations = new Set();
       let probeAmbiguous = null;
       if (OPT.logFile && rec && probeLogStart !== null && typeof answer.status === "number" && answer.status > 0) {
-        // Read the entire fixed 2 s probe window (matching R9.tls's drivenLogStart scan at line 1382,
-        // never stopping early on the first line or on rec.correlation_id), pair with answer.status,
-        // exclude pre-window correlations, and refuse an ambiguous window with >1 matching line.
         const deadline = Date.now() + 2000;
         let matchingLineCount = 0;
-        for (;;) {
+        const collectProbeLines = () => {
           let logBuf = null;
-          try { logBuf = fs.readFileSync(OPT.logFile); } catch { /* not written yet */ }
+          try { logBuf = fs.readFileSync(OPT.logFile); } catch { return 0; }
           dialCorrelations.clear();
-          matchingLineCount = 0;
+          let count = 0;
           if (logBuf !== null && logBuf.length >= probeLogStart) {
             const logText = logBuf.subarray(probeLogStart).toString("utf8");
             for (const line of logText.split("\n")) {
@@ -831,23 +858,29 @@ async function main() {
                 const g = JSON.parse(trimmed);
                 if (
                   g.route === "parameters" &&
-                  g.dashboard === ID.main &&
+                  g.dashboard === probeDashboard &&
                   g.status === answer.status &&
                   typeof g.correlation === "string" &&
                   g.correlation &&
                   !probePreWindowCorr.has(g.correlation)
                 ) {
-                  matchingLineCount++;
+                  count++;
                   dialCorrelations.add(g.correlation);
                 }
               } catch { /* not JSON */ }
             }
           }
+          return count;
+        };
+        for (;;) {
+          matchingLineCount = collectProbeLines();
           if (Date.now() > deadline) break;
           await delay(50);
         }
+        const finalCount = collectProbeLines();
+        matchingLineCount = Math.max(matchingLineCount, finalCount);
         if (matchingLineCount > 1 || dialCorrelations.size > 1) {
-          probeAmbiguous = `the pending-connect window's log scan found ${Math.max(matchingLineCount, dialCorrelations.size)} parameters lines for dashboard ${JSON.stringify(ID.main)} completing with status ${answer.status}, and the driver issued exactly one probe request — which line is that request's own completion cannot be told apart, and an ambiguous association is never over-admitted`;
+          probeAmbiguous = `the pending-connect window's log scan found ${Math.max(matchingLineCount, dialCorrelations.size)} parameters lines for dashboard ${JSON.stringify(probeDashboard)} completing with status ${answer.status}, and the driver issued exactly one probe request — which line is that request's own completion cannot be told apart, and an ambiguous association is never over-admitted`;
           dialCorrelations.clear();
         }
       }
@@ -858,18 +891,35 @@ async function main() {
       const bad = probeAmbiguous ? null : (rec ? validateObservation(rec, obsClaim, {
         token,
         case: "R9.connect-timer",
-        request_id: "POST " + apiPath("parameters", ID.main).slice(OPT.basePath.length),
+        request_id: "POST " + apiPath("parameters", probeDashboard).slice(OPT.basePath.length),
         route: "parameters",
-        dashboard: ID.main,
+        dashboard: probeDashboard,
         stream: false,
         ...(dialCorrelations.size > 0 ? { correlations: dialCorrelations } : {}),
       }) : "no observation record was left for this dial");
+      let obsConflict = null;
+      if (!probeAmbiguous && !bad && rec && dialCorrelations.size === 1) {
+        const allObs = typeof readObservationRecords === "function" ? (readObservationRecords() || []) : [];
+        const sameTokenCount = allObs.filter((r) => r && r.token === token).length;
+        if (sameTokenCount > 1) {
+          obsConflict = `records.jsonl holds ${sameTokenCount} observation records wearing this probe's token — one probe dial writes one tokened record`;
+        } else if (
+          allObs.some(
+            (r) => r && r.token !== token && (r.correlation_id === rec.correlation_id || r.dashboard === probeDashboard),
+          )
+        ) {
+          obsConflict = "another observation record in records.jsonl shares this probe's correlation or per-run dashboard id — an exchange recorded outside the tokened record cannot certify this dial";
+        }
+      }
       if (probeAmbiguous) {
         status = "UNVERIFIED";
         text = `the relay answered ${answer.status} ${code} and its record arrived, but ${probeAmbiguous}`;
       } else if (bad) {
         status = "UNVERIFIED";
         text = `the relay answered ${answer.status} ${code} but ${bad}`;
+      } else if (obsConflict) {
+        status = "UNVERIFIED";
+        text = `the relay answered ${answer.status} ${code} and its record arrived, but ${obsConflict}`;
       } else if (dialCorrelations.size === 0) {
         // C4 (r7): the record arrived and validates, but the dial's correlation was never
         // bound to anything this run can see. The pending upstream never answers, so the 502
@@ -1209,15 +1259,25 @@ async function main() {
     const startMono = rec ? (rec.acceptMono ?? rec.mono) : null;
     const standInCut = rec && startMono != null && rec.closedMono != null ? rec.closedMono - startMono : null;
     const clientCut = a.sentMono != null && a.endedMono != null ? a.endedMono - a.sentMono : null;
-    // Tighten the lower bound against a paused stand-in close callback: stand-in.mjs is spawned
-    // locally by this process (same OS CLOCK_MONOTONIC) and the relay cuts both sockets together,
-    // so the cut cannot be later than min(rec.closedHr, a.endedHr). Thus
-    // lowerCut = min(standInCut, min(rec.closedHr, a.endedHr) - startHr), while
-    // upperCut = max(standInCut, clientCut). Both bounds must lie inside [floor, ceiling].
+    // Tighten the lower bound against paused close callbacks in EITHER or BOTH observer processes:
+    // stand-in.mjs is spawned locally by this process (same OS CLOCK_MONOTONIC), the relay cuts
+    // both sockets together, and both sides sample `lastOpenHr` right before a libuv `uv__io_poll`
+    // (`setImmediate`) that confirmed the socket had not yet received FIN/RST. Therefore the true
+    // cut timestamp cannot be earlier than `max(rec.lastOpenHr, a.lastOpenHr)` (even if both
+    // stand-in and checker are SIGSTOPped across an early cut) and cannot be later than
+    // `min(rec.closedHr, a.endedHr)`, while `upperCut = max(standInCut, clientCut)`.
     const startHr = rec ? (rec.acceptHr ?? rec.reqHr) : null;
+    const openSamples = [rec && rec.lastOpenHr, a.lastOpenHr].filter((v) => typeof v === "number");
+    const provenOpenCut =
+      startHr != null
+        ? (openSamples.length > 0 ? Math.max(0, Math.max(...openSamples) - startHr) : 0)
+        : null;
     let lowerCut = standInCut;
     if (lowerCut !== null && startHr != null && rec.closedHr != null && a.endedHr != null) {
       lowerCut = Math.min(lowerCut, Math.min(rec.closedHr, a.endedHr) - startHr);
+    }
+    if (lowerCut !== null && provenOpenCut !== null) {
+      lowerCut = Math.min(lowerCut, provenOpenCut);
     }
     const floor = T.answerMs - T.early;
     const ceiling = T.answerMs + T.late;
@@ -3249,6 +3309,7 @@ The dashboard ids the tool will ask for (each with a fixed behavior):
            heartbeat ${ID.heartbeat}, big 48 MiB ${ID.big}, long ${ID.long}, hop heartbeat ${ID.hopHeartbeat}
   upstream timing: redirect ${ID.redirect}, no-headers ${ID.noHeaders}, trickle ${ID.trickle}, idle-reset ${ID.idleReset}
   twenty held together: ${ID.r19[0]} .. ${ID.r19[19]}
+  pending-connect probe (--expect-pending-connect): one fresh v4 UUID per run (allow '*' on the test relay)
 The client's files the tool will ask for: /js/datapipelines.js, /css/datapipelines.css,
   /css/datapipelines-theme-dark.css, /vendor/fonts/inter/inter-regular.woff2
 The S5 pause-evidence fixture (only the instrumented exchange asks for it): /vendor/fonts/relay-check/pause-evidence.bin

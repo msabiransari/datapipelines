@@ -314,7 +314,7 @@ function serveApi(req, res, rec, route) {
       if (kind === "redirect") return answerRedirect(res, rec);
       return answerJson(res, rec, 200, mainConfig(id), { "dp-correlation-id": "standin-corr-main" });
     case "parameters":
-      if (kind === "trickle") return serveTrickle(res, rec);
+      if (kind === "trickle") return serveTrickle(req, res, rec);
       return answerJson(res, rec, 200, {
         schema_version: "1", dashboard: id, applied: true,
         echo: rec.bodyHead ? rec.bodyHead.toString("utf8").slice(0, 200) : "",
@@ -524,7 +524,31 @@ async function serveBig(res, rec) {
   rec.upstreamEnded = true;
 }
 
-function serveTrickle(res, rec) {
+function trackTrickleSocketOpen(req, res, rec) {
+  const sock = req.socket;
+  const isClosed = () =>
+    rec.closedHr !== undefined ||
+    res.destroyed ||
+    res.writableEnded ||
+    !sock ||
+    sock.destroyed ||
+    sock.readableEnded ||
+    Boolean(sock._parent && (sock._parent.destroyed || sock._parent.readableEnded));
+  let stopped = false;
+  res.once("close", () => { stopped = true; });
+  const step = () => {
+    if (stopped || isClosed()) return;
+    const candidateHr = hrMs();
+    setImmediate(() => {
+      if (stopped || isClosed()) return;
+      rec.lastOpenHr = candidateHr;
+      setTimeout(step, 1);
+    });
+  };
+  step();
+}
+
+function serveTrickle(req, res, rec) {
   // R10's non-stream answer: headers and a first byte at once, then a slow drip that outlives
   // the relay's total-answer deadline. The relay must cut the browser's read, not wait it out.
   rec.answerStatus = 200;
@@ -539,6 +563,7 @@ function serveTrickle(res, rec) {
   };
   res.writeHead(200, rec.answerHeaders);
   rec.headersMono = performance.now();
+  trackTrickleSocketOpen(req, res, rec);
   write("0123456789");
   let i = 1;
   const timer = setInterval(() => {
@@ -743,7 +768,7 @@ function cloneRec(r) {
     seq: r.seq, id: r.id, ts: r.ts, mono: r.mono, acceptMono: r.acceptMono, acceptHr: r.acceptHr,
     connMono: r.connMono, reqHr: r.reqHr,
     headersMono: r.headersMono, untrusted: r.untrusted === true,
-    lastWriteMono: r.lastWriteMono, closedMono: r.closedMono, closedHr: r.closedHr,
+    lastWriteMono: r.lastWriteMono, lastOpenHr: r.lastOpenHr, closedMono: r.closedMono, closedHr: r.closedHr,
     tsEnd: r.tsEnd, method: r.method, path: r.path,
     headers: r.headers, bodyLen: r.bodyLen, bodySha: r.bodySha,
     bodyHead: r.bodyHead ? r.bodyHead.toString("base64") : null,

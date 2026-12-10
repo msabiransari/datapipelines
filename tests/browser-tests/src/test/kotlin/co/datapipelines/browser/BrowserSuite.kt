@@ -117,19 +117,18 @@ abstract class BrowserSuite {
 
     private fun closeAllOpenContexts(): Throwable? {
         val primary = if (::context.isInitialized) context else null
-        var firstFailure = primary?.let(::closeContextBounded)
-        var closeTimedOut = firstFailure is TimeoutException
+        var (firstFailure, connectionBusy) = primary?.let(::closeContextBounded) ?: (null to false)
         var sawHalfClosedContext = false
-        if (!closeTimedOut) {
+        if (!connectionBusy) {
             val (closable, sawHalfClosed) = collectClosableRemainingContexts(primary)
             sawHalfClosedContext = sawHalfClosed
-            val (mergedFailure, timedOut) = closeExtraContexts(closable, firstFailure)
+            val (mergedFailure, busy) = closeExtraContexts(closable, firstFailure)
             firstFailure = mergedFailure
-            closeTimedOut = timedOut
+            connectionBusy = busy
         }
         val hadTrackedCloseFailure = consumeFailedContextCloseFlag()
         if (firstFailure != null || hadTrackedCloseFailure || sawHalfClosedContext) {
-            retirePoisonedBrowser(skipBrowserRpc = closeTimedOut)
+            retirePoisonedBrowser(skipBrowserRpc = connectionBusy)
         } else {
             clearTrackedContextCloses()
         }
@@ -142,10 +141,12 @@ abstract class BrowserSuite {
     ): Pair<Throwable?, Boolean> {
         var firstFailure = initialFailure
         for (extra in closable) {
-            val err = closeContextBounded(extra) ?: continue
-            val existing = firstFailure
-            if (existing == null) firstFailure = err else existing.addSuppressed(err)
-            if (err is TimeoutException) return firstFailure to true
+            val (err, busy) = closeContextBounded(extra)
+            if (err != null) {
+                val existing = firstFailure
+                if (existing == null) firstFailure = err else existing.addSuppressed(err)
+            }
+            if (busy) return firstFailure to true
         }
         return firstFailure to false
     }
@@ -1128,8 +1129,8 @@ abstract class BrowserSuite {
         private const val POISONED_BROWSER_CLOSE_JOIN_MS = 2_000L
 
         @JvmStatic
-        private fun closeContextBounded(target: BrowserContext): Throwable? {
-            if (!Proxy.isProxyClass(target.javaClass) && !closeAttemptedContexts.add(target)) return null
+        private fun closeContextBounded(target: BrowserContext): Pair<Throwable?, Boolean> {
+            if (!Proxy.isProxyClass(target.javaClass) && !closeAttemptedContexts.add(target)) return null to false
             val thrown = AtomicReference<Throwable?>(null)
             val closer =
                 Thread(
@@ -1143,18 +1144,23 @@ abstract class BrowserSuite {
                     "browser-suite-close-context",
                 ).apply { isDaemon = true }
             closer.start()
-            closer.join(CONTEXT_CLOSE_JOIN_MS)
-            if (closer.isAlive) {
-                return TimeoutException("Playwright BrowserContext.close() did not complete within ${CONTEXT_CLOSE_JOIN_MS}ms")
+            try {
+                closer.join(CONTEXT_CLOSE_JOIN_MS)
+            } catch (interrupted: InterruptedException) {
+                Thread.currentThread().interrupt()
+                return interrupted to closer.isAlive
             }
-            return thrown.get()
+            if (closer.isAlive) {
+                return TimeoutException("Playwright BrowserContext.close() did not complete within ${CONTEXT_CLOSE_JOIN_MS}ms") to true
+            }
+            return thrown.get() to false
         }
 
         /**
          * Detaches a browser whose context failed to close so the next test launches a clean instance,
          * running the potentially wedged close calls on a bounded daemon thread. When a context close
-         * timed out and is still polling the single-threaded Playwright Connection, skip the browser RPC
-         * and close Playwright's PipeTransport directly so the wedged thread unblocks cleanly.
+         * timed out or was interrupted while still polling the single-threaded Playwright Connection,
+         * skip the browser RPC and close Playwright's PipeTransport directly so the wedged thread unblocks cleanly.
          */
         @JvmStatic
         private fun retirePoisonedBrowser(skipBrowserRpc: Boolean = false) {
@@ -1179,7 +1185,14 @@ abstract class BrowserSuite {
                     "browser-suite-retire-poisoned",
                 ).apply { isDaemon = true }
             closer.start()
-            runCatching { closer.join(POISONED_BROWSER_CLOSE_JOIN_MS) }
+            val wasInterrupted = Thread.interrupted()
+            try {
+                closer.join(POISONED_BROWSER_CLOSE_JOIN_MS)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+            } finally {
+                if (wasInterrupted) Thread.currentThread().interrupt()
+            }
         }
 
         /**
