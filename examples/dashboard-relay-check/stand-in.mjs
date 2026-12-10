@@ -547,7 +547,9 @@ function serveTrickle(req, res, rec) {
   const totalMs = P.trickleMs * P.trickleCount + 50;
   const fineStartMs = PROFILE === "fast" ? 265 : 59850;
   const fineEndMs = PROFILE === "fast" ? 325 : 60050;
+  const ceilingEndMs = PROFILE === "fast" ? 450 : 61050;
   const fineStepMs = PROFILE === "fast" ? 0.5 : 2;
+  const ceilingStepMs = 10;
   const coarseStepMs = PROFILE === "fast" ? 10 : 250;
   let stopped = false;
   let timer = null;
@@ -598,7 +600,9 @@ function serveTrickle(req, res, rec) {
     } else {
       const waitMs = elapsed < fineStartMs
         ? Math.max(1, Math.min(coarseStepMs, Math.ceil(fineStartMs - elapsed)))
-        : coarseStepMs;
+        : elapsed <= ceilingEndMs
+          ? ceilingStepMs
+          : coarseStepMs;
       timer = setTimeout(() => {
         timer = null;
         const w = emitChunk();

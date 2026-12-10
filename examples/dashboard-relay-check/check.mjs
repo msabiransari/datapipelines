@@ -295,11 +295,14 @@ function apiRequest(route, id, opts) {
     const t0 = Date.now();
     const hrNow = () => Number(process.hrtime.bigint()) / 1e6;
     let sentMono = null;
+    let sentHr = null;
     let socketReady = false;
     let endDispatched = false;
     const stampSent = () => {
       const now = performance.now();
+      const nowHr = hrNow();
       if (sentMono === null || now < sentMono) sentMono = now;
+      if (sentHr === null || nowHr < sentHr) sentHr = nowHr;
     };
     const tryStampSent = () => {
       if (socketReady && endDispatched) stampSent();
@@ -323,7 +326,7 @@ function apiRequest(route, id, opts) {
           done = true;
           resolve({
             status: res.statusCode, headers: res.headers, chunks, marks, bytes, sha: hash.digest("hex"),
-            ended, errCode: errCode || null, t0, sentMono,
+            ended, errCode: errCode || null, t0, sentMono, sentHr,
             endedMono: performance.now(), endedHr: hrNow(),
             tHeaders, tFirst, tEnd: Date.now(),
             body: () => Buffer.concat(chunks),
@@ -359,7 +362,7 @@ function apiRequest(route, id, opts) {
       // A request that never got a response must fail the rule, not crash the check: resolve
       // the full answer shape with failure semantics (status 0, no headers, empty body).
       resolve({
-        networkError: e.code || e.message, t0, sentMono,
+        networkError: e.code || e.message, t0, sentMono, sentHr,
         endedMono: performance.now(), endedHr: hrNow(),
         ended: "error", status: 0, headers: {},
         chunks: [], marks: [], bytes: 0, sha: null, errCode: e.code || e.message, tEnd: Date.now(),
@@ -1260,18 +1263,53 @@ async function main() {
   async function runTrickle() {
     const a = await apiRequest("parameters", ID.trickle, { body: "{}", timeoutMs: T.answerMs + T.late + 10000 });
     await pollRecords();
-    const rec = (await recordsFor(ID.trickle)).at(-1);
+    let rec = (await recordsFor(ID.trickle)).at(-1);
+    if (rec && rec.closedMono === null) {
+      rec =
+        (await waitRecord(
+          ID.trickle,
+          (r, idx, arr) => idx === arr.length - 1 && r.closedMono !== null,
+          5000,
+        )) || (await recordsFor(ID.trickle)).at(-1);
+    }
     const startMono = rec ? (rec.acceptMono ?? rec.mono) : null;
     const standInCut = rec && startMono != null && rec.closedMono != null ? rec.closedMono - startMono : null;
     const clientCut = a.sentMono != null && a.endedMono != null ? a.endedMono - a.sentMono : null;
-    // Certify the lower bound causally via CSPRNG-authenticated 1 KiB drip lines that actually
-    // traversed `stand-in -> relay -> checker`: each line k carries a 64-bit random token whose
-    // list (`rec.trickleTokens`) and pre-write monotonic timestamp (`rec.trickleWriteHrs[k]`) stay
-    // on stand-in's control channel until after the exchange ends. Because no chunk written after
-    // the relay cuts can pass through the destroyed relay — even under single/dual observer pauses
-    // or delayed FIN delivery across upstream/downstream proxy hops — the last authenticated line
-    // received by the checker establishes an unforgeable causal lower bound on the relay's cut.
-    const startHr = rec ? (rec.acceptHr ?? rec.reqHr) : null;
+    // Certify the R10 window causally against the dial-inclusive timer contract (§4–§5):
+    // - `t_req` (when the relay starts R10 after reading `{}` and before dialing) lies in
+    //   `[reqFloorHr, startHr]`, where `reqFloorHr` comes from client connected-socket dispatch
+    //   (`a.sentHr`) and `startHr` is stand-in TCP acceptance.
+    // - `t_cut` lies in `[lastPassedWriteHr, min(rec.closedHr, a.endedHr)]`, where
+    //   `lastPassedWriteHr` comes strictly from complete CSPRNG-authenticated 1 KiB drip lines
+    //   that actually arrived at the checker (never unreceived post-cut write attempts).
+    // Consequently `provenOpenCut = lastPassedWriteHr - startHr` is an exact causal lower bound on
+    // `t_cut - t_req` (proving `FAIL` when `> ceiling` and certifying the floor when `>= floor`),
+    // while `dialCloseUpper = min(rec.closedHr, a.endedHr) - reqFloorHr` is a dial-inclusive causal
+    // upper bound (proving an early-cut `FAIL` only when `< floor`).
+    const inferredSentHr =
+      a.sentHr != null
+        ? a.sentHr
+        : a.endedHr != null && clientCut !== null
+          ? a.endedHr - clientCut
+          : null;
+    const prewarmedSocket =
+      Boolean(
+        inferredSentHr !== null &&
+        rec &&
+        rec.acceptHr != null &&
+        rec.reqHr != null &&
+        rec.acceptHr < inferredSentHr - 1,
+      );
+    const effectiveStartMono = prewarmedSocket && rec.mono != null ? rec.mono : startMono;
+    const effectiveStandInCut =
+      rec && effectiveStartMono != null && rec.closedMono != null
+        ? rec.closedMono - effectiveStartMono
+        : standInCut;
+    const startHr = rec ? (prewarmedSocket ? rec.reqHr : (rec.acceptHr ?? rec.reqHr)) : null;
+    const reqFloorHr =
+      inferredSentHr !== null && startHr != null
+        ? Math.min(inferredSentHr, startHr)
+        : inferredSentHr ?? startHr;
     const rawBody =
       typeof a.text === "function"
         ? a.text()
@@ -1321,54 +1359,73 @@ async function main() {
         ? Math.min(rec.closedHr, a.endedHr) - startHr
         : null;
     const closeUpper =
-      standInCut !== null && hrCloseCut !== null ? Math.min(standInCut, hrCloseCut) : standInCut;
+      effectiveStandInCut !== null && hrCloseCut !== null
+        ? Math.min(effectiveStandInCut, hrCloseCut)
+        : effectiveStandInCut;
+    const hrDialCloseUpper =
+      reqFloorHr != null && rec && rec.closedHr != null && a.endedHr != null
+        ? Math.min(rec.closedHr, a.endedHr) - reqFloorHr
+        : null;
+    const dialCloseUpper =
+      hrDialCloseUpper !== null
+        ? clientCut !== null
+          ? Math.min(hrDialCloseUpper, clientCut)
+          : hrDialCloseUpper
+        : clientCut !== null && closeUpper !== null
+          ? Math.max(clientCut, closeUpper)
+          : closeUpper ?? clientCut;
     const floor = T.answerMs - T.early;
     const ceiling = T.answerMs + T.late;
-    const upperCut = standInCut !== null && clientCut !== null ? Math.max(standInCut, clientCut) : null;
-    const lastAttemptedWriteCut =
-      hasWitnessTable && typeof rec.trickleWriteHrs[rec.trickleWriteHrs.length - 1] === "number"
-        ? Math.max(0, rec.trickleWriteHrs[rec.trickleWriteHrs.length - 1] - startHr)
+    const upperCut =
+      effectiveStandInCut !== null && clientCut !== null
+        ? Math.max(effectiveStandInCut, clientCut)
         : null;
-    const standInClosePaused =
-      standInCut !== null &&
-      lastAttemptedWriteCut !== null &&
-      standInCut - lastAttemptedWriteCut > 25;
-    const provenLate =
-      (clientCut !== null && clientCut > ceiling) ||
-      (lastAttemptedWriteCut !== null && lastAttemptedWriteCut > ceiling) ||
-      (standInCut !== null && standInCut > ceiling && !standInClosePaused);
-    let lowerCut = closeUpper;
-    if (lowerCut !== null && provenOpenCut !== null) {
-      lowerCut = Math.min(lowerCut, provenOpenCut);
-    } else if (!witnessIntact) {
-      lowerCut = 0;
-    }
+    const provenEarly = dialCloseUpper !== null && dialCloseUpper < floor;
+    const provenLate = provenOpenCut !== null && provenOpenCut > ceiling;
+    const witnessFailed = a.status !== 200 || !(a.bytes > 0) || !hasWitnessTable || !witnessIntact;
     let status;
     let cutAt;
     if (
       a.ended !== "error" ||
-      a.status !== 200 ||
-      !(a.bytes > 0) ||
-      !hasWitnessTable ||
-      !witnessIntact ||
+      witnessFailed ||
       closeUpper === null ||
+      dialCloseUpper === null ||
       upperCut === null ||
-      closeUpper < floor ||
+      provenEarly ||
       provenLate
     ) {
       status = "FAIL";
-      cutAt = provenLate ? upperCut : closeUpper;
+      cutAt = provenLate
+        ? Math.max(provenOpenCut, upperCut ?? provenOpenCut)
+        : provenEarly
+          ? dialCloseUpper
+          : upperCut ?? dialCloseUpper ?? closeUpper;
     } else if (provenOpenCut !== null && provenOpenCut >= floor && upperCut <= ceiling) {
       status = "PASS";
-      cutAt = lowerCut;
+      cutAt = Math.max(provenOpenCut, closeUpper);
     } else {
       status = "UNVERIFIED";
       cutAt = provenOpenCut !== null && provenOpenCut < floor ? provenOpenCut : upperCut;
     }
-    const ok = status === "PASS";
-    const detail = status === "UNVERIFIED"
-      ? `a drip that outlives the total-answer deadline: the read ended ${a.ended} with close bounds ${closeUpper}..${upperCut} ms inside ${T.answerMs} ± ${T.early}/${T.late}, but the last authenticated drip witness was written at ${provenOpenCut === null ? "none" : `${provenOpenCut} ms`} (< ${floor} ms floor), leaving the cutoff uncertified; ${a.bytes} bytes arrived`
-      : `a drip that outlives the total-answer deadline: the read ended ${a.ended} at ${cutAt === null ? "?" : cutAt} ms (expected ${T.answerMs} ± ${T.early}/${T.late}); ${a.bytes} bytes arrived`;
+    let detail;
+    if (status === "UNVERIFIED") {
+      const floorUncertified = provenOpenCut === null || provenOpenCut < floor;
+      const ceilingUncertified = upperCut > ceiling;
+      const shownWitness = provenOpenCut === null ? "none" : `${provenOpenCut} ms`;
+      if (floorUncertified && ceilingUncertified) {
+        detail = `a drip that outlives the total-answer deadline: the read ended ${a.ended} with last authenticated post-accept drip witness at ${shownWitness} (< ${floor} ms floor) and close upper bound ${upperCut} ms (> ${ceiling} ms ceiling) against ${T.answerMs} ± ${T.early}/${T.late}, leaving both bounds uncertified; ${a.bytes} bytes arrived`;
+      } else if (floorUncertified) {
+        detail = `a drip that outlives the total-answer deadline: the read ended ${a.ended} with dial-inclusive close upper bound ${dialCloseUpper} ms and close ceiling ${upperCut} ms (<= ${ceiling} ms ceiling), but the last authenticated post-accept drip witness was written at ${shownWitness} (< ${floor} ms floor), leaving the lower bound uncertified; ${a.bytes} bytes arrived`;
+      } else {
+        detail = `a drip that outlives the total-answer deadline: the read ended ${a.ended} with authenticated post-accept drip witness at ${provenOpenCut} ms (>= ${floor} ms floor, <= ${ceiling} ms ceiling), but the close upper bound reached ${upperCut} ms (> ${ceiling} ms ceiling) without a post-ceiling drip witness, leaving the upper bound uncertified; ${a.bytes} bytes arrived`;
+      }
+    } else if (a.ended === "error" && (a.status !== 200 || !(a.bytes > 0))) {
+      detail = `a drip that outlives the total-answer deadline: the read ended ${a.ended} with status ${a.status} and ${a.bytes} bytes before any authenticated drip witness arrived (expected 200 cut at ${T.answerMs} ± ${T.early}/${T.late})`;
+    } else if (a.ended === "error" && (!hasWitnessTable || !witnessIntact)) {
+      detail = `a drip that outlives the total-answer deadline: the read ended ${a.ended} with missing or corrupted authenticated drip witness; ${a.bytes} bytes arrived`;
+    } else {
+      detail = `a drip that outlives the total-answer deadline: the read ended ${a.ended} at ${cutAt === null ? "?" : cutAt} ms (expected ${T.answerMs} ± ${T.early}/${T.late}); ${a.bytes} bytes arrived`;
+    }
     sub("R10", "R10.non-stream-total", status, detail);
   }
   async function runStreamIdle() {
