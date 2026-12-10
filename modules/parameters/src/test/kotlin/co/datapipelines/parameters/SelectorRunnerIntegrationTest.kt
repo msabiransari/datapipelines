@@ -4,6 +4,7 @@ import co.datapipelines.datasources.DatasourceErrorCodes
 import co.datapipelines.datasources.DatasourceProperties
 import co.datapipelines.pipeline.PipelineErrorCodes
 import co.datapipelines.pipeline.TemplateRef
+import co.datapipelines.typesystem.Dialect
 import co.datapipelines.typesystem.LogicalType
 import io.kotest.assertions.withClue
 import io.kotest.matchers.collections.shouldContainExactly
@@ -213,6 +214,34 @@ class SelectorRunnerIntegrationTest {
     fun `maxRows bounds what is read`() {
         rows(runner.probe(workspace, CustomerDb.WAREHOUSE, "SELECT name AS value FROM sel.city ORDER BY name", emptyMap(), 2)).size shouldBe
             2
+    }
+
+    @Test
+    fun `a lookup resolves its requested datasource, binds search twice and caps the ordered result`() {
+        val datasource = CustomerDb.datasource(name = "people")
+        val requested = mutableListOf<String>()
+        val resolver =
+            DatasourceResolver { name ->
+                requested += name
+                datasource.takeIf { it.name == name }
+            }
+        val sql =
+            """
+            SELECT code AS value, name || ' (' || :search || ')' AS display_value
+            FROM sel.state WHERE country_code = :search ORDER BY name
+            """.trimIndent()
+        val query = checkNotNull(EndUserLookupSql.inspect(sql, Dialect.POSTGRES).query)
+
+        val result =
+            query
+                .task(runner, datasource.name, search = "CAN", maxRows = 1, resolver = resolver)
+                .run()
+                .shouldBeInstanceOf<SelectorRun.Rows>()
+
+        result.rows shouldContainExactly listOf(listOf("ON", "Ontario (CAN)"))
+        requested shouldContainExactly listOf(datasource.name)
+        customers.liveReads.get() shouldBe 0
+        customers.leases.get() shouldBe 1
     }
 
     @Test

@@ -26,6 +26,7 @@ internal class LifecycleHarness(
     authoringEnabled: Boolean = true,
     evidence: ReleaseEvidence = ReleaseEvidence { _, _ -> EvidenceVerdict.Pass },
     charts: ChartDocumentRules = ChartDocumentRules.DEFAULT,
+    lookupPreparation: DashboardLookupPreparation = DashboardLookupPreparation.UNAVAILABLE,
 ) {
     val jdbc = VisualizationTestDb.jdbc
     val fakes = ValidatorFakes.Fakes()
@@ -81,6 +82,7 @@ internal class LifecycleHarness(
             authoring = AuthoringGuard(authoringEnabled),
             transactions = transactions,
             restoreGuard = restoreGuard,
+            lookupPreparation = lookupPreparation,
         )
 
     /** The production-shaped release judge (O2) over this harness's ports — statuses and facts as seeded. */

@@ -1076,6 +1076,8 @@
         "PARAMETER_SET",
         "SOURCE_PIPELINE",
         "VISUALIZATION",
+        "END_USER_LOOKUP_TEMPLATE",
+        "END_USER_LOOKUP_DATASOURCE",
         "PIPELINE_PIN",
         "EXECUTOR_TARGET"
       ]

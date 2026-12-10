@@ -24,19 +24,19 @@ data class ScheduleTargetShape(
 )
 
 /**
- * The twelve production inverse arms (#877 §B, record §6 read backwards), grouped by TARGET family — the arm set each
+ * The production inverse arms (#877 §B, record §6 read backwards), grouped by TARGET family — the arm set each
  * target provider's `findIncoming` answers through. Every arm is its DEPENDENT family's repository query (the one
  * definition the domain callers page too); every repository here is built over the provider's [StatementCeiling]'s own
  * template in production, so each page is bounded.
  *
  * - template ← pipeline (`nodes[i].template`), template (`imports[i]`), parameter_set
- *   (`parameters[i].source.template`), visualization (`transform.template`);
+ *   (`parameters[i].source.template`), visualization (`transform.template`), dashboard (`end_user_lookup.template`);
  * - pipeline ← pipeline (`nodes[i].pipeline`), dashboard (`sources[i].pipeline`), api_endpoint (`pipeline_version`),
  *   schedule (`/pipeline`);
  * - parameter_set ← dashboard (`parameter_set`);
  * - visualization ← dashboard (`visualizations[i].visualization`);
  * - datasource ← pipeline (`nodes[i].source`, `nodes[i].output.datasource`), parameter_set
- *   (`parameters[i].source.datasource`).
+ *   (`parameters[i].source.datasource`), dashboard (`end_user_lookup.datasource`).
  */
 object IncomingArmCatalog {
     fun template(
@@ -44,6 +44,7 @@ object IncomingArmCatalog {
         templates: TemplateRepository,
         sets: ParameterSetRepository,
         visualizations: VisualizationRepository,
+        dashboards: DashboardRepository,
         ceiling: StatementCeiling,
     ): IncomingArms =
         IncomingArms(
@@ -53,6 +54,7 @@ object IncomingArmCatalog {
                 versioned(FamilyKey.TEMPLATE, templates::findImportPinOccurrences),
                 versioned(FamilyKey.PARAMETER_SET, sets::findTemplatePinOccurrences),
                 versioned(FamilyKey.VISUALIZATION, visualizations::findTemplatePinOccurrences),
+                versioned(FamilyKey.DASHBOARD, dashboards::findLookupTemplateOccurrences),
             ),
             ceiling,
         )
@@ -92,6 +94,7 @@ object IncomingArmCatalog {
     fun datasource(
         pipelines: PipelineRepository,
         sets: ParameterSetRepository,
+        dashboards: DashboardRepository,
         ceiling: StatementCeiling,
     ): IncomingArms =
         IncomingArms(
@@ -99,6 +102,7 @@ object IncomingArmCatalog {
             listOf(
                 versioned(FamilyKey.PIPELINE, pipelines::findDatasourceOccurrences),
                 versioned(FamilyKey.PARAMETER_SET, sets::findDatasourceOccurrences),
+                versioned(FamilyKey.DASHBOARD, dashboards::findLookupDatasourceOccurrences),
             ),
             ceiling,
             exactAdmitted = false,

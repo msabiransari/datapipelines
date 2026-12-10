@@ -102,13 +102,32 @@ class ArtifactLifecycle<B : Any>(
         via: WriteSurface,
     ): ArtifactVersion<B> {
         requireAuthoring()
-        val working = repository.findWorking(workspaceId, id) ?: throw notFound(id)
-        if (name != working.record.name) throw renamed(working.record.name, name)
+        workingForWrite(workspaceId, id, name)
         // An open draft is overwritten in place (§5.2); a failed write there — a stale hash — falls through to the
         // copy-on-write arm (§5.1), whose guard then decides: both answer null on a stale base.
         val inPlace = repository.findDraft(workspaceId, id)?.let { repository.writeDraft(workspaceId, id, body, expectedHash, actor, via) }
         val written = inPlace ?: repository.createDraft(workspaceId, id, body, expectedHash, actor, via) ?: throw staleBase(workspaceId, id)
         return checkNotNull(repository.findVersion(workspaceId, id, written.version))
+    }
+
+    /** Checks the write precondition before an external preparation and again under the writer guard. */
+    internal fun requireWriteBase(
+        workspaceId: UUID,
+        id: UUID,
+        name: String,
+        expectedHash: String,
+    ) {
+        if (workingForWrite(workspaceId, id, name).detail.bodyHash != expectedHash) throw staleBase(workspaceId, id)
+    }
+
+    private fun workingForWrite(
+        workspaceId: UUID,
+        id: UUID,
+        name: String,
+    ): ArtifactVersion<B> {
+        val working = repository.findWorking(workspaceId, id) ?: throw notFound(id)
+        if (name != working.record.name) throw renamed(working.record.name, name)
+        return working
     }
 
     /** The DRAFT at [expectedHash] flips to RELEASED — the family's release body, run inside ITS transaction. */

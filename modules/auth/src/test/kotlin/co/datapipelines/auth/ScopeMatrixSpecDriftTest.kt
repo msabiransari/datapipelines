@@ -124,7 +124,7 @@ class ScopeMatrixSpecDriftTest {
          * and its version lifecycle). 104 since #957 added `lake.maintain` (system only, no route). 106 since #1043 added
          * `execution.capture.manage` and `execution.capture.read` (session-only, workspace admin).
          */
-        const val PERMISSION_COUNT = 106
+        const val PERMISSION_COUNT = 107
 
         /** Documented rows with no code behind them yet — each one a decision the record made ahead of a surface. */
         val RESERVED_ROWS = listOf("Read the audit log — **reserved** (D12)")

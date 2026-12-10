@@ -88,8 +88,9 @@ On the runtime routes, two refusals belong to it:
   none, or the dashboard was opened on Datapipelines' own page, where no end user exists. Nothing runs with an empty
   value. The application's page shows: "This dashboard shows each person their own data. It shows data when it is
   opened in the application that embeds it."
-- `dashboard.end_user.refused`: 403 `caller_may_not_send` when a signed-in session sends the header (an `mcp`,
-  `endpoint` or `server` key never gets this far: its kind is refused first, 403 `endpoint.key_kind_refused`); 400
+- `dashboard.end_user.refused`: 403 `caller_may_not_send` when a session without `dashboard.view_as` sends the header.
+  A bound dashboard key or a session with that permission may send it on parameters and refresh. Other key kinds
+  are refused before the header is checked, with 403 `endpoint.key_kind_refused`. Invalid header values get 400
   `empty`, `too_long`, `bad_character` or `repeated` for a malformed value.
 
 The full rows are in `dashboards-errors`; how the relay builds the header is `dashboards-relay` (rule R7).
@@ -152,7 +153,42 @@ that depends on the person"; what changes for the dashboard:
   (`dashboard.validation.body_invalid`, `end_user_unsupported`). Put such a picker on a supported datasource; an
   ordinary picker on H2 is unaffected.
 
-## 9. Coming with later versions
+## 9. View as
 
-- "View as": a member reviewing such a dashboard as one end user: not in this version; review it through a relay.
-- Running a dashboard as an end user from an agent: not in this version.
+Add `end_user_lookup` when a dashboard's source or picker reads the end user.
+
+```json
+{
+  "end_user_lookup": {
+    "template": {"id":"sales/people/search.sql","version":2},
+    "datasource": "accounts"
+  }
+}
+```
+
+Pin a SQL template on a datasource visible to the dashboard's workspace. Return the agreed id and a label as text.
+For a PostgreSQL deployment where the relay sends the decimal account id, search by id or name with a bound term:
+
+```sql
+SELECT CAST(account_id AS TEXT) AS value, CAST(display_name AS TEXT) AS display_value
+FROM accounts
+WHERE strpos(CAST(account_id AS TEXT), :search) > 0
+   OR strpos(lower(display_name), lower(:search)) > 0
+ORDER BY display_name, account_id;
+```
+
+If the relay sends `42`, `value` is `"42"`. Returning `"00042"` or the name `"Anna"` would test a different
+identity. Use unique ids and stable ordering. Equal display labels are allowed. The save-time trial checks read-only
+execution and the two text columns even when the sample finds zero rows. Search checks each of the first 21 candidates
+and returns at most 20 choices.
+
+An author, workspace administrator or super admin can use View as on the dashboard's page. Choose a result to run
+that version as the selected end user. Stop clears the selection. The audit records authorized searches and refresh
+starts. The search event includes the logical count and resolved version. The start event includes the exact selected id.
+
+View as shows what the dashboard does for the chosen id. The embedding application's own tests must prove that its
+relay maps two distinct sign-ins to the correct ids and replaces any identity header sent by the embedded browser.
+
+## 10. Agent-run previews
+
+Use the signed-in dashboard page for View as. Agent-run dashboard previews require the forthcoming MCP actions.

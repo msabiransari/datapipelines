@@ -189,7 +189,7 @@ internal class SelectorDryRun(
         columns.getValue(IS_DEFAULT).takeIf { it.type != LogicalType.BOOLEAN }?.let {
             columnType(parameter, at, IS_DEFAULT, LogicalType.BOOLEAN, it, failures)
         }
-        if (!ORDER_BY.containsMatchIn(SqlClauseText.blanked(sql))) {
+        if (!SqlClauseText.containsOrderBy(sql)) {
             failures.add(
                 ParameterErrorCodes.SELECTOR_ORDER_BY_MISSING,
                 "$at.template",
@@ -337,9 +337,6 @@ internal class SelectorDryRun(
         const val MAX_DETAIL = 200
         val SELECT_COLUMNS = setOf(VALUE, DISPLAY_VALUE, IS_DEFAULT)
         val INPUT_COLUMNS = setOf(VALUE)
-
-        /** P7's check: a clause is PRESENT (not that the order is total), read over [SqlClauseText.blanked]. */
-        val ORDER_BY = Regex("\\border\\s+by\\b", RegexOption.IGNORE_CASE)
 
         fun describe(descriptor: TypeDescriptor): String =
             when {

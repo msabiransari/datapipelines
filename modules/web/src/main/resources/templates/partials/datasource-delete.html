@@ -36,20 +36,22 @@
       <!-- 2. In use -->
       <th:block th:if="${inUse}">
         <p class="u-secondary u-text-sm" id="ds-delete-in-use"
-           th:if="${#lists.isEmpty(usages) and #lists.isEmpty(setUsages)}">
+           th:if="${#lists.isEmpty(usages) and #lists.isEmpty(setUsages) and #lists.isEmpty(dashboardUsages)}">
           <strong th:text="${datasource.name}">pg-prod</strong> cannot be deleted: it is in use.
         </p>
         <p class="u-secondary u-text-sm" id="ds-delete-in-use"
-           th:unless="${#lists.isEmpty(usages) and #lists.isEmpty(setUsages)}">
+           th:unless="${#lists.isEmpty(usages) and #lists.isEmpty(setUsages) and #lists.isEmpty(dashboardUsages)}">
           <strong th:text="${datasource.name}">pg-prod</strong> cannot be deleted: it is referenced by
           <span th:text="${#lists.size(usedByPipelines)}">2</span> pipeline(s) across
           <span th:text="${#lists.size(usages)}">3</span> node(s) and
           <span th:text="${#lists.size(usedBySets)}">1</span> parameter set(s) across
-          <span th:text="${#lists.size(setUsages)}">1</span> selector(s), including historical versions.
-          Remove or repoint those nodes and selectors first.
+          <span th:text="${#lists.size(setUsages)}">1</span> selector(s)<th:block th:unless="${#lists.isEmpty(dashboardUsages)}"> and
+            <span th:text="${#lists.size(usedByDashboards)}">1</span> dashboard(s) across
+            <span th:text="${#lists.size(dashboardUsages)}">1</span> lookup(s)</th:block>, including historical versions.
+          Remove or repoint those references first.
         </p>
         <ul class="u-text-sm u-mb-md" id="ds-delete-usages"
-            th:unless="${#lists.isEmpty(usages) and #lists.isEmpty(setUsages)}">
+            th:unless="${#lists.isEmpty(usages) and #lists.isEmpty(setUsages) and #lists.isEmpty(dashboardUsages)}">
           <li th:each="u : ${usages}">
             <a th:href="@{/pipelines(q=${u.pipelineName})}" th:text="${u.pipelineName}">sales_daily</a>
             <span class="u-muted">›</span>
@@ -64,13 +66,20 @@
             <span class="u-muted u-text-meta"
                   th:text="'(v' + ${u.parameterSetVersion} + ' ' + ${#strings.toLowerCase(u.versionStatus)} + ')'">(v2 released)</span>
           </li>
+          <li th:each="u : ${dashboardUsages}" data-usage-kind="dashboard">
+            <span class="u-mono" th:text="${u.dashboardName}">Revenue board</span>
+            <span class="u-muted">›</span>
+            <span class="u-mono" th:text="${u.path}">end_user_lookup.datasource</span>
+            <span class="u-muted u-text-meta"
+                  th:text="'(v' + ${u.dashboardVersion} + ' ' + ${#strings.toLowerCase(u.versionStatus)} + ')'">(v2 released)</span>
+          </li>
         </ul>
       </th:block>
 
       <!-- 3. Unused — the only branch with a button -->
       <th:block th:unless="${inUse}">
         <p class="u-secondary u-text-sm" id="ds-delete-confirm-text">
-          No pipeline or parameter set references <strong th:text="${datasource.name}">pg-prod</strong> in any stored version.
+          No pipeline, parameter set or dashboard references <strong th:text="${datasource.name}">pg-prod</strong> in any stored version.
           Deleting it closes its connection pool on every instance — queries already running finish first.
         </p>
         <form th:attr="hx-post=@{/partials/datasources/{name}/delete(name=${datasource.name})}"

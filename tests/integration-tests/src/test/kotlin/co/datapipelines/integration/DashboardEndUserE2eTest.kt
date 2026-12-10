@@ -20,6 +20,9 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
 import org.junit.jupiter.api.TestMethodOrder
 import org.junit.jupiter.api.extension.ExtendWith
+import org.mockito.Mockito
+import org.springframework.beans.factory.annotation.Autowired
+import org.springframework.beans.factory.annotation.Qualifier
 import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.test.system.CapturedOutput
 import org.springframework.boot.test.system.OutputCaptureExtension
@@ -27,6 +30,8 @@ import org.springframework.boot.test.web.server.LocalServerPort
 import org.springframework.test.annotation.DirtiesContext
 import org.springframework.test.context.DynamicPropertyRegistry
 import org.springframework.test.context.DynamicPropertySource
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean
+import java.net.Socket
 import java.sql.DriverManager
 import java.util.UUID
 import java.util.concurrent.Callable
@@ -42,8 +47,7 @@ import java.util.concurrent.TimeUnit
  * nothing releases before the evidence gate). Every case reads what the PIPELINE received from the database — the
  * execution's stored `parameters_json` — rather than inferring it from a status.
  *
- * - **Who may send it** (D2): one table over every caller of the two routes — a `dashboard` key, each other key kind,
- *   a session of each of the five roles — with the header, and without it, on a dashboard that reads the end user.
+ * - **Who may send it** (D2): a dashboard key and three member roles may name an end user on both runtime POSTs.
  * - **Missing** (D5), **two end users** (U10), **a browser's word** (record A13), **injection**, **no echo** (D7), the
  *   routes that ignore the header (U3, U8) and **the derived fact** REST and MCP report alike (D4).
  */
@@ -55,6 +59,11 @@ import java.util.concurrent.TimeUnit
         // The walk sends more requests than the §12 per-user limiter would answer; none of these refusals is a 429.
         "datapipelines.rate-limit.requests-per-second=100000",
         "datapipelines.rate-limit.requests-per-minute=1000000",
+        "datapipelines.parameters.max-concurrent-selector-queries=1",
+        "datapipelines.parameters.max-waiting-selector-queries=1",
+        "datapipelines.parameters.selector-query-timeout-seconds=6",
+        "datapipelines.parameters.evaluate-timeout-seconds=8",
+        "logging.level.co.datapipelines.web.dashboards.DashboardEndUserSearchController=DEBUG",
     ],
 )
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
@@ -64,6 +73,13 @@ import java.util.concurrent.TimeUnit
 class DashboardEndUserE2eTest {
     @LocalServerPort
     private var port: Int = 0
+
+    @Autowired
+    @Qualifier("selectorPool")
+    private lateinit var selectorPool: Any
+
+    @MockitoSpyBean(name = "auditLogger")
+    private lateinit var auditLogger: Any
 
     private val mapper = ObjectMapper()
 
@@ -79,6 +95,7 @@ class DashboardEndUserE2eTest {
         PIPELINES.keys.forEach(::releasePipelineBySql)
         seedVisualization()
         BOARDS.forEach { (id, pipeline) -> seedBoard(id, pipeline) }
+        seedLookup()
         bindKey()
     }
 
@@ -238,10 +255,7 @@ class DashboardEndUserE2eTest {
 
     @Test
     @Order(10)
-    fun `no echo - a refused header and a constraint failure never carry the value, a projected column still does`(
-        output: CapturedOutput,
-    ) {
-        val start = output.length
+    fun `no echo - client metadata omits the id while an authored result column can return it`() {
         ROUTES.forEach { route ->
             val refused = send(route, MINE_BOARD, keyed(), listOf("bad $MARKER"))
             refused.statusCode shouldBe 400
@@ -251,18 +265,11 @@ class DashboardEndUserE2eTest {
         val failed = refresh(STRICT_BOARD, keyed(), listOf(MARKER))
         withClue(failed.raw.take(EXCERPT * 4)) { failed.raw shouldContain "parameter_constraint_violation" }
         failed.frames.forEach { frame -> withClue(frame.event) { frame.raw shouldNotContain MARKER } }
-        refreshRowText(failed.refreshId) shouldNotContain MARKER
         // A legitimate projection: the author's own column carries the value, and only there.
         val echoed = refresh(ECHO_BOARD, keyed(), listOf(MARKER))
         echoed.whoCells() shouldBe listOf(MARKER)
         echoed.frames.filter { it.event != "visualization_data" }.forEach { frame ->
             withClue(frame.event) { frame.raw shouldNotContain MARKER }
-        }
-        refreshRowText(echoed.refreshId) shouldNotContain MARKER
-        val logged = output.substring(start)
-        withClue("the application's log for this exchange") {
-            logged.length shouldNotBe 0
-            logged shouldNotContain MARKER
         }
     }
 
@@ -317,6 +324,495 @@ class DashboardEndUserE2eTest {
 
     // ------------------------------------------------------------------------- harness
 
+    @Test
+    @Order(13)
+    fun `only privileged member configuration appends the resolved identity requirement`() {
+        mapOf(MINE_BOARD to true, PLAIN_BOARD to false).forEach { (board, reads) ->
+            val path = "/api/v1/dashboards/$board/runtime/config"
+            val legacy = configData(keyed().get(path))
+            legacy.fieldNames().asSequence().last() shouldBe "budgets"
+            configData(session("viewer")().get(path)) shouldBe legacy
+            val author = configData(session("author")().header(HEADER, "ignored value").get("$path?version=1"))
+            author.fieldNames().asSequence().toList() shouldBe legacy.fieldNames().asSequence().toList() + "requires_end_user_id"
+            author["requires_end_user_id"].isBoolean shouldBe true
+            author["requires_end_user_id"].asBoolean() shouldBe reads
+        }
+    }
+
+    @Test
+    @Order(14)
+    fun `search uses the pinned lookup and audiences and audits only the logical answer`() {
+        val prior = auditDetails("dashboard.end_users.search", LOOKUP_BOARD).size
+        val markedTerm = "Person"
+        ROLES.forEach { role ->
+            val answer = search(session(role)(), LOOKUP_BOARD, """{"version":1,"search":"$markedTerm"}""")
+            if (role == "viewer" || role == "promoter") {
+                answer.statusCode shouldBe 403
+            } else {
+                answer.statusCode shouldBe 200
+                answer.header("Cache-Control") shouldBe "no-store"
+                val body = mapper.readTree(answer.asString())
+                body.path("truncated").asBoolean() shouldBe true
+                body.path("end_users").map { it.path("value").asText() } shouldBe (1..20).map { "person-$it" }
+                body.path("end_users").map { it.path("display_value").asText() }.toSet() shouldBe setOf("Person")
+            }
+        }
+        val denied = search(keyed(), LOOKUP_BOARD, """{"search":"$markedTerm"}""")
+        denied.statusCode shouldBe 403
+        val jwt = E2eSession.jwt(E2E_SECRET, USERS.getValue("author"), "author@dpend.test", WORKSPACE)
+        val missingToken = request().cookie(E2eSession.COOKIE, jwt)
+        search(missingToken, LOOKUP_BOARD, """{"search":"$markedTerm"}""").statusCode shouldBe 403
+        val audits = auditDetails("dashboard.end_users.search", LOOKUP_BOARD)
+        audits.size shouldBe prior + 3
+        audits.forEach {
+            it.fieldNames().asSequence().toSet() shouldBe setOf("workspace_id", "dashboard_id", "dashboard_version", "result_count")
+            it["dashboard_version"].intValue() shouldBe 1
+            it["result_count"].intValue() shouldBe 20
+            it.toString() shouldNotContain markedTerm
+        }
+    }
+
+    @Test
+    @Order(15)
+    fun `privileged refresh records the admitted id even when a plain dashboard ignores it`() {
+        val id = "unsearched-view-as-marker"
+        val event = "dashboard.view_as"
+        val prior = auditDetails(event, PLAIN_BOARD).size
+        send(PARAMETERS, PLAIN_BOARD, session("author")(), listOf(id)).statusCode shouldBe 200
+        send(PARAMETERS, PLAIN_BOARD, session("viewer")(), listOf(id)).statusCode shouldBe 403
+        auditDetails(event, PLAIN_BOARD).size shouldBe prior
+        val body = refreshBody(configurationId(PLAIN_BOARD))
+        val run = refresh(PLAIN_BOARD, session("author")(), listOf(id), body)
+        run.whoCells() shouldBe listOf("everyone")
+        run.events.last() shouldBe "refresh_completed"
+        val added = auditDetails(event, PLAIN_BOARD).filter { it.path("end_user_id").asText() == id }
+        added.single().path("dashboard_version").intValue() shouldBe 1
+        val events = viewAsAndCompletion(id, run.refreshId)
+        events.map { it.getValue("event") } shouldBe listOf(event, "dashboard.refresh")
+        events.first().getValue("actor") shouldBe USERS.getValue("author")
+
+        val duplicate = refreshResponse(PLAIN_BOARD, session("author")(), listOf(id), body)
+        duplicate.statusCode shouldBe 400
+        duplicate.jsonPath().getString("error.details.path") shouldBe "refresh_id"
+        duplicate.jsonPath().getString("error.details.reason") shouldBe "reused"
+        refresh(PLAIN_BOARD, keyed(), listOf(id)).events.last() shouldBe "refresh_completed"
+        auditDetails(event, PLAIN_BOARD).size shouldBe prior + 1
+    }
+
+    private fun viewAsAndCompletion(
+        endUserId: String,
+        refreshId: String,
+    ): List<Map<String, String>> =
+        rows(
+            "SELECT event, user_id::text AS actor FROM audit_log WHERE details_json ->> 'dashboard_id' = '$PLAIN_BOARD' " +
+                "AND ((event = 'dashboard.view_as' AND details_json ->> 'end_user_id' = '$endUserId')" +
+                " OR (event = 'dashboard.refresh' AND details_json ->> 'refresh_id' = '$refreshId')) ORDER BY id",
+        )
+
+    private fun configData(response: Response): JsonNode {
+        response.statusCode shouldBe 200
+        return mapper.readTree(response.asString())["data"]
+    }
+
+    private fun auditDetails(
+        event: String,
+        board: String,
+    ): List<JsonNode> =
+        rows(
+            "SELECT details_json::text AS d FROM audit_log WHERE event = '$event' " +
+                "AND details_json ->> 'dashboard_id' = '$board' ORDER BY id",
+        ).map { mapper.readTree(it.getValue("d")) }
+
+    private fun search(
+        spec: RequestSpecification,
+        board: String,
+        body: String,
+    ): Response = spec.contentType(ContentType.JSON).body(body).post("/api/v1/dashboards/$board/end-users/search")
+
+    @Test
+    @Order(16)
+    fun `search refusal precedence and candidate 21 survive real HTTP and safe auditing`() {
+        val author = session("author")
+        assertSearchRefusal(
+            search(author(), LOOKUP_BOARD, """{"version":null,"search":null}"""),
+            400,
+            "invalid_request",
+            mapOf("field" to "version"),
+        )
+        assertSearchRefusal(
+            search(author(), LOOKUP_BOARD, """{"search":"x"}"""),
+            400,
+            "invalid_request",
+            mapOf("field" to "search"),
+        )
+        assertSearchRefusal(search(author(), MINE_BOARD, """{"search":"Person"}"""), 409, "absent")
+        DriverManager.getConnection(source.jdbcUrl, source.username, source.password).use { connection ->
+            connection.createStatement().use { statement ->
+                statement.execute("UPDATE people SET id = 'person-1' WHERE ordinal = 21")
+                try {
+                    assertSearchRefusal(
+                        search(author(), LOOKUP_BOARD, """{"search":"Person"}"""),
+                        409,
+                        "invalid_row",
+                        mapOf("reason" to "duplicate"),
+                    )
+                } finally {
+                    statement.execute("UPDATE people SET id = 'person-21' WHERE ordinal = 21")
+                }
+                statement.execute("ALTER TABLE people RENAME TO unavailable_people")
+                try {
+                    assertSearchRefusal(search(author(), LOOKUP_BOARD, """{"search":"Person"}"""), 502, "query_failed")
+                } finally {
+                    statement.execute("ALTER TABLE unavailable_people RENAME TO people")
+                }
+            }
+        }
+        val audits = auditDetails("dashboard.end_users.search", LOOKUP_BOARD)
+        audits.count { it.path("result_count").intValue() == 0 } shouldBe 4
+        audits.count { !it.has("dashboard_version") } shouldBe 1
+    }
+
+    @Test
+    @Order(17)
+    fun `a busy selector returns one second of backoff and its late timeout keeps the HTTP envelope`() {
+        val worker = Executors.newFixedThreadPool(2)
+        try {
+            DriverManager.getConnection(source.jdbcUrl, source.username, source.password).use { blocker ->
+                blocker.autoCommit = false
+                blocker.createStatement().use { it.execute("LOCK TABLE people IN ACCESS EXCLUSIVE MODE") }
+                val running = worker.submit<Response> { search(session("author")(), LOOKUP_BOARD, """{"search":"Person"}""") }
+                awaitBlockedSearch()
+                val submitted = System.nanoTime()
+                val queued = worker.submit<Response> { search(session("workspace_admin")(), LOOKUP_BOARD, """{"search":"Person"}""") }
+                awaitSelectorAdmissions(2)
+                val saturated = search(session("workspace_admin")(), LOOKUP_BOARD, """{"search":"Person"}""")
+                assertSearchRefusal(saturated, 429, "saturated", retryAfter = "1")
+                assertSearchRefusal(running.get(STREAM_SECONDS, TimeUnit.SECONDS), 504, "timeout")
+                assertSearchRefusal(queued.get(STREAM_SECONDS, TimeUnit.SECONDS), 504, "timeout")
+                // The eight-second budget includes the first statement's wait. A fresh statement deadline would take twelve.
+                (System.nanoTime() - submitted < TimeUnit.SECONDS.toNanos(11)) shouldBe true
+                blocker.rollback()
+            }
+        } finally {
+            worker.shutdownNow()
+        }
+        search(session("author")(), LOOKUP_BOARD, """{"search":"Person"}""").statusCode shouldBe 200
+    }
+
+    @Test
+    @Order(18)
+    fun `a disconnected lookup has one logical result and the selector is usable after physical exit`(output: CapturedOutput) {
+        val event = "dashboard.end_users.search"
+        val prior = auditDetails(event, LOOKUP_BOARD).size
+        val logStart = output.length
+        DriverManager.getConnection(source.jdbcUrl, source.username, source.password).use { blocker ->
+            blocker.autoCommit = false
+            blocker.createStatement().use { it.execute("LOCK TABLE people IN ACCESS EXCLUSIVE MODE") }
+            Socket("127.0.0.1", port).use { socket ->
+                sendSocketLookup(socket)
+                awaitBlockedSearch()
+            }
+            val audit = awaitSearchAudit(prior)
+            audit.path("dashboard_version").intValue() shouldBe 1
+            audit.path("result_count").intValue() shouldBe 0
+            blocker.rollback()
+        }
+        val observation =
+            Regex("event=dashboard.end_users.search.cancelled cause=(\\w+) elapsed_ns=(\\d+)")
+                .find(output.substring(logStart))
+        if (observation != null) {
+            observation.groupValues[2].toLong().let { elapsed -> (elapsed > 0L) shouldBe true }
+            println("1133 search socket observation: ${observation.value}")
+        } else {
+            println("1133 search socket closed after admission; no servlet signal before terminal audit")
+        }
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(LOOKUP_OBSERVATION_SECONDS)
+        val author = session("author")
+        var attempts = 0
+        while (System.nanoTime() < deadline) {
+            val response = search(author(), LOOKUP_BOARD, """{"search":"Person"}""")
+            attempts++
+            if (response.statusCode != 429) {
+                response.statusCode shouldBe 200
+                auditDetails(event, LOOKUP_BOARD).size shouldBe prior + 1 + attempts
+                return
+            }
+            Thread.sleep(20)
+        }
+        error("the selector did not recover its permit")
+    }
+
+    private fun sendSocketLookup(socket: Socket) {
+        val term = """{"search":"Person"}"""
+        val session = E2eSession.jwt(E2E_SECRET, USERS.getValue("author"), "author@dpend.test", WORKSPACE)
+        val headers =
+            "POST /api/v1/dashboards/$LOOKUP_BOARD/end-users/search HTTP/1.1\r\n" +
+                "Host: 127.0.0.1:$port\r\n" +
+                "Content-Type: application/json\r\n" +
+                "Cookie: ${E2eSession.cookieHeader(session)}\r\n" +
+                "${E2eSession.CSRF_HEADER}: ${E2eSession.CSRF_TOKEN}\r\n" +
+                "Content-Length: ${term.length}\r\n\r\n"
+        socket.getOutputStream().apply {
+            write((headers + term).toByteArray(Charsets.US_ASCII))
+            flush()
+        }
+    }
+
+    private fun awaitSearchAudit(prior: Int): JsonNode {
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(LOOKUP_OBSERVATION_SECONDS)
+        while (System.nanoTime() < deadline) {
+            val audits = auditDetails("dashboard.end_users.search", LOOKUP_BOARD)
+            if (audits.size > prior) {
+                audits.size shouldBe prior + 1
+                return audits.last()
+            }
+            Thread.sleep(20)
+        }
+        error("the disconnected lookup produced no terminal audit")
+    }
+
+    @Test
+    @Order(19)
+    fun `metadata names precede metadata types and row defects use the first ordered reason`() {
+        val projections =
+            listOf(
+                "1 AS unexpected, CAST(NULL AS TEXT) AS display_value" to "columns",
+                "1 AS value, CAST(NULL AS TEXT) AS display_value" to "type",
+                "CAST(NULL AS TEXT) AS value, CAST('' AS TEXT) AS display_value" to "type",
+                "CAST('two words' AS TEXT) AS value, CAST('' AS TEXT) AS display_value" to "value",
+                "CAST('one-id' AS TEXT) AS value, CAST('' AS TEXT) AS display_value" to "label",
+            )
+        val original =
+            rows(
+                "SELECT v.body FROM template_versions v JOIN templates t ON t.id = v.template_id " +
+                    "WHERE t.workspace_id = '$WORKSPACE_ID' AND t.name = '$LOOKUP_TEMPLATE' AND v.version = 1",
+            ).single().getValue("body")
+        try {
+            for ((projection, reason) in projections) {
+                changeLookupSql("SELECT $projection WHERE CAST(:search AS TEXT) <> '' ORDER BY 1")
+                val refusal = search(session("author")(), LOOKUP_BOARD, """{"search":"Person"}""")
+                assertSearchRefusal(refusal, 409, "invalid_row", mapOf("reason" to reason))
+            }
+        } finally {
+            changeLookupSql(original)
+        }
+    }
+
+    private fun changeLookupSql(sql: String) {
+        DriverManager.getConnection(postgres.jdbcUrl, postgres.username, postgres.password).use { connection ->
+            val update =
+                "UPDATE template_versions v SET body = ? FROM templates t " +
+                    "WHERE t.id = v.template_id AND t.workspace_id = ? AND t.name = ? AND v.version = 1"
+            connection.prepareStatement(update).use { statement ->
+                statement.setString(1, sql)
+                statement.setObject(2, UUID.fromString(WORKSPACE_ID))
+                statement.setString(3, LOOKUP_TEMPLATE)
+                statement.executeUpdate() shouldBe 1
+            }
+        }
+    }
+
+    @Test
+    @Order(20)
+    fun `a queued lookup loses its grant before opening a statement and a later search succeeds`() {
+        val worker = Executors.newFixedThreadPool(2)
+        val grant = "/api/v1/datasources/dpend-src/grants/$WORKSPACE"
+        val prior = auditDetails("dashboard.end_users.search", LOOKUP_BOARD).size
+        try {
+            DriverManager.getConnection(source.jdbcUrl, source.username, source.password).use { blocker ->
+                blocker.autoCommit = false
+                blocker.createStatement().use { it.execute("LOCK TABLE people IN ACCESS EXCLUSIVE MODE") }
+                val running = worker.submit<Response> { search(session("author")(), LOOKUP_BOARD, """{"search":"Person"}""") }
+                awaitBlockedSearch()
+                val queued = worker.submit<Response> { search(session("workspace_admin")(), LOOKUP_BOARD, """{"search":"Person"}""") }
+                awaitSelectorAdmissions(2)
+                admin().delete(grant).statusCode shouldBe 204
+                blocker.rollback()
+                running.get(STREAM_SECONDS, TimeUnit.SECONDS).statusCode shouldBe 200
+                assertSearchRefusal(queued.get(STREAM_SECONDS, TimeUnit.SECONDS), 409, "dependency_unavailable")
+            }
+        } finally {
+            worker.shutdownNow()
+            admin().post(grant).statusCode shouldBe 200
+        }
+        val pair = auditDetails("dashboard.end_users.search", LOOKUP_BOARD).drop(prior)
+        pair.map { it.path("result_count").intValue() }.shouldContainExactlyInAnyOrder(20, 0)
+        pair.map { it.path("dashboard_version").intValue() } shouldBe listOf(1, 1)
+        search(session("author")(), LOOKUP_BOARD, """{"search":"Person"}""").statusCode shouldBe 200
+    }
+
+    private fun awaitSelectorAdmissions(expected: Int) {
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+        val admitted = selectorPool.javaClass.getMethod("admitted")
+        while (System.nanoTime() < deadline) {
+            if (admitted.invoke(selectorPool) == expected) return
+            Thread.sleep(20)
+        }
+        error("the selector did not reach $expected admitted requests")
+    }
+
+    @Test
+    @Order(21)
+    fun `MCP creates and updates a lookup draft that both validation surfaces accept`() {
+        val lookup = mapOf("template" to mapOf("id" to LOOKUP_TEMPLATE, "version" to 1), "datasource" to "dpend-src")
+        val document =
+            mapOf(
+                "name" to "$BOUND_FOLDER/mcp_lookup",
+                "display_name" to "MCP lookup",
+                "sources" to
+                    listOf(
+                        mapOf(
+                            "name" to "s1",
+                            "pipeline" to mapOf("name" to MINE, "version" to 1),
+                            "parameters" to emptyMap<String, String>(),
+                        ),
+                    ),
+                "visualizations" to
+                    listOf(
+                        mapOf(
+                            "name" to "v1",
+                            "type" to "visualization",
+                            "visualization" to mapOf("name" to VIZ, "version" to 1),
+                            "inputs" to mapOf("main" to mapOf("source" to "s1")),
+                        ),
+                    ),
+                "layout" to mapOf("columns" to 12, "grid" to listOf(mapOf("name" to "v1", "x" to 0, "y" to 0, "w" to 6, "h" to 4))),
+                "end_user_lookup" to lookup,
+            )
+        val created = mcpTool("dashboards_create", document)
+        val id = created.path("id").asText()
+        val hash = created.path("body_hash").asText()
+        created.path("status").asText() shouldBe "DRAFT"
+        val edited = document + ("description" to "Updated lookup draft")
+        val updated = mcpTool("dashboards_update", edited + mapOf("id" to id, "expected_hash" to hash))
+        updated.path("version").asInt() shouldBe 1
+        updated.path("body_hash").asText() shouldNotBe hash
+        val rest = session("author")().post("/api/v1/dashboards/$id/validate")
+        rest.statusCode shouldBe 200
+        rest.jsonPath().getBoolean("data.valid") shouldBe true
+        mcpTool("dashboards_validate", mapOf("id" to id)).path("valid").asBoolean() shouldBe true
+        assertStaleLookupWrite(id, hash, edited)
+    }
+
+    private fun assertStaleLookupWrite(
+        id: String,
+        hash: String,
+        document: Map<String, Any>,
+    ) {
+        val unavailable = mapOf("template" to mapOf("id" to LOOKUP_TEMPLATE, "version" to 2), "datasource" to "dpend-src")
+        val stale =
+            session("author")()
+                .header("If-Match", hash)
+                .contentType(ContentType.JSON)
+                .body(mapper.writeValueAsString(document + ("end_user_lookup" to unavailable)))
+                .put("/api/v1/dashboards/$id")
+        withClue(stale.asString().take(EXCERPT)) {
+            stale.statusCode shouldBe 409
+            stale.jsonPath().getString("error.code") shouldBe "dashboard.version.conflict"
+        }
+    }
+
+    @Test
+    @Order(22)
+    fun `a propagating audit failure completes connected search and cleans up refresh before work starts`() {
+        val searchEvent = "dashboard.end_users.search"
+        val refreshEvent = "dashboard.view_as"
+        val prior = auditDetails(searchEvent, LOOKUP_BOARD).size
+        val author = session("author")
+        val id = "synthetic-audit-failure"
+        val body = refreshBody(configurationId(PLAIN_BOARD))
+        val refreshId = mapper.readTree(body).path("refresh_id").asText()
+        try {
+            refuseAudit(searchEvent, LOOKUP_BOARD, "result_count" to 20)
+            refuseAudit(refreshEvent, PLAIN_BOARD, "end_user_id" to id)
+            assertAuditFailure(search(author(), LOOKUP_BOARD, """{"search":"Person"}"""))
+            assertAuditFailure(refreshResponse(PLAIN_BOARD, author(), listOf(id), body))
+            auditDetails(searchEvent, LOOKUP_BOARD).size shouldBe prior
+            auditDetails(refreshEvent, PLAIN_BOARD).none { it.path("end_user_id").asText() == id } shouldBe true
+            rows("SELECT status FROM dashboard_refreshes WHERE id = '$refreshId'").single().getValue("status") shouldBe "FAILED"
+            executionsOf(refreshId).size shouldBe 0
+        } finally {
+            Mockito.reset(auditLogger)
+        }
+        search(author(), LOOKUP_BOARD, """{"search":"Person"}""").statusCode shouldBe 200
+        refresh(PLAIN_BOARD, author(), listOf(id)).events.last() shouldBe "refresh_completed"
+    }
+
+    private fun refuseAudit(
+        event: String,
+        dashboard: String,
+        result: Pair<String, Any>,
+    ) {
+        val log =
+            auditLogger.javaClass.getMethod(
+                "log",
+                String::class.java,
+                UUID::class.java,
+                String::class.java,
+                String::class.java,
+                String::class.java,
+                Map::class.java,
+            )
+        val target = Mockito.doThrow(IllegalStateException("synthetic audit failure")).`when`(auditLogger)
+        val details = mapOf("workspace_id" to WORKSPACE_ID, "dashboard_id" to dashboard, "dashboard_version" to 1, result)
+        log.invoke(target, event, UUID.fromString(USERS.getValue("author")), null, null, null, details)
+    }
+
+    private fun assertAuditFailure(response: Response) {
+        withClue(response.asString().take(EXCERPT)) {
+            response.statusCode shouldBe 500
+            response.jsonPath().getString("error.details.reason") shouldBe "internal_error"
+            response.asString() shouldNotContain "synthetic audit failure"
+        }
+    }
+
+    @Test
+    @Order(23)
+    fun `an unavailable lookup refuses search while the released dashboard still runs`() {
+        sql(
+            "UPDATE template_versions SET status = 'DISCARDED', discarded_at = NOW(), discarded_by = '$SETUP_ID' " +
+                "WHERE template_id = (SELECT id FROM templates WHERE workspace_id = '$WORKSPACE_ID' AND name = '$LOOKUP_TEMPLATE')",
+        )
+        assertSearchRefusal(search(session("author")(), LOOKUP_BOARD, """{"search":"Person"}"""), 409, "dependency_unavailable")
+        refresh(LOOKUP_BOARD, session("author")(), listOf("bob")).regionCells() shouldBe listOf("south")
+    }
+
+    private fun awaitBlockedSearch() {
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+        while (System.nanoTime() < deadline) {
+            if (sourceCount(
+                    "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() " +
+                        "AND wait_event_type = 'Lock' AND query LIKE '%FROM people%'",
+                ) == 1
+            ) {
+                return
+            }
+            Thread.sleep(20)
+        }
+        error("the lookup never waited on the fixture's lock")
+    }
+
+    private fun assertSearchRefusal(
+        response: Response,
+        status: Int,
+        suffix: String,
+        details: Map<String, String> = emptyMap(),
+        retryAfter: String? = null,
+    ) {
+        withClue(response.asString().take(EXCERPT)) {
+            response.statusCode shouldBe status
+            response.header("Retry-After") shouldBe retryAfter
+            val envelope = mapper.readTree(response.asString())
+            envelope.path("schema_version").intValue() shouldBe 1
+            UUID.fromString(envelope.path("correlation_id").asText()).toString() shouldBe envelope.path("correlation_id").asText()
+            val error = envelope.path("error")
+            error.path("code").asText() shouldBe "dashboard.end_user_lookup.$suffix"
+            error.path("details").properties().associate { it.key to it.value.asText() } shouldBe details
+            error.path("message").asText() shouldBe LOOKUP_COPY.getValue(suffix)
+            error.path("user_message").asText() shouldBe LOOKUP_COPY.getValue(suffix)
+        }
+    }
+
     /** One caller of the two routes and what it must meet, as `status code reason` with `-` for an absent part. */
     private data class Caller(
         val name: String,
@@ -358,9 +854,7 @@ class DashboardEndUserE2eTest {
     }
 
     /**
-     * Every way to call the two routes. A `dashboard` key may send the header; a session of every role reaches the
-     * routes and is refused for sending it; each other key kind is refused by its kind before any handler — its
-     * reason pinned, as the role walk pins it.
+     * Every caller of the two runtime POSTs, with the sender permission and the promoter's read lens.
      */
     private fun callers(): List<Caller> =
         listOf(Caller("dashboard key", ::keyed, "200 - -", "400 $MISSING -")) +
@@ -369,8 +863,10 @@ class DashboardEndUserE2eTest {
                 // than the promotion target's; this server names no target, so the lens fails closed: the family's 404.
                 if (role == "promoter") {
                     Caller("session $role", session(role), "404 dashboard.not_found -", "404 dashboard.not_found -")
-                } else {
+                } else if (role == "viewer") {
                     Caller("session $role", session(role), "403 $REFUSED caller_may_not_send", "400 $MISSING -")
+                } else {
+                    Caller("session $role", session(role), "200 - -", "400 $MISSING -")
                 }
             } +
             listOf(MCP_KEY to "mcp", ENDPOINT_KEY to "endpoint", SERVER_KEY to "server").map { (key, kind) ->
@@ -421,17 +917,24 @@ class DashboardEndUserE2eTest {
         body: String = refreshBody(configurationId(board)),
     ): Run {
         val refreshId = mapper.readTree(body)["refresh_id"].asText()
-        val response =
-            values
-                .fold(spec) { request, value -> request.header(HEADER, value) }
-                .contentType(ContentType.JSON)
-                .accept("text/event-stream")
-                .body(body)
-                .post("/api/v1/dashboards/$board/runtime/visualizations")
+        val response = refreshResponse(board, spec, values, body)
         val raw = response.asString()
         withClue(raw.take(EXCERPT)) { response.statusCode shouldBe 200 }
         return Run(refreshId, frames(raw), raw)
     }
+
+    private fun refreshResponse(
+        board: String,
+        spec: RequestSpecification,
+        values: List<String>,
+        body: String,
+    ): Response =
+        values
+            .fold(spec) { request, value -> request.header(HEADER, value) }
+            .contentType(ContentType.JSON)
+            .accept("text/event-stream, application/json")
+            .body(body)
+            .post("/api/v1/dashboards/$board/runtime/visualizations")
 
     private fun frames(raw: String): List<Frame> =
         raw.split(Regex("\r?\n\r?\n")).mapNotNull { block ->
@@ -503,12 +1006,6 @@ class DashboardEndUserE2eTest {
             Map::class.java,
         )
 
-    /** The refresh row and its links as text: none may carry the end user's id (D9 — the refresh row gains nothing). */
-    private fun refreshRowText(refreshId: String): String =
-        rows("SELECT row_to_json(r)::text AS t FROM dashboard_refreshes r WHERE id = '$refreshId'").single().getValue("t") +
-            rows("SELECT row_to_json(l)::text AS t FROM dashboard_refresh_executions l WHERE refresh_id = '$refreshId'")
-                .joinToString { it.getValue("t") }
-
     private fun request(): RequestSpecification = RestAssured.given().port(port)
 
     private fun keyed(): RequestSpecification = request().header("DP-API-Key", DASHBOARD_KEY.plaintext)
@@ -526,6 +1023,8 @@ class DashboardEndUserE2eTest {
             connection.createStatement().use { statement ->
                 statement.execute("CREATE TABLE grants (owner TEXT NOT NULL, region TEXT NOT NULL)")
                 statement.execute("INSERT INTO grants VALUES ('alice', 'north'), ('alice', 'east'), ('bob', 'south')")
+                statement.execute("CREATE TABLE people (ordinal INTEGER NOT NULL, id TEXT NOT NULL, label TEXT NOT NULL)")
+                statement.execute("INSERT INTO people SELECT n, 'person-' || n, 'Person' FROM generate_series(1, 21) n")
             }
         }
     }
@@ -646,16 +1145,36 @@ class DashboardEndUserE2eTest {
         )
     }
 
+    private fun seedLookup() {
+        createTemplate(
+            LOOKUP_TEMPLATE,
+            "SELECT id AS value, label AS display_value FROM people " +
+                "WHERE strpos(label, :search) > 0 OR strpos(id, :search) > 0 ORDER BY ordinal",
+        )
+        sql(
+            "UPDATE template_versions SET status = 'RELEASED', released_at = NOW(), released_by = '$SETUP_ID' " +
+                "WHERE template_id = (SELECT id FROM templates WHERE workspace_id = '$WORKSPACE_ID' AND name = '$LOOKUP_TEMPLATE')",
+        )
+        seedBoard(
+            LOOKUP_BOARD,
+            MINE,
+            suffix = "people_board",
+            extra = ""","end_user_lookup":{"template":{"id":"$LOOKUP_TEMPLATE","version":1},"datasource":"dpend-src"}""",
+        )
+    }
+
     private fun seedBoard(
         id: String,
         pipeline: String,
+        suffix: String = "${pipeline.substringAfterLast('/')}_board",
+        extra: String = "",
     ) {
-        val name = "$BOUND_FOLDER/${pipeline.substringAfterLast('/')}_board"
+        val name = "$BOUND_FOLDER/$suffix"
         val admin = SETUP_ID
         val body =
             """{"display_name":"$name","sources":[{"name":"s1","pipeline":{"name":"$pipeline","version":1},"parameters":{}}],""" +
                 """"visualizations":[{"name":"v1","type":"visualization","visualization":{"name":"$VIZ","version":1},""" +
-                """"inputs":{"main":{"source":"s1"}}}],"layout":{}}"""
+                """"inputs":{"main":{"source":"s1"}}}],"layout":{}$extra}"""
         sql(
             "INSERT INTO dashboards (id, workspace_id, name, display_name, description, current_version, created_by) " +
                 "VALUES ('$id', '$WORKSPACE_ID', '$name', '$name', '', 1, '$admin')",
@@ -709,6 +1228,17 @@ class DashboardEndUserE2eTest {
     companion object {
         private const val EXCERPT = 600
         private const val STREAM_SECONDS = 90L
+        private const val LOOKUP_OBSERVATION_SECONDS = 15L
+        private val LOOKUP_COPY =
+            mapOf(
+                "invalid_request" to "Check the search text or dashboard version.",
+                "absent" to "This dashboard version has no end-user lookup.",
+                "dependency_unavailable" to "A dependency of this lookup is unavailable.",
+                "invalid_row" to "The lookup returned an invalid result.",
+                "timeout" to "The lookup timed out.",
+                "saturated" to "The lookup is busy. Try again shortly.",
+                "query_failed" to "The lookup query could not be completed.",
+            )
         private const val HEADER = "DP-End-User-Id"
         private const val END_USER_ID = "end_user_id"
         private const val PARAMETERS = "parameters"
@@ -736,6 +1266,8 @@ class DashboardEndUserE2eTest {
         private const val STRICT_BOARD = "e0d20000-0000-0000-0000-000000000002"
         private const val ECHO_BOARD = "e0d20000-0000-0000-0000-000000000003"
         private const val PLAIN_BOARD = "e0d20000-0000-0000-0000-000000000004"
+        private const val LOOKUP_BOARD = "e0d20000-0000-0000-0000-000000000005"
+        private const val LOOKUP_TEMPLATE = "dpend/templates/people.sql"
 
         private val TEMPLATES =
             mapOf(

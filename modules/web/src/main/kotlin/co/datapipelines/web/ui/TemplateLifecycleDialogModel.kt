@@ -98,6 +98,7 @@ class TemplateLifecycleDialogModel(
         val inUseVisualizations: List<String> = emptyList(),
         /** #877 §D — the templates whose live versions import it (ANY version, for the sole draft). */
         val inUseTemplates: List<String> = emptyList(),
+        val inUseDashboards: List<String> = emptyList(),
     )
 
     @Suppress("ThrowsCount") // each throw is a distinct catalogued refusal the dialog renders
@@ -134,6 +135,7 @@ class TemplateLifecycleDialogModel(
             inUseParameterSets = pins.parameterSets.map { it.setName }.distinct(),
             inUseVisualizations = pins.visualizations.map { it.name }.distinct(),
             inUseTemplates = pins.templates.map { it.importerName }.distinct(),
+            inUseDashboards = pins.dashboards.map { it.name }.distinct(),
         )
     }
 
@@ -150,6 +152,7 @@ class TemplateLifecycleDialogModel(
         val pinnerVisualizations: List<String> = emptyList(),
         /** #877 §D — the templates whose LIVE versions import it. */
         val pinnerTemplates: List<String> = emptyList(),
+        val pinnerDashboards: List<String> = emptyList(),
     )
 
     @Suppress("ThrowsCount") // each throw is a distinct catalogued refusal the dialog renders
@@ -194,6 +197,7 @@ class TemplateLifecycleDialogModel(
             pins.parameterSets.map { it.setName }.distinct(),
             pins.visualizations.map { it.name }.distinct(),
             pins.templates.map { it.importerName }.distinct(),
+            pins.dashboards.map { it.name }.distinct(),
         )
     }
 
@@ -244,6 +248,7 @@ class TemplateLifecycleDialogModel(
         val inUseVisualizations: List<String> = emptyList(),
         /** #877 §D — the templates any of whose stored versions import ANY version of it. */
         val inUseTemplates: List<String> = emptyList(),
+        val inUseDashboards: List<String> = emptyList(),
     )
 
     fun purgeEntity(
@@ -271,6 +276,7 @@ class TemplateLifecycleDialogModel(
             inUseParameterSets = pins.parameterSets.map { it.setName }.distinct(),
             inUseVisualizations = pins.visualizations.map { it.name }.distinct(),
             inUseTemplates = pins.templates.map { it.importerName }.distinct(),
+            inUseDashboards = pins.dashboards.map { it.name }.distinct(),
             refusal =
                 when {
                     !pins.isEmpty() -> {
@@ -315,6 +321,11 @@ class TemplateLifecycleDialogModel(
                 .distinct()
                 .takeIf { it.isNotEmpty() }
                 ?.let { "${it.size} importing template(s): ${it.joinToString(", ")}" },
+            pins.dashboards
+                .map { it.name }
+                .distinct()
+                .takeIf { it.isNotEmpty() }
+                ?.let { "${it.size} dashboard(s): ${it.joinToString(", ")}" },
         ).joinToString(" and ")
 
     /** §3.4: RELEASED always, DRAFT only under the development posture. */

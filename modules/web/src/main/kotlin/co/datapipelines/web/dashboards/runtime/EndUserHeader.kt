@@ -1,6 +1,8 @@
 package co.datapipelines.web.dashboards.runtime
 
+import co.datapipelines.auth.AuthMethod
 import co.datapipelines.auth.AuthenticatedPrincipal
+import co.datapipelines.auth.Permission
 import co.datapipelines.visualization.DashboardEndUserText
 import co.datapipelines.visualization.DashboardErrorCodes
 import co.datapipelines.web.api.ApiException
@@ -74,7 +76,11 @@ object EndUserHeader {
      * D2 — who may name an end user: a caller authenticated by a key of kind `dashboard` (the host's relay). ONE
      * function, because lane #1133 adds the holder of `dashboard.view_as` here.
      */
-    fun mayNameEndUser(principal: AuthenticatedPrincipal): Boolean = principal.isDashboardKey
+    fun mayNameEndUser(principal: AuthenticatedPrincipal): Boolean = principal.isDashboardKey || mayViewAs(principal)
+
+    /** View as is a first-party member operation, independent of the dashboard key's relay authority. */
+    fun mayViewAs(principal: AuthenticatedPrincipal): Boolean =
+        principal.authMethod == AuthMethod.OIDC && principal.keyId == null && principal.holds(Permission.DASHBOARD_VIEW_AS)
 
     /**
      * The runtime's whole decision for one parameters or refresh request on a dashboard version that [readsEndUser]
@@ -82,6 +88,13 @@ object EndUserHeader {
      * catalogued refusals in the order of the class KDoc.
      */
     fun decide(
+        principal: AuthenticatedPrincipal,
+        values: List<String>,
+        readsEndUser: Boolean,
+    ): EndUserId? = admit(principal, values, readsEndUser).takeIf { readsEndUser }
+
+    /** The admitted identity, including on a plain board where it is available to the start audit only. */
+    internal fun admit(
         principal: AuthenticatedPrincipal,
         values: List<String>,
         readsEndUser: Boolean,
@@ -107,14 +120,14 @@ object EndUserHeader {
                 }
             }
         if (refusal != null) throw refusal
-        return if (readsEndUser) (parsed as? Parsed.Present)?.id else null
+        return (parsed as? Parsed.Present)?.id
     }
 
     private fun refused(reason: String): ApiException =
         ApiException(
             DashboardErrorCodes.END_USER_REFUSED,
             if (reason == REASON_CALLER) {
-                "This caller may not send $NAME; only a dashboard key (the host's relay) may name an end user."
+                "This caller may not send $NAME. A bound dashboard key or a session with dashboard.view_as may name an end user."
             } else {
                 "The $NAME header must be sent once, 1 to $MAX_LENGTH visible ASCII characters (! to ~)."
             },

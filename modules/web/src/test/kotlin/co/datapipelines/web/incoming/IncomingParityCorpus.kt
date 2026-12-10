@@ -26,6 +26,7 @@ import co.datapipelines.visualization.DashboardBody
 import co.datapipelines.visualization.DashboardLayout
 import co.datapipelines.visualization.DashboardObjectType
 import co.datapipelines.visualization.DashboardSource
+import co.datapipelines.visualization.EndUserLookup
 import co.datapipelines.visualization.RendererKind
 import co.datapipelines.visualization.RendererSpec
 import co.datapipelines.visualization.TransformBinding
@@ -50,7 +51,7 @@ import javax.sql.DataSource
 /**
  * #877 §E.1 (A27) — the parity corpus: FIXED content, written by plain SQL (and the API/schedule repositories' own
  * inserts) into an emptied metadata database, so it depends on nothing another test class left behind. For each of the
- * twelve inverse arms it plants the six classes of the brief — a DRAFT dependent version, a RELEASED one, a DISCARDED
+ * fourteen inverse arms it plants the six classes of the brief — a DRAFT dependent version, a RELEASED one, a DISCARDED
  * version of an entity that still has a live version, a dependent whose every version is DISCARDED, a pin naming a
  * target version that does not exist (`@9`), two occurrences of the same target in one dependent version — and the
  * schedule arm's own three (a live exact pin, a soft-deleted schedule, a schema-1 payload following CURRENT). The
@@ -82,6 +83,7 @@ class IncomingParityCorpus(
         TEMPLATE_FROM_TEMPLATE(FamilyKey.TEMPLATE, FamilyKey.TEMPLATE),
         TEMPLATE_FROM_PARAMETER_SET(FamilyKey.TEMPLATE, FamilyKey.PARAMETER_SET),
         TEMPLATE_FROM_VISUALIZATION(FamilyKey.TEMPLATE, FamilyKey.VISUALIZATION),
+        TEMPLATE_FROM_DASHBOARD(FamilyKey.TEMPLATE, FamilyKey.DASHBOARD),
         PIPELINE_FROM_PIPELINE(FamilyKey.PIPELINE, FamilyKey.PIPELINE),
         PIPELINE_FROM_DASHBOARD(FamilyKey.PIPELINE, FamilyKey.DASHBOARD),
         PIPELINE_FROM_API_ENDPOINT(FamilyKey.PIPELINE, FamilyKey.API_ENDPOINT),
@@ -90,6 +92,7 @@ class IncomingParityCorpus(
         VISUALIZATION_FROM_DASHBOARD(FamilyKey.VISUALIZATION, FamilyKey.DASHBOARD),
         DATASOURCE_FROM_PIPELINE(FamilyKey.DATASOURCE, FamilyKey.PIPELINE),
         DATASOURCE_FROM_PARAMETER_SET(FamilyKey.DATASOURCE, FamilyKey.PARAMETER_SET),
+        DATASOURCE_FROM_DASHBOARD(FamilyKey.DATASOURCE, FamilyKey.DASHBOARD),
         ;
 
         companion object {
@@ -154,7 +157,8 @@ class IncomingParityCorpus(
                 template("acme/i/$name.sql", version, status, imports(pin, repeat))
                 parameterSet("acme/s/$name", version, status, selectors(pin, repeat))
                 if (!repeat) visualization("acme/v/$name", version, status, pin)
-                dashboard("acme/d/$name", version, status, pin, repeat)
+                val lookup = corpusClass != DISCARDED_WITH_LIVE || status == DISCARDED
+                dashboard("acme/d/$name", version, status, pin, repeat, lookup)
                 // DISCARDED_WITH_LIVE is its DISCARDED version; its released sibling is what keeps the entity live.
                 if (corpusClass != DISCARDED_WITH_LIVE || status == DISCARDED) record(corpusClass, name, version)
             }
@@ -450,6 +454,7 @@ class IncomingParityCorpus(
         status: PipelineVersionStatus,
         pin: Int,
         repeat: Boolean,
+        lookup: Boolean,
     ) {
         val pipelines = if (repeat) listOf(DAILY to pin, DAILY to pin, OTHER_PIPELINE to 1) else listOf(DAILY to pin)
         val charts = if (repeat) listOf(pin, pin) else listOf(pin)
@@ -466,6 +471,7 @@ class IncomingParityCorpus(
                         VisualizationOccurrence("v$index", DashboardObjectType.VISUALIZATION, ArtifactRef(CHART, ref))
                     },
                 layout = DashboardLayout(),
+                endUserLookup = if (lookup) EndUserLookup(TemplateRef(LIB, pin), WAREHOUSE) else null,
             )
         seed().artifactBody("dashboards", "dashboard_versions", "dashboard_id", name, version, status) { BodyCodec.Dashboard.write(body) }
     }
@@ -538,6 +544,14 @@ class IncomingParityCorpus(
 
                     ParityArm.PARAMETER_SET_FROM_DASHBOARD -> {
                         scheduleOnly + (REPEATED to "a dashboard body holds ONE parameter-set pin (`parameter_set`)")
+                    }
+
+                    ParityArm.TEMPLATE_FROM_DASHBOARD -> {
+                        scheduleOnly + (REPEATED to "a dashboard has one end-user lookup template")
+                    }
+
+                    ParityArm.DATASOURCE_FROM_DASHBOARD -> {
+                        scheduleOnly + (VANISHED_VERSION to BY_NAME) + (REPEATED to "a dashboard has one end-user lookup datasource")
                     }
 
                     ParityArm.PIPELINE_FROM_API_ENDPOINT -> {

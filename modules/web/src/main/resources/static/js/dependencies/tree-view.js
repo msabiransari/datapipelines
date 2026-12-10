@@ -52,6 +52,8 @@
     IMPORT: "Imports",
     PARAMETER_SOURCE_TEMPLATE: "Selector template",
     PARAMETER_SOURCE_DATASOURCE: "Selector datasource",
+    END_USER_LOOKUP_TEMPLATE: "End-user lookup template",
+    END_USER_LOOKUP_DATASOURCE: "End-user lookup datasource",
     TRANSFORM_TEMPLATE: "Transform template",
     PARAMETER_SET: "Parameter set",
     SOURCE_PIPELINE: "Source pipeline",

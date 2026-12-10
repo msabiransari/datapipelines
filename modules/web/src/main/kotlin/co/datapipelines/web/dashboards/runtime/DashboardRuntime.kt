@@ -121,9 +121,27 @@ class DashboardRuntime internal constructor(
         id: UUID,
         version: Int? = null,
     ): ObjectNode =
-        resolve(principal, id, version).let {
-            RuntimeViews.config(it, config, resolver.chartColumns(it), streams.heartbeatIntervalSeconds)
+        resolve(principal, id, version).let { resolved ->
+            val projection = configProjection(resolved)
+            if (EndUserHeader.mayViewAs(principal)) {
+                projection.put("requires_end_user_id", requiresEndUser(principal, resolved))
+            }
+            projection
         }
+
+    /** The board page checks the same resolved version and configuration as the browser runtime. */
+    internal fun boardRequiresEndUser(
+        principal: AuthenticatedPrincipal,
+        id: UUID,
+        version: Int,
+    ): Boolean {
+        val resolved = resolve(principal, id, version)
+        configProjection(resolved)
+        return requiresEndUser(principal, resolved)
+    }
+
+    private fun configProjection(resolved: ResolvedDashboard): ObjectNode =
+        RuntimeViews.config(resolved, config, resolver.chartColumns(resolved), streams.heartbeatIntervalSeconds)
 
     // ---- POST /runtime/parameters -------------------------------------------------------------------------
 
@@ -137,7 +155,7 @@ class DashboardRuntime internal constructor(
         val resolved = resolve(principal, id, version)
         val preflight = setPreflight(principal, resolved)
         // #1124: judged here, before the set is evaluated; #1135: the id reaches a picker's query as `:end_user_id`.
-        val endUser = EndUserHeader.decide(principal, endUserHeader, readsEndUser(resolved, preflight?.reading))
+        val endUser = EndUserHeader.decide(principal, endUserHeader, requiresEndUser(resolved, preflight?.reading))
         // #1135 r3 F5: with the header's decision, before anything else — and on a dashboard that pins no set too.
         SelectionKeys.refuseReserved(request.selections)
         requireCurrent(resolved, request.configurationId)
@@ -154,7 +172,8 @@ class DashboardRuntime internal constructor(
                 attempt,
                 EvaluationScope(preflight, endUser?.let { EndUserBind(it.value) }),
             )
-        return RuntimeViews.parameters(response, resolved.served.body, revision, embedded = principal.isDashboardKey)
+        val projectErrors = principal.isDashboardKey || endUser != null
+        return RuntimeViews.parameters(response, resolved.served.body, revision, projectErrors = projectErrors)
     }
 
     /** A dashboard without a parameter set has nothing to evaluate: the answer has the response's shape and is empty. */
@@ -187,7 +206,9 @@ class DashboardRuntime internal constructor(
         if (refreshes.find(workspaceId, request.refreshId) != null) throw RuntimeRequests.bad("refresh_id", RuntimeRequests.REUSED)
         val resolved = resolve(principal, id, version)
         val preflight = setPreflight(principal, resolved)
-        val decided = EndUserHeader.decide(principal, endUserHeader, readsEndUser(resolved, preflight?.reading))
+        val needsEndUser = requiresEndUser(resolved, preflight?.reading)
+        val admittedEndUser = EndUserHeader.admit(principal, endUserHeader, needsEndUser)
+        val decided = admittedEndUser.takeIf { needsEndUser }
         // #1135 r3 F5: with the header's decision, before any refresh work — and on a dashboard that pins no set too.
         SelectionKeys.refuseReserved(request.selections)
         val endUser = endUserArgument(resolved, decided)
@@ -203,7 +224,7 @@ class DashboardRuntime internal constructor(
             val job = job(principal, resolved, request, plan, granted)
             val started = refreshes.insertRunning(recordOf(principal, resolved, request, job))
             if (!started) throw RuntimeRequests.bad("refresh_id", RuntimeRequests.REUSED)
-            return open(principal, job, granted).also { opened = true }
+            return open(principal, job, granted, admittedEndUser).also { opened = true }
         } finally {
             // The window is closed: from here the row (or the refusal) is the only authority an abort consults, so
             // the in-flight start's marker is removed on EVERY exit (#356). A refresh that fails after an abort was
@@ -253,13 +274,37 @@ class DashboardRuntime internal constructor(
      * resolved releases and the set's reading. Every release resolved here; an UNDECIDED set makes the answer unknown,
      * which demands the header as a reader would (its evaluation is refused by [refuseUndecided]).
      */
-    private fun readsEndUser(
+    internal fun requiresEndUser(
+        principal: AuthenticatedPrincipal,
+        resolved: ResolvedDashboard,
+    ): Boolean = requiresEndUser(resolved, setPreflight(principal, resolved)?.reading)
+
+    private fun requiresEndUser(
         resolved: ResolvedDashboard,
         setReading: EndUserReading?,
     ): Boolean {
         val releases = resolved.sources.values.map { it.executable.pipeline.parameters.keys }
         val set = if (setReading == null) emptyList() else listOf(DashboardValidator.setPinOf(ParameterSetFacts.readsEndUser(setReading)))
         return DashboardValidator.readsEndUser(releases + set) != false
+    }
+
+    private fun auditViewAs(
+        principal: AuthenticatedPrincipal,
+        job: RefreshJob,
+        id: EndUserId?,
+    ) {
+        if (id == null || !EndUserHeader.mayViewAs(principal)) return
+        audit.log(
+            event = DashboardAuditEvents.VIEW_AS,
+            userId = principal.userId,
+            details =
+                mapOf(
+                    "workspace_id" to job.workspaceId.toString(),
+                    "dashboard_id" to job.dashboardId.toString(),
+                    "dashboard_version" to job.dashboardVersion,
+                    "end_user_id" to id.value,
+                ),
+        )
     }
 
     /**
@@ -456,13 +501,23 @@ class DashboardRuntime internal constructor(
     )
 
     /** Opens the stream, registers the abort places and starts the engine; the engine ends the row whatever happens. */
+    @Suppress("TooGenericExceptionCaught") // Release the admission and close the stream for every failed start.
     private fun open(
         principal: AuthenticatedPrincipal,
         job: RefreshJob,
         admitted: Admission,
+        endUserId: EndUserId?,
     ): SseEmitter {
-        val stream = streams.open(job.refreshId, principal, streamAuthority)
-        abortSignal.register(job.refreshId)
+        val stream =
+            try {
+                streams.open(job.refreshId, principal, streamAuthority).also {
+                    abortSignal.register(job.refreshId)
+                    auditViewAs(principal, job, endUserId)
+                }
+            } catch (failure: Throwable) {
+                cleanFailedStart(job.refreshId, failure)
+                throw failure
+            }
         val ports =
             RefreshPorts(
                 events = stream,
@@ -484,6 +539,15 @@ class DashboardRuntime internal constructor(
             }
         }
         return stream.emitter
+    }
+
+    private fun cleanFailedStart(
+        refreshId: UUID,
+        failure: Throwable,
+    ) {
+        runCatching { streams.close(refreshId) }.onFailure(failure::addSuppressed)
+        runCatching { abortSignal.forget(refreshId) }.onFailure(failure::addSuppressed)
+        runCatching { refreshes.finish(refreshId, RefreshStatus.FAILED, "{}") }.onFailure(failure::addSuppressed)
     }
 
     // ---- POST /runtime/refreshes/{refresh_id}/abort -------------------------------------------------------

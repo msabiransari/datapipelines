@@ -69,16 +69,14 @@ class DashboardDraftPreviewBrowserTest : DashboardBrowserSuite() {
 
     @Test
     @Order(3)
-    fun `the released view is unchanged - no version attribute, and the glue still boots it`() {
+    fun `the default released view pins its version and the glue still boots it`() {
         startTrace()
         val root = ready("dprel")
         val board = seedBoardWithGrid(root)
 
         page.navigate("$baseUrl/dashboards/$board")
         page.waitForFunction("() => window.__dpPage && window.__dpPage.ready === true")
-        // The default resolution writes NO version attribute; the glue must not mistake its
-        // absence for a refusal to boot (the merged suite's #371 case caught exactly that).
-        (page.evaluate("() => document.getElementById('dp-board').getAttribute('data-dp-dashboard-version')") as String?) shouldBe null
+        page.locator("#dp-board").getAttribute("data-dp-dashboard-version") shouldBe "1"
         (page.evaluate("() => window.__dpPage.instance === null") as Boolean) shouldBe false
         val chip = page.locator("[data-dp-viewed-label]").first().innerText()
         chip shouldContain "v1"

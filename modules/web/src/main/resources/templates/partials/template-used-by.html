@@ -8,7 +8,7 @@
      facts, and collapsing them would hide which node to go and change. The card's header counts
      distinct OBJECTS per kind (pipelines, parameter sets, visualizations) — the numbers people quote. -->
 <div xmlns:th="http://www.thymeleaf.org" th:fragment="usedBy" class="tplx-usage">
-  <p class="ds-empty-description" th:if="${#lists.isEmpty(usedBy) and #lists.isEmpty(usedBySets) and #lists.isEmpty(usedByVisualizations)}">
+  <p class="ds-empty-description" th:if="${#lists.isEmpty(usedBy) and #lists.isEmpty(usedBySets) and #lists.isEmpty(usedByVisualizations) and #lists.isEmpty(usedByDashboards)}">
     Nothing pins this template — nothing breaks if it changes.
   </p>
 
@@ -38,6 +38,15 @@
     <span class="ds-badge ds-badge-default app-chip-mono" th:text="${'pins v' + p.pinnedVersion}">pins v1</span>
     <span class="tplx-vmeta">
       <span>visualization</span>
+      <span> · </span><span th:text="'in v' + ${p.version} + ' (' + ${p.status} + ')'">in v2 (RELEASED)</span>
+    </span>
+  </div>
+
+  <div class="tplx-vrow" data-used-by-dashboard th:each="p : ${usedByDashboards}">
+    <span class="u-mono" th:text="${p.name}">acme/board</span>
+    <span class="ds-badge ds-badge-default app-chip-mono" th:text="${'pins v' + p.pinnedVersion}">pins v1</span>
+    <span class="tplx-vmeta">
+      <span>dashboard lookup</span>
       <span> · </span><span th:text="'in v' + ${p.version} + ' (' + ${p.status} + ')'">in v2 (RELEASED)</span>
     </span>
   </div>

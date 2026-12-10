@@ -29,14 +29,17 @@ internal object TemplateInUseRefusal {
         val sets = Arm(pins.parameterSets.map { it.setName }, view.parameterSets)
         val visualizations = Arm(pins.visualizations.map { it.name }, view.visualizations)
         val importers = Arm(pins.templates.map { it.importerName }, view.templates)
+        val dashboardPins = pins.dashboards.map { it.name }.distinct()
+        val dashboards = Arm(dashboardPins, view.dashboards)
         val sentences =
             listOfNotNull(
                 pipelines.sentence("live pipeline version(s)", total = pins.pipelines.size),
                 sets.sentence("parameter set version(s)"),
                 visualizations.sentence("visualization version(s)"),
                 importers.sentence("template version(s)"),
+                dashboards.sentence("dashboard version(s)"),
             )
-        val hidden = listOf(pipelines, sets, visualizations, importers).any { it.hidden }
+        val hidden = listOf(pipelines, sets, visualizations, importers, dashboards).any { it.hidden }
         return DatapipelinesException(
             code = PipelineErrorCodes.Template.IN_USE,
             message = "Version of template '$id' is pinned by ${sentences.joinToString(" and ")}; discard or repoint them first.",
@@ -47,6 +50,7 @@ internal object TemplateInUseRefusal {
                     if (sets.admitted.isNotEmpty()) put("referencing_parameter_sets", sets.admitted)
                     if (visualizations.admitted.isNotEmpty()) put("referencing_visualizations", visualizations.admitted)
                     if (importers.admitted.isNotEmpty()) put("referencing_templates", importers.admitted)
+                    if (dashboards.admitted.isNotEmpty()) put("referencing_dashboards", dashboards.admitted)
                     if (hidden) put("pins_hidden", true)
                 },
         )

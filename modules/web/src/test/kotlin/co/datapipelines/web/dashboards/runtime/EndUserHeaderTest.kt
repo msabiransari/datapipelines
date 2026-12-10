@@ -3,6 +3,8 @@ package co.datapipelines.web.dashboards.runtime
 import co.datapipelines.auth.ApiKeyKind
 import co.datapipelines.auth.AuthMethod
 import co.datapipelines.auth.AuthenticatedPrincipal
+import co.datapipelines.auth.WorkspaceContext
+import co.datapipelines.auth.WorkspaceRole
 import co.datapipelines.visualization.DashboardEndUserText
 import co.datapipelines.visualization.DashboardErrorCodes
 import co.datapipelines.web.api.ApiErrorCatalog
@@ -53,12 +55,20 @@ class EndUserHeaderTest {
     }
 
     @Test
-    fun `only a dashboard key may name an end user`() {
+    fun `a bound dashboard key or a privileged interactive member may name an end user`() {
         EndUserHeader.mayNameEndUser(key(ApiKeyKind.DASHBOARD)) shouldBe true
         ApiKeyKind.entries.filter { it != ApiKeyKind.DASHBOARD }.forEach { kind ->
             withClue(kind) { EndUserHeader.mayNameEndUser(key(kind)) shouldBe false }
         }
-        EndUserHeader.mayNameEndUser(session()) shouldBe false
+        val roles =
+            mapOf(
+                WorkspaceRole.VIEWER to false,
+                WorkspaceRole.AUTHOR to true,
+                WorkspaceRole.PROMOTER to false,
+                WorkspaceRole.WORKSPACE_ADMIN to true,
+            )
+        roles.keys.associateWith { EndUserHeader.mayNameEndUser(session(it)) } shouldBe roles
+        EndUserHeader.mayNameEndUser(session(superAdmin = true)) shouldBe true
     }
 
     @Test
@@ -111,7 +121,17 @@ class EndUserHeaderTest {
         error.details.toString() shouldNotContain MARKER
     }
 
-    private fun session() = AuthenticatedPrincipal(UUID.randomUUID(), "viewer@example.test", "Viewer", AuthMethod.OIDC)
+    private fun session(
+        role: WorkspaceRole = WorkspaceRole.VIEWER,
+        superAdmin: Boolean = false,
+    ) = AuthenticatedPrincipal(
+        UUID.randomUUID(),
+        "member@example.test",
+        "Member",
+        AuthMethod.OIDC,
+        workspace = WorkspaceContext(UUID.randomUUID(), "example", role, superAdmin = superAdmin),
+        superAdmin = superAdmin,
+    )
 
     private fun key(kind: ApiKeyKind) =
         AuthenticatedPrincipal(UUID.randomUUID(), "key@example.test", "Key", AuthMethod.API_KEY, keyId = "k1", keyKind = kind)

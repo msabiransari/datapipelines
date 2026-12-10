@@ -4,6 +4,7 @@ import co.datapipelines.application.dependencies.EndpointDependencySource
 import co.datapipelines.application.dependencies.ReleaseDependencyFamilies
 import co.datapipelines.application.dependencies.StatementCeiling
 import co.datapipelines.application.dependencies.StoredVersion
+import co.datapipelines.application.dependencies.dashboard.DashboardReleaseBody
 import co.datapipelines.application.dependencies.dashboard.DashboardReleaseProvider
 import co.datapipelines.application.dependencies.parameterset.ParameterSetReleaseBody
 import co.datapipelines.application.dependencies.parameterset.ParameterSetReleaseProvider
@@ -78,7 +79,7 @@ class IncomingParityOracle(
     private val templates = TemplateReleaseProvider(TemplateRepository(jdbc), StatementCeiling.NONE)
     private val sets = ParameterSetReleaseProvider(ParameterSetRepository(jdbc), TemplateRepository(jdbc), StatementCeiling.NONE)
     private val visualizations = VisualizationReleaseProvider(VisualizationRepository(jdbc), StatementCeiling.NONE)
-    private val dashboards = DashboardReleaseProvider(DashboardRepository(jdbc), StatementCeiling.NONE)
+    private val dashboards = DashboardReleaseProvider(DashboardRepository(jdbc), TemplateRepository(jdbc), StatementCeiling.NONE)
     private val json = ObjectMapper()
 
     /** Every stored occurrence of every dependent family, with its scope facts. */
@@ -98,7 +99,18 @@ class IncomingParityOracle(
                 visualizations.references(stored(row, ReleaseFamily.VISUALIZATION, BodyCodec.Visualization.read(row.body)))
             } +
             versioned(FamilyKey.DASHBOARD, "dashboards", "dashboard_versions", "dashboard_id", "e.name", BODY) { row ->
-                dashboards.references(stored(row, ReleaseFamily.DASHBOARD, BodyCodec.Dashboard.read(row.body)))
+                val body = BodyCodec.Dashboard.read(row.body)
+                val dialect =
+                    body.endUserLookup?.template?.let { ref ->
+                        jdbc
+                            .query(
+                                "SELECT v.dialect FROM template_versions v JOIN templates t ON t.id = v.template_id " +
+                                    "WHERE t.workspace_id = :ws AND t.name = :name AND v.version = :pin",
+                                mapOf("ws" to workspaceId, "name" to ref.id, "pin" to ref.version),
+                            ) { rs, _ -> rs.getString("dialect") }
+                            .singleOrNull()
+                    }
+                dashboards.references(stored(row, ReleaseFamily.DASHBOARD, DashboardReleaseBody(body, dialect)))
             } +
             versioned(
                 FamilyKey.API_ENDPOINT,

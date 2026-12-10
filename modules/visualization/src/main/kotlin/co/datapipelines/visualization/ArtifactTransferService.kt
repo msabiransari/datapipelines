@@ -145,6 +145,7 @@ class ArtifactTransferService(
         val root = objectOrRefuse(envelope, DashboardErrorCodes.BODY_INVALID, "")
         val dashboard = dashboardEntry(objectOrRefuse(root.get("dashboard"), DashboardErrorCodes.BODY_INVALID, "dashboard"))
         val bundled = optionalArray(root, "visualizations", DashboardErrorCodes.BODY_INVALID).map(::parseVisualization)
+        val lookup = dashboards.prepareImportLookup(workspaceId, dashboard, bundled.map { it.export })
         // The whole act, or nothing (F1): the inner `transactions.execute` of every landing JOINS this
         // transaction (the transfer E2E's case 8 proves the join at the receive; the same mechanism here).
         return checkNotNull(
@@ -159,7 +160,7 @@ class ArtifactTransferService(
                 // The dashboard's own pins — the set, and every visualization it pins (the bundle just
                 // landed) — are judged RELEASE before its landing (O2), inside the same transaction.
                 releaseRules.judgeDashboard(workspaceId, dashboard.body)
-                DashboardImport(dashboards.import(workspaceId, dashboard, actor), landed)
+                DashboardImport(dashboards.importPrepared(workspaceId, dashboard, actor, lookup), landed)
             },
         )
     }

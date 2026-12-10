@@ -1,8 +1,8 @@
 # Dashboard relay
 
-**Status:** v1.0 (normative: the contract every host's relay follows, in any language)
+**Status:** v1.1 (normative: the contract every host's relay follows, in any language)
 **Owner:** datapipelines.co core
-**Last updated:** 2026-11-30
+**Last updated:** 2026-12-09
 
 This document is for a team that shows a released Datapipelines dashboard inside its own application. It tells you
 how to build the small server-side piece that carries the dashboard's requests: the **relay**. You can build it in
@@ -253,8 +253,9 @@ is not theirs to see.
   sent). It reads only your own sign-in record: never the request's body, its query, or any header other than your
   sign-in. Agree with the dashboard's author on the exact string (an account id, for example) before the first
   dashboard depends on it.
-- **Why Datapipelines trusts it.** Of the callers that reach the parameters and refresh routes, a `dashboard` key may
-  send the header and a signed-in session may not (403 `dashboard.end_user.refused`, reason `caller_may_not_send`).
+- **Why Datapipelines trusts it.** The parameters and refresh routes admit the header from a bound `dashboard` key
+  for its own dashboards or from a Datapipelines member session with `dashboard.view_as`. A member without that
+  permission receives 403 `dashboard.end_user.refused` with reason `caller_may_not_send` before the value is read.
   The other key kinds never get that far: an `mcp`, `endpoint` or `server` key is refused by its kind first (403
   `endpoint.key_kind_refused`), and a caller who may not see the dashboard gets the family's 404 before the header is
   read. R7 keeps a browser from sending it through your relay. A relay that forwards the browser's headers has no
@@ -1093,4 +1094,5 @@ given. In those two it is R7's only row, so R7 reads `MANUAL R7`; their exit cod
 | Date | Version | Change |
 |---|---|---|
 | 2026-11-30 | v1.0 | First version: the relay rules R1 to R25, the client's files S1 to S6, the hops H1 to H7, the timers, the reference algorithm, the ten steps, the stack and hop tables, sizing, the troubleshooting table, the security checklist, the examples and the tool. |
+| 2026-12-09 | v1.1 clarification | Section 3.10 distinguishes the Datapipelines View-as session sender from the bound dashboard key used by the relay. |
 | 2026-12-04 | v1.1 | The end user's id: R7 and section 3.6 add `DP-End-User-Id`, built from the relay's own sign-in; the reference algorithm sets it; section 3.10 "The end user's id" (where it comes from, who may send it and who is refused first, what the relay's own tests assert, form, missing, what is recorded (each execution's parameters and its own `execution_started` event's parameter list, nothing else), adoption over the pipeline, parameter-set, dashboard and template versions, and rollback); the checking tool sends no end user's id and prints `MANUAL R7.end-user` in every report, the connect-limit probe and the early stop at a 401 with no sign-in included (R7's row, section 13); section 14 no longer says per-person values are unavailable. |

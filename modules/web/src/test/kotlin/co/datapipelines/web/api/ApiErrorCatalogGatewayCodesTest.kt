@@ -18,12 +18,13 @@ import org.junit.jupiter.api.assertAll
  */
 class ApiErrorCatalogGatewayCodesTest {
     @Test
-    fun `gateway codes are exactly the deliberate seven`() {
+    fun `gateway codes are exactly the deliberate eight`() {
         ApiErrorCatalog.GATEWAY_CODES shouldContainExactly
             setOf(
                 PipelineErrorCodes.Execution.DATASOURCE_UNREACHABLE,
                 PipelineErrorCodes.Node.DATASOURCE_CONNECTION_FAILED,
                 PipelineErrorCodes.Node.QUERY_EXECUTION_FAILED,
+                PipelineErrorCodes.Dashboard.LOOKUP_QUERY_FAILED,
                 // #336: the streamed read's finalizing commit was refused — the source
                 // connection's failure, not the SQL's and not this process's bug. WARN
                 // without a stack, like its connection sibling.
@@ -64,6 +65,7 @@ class ApiErrorCatalogGatewayCodesTest {
         ApiErrorCatalog.GATEWAY_CODES - ApiErrorCatalog.CALLER_DOWNSTREAM_DOWN shouldContainExactly
             setOf(
                 PipelineErrorCodes.Node.QUERY_EXECUTION_FAILED,
+                PipelineErrorCodes.Dashboard.LOOKUP_QUERY_FAILED,
                 // #336: the rendered SQL's batch may be the reason the transaction cannot
                 // finalize — like query_execution_failed, possibly our bug, ERROR with stack.
                 PipelineErrorCodes.Node.COMMIT_FAILED,

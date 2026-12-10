@@ -6,6 +6,7 @@ import co.datapipelines.scripting.Availability
 import co.datapipelines.scripting.JavaScriptRuntime
 import co.datapipelines.scripting.ScriptEvaluationPool
 import co.datapipelines.visualization.ChartEngine
+import co.datapipelines.visualization.DashboardLookupPreparation
 import co.datapipelines.visualization.EngineRenderedStateCheck
 import co.datapipelines.visualization.ReleaseEvidence
 import co.datapipelines.visualization.RenderedStateCheck
@@ -73,6 +74,9 @@ class VisualizationTestConfigurationWiringTest {
     @Configuration
     @Suppress("unused")
     class Collaborators {
+        @Bean
+        fun dashboardLookupPreparation(): DashboardLookupPreparation = DashboardLookupPreparation.UNAVAILABLE
+
         /** #517 — the workspace writer guard the services now require; the graph, not the lock, is under test here. */
         @Bean
         fun releaseMutationGuard(): co.datapipelines.pipeline.release.ReleaseMutationGuard =
