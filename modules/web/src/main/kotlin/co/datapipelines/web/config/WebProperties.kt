@@ -27,7 +27,8 @@ data class SseProperties(
     /**
      * `max-streams-per-end-user` — concurrent dashboard refresh streams counted per (caller, end user) pair
      * (#1136, rest-api §12.1). A stream is counted here when its request carried a well-formed end user's id
-     * from a caller that may send one; the legacy [maxStreamsPerUser] keeps covering every other stream.
+     * from a caller that may send one. For a `dashboard` key this and [maxStreamsPerDashboardKey] replace
+     * [maxStreamsPerUser]; a "View as" member has this one AND [maxStreamsPerUser].
      */
     val maxStreamsPerEndUser: Int = 6,
     /**

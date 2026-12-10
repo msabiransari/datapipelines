@@ -39,8 +39,11 @@ import java.util.concurrent.atomic.AtomicBoolean
  *
  * ## The three budgets (#1136)
  * [reserve] holds a slot for a refresh BEFORE its costly work, under one lock, checking in order: the
- * per-(caller, end user) pair (`max-streams-per-end-user`), the key (`max-streams-per-dashboard-key`, dashboard keys
- * only), then the legacy per-user cap above for streams that still ride it. The slot lives in [entries] until
+ * per-(caller, end user) pair (`max-streams-per-end-user`), the key (`max-streams-per-dashboard-key`, a dashboard
+ * key's IDENTIFIED streams only), then the legacy per-user cap above for streams that still ride it. A dashboard
+ * key's headerless stream rides the legacy cap alone: it is neither judged by the key's budget nor counted in it. The
+ * two new budgets count streams that are pending or open: a refresh that wrote its `refresh_completed` has closed its
+ * stream and frees its place at once, not at the next tick. The slot lives in [entries] until
  * [open] absorbs it (the stream replaces the reservation — one refresh, one counted entry, never a double count) or
  * [release] takes it back. The check-and-insert is serialized, so the new budgets have no overshoot; the legacy
  * term's cross-registry read keeps the bounded overshoot documented at [atStreamLimit]. No map is keyed by end user
@@ -69,6 +72,12 @@ class RefreshStreamRegistry(
         /** The legacy cap rides headerless streams and "View as" members' streams, never identified key streams. */
         val countsTowardUserBudget: Boolean get() = endUserId == null || !isDashboardKey
 
+        /** The dashboard key whose whole budget this entry fills: only a stream that NAMES an end user fills one. */
+        val identifiedKeyId: String? get() = identifiedKeyIdOf(keyId, isDashboardKey, endUserId)
+
+        /** False once the refresh's last frame closed the stream — the entry then only waits for the tick to drop it. */
+        abstract val holdsPlace: Boolean
+
         class Reserved(
             val reservation: RefreshStreamReservation,
         ) : Entry() {
@@ -77,6 +86,7 @@ class RefreshStreamRegistry(
             override val isDashboardKey get() = reservation.isDashboardKey
             override val endUserId get() = reservation.endUserId
             override val personKey get() = reservation.personKey
+            override val holdsPlace get() = true
         }
 
         class Open(
@@ -87,6 +97,7 @@ class RefreshStreamRegistry(
             override val isDashboardKey get() = stream.isDashboardKey
             override val endUserId get() = stream.endUserId
             override val personKey get() = personKeyOf(stream.userId, stream.keyId, stream.isDashboardKey, stream.endUserId)
+            override val holdsPlace get() = !stream.isTerminal
         }
     }
 
@@ -103,6 +114,9 @@ class RefreshStreamRegistry(
 
     /** Refresh streams open on this instance (a pending reservation is not an open stream). */
     val activeStreams: Int get() = entries.values.count { it is Entry.Open }
+
+    /** Slots [reserve] holds for starts that have not opened — the half of the budgets [activeStreams] cannot show. */
+    val pendingReservations: Int get() = entries.values.count { it is Entry.Reserved }
 
     /**
      * The refresh streams of [userId] that ride the legacy per-user cap (#1136): identified dashboard-key streams are
@@ -135,45 +149,52 @@ class RefreshStreamRegistry(
      * order — the per-(caller, end user) pair, the key, then the legacy per-user cap for streams that still ride it —
      * and inserts the reservation under [lock], so a full budget is never overshot by a new entry. The caller opens
      * with [open] (which absorbs the reservation) or gives the slot back with [release]; every later refusal in the
-     * start unwinds through [release].
+     * start unwinds through [release]. A [refreshId] that already holds a slot is [ReservationResult.AlreadyInFlight],
+     * before any budget is judged, and the slot it holds stays exactly as it was.
      */
     fun reserve(
         principal: AuthenticatedPrincipal,
         endUserId: EndUserId?,
         refreshId: UUID,
-    ): ReservationResult {
-        val keyId = principal.keyId
-        val isDashboardKey = principal.isDashboardKey
+    ): ReservationResult =
         synchronized(lock) {
-            if (entries.containsKey(refreshId)) {
-                error("event=dashboard.refresh_reserve_duplicate refresh_id=$refreshId")
-            }
-            if (endUserId != null) {
-                val person = personKeyOf(principal.userId, keyId, isDashboardKey, endUserId)
-                val held = entries.values.count { it.personKey == person }
-                if (held >= properties.maxStreamsPerEndUser) {
-                    return ReservationResult.AtLimit(StreamLimitScope.END_USER, properties.maxStreamsPerEndUser)
-                }
-            }
-            if (isDashboardKey && keyId != null) {
-                val held = entries.values.count { it.isDashboardKey && it.keyId == keyId }
-                if (held >= properties.maxStreamsPerDashboardKey) {
-                    return ReservationResult.AtLimit(StreamLimitScope.KEY, properties.maxStreamsPerDashboardKey)
-                }
-            }
-            if (endUserId == null || !isDashboardKey) {
-                val held =
-                    executionStreams.activeStreamsFor(principal.userId) +
-                        entries.values.count { it.countsTowardUserBudget && it.userId == principal.userId } +
-                        evaluationStreams(principal.userId)
-                if (held >= properties.maxStreamsPerUser) {
-                    return ReservationResult.AtLimit(StreamLimitScope.USER, properties.maxStreamsPerUser)
-                }
-            }
-            val reservation = RefreshStreamReservation(refreshId, principal.userId, keyId, isDashboardKey, endUserId)
+            if (entries.containsKey(refreshId)) return ReservationResult.AlreadyInFlight
+            fullBudget(principal, endUserId)?.let { return it }
+            val reservation =
+                RefreshStreamReservation(refreshId, principal.userId, principal.keyId, principal.isDashboardKey, endUserId)
             entries[refreshId] = Entry.Reserved(reservation)
-            return ReservationResult.Reserved(reservation)
+            ReservationResult.Reserved(reservation)
         }
+
+    /** The first full budget a start by [principal] for [endUserId] meets, in [reserve]'s order; null when all have room. */
+    private fun fullBudget(
+        principal: AuthenticatedPrincipal,
+        endUserId: EndUserId?,
+    ): ReservationResult.AtLimit? {
+        val person = personKeyOf(principal.userId, principal.keyId, principal.isDashboardKey, endUserId)
+        if (person != null) {
+            val held = entries.values.count { it.holdsPlace && it.personKey == person }
+            if (held >= properties.maxStreamsPerEndUser) {
+                return ReservationResult.AtLimit(StreamLimitScope.END_USER, properties.maxStreamsPerEndUser)
+            }
+        }
+        val identifiedKeyId = identifiedKeyIdOf(principal.keyId, principal.isDashboardKey, endUserId)
+        if (identifiedKeyId != null) {
+            val held = entries.values.count { it.holdsPlace && it.identifiedKeyId == identifiedKeyId }
+            if (held >= properties.maxStreamsPerDashboardKey) {
+                return ReservationResult.AtLimit(StreamLimitScope.KEY, properties.maxStreamsPerDashboardKey)
+            }
+        }
+        if (endUserId == null || !principal.isDashboardKey) {
+            val held =
+                executionStreams.activeStreamsFor(principal.userId) +
+                    entries.values.count { it.countsTowardUserBudget && it.userId == principal.userId } +
+                    evaluationStreams(principal.userId)
+            if (held >= properties.maxStreamsPerUser) {
+                return ReservationResult.AtLimit(StreamLimitScope.USER, properties.maxStreamsPerUser)
+            }
+        }
+        return null
     }
 
     /**
@@ -287,6 +308,17 @@ internal fun personKeyOf(
     }
 
 /**
+ * The dashboard key whose whole budget (`max-streams-per-dashboard-key`) a stream is judged by and counted in (#1136):
+ * the key's id when a dashboard key NAMED an end user, null for every other stream — a headerless stream of the same
+ * key included, which rides the per-user cap alone. One definition, for the incoming start and for the held entries.
+ */
+internal fun identifiedKeyIdOf(
+    keyId: String?,
+    isDashboardKey: Boolean,
+    endUserId: EndUserId?,
+): String? = keyId.takeIf { isDashboardKey && endUserId != null }
+
+/**
  * One held stream slot (#1136): the accounting identity [RefreshStreamRegistry.reserve] inserted, carrying the
  * principal's key facts and the end user's id — [EndUserId] prints nothing of itself, and no metric tag, refusal or
  * frame ever carries either id. Plain data: the registry owns the slot's life; `released` only guards
@@ -316,6 +348,9 @@ sealed class ReservationResult {
     data class Reserved(
         val reservation: RefreshStreamReservation,
     ) : ReservationResult()
+
+    /** The refresh id already holds a slot — a replayed start (the caller owns nothing and releases nothing). */
+    data object AlreadyInFlight : ReservationResult()
 
     /** A budget is full: raise the refusal with this scope and limit (rest-api §12.1). */
     data class AtLimit(
