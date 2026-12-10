@@ -543,7 +543,7 @@ function serveTrickle(req, res, rec) {
   rec.trickleTokens = [];
   rec.trickleWriteHrs = [];
   const sent = crypto.createHash("sha256");
-  const startHr = rec.acceptHr ?? rec.reqHr;
+  const startHr = hrMs();
   const totalMs = P.trickleMs * P.trickleCount + 50;
   const fineStartMs = PROFILE === "fast" ? 265 : 59850;
   const fineEndMs = PROFILE === "fast" ? 325 : 60050;

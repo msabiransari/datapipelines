@@ -580,7 +580,7 @@ async function waitRecord(id, pred, timeoutMs) {
   const t0 = Date.now();
   for (;;) {
     const hits = await recordsNow(id);
-    const hit = hits.find((r) => !pred || pred(r));
+    const hit = hits.find((r, idx, arr) => !pred || pred(r, idx, arr));
     if (hit) return hit;
     if (Date.now() - t0 > timeoutMs) return null;
     await delay(50);
@@ -1265,20 +1265,22 @@ async function main() {
     await pollRecords();
     let rec = (await recordsFor(ID.trickle)).at(-1);
     if (rec && rec.closedMono === null) {
+      const targetSeq = rec.seq;
       rec =
         (await waitRecord(
           ID.trickle,
-          (r, idx, arr) => idx === arr.length - 1 && r.closedMono !== null,
+          (r) => r.seq === targetSeq && r.closedMono !== null,
           5000,
         )) || (await recordsFor(ID.trickle)).at(-1);
     }
-    const startMono = rec ? (rec.acceptMono ?? rec.mono) : null;
+    const startMono = rec ? (rec.mono ?? rec.acceptMono) : null;
     const standInCut = rec && startMono != null && rec.closedMono != null ? rec.closedMono - startMono : null;
     const clientCut = a.sentMono != null && a.endedMono != null ? a.endedMono - a.sentMono : null;
     // Certify the R10 window causally against the dial-inclusive timer contract (§4–§5):
     // - `t_req` (when the relay starts R10 after reading `{}` and before dialing) lies in
     //   `[reqFloorHr, startHr]`, where `reqFloorHr` comes from client connected-socket dispatch
-    //   (`a.sentHr`) and `startHr` is stand-in TCP acceptance.
+    //   (`a.sentHr`) and `startHr` is stand-in HTTP request arrival (`rec.reqHr`, never an
+    //   earlier pre-warmed TCP accept timestamp that can precede `t_req`).
     // - `t_cut` lies in `[lastPassedWriteHr, min(rec.closedHr, a.endedHr)]`, where
     //   `lastPassedWriteHr` comes strictly from complete CSPRNG-authenticated 1 KiB drip lines
     //   that actually arrived at the checker (never unreceived post-cut write attempts).
@@ -1292,20 +1294,7 @@ async function main() {
         : a.endedHr != null && clientCut !== null
           ? a.endedHr - clientCut
           : null;
-    const prewarmedSocket =
-      Boolean(
-        inferredSentHr !== null &&
-        rec &&
-        rec.acceptHr != null &&
-        rec.reqHr != null &&
-        rec.acceptHr < inferredSentHr - 1,
-      );
-    const effectiveStartMono = prewarmedSocket && rec.mono != null ? rec.mono : startMono;
-    const effectiveStandInCut =
-      rec && effectiveStartMono != null && rec.closedMono != null
-        ? rec.closedMono - effectiveStartMono
-        : standInCut;
-    const startHr = rec ? (prewarmedSocket ? rec.reqHr : (rec.acceptHr ?? rec.reqHr)) : null;
+    const startHr = rec ? (rec.reqHr ?? rec.acceptHr) : null;
     const reqFloorHr =
       inferredSentHr !== null && startHr != null
         ? Math.min(inferredSentHr, startHr)
@@ -1359,9 +1348,9 @@ async function main() {
         ? Math.min(rec.closedHr, a.endedHr) - startHr
         : null;
     const closeUpper =
-      effectiveStandInCut !== null && hrCloseCut !== null
-        ? Math.min(effectiveStandInCut, hrCloseCut)
-        : effectiveStandInCut;
+      standInCut !== null && hrCloseCut !== null
+        ? Math.min(standInCut, hrCloseCut)
+        : standInCut;
     const hrDialCloseUpper =
       reqFloorHr != null && rec && rec.closedHr != null && a.endedHr != null
         ? Math.min(rec.closedHr, a.endedHr) - reqFloorHr
@@ -1377,8 +1366,8 @@ async function main() {
     const floor = T.answerMs - T.early;
     const ceiling = T.answerMs + T.late;
     const upperCut =
-      effectiveStandInCut !== null && clientCut !== null
-        ? Math.max(effectiveStandInCut, clientCut)
+      standInCut !== null && clientCut !== null
+        ? Math.max(standInCut, clientCut)
         : null;
     const provenEarly = dialCloseUpper !== null && dialCloseUpper < floor;
     const provenLate = provenOpenCut !== null && provenOpenCut > ceiling;
@@ -1413,11 +1402,11 @@ async function main() {
       const ceilingUncertified = upperCut > ceiling;
       const shownWitness = provenOpenCut === null ? "none" : `${provenOpenCut} ms`;
       if (floorUncertified && ceilingUncertified) {
-        detail = `a drip that outlives the total-answer deadline: the read ended ${a.ended} with last authenticated post-accept drip witness at ${shownWitness} (< ${floor} ms floor) and close upper bound ${upperCut} ms (> ${ceiling} ms ceiling) against ${T.answerMs} ± ${T.early}/${T.late}, leaving both bounds uncertified; ${a.bytes} bytes arrived`;
+        detail = `a drip that outlives the total-answer deadline: the read ended ${a.ended} with last authenticated drip witness at ${shownWitness} (< ${floor} ms floor) and close upper bound ${upperCut} ms (> ${ceiling} ms ceiling) against ${T.answerMs} ± ${T.early}/${T.late}, leaving both bounds uncertified; ${a.bytes} bytes arrived`;
       } else if (floorUncertified) {
-        detail = `a drip that outlives the total-answer deadline: the read ended ${a.ended} with dial-inclusive close upper bound ${dialCloseUpper} ms and close ceiling ${upperCut} ms (<= ${ceiling} ms ceiling), but the last authenticated post-accept drip witness was written at ${shownWitness} (< ${floor} ms floor), leaving the lower bound uncertified; ${a.bytes} bytes arrived`;
+        detail = `a drip that outlives the total-answer deadline: the read ended ${a.ended} with dial-inclusive close upper bound ${dialCloseUpper} ms and close ceiling ${upperCut} ms (<= ${ceiling} ms ceiling), but the last authenticated drip witness was written at ${shownWitness} (< ${floor} ms floor), leaving the lower bound uncertified; ${a.bytes} bytes arrived`;
       } else {
-        detail = `a drip that outlives the total-answer deadline: the read ended ${a.ended} with authenticated post-accept drip witness at ${provenOpenCut} ms (>= ${floor} ms floor, <= ${ceiling} ms ceiling), but the close upper bound reached ${upperCut} ms (> ${ceiling} ms ceiling) without a post-ceiling drip witness, leaving the upper bound uncertified; ${a.bytes} bytes arrived`;
+        detail = `a drip that outlives the total-answer deadline: the read ended ${a.ended} with authenticated drip witness at ${provenOpenCut} ms (>= ${floor} ms floor, <= ${ceiling} ms ceiling), but the close upper bound reached ${upperCut} ms (> ${ceiling} ms ceiling) without a post-ceiling drip witness, leaving the upper bound uncertified; ${a.bytes} bytes arrived`;
       }
     } else if (a.ended === "error" && (a.status !== 200 || !(a.bytes > 0))) {
       detail = `a drip that outlives the total-answer deadline: the read ended ${a.ended} with status ${a.status} and ${a.bytes} bytes before any authenticated drip witness arrived (expected 200 cut at ${T.answerMs} ± ${T.early}/${T.late})`;
