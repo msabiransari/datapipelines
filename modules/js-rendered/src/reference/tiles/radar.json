@@ -1058,5 +1058,861 @@
    "points": 0,
    "labels": "none"
   }
+ },
+ {
+  "document": {
+   "display_name": "two-series",
+   "renderer": {
+    "kind": "chart",
+    "version": "1"
+   },
+   "inputs": {
+    "result": {
+     "columns": [
+      {
+       "name": "a",
+       "type": "STRING",
+       "nullable": false
+      },
+      {
+       "name": "s",
+       "type": "STRING",
+       "nullable": false
+      },
+      {
+       "name": "v",
+       "type": "INTEGER",
+       "nullable": true
+      }
+     ]
+    }
+   },
+   "config": {
+    "mark": {
+     "type": "radar"
+    },
+    "encoding": {
+     "theta": {
+      "field": "a",
+      "type": "nominal",
+      "sort": null
+     },
+     "r": {
+      "field": "v",
+      "type": "quantitative",
+      "aggregate": "sum"
+     },
+     "color": {
+      "field": "s",
+      "type": "nominal",
+      "sort": null
+     }
+    },
+    "title": {
+     "text": "Scorecard",
+     "subtitle": "Six measures, two quarters"
+    }
+   }
+  },
+  "columns": {
+   "a": [
+    "Speed",
+    "Cost",
+    "Freshness",
+    "Coverage",
+    "Quality",
+    "Uptime",
+    "Speed",
+    "Cost",
+    "Freshness",
+    "Coverage",
+    "Quality",
+    "Uptime"
+   ],
+   "s": [
+    "This quarter",
+    "This quarter",
+    "This quarter",
+    "This quarter",
+    "This quarter",
+    "This quarter",
+    "Last quarter",
+    "Last quarter",
+    "Last quarter",
+    "Last quarter",
+    "Last quarter",
+    "Last quarter"
+   ],
+   "v": [
+    82,
+    64,
+    91,
+    73,
+    88,
+    96,
+    70,
+    71,
+    78,
+    60,
+    81,
+    93
+   ]
+  },
+  "types": {
+   "a": "STRING",
+   "s": "STRING",
+   "v": "INTEGER"
+  },
+  "id": "full-edge",
+  "title": "Two quarters across six measures, at 360 \u00d7 240: the lower edge of full",
+  "frame": {
+   "w": 360,
+   "h": 240
+  },
+  "hidden": [],
+  "expect": {
+   "state": "rendered",
+   "level": "full",
+   "legend": "top",
+   "struck": [],
+   "dots": 0,
+   "points": 12
+  }
+ },
+ {
+  "document": {
+   "display_name": "two-series",
+   "renderer": {
+    "kind": "chart",
+    "version": "1"
+   },
+   "inputs": {
+    "result": {
+     "columns": [
+      {
+       "name": "a",
+       "type": "STRING",
+       "nullable": false
+      },
+      {
+       "name": "s",
+       "type": "STRING",
+       "nullable": false
+      },
+      {
+       "name": "v",
+       "type": "INTEGER",
+       "nullable": true
+      }
+     ]
+    }
+   },
+   "config": {
+    "mark": {
+     "type": "radar"
+    },
+    "encoding": {
+     "theta": {
+      "field": "a",
+      "type": "nominal",
+      "sort": null
+     },
+     "r": {
+      "field": "v",
+      "type": "quantitative",
+      "aggregate": "sum"
+     },
+     "color": {
+      "field": "s",
+      "type": "nominal",
+      "sort": null
+     }
+    },
+    "title": {
+     "text": "Scorecard",
+     "subtitle": "Six measures, two quarters"
+    }
+   }
+  },
+  "columns": {
+   "a": [
+    "Speed",
+    "Cost",
+    "Freshness",
+    "Coverage",
+    "Quality",
+    "Uptime",
+    "Speed",
+    "Cost",
+    "Freshness",
+    "Coverage",
+    "Quality",
+    "Uptime"
+   ],
+   "s": [
+    "This quarter",
+    "This quarter",
+    "This quarter",
+    "This quarter",
+    "This quarter",
+    "This quarter",
+    "Last quarter",
+    "Last quarter",
+    "Last quarter",
+    "Last quarter",
+    "Last quarter",
+    "Last quarter"
+   ],
+   "v": [
+    82,
+    64,
+    91,
+    73,
+    88,
+    96,
+    70,
+    71,
+    78,
+    60,
+    81,
+    93
+   ]
+  },
+  "types": {
+   "a": "STRING",
+   "s": "STRING",
+   "v": "INTEGER"
+  },
+  "id": "full-below",
+  "title": "Two quarters across six measures, at 359 \u00d7 240: one pixel below full",
+  "frame": {
+   "w": 359,
+   "h": 240
+  },
+  "hidden": [],
+  "expect": {
+   "state": "rendered",
+   "level": "compact",
+   "legend": "bottom",
+   "struck": [],
+   "dots": 0,
+   "points": 12
+  }
+ },
+ {
+  "document": {
+   "display_name": "two-series",
+   "renderer": {
+    "kind": "chart",
+    "version": "1"
+   },
+   "inputs": {
+    "result": {
+     "columns": [
+      {
+       "name": "a",
+       "type": "STRING",
+       "nullable": false
+      },
+      {
+       "name": "s",
+       "type": "STRING",
+       "nullable": false
+      },
+      {
+       "name": "v",
+       "type": "INTEGER",
+       "nullable": true
+      }
+     ]
+    }
+   },
+   "config": {
+    "mark": {
+     "type": "radar"
+    },
+    "encoding": {
+     "theta": {
+      "field": "a",
+      "type": "nominal",
+      "sort": null
+     },
+     "r": {
+      "field": "v",
+      "type": "quantitative",
+      "aggregate": "sum"
+     },
+     "color": {
+      "field": "s",
+      "type": "nominal",
+      "sort": null
+     }
+    },
+    "title": {
+     "text": "Scorecard",
+     "subtitle": "Six measures, two quarters"
+    }
+   }
+  },
+  "columns": {
+   "a": [
+    "Speed",
+    "Cost",
+    "Freshness",
+    "Coverage",
+    "Quality",
+    "Uptime",
+    "Speed",
+    "Cost",
+    "Freshness",
+    "Coverage",
+    "Quality",
+    "Uptime"
+   ],
+   "s": [
+    "This quarter",
+    "This quarter",
+    "This quarter",
+    "This quarter",
+    "This quarter",
+    "This quarter",
+    "Last quarter",
+    "Last quarter",
+    "Last quarter",
+    "Last quarter",
+    "Last quarter",
+    "Last quarter"
+   ],
+   "v": [
+    82,
+    64,
+    91,
+    73,
+    88,
+    96,
+    70,
+    71,
+    78,
+    60,
+    81,
+    93
+   ]
+  },
+  "types": {
+   "a": "STRING",
+   "s": "STRING",
+   "v": "INTEGER"
+  },
+  "id": "compact-edge",
+  "title": "Two quarters across six measures, at 200 \u00d7 140: the lower edge of compact",
+  "frame": {
+   "w": 200,
+   "h": 140
+  },
+  "hidden": [],
+  "expect": {
+   "state": "rendered",
+   "level": "compact",
+   "legend": "bottom",
+   "struck": [],
+   "dots": 0,
+   "points": 12
+  }
+ },
+ {
+  "document": {
+   "display_name": "two-series",
+   "renderer": {
+    "kind": "chart",
+    "version": "1"
+   },
+   "inputs": {
+    "result": {
+     "columns": [
+      {
+       "name": "a",
+       "type": "STRING",
+       "nullable": false
+      },
+      {
+       "name": "s",
+       "type": "STRING",
+       "nullable": false
+      },
+      {
+       "name": "v",
+       "type": "INTEGER",
+       "nullable": true
+      }
+     ]
+    }
+   },
+   "config": {
+    "mark": {
+     "type": "radar"
+    },
+    "encoding": {
+     "theta": {
+      "field": "a",
+      "type": "nominal",
+      "sort": null
+     },
+     "r": {
+      "field": "v",
+      "type": "quantitative",
+      "aggregate": "sum"
+     },
+     "color": {
+      "field": "s",
+      "type": "nominal",
+      "sort": null
+     }
+    },
+    "title": {
+     "text": "Scorecard",
+     "subtitle": "Six measures, two quarters"
+    }
+   }
+  },
+  "columns": {
+   "a": [
+    "Speed",
+    "Cost",
+    "Freshness",
+    "Coverage",
+    "Quality",
+    "Uptime",
+    "Speed",
+    "Cost",
+    "Freshness",
+    "Coverage",
+    "Quality",
+    "Uptime"
+   ],
+   "s": [
+    "This quarter",
+    "This quarter",
+    "This quarter",
+    "This quarter",
+    "This quarter",
+    "This quarter",
+    "Last quarter",
+    "Last quarter",
+    "Last quarter",
+    "Last quarter",
+    "Last quarter",
+    "Last quarter"
+   ],
+   "v": [
+    82,
+    64,
+    91,
+    73,
+    88,
+    96,
+    70,
+    71,
+    78,
+    60,
+    81,
+    93
+   ]
+  },
+  "types": {
+   "a": "STRING",
+   "s": "STRING",
+   "v": "INTEGER"
+  },
+  "id": "compact-below",
+  "title": "Two quarters across six measures, at 199 \u00d7 140: one pixel below compact",
+  "frame": {
+   "w": 199,
+   "h": 140
+  },
+  "hidden": [],
+  "expect": {
+   "state": "rendered",
+   "level": "minimal",
+   "legend": "none",
+   "struck": [],
+   "dots": 0,
+   "points": 12
+  }
+ },
+ {
+  "document": {
+   "display_name": "two-series",
+   "renderer": {
+    "kind": "chart",
+    "version": "1"
+   },
+   "inputs": {
+    "result": {
+     "columns": [
+      {
+       "name": "a",
+       "type": "STRING",
+       "nullable": false
+      },
+      {
+       "name": "s",
+       "type": "STRING",
+       "nullable": false
+      },
+      {
+       "name": "v",
+       "type": "INTEGER",
+       "nullable": true
+      }
+     ]
+    }
+   },
+   "config": {
+    "mark": {
+     "type": "radar"
+    },
+    "encoding": {
+     "theta": {
+      "field": "a",
+      "type": "nominal",
+      "sort": null
+     },
+     "r": {
+      "field": "v",
+      "type": "quantitative",
+      "aggregate": "sum"
+     },
+     "color": {
+      "field": "s",
+      "type": "nominal",
+      "sort": null
+     }
+    },
+    "title": {
+     "text": "Scorecard",
+     "subtitle": "Six measures, two quarters"
+    }
+   }
+  },
+  "columns": {
+   "a": [
+    "Speed",
+    "Cost",
+    "Freshness",
+    "Coverage",
+    "Quality",
+    "Uptime",
+    "Speed",
+    "Cost",
+    "Freshness",
+    "Coverage",
+    "Quality",
+    "Uptime"
+   ],
+   "s": [
+    "This quarter",
+    "This quarter",
+    "This quarter",
+    "This quarter",
+    "This quarter",
+    "This quarter",
+    "Last quarter",
+    "Last quarter",
+    "Last quarter",
+    "Last quarter",
+    "Last quarter",
+    "Last quarter"
+   ],
+   "v": [
+    82,
+    64,
+    91,
+    73,
+    88,
+    96,
+    70,
+    71,
+    78,
+    60,
+    81,
+    93
+   ]
+  },
+  "types": {
+   "a": "STRING",
+   "s": "STRING",
+   "v": "INTEGER"
+  },
+  "id": "minimal-edge",
+  "title": "Two quarters across six measures, at 80 \u00d7 24: the lower edge of minimal",
+  "frame": {
+   "w": 80,
+   "h": 24
+  },
+  "hidden": [],
+  "expect": {
+   "state": "rendered",
+   "level": "minimal",
+   "legend": "none",
+   "struck": [],
+   "dots": 0,
+   "points": 12
+  }
+ },
+ {
+  "document": {
+   "display_name": "two-series",
+   "renderer": {
+    "kind": "chart",
+    "version": "1"
+   },
+   "inputs": {
+    "result": {
+     "columns": [
+      {
+       "name": "a",
+       "type": "STRING",
+       "nullable": false
+      },
+      {
+       "name": "s",
+       "type": "STRING",
+       "nullable": false
+      },
+      {
+       "name": "v",
+       "type": "INTEGER",
+       "nullable": true
+      }
+     ]
+    }
+   },
+   "config": {
+    "mark": {
+     "type": "radar"
+    },
+    "encoding": {
+     "theta": {
+      "field": "a",
+      "type": "nominal",
+      "sort": null
+     },
+     "r": {
+      "field": "v",
+      "type": "quantitative",
+      "aggregate": "sum"
+     },
+     "color": {
+      "field": "s",
+      "type": "nominal",
+      "sort": null
+     }
+    },
+    "title": {
+     "text": "Scorecard",
+     "subtitle": "Six measures, two quarters"
+    }
+   }
+  },
+  "columns": {
+   "a": [
+    "Speed",
+    "Cost",
+    "Freshness",
+    "Coverage",
+    "Quality",
+    "Uptime",
+    "Speed",
+    "Cost",
+    "Freshness",
+    "Coverage",
+    "Quality",
+    "Uptime"
+   ],
+   "s": [
+    "This quarter",
+    "This quarter",
+    "This quarter",
+    "This quarter",
+    "This quarter",
+    "This quarter",
+    "Last quarter",
+    "Last quarter",
+    "Last quarter",
+    "Last quarter",
+    "Last quarter",
+    "Last quarter"
+   ],
+   "v": [
+    82,
+    64,
+    91,
+    73,
+    88,
+    96,
+    70,
+    71,
+    78,
+    60,
+    81,
+    93
+   ]
+  },
+  "types": {
+   "a": "STRING",
+   "s": "STRING",
+   "v": "INTEGER"
+  },
+  "id": "minimal-below",
+  "title": "Two quarters across six measures, at 79 \u00d7 24: one pixel below minimal: too small",
+  "frame": {
+   "w": 79,
+   "h": 24
+  },
+  "hidden": [],
+  "expect": {
+   "state": "too-small"
+  }
+ },
+ {
+  "document": {
+   "display_name": "two-series",
+   "renderer": {
+    "kind": "chart",
+    "version": "1"
+   },
+   "inputs": {
+    "result": {
+     "columns": [
+      {
+       "name": "a",
+       "type": "STRING",
+       "nullable": false
+      },
+      {
+       "name": "s",
+       "type": "STRING",
+       "nullable": false
+      },
+      {
+       "name": "v",
+       "type": "INTEGER",
+       "nullable": true
+      }
+     ]
+    }
+   },
+   "config": {
+    "mark": {
+     "type": "radar"
+    },
+    "encoding": {
+     "theta": {
+      "field": "a",
+      "type": "nominal",
+      "sort": null
+     },
+     "r": {
+      "field": "v",
+      "type": "quantitative",
+      "aggregate": "sum"
+     },
+     "color": {
+      "field": "s",
+      "type": "nominal",
+      "sort": null
+     }
+    },
+    "title": {
+     "text": "Scorecard",
+     "subtitle": "Six measures, two quarters"
+    }
+   }
+  },
+  "columns": {
+   "a": [
+    "Speed",
+    "Cost",
+    "Freshness",
+    "Coverage",
+    "Quality",
+    "Uptime",
+    "Speed",
+    "Cost",
+    "Freshness",
+    "Coverage",
+    "Quality",
+    "Uptime"
+   ],
+   "s": [
+    "This quarter",
+    "This quarter",
+    "This quarter",
+    "This quarter",
+    "This quarter",
+    "This quarter",
+    "Last quarter",
+    "Last quarter",
+    "Last quarter",
+    "Last quarter",
+    "Last quarter",
+    "Last quarter"
+   ],
+   "v": [
+    82,
+    64,
+    91,
+    73,
+    88,
+    96,
+    70,
+    71,
+    78,
+    60,
+    81,
+    93
+   ]
+  },
+  "types": {
+   "a": "STRING",
+   "s": "STRING",
+   "v": "INTEGER"
+  },
+  "id": "fluid",
+  "title": "Two quarters across six measures: the phone's tile, the card's width",
+  "frame": {
+   "fluid": true,
+   "h": 240
+  },
+  "hidden": [],
+  "expect": {
+   "full": {
+    "state": "rendered",
+    "level": "full",
+    "legend": "top",
+    "struck": [],
+    "dots": 0,
+    "points": 12
+   },
+   "compact": {
+    "state": "rendered",
+    "level": "compact",
+    "legend": "bottom",
+    "struck": [],
+    "dots": 0,
+    "points": 12
+   },
+   "minimal": {
+    "state": "rendered",
+    "level": "minimal",
+    "legend": "none",
+    "struck": [],
+    "dots": 0,
+    "points": 12
+   },
+   "too-small": {
+    "state": "too-small"
+   }
+  }
  }
 ]

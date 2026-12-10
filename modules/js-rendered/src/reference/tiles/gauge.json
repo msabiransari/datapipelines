@@ -562,5 +562,574 @@
    "dots": 0,
    "arcs": 1
   }
+ },
+ {
+  "id": "full-edge",
+  "title": "bands-target, at 360 \u00d7 240: the lower edge of full",
+  "document": {
+   "display_name": "bands-target",
+   "renderer": {
+    "kind": "chart",
+    "version": "1"
+   },
+   "inputs": {
+    "result": {
+     "columns": [
+      {
+       "name": "v",
+       "type": "INTEGER",
+       "nullable": true
+      }
+     ]
+    }
+   },
+   "config": {
+    "mark": {
+     "type": "gauge",
+     "bands": [
+      {
+       "to": 50,
+       "tone": "bad"
+      },
+      {
+       "to": 80,
+       "tone": "warn"
+      },
+      {
+       "to": 100,
+       "tone": "good"
+      }
+     ],
+     "target": 70
+    },
+    "encoding": {
+     "value": {
+      "field": "v",
+      "type": "quantitative",
+      "aggregate": "sum",
+      "scale": {
+       "domain": [
+        0,
+        100
+       ]
+      }
+     }
+    },
+    "title": {
+     "text": "Uptime"
+    }
+   }
+  },
+  "columns": {
+   "v": [
+    62
+   ]
+  },
+  "types": {
+   "v": "INTEGER"
+  },
+  "frame": {
+   "w": 360,
+   "h": 240
+  },
+  "hidden": [],
+  "expect": {
+   "state": "rendered",
+   "level": "full",
+   "legend": "top",
+   "struck": [],
+   "dots": 0,
+   "arcs": 1
+  }
+ },
+ {
+  "id": "full-below",
+  "title": "bands-target, at 359 \u00d7 240: one pixel below full",
+  "document": {
+   "display_name": "bands-target",
+   "renderer": {
+    "kind": "chart",
+    "version": "1"
+   },
+   "inputs": {
+    "result": {
+     "columns": [
+      {
+       "name": "v",
+       "type": "INTEGER",
+       "nullable": true
+      }
+     ]
+    }
+   },
+   "config": {
+    "mark": {
+     "type": "gauge",
+     "bands": [
+      {
+       "to": 50,
+       "tone": "bad"
+      },
+      {
+       "to": 80,
+       "tone": "warn"
+      },
+      {
+       "to": 100,
+       "tone": "good"
+      }
+     ],
+     "target": 70
+    },
+    "encoding": {
+     "value": {
+      "field": "v",
+      "type": "quantitative",
+      "aggregate": "sum",
+      "scale": {
+       "domain": [
+        0,
+        100
+       ]
+      }
+     }
+    },
+    "title": {
+     "text": "Uptime"
+    }
+   }
+  },
+  "columns": {
+   "v": [
+    62
+   ]
+  },
+  "types": {
+   "v": "INTEGER"
+  },
+  "frame": {
+   "w": 359,
+   "h": 240
+  },
+  "hidden": [],
+  "expect": {
+   "state": "rendered",
+   "level": "compact",
+   "legend": "bottom",
+   "struck": [],
+   "dots": 0,
+   "arcs": 1
+  }
+ },
+ {
+  "id": "compact-edge",
+  "title": "bands-target, at 200 \u00d7 140: the lower edge of compact",
+  "document": {
+   "display_name": "bands-target",
+   "renderer": {
+    "kind": "chart",
+    "version": "1"
+   },
+   "inputs": {
+    "result": {
+     "columns": [
+      {
+       "name": "v",
+       "type": "INTEGER",
+       "nullable": true
+      }
+     ]
+    }
+   },
+   "config": {
+    "mark": {
+     "type": "gauge",
+     "bands": [
+      {
+       "to": 50,
+       "tone": "bad"
+      },
+      {
+       "to": 80,
+       "tone": "warn"
+      },
+      {
+       "to": 100,
+       "tone": "good"
+      }
+     ],
+     "target": 70
+    },
+    "encoding": {
+     "value": {
+      "field": "v",
+      "type": "quantitative",
+      "aggregate": "sum",
+      "scale": {
+       "domain": [
+        0,
+        100
+       ]
+      }
+     }
+    },
+    "title": {
+     "text": "Uptime"
+    }
+   }
+  },
+  "columns": {
+   "v": [
+    62
+   ]
+  },
+  "types": {
+   "v": "INTEGER"
+  },
+  "frame": {
+   "w": 200,
+   "h": 140
+  },
+  "hidden": [],
+  "expect": {
+   "state": "rendered",
+   "level": "compact",
+   "legend": "bottom",
+   "struck": [],
+   "dots": 0,
+   "arcs": 1
+  }
+ },
+ {
+  "id": "compact-below",
+  "title": "bands-target, at 199 \u00d7 140: one pixel below compact",
+  "document": {
+   "display_name": "bands-target",
+   "renderer": {
+    "kind": "chart",
+    "version": "1"
+   },
+   "inputs": {
+    "result": {
+     "columns": [
+      {
+       "name": "v",
+       "type": "INTEGER",
+       "nullable": true
+      }
+     ]
+    }
+   },
+   "config": {
+    "mark": {
+     "type": "gauge",
+     "bands": [
+      {
+       "to": 50,
+       "tone": "bad"
+      },
+      {
+       "to": 80,
+       "tone": "warn"
+      },
+      {
+       "to": 100,
+       "tone": "good"
+      }
+     ],
+     "target": 70
+    },
+    "encoding": {
+     "value": {
+      "field": "v",
+      "type": "quantitative",
+      "aggregate": "sum",
+      "scale": {
+       "domain": [
+        0,
+        100
+       ]
+      }
+     }
+    },
+    "title": {
+     "text": "Uptime"
+    }
+   }
+  },
+  "columns": {
+   "v": [
+    62
+   ]
+  },
+  "types": {
+   "v": "INTEGER"
+  },
+  "frame": {
+   "w": 199,
+   "h": 140
+  },
+  "hidden": [],
+  "expect": {
+   "state": "rendered",
+   "level": "minimal",
+   "legend": "none",
+   "struck": [],
+   "dots": 0,
+   "arcs": 1
+  }
+ },
+ {
+  "id": "minimal-edge",
+  "title": "bands-target, at 80 \u00d7 24: the lower edge of minimal",
+  "document": {
+   "display_name": "bands-target",
+   "renderer": {
+    "kind": "chart",
+    "version": "1"
+   },
+   "inputs": {
+    "result": {
+     "columns": [
+      {
+       "name": "v",
+       "type": "INTEGER",
+       "nullable": true
+      }
+     ]
+    }
+   },
+   "config": {
+    "mark": {
+     "type": "gauge",
+     "bands": [
+      {
+       "to": 50,
+       "tone": "bad"
+      },
+      {
+       "to": 80,
+       "tone": "warn"
+      },
+      {
+       "to": 100,
+       "tone": "good"
+      }
+     ],
+     "target": 70
+    },
+    "encoding": {
+     "value": {
+      "field": "v",
+      "type": "quantitative",
+      "aggregate": "sum",
+      "scale": {
+       "domain": [
+        0,
+        100
+       ]
+      }
+     }
+    },
+    "title": {
+     "text": "Uptime"
+    }
+   }
+  },
+  "columns": {
+   "v": [
+    62
+   ]
+  },
+  "types": {
+   "v": "INTEGER"
+  },
+  "frame": {
+   "w": 80,
+   "h": 24
+  },
+  "hidden": [],
+  "expect": {
+   "state": "rendered",
+   "level": "minimal",
+   "legend": "none",
+   "struck": [],
+   "dots": 0,
+   "arcs": 1
+  }
+ },
+ {
+  "id": "minimal-below",
+  "title": "bands-target, at 79 \u00d7 24: one pixel below minimal: too small",
+  "document": {
+   "display_name": "bands-target",
+   "renderer": {
+    "kind": "chart",
+    "version": "1"
+   },
+   "inputs": {
+    "result": {
+     "columns": [
+      {
+       "name": "v",
+       "type": "INTEGER",
+       "nullable": true
+      }
+     ]
+    }
+   },
+   "config": {
+    "mark": {
+     "type": "gauge",
+     "bands": [
+      {
+       "to": 50,
+       "tone": "bad"
+      },
+      {
+       "to": 80,
+       "tone": "warn"
+      },
+      {
+       "to": 100,
+       "tone": "good"
+      }
+     ],
+     "target": 70
+    },
+    "encoding": {
+     "value": {
+      "field": "v",
+      "type": "quantitative",
+      "aggregate": "sum",
+      "scale": {
+       "domain": [
+        0,
+        100
+       ]
+      }
+     }
+    },
+    "title": {
+     "text": "Uptime"
+    }
+   }
+  },
+  "columns": {
+   "v": [
+    62
+   ]
+  },
+  "types": {
+   "v": "INTEGER"
+  },
+  "frame": {
+   "w": 79,
+   "h": 24
+  },
+  "hidden": [],
+  "expect": {
+   "state": "too-small"
+  }
+ },
+ {
+  "id": "fluid",
+  "title": "bands-target: the phone's tile, the card's width",
+  "document": {
+   "display_name": "bands-target",
+   "renderer": {
+    "kind": "chart",
+    "version": "1"
+   },
+   "inputs": {
+    "result": {
+     "columns": [
+      {
+       "name": "v",
+       "type": "INTEGER",
+       "nullable": true
+      }
+     ]
+    }
+   },
+   "config": {
+    "mark": {
+     "type": "gauge",
+     "bands": [
+      {
+       "to": 50,
+       "tone": "bad"
+      },
+      {
+       "to": 80,
+       "tone": "warn"
+      },
+      {
+       "to": 100,
+       "tone": "good"
+      }
+     ],
+     "target": 70
+    },
+    "encoding": {
+     "value": {
+      "field": "v",
+      "type": "quantitative",
+      "aggregate": "sum",
+      "scale": {
+       "domain": [
+        0,
+        100
+       ]
+      }
+     }
+    },
+    "title": {
+     "text": "Uptime"
+    }
+   }
+  },
+  "columns": {
+   "v": [
+    62
+   ]
+  },
+  "types": {
+   "v": "INTEGER"
+  },
+  "frame": {
+   "fluid": true,
+   "h": 240
+  },
+  "hidden": [],
+  "expect": {
+   "full": {
+    "state": "rendered",
+    "level": "full",
+    "legend": "top",
+    "struck": [],
+    "dots": 0,
+    "arcs": 1
+   },
+   "compact": {
+    "state": "rendered",
+    "level": "compact",
+    "legend": "bottom",
+    "struck": [],
+    "dots": 0,
+    "arcs": 1
+   },
+   "minimal": {
+    "state": "rendered",
+    "level": "minimal",
+    "legend": "none",
+    "struck": [],
+    "dots": 0,
+    "arcs": 1
+   },
+   "too-small": {
+    "state": "too-small"
+   }
+  }
  }
 ]

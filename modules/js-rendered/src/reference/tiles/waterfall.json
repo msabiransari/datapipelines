@@ -870,5 +870,601 @@
    "code": "chart.too_many_marks"
   },
   "study": null
+ },
+ {
+  "id": "full-edge",
+  "title": "Opening, changes and total, at 360 \u00d7 240: the lower edge of full",
+  "document": {
+   "display_name": "basic",
+   "renderer": {
+    "kind": "chart",
+    "version": "1"
+   },
+   "inputs": {
+    "result": {
+     "columns": [
+      {
+       "name": "s",
+       "type": "STRING",
+       "nullable": true
+      },
+      {
+       "name": "v",
+       "type": "INTEGER",
+       "nullable": true
+      }
+     ]
+    }
+   },
+   "config": {
+    "mark": {
+     "type": "waterfall"
+    },
+    "encoding": {
+     "x": {
+      "field": "s",
+      "type": "nominal",
+      "sort": null
+     },
+     "y": {
+      "field": "v",
+      "type": "quantitative",
+      "aggregate": "sum",
+      "unit": "USD"
+     }
+    },
+    "title": {
+     "text": "Cash bridge"
+    }
+   }
+  },
+  "columns": {
+   "s": [
+    "Start",
+    "Sales",
+    "Refunds",
+    "Costs",
+    "Tax",
+    "Bonus"
+   ],
+   "v": [
+    100,
+    40,
+    -15,
+    -30,
+    -12,
+    22
+   ]
+  },
+  "types": {
+   "s": "STRING",
+   "v": "INTEGER"
+  },
+  "frame": {
+   "w": 360,
+   "h": 240
+  },
+  "hidden": [],
+  "expect": {
+   "state": "rendered",
+   "level": "full",
+   "legend": "top",
+   "struck": [],
+   "dots": 0
+  },
+  "study": null
+ },
+ {
+  "id": "full-below",
+  "title": "Opening, changes and total, at 359 \u00d7 240: one pixel below full",
+  "document": {
+   "display_name": "basic",
+   "renderer": {
+    "kind": "chart",
+    "version": "1"
+   },
+   "inputs": {
+    "result": {
+     "columns": [
+      {
+       "name": "s",
+       "type": "STRING",
+       "nullable": true
+      },
+      {
+       "name": "v",
+       "type": "INTEGER",
+       "nullable": true
+      }
+     ]
+    }
+   },
+   "config": {
+    "mark": {
+     "type": "waterfall"
+    },
+    "encoding": {
+     "x": {
+      "field": "s",
+      "type": "nominal",
+      "sort": null
+     },
+     "y": {
+      "field": "v",
+      "type": "quantitative",
+      "aggregate": "sum",
+      "unit": "USD"
+     }
+    },
+    "title": {
+     "text": "Cash bridge"
+    }
+   }
+  },
+  "columns": {
+   "s": [
+    "Start",
+    "Sales",
+    "Refunds",
+    "Costs",
+    "Tax",
+    "Bonus"
+   ],
+   "v": [
+    100,
+    40,
+    -15,
+    -30,
+    -12,
+    22
+   ]
+  },
+  "types": {
+   "s": "STRING",
+   "v": "INTEGER"
+  },
+  "frame": {
+   "w": 359,
+   "h": 240
+  },
+  "hidden": [],
+  "expect": {
+   "state": "rendered",
+   "level": "compact",
+   "legend": "bottom",
+   "struck": [],
+   "dots": 0
+  },
+  "study": null
+ },
+ {
+  "id": "compact-edge",
+  "title": "Opening, changes and total, at 200 \u00d7 140: the lower edge of compact",
+  "document": {
+   "display_name": "basic",
+   "renderer": {
+    "kind": "chart",
+    "version": "1"
+   },
+   "inputs": {
+    "result": {
+     "columns": [
+      {
+       "name": "s",
+       "type": "STRING",
+       "nullable": true
+      },
+      {
+       "name": "v",
+       "type": "INTEGER",
+       "nullable": true
+      }
+     ]
+    }
+   },
+   "config": {
+    "mark": {
+     "type": "waterfall"
+    },
+    "encoding": {
+     "x": {
+      "field": "s",
+      "type": "nominal",
+      "sort": null
+     },
+     "y": {
+      "field": "v",
+      "type": "quantitative",
+      "aggregate": "sum",
+      "unit": "USD"
+     }
+    },
+    "title": {
+     "text": "Cash bridge"
+    }
+   }
+  },
+  "columns": {
+   "s": [
+    "Start",
+    "Sales",
+    "Refunds",
+    "Costs",
+    "Tax",
+    "Bonus"
+   ],
+   "v": [
+    100,
+    40,
+    -15,
+    -30,
+    -12,
+    22
+   ]
+  },
+  "types": {
+   "s": "STRING",
+   "v": "INTEGER"
+  },
+  "frame": {
+   "w": 200,
+   "h": 140
+  },
+  "hidden": [],
+  "expect": {
+   "state": "rendered",
+   "level": "compact",
+   "legend": "bottom",
+   "struck": [],
+   "dots": 0
+  },
+  "study": null
+ },
+ {
+  "id": "compact-below",
+  "title": "Opening, changes and total, at 199 \u00d7 140: one pixel below compact",
+  "document": {
+   "display_name": "basic",
+   "renderer": {
+    "kind": "chart",
+    "version": "1"
+   },
+   "inputs": {
+    "result": {
+     "columns": [
+      {
+       "name": "s",
+       "type": "STRING",
+       "nullable": true
+      },
+      {
+       "name": "v",
+       "type": "INTEGER",
+       "nullable": true
+      }
+     ]
+    }
+   },
+   "config": {
+    "mark": {
+     "type": "waterfall"
+    },
+    "encoding": {
+     "x": {
+      "field": "s",
+      "type": "nominal",
+      "sort": null
+     },
+     "y": {
+      "field": "v",
+      "type": "quantitative",
+      "aggregate": "sum",
+      "unit": "USD"
+     }
+    },
+    "title": {
+     "text": "Cash bridge"
+    }
+   }
+  },
+  "columns": {
+   "s": [
+    "Start",
+    "Sales",
+    "Refunds",
+    "Costs",
+    "Tax",
+    "Bonus"
+   ],
+   "v": [
+    100,
+    40,
+    -15,
+    -30,
+    -12,
+    22
+   ]
+  },
+  "types": {
+   "s": "STRING",
+   "v": "INTEGER"
+  },
+  "frame": {
+   "w": 199,
+   "h": 140
+  },
+  "hidden": [],
+  "expect": {
+   "state": "rendered",
+   "level": "minimal",
+   "legend": "none",
+   "struck": [],
+   "dots": 0
+  },
+  "study": null
+ },
+ {
+  "id": "minimal-edge",
+  "title": "Opening, changes and total, at 80 \u00d7 24: the lower edge of minimal",
+  "document": {
+   "display_name": "basic",
+   "renderer": {
+    "kind": "chart",
+    "version": "1"
+   },
+   "inputs": {
+    "result": {
+     "columns": [
+      {
+       "name": "s",
+       "type": "STRING",
+       "nullable": true
+      },
+      {
+       "name": "v",
+       "type": "INTEGER",
+       "nullable": true
+      }
+     ]
+    }
+   },
+   "config": {
+    "mark": {
+     "type": "waterfall"
+    },
+    "encoding": {
+     "x": {
+      "field": "s",
+      "type": "nominal",
+      "sort": null
+     },
+     "y": {
+      "field": "v",
+      "type": "quantitative",
+      "aggregate": "sum",
+      "unit": "USD"
+     }
+    },
+    "title": {
+     "text": "Cash bridge"
+    }
+   }
+  },
+  "columns": {
+   "s": [
+    "Start",
+    "Sales",
+    "Refunds",
+    "Costs",
+    "Tax",
+    "Bonus"
+   ],
+   "v": [
+    100,
+    40,
+    -15,
+    -30,
+    -12,
+    22
+   ]
+  },
+  "types": {
+   "s": "STRING",
+   "v": "INTEGER"
+  },
+  "frame": {
+   "w": 80,
+   "h": 24
+  },
+  "hidden": [],
+  "expect": {
+   "state": "rendered",
+   "level": "minimal",
+   "legend": "none",
+   "struck": [],
+   "dots": 0
+  },
+  "study": null
+ },
+ {
+  "id": "minimal-below",
+  "title": "Opening, changes and total, at 79 \u00d7 24: one pixel below minimal: too small",
+  "document": {
+   "display_name": "basic",
+   "renderer": {
+    "kind": "chart",
+    "version": "1"
+   },
+   "inputs": {
+    "result": {
+     "columns": [
+      {
+       "name": "s",
+       "type": "STRING",
+       "nullable": true
+      },
+      {
+       "name": "v",
+       "type": "INTEGER",
+       "nullable": true
+      }
+     ]
+    }
+   },
+   "config": {
+    "mark": {
+     "type": "waterfall"
+    },
+    "encoding": {
+     "x": {
+      "field": "s",
+      "type": "nominal",
+      "sort": null
+     },
+     "y": {
+      "field": "v",
+      "type": "quantitative",
+      "aggregate": "sum",
+      "unit": "USD"
+     }
+    },
+    "title": {
+     "text": "Cash bridge"
+    }
+   }
+  },
+  "columns": {
+   "s": [
+    "Start",
+    "Sales",
+    "Refunds",
+    "Costs",
+    "Tax",
+    "Bonus"
+   ],
+   "v": [
+    100,
+    40,
+    -15,
+    -30,
+    -12,
+    22
+   ]
+  },
+  "types": {
+   "s": "STRING",
+   "v": "INTEGER"
+  },
+  "frame": {
+   "w": 79,
+   "h": 24
+  },
+  "hidden": [],
+  "expect": {
+   "state": "too-small"
+  },
+  "study": null
+ },
+ {
+  "id": "fluid",
+  "title": "Opening, changes and total: the phone's tile, the card's width",
+  "document": {
+   "display_name": "basic",
+   "renderer": {
+    "kind": "chart",
+    "version": "1"
+   },
+   "inputs": {
+    "result": {
+     "columns": [
+      {
+       "name": "s",
+       "type": "STRING",
+       "nullable": true
+      },
+      {
+       "name": "v",
+       "type": "INTEGER",
+       "nullable": true
+      }
+     ]
+    }
+   },
+   "config": {
+    "mark": {
+     "type": "waterfall"
+    },
+    "encoding": {
+     "x": {
+      "field": "s",
+      "type": "nominal",
+      "sort": null
+     },
+     "y": {
+      "field": "v",
+      "type": "quantitative",
+      "aggregate": "sum",
+      "unit": "USD"
+     }
+    },
+    "title": {
+     "text": "Cash bridge"
+    }
+   }
+  },
+  "columns": {
+   "s": [
+    "Start",
+    "Sales",
+    "Refunds",
+    "Costs",
+    "Tax",
+    "Bonus"
+   ],
+   "v": [
+    100,
+    40,
+    -15,
+    -30,
+    -12,
+    22
+   ]
+  },
+  "types": {
+   "s": "STRING",
+   "v": "INTEGER"
+  },
+  "frame": {
+   "fluid": true,
+   "h": 240
+  },
+  "hidden": [],
+  "expect": {
+   "full": {
+    "state": "rendered",
+    "level": "full",
+    "legend": "top",
+    "struck": [],
+    "dots": 0
+   },
+   "compact": {
+    "state": "rendered",
+    "level": "compact",
+    "legend": "bottom",
+    "struck": [],
+    "dots": 0
+   },
+   "minimal": {
+    "state": "rendered",
+    "level": "minimal",
+    "legend": "none",
+    "struck": [],
+    "dots": 0
+   },
+   "too-small": {
+    "state": "too-small"
+   }
+  },
+  "study": null
  }
 ]

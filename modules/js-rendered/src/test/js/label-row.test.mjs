@@ -10,13 +10,12 @@
 // helper's widths and gap) by D1 to D3's sentence; the row's own answer (`drawn`) is the thing under test. Before the
 // lane the rule asked for min(widest, 6 em) + gap on every row, and a row of ten-digit labels came out empty in a band
 // of label distances.
-// D9 (what the rule does not promise): the rule counts every k-th label from the FIRST and has no second choice, so a
-// row is still empty when every kept label stands where the frame's edge leaves it less than its width, although a
-// label the rule did not keep would fit (issue #1092). The boundary test pins that case with its control.
+// #1092: when the first start places nothing, later starts compete by the number of labels they can place whole.
+// The lowest start wins a tie. The boundary test pins the empty first start and its wider control.
 //
 // The gates read the same checks on a planted copy of the engine (forms.mjs plant(): the anchor occurs exactly once):
 // UNDO_D1 is the rule of the base on a whole-label row (G1), UNDO_D2 keeps the neighbours' term for a label kept alone
-// (G2), both together are the engine of the base, which "nothing else moved" compares every picture with.
+// (G2). "Nothing else moved" compares every picture with both changes and the second choice disabled.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { engine, engineWith, testTypes, typeFixtures, typeInputOf, chartFixtures, inputOf, canonical } from "./engine.mjs";
@@ -28,14 +27,17 @@ const WANT_NOW = 'var k = 1, want = (o.whole === true ? widest : Math.min(widest
 const WANT_BASE = 'var k = 1, want = Math.min(widest, look("labelMinEm") * s) + gap;';
 const ROOM_NOW = "var roomJ = Math.min(alone ? Infinity : k * step - gap, 2 * (x - x0), 2 * (x1 - x));";
 const ROOM_BASE = "var roomJ = Math.min(k * step - gap, 2 * (x - x0), 2 * (x1 - x));";
+const SECOND_CHOICE = "if (o.whole === true && placed.length === 0) {";
+const UNDO_SECOND_CHOICE = (s) => plant(s, AXES, SECOND_CHOICE, "if (false) {");
 /** G1's plant: the rule of the base (min(widest, 6 em) + gap) on a whole-label row. */
 const UNDO_D1 = (s) => plant(s, AXES, WANT_NOW, WANT_BASE);
 /** G2's plant: a label kept alone keeps the neighbours' term of its room. */
 const UNDO_D2 = (s) => plant(s, AXES, ROOM_NOW, ROOM_BASE);
-/** The engine of the base: both lines of the lane reverted (the `alone` declaration is then read by nothing). */
+/** The engine before #1087, with both room rules and the later second choice reverted. */
 const BASE = (s) => {
   UNDO_D1(s);
   UNDO_D2(s);
+  UNDO_SECOND_CHOICE(s);
 };
 
 const NAMES = testTypes();
@@ -47,7 +49,7 @@ const COMPARED = [...new Map(FRAMES.concat(EMITTED).map((f) => [f.join("x"), f])
 
 /**
  * An engine with every test type (planted by `edit` first) that records the LAST whole-label row of a render with what
- * D1 to D3 expect of it, computed from the arguments the layout handed the row.
+ * the step rule and second choice expect of it, computed from the arguments the layout handed the row.
  */
 function recording(edit, E = engineWith(NAMES, edit)) {
   const orig = E.axes.labelRow, box = { last: null };
@@ -61,12 +63,20 @@ function recording(edit, E = engineWith(NAMES, edit)) {
       const widest = Math.max(0, ...w);
       let k = 1;
       while (k * step < widest + gap && k < n) k++;
-      const edge = (i) => 2 * Math.min(o.labels[i].x - o.bounds.x0, o.bounds.x1 - o.labels[i].x) >= w[i];
-      const expected = [];
-      for (let j = 0; j < n; j += k) if (edge(j)) expected.push(j);
+      const fits = Array.from(o.labels, (label, i) => {
+        const room = 2 * Math.min(label.x - o.bounds.x0, o.bounds.x1 - label.x);
+        return label.text !== "" && room > 0 && room >= w[i];
+      });
+      // Each fitting label belongs to one start, given by its index modulo k.
+      const starts = Array.from({ length: k }, () => []);
+      fits.forEach((fit, i) => { if (fit) starts[i % k].push(i); });
+      const bestFirst = starts.reduce((best, row) => row.length > best.length ? row : best);
+      const secondChoice = starts[0].length === 0 && bestFirst.length > 0;
+      const expected = secondChoice ? bestFirst : starts[0];
+      const tied = secondChoice && starts.filter((row) => row.length === bestFirst.length).length > 1;
       box.last = {
-        n, k, step, widest, gap, expected, rotated: res.rotated, corner: res.corner,
-        drawn: [...res.drawn], texts: [...res.drawn].map((i) => o.labels[i].text), fits: o.labels.map((_, i) => edge(i)),
+        n, k, step, widest, gap, expected, rotated: res.rotated, corner: res.corner, secondChoice, tied, fits,
+        drawn: [...res.drawn], texts: [...res.drawn].map((i) => o.labels[i].text),
       };
     }
     return res;
@@ -75,31 +85,40 @@ function recording(edit, E = engineWith(NAMES, edit)) {
 }
 
 /** The sweep: every test type, every fixture, every frame; the rows of the levels that draw tick labels. */
-function sweep(edit) {
+function sweep(edit, fixtures = NAMES.flatMap(typeFixtures), frames = FRAMES) {
   const { E, box } = recording(edit);
-  const t = { rows: 0, labelled: 0, empty: 0, emptyThoughOneFits: 0, wrong: 0, thinned: 0, wider: 0, alone: 0, cornerCut: 0, rotated: 0, byType: {}, wrongAt: [] };
-  for (const name of NAMES) for (const f of typeFixtures(name)) for (const [w, h] of FRAMES) {
+  const t = {
+    rows: 0, labelled: 0, empty: 0, emptyThoughOneFits: 0, wrong: 0, thinned: 0, wider: 0, alone: 0,
+    cornerCut: 0, rotated: 0, secondChoiceDrawn: 0, secondChoiceCornerEmpty: 0, ties: 0, byType: {}, wrongAt: [],
+  };
+  for (const f of fixtures) for (const [w, h] of frames) {
     box.last = null;
     const r = E.render(typeInputOf(f.fixture, w, h));
     const L = box.last;
     if (!L || r.state !== "rendered" || r.level === "minimal" || L.n === 0) continue;
     t.rows++;
-    t.byType[name] = (t.byType[name] || 0) + 1;
+    t.byType[f.wire] = (t.byType[f.wire] || 0) + 1;
     if (L.rotated) t.rotated++;
     if (L.k > 1) t.thinned++;
     if (L.k >= L.n && L.n > 1) t.alone++;
     if (L.widest > 72) t.wider++;
     if (L.corner === "cut") t.cornerCut++;
-    if (L.drawn.length > 0) t.labelled++;
-    else {
+    if (L.tied) t.ties++;
+    if (L.drawn.length > 0) {
+      t.labelled++;
+      if (L.secondChoice) t.secondChoiceDrawn++;
+    } else {
       t.empty++;
-      if (L.fits.some(Boolean)) t.emptyThoughOneFits++;
+      // A cut proves there was a placed label before the corner rule ran.
+      if (L.corner === "cut") {
+        if (L.secondChoice) t.secondChoiceCornerEmpty++;
+      } else if (L.fits.some(Boolean)) t.emptyThoughOneFits++;
     }
     // D3: the corner rule may cut the first kept label and nothing else
     const want = L.corner === "cut" && L.drawn[0] !== L.expected[0] ? L.expected.slice(1) : L.expected;
     if (JSON.stringify(L.drawn) !== JSON.stringify(want)) {
       t.wrong++;
-      t.wrongAt.push(`${name}/${f.name} ${w}x${h}: n ${L.n}, step ${L.step.toFixed(2)}, widest ${L.widest.toFixed(2)}, k ${L.k}: drawn ${JSON.stringify(L.drawn)}, expected ${JSON.stringify(want)}`);
+      t.wrongAt.push(`${f.wire}/${f.name} ${w}x${h}: n ${L.n}, step ${L.step.toFixed(2)}, widest ${L.widest.toFixed(2)}, k ${L.k}: drawn ${JSON.stringify(L.drawn)}, expected ${JSON.stringify(want)}`);
     }
   }
   return t;
@@ -117,7 +136,8 @@ test("A.1 a position axis's label row keeps every k-th label whole, k from the w
   assert.ok(t.thinned >= 100, "rows the rule thinned: " + t.thinned);
   assert.ok(t.wider >= 100, "rows whose widest label is wider than 6 em at the text size 12: " + t.wider);
   assert.deepEqual(t.wrongAt.slice(0, 12), [], t.wrong + " rows not as D1 to D3 say");
-  // A count of THESE fixtures, not a property of the rule (D9: see the boundary test).
+  assert.equal(t.emptyThoughOneFits, 0, "rows empty before the corner rule with a fitting label");
+  // A count of these fixtures. A row can be empty when the frame's edges leave every label too little room.
   assert.equal(t.empty, 0, "empty rows over the test types' fixtures");
 });
 
@@ -145,26 +165,59 @@ test("A.2 the worked examples of 1087, by their texts: ten-digit labels, and une
   }
 });
 
-// D9: the boundary of the rule, pinned with its control. Built here from test_bins/long-edges (no fixture file: a new
-// fixture would enter every count of the brief). Green on the base as well, where the row is empty too: it pins what
-// this lane does NOT change (issue #1092), and is no gate of the lane.
-test("D9 the boundary of 1087's rule: when every kept label stands at the frame's edge the row is empty, though a label not kept would fit (#1092); the control draws it", () => {
-  const rec = recording(null);
-  const fx = JSON.parse(JSON.stringify(fixtureOf("test_bins", "long-edges")));
-  fx.document.config.encoding.x.edges = [123456700000000, 123456750000000, 123456800000000];
-  fx.columns.v = [123456710000000, 123456760000000];
+function longEdges(n) {
+  const fx = structuredClone(fixtureOf("test_bins", "long-edges"));
+  const edges = Array.from({ length: n }, (_, i) => 123456700000000 + 50000000 * i);
+  fx.document.config.encoding.x.edges = edges;
+  fx.columns.v = edges.slice(0, -1).map((edge) => edge + 10000000);
   delete fx.expect;
-  const a = rowOf(rec, "test_bins", fx, 200, 140).L;
+  return fx;
+}
+
+// Built from test_bins/long-edges. At 200 × 140 the middle label fits and both end labels fall at the frame's edges.
+function checkBoundary(edit) {
+  const rec = recording(edit);
+  const fx = longEdges(3);
+  const { L: a, ticks } = rowOf(rec, "test_bins", fx, 200, 140);
   console.log(`three fifteen-digit edges 200x140: n ${a.n}, step ${a.step.toFixed(2)}, widest ${a.widest.toFixed(2)}, k ${a.k}, fits the edges ${JSON.stringify(a.fits)}, expected ${JSON.stringify(a.expected)}, drawn ${JSON.stringify(a.texts)}`);
   assert.equal(a.n, 3);
   assert.equal(a.k, 2);
-  assert.equal(JSON.stringify(a.fits), "[false,true,false]"); // by text: the row's labels are an array of the engine's realm
-  assert.deepEqual(a.expected, []);
-  assert.deepEqual(a.drawn, []);
+  assert.deepEqual(a.fits, [false, true, false]);
+  assert.deepEqual(a.drawn, [1], "the narrow row draws the middle label");
+  assert.deepEqual(a.texts, ["123,456,750,000,000"]);
+  assert.ok(ticks.has("123,456,750,000,000"), "the picture holds the middle tick text");
   const b = rowOf(rec, "test_bins", fx, 320, 140).L; // the control: far enough apart for k = 1, the middle label drawn
   console.log(`three fifteen-digit edges 320x140: n ${b.n}, step ${b.step.toFixed(2)}, k ${b.k}, drawn ${JSON.stringify(b.texts)}`);
   assert.equal(b.k, 1);
   assert.deepEqual(b.drawn, [1]);
+}
+
+test("a whole-label row with an empty first start draws the middle label at 200 × 140 (#1092)", () => {
+  checkBoundary(null);
+});
+
+function generatedSweep(edit) {
+  const fixtures = Array.from({ length: 6 }, (_, i) => ({ wire: "test_bins", name: `${i + 3}-edges`, fixture: longEdges(i + 3) }));
+  const frames = Array.from({ length: 15 }, (_, i) => 160 + 20 * i).flatMap((w) => [[w, 140], [w, 200]]);
+  return sweep(edit, fixtures, frames);
+}
+
+function checkGeneratedRows(t) {
+  assert.equal(t.emptyThoughOneFits, 0, `rows empty before the corner rule with a fitting label: ${t.wrongAt[0]}`);
+  assert.deepEqual(t.wrongAt.slice(0, 12), [], `${t.wrong} rows disagree with the start oracle`);
+}
+
+function checkSecondChoiceFloor(t) {
+  console.log("rows where the second choice drew a label: " + t.secondChoiceDrawn);
+  assert.ok(t.secondChoiceDrawn >= 10, "second-choice coverage floor: " + t.secondChoiceDrawn);
+}
+
+test("generated long edges exercise the second choice and ties between starts (#1092)", () => {
+  const t = generatedSweep(null);
+  print("generated label rows", t);
+  checkGeneratedRows(t);
+  checkSecondChoiceFloor(t);
+  assert.ok(t.ties > 0, "second-choice ties: " + t.ties);
 });
 
 /** The texts of a picture as a multiset {text: count}. */
@@ -224,4 +277,18 @@ test("G2 the label kept alone (D2): the neighbours' term kept for it leaves unev
   assert.ok(t.wrongAt.some((e) => e.startsWith("test_bins/uneven-edges 200x140:")), "uneven-edges 200x140 among them");
   const rec = recording(UNDO_D2);
   assert.deepEqual(rowOf(rec, "test_bins", fixtureOf("test_bins", "uneven-edges"), 200, 140).L.texts, [], "the third worked example is empty with D2 reverted");
+});
+
+test("G1 of #1092: disabling the second choice fails the boundary, generated rows and coverage floor", () => {
+  assert.throws(() => checkBoundary(UNDO_SECOND_CHOICE), /the narrow row draws the middle label/);
+  const t = generatedSweep(UNDO_SECOND_CHOICE);
+  print("G1 of #1092 plant (second choice disabled)", t);
+  assert.throws(() => checkGeneratedRows(t), /rows empty before the corner rule with a fitting label: test_bins\//);
+  assert.throws(() => checkSecondChoiceFloor(t), /second-choice coverage floor: 0/);
+});
+
+test("G2 of #1092: taking the last of tied starts disagrees with the generated oracle", () => {
+  const t = generatedSweep((s) => plant(s, AXES, "if (candidate.length > placed.length)", "if (candidate.length >= placed.length)"));
+  print("G2 of #1092 plant (last tied start)", t);
+  assert.throws(() => checkGeneratedRows(t), /rows disagree with the start oracle/);
 });

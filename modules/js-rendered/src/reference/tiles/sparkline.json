@@ -841,5 +841,643 @@
    "struck": [],
    "dots": 1
   }
+ },
+ {
+  "document": {
+   "display_name": "rising",
+   "renderer": {
+    "kind": "chart",
+    "version": "1"
+   },
+   "inputs": {
+    "result": {
+     "columns": [
+      {
+       "name": "x",
+       "type": "DATE",
+       "nullable": true
+      },
+      {
+       "name": "v",
+       "type": "DECIMAL",
+       "nullable": true
+      }
+     ]
+    }
+   },
+   "config": {
+    "mark": {
+     "type": "sparkline"
+    },
+    "encoding": {
+     "x": {
+      "field": "x",
+      "type": "temporal"
+     },
+     "y": {
+      "field": "v",
+      "type": "quantitative",
+      "aggregate": "sum"
+     }
+    }
+   }
+  },
+  "columns": {
+   "x": [
+    "2024-01-01",
+    "2024-02-01",
+    "2024-03-01",
+    "2024-04-01",
+    "2024-05-01",
+    "2024-06-01",
+    "2024-07-01",
+    "2024-08-01",
+    "2024-09-01",
+    "2024-10-01",
+    "2024-11-01",
+    "2024-12-01"
+   ],
+   "v": [
+    12,
+    18,
+    15,
+    22,
+    30,
+    28,
+    35,
+    31,
+    26,
+    24,
+    29,
+    40
+   ]
+  },
+  "types": {
+   "x": "DATE",
+   "v": "DECIMAL"
+  },
+  "id": "full-edge",
+  "title": "Sparkline: value, at 360 \u00d7 240: the lower edge of full",
+  "frame": {
+   "w": 360,
+   "h": 240
+  },
+  "hidden": [],
+  "expect": {
+   "state": "rendered",
+   "level": "full",
+   "legend": "none",
+   "struck": [],
+   "dots": 1
+  }
+ },
+ {
+  "document": {
+   "display_name": "rising",
+   "renderer": {
+    "kind": "chart",
+    "version": "1"
+   },
+   "inputs": {
+    "result": {
+     "columns": [
+      {
+       "name": "x",
+       "type": "DATE",
+       "nullable": true
+      },
+      {
+       "name": "v",
+       "type": "DECIMAL",
+       "nullable": true
+      }
+     ]
+    }
+   },
+   "config": {
+    "mark": {
+     "type": "sparkline"
+    },
+    "encoding": {
+     "x": {
+      "field": "x",
+      "type": "temporal"
+     },
+     "y": {
+      "field": "v",
+      "type": "quantitative",
+      "aggregate": "sum"
+     }
+    }
+   }
+  },
+  "columns": {
+   "x": [
+    "2024-01-01",
+    "2024-02-01",
+    "2024-03-01",
+    "2024-04-01",
+    "2024-05-01",
+    "2024-06-01",
+    "2024-07-01",
+    "2024-08-01",
+    "2024-09-01",
+    "2024-10-01",
+    "2024-11-01",
+    "2024-12-01"
+   ],
+   "v": [
+    12,
+    18,
+    15,
+    22,
+    30,
+    28,
+    35,
+    31,
+    26,
+    24,
+    29,
+    40
+   ]
+  },
+  "types": {
+   "x": "DATE",
+   "v": "DECIMAL"
+  },
+  "id": "full-below",
+  "title": "Sparkline: value, at 359 \u00d7 240: one pixel below full",
+  "frame": {
+   "w": 359,
+   "h": 240
+  },
+  "hidden": [],
+  "expect": {
+   "state": "rendered",
+   "level": "compact",
+   "legend": "none",
+   "struck": [],
+   "dots": 1
+  }
+ },
+ {
+  "document": {
+   "display_name": "rising",
+   "renderer": {
+    "kind": "chart",
+    "version": "1"
+   },
+   "inputs": {
+    "result": {
+     "columns": [
+      {
+       "name": "x",
+       "type": "DATE",
+       "nullable": true
+      },
+      {
+       "name": "v",
+       "type": "DECIMAL",
+       "nullable": true
+      }
+     ]
+    }
+   },
+   "config": {
+    "mark": {
+     "type": "sparkline"
+    },
+    "encoding": {
+     "x": {
+      "field": "x",
+      "type": "temporal"
+     },
+     "y": {
+      "field": "v",
+      "type": "quantitative",
+      "aggregate": "sum"
+     }
+    }
+   }
+  },
+  "columns": {
+   "x": [
+    "2024-01-01",
+    "2024-02-01",
+    "2024-03-01",
+    "2024-04-01",
+    "2024-05-01",
+    "2024-06-01",
+    "2024-07-01",
+    "2024-08-01",
+    "2024-09-01",
+    "2024-10-01",
+    "2024-11-01",
+    "2024-12-01"
+   ],
+   "v": [
+    12,
+    18,
+    15,
+    22,
+    30,
+    28,
+    35,
+    31,
+    26,
+    24,
+    29,
+    40
+   ]
+  },
+  "types": {
+   "x": "DATE",
+   "v": "DECIMAL"
+  },
+  "id": "compact-edge",
+  "title": "Sparkline: value, at 200 \u00d7 140: the lower edge of compact",
+  "frame": {
+   "w": 200,
+   "h": 140
+  },
+  "hidden": [],
+  "expect": {
+   "state": "rendered",
+   "level": "compact",
+   "legend": "none",
+   "struck": [],
+   "dots": 1
+  }
+ },
+ {
+  "document": {
+   "display_name": "rising",
+   "renderer": {
+    "kind": "chart",
+    "version": "1"
+   },
+   "inputs": {
+    "result": {
+     "columns": [
+      {
+       "name": "x",
+       "type": "DATE",
+       "nullable": true
+      },
+      {
+       "name": "v",
+       "type": "DECIMAL",
+       "nullable": true
+      }
+     ]
+    }
+   },
+   "config": {
+    "mark": {
+     "type": "sparkline"
+    },
+    "encoding": {
+     "x": {
+      "field": "x",
+      "type": "temporal"
+     },
+     "y": {
+      "field": "v",
+      "type": "quantitative",
+      "aggregate": "sum"
+     }
+    }
+   }
+  },
+  "columns": {
+   "x": [
+    "2024-01-01",
+    "2024-02-01",
+    "2024-03-01",
+    "2024-04-01",
+    "2024-05-01",
+    "2024-06-01",
+    "2024-07-01",
+    "2024-08-01",
+    "2024-09-01",
+    "2024-10-01",
+    "2024-11-01",
+    "2024-12-01"
+   ],
+   "v": [
+    12,
+    18,
+    15,
+    22,
+    30,
+    28,
+    35,
+    31,
+    26,
+    24,
+    29,
+    40
+   ]
+  },
+  "types": {
+   "x": "DATE",
+   "v": "DECIMAL"
+  },
+  "id": "compact-below",
+  "title": "Sparkline: value, at 199 \u00d7 140: one pixel below compact",
+  "frame": {
+   "w": 199,
+   "h": 140
+  },
+  "hidden": [],
+  "expect": {
+   "state": "rendered",
+   "level": "minimal",
+   "legend": "none",
+   "struck": [],
+   "dots": 1
+  }
+ },
+ {
+  "document": {
+   "display_name": "rising",
+   "renderer": {
+    "kind": "chart",
+    "version": "1"
+   },
+   "inputs": {
+    "result": {
+     "columns": [
+      {
+       "name": "x",
+       "type": "DATE",
+       "nullable": true
+      },
+      {
+       "name": "v",
+       "type": "DECIMAL",
+       "nullable": true
+      }
+     ]
+    }
+   },
+   "config": {
+    "mark": {
+     "type": "sparkline"
+    },
+    "encoding": {
+     "x": {
+      "field": "x",
+      "type": "temporal"
+     },
+     "y": {
+      "field": "v",
+      "type": "quantitative",
+      "aggregate": "sum"
+     }
+    }
+   }
+  },
+  "columns": {
+   "x": [
+    "2024-01-01",
+    "2024-02-01",
+    "2024-03-01",
+    "2024-04-01",
+    "2024-05-01",
+    "2024-06-01",
+    "2024-07-01",
+    "2024-08-01",
+    "2024-09-01",
+    "2024-10-01",
+    "2024-11-01",
+    "2024-12-01"
+   ],
+   "v": [
+    12,
+    18,
+    15,
+    22,
+    30,
+    28,
+    35,
+    31,
+    26,
+    24,
+    29,
+    40
+   ]
+  },
+  "types": {
+   "x": "DATE",
+   "v": "DECIMAL"
+  },
+  "id": "minimal-edge",
+  "title": "Sparkline: value, at 80 \u00d7 24: the lower edge of minimal",
+  "frame": {
+   "w": 80,
+   "h": 24
+  },
+  "hidden": [],
+  "expect": {
+   "state": "rendered",
+   "level": "minimal",
+   "legend": "none",
+   "struck": [],
+   "dots": 1
+  }
+ },
+ {
+  "document": {
+   "display_name": "rising",
+   "renderer": {
+    "kind": "chart",
+    "version": "1"
+   },
+   "inputs": {
+    "result": {
+     "columns": [
+      {
+       "name": "x",
+       "type": "DATE",
+       "nullable": true
+      },
+      {
+       "name": "v",
+       "type": "DECIMAL",
+       "nullable": true
+      }
+     ]
+    }
+   },
+   "config": {
+    "mark": {
+     "type": "sparkline"
+    },
+    "encoding": {
+     "x": {
+      "field": "x",
+      "type": "temporal"
+     },
+     "y": {
+      "field": "v",
+      "type": "quantitative",
+      "aggregate": "sum"
+     }
+    }
+   }
+  },
+  "columns": {
+   "x": [
+    "2024-01-01",
+    "2024-02-01",
+    "2024-03-01",
+    "2024-04-01",
+    "2024-05-01",
+    "2024-06-01",
+    "2024-07-01",
+    "2024-08-01",
+    "2024-09-01",
+    "2024-10-01",
+    "2024-11-01",
+    "2024-12-01"
+   ],
+   "v": [
+    12,
+    18,
+    15,
+    22,
+    30,
+    28,
+    35,
+    31,
+    26,
+    24,
+    29,
+    40
+   ]
+  },
+  "types": {
+   "x": "DATE",
+   "v": "DECIMAL"
+  },
+  "id": "minimal-below",
+  "title": "Sparkline: value, at 79 \u00d7 24: one pixel below minimal: too small",
+  "frame": {
+   "w": 79,
+   "h": 24
+  },
+  "hidden": [],
+  "expect": {
+   "state": "too-small"
+  }
+ },
+ {
+  "document": {
+   "display_name": "rising",
+   "renderer": {
+    "kind": "chart",
+    "version": "1"
+   },
+   "inputs": {
+    "result": {
+     "columns": [
+      {
+       "name": "x",
+       "type": "DATE",
+       "nullable": true
+      },
+      {
+       "name": "v",
+       "type": "DECIMAL",
+       "nullable": true
+      }
+     ]
+    }
+   },
+   "config": {
+    "mark": {
+     "type": "sparkline"
+    },
+    "encoding": {
+     "x": {
+      "field": "x",
+      "type": "temporal"
+     },
+     "y": {
+      "field": "v",
+      "type": "quantitative",
+      "aggregate": "sum"
+     }
+    }
+   }
+  },
+  "columns": {
+   "x": [
+    "2024-01-01",
+    "2024-02-01",
+    "2024-03-01",
+    "2024-04-01",
+    "2024-05-01",
+    "2024-06-01",
+    "2024-07-01",
+    "2024-08-01",
+    "2024-09-01",
+    "2024-10-01",
+    "2024-11-01",
+    "2024-12-01"
+   ],
+   "v": [
+    12,
+    18,
+    15,
+    22,
+    30,
+    28,
+    35,
+    31,
+    26,
+    24,
+    29,
+    40
+   ]
+  },
+  "types": {
+   "x": "DATE",
+   "v": "DECIMAL"
+  },
+  "id": "fluid",
+  "title": "Sparkline: value: the phone's tile, the card's width",
+  "frame": {
+   "fluid": true,
+   "h": 240
+  },
+  "hidden": [],
+  "expect": {
+   "full": {
+    "state": "rendered",
+    "level": "full",
+    "legend": "none",
+    "struck": [],
+    "dots": 1
+   },
+   "compact": {
+    "state": "rendered",
+    "level": "compact",
+    "legend": "none",
+    "struck": [],
+    "dots": 1
+   },
+   "minimal": {
+    "state": "rendered",
+    "level": "minimal",
+    "legend": "none",
+    "struck": [],
+    "dots": 1
+   },
+   "too-small": {
+    "state": "too-small"
+   }
+  }
  }
 ]

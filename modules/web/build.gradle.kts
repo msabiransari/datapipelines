@@ -226,6 +226,11 @@ abstract class EditorJsWork : WorkAction<EditorJsParameters> {
     private val logger = Logging.getLogger(EditorJsWork::class.java)
 
     override fun execute() {
+        // #1178 — each suite's whole-task bound starts when THIS work starts. The relay suite
+        // and the remaining files once shared one deadline, written by the relay at its start:
+        // the relay's ~9 min plus the wait for a worker slot spent the other suite's time
+        // (gate 9d58e05a7, cycle 3: 4 files killed, 75 not run). Neither can spend the other's now.
+        val deadlineNanos = System.nanoTime() + TimeUnit.MINUTES.toNanos(parameters.taskMinutes.get())
         val node = File(parameters.nodePath.get())
         val testFiles = parameters.files.files.sortedBy { it.name }
         if (testFiles.isEmpty()) throw GradleException("editorJsTest found no *.test.mjs under src/test/js — the guard ran vacuously")
@@ -239,13 +244,6 @@ abstract class EditorJsWork : WorkAction<EditorJsParameters> {
         tapDir.mkdirs()
 
         val workers = minOf(parameters.fileWorkers.get(), testFiles.size)
-        // Both no-isolation workers run in this build's Gradle JVM. Keep the original
-        // single suite budget across the isolated fixture and the remaining files.
-        val deadlineFile = File(tapDir, ".deadline-nanos")
-        if (parameters.resetTapDirectory.get()) {
-            deadlineFile.writeText((System.nanoTime() + TimeUnit.MINUTES.toNanos(parameters.taskMinutes.get())).toString())
-        }
-        val deadlineNanos = deadlineFile.readText().toLong()
         val fileBoundMs = TimeUnit.SECONDS.toMillis(parameters.fileSeconds.get())
 
         // Start larger files early in a concurrent run. Reporting always follows filename order.
@@ -423,6 +421,12 @@ if (isolateRelay) {
     rootProject.allprojects {
         tasks.withType<Test>().configureEach { mustRunAfter(relay) }
     }
+    // #1178 — the relay's rounds run on real timers. They lost 3, then 2, of their 52 cases only in
+    // gate cycles where the js-rendered suite (`node --test` over 50 files, by default one process
+    // fewer than the host's CPUs at once, not the slice's quota) ran beside them, and 1 of 52 again when
+    // that suite and the compile ran beside them on purpose; with the compile alone, 52/52. The
+    // suite now waits for the relay like the JUnit tasks above (about 9.5 min, the relay's run).
+    project(":modules:js-rendered").tasks.named { it == "jsRenderedTest" }.configureEach { mustRunAfter(relay) }
 } else {
     registerEditorJsSuite("editorJsTest", editorJsTests, true)
 }
@@ -449,7 +453,11 @@ if (isolateRelay) {
  */
 val EDITOR_JS_FILE_BOUND_SECONDS = 600L
 
-/** How long the whole editorJsTest task runs before every remaining file is reported NOT RUN. */
+/**
+ * How long ONE editor JS task runs, from its own start, before every remaining file is reported
+ * NOT RUN. Under dp.test.js.forks > 1 fixedPortRelayJsTest and editorJsTest each get the whole
+ * bound (#1178); a hung or unrun file in either still fails the build.
+ */
 val EDITOR_JS_TEST_BOUND_MINUTES = 15L
 
 tasks.named("check") {
