@@ -295,6 +295,15 @@ function apiRequest(route, id, opts) {
     const t0 = Date.now();
     const hrNow = () => Number(process.hrtime.bigint()) / 1e6;
     let sentMono = null;
+    let socketReady = false;
+    let endDispatched = false;
+    const stampSent = () => {
+      const now = performance.now();
+      if (sentMono === null || now < sentMono) sentMono = now;
+    };
+    const tryStampSent = () => {
+      if (socketReady && endDispatched) stampSent();
+    };
     const req = httpModule.request(
       { hostname: relayUrl.hostname, port: relayPort, path: pathname, method, headers },
       (res) => {
@@ -329,8 +338,22 @@ function apiRequest(route, id, opts) {
         if (o.timeoutMs) req.setTimeout(o.timeoutMs, () => { settle("timeout", "timeout"); req.destroy(); });
       },
     );
+    req.on("socket", (sock) => {
+      const onReady = () => {
+        socketReady = true;
+        tryStampSent();
+      };
+      if (sock.encrypted) {
+        if (sock.secureConnecting || sock.connecting) sock.once("secureConnect", onReady);
+        else onReady();
+      } else if (sock.connecting) {
+        sock.once("connect", onReady);
+      } else {
+        onReady();
+      }
+    });
     const markSent = () => {
-      sentMono = performance.now();
+      stampSent();
     };
     req.on("error", (e) => {
       // A request that never got a response must fail the rule, not crash the check: resolve
@@ -348,9 +371,23 @@ function apiRequest(route, id, opts) {
         // a genuine two-chunk request: Transfer-Encoding: chunked, no Content-Length
         const half = Math.floor(o.body.length / 2);
         req.write(o.body.subarray(0, half));
-        setTimeout(() => { try { req.end(o.body.subarray(half), markSent); } catch { /* already gone */ } }, 30);
-      } else req.end(o.body, markSent);
-    } else req.end(markSent);
+        setTimeout(() => {
+          try {
+            endDispatched = true;
+            tryStampSent();
+            req.end(o.body.subarray(half), markSent);
+          } catch { /* already gone */ }
+        }, 30);
+      } else {
+        endDispatched = true;
+        tryStampSent();
+        req.end(o.body, markSent);
+      }
+    } else {
+      endDispatched = true;
+      tryStampSent();
+      req.end(markSent);
+    }
   });
 }
 
@@ -1243,49 +1280,96 @@ async function main() {
           : Array.isArray(a.chunks)
             ? Buffer.concat(a.chunks.map((c) => (Buffer.isBuffer(c) ? c : Buffer.from((c && c.data) || [])))).toString("utf8")
             : "";
+    const hasWitnessTable =
+      Boolean(
+        startHr != null &&
+        rec &&
+        Array.isArray(rec.trickleTokens) &&
+        Array.isArray(rec.trickleWriteHrs) &&
+        rec.trickleTokens.length > 0 &&
+        rec.trickleTokens.length === rec.trickleWriteHrs.length,
+      );
+    const padExpected = "x".repeat(999);
+    const expectedLine = (idx) => `${rec.trickleTokens[idx]}:${String(idx).padStart(6, "0")}:${padExpected}`;
+    let witnessIntact = false;
     let provenOpenCut = null;
-    if (
-      startHr != null &&
-      rec &&
-      Array.isArray(rec.trickleTokens) &&
-      Array.isArray(rec.trickleWriteHrs) &&
-      rec.trickleTokens.length === rec.trickleWriteHrs.length
-    ) {
+    if (hasWitnessTable && a.status === 200 && a.bytes > 0 && rawBody.length > 0) {
       const nlIdx = rawBody.lastIndexOf("\n");
       const completeLines = nlIdx >= 0 ? rawBody.slice(0, nlIdx).split("\n") : [];
-      const padExpected = "x".repeat(999);
-      let valid = completeLines.length > 0 && completeLines.length <= rec.trickleTokens.length;
+      const trailing = nlIdx >= 0 ? rawBody.slice(nlIdx + 1) : rawBody;
+      let valid = completeLines.length <= rec.trickleTokens.length;
       for (let j = 0; valid && j < completeLines.length; j++) {
-        const expected = `${rec.trickleTokens[j]}:${String(j).padStart(6, "0")}:${padExpected}`;
-        if (completeLines[j] !== expected || typeof rec.trickleWriteHrs[j] !== "number") {
+        if (completeLines[j] !== expectedLine(j) || typeof rec.trickleWriteHrs[j] !== "number") {
           valid = false;
         }
       }
-      const lastWriteHr = valid ? rec.trickleWriteHrs[completeLines.length - 1] : null;
-      provenOpenCut = lastWriteHr !== null ? Math.max(0, lastWriteHr - startHr) : 0;
+      if (valid && trailing.length > 0) {
+        if (
+          completeLines.length >= rec.trickleTokens.length ||
+          !expectedLine(completeLines.length).startsWith(trailing)
+        ) {
+          valid = false;
+        }
+      }
+      witnessIntact = valid;
+      if (valid && completeLines.length > 0) {
+        provenOpenCut = Math.max(0, rec.trickleWriteHrs[completeLines.length - 1] - startHr);
+      }
     }
-    let lowerCut = standInCut;
-    if (lowerCut !== null && startHr != null && rec.closedHr != null && a.endedHr != null) {
-      lowerCut = Math.min(lowerCut, Math.min(rec.closedHr, a.endedHr) - startHr);
-    }
-    if (lowerCut !== null && provenOpenCut !== null) {
-      lowerCut = Math.min(lowerCut, provenOpenCut);
-    }
+    const hrCloseCut =
+      startHr != null && rec && rec.closedHr != null && a.endedHr != null
+        ? Math.min(rec.closedHr, a.endedHr) - startHr
+        : null;
+    const closeUpper =
+      standInCut !== null && hrCloseCut !== null ? Math.min(standInCut, hrCloseCut) : standInCut;
     const floor = T.answerMs - T.early;
     const ceiling = T.answerMs + T.late;
     const upperCut = standInCut !== null && clientCut !== null ? Math.max(standInCut, clientCut) : null;
-    let cutAt = lowerCut;
-    if (lowerCut !== null && upperCut !== null && lowerCut >= floor && upperCut > ceiling) {
-      cutAt = upperCut;
+    const lastAttemptedWriteCut =
+      hasWitnessTable && typeof rec.trickleWriteHrs[rec.trickleWriteHrs.length - 1] === "number"
+        ? Math.max(0, rec.trickleWriteHrs[rec.trickleWriteHrs.length - 1] - startHr)
+        : null;
+    const standInClosePaused =
+      standInCut !== null &&
+      lastAttemptedWriteCut !== null &&
+      standInCut - lastAttemptedWriteCut > 25;
+    const provenLate =
+      (clientCut !== null && clientCut > ceiling) ||
+      (lastAttemptedWriteCut !== null && lastAttemptedWriteCut > ceiling) ||
+      (standInCut !== null && standInCut > ceiling && !standInClosePaused);
+    let lowerCut = closeUpper;
+    if (lowerCut !== null && provenOpenCut !== null) {
+      lowerCut = Math.min(lowerCut, provenOpenCut);
+    } else if (!witnessIntact) {
+      lowerCut = 0;
     }
-    const inWindow =
-      lowerCut !== null &&
-      upperCut !== null &&
-      lowerCut >= floor &&
-      upperCut <= ceiling;
-    const ok = a.ended === "error" && inWindow;
-    sub("R10", "R10.non-stream-total", ok ? "PASS" : "FAIL",
-      `a drip that outlives the total-answer deadline: the read ended ${a.ended} at ${cutAt === null ? "?" : cutAt} ms (expected ${T.answerMs} ± ${T.early}/${T.late}); ${a.bytes} bytes arrived`);
+    let status;
+    let cutAt;
+    if (
+      a.ended !== "error" ||
+      a.status !== 200 ||
+      !(a.bytes > 0) ||
+      !hasWitnessTable ||
+      !witnessIntact ||
+      closeUpper === null ||
+      upperCut === null ||
+      closeUpper < floor ||
+      provenLate
+    ) {
+      status = "FAIL";
+      cutAt = provenLate ? upperCut : closeUpper;
+    } else if (provenOpenCut !== null && provenOpenCut >= floor && upperCut <= ceiling) {
+      status = "PASS";
+      cutAt = lowerCut;
+    } else {
+      status = "UNVERIFIED";
+      cutAt = provenOpenCut !== null && provenOpenCut < floor ? provenOpenCut : upperCut;
+    }
+    const ok = status === "PASS";
+    const detail = status === "UNVERIFIED"
+      ? `a drip that outlives the total-answer deadline: the read ended ${a.ended} with close bounds ${closeUpper}..${upperCut} ms inside ${T.answerMs} ± ${T.early}/${T.late}, but the last authenticated drip witness was written at ${provenOpenCut === null ? "none" : `${provenOpenCut} ms`} (< ${floor} ms floor), leaving the cutoff uncertified; ${a.bytes} bytes arrived`
+      : `a drip that outlives the total-answer deadline: the read ended ${a.ended} at ${cutAt === null ? "?" : cutAt} ms (expected ${T.answerMs} ± ${T.early}/${T.late}); ${a.bytes} bytes arrived`;
+    sub("R10", "R10.non-stream-total", status, detail);
   }
   async function runStreamIdle() {
     const s = openStream("visualizations", ID.silent, { body: "{}", timeoutMs: T.silenceMs + T.late + 10000 });
