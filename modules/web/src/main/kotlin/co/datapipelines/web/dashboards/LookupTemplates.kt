@@ -51,13 +51,16 @@ internal class LookupTemplates(
 
     fun hasInterpolation(): Boolean = reads.values.any { LookupInterpolationPolicy.hasInterpolation(it.body) }
 
+    /** [arriving] is what the same import still has to land: one of them may be absent, but never anything else. */
     fun recheck(
         released: Boolean,
+        arriving: Set<TemplateRef>,
         unavailable: (TemplateRef, PipelineVersionStatus?, Boolean) -> ValidationFailure,
         changed: () -> ValidationFailure,
     ): ValidationFailure? {
         reads.forEach { (ref, read) ->
             val stored = templates.lookupVersion(workspaceId, ref.id, ref.version)
+            if (stored == null && ref in arriving) return@forEach
             if (stored == null || !eligible(stored, released)) return unavailable(ref, stored?.status, released)
             if (stored.bodyHash != read.bodyHash || stored.type != read.type || stored.dialect != read.dialect) return changed()
         }

@@ -4,6 +4,7 @@ import co.datapipelines.pipeline.CreateLifecycle
 import co.datapipelines.pipeline.PipelineErrorCodes
 import co.datapipelines.pipeline.PipelineVersionStatus
 import co.datapipelines.pipeline.RequestLimits
+import co.datapipelines.pipeline.TemplateType
 import co.datapipelines.pipeline.WriteSurface
 import co.datapipelines.pipeline.release.GuardedTransaction
 import co.datapipelines.pipeline.release.ReleaseFamily
@@ -11,6 +12,7 @@ import co.datapipelines.pipeline.release.ReleaseMutationGuard
 import co.datapipelines.templates.CitableFacts
 import co.datapipelines.templates.ExactJsonText
 import co.datapipelines.templates.ImplementsIds
+import co.datapipelines.templates.LibraryResolver
 import co.datapipelines.templates.ScriptBlocks
 import co.datapipelines.templates.Template
 import co.datapipelines.templates.TemplateDeserializationOutcome
@@ -21,7 +23,10 @@ import co.datapipelines.templates.TemplateJson
 import co.datapipelines.templates.TemplateRepository
 import co.datapipelines.templates.TemplateTypeRule
 import co.datapipelines.templates.TemplateValidationException
+import co.datapipelines.templates.TemplateValidationFailure
+import co.datapipelines.templates.TemplateValidationResult
 import co.datapipelines.templates.TemplateValidator
+import co.datapipelines.templates.TemplateVersion
 import co.datapipelines.web.api.ApiErrors
 import co.datapipelines.web.api.ApiException
 import co.datapipelines.web.api.RequestBodies
@@ -112,6 +117,122 @@ class TemplateImportService(
         val template = landed.template
         citations.replace(workspaceId, template.id, template.version, ImplementsIds.parseLenient(cited))
         return templates.findVersion(workspaceId, template.id, template.version) ?: template
+    }
+
+    // ---- the templates of a lookup-bearing dashboard import (#1234) -------------------------------------------
+
+    /** #1234 — one payload of a dashboard bundle, as [import] reads it; [preserved] is null on a versionless one. */
+    internal class BundleEntry(
+        val draft: TemplateDraft,
+        val preserved: Preserved?,
+    )
+
+    /** #1234 — the one entry of [body], read by [import]'s own reader. */
+    internal fun readBundleEntry(body: String): BundleEntry =
+        importEntries(body).single().let { (draft, preserved) -> BundleEntry(draft, preserved) }
+
+    /** #1234 — the release an exact [entry] lands as, its declared hash verified against its content first. */
+    internal fun bundleVersion(
+        workspaceId: UUID,
+        entry: BundleEntry,
+    ): TemplateVersion {
+        val draft = entry.draft
+        val preserved = checkNotNull(entry.preserved) { "a versionless payload is no exact release" }
+        val id = requireId(draft, preserved)
+        return TemplateVersion(
+            id = id,
+            version = preserved.version,
+            engine = draft.engine,
+            type = draft.type ?: templates.findEstablishedType(workspaceId, id) ?: TemplateType.SQL,
+            dialect = draft.dialect,
+            isLibrary = draft.isLibrary,
+            imports = draft.imports,
+            body = draft.body,
+            createdAt = Instant.EPOCH,
+            createdBy = UNSTORED,
+            bodyHash = verifiedHash(id, draft, preserved),
+            contractJson = ScriptBlocks.writeContract(draft.contract),
+        )
+    }
+
+    /**
+     * #1234 — everything [import] would refuse about [entry], judged before anything is stored: its own rules with imports
+     * resolved through [libraries] ([deferred] names the failures another payload may still cure), its hash, and what this
+     * workspace holds at its id. An equal stored release does not excuse a differing type.
+     */
+    internal fun checkBundleEntry(
+        workspaceId: UUID,
+        entry: BundleEntry,
+        libraries: LibraryResolver,
+        deferred: (TemplateValidationFailure) -> Boolean,
+    ) {
+        val cited = entry.draft.implements?.let { ImplementsIds.keepCitable(workspaceId, it, citableFacts) }
+        val draft = entry.draft.copy(implements = cited)
+        val failures = validator.over(libraries).validate(draft, workspaceId).failures
+        TemplateValidationResult(failures.filterNot(deferred)).orThrow()
+        val id = entry.preserved?.let { requireId(draft, it) } ?: draft.id ?: return
+        entry.preserved?.let { verifiedHash(id, draft, it) }
+        templates.findEstablishedType(workspaceId, id)?.let { TemplateTypeRule.forExisting(draft, it) }
+        entry.preserved?.let { requireAgreement(workspaceId, id, it) }
+    }
+
+    /** #1234 — refuses [supplied] when this workspace holds its exact version as anything but the same release. */
+    internal fun requireAgreement(
+        workspaceId: UUID,
+        id: String,
+        supplied: Preserved,
+    ) {
+        val target = templates.findVersionDetail(workspaceId, id, supplied.version) ?: return
+        val same = target.status == PipelineVersionStatus.RELEASED && target.bodyHash == supplied.bodyHash
+        if (!same) throw versionConflict(id, target, supplied)
+    }
+
+    /** #1234 — two payloads of one bundle at one exact version with different content: the conflict landing both would meet. */
+    internal fun copiesDiffer(
+        first: TemplateVersion,
+        other: TemplateVersion,
+    ): ApiException =
+        ApiException(
+            PipelineErrorCodes.Template.VERSION_CONFLICT,
+            "The import supplies version ${other.version} of '${other.id}' more than once, with different content.",
+            mapOf(
+                "template_id" to other.id,
+                "template_version" to other.version,
+                "declared_body_hash" to other.bodyHash.take(MAX_ECHOED_VALUE_CHARS),
+                "target_body_hash" to first.bodyHash.take(MAX_ECHOED_VALUE_CHARS),
+                "target_status" to PipelineVersionStatus.RELEASED.name,
+            ),
+        )
+
+    /** #1234 — [entry] landed exactly as [import] lands it, joining the caller's guarded transaction. */
+    internal fun landBundleEntry(
+        workspaceId: UUID,
+        entry: BundleEntry,
+        actorId: UUID,
+    ): Template =
+        GuardedTransaction.run(transactions, guard, workspaceId, ReleaseFamily.TEMPLATE) {
+            importEntry(workspaceId, entry.draft, entry.preserved, actorId)
+        }
+
+    private fun requireId(
+        draft: TemplateDraft,
+        preserved: Preserved,
+    ): String =
+        draft.id ?: throw ApiException(
+            PipelineErrorCodes.Execution.INVALID_PARAMETER_TYPE,
+            "A preserved-version template import entry requires an 'id'.",
+            mapOf("reason" to "id_missing", "template_version" to preserved.version),
+        )
+
+    /** The entry's declared hash, once it matches its content (§9.2's transfer-corruption and canonicalization-drift catcher). */
+    private fun verifiedHash(
+        id: String,
+        draft: TemplateDraft,
+        preserved: Preserved,
+    ): String {
+        val recomputed = recomputedHash(draft)
+        if (preserved.bodyHash != recomputed) throw hashRefused(id, preserved, recomputed)
+        return recomputed
     }
 
     /**
@@ -255,7 +376,7 @@ class TemplateImportService(
     }
 
     /** The §9.2 per-entry payload: `version` plus the `body_hash` / `released_at` riding with it. */
-    private data class Preserved(
+    internal data class Preserved(
         val version: Int,
         val bodyHash: String?,
         val releasedAt: Instant?,
@@ -307,45 +428,8 @@ class TemplateImportService(
         preserved: Preserved,
         actorId: UUID,
     ): Landed {
-        val id =
-            draft.id
-                ?: throw ApiException(
-                    PipelineErrorCodes.Execution.INVALID_PARAMETER_TYPE,
-                    "A preserved-version template import entry requires an 'id'.",
-                    mapOf("reason" to "id_missing", "template_version" to preserved.version),
-                )
-        val recomputed =
-            templates.computeBodyHash(
-                engine = draft.engine,
-                dialect = draft.dialect?.wire,
-                isLibrary = draft.isLibrary,
-                importsJson = TemplateJson.writeImports(draft.imports),
-                body = draft.body,
-                contractJson = ScriptBlocks.writeContract(draft.contract),
-                invariantsJson = ScriptBlocks.writeInvariants(draft.invariants),
-                testsJson = ScriptBlocks.writeTests(draft.tests, draft.contract),
-            )
-        val declared = preserved.bodyHash
-        if (declared == null || declared != recomputed) {
-            // The transfer-corruption / canonicalization-drift catcher (§9.2). The
-            // template-side code for it does not exist in §13; this round adds no rows —
-            // the internally-inconsistent payload surfaces as the mirrored conflict.
-            throw ApiException(
-                PipelineErrorCodes.Template.VERSION_CONFLICT,
-                if (declared == null) {
-                    "A template import entry carrying 'version' must also carry its 'body_hash'."
-                } else {
-                    "The import entry's declared body_hash does not match its content."
-                },
-                mapOf(
-                    "reason" to "hash_mismatch",
-                    "template_id" to id,
-                    "template_version" to preserved.version,
-                    "declared_body_hash" to (declared?.take(MAX_ECHOED_VALUE_CHARS) ?: ""),
-                    "recomputed_body_hash" to recomputed.take(MAX_ECHOED_VALUE_CHARS),
-                ),
-            )
-        }
+        val id = requireId(draft, preserved)
+        val declared = verifiedHash(id, draft, preserved)
 
         if (!templates.existsId(workspaceId, id)) {
             return Landed(
@@ -438,5 +522,8 @@ class TemplateImportService(
 
         /** Reflected client input is bounded before it reaches an error message. */
         const val MAX_ECHOED_VALUE_CHARS = 64
+
+        /** The author stamped on a payload read before it is stored; nothing reads it. */
+        val UNSTORED = UUID(0L, 0L)
     }
 }

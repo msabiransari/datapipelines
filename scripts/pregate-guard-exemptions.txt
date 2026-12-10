@@ -296,6 +296,7 @@ waived-for-cost co.datapipelines.visualization.ArtifactStepImportIntegrationTest
 waived-for-cost co.datapipelines.visualization.ArtifactTransferImportAtomicityTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.visualization.ArtifactTransferImportEndUserTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.visualization.ArtifactTransferImportReleaseRulesTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.visualization.ArtifactTransferLookupTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.visualization.ArtifactTransferReaderBoundsTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.visualization.DashboardRefreshRepositoryIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.visualization.DashboardServiceIntegrationTest  starts a container or context: PostgreSQLContainer
@@ -342,6 +343,7 @@ waived-for-cost co.datapipelines.web.ui.OverviewParameterSetsE2eTest  starts a c
 waived-for-cost co.datapipelines.web.ui.OverviewTemplatesE2eTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.web.ui.OverviewVisualizationsE2eTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.web.ui.ReleasePreviewPrerequisiteIntegrationTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.web.visualizations.LookupBundleIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.datasources.BootstrapCredentialResyncIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.datasources.BootstrapDatasourceRegistrarIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.datasources.ConnectionPoolDiscardIntegrationTest  starts a container or context: PostgreSQLContainer

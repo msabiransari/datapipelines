@@ -1,6 +1,7 @@
 package co.datapipelines.visualization
 
 import co.datapipelines.pipeline.TemplateRef
+import co.datapipelines.pipeline.ValidationFailure
 import com.fasterxml.jackson.databind.JsonNode
 import java.util.UUID
 
@@ -69,10 +70,64 @@ interface TemplateBundle {
         pins: List<TemplateRef>,
     ): List<JsonNode>
 
+    /**
+     * #1234 — the [root] of an end-user lookup and its transitive `imports`, each at its exact RELEASED version, as
+     * template export nodes in first-visit order; null when one of them is not released here.
+     */
+    fun exportReleased(
+        workspaceId: UUID,
+        root: TemplateRef,
+    ): List<JsonNode>?
+
     /** Imports [templates] (idempotent for versions already present) on behalf of [actor]. */
     fun import(
         workspaceId: UUID,
         templates: List<JsonNode>,
         actor: UUID,
     )
+
+    /** #1234 — the templates of a lookup-bearing dashboard import, resolved against this workspace. Writes nothing. */
+    fun open(
+        workspaceId: UUID,
+        templates: DashboardTemplates,
+    ): IncomingTemplates
+}
+
+/**
+ * #1234 — every template payload of one lookup-bearing dashboard envelope and the pins its documents hold. The pins come
+ * from the documents: what the manifest declares authorizes nothing.
+ */
+data class DashboardTemplates(
+    /** The exact SQL template the dashboard's `end_user_lookup` names. */
+    val lookup: TemplateRef,
+    /** The transform pins of the visualizations the envelope bundles. */
+    val transforms: List<TemplateRef>,
+    /** The envelope's own `templates`, each already proven to carry an id and an exact version. */
+    val topLevel: List<JsonNode>,
+    /** The bundled visualizations' `templates`, in envelope order. */
+    val nested: List<JsonNode>,
+)
+
+/** #1234 — [DashboardTemplates] as the importing workspace sees them: what the lookup needs, then the checks and the landing. */
+interface IncomingTemplates {
+    /** The lookup's own template or library that is neither supplied nor released here; null when its closure is complete. */
+    val missing: ValidationFailure?
+
+    /** The first top-level payload no document of the envelope reaches; null when there is none. Read once [missing] is null. */
+    val firstUnrelated: Int?
+
+    /** Every payload judged as the import itself will judge it, in the order supplied; nothing is written. */
+    fun validate()
+
+    /** What an exact payload makes of [pin] once landed; null when [pin] is stored here already or no payload is that version. */
+    fun pinOf(pin: TemplateRef): TemplatePin?
+
+    /** Whether a versionless payload may still land [pin]: its version is allocated only when it lands. */
+    fun mayBring(pin: TemplateRef): Boolean
+
+    /** The lookup's definition trial over the supplied and the stored releases, outside any transaction. */
+    fun prepare(lookup: EndUserLookup): LookupPreparation
+
+    /** Lands every payload inside the caller's guarded transaction, a dependency before what imports it. */
+    fun land(actor: UUID)
 }

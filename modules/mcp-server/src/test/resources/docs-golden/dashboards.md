@@ -76,7 +76,9 @@ Build in this order — each step's refusal names the path to fix.
    `tests_stale` after any edit, `tests_red` on a red or incomplete run.
 8. **Release and import are human verbs.** No tool releases anything, and no tool imports an exported
    envelope — `POST /api/v1/visualizations|dashboards/import` is a workspace-admin verb, and a
-   promotion lands artifacts through the promotion wire, never through the import route. When the
+   promotion lands artifacts through the promotion wire, never through the import route. Either brings
+   a lookup's templates along; the datasource it names must already be there (`dashboards-end-user`
+   §9). When the
    tests are GREEN, tell the person the visualization and the dashboard are ready for review. If the
    dashboard is headed for a page outside this app, the `dashboards-embedding` reference is the step
    after that release (the host page and the key), and the `dashboards-relay` reference is the relay

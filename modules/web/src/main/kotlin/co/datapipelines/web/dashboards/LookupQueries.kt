@@ -37,13 +37,16 @@ internal class LookupQueries(
     private val runner: SelectorRunner,
     private val pool: SelectorPool,
     private val config: ParametersConfig,
-) : DashboardLookupPreparation {
+) : DashboardLookupPreparation,
+    LookupTrial {
     data class Query(
         val sql: EndUserLookupSql,
         val datasource: DatasourceGraphFacts,
         val templates: LookupTemplates,
         val workspaceId: UUID,
         val requireReleased: Boolean,
+        /** #1234 — the templates the same import lands after its trial; empty for every stored lookup. */
+        val arriving: Set<TemplateRef> = emptySet(),
     )
 
     enum class Problem(
@@ -79,15 +82,23 @@ internal class LookupQueries(
             listOf(e.failure) + e.additional
         }
 
-    @Suppress("ReturnCount") // each unsuccessful trial has its own validation outcome
     override fun prepare(
         workspaceId: UUID,
         lookup: EndUserLookup,
         requireReleased: Boolean,
-    ): LookupPreparation {
+    ): LookupPreparation = prepare { inspect(workspaceId, lookup, requireReleased) }
+
+    override fun prepareOver(
+        workspaceId: UUID,
+        lookup: EndUserLookup,
+        templates: TemplateRegistry,
+        arriving: Set<TemplateRef>,
+    ): LookupPreparation = prepare { inspect(workspaceId, lookup, requireReleased = true, templates).copy(arriving = arriving) }
+
+    private fun prepare(inspected: () -> Query): LookupPreparation {
         val query =
             try {
-                inspect(workspaceId, lookup, requireReleased)
+                inspected()
             } catch (e: CannotPrepare) {
                 return LookupPreparation.Refused(e.failure, e.additional)
             }
@@ -185,7 +196,7 @@ internal class LookupQueries(
         return pool.runTracked(
             SelectorLabel("dashboard", "end_user_lookup", query.datasource.name),
             query.sql.task(runner, query.datasource.name, text, maxRows) { name ->
-                val failure = recheck(query, query.requireReleased)
+                val failure = recheck(query, query.requireReleased, query.arriving)
                 if (failure == null) {
                     resolver.resolve(name)?.takeIf { it.dialect == query.datasource.dialect }
                 } else {
@@ -200,6 +211,7 @@ internal class LookupQueries(
     private fun recheck(
         query: Query,
         requireReleased: Boolean,
+        arriving: Set<TemplateRef> = emptySet(),
     ): ValidationFailure? {
         val name = query.datasource.name
         val current = visibleDatasource(name, query.workspaceId)
@@ -207,7 +219,7 @@ internal class LookupQueries(
             current == null -> missingDatasource(name)
             current.dialect != query.datasource.dialect -> Problem.DATASOURCE.failure()
             !current.matches(query.datasource) -> changed("datasource")
-            else -> query.templates.recheck(requireReleased, ::missingTemplate) { changed("template") }
+            else -> query.templates.recheck(requireReleased, arriving, ::unavailableLookupTemplate) { changed("template") }
         }
     }
 
@@ -226,29 +238,8 @@ internal class LookupQueries(
         released: Boolean,
     ): Nothing {
         val missing = closure.firstUnavailable() ?: refuse(Problem.TEMPLATE)
-        throw CannotPrepare(missingTemplate(missing.key, missing.value, released))
+        throw CannotPrepare(unavailableLookupTemplate(missing.key, missing.value, released))
     }
-
-    private fun missingTemplate(
-        ref: TemplateRef,
-        status: PipelineVersionStatus?,
-        released: Boolean,
-    ): ValidationFailure =
-        ValidationFailure(
-            if (released && status != null) {
-                DashboardErrorCodes.RELEASE_DEPENDENCY_NOT_RELEASED
-            } else {
-                DashboardErrorCodes.DEPENDENCY_NOT_FOUND
-            },
-            "end_user_lookup.template",
-            "An exact template version required by the lookup is unavailable.",
-            mapOf(
-                "kind" to "template",
-                "name" to safeLookupName(ref.id),
-                "version" to ref.version,
-                "status" to (status?.name ?: "MISSING"),
-            ),
-        )
 
     private companion object {
         const val TRIAL_SEARCH = "sample"
@@ -276,3 +267,21 @@ private const val LOOKUP_NAME_MAX_LENGTH = 200
 
 private fun safeLookupName(value: String): String =
     value.take(LOOKUP_NAME_MAX_LENGTH).map { if (it.isISOControl()) '\uFFFD' else it }.joinToString("")
+
+/** A template the lookup needs that is absent, or — to a [released] reader — stored but not RELEASED. */
+internal fun unavailableLookupTemplate(
+    ref: TemplateRef,
+    status: PipelineVersionStatus?,
+    released: Boolean,
+): ValidationFailure =
+    ValidationFailure(
+        if (released && status != null) DashboardErrorCodes.RELEASE_DEPENDENCY_NOT_RELEASED else DashboardErrorCodes.DEPENDENCY_NOT_FOUND,
+        "end_user_lookup.template",
+        "An exact template version required by the lookup is unavailable.",
+        mapOf(
+            "kind" to "template",
+            "name" to safeLookupName(ref.id),
+            "version" to ref.version,
+            "status" to (status?.name ?: "MISSING"),
+        ),
+    )

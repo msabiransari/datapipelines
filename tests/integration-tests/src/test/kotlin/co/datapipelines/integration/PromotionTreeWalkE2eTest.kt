@@ -125,6 +125,155 @@ class PromotionTreeWalkE2eTest {
         }
     }
 
+    // ------------------------------------------------------------------ E1: #1234, a dashboard's end-user lookup
+
+    /**
+     * #1234 — the lookup's templates go first, the library before the root that imports it, and the dashboard's entry pins
+     * the root alone: the library is the root's pin, and the datasource is in no entry of any step. What landed answers a
+     * search there. A target that stores them already is sent none; one without the datasource is sent nothing.
+     */
+    @Test
+    @Order(11)
+    fun `1234 - a ticked dashboard's lookup templates land before it, it pins the root alone and the search answers on uat`() {
+        val n = Reading("sends")
+
+        val press = press(dashboards = listOf(seedReading(n).dash))
+
+        assertSoftly {
+            withClue("the result: ${press.tree}") { press.tree["state"] shouldBe "completed" }
+            press.sent shouldBe listOf(Sent("template", listOf(n.lib to 1)), Sent("template", listOf(n.root to 1))) + n.withoutTemplates
+            val entries = press.pushes.flatMap { entries(it) }.associateBy { nameOf(it) }
+            withClue("the pins of the dashboard, and of the root") {
+                pinsOf(entries.getValue(n.dash)) shouldBe
+                    setOf("template" to n.root, "pipeline" to n.pipeline, "visualization" to n.chart)
+                pinsOf(entries.getValue(n.root)) shouldBe setOf("template" to n.lib)
+            }
+            withClue("the datasource is the dashboard body's own name for it and nothing else") {
+                press.pushes.filter { sentOf(it).family == "template" && DATASOURCE in it.body }.size shouldBe 0
+                Regex(DATASOURCE).findAll(press.pushes.last().body).count() shouldBe 1
+            }
+            listOf(Family.TEMPLATE to n.lib, Family.TEMPLATE to n.root, Family.DASHBOARD to n.dash).forEach { (family, name) ->
+                withClue("$family $name: uat's hash at 1 is dev's") {
+                    chain.hashOf(uatJdbc, family, name, 1) shouldBe chain.hashOf(devJdbc, family, name, 1)
+                }
+            }
+        }
+        val id = uatJdbc.scalar("SELECT id::text FROM dashboards WHERE name = '${n.dash}'")
+        val found = fixtures.post(portUat, "/api/v1/dashboards/$id/end-users/search", """{"search":"ann"}""")
+        withClue(found.asString()) {
+            found.statusCode shouldBe HTTP_OK
+            found.jsonPath().getList<String>("data.end_users.value").orEmpty() +
+                found.jsonPath().getList<String>("end_users.value").orEmpty() shouldBe
+                listOf("42")
+        }
+    }
+
+    @Test
+    @Order(12)
+    fun `1234 - a target that already stores the lookup's templates is sent none, and they are left as they are`() {
+        val n = Reading("holds")
+        seedReading(n)
+        listOf(n.lib, n.root, n.rows).forEach(::seedTemplateOnUat)
+        val templates = uatTables().filterKeys { it.startsWith("template") }
+
+        val press = press(dashboards = listOf(n.dash))
+
+        withClue("the result: ${press.tree}") { press.tree["state"] shouldBe "completed" }
+        press.sent shouldBe n.withoutTemplates.drop(1)
+        uatTables().filterKeys { it.startsWith("template") } shouldBe templates
+    }
+
+    @Test
+    @Order(13)
+    fun `1234 - a target without the lookup's datasource is sent nothing, and the press names the datasource`() {
+        chain.registerDatasourceOn(portDev, DEV_ONLY_DATASOURCE)
+        val n = Reading("lacks")
+        seedReading(n, DEV_ONLY_DATASOURCE)
+        val before = uatTables()
+
+        val refused = refusedBefore(dashboards = listOf(n.dash))
+
+        assertSoftly {
+            withClue(refused.message) { offenders(refused).map { it["code"] } shouldBe listOf("pipeline.promotion.missing_datasources") }
+            offenderDetails(refused)["name"] shouldBe DEV_ONLY_DATASOURCE
+            refused.pushes.size shouldBe 0
+            uatTables() shouldBe before
+        }
+    }
+
+    /** One #1234 case's objects: a lookup of a library and its root, and the dashboard that reads the person. */
+    class Reading(
+        case: String,
+    ) {
+        private val base = "test/w1234/$case"
+        val lib = "$base/match.sql"
+        val root = "$base/people.sql"
+        val rows = "$base/rows.sql"
+        val pipeline = "$base/reads"
+        val chart = "$base/chart"
+        val dash = "$base/dash"
+
+        /** The steps beside the lookup's own templates. */
+        val withoutTemplates =
+            listOf(
+                Sent("template", listOf(rows to 1)),
+                Sent("pipeline", listOf(pipeline to 1)),
+                Sent("visualization", listOf(chart to 1)),
+                Sent("dashboard", listOf(dash to 1)),
+            )
+    }
+
+    private fun pinsOf(entry: JsonNode): Set<Pair<String, String>> =
+        entry.path("pins").map { it.path("family").asText() to it.path("key").asText() }.toSet()
+
+    /** [n] released on dev, its lookup over [datasource]. */
+    private fun seedReading(
+        n: Reading,
+        datasource: String = DATASOURCE,
+    ): Reading {
+        fixtures.template(portDev, n.lib, "<#macro search>:search</#macro>", isLibrary = true)
+        val people =
+            "SELECT '42' AS \"value\", 'Anna' AS \"display_value\" FROM (SELECT 1 AS n) " +
+                "WHERE <@lib.search/> IS NOT NULL ORDER BY 1"
+        fixtures.template(portDev, n.root, people, imports = listOf(n.lib))
+        val reads =
+            mapOf(
+                "schema_version" to 1,
+                "name" to n.pipeline,
+                "display_name" to "Reads the person",
+                "description" to "#1234",
+                "parameters" to mapOf("end_user_id" to mapOf("type" to "STRING", "required" to true)),
+                "nodes" to listOf(fixtures.reader(DATASOURCE, n.rows, 1)),
+            )
+        fixtures.template(portDev, n.rows, "SELECT CAST(:end_user_id AS VARCHAR) AS who")
+        saved("/api/v1/pipelines", mapper.writeValueAsString(reads))
+        fixtures.visualization(portDev, devJdbc, n.chart)
+        saved(
+            "/api/v1/dashboards",
+            """
+            {"name": "${n.dash}", "display_name": "Reads the person", "description": "#1234",
+             "sources": [{"name": "src0", "pipeline": {"name": "${n.pipeline}", "version": 1}, "parameters": {}}],
+             "visualizations": [{"name": "chart_0", "type": "visualization", "visualization": {"name": "${n.chart}", "version": 1},
+                                 "inputs": {"revenue": {"source": "src0"}}}],
+             "end_user_lookup": {"template": {"id": "${n.root}", "version": 1}, "datasource": "$datasource"},
+             "layout": {"grid": [{"name": "chart_0", "x": 0, "y": 0, "w": 6, "h": 4}], "columns": 12}}
+            """.trimIndent(),
+        )
+        return n
+    }
+
+    /** A document created on dev at [path] and released through its route. */
+    private fun saved(
+        path: String,
+        document: String,
+    ) {
+        val created = fixtures.post(portDev, path, document)
+        withClue(created.asString()) { created.statusCode shouldBe 201 }
+        val data = created.jsonPath()
+        val released = fixtures.post(portDev, "$path/${data.getString("data.id")}/release", "", data.getString("data.body_hash"))
+        withClue(released.asString().take(EXCERPT)) { released.statusCode shouldBe HTTP_OK }
+    }
+
     /**
      * A1's pins as recorded: the two template pins (the leaf's import of the library, the parent's read of the leaf) name
      * each template by its NAME in `key` and `id`, a WRITTEN pair list; the parent's pipeline pin carries the child's id;
@@ -2907,11 +3056,12 @@ class PromotionTreeWalkE2eTest {
         templates: List<String> = emptyList(),
         pipelines: List<String> = emptyList(),
         requireRefusal: Boolean = true,
+        dashboards: List<String> = emptyList(),
     ): RefusedPress {
         val mark = relay.mark()
         val refused =
             try {
-                val tree = dev().promote(templates = templates, pipelines = pipelines)
+                val tree = dev().promote(templates = templates, pipelines = pipelines, dashboards = dashboards)
                 if (requireRefusal) throw AssertionError("the press ran; a refusal before the run was expected: $tree")
                 return RefusedPress("", tree, "", relay.inventoryReads(mark), relay.pushes(mark))
             } catch (e: Refused) {
@@ -3162,6 +3312,9 @@ class PromotionTreeWalkE2eTest {
 
     companion object {
         private const val DATASOURCE = "promo_w523_ds"
+
+        /** #1234 — a datasource dev has and uat does not. */
+        private const val DEV_ONLY_DATASOURCE = "promo_w1234_dev_only"
         private const val HTTP_OK = 200
         private const val EXCERPT = 600
         private const val REDIS_PORT = 6379
