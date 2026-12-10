@@ -165,9 +165,11 @@ tasks.register("jsRenderedTest") {
     outputs.file(jsRenderedTestResult).withPropertyName("result")
     outputs.cacheIf { true }
     val result = jsRenderedTestResult
+    val outDir = layout.buildDirectory
     doLast {
         val node = requireNode("jsRenderedTest")
         val out = result.get().asFile
+        val failedTapArchiveDir = outDir.dir("js-rendered-test-failed").get().asFile
         val files = jsTests.listFiles { f -> f.name.endsWith(".test.mjs") }.orEmpty().sortedBy { it.name }
         if (files.isEmpty()) throw GradleException("jsRenderedTest found no *.test.mjs under src/test/js: the suite ran vacuously")
         // The static floor: every `test(` call site must be reported at least once (a loop reports more; fewer means
@@ -195,6 +197,17 @@ tasks.register("jsRenderedTest") {
             return entries.joinToString("\n") { (header, body) ->
                 "$header\n${body.takeLast(perBatch)}"
             }
+        }
+
+        fun preserveFailedTap(source: File): File? {
+            if (Files.isSymbolicLink(source.toPath()) || !source.isFile || source.length() == 0L) return null
+            failedTapArchiveDir.mkdirs()
+            val archived =
+                failedTapArchiveDir.resolve(
+                    "${System.currentTimeMillis()}-${ProcessHandle.current().pid()}-${source.name}",
+                )
+            source.copyTo(archived, overwrite = true)
+            return archived
         }
 
         fun countFrom(
@@ -248,7 +261,12 @@ tasks.register("jsRenderedTest") {
                                 append = true,
                             )
                         } catch (timeout: OwnedProcessRun.TimedOut) {
-                            throw GradleException("jsRenderedTest: node ran past $suiteBoundMinutes min (log: $tap, $name)", timeout)
+                            val preserved = preserveFailedTap(tap)
+                            val preservedNote = if (preserved != null) ", preserved=$preserved" else ""
+                            throw GradleException(
+                                "jsRenderedTest: node ran past $suiteBoundMinutes min (log: $tap$preservedNote, $name)",
+                                timeout,
+                            )
                         }
                     val batchText =
                         RandomAccessFile(tap, "r").use { file ->
@@ -287,13 +305,15 @@ tasks.register("jsRenderedTest") {
                     "skipped=$skipped todo=$todo directives=$directives floor=$floor node=$version"
             val hasFailures = fail != 0 || cancelled != 0 || skipped != 0 || todo != 0 || directives != 0
             if (exit != 0 || hasFailures || pass < floor) {
+                val preserved = preserveFailedTap(tap)
+                val preservedNote = if (preserved != null) " preservedTap=$preserved" else ""
                 val detail =
                     if (failedBatchDetails.isNotEmpty()) {
                         " failedBatches=$failedBatchLogs\n${formatFailedBatchExcerpts(failedBatchDetails)}"
                     } else {
                         "\n${text.takeLast(8000)}"
                     }
-                throw GradleException("jsRenderedTest FAILED: $summary exit=$exit$detail")
+                throw GradleException("jsRenderedTest FAILED: $summary exit=$exit$preservedNote$detail")
             }
             out.parentFile.mkdirs()
             out.writeText("$summary\n$text")

@@ -157,7 +157,10 @@ tasks.register<Test>("securityAssuranceTest") {
     outputs.upToDateWhen { false }
     maxHeapSize = "6g"
     environment("DATAPIPELINES_STAGING_H2_MAX_MEMORY_MB", "4096")
-    maxParallelForks = 1
+    // Keep CI / serial pregate at 1 fork while letting workstation runs execute the four
+    // independent classes concurrently instead of evicting the 1-entry TestContext cache 3 times.
+    maxParallelForks =
+        minOf(4, project.providers.gradleProperty("dp.test.forks.e2e").orNull?.toIntOrNull()?.coerceAtLeast(1) ?: 1)
     if (project.providers.gradleProperty("junit.jupiter.testclass.order.default").orNull == null) {
         systemProperty("junit.jupiter.testclass.order.default", "org.junit.jupiter.api.ClassOrderer\$ClassName")
     }

@@ -30,8 +30,30 @@ object BrowserShards {
     const val MIN_CLASSES = 140
 
     private const val TEST_FILE_SUFFIX = "Test.kt"
+    private const val STATIC_CHART_BASE_WEIGHT = 600L
+    private const val STATIC_CHART_BYTE_DIVISOR = 40L
+    private const val E2E_BASE_WEIGHT = 1_000L
+    private const val MAX_WEIGHTED_SOURCE_BYTES = 50_000
+    private const val SOURCE_BYTE_DIVISOR = 8L
+    private const val CASE_WEIGHT = 750L
+    private const val ENUM_SOURCE_ESTIMATED_CASES = 3
+    private const val PLANTED_FAILURE_WEIGHT = 1_600L
+    private const val NAVIGATION_WEIGHT = 420L
+    private const val WAIT_WEIGHT = 180L
+    private const val SCREENSHOT_WEIGHT = 350L
+    private const val LOOP_WEIGHT = 280L
 
     private val PACKAGE = Regex("""^package\s+([\w.]+)""", RegexOption.MULTILINE)
+    private val TEST_METHOD_ANNOTATION = Regex("""@(?:Test|ParameterizedTest|TestFactory)\b""")
+    private val PARAM_SOURCE_BLOCK = Regex("""@(?:ValueSource|CsvSource)\s*\(([\s\S]*?)\)\s*(?=@|\bfun\b)""")
+    private val QUOTED_LITERAL = Regex(""""[^"\n]*"""")
+    private val ENUM_SOURCE = Regex("""@EnumSource\b""")
+    private val PLANTED_CALL = Regex("""\bplanted\s*\(""")
+    private val NAVIGATION_CALL =
+        Regex("""\.navigate\(|signedInWorkspace\(|enterWorkspace\(|landOnDashboard\(|ready\(|open\(""")
+    private val WAIT_CALL = Regex("""\bwaitFor\w*\(""")
+    private val SCREENSHOT_CALL = Regex("""screenshot|captureShot|Shots""")
+    private val LOOP_CONSTRUCT = Regex("""\.forEach\b|\bfor\s*\(""")
 
     // A top-level (unindented) class declaration whose name ends in `Test`, any modifiers.
     private val TOP_LEVEL_TEST_CLASS =
@@ -125,4 +147,83 @@ object BrowserShards {
                 misnamed + misplaced
             }.toList()
             .sorted()
+
+    /**
+     * Orders [names] so Gradle's round-robin `MaxNParallelTestDefinitionProcessor` (`pos % forks`)
+     * assigns each fork a balanced bucket using Longest-Processing-Time-first (LPT) packing over
+     * structural weights derived directly from [sourceRoot].
+     *
+     * No static weight table exists, so new or renamed `*Test.kt` files cannot drift (#669).
+     * Every element of [names] appears exactly once in the returned list.
+     */
+    fun lptRoundRobinOrder(
+        sourceRoot: File,
+        names: List<String>,
+        forks: Int,
+    ): List<String> {
+        require(forks >= 1) { "fork count must be >= 1, was $forks" }
+        val unique = names.distinct().sorted()
+        if (forks == 1 || unique.size <= 1) return unique
+        val weights = unique.associateWith { fqn -> structuralWeight(File(sourceRoot, fqn.replace('.', '/') + ".kt")) }
+        val baseSize = unique.size / forks
+        val extraBuckets = unique.size % forks
+        val buckets = List(forks) { mutableListOf<String>() }
+        val bucketWeights = LongArray(forks)
+        var filledExtra = 0
+        val descending = unique.sortedWith(compareByDescending<String> { weights.getValue(it) }.thenBy { it })
+        for (fqn in descending) {
+            val target =
+                (0 until forks)
+                    .filter { i -> buckets[i].size < baseSize || (buckets[i].size == baseSize && filledExtra < extraBuckets) }
+                    .minWith(compareBy<Int> { bucketWeights[it] }.thenBy { buckets[it].size }.thenBy { it })
+            buckets[target] += fqn
+            bucketWeights[target] += weights.getValue(fqn)
+            if (buckets[target].size == baseSize + 1) filledExtra += 1
+        }
+        val orderedBuckets =
+            buckets.sortedWith(
+                compareByDescending<List<String>> { it.size }
+                    .thenByDescending { list -> list.sumOf(weights::getValue) },
+            )
+        val maxRounds = baseSize + if (extraBuckets > 0) 1 else 0
+        val interleaved = ArrayList<String>(unique.size)
+        for (round in 0 until maxRounds) {
+            for (fork in 0 until forks) {
+                if (round < orderedBuckets[fork].size) interleaved += orderedBuckets[fork][round]
+            }
+        }
+        check(interleaved.size == unique.size && interleaved.toSet() == unique.toSet()) {
+            "LPT round-robin order lost or duplicated classes (expected ${unique.size}, got ${interleaved.size})"
+        }
+        return interleaved
+    }
+
+    internal fun structuralWeight(sourceFile: File): Long {
+        if (!sourceFile.isFile) return 1L
+        val text = sourceFile.readText()
+        if (text.contains("JsRenderedEngineFiles") && !text.contains("@EnumSource")) {
+            return STATIC_CHART_BASE_WEIGHT + text.length.toLong() / STATIC_CHART_BYTE_DIVISOR
+        }
+        val methods = TEST_METHOD_ANNOTATION.findAll(text).count()
+        val paramEntries =
+            PARAM_SOURCE_BLOCK
+                .findAll(text)
+                .sumOf { block -> maxOf(1, QUOTED_LITERAL.findAll(block.groupValues[1]).count()) }
+        val enumEntries = ENUM_SOURCE.findAll(text).count() * ENUM_SOURCE_ESTIMATED_CASES
+        val planted = PLANTED_CALL.findAll(text).count().toLong()
+        val navigations = NAVIGATION_CALL.findAll(text).count().toLong()
+        val waits = WAIT_CALL.findAll(text).count().toLong()
+        val screenshots = SCREENSHOT_CALL.findAll(text).count().toLong()
+        val loops = LOOP_CONSTRUCT.findAll(text).count().toLong()
+        val cases = (methods + paramEntries + enumEntries).toLong()
+        val cappedBytes = minOf(text.length, MAX_WEIGHTED_SOURCE_BYTES).toLong() / SOURCE_BYTE_DIVISOR
+        return E2E_BASE_WEIGHT +
+            cappedBytes +
+            cases * CASE_WEIGHT +
+            planted * PLANTED_FAILURE_WEIGHT +
+            navigations * NAVIGATION_WEIGHT +
+            waits * WAIT_WEIGHT +
+            screenshots * SCREENSHOT_WEIGHT +
+            loops * LOOP_WEIGHT
+    }
 }

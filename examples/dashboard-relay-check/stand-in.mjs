@@ -122,14 +122,22 @@ const PAUSE_EVIDENCE_BODY = patternBody(0, PAUSE_EVIDENCE_BYTES);
 
 // One record per request, pushed when the request arrives and updated as it progresses. The
 // driver polls GET /records?id=<id>&since=<seq>. Never the key (the stand-in does not check one).
-// The mono* fields are performance.now() stamps on THIS process's monotonic clock — the driver
-// measures the relay's timer cuts as differences between them, never across processes.
+// The mono* fields are performance.now() stamps on THIS process's monotonic clock (intra-process
+// deltas), while reqHr/closedHr are process.hrtime.bigint() host CLOCK_MONOTONIC stamps used only
+// when causally bracketed by a co-hosted check.mjs driver for R10's dial-inclusive bound.
 const records = [];
 let recSeq = 0;
+const hrMs = () => Number(process.hrtime.bigint()) / 1e6;
 function newRecord(req, id) {
+  const nowMono = performance.now();
+  const sock = req.socket;
+  const connMono = sock && !sock.relayCheckConnUsed && typeof sock.relayCheckConnMono === "number"
+    ? sock.relayCheckConnMono
+    : nowMono;
+  if (sock) sock.relayCheckConnUsed = true;
   const rec = {
-    seq: ++recSeq, id, ts: Date.now(), mono: performance.now(),
-    headersMono: null, lastWriteMono: null, closedMono: null,
+    seq: ++recSeq, id, ts: Date.now(), mono: nowMono, connMono, reqHr: hrMs(),
+    headersMono: null, lastWriteMono: null, closedMono: null, closedHr: null,
     tsEnd: null, method: req.method, path: req.url,
     headers: { ...req.headers }, bodyLen: 0, bodySha: null, answerStatus: null,
     answerHeaders: null, answerBody: null, sentBytes: 0, sentSha: null, drainWaits: 0,
@@ -211,11 +219,17 @@ function untrustedOnRequest(req, res) {
   req.relayCheckUntrusted = true; // read by newRecord (#1154)
   onRequest(req, res);
 }
-function wireUntracked(serverLike) {
+function wireUntracked(serverLike, isTls = false) {
   serverLike.on("connection", (s) => {
+    if (!isTls) s.relayCheckConnMono = performance.now();
     liveSockets.add(s);
     s.on("close", () => liveSockets.delete(s));
   });
+  if (isTls) {
+    serverLike.on("secureConnection", (s) => {
+      s.relayCheckConnMono = performance.now();
+    });
+  }
 }
 function openUntrustedWindow(res) {
   for (const s of liveSockets) s.destroy();
@@ -225,7 +239,7 @@ function openUntrustedWindow(res) {
       { cert: fs.readFileSync(TLS_UNTRUSTED_CERT), key: fs.readFileSync(TLS_UNTRUSTED_KEY) },
       untrustedOnRequest,
     );
-    wireUntracked(untrustedServer);
+    wireUntracked(untrustedServer, true);
     untrustedServer.on("secureConnection", () => { untrustedStats.handshakes++; });
     untrustedServer.on("tlsClientError", () => { untrustedStats.tlsErrors++; });
     untrustedServer.listen(PORT, HOST, () => {
@@ -255,6 +269,7 @@ function wireClose(res, rec) {
   res.on("close", () => {
     rec.tsEnd = Date.now();
     rec.closedMono = performance.now();
+    rec.closedHr = hrMs();
     rec.closedAt = rec.closedAt || Date.now();
     rec.closeKind = res.writableEnded ? "ended" : rec.closeKind || "closed";
   });
@@ -695,8 +710,9 @@ function cloneRec(r) {
   // field added to a record later (a timer, a stream handle) can never reach this serialization
   // and crash the control channel — a live Timeout is a circular structure to JSON.stringify.
   const c = {
-    seq: r.seq, id: r.id, ts: r.ts, mono: r.mono, headersMono: r.headersMono, untrusted: r.untrusted === true,
-    lastWriteMono: r.lastWriteMono, closedMono: r.closedMono,
+    seq: r.seq, id: r.id, ts: r.ts, mono: r.mono, connMono: r.connMono, reqHr: r.reqHr,
+    headersMono: r.headersMono, untrusted: r.untrusted === true,
+    lastWriteMono: r.lastWriteMono, closedMono: r.closedMono, closedHr: r.closedHr,
     tsEnd: r.tsEnd, method: r.method, path: r.path,
     headers: r.headers, bodyLen: r.bodyLen, bodySha: r.bodySha,
     bodyHead: r.bodyHead ? r.bodyHead.toString("base64") : null,
@@ -707,7 +723,7 @@ function cloneRec(r) {
   return c;
 }
 
-wireUntracked(server);
+wireUntracked(server, TLS);
 
 // --------------------------------------------------------------------------------------------------
 

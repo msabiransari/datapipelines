@@ -226,20 +226,23 @@ class JsRenderedTestTypesTest {
 
     @Test
     fun `(i) each test type's picture in the sandbox is Node's, byte for byte`() {
-        val entries = pictures.entries.toList()
+        val batches =
+            pictures.entries
+                .groupBy { it.key.substringBefore('/') }
+                .flatMap { (name, list) -> list.chunked(IDENTITY_BATCH_FIXTURES).map { name to it } }
         val outcomes =
-            mapBounded(entries) { (fixture, frames) ->
-                val name = fixture.substringBefore('/')
-                val inputs = frames.map { emitted("$fixture/$it.input.json") }
+            mapBounded(batches) { (name, batch) ->
+                val flatFrames = batch.flatMap { (fixture, frames) -> frames.map { fixture to it } }
+                val inputs = flatFrames.map { (fixture, frame) -> emitted("$fixture/$frame.input.json") }
 
                 @Suppress("UNCHECKED_CAST")
                 val answers = evaluateSandbox(typeSource(name) + "\n" + RENDER_ALL, mapOf("inputs" to inputs)) as List<String>
-                answers.size shouldBe frames.size
+                answers.size shouldBe flatFrames.size
                 val diffs =
-                    frames.mapIndexedNotNull { i, frame ->
+                    flatFrames.mapIndexedNotNull { i, (fixture, frame) ->
                         if (answers[i] != emitted("$fixture/$frame.output.json")) "$fixture/$frame" else null
                     }
-                frames.size to diffs
+                flatFrames.size to diffs
             }
         val compared = outcomes.sumOf { it.first }
         val different = outcomes.flatMap { it.second }
@@ -262,20 +265,27 @@ class JsRenderedTestTypesTest {
         // The Node sweep's lists (invariants.test.mjs, types.test.mjs through geometry.mjs), as emit.mjs wrote them.
         widths shouldBe (240..1600 step 40).toList()
         heights shouldBe listOf(100, 140, 200, 240, 480)
-        val tasks =
-            pictures.keys.flatMap { fixture ->
-                val name = fixture.substringBefore('/')
-                val base = emitted("$fixture/960x540.input.json")
-                val expect = expectedMarks(name, fixture.substringAfter('/'))
-                heights.map { h -> SweepTask(fixture, name, base, expect, h) }
-            }
+        val batches =
+            pictures.keys
+                .groupBy { it.substringBefore('/') }
+                .flatMap { (name, fixtures) ->
+                    fixtures
+                        .map { fixture ->
+                            mapOf(
+                                "fixture" to fixture,
+                                "base" to emitted("$fixture/960x540.input.json"),
+                                "expect" to expectedMarks(name, fixture.substringAfter('/')),
+                            )
+                        }.chunked(SWEEP_BATCH_FIXTURES)
+                        .map { items -> SweepBatch(name, items) }
+                }
         val outcomes =
-            mapBounded(tasks) { task ->
+            mapBounded(batches) { batch ->
                 @Suppress("UNCHECKED_CAST")
                 val r =
                     evaluateSandbox(
-                        typeSource(task.typeName) + "\n" + SWEEP,
-                        mapOf("base" to task.base, "widths" to widths, "h" to task.height, "expect" to task.expect),
+                        typeSource(batch.typeName) + "\n" + SWEEP,
+                        mapOf("items" to batch.items, "widths" to widths, "heights" to heights),
                         withInvariants = true,
                     ) as Map<String, Any?>
                 val counts =
@@ -285,14 +295,14 @@ class JsRenderedTestTypesTest {
                         (r["texts"] as Number).toInt(),
                         (r["marks"] as Number).toInt(),
                     )
-                val taskViolations = (r["violations"] as List<*>).map { "${task.fixture} $it" }
-                counts to taskViolations
+                val batchViolations = (r["violations"] as List<*>).map { it.toString() }
+                counts to batchViolations
             }
         val seen = IntArray(4)
         val violations = mutableListOf<String>()
-        for ((counts, taskViolations) in outcomes) {
+        for ((counts, batchViolations) in outcomes) {
             for (i in seen.indices) seen[i] += counts[i]
-            violations += taskViolations
+            violations += batchViolations
         }
         println(
             "JsRenderedTestTypesTest sweep: ${pictures.size} fixtures x ${widths.size * heights.size} frames = ${seen[0]} pictures " +
@@ -395,18 +405,17 @@ class JsRenderedTestTypesTest {
             .asInt(-1)
     }
 
-    private data class SweepTask(
-        val fixture: String,
+    private data class SweepBatch(
         val typeName: String,
-        val base: String,
-        val expect: Int,
-        val height: Int,
+        val items: List<Map<String, Any>>,
     )
 
     private companion object {
         const val TYPES = "co/datapipelines/jsrendered/test/types"
-        const val DEFAULT_WORKERS = 4
-        const val MAX_WORKERS = 4
+        const val DEFAULT_WORKERS = 6
+        const val MAX_WORKERS = 6
+        const val IDENTITY_BATCH_FIXTURES = 6
+        const val SWEEP_BATCH_FIXTURES = 2
         const val MAP_TIMEOUT_SECONDS = 300L
         const val EXECUTOR_DRAIN_SECONDS = 30L
         const val CLOSE_TIMEOUT_MILLIS = 2_000L
@@ -449,22 +458,33 @@ class JsRenderedTestTypesTest {
             return input.inputs.map(function (t) { return JSON.stringify(JsRendered.render(JSON.parse(t))); });
             """.trimIndent()
 
-        /** One height of the sweep: the fixture's emitted input at every width, through the checker, with I3. */
+        /** Bounded same-type fixture batch across every height and width, through the checker, with I3. */
         val SWEEP =
             """
             var out = { pictures: 0, rendered: 0, texts: 0, marks: 0, violations: [] };
-            for (var i = 0; i < input.widths.length; i++) {
-              var w = input.widths[i], h = input.h, given = JSON.parse(input.base);
-              given.frame = { w: w, h: h };
-              var r = JsRendered.render(given), v = G.violations(r.primitives, w, h);
-              out.pictures++; out.texts += v.texts; out.marks += v.marks;
-              var bad = v.violations.map(function (x) { return x.inv + " at " + w + "x" + h + ": " + x.what; });
-              if (r.state === "rendered") {
-                out.rendered++;
-                if (r.summary.marks !== input.expect) bad.push("I3 at " + w + "x" + h + ": summary.marks " + r.summary.marks + ", the fixture expects " + input.expect);
-                if (v.marks !== r.summary.marks) bad.push("I3 at " + w + "x" + h + ": summary.marks " + r.summary.marks + ", the primitives hold " + v.marks);
+            for (var f = 0; f < input.items.length; f++) {
+              var item = input.items[f];
+              for (var hi = 0; hi < input.heights.length; hi++) {
+                var h = input.heights[hi];
+                for (var i = 0; i < input.widths.length; i++) {
+                  var w = input.widths[i], given = JSON.parse(item.base);
+                  given.frame = { w: w, h: h };
+                  var r = JsRendered.render(given), v = G.violations(r.primitives, w, h);
+                  out.pictures++; out.texts += v.texts; out.marks += v.marks;
+                  var pfx = item.fixture + " ", at = " at " + w + "x" + h + ": ";
+                  var bad = v.violations.map(function (x) { return pfx + x.inv + at + x.what; });
+                  if (r.state === "rendered") {
+                    out.rendered++;
+                    if (r.summary.marks !== item.expect) {
+                      bad.push(pfx + "I3" + at + "summary.marks " + r.summary.marks + ", the fixture expects " + item.expect);
+                    }
+                    if (v.marks !== r.summary.marks) {
+                      bad.push(pfx + "I3" + at + "summary.marks " + r.summary.marks + ", the primitives hold " + v.marks);
+                    }
+                  }
+                  for (var bi = 0; bi < bad.length; bi++) out.violations.push(bad[bi]);
+                }
               }
-              out.violations = out.violations.concat(bad);
             }
             return out;
             """.trimIndent()

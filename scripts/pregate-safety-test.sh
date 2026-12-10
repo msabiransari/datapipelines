@@ -1877,3 +1877,40 @@ fmt="$(grep ':ktlintFormat' "$X/pregate-argv.log" || true)"
 grep -qx "formatted outside the lane's changed files (0):" "$X/pregate.out" || fail 'T17 [committed]: Café.kt listed outside the changes'
 [ "$rc" -eq 0 ] || fail "T17 [committed]: exit $rc"
 ok '#1147 T17 [committed]: a Café.kt changed in a commit since the base selects :modules:auth and is one of the changes'
+
+# TAP preservation across back-to-back gate invocations: a failed cycle1-2-build archives fresh
+# Node TAP files under <log>.tap before cycle1-3-incremental wipes build/editor-js-test-relay/*.tap;
+# stale TAP files older than <log>.started and symlinks are ignored, and a green re-run clears stale
+# <log>.tap directories.
+tap_case="$T/tap-preserve"
+mkdir -p "$tap_case/logs" "$tap_case/modules/web/build/editor-js-test-relay" "$tap_case/modules/web/build/editor-js-test"
+printf 'TAP version 13\nnot ok 1 - stale failure\n' > "$tap_case/modules/web/build/editor-js-test/stale.test.mjs.tap"
+touch -d '2026-01-01T00:00:00Z' "$tap_case/modules/web/build/editor-js-test/stale.test.mjs.tap"
+: > "$tap_case/logs/cycle1-2-build.log.started"
+: > "$tap_case/logs/cycle1-2-build.log"
+printf 'TAP version 13\nnot ok 1 - A.1 reference relay passes\n  ---\n  R10.non-stream-total\n  ...\n' \
+  > "$tap_case/modules/web/build/editor-js-test-relay/dashboard-relay-check.test.mjs.tap"
+ln -s "$tap_case/modules/web/build/editor-js-test-relay/dashboard-relay-check.test.mjs.tap" \
+  "$tap_case/modules/web/build/editor-js-test-relay/linked.tap"
+gate_after_invocation 1 "$tap_case/logs/cycle1-2-build.log" "$tap_case/modules"
+# Simulate cycle1-3-incremental resetTapDirectory wiping and replacing the build directory TAP:
+rm -rf "$tap_case/modules/web/build/editor-js-test-relay"
+mkdir -p "$tap_case/modules/web/build/editor-js-test-relay"
+printf 'TAP version 13\nok 1 - A.1 reference relay passes\n' \
+  > "$tap_case/modules/web/build/editor-js-test-relay/dashboard-relay-check.test.mjs.tap"
+: > "$tap_case/logs/cycle1-3-incremental.log.started"
+: > "$tap_case/logs/cycle1-3-incremental.log"
+gate_after_invocation 0 "$tap_case/logs/cycle1-3-incremental.log" "$tap_case/modules"
+preserved_tap="$tap_case/logs/cycle1-2-build.log.tap/web/editor-js-test-relay/dashboard-relay-check.test.mjs.tap"
+[ -f "$preserved_tap" ] && grep -qF 'not ok 1 - A.1 reference relay passes' "$preserved_tap" \
+  || fail 'TAP preservation: failed cycle1-2-build TAP was lost after cycle1-3-incremental wipe'
+[ ! -e "$tap_case/logs/cycle1-2-build.log.tap/web/editor-js-test/stale.test.mjs.tap" ] \
+  || fail 'TAP preservation: stale TAP older than <log>.started was falsely archived'
+[ ! -e "$tap_case/logs/cycle1-2-build.log.tap/web/editor-js-test-relay/linked.tap" ] \
+  || fail 'TAP preservation: symlinked TAP was archived'
+[ ! -e "$tap_case/logs/cycle1-3-incremental.log.tap" ] \
+  || fail 'TAP preservation: green cycle1-3-incremental created a .tap archive'
+gate_after_invocation 0 "$tap_case/logs/cycle1-2-build.log" "$tap_case/modules"
+[ ! -e "$tap_case/logs/cycle1-2-build.log.tap" ] \
+  || fail 'TAP preservation: green re-run did not clear prior <log>.tap archive'
+ok 'TAP preservation: gate_after_invocation preserves fresh failed TAP across resetTapDirectory, ignores stale/symlink TAP, and clears on green'

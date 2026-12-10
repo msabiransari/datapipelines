@@ -318,8 +318,34 @@ class JsRenderedIdentityTest {
     @TestFactory
     fun `the product's entry draws each chart fixture byte for byte as Node did, and the picture meets I1 I2 I4 I5`(): List<DynamicTest> {
         check(pictures.size >= FIXTURE_FLOOR) { "only ${pictures.size} chart fixtures emitted (floor $FIXTURE_FLOOR)" }
-        return pictures.map { (fixture, frames) -> DynamicTest.dynamicTest(fixture) { assertPicturesOf(fixture, frames) } }
+        return pictures.entries
+            .chunked(CHECK_BATCH_FIXTURES)
+            .flatMap { batch ->
+                val batchOutcome = lazy { runCatching { evaluateFixtureBatch(batch) } }
+                batch.map { entry ->
+                    val (fixture, frames) = entry
+                    DynamicTest.dynamicTest(fixture) {
+                        val evaluated =
+                            batchOutcome.value.fold(
+                                onSuccess = { it.getValue(fixture) },
+                                onFailure = { batchError ->
+                                    // If a batch threw an ordinary exception while the evaluation pool remained
+                                    // quiesced, re-run this single fixture alone so only the offending case fails.
+                                    if (shouldRethrowBatchFailure(batchError)) throw batchError
+                                    evaluateFixtureBatch(listOf(entry)).getValue(fixture)
+                                },
+                            )
+                        assertEvaluatedPicturesOf(fixture, frames, evaluated.first, evaluated.second)
+                    }
+                }
+            }
     }
+
+    private fun shouldRethrowBatchFailure(error: Throwable): Boolean =
+        when {
+            error is Error || error is InterruptedException -> true
+            else -> Thread.currentThread().isInterrupted || poolUnquiesced != null
+        }
 
     private fun workerCount(): Int =
         (System.getProperty("dp.chart.guard.workers")?.toIntOrNull() ?: DEFAULT_WORKERS).coerceIn(1, MAX_WORKERS)
@@ -424,15 +450,35 @@ class JsRenderedIdentityTest {
         return outcomes.map { checkNotNull(it.value) }
     }
 
-    private fun assertPicturesOf(
+    private fun evaluateFixtureBatch(
+        batch: List<Map.Entry<String, List<String>>>,
+    ): Map<String, Pair<List<String>, List<Map<String, Any?>>>> {
+        val slices =
+            batch.map { (fixture, frames) ->
+                val base = "${ChartGuardFiles.EMITTED}/$fixture"
+                fixture to frames.map { ChartGuardFiles.resource("$base/$it.input.json") }
+            }
+        val flatInputs = slices.flatMap { it.second }
+        val flatAnswers = renderFrames(flatInputs)
+        val flatChecked = checked(flatInputs, flatAnswers)
+        var offset = 0
+        return buildMap(slices.size) {
+            for ((fixture, inputs) in slices) {
+                val end = offset + inputs.size
+                put(fixture, flatAnswers.subList(offset, end) to flatChecked.subList(offset, end))
+                offset = end
+            }
+        }
+    }
+
+    private fun assertEvaluatedPicturesOf(
         fixture: String,
         frames: List<String>,
+        answers: List<String>,
+        results: List<Map<String, Any?>>,
     ) {
         val base = "${ChartGuardFiles.EMITTED}/$fixture"
-        val inputs = frames.map { ChartGuardFiles.resource("$base/$it.input.json") }
-        val answers = renderFrames(inputs)
         val different = frames.filterIndexed { i, frame -> answers[i] != ChartGuardFiles.resource("$base/$frame.output.json") }
-        val results = checked(inputs, answers)
         results.size shouldBe frames.size
         val violations = mutableListOf<String>()
         frames.forEachIndexed { i, frame ->
@@ -546,6 +592,7 @@ class JsRenderedIdentityTest {
         const val GRACE_SECONDS = 30L
         const val DEFAULT_WORKERS = 4
         const val MAX_WORKERS = 4
+        const val CHECK_BATCH_FIXTURES = 8
         const val FRAME_WAIT_SECONDS = 60L
         const val EXECUTOR_DRAIN_SECONDS = 60L
         const val ABANDONED_POLL_MILLIS = 50L

@@ -247,9 +247,36 @@ gate_crashed() {
   [ "${cls%% *}" != reported ]
 }
 
+# gate_preserve_failed_tap <log> <since-file> <root>... — archives fresh Node TAP reports produced
+# during a failed Gradle invocation into <log>.tap/<module>/<suite>/<file> right after the step
+# finishes, before a follow-on incremental build (resetTapDirectory) or next-cycle clean wipes them.
+# Regular non-symlink files NOT OLDER than <since-file> only; creates <log>.tap only when at least
+# one fresh report exists. Best-effort and always exits 0.
+gate_preserve_failed_tap() {
+  local log="${1:-}" since="${2:-}" root f rel mod rest dest
+  [ -n "$log" ] && [ -f "$since" ] && [ ! -L "$log.tap" ] || return 0
+  [ ! -e "$log.tap" ] || [ -d "$log.tap" ] || return 0
+  shift 2
+  for root in "$@"; do
+    [ -n "$root" ] && [ -d "$root" ] && [ ! -L "$root" ] || continue
+    for f in "$root"/*/build/editor-js-test*/*.tap "$root"/*/build/tmp/jsRenderedTest/tap.log; do
+      [ -f "$f" ] && [ ! -L "$f" ] && [ ! -L "${f%/*}" ] || continue
+      [ ! "$f" -ot "$since" ] || continue
+      rel="${f#"$root"/}"
+      mod="${rel%%/*}"
+      rest="${rel#*/build/}"
+      case "$rest" in *-failed/*) continue ;; esac
+      dest="$log.tap/$mod/$rest"
+      mkdir -p -- "${dest%/*}" 2> /dev/null && cp -p -- "$f" "$dest" 2> /dev/null || :
+    done
+  done
+  return 0
+}
+
 # gate_after_invocation <rc> <log> <root>... — gate.sh's run() calls it right after each
-# Gradle invocation, before the next one starts: drops a stale <log>.crashclass and
-# <log>.crashleftout and, when <rc> is not 0, stores the step's class in the first — `crash` or
+# Gradle invocation, before the next one starts: drops a stale <log>.crashclass,
+# <log>.crashleftout and <log>.tap and, when <rc> is not 0, archives fresh TAP reports into
+# <log>.tap and stores the step's class in the first — `crash` or
 # `reported` (not a crash: no signature, or every weak token a test reported) — from the rule
 # with <log>.started as the marker, and in the second how many known lines that verdict left
 # out (0 when it was made on the raw log), which the summary reads back (gate_crash_ignored).
@@ -259,10 +286,12 @@ gate_crashed() {
 gate_after_invocation() {
   local rc="${1:-}" log="${2:-}" verdict cls=crash left tmp
   [ -n "$log" ] || return 0
-  # Both paths must be clear before mv, which treats an existing directory as a destination.
+  # Paths must be clear before mv/mkdir, which treat an existing directory or symlink differently.
   rm -f "$log.crashclass" "$log.crashleftout" 2> /dev/null || return 0
+  rm -rf -- "$log.tap" 2> /dev/null || :
   [ "$rc" != 0 ] || return 0
   shift 2
+  gate_preserve_failed_tap "$log" "$log.started" "$@" || :
   verdict="$(gate_crash_rule "$log" "$log.started" "$@")"
   case "$verdict" in 'reported '*) cls=reported ;; esac
   left="${verdict##* }"

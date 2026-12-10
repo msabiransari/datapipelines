@@ -3508,6 +3508,40 @@ test("usage refusals: no arguments, a pasted dpk key, an unreachable relay", { t
   }
 }));
 
+// ------------------------------------------------------------------------------------------------ qualification window (#21..#52)
+// Every test below leases its ports from PORT_SLOTS (40) via withSlots/round/roundWithExtraPort and
+// writes only to disjoint TMP paths or unique makeObsDir directories; none touches STANDIN_DEFAULT
+// (tested above) or nextSeq() raw. Running #21..#52 under bounded suite concurrency overlaps the
+// 30 non-matrix tests and H3's 90 s production heartbeat window with C2's 664-round matrix while
+// keeping peak simultaneous slot leases (14 + 8 + 5 + 4 + 4 = 35) safely below PORT_SLOTS (40).
+let tlsCertsCache = null;
+const tlsCerts = () => {
+  if (tlsCertsCache) return tlsCertsCache;
+  const cert = path.join(TMP, "standin-cert.pem");
+  const key = path.join(TMP, "standin-key.pem");
+  const certB = path.join(TMP, "standin-cert-b.pem");
+  const keyB = path.join(TMP, "standin-key-b.pem");
+  for (const [c, k] of [[cert, key], [certB, keyB]]) {
+    execFileSync(
+      "openssl",
+      ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", k, "-out", c, "-days", "2", "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1"],
+      { stdio: "pipe" },
+    );
+  }
+  tlsCertsCache = { cert, key, certB, keyB };
+  return tlsCertsCache;
+};
+const HOST_PARALLELISM = typeof os.availableParallelism === "function" ? os.availableParallelism() : 0;
+// Preserve top-level leaf filtering, including runtimes that filter a suite before
+// visiting its children. A filtered invocation never needs an overlapping window.
+const hasNameFilter = process.execArgv.some((arg) => /^--test-(name|skip)-pattern(?:=|$)/.test(arg)) ||
+  /--test-(name|skip)-pattern/.test(process.env.NODE_OPTIONS || "");
+const OVERLAP_C2_AND_H3 = !FULL && !hasNameFilter && Number(process.versions.node.split(".")[0]) >= 22 && HOST_PARALLELISM >= 8;
+if (OVERLAP_C2_AND_H3) tlsCerts();
+if (OVERLAP_C2_AND_H3) describe("parallelizable qualification window", { concurrency: 5 }, registerQualificationWindow);
+else registerQualificationWindow();
+
+function registerQualificationWindow() {
 // ------------------------------------------------------------------------------------------------ A.1 the reference relay is clean
 
 test("A.1 the reference relay is clean at both terminal states", { timeout: 90000 }, async (t) => {
@@ -4220,16 +4254,6 @@ test("#1124 R7 the end user's id is MANUAL on every run: the tool neither sends 
 // verdict: a sub that goes missing while its exchange ran is reported "never ran", which is
 // the central rejection this matrix proves. R24 rides no exchange (its region runs whenever
 // --log is given), so its rounds are unscoped.
-const HOST_PARALLELISM = typeof os.availableParallelism === "function" ? os.availableParallelism() : 0;
-// Preserve top-level leaf filtering, including runtimes that filter a suite before
-// visiting its children. A filtered invocation never needs an overlapping window.
-const hasNameFilter = process.execArgv.some((arg) => /^--test-(name|skip)-pattern(?:=|$)/.test(arg)) ||
-  /--test-(name|skip)-pattern/.test(process.env.NODE_OPTIONS || "");
-const OVERLAP_C2_AND_H3 = !FULL && !hasNameFilter && Number(process.versions.node.split(".")[0]) >= 22 && HOST_PARALLELISM >= 8;
-if (OVERLAP_C2_AND_H3) describe("parallelizable qualification window", { concurrency: 2 }, registerQualificationWindow);
-else registerQualificationWindow();
-
-function registerQualificationWindow() {
 test("C2 the matrix: every mandatory subcheck is owed its verdict and its pass", { timeout: 9 * 60 * 1000 }, async (t) => {
   const ids = [
     ["R1", "R1.config"], ["R1", "R1.parameters"], ["R1", "R1.abort"], ["R1", "R1.visualizations"],
@@ -4403,18 +4427,9 @@ test("C2 the matrix: every mandatory subcheck is owed its verdict and its pass",
 
   // ---- the full profile's TLS row: mandatory only in a full-profile run, judged from the
   // relay's TLS handshake observation records against the check's own trusted/untrusted
-  // pair (fresh throwaway certificates, like the TLS test's — never committed).
-  const cert = path.join(TMP, "matrix-cert.pem");
-  const key = path.join(TMP, "matrix-key.pem");
-  const certB = path.join(TMP, "matrix-cert-b.pem");
-  const keyB = path.join(TMP, "matrix-key-b.pem");
-  for (const [c, k] of [[cert, key], [certB, keyB]]) {
-    execFileSync(
-      "openssl",
-      ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", k, "-out", c, "-days", "2", "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1"],
-      { stdio: "pipe" },
-    );
-  }
+  // pair (shared cached throwaway certificates — never committed, and never regenerating
+  // synchronously via execFileSync while concurrent rounds are forwarding relay stdout).
+  const { cert, key, certB, keyB } = tlsCerts();
   for (const mode of MODES) {
     rounds.push(async () => {
       const obs = makeObsDir(`matrix-tls-${mode}`);
@@ -4587,79 +4602,79 @@ test("C2 the matrix: every mandatory subcheck is owed its verdict and its pass",
     });
   });
   assert.equal(rounds.length, 664, `C2 matrix expected 664 rounds, got ${rounds.length}`);
-  await pool(rounds, 6, { signal: t.signal });
+  await pool(rounds, OVERLAP_C2_AND_H3 ? 14 : 6, { signal: t.signal });
 });
 
-// H3 stays MANUAL under --through-hops: runs beside C2's width-6 matrix on capable hosts so
-// its 90 s production heartbeat wait overlaps with C2 instead of adding 110 s of serial tail.
+// H3 stays MANUAL under --through-hops: runs beside C2's matrix on capable hosts so its 90 s
+// production heartbeat wait overlaps with the matrix instead of adding serial tail, and runs
+// its three independent rounds concurrently so the two fast 3 s checks overlap the 90 s check.
 test("H3: the hop verdict stays MANUAL under --through-hops", { timeout: 240000 }, async (t) => {
-  await round("H3 hop round", {
-    args: ["--through-hops"],
-    timeoutMs: 90000,
-    signal: t.signal,
-    verify: (code, out) => {
-      assert.equal(code, 1, "a partial (hop-only) run still exits 1");
-      assert.match(out, /^MANUAL H3$/m, "the hop verdict is a person's judgment, not a checker's");
-      assert.doesNotMatch(out, /^PASS H3/m, "an automatic hop PASS is exactly what C5 removed");
-      assert.match(out, /PASS H3\.heartbeat-arrival /, "the hop check's own heartbeat observation ran and passed");
-      assert.match(out, /heartbeat comments arrived over the whole 3000 ms window/, "the long window (3 s fast) is the arrival evidence");
-      assert.match(out, /distinct from R16's short 300 ms \/ 1500 ms disconnect evidence/, "the short arrival evidence is distinguished from the long window");
-      assert.match(out, /settings a person must collect from each hop/, "the per-hop cutoff settings stay a person's to collect");
-      assert.match(out, /R10\.stream-idle/, "the cutoff checks that need --slow are named");
-      assert.match(out, /run again with --slow/);
-    },
-  });
-  if (t.signal.aborted) return;
-  // the machine reading agrees with the page (round 5, the h3-json-aggregate counterexample):
-  // the JSON's rules[].status must be the verdict the human row printed, not the aggregate a
-  // PASSing heartbeat subcheck would lift it to — a pipeline consuming --json must never be
-  // told a hop PASS the person holding the page never had.
-  await round("H3 hop JSON round", {
-    args: ["--through-hops", "--json"],
-    timeoutMs: 90000,
-    signal: t.signal,
-    verify: (code, out, ctx) => {
-      assert.equal(code, 1, "a partial (hop-only) run still exits 1");
-      const j = parseJson(ctx.stdout, "H3 hop JSON round");
-      const h3 = j.rules.find((r) => r.rule === "H3");
-      assert.ok(h3, "the JSON has an H3 row");
-      assert.equal(h3.status, "MANUAL", "the JSON's H3 status is the row's verdict, not the aggregate the heartbeat PASS would lift it to");
-      const verdictSub = h3.subchecks.find((s) => s.id === "H3");
-      assert.ok(verdictSub, "the verdict subcheck is present in the JSON");
-      assert.equal(verdictSub.status, "MANUAL");
-      const hbSub = h3.subchecks.find((s) => s.id === "H3.heartbeat-arrival");
-      assert.ok(hbSub, "the heartbeat subcheck is present in the JSON");
-      assert.equal(hbSub.status, "PASS", "the heartbeat evidence passing is exactly the condition that must NOT lift the JSON status");
-      assert.match(hbSub.text, /over the whole 3000 ms window/, "the fast window is the arrival evidence");
-    },
-  });
-  if (t.signal.aborted) return;
-  // and at the production shape the same holds: the full profile's 90 s heartbeat window with
-  // the relay's own production timers is the run a real person holds — the JSON must stay
-  // MANUAL there too. Scoped to H3 so the long window is the round's only cost.
-  await round("H3 long-window JSON round", {
-    fast: false,
-    args: ["--only", "H3", "--json"],
-    checkEnv: { RELAY_CHECK_PROFILE: "full" },
-    timeoutMs: 115000,
-    signal: t.signal,
-    verify: (code, out, ctx) => {
-      assert.equal(code, 1, "a scoped (--only H3) run still exits 1");
-      const j = parseJson(ctx.stdout, "H3 long-window JSON round");
-      const h3 = j.rules.find((r) => r.rule === "H3");
-      assert.ok(h3, "the JSON has an H3 row");
-      assert.equal(h3.status, "MANUAL", "the 90 s production window does not change the verdict");
-      const verdictSub = h3.subchecks.find((s) => s.id === "H3");
-      assert.ok(verdictSub, "the verdict subcheck is present in the JSON");
-      assert.equal(verdictSub.status, "MANUAL");
-      const hbSub = h3.subchecks.find((s) => s.id === "H3.heartbeat-arrival");
-      assert.ok(hbSub, "the heartbeat subcheck is present in the JSON");
-      assert.equal(hbSub.status, "PASS", "the long window's heartbeat evidence passed");
-      assert.match(hbSub.text, /over the whole 90000 ms window/, "the arrival evidence is the full profile's 90 s window");
-    },
-  });
+  await pool([
+    () => round("H3 hop round", {
+      args: ["--through-hops"],
+      timeoutMs: 90000,
+      signal: t.signal,
+      verify: (code, out) => {
+        assert.equal(code, 1, "a partial (hop-only) run still exits 1");
+        assert.match(out, /^MANUAL H3$/m, "the hop verdict is a person's judgment, not a checker's");
+        assert.doesNotMatch(out, /^PASS H3/m, "an automatic hop PASS is exactly what C5 removed");
+        assert.match(out, /PASS H3\.heartbeat-arrival /, "the hop check's own heartbeat observation ran and passed");
+        assert.match(out, /heartbeat comments arrived over the whole 3000 ms window/, "the long window (3 s fast) is the arrival evidence");
+        assert.match(out, /distinct from R16's short 300 ms \/ 1500 ms disconnect evidence/, "the short arrival evidence is distinguished from the long window");
+        assert.match(out, /settings a person must collect from each hop/, "the per-hop cutoff settings stay a person's to collect");
+        assert.match(out, /R10\.stream-idle/, "the cutoff checks that need --slow are named");
+        assert.match(out, /run again with --slow/);
+      },
+    }),
+    // the machine reading agrees with the page (round 5, the h3-json-aggregate counterexample):
+    // the JSON's rules[].status must be the verdict the human row printed, not the aggregate a
+    // PASSing heartbeat subcheck would lift it to — a pipeline consuming --json must never be
+    // told a hop PASS the person holding the page never had.
+    () => round("H3 hop JSON round", {
+      args: ["--through-hops", "--json"],
+      timeoutMs: 90000,
+      signal: t.signal,
+      verify: (code, out, ctx) => {
+        assert.equal(code, 1, "a partial (hop-only) run still exits 1");
+        const j = parseJson(ctx.stdout, "H3 hop JSON round");
+        const h3 = j.rules.find((r) => r.rule === "H3");
+        assert.ok(h3, "the JSON has an H3 row");
+        assert.equal(h3.status, "MANUAL", "the JSON's H3 status is the row's verdict, not the aggregate the heartbeat PASS would lift it to");
+        const verdictSub = h3.subchecks.find((s) => s.id === "H3");
+        assert.ok(verdictSub, "the verdict subcheck is present in the JSON");
+        assert.equal(verdictSub.status, "MANUAL");
+        const hbSub = h3.subchecks.find((s) => s.id === "H3.heartbeat-arrival");
+        assert.ok(hbSub, "the heartbeat subcheck is present in the JSON");
+        assert.equal(hbSub.status, "PASS", "the heartbeat evidence passing is exactly the condition that must NOT lift the JSON status");
+        assert.match(hbSub.text, /over the whole 3000 ms window/, "the fast window is the arrival evidence");
+      },
+    }),
+    // and at the production shape the same holds: the full profile's 90 s heartbeat window with
+    // the relay's own production timers is the run a real person holds — the JSON must stay
+    // MANUAL there too. Scoped to H3 so the long window is the round's only cost.
+    () => round("H3 long-window JSON round", {
+      fast: false,
+      args: ["--only", "H3", "--json"],
+      checkEnv: { RELAY_CHECK_PROFILE: "full" },
+      timeoutMs: 115000,
+      signal: t.signal,
+      verify: (code, out, ctx) => {
+        assert.equal(code, 1, "a scoped (--only H3) run still exits 1");
+        const j = parseJson(ctx.stdout, "H3 long-window JSON round");
+        const h3 = j.rules.find((r) => r.rule === "H3");
+        assert.ok(h3, "the JSON has an H3 row");
+        assert.equal(h3.status, "MANUAL", "the 90 s production window does not change the verdict");
+        const verdictSub = h3.subchecks.find((s) => s.id === "H3");
+        assert.ok(verdictSub, "the verdict subcheck is present in the JSON");
+        assert.equal(verdictSub.status, "MANUAL");
+        const hbSub = h3.subchecks.find((s) => s.id === "H3.heartbeat-arrival");
+        assert.ok(hbSub, "the heartbeat subcheck is present in the JSON");
+        assert.equal(hbSub.status, "PASS", "the long window's heartbeat evidence passed");
+        assert.match(hbSub.text, /over the whole 90000 ms window/, "the arrival evidence is the full profile's 90 s window");
+      },
+    }),
+  ], 3, { signal: t.signal });
 });
-}
 
 // ------------------------------------------------------------------------------------------------ printSetup
 
@@ -5236,28 +5251,8 @@ test("R18.ordered-completion: the verdict waits for the stream's end", { timeout
 // overlaps with C2's width-6 matrix on capable hosts.
 
 // ------------------------------------------------------------------------------------------------ TLS
-
-// The TLS test's certificates, generated lazily once per suite run and shared by the test and
-// the guard tests extracted below it (tests in one file run serially, so the lazy helper cannot
-// race). Two throwaway certificates, regenerated every run and never committed: the trusted one
-// the relay's CA store includes, and the fixture's own, which the relay must NOT trust.
-let tlsCertsCache = null;
-const tlsCerts = () => {
-  if (tlsCertsCache) return tlsCertsCache;
-  const cert = path.join(TMP, "standin-cert.pem");
-  const key = path.join(TMP, "standin-key.pem");
-  const certB = path.join(TMP, "standin-cert-b.pem");
-  const keyB = path.join(TMP, "standin-key-b.pem");
-  for (const [c, k] of [[cert, key], [certB, keyB]]) {
-    execFileSync(
-      "openssl",
-      ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", k, "-out", c, "-days", "2", "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1"],
-      { stdio: "pipe" },
-    );
-  }
-  tlsCertsCache = { cert, key, certB, keyB };
-  return tlsCertsCache;
-};
+// tlsCerts() is declared at module scope above registerQualificationWindow() so both the fast TLS
+// guards and the standalone FULL section share the single synchronously cached certificate pair.
 
 test("TLS: the full profile verifies the relay's own TLS handshake upstream", { timeout: 5 * 60 * 1000 }, async (t) => {
   // two throwaway certificates (regenerated every run; never committed): the trusted one the
@@ -6522,6 +6517,7 @@ test("R9.connect-timer qualification guard: probe-write-after-release (the r9 co
     },
   }));
 });
+}
 
 // ------------------------------------------------------------------------------------------------ the full profile (standalone only)
 

@@ -81,4 +81,40 @@ class BrowserShardsTest {
     ) {
         root.resolve(path).apply { parentFile.mkdirs() }.writeText(text)
     }
+
+    @Test
+    fun `lptRoundRobinOrder preserves exact bijection and spreads heavy sources across distinct forks`() {
+        val heavy =
+            buildList {
+                for (i in 1..4) {
+                    val fqn = "co.x.DashboardHeavy${i}Test"
+                    val body =
+                        "package co.x\nimport org.junit.jupiter.api.Test\nclass DashboardHeavy${i}Test {\n" +
+                            (1..16).joinToString("\n") { m -> "    @Test fun case$m() { println(\"${"x".repeat(120)}\") }" } +
+                            "\n}\n"
+                    write("co/x/DashboardHeavy${i}Test.kt", body)
+                    add(fqn)
+                }
+            }
+        val light =
+            (1..23).map { i ->
+                val fqn = "co.x.Light%02dTest".format(i)
+                val src = "package co.x\nimport org.junit.jupiter.api.Test\nclass Light%02dTest { @Test fun one() {} }\n".format(i)
+                write("co/x/Light%02dTest.kt".format(i), src)
+                fqn
+            }
+        val all = (heavy + light).shuffled()
+        val forks = 4
+        val ordered = BrowserShards.lptRoundRobinOrder(root, all, forks)
+        assertEquals(all.sorted(), ordered.sorted())
+        assertEquals(all.size, ordered.toSet().size)
+        // Under pos % forks round-robin, the 4 heavy classes must land on 4 distinct forks (0, 1, 2, 3),
+        // and every fork receives either baseSize (6) or baseSize + 1 (7) classes.
+        val heavyForks = heavy.map { fqn -> ordered.indexOf(fqn) % forks }.toSet()
+        assertEquals((0 until forks).toSet(), heavyForks)
+        val perForkCounts = (0 until forks).map { fork -> ordered.indices.count { idx -> idx % forks == fork } }
+        assertEquals(listOf(7, 7, 7, 6), perForkCounts)
+        val fewerThanForks = BrowserShards.lptRoundRobinOrder(root, heavy.take(2), forks)
+        assertEquals(heavy.take(2).sorted(), fewerThanForks.sorted())
+    }
 }

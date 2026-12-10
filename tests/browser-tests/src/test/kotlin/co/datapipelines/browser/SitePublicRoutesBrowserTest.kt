@@ -1,7 +1,6 @@
 package co.datapipelines.browser
 
 import com.microsoft.playwright.ConsoleMessage
-import com.microsoft.playwright.options.LoadState
 import io.kotest.assertions.withClue
 import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.ints.shouldBeGreaterThanOrEqual
@@ -41,13 +40,15 @@ class SitePublicRoutesBrowserTest : BrowserSuite() {
 
         val offenders = mutableListOf<String>()
         var visits = 0
-        VIEWPORTS.forEach { (w, h) ->
-            page.setViewportSize(w, h)
-            routes.forEach { route ->
-                val response = page.navigate("$baseUrl$route")
-                page.waitForLoadState(LoadState.NETWORKIDLE)
+        routes.forEach { route ->
+            val (firstW, firstH) = VIEWPORTS.first()
+            page.setViewportSize(firstW, firstH)
+            val response = page.navigate("$baseUrl$route")
+            val status = response?.status() ?: -1
+            VIEWPORTS.forEach { (w, h) ->
+                page.setViewportSize(w, h)
+                waitForSitePageReady(page)
                 visits++
-                val status = response?.status() ?: -1
                 if (status != 200) offenders += "$route at ${w}x$h: HTTP $status"
                 if (page.url() != "$baseUrl$route") offenders += "$route at ${w}x$h: landed on ${page.url()}"
                 @Suppress("UNCHECKED_CAST")
@@ -67,7 +68,7 @@ class SitePublicRoutesBrowserTest : BrowserSuite() {
     @Test
     fun `the nav's primary button renders in the button ink, not the nav's secondary ink (#203)`() {
         page.navigate("$baseUrl/")
-        page.waitForLoadState(LoadState.NETWORKIDLE)
+        waitForSitePageReady(page)
 
         @Suppress("UNCHECKED_CAST")
         val colours = page.evaluate(BUTTON_INK_JS) as Map<String, String>

@@ -298,7 +298,7 @@ abstract class EditorJsWork : WorkAction<EditorJsParameters> {
             } else {
                 results
             }
-        report(allResults, parameters.tapDisplayPath.get())
+        report(allResults, tapDir, parameters.tapDisplayPath.get())
         if (parameters.writeRelaySummary.get()) {
             val relayResult =
                 results.singleOrNull { it.file == RELAY_FILE_NAME }
@@ -765,6 +765,7 @@ abstract class EditorJsWork : WorkAction<EditorJsParameters> {
 
     private fun report(
         results: List<EditorJsFileResult>,
+        tapDir: File,
         tapDisplayPath: String,
     ) {
         // The trace the swallowed INHERIT never let into a log: one line per file, then the
@@ -784,11 +785,39 @@ abstract class EditorJsWork : WorkAction<EditorJsParameters> {
         )
         val offenders = results.mapNotNull { it.offence() }
         if (offenders.isNotEmpty()) {
+            val preserved = preserveFailedTapFiles(tapDir, results)
+            val preservedNote = if (preserved != null) "; preserved under ${preserved.absolutePath}" else ""
             throw GradleException(
                 "editorJsTest FAILED — ${offenders.size} of ${results.size} file(s) offended (per-file TAP under " +
-                    "$tapDisplayPath):\n  " + offenders.joinToString("\n  "),
+                    "$tapDisplayPath$preservedNote):\n  " + offenders.joinToString("\n  "),
             )
         }
+    }
+
+    /**
+     * Archives offending `.tap` reports outside `tapDir` before failing so a subsequent incremental
+     * cycle or retry calling `resetTapDirectory(tapDir)` cannot overwrite the failed run's evidence.
+     */
+    private fun preserveFailedTapFiles(
+        tapDir: File,
+        results: List<EditorJsFileResult>,
+    ): File? {
+        val offendingNames = results.filter { it.offence() != null }.map { "${it.file}.tap" }
+        val archiveParent = tapDir.parentFile ?: return null
+        val archiveDir =
+            archiveParent.resolve(
+                "${tapDir.name}-failed/${System.currentTimeMillis()}-${ProcessHandle.current().pid()}",
+            )
+        var copied = 0
+        for (tapName in offendingNames) {
+            val source = tapDir.resolve(tapName)
+            if (!Files.isSymbolicLink(source.toPath()) && source.isFile) {
+                archiveDir.mkdirs()
+                source.copyTo(archiveDir.resolve(tapName), overwrite = true)
+                copied += 1
+            }
+        }
+        return if (copied > 0) archiveDir else null
     }
 
     /** One test file's outcome; the counts are null when the file left them unknown (hung, no summary). */
@@ -1502,6 +1531,36 @@ if (isolateRelay) {
         tapSubdir = "editor-js-test",
         relayProducer = relay,
     )
+    val preRelayTaskNames =
+        setOf(
+            "compileKotlin",
+            "compileJava",
+            "compileTestKotlin",
+            "compileTestJava",
+            "processResources",
+            "processTestResources",
+            "classes",
+            "testClasses",
+            "jar",
+            "bootJar",
+            "detekt",
+            "runKtlintCheckOverMainSourceSet",
+            "runKtlintCheckOverTestSourceSet",
+            "runKtlintCheckOverKotlinScripts",
+            "ktlintMainSourceSetCheck",
+            "ktlintTestSourceSetCheck",
+            "ktlintKotlinScriptCheck",
+        )
+    relay.configure {
+        // Let compilation, static analysis, and archive packaging finish across all subprojects
+        // before fixedPortRelayJsTest acquires :modules:web's project lock. Otherwise relay runs
+        // at t~15 s beside 16 multi-threaded Kotlin compilers (causing 96-thread vs 4800% CFS
+        // throttling) while blocking :modules:web:compileKotlin -> :modules:app:bootJar ->
+        // :tests:integration-tests:testClasses for the entire relay duration.
+        rootProject.allprojects.forEach { proj ->
+            mustRunAfter(proj.tasks.named { it in preRelayTaskNames })
+        }
+    }
     rootProject.allprojects {
         tasks.withType<Test>().configureEach { mustRunAfter(relay) }
     }

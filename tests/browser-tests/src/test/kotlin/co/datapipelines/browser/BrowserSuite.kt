@@ -910,24 +910,43 @@ abstract class BrowserSuite {
         @JvmStatic
         protected fun drainCspViolations(): List<String> = cspViolations.toList().also { cspViolations.clear() }
 
-        private val browser: Browser
-            get() {
-                if (browserHolder == null) {
-                    playwright = Playwright.create()
-                    browserHolder =
-                        playwright!!.chromium().launch(BrowserType.LaunchOptions().setHeadless(true))
-                }
-                return browserHolder!!
-            }
+        private val browserLock = Any()
+        private var browserShutdownRegistered = false
 
+        private val browser: Browser
+            get() =
+                synchronized(browserLock) {
+                    if (browserHolder?.isConnected != true) {
+                        runCatching { browserHolder?.close() }
+                        browserHolder = null
+                        runCatching { playwright?.close() }
+                        playwright = null
+                        val created = Playwright.create()
+                        playwright = created
+                        browserHolder = created.chromium().launch(BrowserType.LaunchOptions().setHeadless(true))
+                        if (!browserShutdownRegistered) {
+                            browserShutdownRegistered = true
+                            Runtime.getRuntime().addShutdownHook(
+                                Thread(::closeBrowser, "browser-suite-playwright-shutdown"),
+                            )
+                        }
+                    }
+                    checkNotNull(browserHolder)
+                }
+
+        /**
+         * Closes the fork JVM's shared Chromium and Playwright driver at worker JVM exit instead of
+         * after every subclass (`@AfterAll`), avoiding 160+ redundant browser launches per run while
+         * keeping per-test `BrowserContext` isolation and CSP draining in `closePage`.
+         */
         @JvmStatic
-        @AfterAll
-        fun closeBrowser() {
-            browserHolder?.close()
-            browserHolder = null
-            playwright?.close()
-            playwright = null
-        }
+        fun closeBrowser() =
+            synchronized(browserLock) {
+                runCatching { browserHolder?.close() }
+                browserHolder = null
+                runCatching { playwright?.close() }
+                playwright = null
+            }
 
         /**
          * #933 — the connection budget's tripwire, once per class after its cases: the shared
