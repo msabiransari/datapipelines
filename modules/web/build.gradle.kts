@@ -1,11 +1,17 @@
+import org.gradle.api.services.BuildService
+import org.gradle.api.services.BuildServiceParameters
 import org.gradle.work.DisableCachingByDefault
 import org.gradle.workers.WorkAction
 import org.gradle.workers.WorkParameters
 import org.gradle.workers.WorkerExecutor
 import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.nio.channels.FileChannel
+import java.nio.channels.FileLock
 import java.nio.file.Files
 import java.nio.file.Path
+import java.nio.file.StandardOpenOption.CREATE
+import java.nio.file.StandardOpenOption.WRITE
 import java.security.MessageDigest
 import java.time.Duration
 import java.util.Properties
@@ -1380,6 +1386,35 @@ private fun collectSuiteProbes(
     return SuiteProbeBundle(nodeProbe, opensslOk, opensslFp, histOk, histFp, hasExternalJsTestOverrides())
 }
 
+// Both split tasks must see the same producer TAP, even when Gradle reuses either task's outputs.
+// Keep the lease outside the cleaned build directory and let Gradle release it after its last consumer.
+abstract class EditorJsEvidenceLease :
+    BuildService<BuildServiceParameters.None>,
+    AutoCloseable {
+    private var lock: FileLock? = null
+
+    @Synchronized
+    fun acquire(buildDirectory: File) {
+        if (lock != null) return
+        val output = buildDirectory.canonicalFile
+        val lockDir = Files.createDirectories(output.parentFile.toPath().resolve(".gradle"))
+        val channel = FileChannel.open(lockDir.resolve("${output.name}-editor-js.lock"), CREATE, WRITE)
+        try {
+            lock = channel.lock()
+        } finally {
+            if (lock == null) channel.close()
+        }
+    }
+
+    @Synchronized
+    override fun close() {
+        lock?.channel()?.close()
+        lock = null
+    }
+}
+
+val editorJsEvidenceLease = gradle.sharedServices.registerIfAbsent("webEditorJsEvidence", EditorJsEvidenceLease::class.java) {}
+
 fun registerEditorJsSuite(
     name: String,
     suiteFiles: FileTree,
@@ -1404,6 +1439,13 @@ fun registerEditorJsSuite(
     tapDirectory.set(layout.buildDirectory.dir(tapSubdir))
     inputFingerprint.set(bundle.renderFingerprint(limit, includesRelay, includesOrdinary))
 
+    val lease = editorJsEvidenceLease
+    val buildDirectory = layout.buildDirectory
+    usesService(lease)
+    onlyIf {
+        lease.get().acquire(buildDirectory.get().asFile)
+        true
+    }
     val probesOk = bundle.probesOk(includesRelay)
     outputs.upToDateWhen {
         node != null && probesOk && !bundle.externalOverrides && (!includesRelay || allowRelayUpToDate) &&

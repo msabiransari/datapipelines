@@ -1353,7 +1353,9 @@ function killChild(child) {
       finish(reject, child._groupKillError || new Error(`child pid ${child.pid} did not exit within ${SLOT_RELEASE_WAIT_MS} ms after SIGKILL`));
     }, SLOT_RELEASE_WAIT_MS);
     try {
-      if (child._isDetachedChecker && child.pid) {
+      if (child._stopCheckerGroup) {
+        child._stopCheckerGroup();
+      } else if (child._isDetachedChecker && child.pid) {
         try {
           process.kill(-child.pid, "SIGKILL");
         } catch (e) {
@@ -1704,29 +1706,39 @@ function spawnCheckerGroup(exe, args, env) {
   const options = { env: { ...process.env, RELAY_CHECK_PROFILE: "fast", ...env }, detached: true };
   // The POSIX group/pipe handshake uses sh. Keep direct launch on Windows.
   if (process.platform === "win32") return spawn(process.execPath, [exe, ...args], { ...options, stdio: ["ignore", "pipe", "pipe"] });
-  // The group leader stays waitable until the checker AND both inherited output pipes
-  // finish. A stand-in holding a pipe after the checker exits is still in an owned
-  // group at timeout. The checker receives its arguments verbatim and has no stdin.
-  const groupLeader = `
-    "$@" </dev/null
-    status=$?
-    if [ "$status" -ge 128 ]; then kill -KILL 0; fi
-    exec 1>&- 2>&-
-    IFS= read -r ack && [ "$ack" = drained ] || kill -KILL 0
-    exit "$status"
+  // The checker itself becomes the group leader. Its one guard inherits only the
+  // control pipe and stays a member even if that leader dies. EOF asks the guard
+  // to signal its own group, whose identity therefore cannot have been recycled.
+  const start = `
+    ( IFS= read -r unused <&3; kill -KILL 0 ) </dev/null >/dev/null 2>&1 &
+    exec "$@" 3<&-
   `;
-  const child = spawn("/bin/sh", ["-c", groupLeader, "relay-check-group", process.execPath, exe, ...args], {
+  const child = spawn("/bin/sh", ["-c", start, "relay-check-group", process.execPath, exe, ...args], {
     ...options,
-    stdio: ["pipe", "pipe", "pipe"],
+    stdio: ["ignore", "pipe", "pipe", "pipe"],
   });
-  const acknowledgeDrain = () => {
-    if (child.stdout.readableEnded && child.stderr.readableEnded) child.stdin.end("drained\n");
+  const control = child.stdio[3];
+  let stopping = false;
+  child._stopCheckerGroup = () => {
+    if (stopping) return;
+    stopping = true;
+    control.end();
   };
-  child.stdout.once("end", acknowledgeDrain);
-  child.stderr.once("end", acknowledgeDrain);
-  // A signal or spawn failure can close the acknowledgement pipe first.
-  child.stdin.on("error", (error) => {
-    if (error.code !== "EPIPE" && error.code !== "ERR_STREAM_DESTROYED") child._groupKillError = error;
+  const afterOutput = () => {
+    if (child.exitCode !== null && child.stdout.readableEnded && child.stderr.readableEnded) child._stopCheckerGroup();
+  };
+  child.stdout.once("end", afterOutput);
+  child.stderr.once("end", afterOutput);
+  child.once("exit", (_code, signal) => {
+    if (signal) child._stopCheckerGroup();
+    else afterOutput();
+  });
+  control.on("error", (error) => { child._groupKillError = error; });
+  control.once("end", () => {
+    if (!stopping && child.pid) {
+      child._groupKillError = new Error("checker group guard lost before cleanup");
+      child.kill("SIGKILL");
+    }
   });
   return child;
 }
@@ -1763,6 +1775,11 @@ function runCheck({ args = [], env = {}, exe = CHECK, during, timeoutMs = 30000,
       child.on("error", () => { if (child.pid == null) res(); });
     });
     const killGroup = () => {
+      if (child._stopCheckerGroup) {
+        child._stopCheckerGroup();
+        groupKilledBeforeExit = true;
+        return;
+      }
       // Never signal a retired/reaped process group after the child has already exited/closed.
       if (childExited || childClosed) return;
       if (child.pid) {
@@ -1880,6 +1897,10 @@ function runCheck({ args = [], env = {}, exe = CHECK, during, timeoutMs = 30000,
         const sigErr = child._groupKillError || new Error(`checker terminated by signal ${closeSig} without process-group termination`);
         child._groupKillError = sigErr;
         finish(reject, sigErr, { terminate: false });
+        return;
+      }
+      if (child._groupKillError) {
+        finish(reject, child._groupKillError);
         return;
       }
       if (!settled && performance.now() >= deadline) {
