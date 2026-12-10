@@ -68,6 +68,8 @@ import java.util.concurrent.atomic.AtomicBoolean
  *   group. C2: A10 and A12 — the three conflicts for each of the five families with their exact codes, and the holds at
  *   the writer guard. C3: the name on show, `target_changed`, the all-`unchanged` step without a pointer, #791's
  *   comparison, A18's refused audit store, A24's inventory states. C4: A26's identity under the guard and its renames.
+ * - **#1234 (orders 80 to 84).** A dashboard's end-user lookup: tried only for a release absent at the first look, its pin's
+ *   native refusals, the drift between the trial and the save, one step rolled back whole, the old shapes.
  *
  * Hand-made entries are built HERE: a pipeline release is a copy of the literal file's first entry with its id, name,
  * call nodes and `pins` changed; a set, a chart and a dashboard are written whole. The `pins` rows are WRITTEN from the
@@ -1315,6 +1317,265 @@ class PromotionStepReceiveIntegrationTest {
 
     // ---- C2 fixtures: the five families ---------------------------------------------------------------------
 
+    // ---- #1234: a dashboard's end-user lookup -----------------------------------------------------------------
+
+    @Test
+    @Order(80)
+    fun `1234 - an absent release's lookup is tried here, and a stored one's step is unchanged or the conflict without a trial`() {
+        val reading = Reading("test/r1234_trial")
+        val first = reading.release(1)
+        val auditBefore = acceptedRows()
+        val (landed, added) = push(stepOf(Fam.DASHBOARD, first))
+        withClue("the lookup runs here: $added") { landed shouldBe 200 }
+        outcomes(added["data"]["objects"].single()) shouldBe listOf(1 to "added")
+        acceptedRows() shouldBe auditBefore + 1
+
+        withoutPeople {
+            withClue("the control: an absent release is tried, and its query cannot run") {
+                val refused = assertRefused(stepOf(Fam.DASHBOARD, reading.release(2)), "dashboard.validation.body_invalid", 400)
+                lookupFailure(refused) shouldBe ("end_user_lookup.template" to "end_user_lookup_query")
+            }
+            val before = versionTables()
+            val (again, unchanged) = push(stepOf(Fam.DASHBOARD, first))
+            withClue("the stored release is not tried: $unchanged") { again shouldBe 200 }
+            outcomes(unchanged["data"]["objects"].single()) shouldBe listOf(1 to "unchanged")
+            versionTables() shouldBe before
+            acceptedRows() shouldBe auditBefore + 2
+            withClue("the first look's conflict comes before any trial") {
+                assertRefused(stepOf(Fam.DASHBOARD, reading.release(1, salt = "other content")), Fam.DASHBOARD.conflict, 409)
+                assertRefused(stepOf(Fam.DASHBOARD, reading.release(1, salt = "other content"), reading.release(2)), Fam.DASHBOARD.conflict, 409)
+            }
+        }
+    }
+
+    @Test
+    @Order(81)
+    fun `1234 - the lookup template's pin - a missing, a misnamed, another hash, a version not released - the native refusals`() {
+        val reading = Reading("test/r1234_pin")
+        val people = reading.people.getValue(1)["id"].asText()
+
+        fun edited(change: (ObjectNode) -> Unit) = stepOf(Fam.DASHBOARD, reading.release(1).also { change(pinOf(it, people)) })
+
+        fun refusals() {
+            val noRow = reading.release(1)
+            (noRow["pins"] as ArrayNode).apply { remove(indexOfFirst { it["key"].asText() == people }) }
+            assertRow(stepOf(Fam.DASHBOARD, noRow), STEP_MALFORMED, 400, mapOf("reason" to "pins_mismatch", "arm" to "dashboards"))
+            assertRow(
+                edited { it.put("key", reading.library["id"].asText()).put("id", reading.library["id"].asText()) },
+                STEP_MALFORMED,
+                400,
+                mapOf("reason" to "pins_mismatch", "arm" to "dashboards"),
+            )
+            assertRefused(edited { it.put("body_hash", NO_SUCH_HASH) }, "template.version.conflict", 409)
+        }
+        refusals()
+        withClue("the same refusals when the query could not run") { withoutPeople { refusals() } }
+        for (status in listOf("DRAFT", "DISCARDED")) {
+            setStatus(Fam.TEMPLATE, people, 1, status)
+            assertRefused(stepOf(Fam.DASHBOARD, reading.release(1)), "dashboard.release.dependency_not_released", 409)
+        }
+    }
+
+    @Test
+    @Order(82)
+    fun `1234 - between the trial and the save - the datasource became another, and the same release landed or vanished`() {
+        val reading = Reading("test/r1234_drift")
+        val step = stepOf(Fam.DASHBOARD, reading.release(1))
+        val before = versionTables()
+        val (changed, refused) =
+            withGuardHeld(listOf(step)) {
+                jdbc.execute("UPDATE datasources SET generation = generation + 1 WHERE name = '$DATASOURCE'")
+            }.single()
+        withClue("$refused") { changed shouldBe 400 }
+        lookupFailure(refused) shouldBe ("end_user_lookup.datasource" to "end_user_lookup_changed")
+        versionTables() shouldBe before
+
+        val auditBefore = acceptedRows()
+        val answers = withGuardHeld(listOf(step, step.deepCopy().put("run_id", newId()))) {}
+        answers.forEach { (status, answer) -> withClue("$answer") { status shouldBe 200 } }
+        answers.flatMap { outcomes(it.second["data"]["objects"].single()) }.map { it.second }.sorted() shouldBe listOf("added", "unchanged")
+        acceptedRows() shouldBe auditBefore + 2
+
+        val both = stepOf(Fam.DASHBOARD, reading.release(1), reading.release(2))
+        val (vanished, answer) =
+            withGuardHeld(listOf(both)) { jdbc.execute("DELETE FROM dashboards WHERE id = '${reading.id}'") }.single()
+        withClue("$answer") {
+            vanished shouldBe 409
+            answer["error"]["code"].asText() shouldBe TARGET_CHANGED
+        }
+        jdbc.scalar("SELECT count(*)::text FROM dashboards WHERE id = '${reading.id}'") shouldBe "0"
+    }
+
+    @Test
+    @Order(83)
+    fun `1234 - two releases in one step, the second's pinned hash wrong - the first is inserted and rolled back, then both land`() {
+        val reading = Reading("test/r1234_step")
+        reading.landPeople(2)
+        val people = reading.people.getValue(2)["id"].asText()
+        val first = reading.release(1)
+        val second = reading.release(2, people = 2)
+        val wrong = second.deepCopy().also { pinOf(it, people).put("body_hash", NO_SUCH_HASH) }
+        val audits = lastAuditId()
+        countingDashboardInserts { inserts ->
+            val start = inserts()
+
+            val refused = assertRefused(stepOf(Fam.DASHBOARD, first, wrong), "template.version.conflict", 409)
+
+            withClue("the first release was inserted before the second was refused: $refused") { inserts() - start shouldBe 1 }
+            refused["error"]["details"]["version"].asInt() shouldBe 2
+            withClue("what earlier steps saved is there, with its pointers and audit rows") {
+                lastAuditId() shouldBe audits
+                jdbc.scalar("SELECT current_version::text FROM templates WHERE name = '$people'") shouldBe "1"
+            }
+            val (status, answer) = push(stepOf(Fam.DASHBOARD, first, second))
+            withClue("with the right hash: $answer") { status shouldBe 200 }
+            outcomes(answer["data"]["objects"].single()) shouldBe listOf(1 to "added", 2 to "added")
+            jdbc.scalar("SELECT current_version::text FROM dashboards WHERE id = '${reading.id}'") shouldBe "2"
+            withoutPeople {
+                val (again, replay) = push(stepOf(Fam.DASHBOARD, first, second))
+                withClue("$replay") { again shouldBe 200 }
+                outcomes(replay["data"]["objects"].single()) shouldBe listOf(1 to "unchanged", 2 to "unchanged")
+            }
+            inserts() - start shouldBe 3
+        }
+    }
+
+    @Test
+    @Order(84)
+    fun `1234 - a dashboard's lookup in an old shape - no run_id, or a second arm - is refused before any of it is read`() {
+        val reading = Reading("test/r1234_shape")
+        val step = stepOf(Fam.DASHBOARD, reading.release(1))
+        withoutPeople {
+            assertRow(step.deepCopy().apply { remove("run_id") }, SENDER_OUTDATED, 409, emptyMap())
+            assertRow(
+                step.deepCopy().apply { (this["templates"] as ArrayNode).add(reading.library.deepCopy()) },
+                STEP_MALFORMED,
+                400,
+                mapOf("reason" to "two_arms", "arms" to listOf("templates", "dashboards")),
+            )
+        }
+    }
+
+    /** One case's dashboard that reads the person: its library, lookup template, source and chart landed by steps, its releases made here. */
+    private inner class Reading(
+        private val prefix: String,
+    ) {
+        val id = newId()
+        val library = lookupTemplate("${prefix}_match.sql", 1, "<#macro search>:search</#macro>", emptyList(), isLibrary = true)
+        val people = mutableMapOf<Int, ObjectNode>()
+        private val board: Board
+
+        init {
+            ensureTemplate()
+            people(true)
+            push(stepOf(Fam.TEMPLATE, library)).first shouldBe 200
+            landPeople(1)
+            board = storedBoard(prefix, reading = true)
+        }
+
+        /** The lookup's release [version], landed. */
+        fun landPeople(version: Int) {
+            val body = "SELECT id AS \"value\", label AS \"display_value\" FROM r1234_people WHERE <@lib.search/> IS NOT NULL AND $version = $version ORDER BY id"
+            val entry = lookupTemplate("${prefix}_people.sql", version, body, listOf(library))
+            val (status, answer) = push(stepOf(Fam.TEMPLATE, entry))
+            withClue("the lookup's template lands: $answer") { status shouldBe 200 }
+            people[version] = entry
+        }
+
+        /** The dashboard's release [version], its lookup the template's release [people]. */
+        fun release(
+            version: Int,
+            people: Int = 1,
+            salt: String = "v$version",
+        ): ObjectNode {
+            val pin = this.people.getValue(people)
+            val document = dashboardDocument(id, "${prefix}_board", salt, board)
+            document.putObject("end_user_lookup").put("datasource", DATASOURCE).putObject("template").put("id", pin["id"].asText()).put("version", people)
+            (document["pins"] as ArrayNode).add(templatePin(pin))
+            return artifactRelease(Fam.DASHBOARD, document, version)
+        }
+    }
+
+    private fun pinOf(
+        entry: ObjectNode,
+        key: String,
+    ): ObjectNode = entry["pins"].single { it["key"].asText() == key } as ObjectNode
+
+    private fun templatePin(template: ObjectNode): ObjectNode =
+        mapper
+            .createObjectNode()
+            .put("family", "template")
+            .put("key", template["id"].asText())
+            .put("version", template["version"].asInt())
+            .put("id", template["id"].asText())
+            .put("body_hash", template["body_hash"].asText())
+
+    private fun lookupTemplate(
+        name: String,
+        version: Int,
+        body: String,
+        imports: List<ObjectNode>,
+        isLibrary: Boolean = false,
+    ): ObjectNode =
+        templateEntry().apply {
+            put("id", name)
+            put("display_name", name)
+            put("version", version)
+            put("body", body)
+            put("is_library", isLibrary)
+            imports.forEach {
+                val id = it["id"].asText()
+                val number = it["version"].asInt()
+                // `key` is in the stored import and so in the hash.
+                val imported = (this["imports"] as ArrayNode).addObject()
+                imported.put("id", id).put("version", number).put("alias", "lib").put("key", "$id@$number")
+                (this["pins"] as ArrayNode).add(templatePin(it))
+            }
+            put("body_hash", templateHash(this))
+        }
+
+    /** The path and the reason of a lookup's refusal. */
+    private fun lookupFailure(refused: JsonNode): Pair<String, String> {
+        val failure = refused["error"]["details"]["failures"].single()
+        return failure["path"].asText() to failure["details"]["reason"].asText()
+    }
+
+    /** The customer's people, or (not [there]) no such table: a lookup's trial over it cannot run. */
+    private fun people(there: Boolean) =
+        DriverManager.getConnection(h2Url(), "sa", "sa").use { connection ->
+            connection.createStatement().use { statement ->
+                statement.execute(
+                    if (there) "CREATE TABLE IF NOT EXISTS r1234_people (id VARCHAR(10), label VARCHAR(40))" else "DROP TABLE r1234_people",
+                )
+            }
+        }
+
+    private fun <T> withoutPeople(body: () -> T): T {
+        people(false)
+        return try {
+            body()
+        } finally {
+            people(true)
+        }
+    }
+
+    /** [body] with a count of the rows ever inserted into `dashboard_versions`: a rollback does not take a sequence back. */
+    private fun countingDashboardInserts(body: (() -> Int) -> Unit) {
+        jdbc.execute("CREATE SEQUENCE r1234_inserts")
+        jdbc.execute(
+            "CREATE FUNCTION r1234_count() RETURNS trigger LANGUAGE plpgsql AS " +
+                "'BEGIN PERFORM nextval(''r1234_inserts''); RETURN NEW; END'",
+        )
+        jdbc.execute("CREATE TRIGGER r1234_counted AFTER INSERT ON dashboard_versions FOR EACH ROW EXECUTE FUNCTION r1234_count()")
+        try {
+            body { jdbc.scalar("SELECT (CASE WHEN is_called THEN last_value ELSE 0 END)::text FROM r1234_inserts").toInt() }
+        } finally {
+            jdbc.execute("DROP TRIGGER r1234_counted ON dashboard_versions")
+            jdbc.execute("DROP FUNCTION r1234_count()")
+            jdbc.execute("DROP SEQUENCE r1234_inserts")
+        }
+    }
+
     /** A level-1 family as this class reads it: its arm, its tables and its native conflict code (§0's table). */
     private enum class Fam(
         val arm: String,
@@ -1554,13 +1815,21 @@ class PromotionStepReceiveIntegrationTest {
 
     /**
      * A dashboard's source and chart, each landed at 1 by a step. The source is a hand-made pipeline whose `caller_output`
-     * supplies the chart's input (`month` DATE, `amount` DECIMAL) — the dashboard validator's input contract.
+     * supplies the chart's input (`month` DATE, `amount` DECIMAL) — the dashboard validator's input contract. A [reading]
+     * source declares the end user's id (#1234).
      */
-    private fun storedBoard(prefix: String): Board {
+    private fun storedBoard(
+        prefix: String,
+        reading: Boolean = false,
+    ): Board {
         val source = rel(newId(), "${prefix}_source", 1)
         source.entry.putArray("caller_output").apply {
             addObject().put("name", "month").put("type", "DATE")
             addObject().put("name", "amount").put("type", "DECIMAL")
+        }
+        if (reading) {
+            (source.entry["parameters"] as ObjectNode).putObject("end_user_id").put("type", "STRING").put("required", true)
+            source.entry.put("body_hash", hashOf(source.entry))
         }
         val (sourceStatus, sourceAnswer) = push(step(source))
         withClue("the dashboard's source lands: $sourceAnswer") { sourceStatus shouldBe 200 }
