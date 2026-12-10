@@ -43,6 +43,7 @@ import java.util.UUID
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * #523 §D, layer I for the RECEIVER — one server with authoring OFF over its own metadata database, every request
@@ -1325,26 +1326,27 @@ class PromotionStepReceiveIntegrationTest {
         val reading = Reading("test/r1234_trial")
         val first = reading.release(1)
         val auditBefore = acceptedRows()
-        val (landed, added) = push(stepOf(Fam.DASHBOARD, first))
+        val (landed, added) = trying { push(stepOf(Fam.DASHBOARD, first)) }
         withClue("the lookup runs here: $added") { landed shouldBe 200 }
         outcomes(added["data"]["objects"].single()) shouldBe listOf(1 to "added")
         acceptedRows() shouldBe auditBefore + 1
-
-        withoutPeople {
-            withClue("the control: an absent release is tried, and its query cannot run") {
+        withClue("the control: an absent release whose query cannot run") {
+            withoutPeople {
                 val refused = assertRefused(stepOf(Fam.DASHBOARD, reading.release(2)), "dashboard.validation.body_invalid", 400)
                 lookupFailure(refused) shouldBe ("end_user_lookup.template" to "end_user_lookup_query")
             }
-            val before = versionTables()
-            val (again, unchanged) = push(stepOf(Fam.DASHBOARD, first))
-            withClue("the stored release is not tried: $unchanged") { again shouldBe 200 }
-            outcomes(unchanged["data"]["objects"].single()) shouldBe listOf(1 to "unchanged")
-            versionTables() shouldBe before
-            acceptedRows() shouldBe auditBefore + 2
-            withClue("the first look's conflict comes before any trial") {
-                assertRefused(stepOf(Fam.DASHBOARD, reading.release(1, salt = "other content")), Fam.DASHBOARD.conflict, 409)
-                assertRefused(stepOf(Fam.DASHBOARD, reading.release(1, salt = "other content"), reading.release(2)), Fam.DASHBOARD.conflict, 409)
-            }
+        }
+
+        val before = versionTables()
+        val (again, unchanged) = untried { push(stepOf(Fam.DASHBOARD, first)) }
+        withClue("the stored release: $unchanged") { again shouldBe 200 }
+        outcomes(unchanged["data"]["objects"].single()) shouldBe listOf(1 to "unchanged")
+        versionTables() shouldBe before
+        acceptedRows() shouldBe auditBefore + 2
+        untried {
+            val other = reading.release(1, salt = "other content")
+            assertRefused(stepOf(Fam.DASHBOARD, other), Fam.DASHBOARD.conflict, 409)
+            assertRefused(stepOf(Fam.DASHBOARD, other, reading.release(2)), Fam.DASHBOARD.conflict, 409)
         }
     }
 
@@ -1431,11 +1433,9 @@ class PromotionStepReceiveIntegrationTest {
             withClue("with the right hash: $answer") { status shouldBe 200 }
             outcomes(answer["data"]["objects"].single()) shouldBe listOf(1 to "added", 2 to "added")
             jdbc.scalar("SELECT current_version::text FROM dashboards WHERE id = '${reading.id}'") shouldBe "2"
-            withoutPeople {
-                val (again, replay) = push(stepOf(Fam.DASHBOARD, first, second))
-                withClue("$replay") { again shouldBe 200 }
-                outcomes(replay["data"]["objects"].single()) shouldBe listOf(1 to "unchanged", 2 to "unchanged")
-            }
+            val (again, replay) = untried { push(stepOf(Fam.DASHBOARD, first, second)) }
+            withClue("$replay") { again shouldBe 200 }
+            outcomes(replay["data"]["objects"].single()) shouldBe listOf(1 to "unchanged", 2 to "unchanged")
             inserts() - start shouldBe 3
         }
     }
@@ -1445,7 +1445,7 @@ class PromotionStepReceiveIntegrationTest {
     fun `1234 - a dashboard's lookup in an old shape - no run_id, or a second arm - is refused before any of it is read`() {
         val reading = Reading("test/r1234_shape")
         val step = stepOf(Fam.DASHBOARD, reading.release(1))
-        withoutPeople {
+        untried {
             assertRow(step.deepCopy().apply { remove("run_id") }, SENDER_OUTDATED, 409, emptyMap())
             assertRow(
                 step.deepCopy().apply { (this["templates"] as ArrayNode).add(reading.library.deepCopy()) },
@@ -1540,15 +1540,32 @@ class PromotionStepReceiveIntegrationTest {
         return failure["path"].asText() to failure["details"]["reason"].asText()
     }
 
-    /** The customer's people, or (not [there]) no such table: a lookup's trial over it cannot run. */
+    /** The customer's people — a view that counts each query of it ([tried]) — or (not [there]) none: a trial cannot run. */
     private fun people(there: Boolean) =
         DriverManager.getConnection(h2Url(), "sa", "sa").use { connection ->
             connection.createStatement().use { statement ->
+                statement.execute("CREATE ALIAS IF NOT EXISTS r1234_tried FOR '${PromotionStepReceiveIntegrationTest::class.java.name}.tried'")
                 statement.execute(
-                    if (there) "CREATE TABLE IF NOT EXISTS r1234_people (id VARCHAR(10), label VARCHAR(40))" else "DROP TABLE r1234_people",
+                    if (there) {
+                        "CREATE VIEW IF NOT EXISTS r1234_people AS SELECT 'a' AS id, 'Anna' AS label WHERE r1234_tried()"
+                    } else {
+                        "DROP VIEW r1234_people"
+                    },
                 )
             }
         }
+
+    /** [body], during which no lookup reaches the customer's datasource. */
+    private fun <T> untried(body: () -> T): T {
+        val start = trials.get()
+        return body().also { withClue("queries of the customer's people") { trials.get() - start shouldBe 0 } }
+    }
+
+    /** [body], during which one does. */
+    private fun <T> trying(body: () -> T): T {
+        val start = trials.get()
+        return body().also { withClue("queries of the customer's people") { (trials.get() > start) shouldBe true } }
+    }
 
     private fun <T> withoutPeople(body: () -> T): T {
         people(false)
@@ -2498,6 +2515,13 @@ class PromotionStepReceiveIntegrationTest {
         private const val ADMIN_EMAIL = "e2e-523-receiver@datapipelines.test"
         private val SERVER_KEY: String = "dpk-523-e2e-server-${UUID.randomUUID()}"
         private val seeded = AtomicBoolean(false)
+
+        /** #1234 — how often the customer's people were queried: H2 calls [tried] for each query of their view. */
+        private val trials = AtomicInteger()
+
+        @JvmStatic
+        fun tried(): Boolean = trials.incrementAndGet() > 0
+
         private val hasher by lazy { PipelineHasher(database.jdbcUrl, database.username, database.password) }
 
         @DynamicPropertySource
