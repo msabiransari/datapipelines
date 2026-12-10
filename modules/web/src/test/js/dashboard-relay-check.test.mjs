@@ -1706,38 +1706,62 @@ function spawnCheckerGroup(exe, args, env) {
   const options = { env: { ...process.env, RELAY_CHECK_PROFILE: "fast", ...env }, detached: true };
   // The POSIX group/pipe handshake uses sh. Keep direct launch on Windows.
   if (process.platform === "win32") return spawn(process.execPath, [exe, ...args], { ...options, stdio: ["ignore", "pipe", "pipe"] });
-  // The checker itself becomes the group leader. Its one guard inherits only the
-  // control pipe and stays a member even if that leader dies. EOF asks the guard
-  // to signal its own group, whose identity therefore cannot have been recycled.
+  // The group leader reaps both children on success. Its guard owns the control
+  // socket while the checker runs, so losing the leader or caller still stops the
+  // group. Both signal their own group; neither needs a saved numeric group id.
   const start = `
-    ( IFS= read -r unused <&3; kill -KILL 0 ) </dev/null >/dev/null 2>&1 &
-    exec "$@" 3<&-
+    trap 'kill -KILL 0' TERM
+    ( IFS= read -r ack <&3 && [ "$ack" = drained ] || kill -KILL 0 ) </dev/null >/dev/null 2>&1 &
+    guard=$!
+    "$@" </dev/null 3>&- &
+    wait "$!"
+    status=$?
+    if [ "$status" -ge 128 ]; then kill -KILL 0; fi
+    printf '.' >&3 || kill -KILL 0
+    exec 1>&- 2>&-
+    wait "$guard" || kill -KILL 0
+    printf '%s\\n' "$status" >&3 || kill -KILL 0
+    kill -KILL 0
   `;
   const child = spawn("/bin/sh", ["-c", start, "relay-check-group", process.execPath, exe, ...args], {
     ...options,
     stdio: ["ignore", "pipe", "pipe", "pipe"],
   });
   const control = child.stdio[3];
-  let stopping = false;
+  let report = "";
+  let acknowledged = false;
+  let stopped = false;
   child._stopCheckerGroup = () => {
-    if (stopping) return;
-    stopping = true;
-    control.end();
+    if (stopped) return;
+    stopped = true;
+    // Full close also delivers EOF when the workstation forbids socket half-close.
+    control.destroy();
+    child.kill("SIGTERM");
+  };
+  // The leader publishes the real status only after its two waits and our output
+  // acknowledgement. Its final group signal also stops descendants with closed stdio.
+  child._acknowledgedChecker = () => acknowledged;
+  child._completedCheckerStatus = () => {
+    const status = /^\.(\d+)\n$/.exec(report);
+    return acknowledged && !stopped && status ? Number(status[1]) : null;
   };
   const afterOutput = () => {
-    if (child.exitCode !== null && child.stdout.readableEnded && child.stderr.readableEnded) child._stopCheckerGroup();
+    if (report !== "." || !child.stdout.readableEnded || !child.stderr.readableEnded || acknowledged || stopped) return;
+    acknowledged = true;
+    control.write("drained\n", (error) => {
+      if (error) { child._groupKillError = error; child._stopCheckerGroup(); }
+    });
   };
+  control.on("data", (data) => { report += data.toString(); afterOutput(); });
   child.stdout.once("end", afterOutput);
   child.stderr.once("end", afterOutput);
-  child.once("exit", (_code, signal) => {
-    if (signal) child._stopCheckerGroup();
-    else afterOutput();
-  });
-  control.on("error", (error) => { child._groupKillError = error; });
+  child.once("exit", (_code, signal) => { if (signal && !acknowledged) child._stopCheckerGroup(); });
+  control.on("error", (error) => { child._groupKillError = error; child._stopCheckerGroup(); });
   control.once("end", () => {
-    if (!stopping && child.pid) {
-      child._groupKillError = new Error("checker group guard lost before cleanup");
-      child.kill("SIGKILL");
+    control.destroy();
+    if (!acknowledged && !stopped) {
+      child._groupKillError = new Error("checker group control lost before cleanup");
+      child._stopCheckerGroup();
     }
   });
   return child;
@@ -1886,18 +1910,23 @@ function runCheck({ args = [], env = {}, exe = CHECK, during, timeoutMs = 30000,
     // race that once ate an entire green round's output under the matrix's pool(6) load.
     child.once("exit", (_code, exitSig) => {
       childExited = true;
-      if (exitSig != null && !groupKilledBeforeExit && !child._groupKillError) {
+      if (exitSig != null && !groupKilledBeforeExit && !child._acknowledgedChecker?.() && !child._groupKillError) {
         child._groupKillError = new Error(`checker terminated by signal ${exitSig} without process-group termination`);
       }
     });
     child.once("close", (code, closeSig) => {
       childExited = true;
       childClosed = true;
-      if (closeSig != null && !groupKilledBeforeExit) {
+      const payloadStatus = closeSig === "SIGKILL" ? child._completedCheckerStatus?.() : null;
+      if (payloadStatus != null) code = payloadStatus;
+      else if (closeSig != null && !groupKilledBeforeExit) {
         const sigErr = child._groupKillError || new Error(`checker terminated by signal ${closeSig} without process-group termination`);
         child._groupKillError = sigErr;
         finish(reject, sigErr, { terminate: false });
         return;
+      }
+      if (child._completedCheckerStatus && child.pid && closeSig === null) {
+        child._groupKillError ??= new Error(`checker group cleanup exited ${code} without its terminal signal`);
       }
       if (child._groupKillError) {
         finish(reject, child._groupKillError);

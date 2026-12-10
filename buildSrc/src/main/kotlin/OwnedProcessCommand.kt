@@ -56,6 +56,7 @@ def stop(signum, frame):
     global stopping
     stopping = True
 
+signal.signal(signal.SIGCHLD, signal.SIG_DFL)
 for sig in (signal.SIGTERM, signal.SIGINT):
     signal.signal(sig, stop)
 
@@ -63,18 +64,17 @@ def run_linux():
     # Only this single-threaded supervisor waits on its children. A child listed by
     # the kernel cannot have its pid reused until our next waitpid call.
     child = subprocess.Popen(sys.argv[1:])
-    while not stopping:
-        try:
-            child.wait(timeout=0.1)
-            break
-        except subprocess.TimeoutExpired:
-            pass
     while True:
         try:
-            pid, _ = os.waitpid(-1, os.WNOHANG)
+            pid, status = os.waitpid(-1, os.WNOHANG)
         except ChildProcessError:
             break
         if pid:
+            if child.returncode is None and pid == child.pid:
+                child.returncode = -os.WTERMSIG(status) if os.WIFSIGNALED(status) else os.WEXITSTATUS(status)
+            continue
+        if not stopping and child.returncode is None:
+            time.sleep(0.05)
             continue
         with open("$CHILDREN") as f:
             direct = f.read().split()

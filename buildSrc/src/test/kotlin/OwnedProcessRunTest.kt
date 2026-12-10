@@ -91,6 +91,28 @@ class OwnedProcessRunTest {
     }
 
     @Test
+    fun shortLivedChildrenAreReapedWhileThePayloadRuns() {
+        val launch =
+            if (OwnedProcessCommand.usesLinuxSubreaper) {
+                // The intermediary exits before the background child, which must then be reaped by the supervisor.
+                """sh -c 'sleep 0.1 & echo $!' > child"""
+            } else {
+                """sleep 0.1 & echo $! > child; wait $!"""
+            }
+        val command =
+            """
+            $launch
+            read -r child < child || exit 18
+            for ((i=0; i<100; i++)); do
+                kill -0 "${'$'}child" 2>/dev/null || exit 7
+                sleep 0.05
+            done
+            exit 19
+            """.trimIndent()
+        assertEquals(7, runCommand(command), "short-lived child still occupied its PID until the payload exited")
+    }
+
+    @Test
     fun normalExitDrainsChildrenUnderThePlatformOwner() {
         val adopt = OwnedProcessCommand.usesLinuxSubreaper
         val runner = if (adopt) runnerWithDelayedObservation() else OwnedProcessRun()
