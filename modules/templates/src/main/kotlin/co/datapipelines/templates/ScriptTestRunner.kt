@@ -245,8 +245,9 @@ class ScriptTestRunner(
         input: ScriptTestInput,
         now: Instant? = null,
         deadlineNanos: Long? = null,
+        worker: (() -> AutoCloseable)? = null,
     ): RunOutcome {
-        val outcome = runUnbounded(label, engine, script, contract, compiledInvariants, input, now, deadlineNanos)
+        val outcome = runUnbounded(label, engine, script, contract, compiledInvariants, input, now, CaseRunControl(deadlineNanos, worker))
         return if (BodyFixtureDiagnostics.isBodyCase(contract, input.inputs.orEmpty())) BodyFixtureDiagnostics.bounded(outcome) else outcome
     }
 
@@ -259,7 +260,7 @@ class ScriptTestRunner(
         compiledInvariants: List<Pair<ScriptInvariant, CompiledScript>>,
         input: ScriptTestInput,
         now: Instant? = null,
-        deadlineNanos: Long? = null,
+        control: CaseRunControl,
     ): RunOutcome {
         val rows = input.rows.orEmpty()
         val exact = bodyFixtures.resolve(contract, input.inputs.orEmpty())
@@ -284,7 +285,7 @@ class ScriptTestRunner(
                 console = ConsoleSink { console += it },
             )
         val case = CaseContext(input, rows, inputs)
-        val evaluated = evaluateOnPool(label, engine, script, contract, case, limits, deadlineNanos)
+        val evaluated = evaluateOnPool(label, engine, script, contract, case, limits, control)
         if (evaluated is RunOutcome.Refused) return evaluated.copy(console = console.toList())
 
         // Shape + gate the output (§5.3).
@@ -295,7 +296,7 @@ class ScriptTestRunner(
                 else -> error("shapeAndGate returned ${shaped.javaClass}")
             }
 
-        val verdicts = runInvariants(label, contract, compiledInvariants, gated, case, limits, deadlineNanos)
+        val verdicts = runInvariants(label, contract, compiledInvariants, gated, case, limits, control)
         if (verdicts is RunOutcome.Refused) return verdicts.copy(console = console.toList())
         return RunOutcome.Evaluated(gated.output, gated.rejects, (verdicts as RunOutcome.Evaluated).invariants, console.toList())
     }
@@ -333,9 +334,9 @@ class ScriptTestRunner(
         contract: ScriptContract,
         case: CaseContext,
         limits: EvaluationLimits,
-        deadlineNanos: Long?,
+        control: CaseRunControl,
     ): RunOutcome {
-        val bodyClip = clip(limits, deadlineNanos) ?: return suiteSpent(label)
+        val bodyClip = clip(limits, control.deadlineNanos) ?: return suiteSpent(label)
         val inputObject =
             buildMap<String, Any?> {
                 if (contract.mode == ScriptMode.ROW) put("rows", case.rows)
@@ -344,7 +345,8 @@ class ScriptTestRunner(
             }
         return try {
             val bodyLimits = bodyClip.limits
-            RunOutcome.Evaluated(pool.run(bodyLimits, label) { engine.evaluate(script, inputObject, bodyLimits) }, emptyList(), emptyList())
+            val output = pool.run(bodyLimits, label) { control.run { engine.evaluate(script, inputObject, bodyLimits) } }
+            RunOutcome.Evaluated(output, emptyList(), emptyList())
         } catch (err: ScriptingException) {
             RunOutcome.Refused(err.code, err.message ?: err.code, details = err.details + suiteDetail(err, bodyClip))
         }
@@ -358,7 +360,7 @@ class ScriptTestRunner(
         gated: Gated,
         case: CaseContext,
         limits: EvaluationLimits,
-        deadlineNanos: Long?,
+        control: CaseRunControl,
     ): RunOutcome {
         val invariantObject =
             mapOf(
@@ -369,13 +371,11 @@ class ScriptTestRunner(
         val verdicts = mutableListOf<InvariantVerdict>()
         compiledInvariants.forEach { (invariant, compiled) ->
             val invariantLabel = "$label invariant '${invariant.name}'"
-            val invariantClip = clip(limits, deadlineNanos) ?: return suiteSpent(invariantLabel)
+            val invariantClip = clip(limits, control.deadlineNanos) ?: return suiteSpent(invariantLabel)
             val verdict =
                 try {
                     val invariantLimits = invariantClip.limits
-                    pool.run(invariantLimits, invariantLabel) {
-                        jsonata().evaluate(compiled, invariantObject, invariantLimits)
-                    }
+                    evaluateInvariant(compiled, invariantObject, invariantLimits, invariantLabel, control)
                 } catch (err: ScriptingException) {
                     return RunOutcome.Refused(
                         err.code,
@@ -401,6 +401,21 @@ class ScriptTestRunner(
     }
 
     /** The rows half of a gated table output (the invariants' `rows`). */
+    private class CaseRunControl(
+        val deadlineNanos: Long?,
+        private val worker: (() -> AutoCloseable)?,
+    ) {
+        fun <T> run(block: () -> T): T = worker?.invoke().use { block() }
+    }
+
+    private fun evaluateInvariant(
+        compiled: CompiledScript,
+        input: Map<String, Any?>,
+        limits: EvaluationLimits,
+        label: String,
+        control: CaseRunControl,
+    ): Any? = pool.run(limits, label) { control.run { jsonata().evaluate(compiled, input, limits) } }
+
     private fun gatedRows(
         output: Any?,
         contract: ScriptContract,

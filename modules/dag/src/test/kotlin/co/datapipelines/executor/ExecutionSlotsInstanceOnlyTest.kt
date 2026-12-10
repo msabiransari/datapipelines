@@ -32,6 +32,28 @@ class ExecutionSlotsInstanceOnlyTest {
     private val noWait: Duration = Duration.ZERO
 
     @Test
+    fun `a physical worker keeps the reserved slot after execution and reservation close`() {
+        runBlocking {
+            val slots = ExecutionSlots(maxPerUser = 1, maxPerInstance = 1)
+            val reservation = slots.acquireInstanceOnly(1, noWait).shouldNotBeNull()
+            val lease = reservation.next()
+            val worker = lease.retain()
+            var callbacks = 0
+            reservation.whenReturned { callbacks++ }
+            lease.close()
+            reservation.close()
+            slots.inFlight shouldBe 1
+            callbacks shouldBe 0
+            slots.acquireInstanceOnly(1, noWait).shouldBeNull()
+            worker.close()
+            worker.close()
+            callbacks shouldBe 1
+            slots.inFlight shouldBe 0
+            slots.acquireInstanceOnly(1, noWait).shouldNotBeNull().close()
+        }
+    }
+
+    @Test
     fun `a reservation holds count instance slots and no per-user slot`() =
         runBlocking<Unit> {
             val slots = ExecutionSlots(maxPerUser = 1, maxPerInstance = 10)

@@ -166,6 +166,10 @@ class RoleWalkE2eTest {
         tallies.values.flatMap { it.mismatches }.joinToString("\n") shouldBe ""
 
         mcpRows.size shouldBeGreaterThanOrEqual MINIMUM_TOOLS
+        tallies.values.forEach { tally ->
+            tally.codes.containsKey("dashboards_end_users_search") shouldBe true
+            tally.codes.containsKey("dashboards_test_run") shouldBe true
+        }
         // #215 — the five cells the catalog moved (record §2.3: the row-data tools are author and
         // above). Asserted by name, with the CODE: keys v2 judges a key by its OWN role, so the
         // refusal is `auth.role_required` (the issuer-demotion code is gone with the derivation).
@@ -730,7 +734,7 @@ class RoleWalkE2eTest {
         // Include nested braces in a variable's regex constraint, such as an id's length quantifier.
         private val ROUTE_VARIABLE = Regex("\\{(?:[^{}]|\\{[^{}]*})+}")
 
-        private const val MINIMUM_TOOLS = 61
+        private const val MINIMUM_TOOLS = 63
         private const val ALLOWED_FLOOR = 25
         private const val VIEWER_REFUSED_FLOOR = 40
         private const val AUTHOR_REFUSED_FLOOR = 15

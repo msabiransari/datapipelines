@@ -5,6 +5,7 @@ import co.datapipelines.visualization.RefreshStatus
 import io.micrometer.core.instrument.Gauge
 import io.micrometer.core.instrument.MeterRegistry
 import java.time.Duration
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * The dashboard runtime's instruments (observability.md §4.1) — tag values from closed sets only (§4.3): `status` is a
@@ -23,6 +24,14 @@ class DashboardMetrics(
         Gauge
             .builder(EXECUTIONS_RESERVED, admission) { it.executionsReserved.toDouble() }
             .description("Dashboard executions reserved by the refreshes admitted on this instance")
+            .register(registry)
+    }
+
+    /** Outstanding workers from logically stopped dashboard tests on this instance. */
+    fun bindTestResidual(workers: AtomicInteger) {
+        Gauge
+            .builder(TEST_RESIDUAL, workers) { it.get().toDouble() }
+            .description("Dashboard test workers still exiting after logical cancellation")
             .register(registry)
     }
 
@@ -49,6 +58,7 @@ class DashboardMetrics(
         const val REFRESHES = "datapipelines.dashboard.refreshes"
         const val REFRESH_DURATION = "datapipelines.dashboard.refresh.duration"
         const val REFRESHES_REFUSED = "datapipelines.dashboard.refresh.refused"
+        const val TEST_RESIDUAL = "datapipelines.dashboard.test.workers.residual"
         const val REFRESHES_ACTIVE = "datapipelines.dashboard.refreshes.active"
         const val EXECUTIONS_RESERVED = "datapipelines.dashboard.executions.reserved"
         const val REASON_SATURATED = "saturated"

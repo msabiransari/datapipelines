@@ -3,14 +3,12 @@ package co.datapipelines.web.dashboards.runtime
 import co.datapipelines.application.dashboards.Admission
 import co.datapipelines.application.dashboards.AdmissionResult
 import co.datapipelines.application.dashboards.EndUserArgument
-import co.datapipelines.application.dashboards.InvocationSpec
 import co.datapipelines.application.dashboards.RefreshAdmission
 import co.datapipelines.application.dashboards.RefreshEngine
 import co.datapipelines.application.dashboards.RefreshJob
 import co.datapipelines.application.dashboards.RefreshPlan
 import co.datapipelines.application.dashboards.RefreshPlanner
 import co.datapipelines.application.dashboards.RefreshPorts
-import co.datapipelines.application.dashboards.TargetSpec
 import co.datapipelines.application.lens.PromoterLens
 import co.datapipelines.auth.AuditEventSink
 import co.datapipelines.auth.AuthenticatedPrincipal
@@ -24,6 +22,7 @@ import co.datapipelines.executor.StartMarkerRegistration
 import co.datapipelines.parameters.EndUserBind
 import co.datapipelines.parameters.EndUserReading
 import co.datapipelines.parameters.EndUserReadings
+import co.datapipelines.parameters.EvaluateResponse
 import co.datapipelines.parameters.EvaluateResponseJson
 import co.datapipelines.parameters.EvaluationAttempt
 import co.datapipelines.parameters.EvaluationCaller
@@ -45,7 +44,6 @@ import co.datapipelines.web.api.ApiErrors
 import co.datapipelines.web.api.ApiException
 import co.datapipelines.web.api.PagedData
 import co.datapipelines.web.api.Pagination
-import co.datapipelines.web.pipelines.executedByKeyKind
 import co.datapipelines.web.visualizations.ArtifactFamily
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.node.JsonNodeFactory
@@ -57,7 +55,6 @@ import kotlinx.coroutines.runBlocking
 import org.slf4j.LoggerFactory
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter
 import java.time.Duration
-import java.time.Instant
 import java.util.UUID
 
 /**
@@ -113,6 +110,8 @@ class DashboardRuntime internal constructor(
     private val revisions: ParameterRevisions = ParameterRevisions(),
 ) {
     private val log = LoggerFactory.getLogger(DashboardRuntime::class.java)
+    internal val jobs = DashboardRefreshJobFactory(config)
+    private val testExecution = DashboardTestExecution(this, planner, refreshes, abortSignal, engine, audit, canceller, metrics)
 
     // ---- GET /runtime/config ------------------------------------------------------------------------------
 
@@ -221,8 +220,8 @@ class DashboardRuntime internal constructor(
             val plan = planner.plan(resolved.served.body, request.scope, request.targets, values, endUser)
             val granted = admit(workspaceId, resolved, plan)
             admitted = granted
-            val job = job(principal, resolved, request, plan, granted)
-            val started = refreshes.insertRunning(recordOf(principal, resolved, request, job))
+            val job = jobs.job(principal, resolved, request, plan, granted)
+            val started = refreshes.insertRunning(jobs.recordOf(principal, resolved, request, job))
             if (!started) throw RuntimeRequests.bad("refresh_id", RuntimeRequests.REUSED)
             return open(principal, job, granted, admittedEndUser).also { opened = true }
         } finally {
@@ -234,6 +233,13 @@ class DashboardRuntime internal constructor(
             if (!opened) admitted?.close() // nothing was started: every place taken comes back
             startMarkers.clear(workspaceId, principal.userId, request.refreshId)
         }
+    }
+
+    /** Runs the resolved dashboard test without opening a dashboard stream. */
+    internal suspend fun testRefresh(test: DashboardTestRefresh): Any = testExecution.run(test)
+
+    internal fun stopTestRefresh(id: UUID) {
+        if (abortSignal.owns(id)) abortSignal.triggerLocal(id)
     }
 
     /**
@@ -279,7 +285,7 @@ class DashboardRuntime internal constructor(
         resolved: ResolvedDashboard,
     ): Boolean = requiresEndUser(resolved, setPreflight(principal, resolved)?.reading)
 
-    private fun requiresEndUser(
+    internal fun requiresEndUser(
         resolved: ResolvedDashboard,
         setReading: EndUserReading?,
     ): Boolean {
@@ -288,15 +294,17 @@ class DashboardRuntime internal constructor(
         return DashboardValidator.readsEndUser(releases + set) != false
     }
 
-    private fun auditViewAs(
+    internal fun auditViewAs(
         principal: AuthenticatedPrincipal,
         job: RefreshJob,
         id: EndUserId?,
+        allowed: Boolean = EndUserHeader.mayViewAs(principal),
     ) {
-        if (id == null || !EndUserHeader.mayViewAs(principal)) return
+        if (id == null || !allowed) return
         audit.log(
             event = DashboardAuditEvents.VIEW_AS,
             userId = principal.userId,
+            keyId = principal.keyId,
             details =
                 mapOf(
                     "workspace_id" to job.workspaceId.toString(),
@@ -323,7 +331,7 @@ class DashboardRuntime internal constructor(
     }
 
     /** The planner's view of the id: the value and the sources whose pinned release declares `end_user_id`. */
-    private fun endUserArgument(
+    internal fun endUserArgument(
         resolved: ResolvedDashboard,
         id: EndUserId?,
     ): EndUserArgument =
@@ -344,22 +352,53 @@ class DashboardRuntime internal constructor(
     ): Map<String, JsonNode?> {
         val set = resolved.set ?: return emptyMap()
         refuseUndecided(preflight?.reading)
-        // The refresh's own id is the record's correlation id (#376): the history row and the refresh row join on it.
-        val attempt =
-            EvaluationAttempt.of(
-                EvaluationCaller.DASHBOARD,
-                principal.userId,
-                principal.keyId,
-                correlationId = request.refreshId.toString(),
-            )
-        val response =
+        return valuesOf(
             evaluator.evaluateBlocking(
                 principal.requireWorkspace().id,
                 set,
                 request.selections,
-                attempt,
+                evaluationAttempt(principal, request),
                 EvaluationScope(preflight, endUser?.let { EndUserBind(it.value) }),
-            )
+            ),
+        )
+    }
+
+    internal suspend fun evaluateTest(
+        test: DashboardTestRefresh,
+        endUser: EndUserId?,
+    ): EvaluateResponse? {
+        val set = test.resolved.set ?: return null
+        val principal = test.ctx.principal
+        refuseUndecided(test.preflight?.reading)
+        return evaluator.evaluate(
+            principal.requireWorkspace().id,
+            set,
+            test.request.selections,
+            evaluationAttempt(principal, test.request),
+            scope =
+                EvaluationScope(
+                    test.preflight,
+                    endUser?.let { EndUserBind(it.value) },
+                    test.lifetime::worker,
+                    test.pins.templates::check,
+                    test.lifetime::parameter,
+                ),
+        )
+    }
+
+    /** The refresh ID joins the evaluation history with the refresh row (#376). */
+    private fun evaluationAttempt(
+        principal: AuthenticatedPrincipal,
+        request: RefreshRequest,
+    ): EvaluationAttempt =
+        EvaluationAttempt.of(
+            EvaluationCaller.DASHBOARD,
+            principal.userId,
+            principal.keyId,
+            correlationId = request.refreshId.toString(),
+        )
+
+    internal fun valuesOf(response: EvaluateResponse): Map<String, JsonNode?> {
         if (!response.valid) {
             val invalid = response.parameters.filter { it.state.errors.isNotEmpty() }.map { it.definition.name }
             throw ApiException(
@@ -375,8 +414,14 @@ class DashboardRuntime internal constructor(
         workspaceId: UUID,
         resolved: ResolvedDashboard,
         plan: RefreshPlan,
+    ): Admission = runBlocking { admitSuspending(workspaceId, resolved, plan) }
+
+    internal suspend fun admitSuspending(
+        workspaceId: UUID,
+        resolved: ResolvedDashboard,
+        plan: RefreshPlan,
     ): Admission =
-        when (val result = runBlocking { admission.admit(workspaceId, plan.invocations.size) }) {
+        when (val result = admission.admit(workspaceId, plan.invocations.size)) {
             is AdmissionResult.Admitted -> result.admission
             AdmissionResult.Busy -> throw refused()
             is AdmissionResult.NeverAdmissible -> throw neverAdmissible(workspaceId, resolved, result)
@@ -428,77 +473,6 @@ class DashboardRuntime internal constructor(
 
     /** What `Retry-After` says: as long as a refresh waits for room, and at least a second. */
     internal fun retryAfterSeconds(): Int = maxOf(config.maxWaitSeconds, 1)
-
-    private fun job(
-        principal: AuthenticatedPrincipal,
-        resolved: ResolvedDashboard,
-        request: RefreshRequest,
-        plan: RefreshPlan,
-        admitted: Admission,
-    ): RefreshJob {
-        val body = resolved.served.body
-        return RefreshJob(
-            refreshId = request.refreshId,
-            workspaceId = principal.requireWorkspace().id,
-            userId = principal.userId,
-            executedByKeyKind = principal.executedByKeyKind(),
-            dashboardId = resolved.served.record.id,
-            dashboardVersion = resolved.served.detail.version,
-            scope = request.scope,
-            instanceId = request.instanceId,
-            plan = plan,
-            targets =
-                body.visualizations.filter { it.name in plan.targets }.associate { occurrence ->
-                    val pinned = resolved.visualizations.getValue(occurrence.name)
-                    occurrence.name to
-                        TargetSpec(
-                            occurrence.name,
-                            occurrence.visualization,
-                            pinned.body,
-                            occurrence.inputs.mapValues { it.value.source },
-                            occurrence.timeoutSeconds,
-                        )
-                },
-            invocations =
-                plan.invocations.associate { invocation ->
-                    val source = resolved.sources.getValue(invocation.sources.first())
-                    invocation.id to
-                        InvocationSpec(invocation.id, source.record.id, source.version, source.executable.pipeline, invocation.parameters)
-                },
-            deadlineSeconds = RuntimeViews.refreshSeconds(body, config),
-            reservation = admitted.reservation,
-            startedAt = Instant.now(),
-            allowDraftDependencies = resolved.served.detail.status == co.datapipelines.pipeline.PipelineVersionStatus.DRAFT,
-        )
-    }
-
-    private fun recordOf(
-        principal: AuthenticatedPrincipal,
-        resolved: ResolvedDashboard,
-        request: RefreshRequest,
-        job: RefreshJob,
-    ) = RefreshRecord(
-        id = request.refreshId,
-        dashboardId = resolved.served.record.id,
-        dashboardVersion = resolved.served.detail.version,
-        workspaceId = principal.requireWorkspace().id,
-        instanceId = request.instanceId,
-        // V43's CHECK wants exactly one: a session names its person, a key its credential (L5).
-        principalUserId = principal.takeIf { it.keyId == null }?.userId,
-        principalKeyId = principal.keyId,
-        scope = request.scope,
-        targetsJson =
-            JsonNodeFactory.instance
-                .arrayNode()
-                .also { array -> job.plan.targets.forEach(array::add) }
-                .toString(),
-        parameterRevision = request.parameterRevision,
-        selectionsJson = request.selectionsJson,
-        status = RefreshStatus.RUNNING,
-        startedAt = job.startedAt,
-        finishedAt = null,
-        summaryJson = "{}",
-    )
 
     /** Opens the stream, registers the abort places and starts the engine; the engine ends the row whatever happens. */
     @Suppress("TooGenericExceptionCaught") // Release the admission and close the stream for every failed start.

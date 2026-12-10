@@ -140,8 +140,9 @@ object McpToolCatalog {
             Entry("parameter_sets_evaluate", mutating = false, permission = Permission.PARAMETER_SET_EVALUATE),
             Entry("parameter_sets_purge_draft", mutating = true, permission = Permission.PARAMETER_SET_VERSION_MANAGE),
             // #10 L1b — the visualization and dashboard authoring tools (the implementation spec's §7). list/get and
-            // validate are reads; create/update write definitions; purge_draft is the bounded self-service verb. No
-            // tool releases or executes anything (the house rule); dashboards_validate is an AUTHOR verb on
+            // validate are reads; create/update write definitions; purge_draft is the bounded self-service verb.
+            // No tool releases anything. dashboards_test_run reports what happened on the working version without data.
+            // dashboards_validate is an AUTHOR verb on
             // dashboard.update (owner ruling 2026-09-29 — the validator reads pin statuses unlensed, O5). #353 (L4b) adds
             // the two visualizations_test_* tools on visualization.update: a session's start and its verdicts are writes.
             Entry("visualizations_list", mutating = false, permission = Permission.VISUALIZATION_READ),
@@ -157,6 +158,8 @@ object McpToolCatalog {
             Entry("dashboards_update", mutating = true, permission = Permission.DASHBOARD_UPDATE),
             Entry("dashboards_purge_draft", mutating = true, permission = Permission.DASHBOARD_VERSION_MANAGE),
             Entry("dashboards_validate", mutating = false, permission = Permission.DASHBOARD_UPDATE),
+            Entry("dashboards_end_users_search", mutating = false, permission = Permission.DASHBOARD_VIEW_AS),
+            Entry("dashboards_test_run", mutating = true, permission = Permission.DASHBOARD_VIEW_AS),
         )
 
     /** §6.1's names, in `tools/list` order — [ENTRIES] projected, so the two cannot drift. */

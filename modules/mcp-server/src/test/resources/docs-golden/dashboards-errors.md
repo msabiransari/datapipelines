@@ -293,3 +293,17 @@ client's script and the example relay — each has a row here or a reason in the
 code added later without either fails by its name. The inline producers (the evaluator, the
 selector runner and the selector's row reader) are read the same way: each closed code they write
 into `state.errors` names its row in the inline-errors table.
+
+## Dashboard test tools
+
+The search tool uses the seven lookup codes above. The test tool returns an invalid definition with the
+validation paths and codes. A valid test can return a failed picker or card with its own code and the request's
+correlation ID. An absent required identity returns `dashboard.end_user.missing`. A malformed id returns
+`dashboard.end_user.refused`. A selection refusal preserves the runtime error, including
+`parameter.evaluate.unknown_parameter` when the selection names `end_user_id`. Capacity refusal returns
+`dashboard.refresh.saturated` with the runtime's reason and limit details.
+
+Until the definition has a validation verdict, cancellation returns `pipeline.execution.aborted` and expiry
+returns `pipeline.execution.timeout`. After a valid verdict, a stopped test answers with its summary and marks
+unfinished items cancelled or timed out. When cleanup is pending, the server still holds capacity for workers
+that are exiting.

@@ -189,6 +189,12 @@ data class NodeExecutionContext(
     val valueCapture: NodeValueCapture? = null,
     /** Relay identity received by this execution, kept out of the SQL Context's public representation. */
     val endUserIdentity: IdentityBind? = null,
+    /** The caller's captured template versions and eligibility checks, inherited by every composed execution. */
+    val templatePins: ExecutionTemplatePins? = null,
+    /** Checks a child version's exact loaded row before it can run. */
+    val requirePinnedBodyHash: ((UUID, Int, String) -> Unit)? = null,
+    /** Registers a physical worker for an authoring test. */
+    val physicalWorker: (() -> AutoCloseable)? = null,
 )
 
 /**
@@ -449,15 +455,30 @@ class NodeRunner(
     private fun render(
         node: ExecutableNode,
         ctx: NodeExecutionContext,
-    ): String =
-        if (ctx.lakeLineage == null) {
-            templateEngine.render(node.template, ctx.values, ctx.renderBudgetChars)
-        } else {
-            templateEngine
-                .render(node.template, ctx.values, ctx.renderBudgetChars) { ref, hash ->
-                    ctx.lakeLineage.templateUsed(co.datapipelines.pipeline.LakeArtifactReference(ref.id, ref.version, hash))
-                }.also { ctx.lakeLineage.nodeResolved(node.id) }
+    ): String {
+        val lineage = ctx.lakeLineage
+        val observer: (co.datapipelines.pipeline.TemplateRef, String) -> Unit = { ref, hash ->
+            lineage?.templateUsed(co.datapipelines.pipeline.LakeArtifactReference(ref.id, ref.version, hash))
         }
+        val captured = ctx.templatePins
+        val sql =
+            when {
+                captured != null -> {
+                    captured.check(node.template)
+                    templateEngine.renderFrom(captured.snapshot, node.template, ctx.values, ctx.renderBudgetChars, observer)
+                }
+
+                lineage == null -> {
+                    templateEngine.render(node.template, ctx.values, ctx.renderBudgetChars)
+                }
+
+                else -> {
+                    templateEngine.render(node.template, ctx.values, ctx.renderBudgetChars, observer)
+                }
+            }
+        lineage?.nodeResolved(node.id)
+        return sql
+    }
 
     // ---------------------------------------------------------------- tempdb
 

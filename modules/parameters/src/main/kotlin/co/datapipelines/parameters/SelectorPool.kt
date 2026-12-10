@@ -115,6 +115,14 @@ class SelectorPool(
         label: SelectorLabel,
         task: SelectorTask,
         onAdmitted: (() -> Unit)? = null,
+    ): SelectorAdmission = runTracked(label, task, null, onAdmitted)
+
+    /** Tracks the underlying statement worker separately from the cancellable await. */
+    suspend fun runTracked(
+        label: SelectorLabel,
+        task: SelectorTask,
+        worker: (() -> AutoCloseable)?,
+        onAdmitted: (() -> Unit)? = null,
     ): SelectorAdmission {
         if (!admission.tryAcquire()) return SelectorAdmission.Saturated
         try {
@@ -123,22 +131,21 @@ class SelectorPool(
             admission.release()
             throw e
         }
-        if (onAdmitted != null) {
+        @Suppress("TooGenericExceptionCaught")
+        val physical =
             try {
-                onAdmitted()
-            } catch (
-                @Suppress("TooGenericExceptionCaught") failure: Throwable,
-            ) {
+                onAdmitted?.invoke()
+                worker?.invoke()
+            } catch (failure: Throwable) {
                 running.release()
                 admission.release()
                 throw failure
             }
-        }
         // From here the worker THREAD owns both permits: it returns them when the task ends —
         // normally, by failure, or long after its caller abandoned it (the bulkhead).
         val result = CompletableDeferred<SelectorRun>()
-        val worker = slotOwningThread(task, result)
-        return SelectorAdmission.Completed(awaitWithHandover(label, task, result, worker))
+        val thread = slotOwningThread(task, result, physical)
+        return SelectorAdmission.Completed(awaitWithHandover(label, task, result, thread))
     }
 
     /** The caller's await: the outcome once the worker's permits are back; abandonment on the deadline; a task's own failure rethrown. */
@@ -194,6 +201,7 @@ class SelectorPool(
     private fun slotOwningThread(
         task: SelectorTask,
         result: CompletableDeferred<SelectorRun>,
+        physical: AutoCloseable?,
     ): Thread {
         // #337 (observability §3.3): the statement runs on a selector-N thread; it carries the
         // submitter's MDC (the node's correlation id) for the run, restored after. Module-local
@@ -214,6 +222,7 @@ class SelectorPool(
                     } finally {
                         running.release()
                         admission.release()
+                        physical?.close()
                     }
                 },
                 "selector-${workers.incrementAndGet()}",
@@ -228,6 +237,7 @@ class SelectorPool(
             if (!started) {
                 running.release()
                 admission.release()
+                physical?.close()
             }
         }
         return thread

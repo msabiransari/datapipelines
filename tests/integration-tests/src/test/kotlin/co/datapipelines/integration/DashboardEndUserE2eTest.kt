@@ -4,6 +4,7 @@ import co.datapipelines.DatapipelinesApplication
 import co.datapipelines.integration.E2eSession.asSession
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
+import com.fasterxml.jackson.databind.node.ObjectNode
 import io.kotest.assertions.withClue
 import io.kotest.matchers.collections.shouldContainExactlyInAnyOrder
 import io.kotest.matchers.shouldBe
@@ -19,6 +20,7 @@ import org.junit.jupiter.api.Order
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
 import org.junit.jupiter.api.TestMethodOrder
+import org.junit.jupiter.api.assertThrows
 import org.junit.jupiter.api.extension.ExtendWith
 import org.mockito.Mockito
 import org.springframework.beans.factory.annotation.Autowired
@@ -27,6 +29,7 @@ import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.test.system.CapturedOutput
 import org.springframework.boot.test.system.OutputCaptureExtension
 import org.springframework.boot.test.web.server.LocalServerPort
+import org.springframework.context.ApplicationContext
 import org.springframework.test.annotation.DirtiesContext
 import org.springframework.test.context.DynamicPropertyRegistry
 import org.springframework.test.context.DynamicPropertySource
@@ -35,6 +38,7 @@ import java.net.Socket
 import java.sql.DriverManager
 import java.util.UUID
 import java.util.concurrent.Callable
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
@@ -63,6 +67,7 @@ import java.util.concurrent.TimeUnit
         "datapipelines.parameters.max-waiting-selector-queries=1",
         "datapipelines.parameters.selector-query-timeout-seconds=6",
         "datapipelines.parameters.evaluate-timeout-seconds=8",
+        "datapipelines.executor.execution-timeout-seconds=10",
         "logging.level.co.datapipelines.web.dashboards.DashboardEndUserSearchController=DEBUG",
     ],
 )
@@ -81,6 +86,24 @@ class DashboardEndUserE2eTest {
     @MockitoSpyBean(name = "auditLogger")
     private lateinit var auditLogger: Any
 
+    @MockitoSpyBean(name = "datasourceRegistry")
+    private lateinit var datasourceRegistry: Any
+
+    @MockitoSpyBean(name = "rateLimiter")
+    private lateinit var limiter: Any
+
+    @MockitoSpyBean(name = "dashboardTestCancellations")
+    private lateinit var cancellationRegistry: Any
+
+    @MockitoSpyBean(name = "dashboardService")
+    private lateinit var dashboards: Any
+
+    @MockitoSpyBean(name = "scriptEvaluationPool")
+    private lateinit var scriptPool: Any
+
+    @Autowired
+    private lateinit var application: ApplicationContext
+
     private val mapper = ObjectMapper()
 
     @Test
@@ -91,6 +114,7 @@ class DashboardEndUserE2eTest {
         seedKeys()
         registerDatasource()
         TEMPLATES.forEach { (id, body) -> createTemplate(id, body) }
+        TEMPLATES.keys.forEach(::releaseTemplateBySql)
         PIPELINES.forEach { (name, declared) -> createPipeline(name, declared.first, declared.second) }
         PIPELINES.keys.forEach(::releasePipelineBySql)
         seedVisualization()
@@ -446,6 +470,8 @@ class DashboardEndUserE2eTest {
             mapOf("field" to "search"),
         )
         assertSearchRefusal(search(author(), MINE_BOARD, """{"search":"Person"}"""), 409, "absent")
+        assertMcpSearchRefusal(LOOKUP_BOARD, "x", "invalid_request", mapOf("field" to "search"))
+        assertMcpSearchRefusal(MINE_BOARD, "Person", "absent")
         DriverManager.getConnection(source.jdbcUrl, source.username, source.password).use { connection ->
             connection.createStatement().use { statement ->
                 statement.execute("UPDATE people SET id = 'person-1' WHERE ordinal = 21")
@@ -456,19 +482,21 @@ class DashboardEndUserE2eTest {
                         "invalid_row",
                         mapOf("reason" to "duplicate"),
                     )
+                    assertMcpSearchRefusal(LOOKUP_BOARD, "Person", "invalid_row", mapOf("reason" to "duplicate"))
                 } finally {
                     statement.execute("UPDATE people SET id = 'person-21' WHERE ordinal = 21")
                 }
                 statement.execute("ALTER TABLE people RENAME TO unavailable_people")
                 try {
                     assertSearchRefusal(search(author(), LOOKUP_BOARD, """{"search":"Person"}"""), 502, "query_failed")
+                    assertMcpSearchRefusal(LOOKUP_BOARD, "Person", "query_failed")
                 } finally {
                     statement.execute("ALTER TABLE unavailable_people RENAME TO people")
                 }
             }
         }
         val audits = auditDetails("dashboard.end_users.search", LOOKUP_BOARD)
-        audits.count { it.path("result_count").intValue() == 0 } shouldBe 4
+        audits.count { it.path("result_count").intValue() == 0 } shouldBe 7
         audits.count { !it.has("dashboard_version") } shouldBe 1
     }
 
@@ -487,6 +515,7 @@ class DashboardEndUserE2eTest {
                 awaitSelectorAdmissions(2)
                 val saturated = search(session("workspace_admin")(), LOOKUP_BOARD, """{"search":"Person"}""")
                 assertSearchRefusal(saturated, 429, "saturated", retryAfter = "1")
+                assertMcpSearchRefusal(LOOKUP_BOARD, "Person", "saturated")
                 assertSearchRefusal(running.get(STREAM_SECONDS, TimeUnit.SECONDS), 504, "timeout")
                 assertSearchRefusal(queued.get(STREAM_SECONDS, TimeUnit.SECONDS), 504, "timeout")
                 // The eight-second budget includes the first statement's wait. A fresh statement deadline would take twelve.
@@ -497,6 +526,51 @@ class DashboardEndUserE2eTest {
             worker.shutdownNow()
         }
         search(session("author")(), LOOKUP_BOARD, """{"search":"Person"}""").statusCode shouldBe 200
+    }
+
+    @Test
+    @Order(17)
+    fun `MCP search returns the lookup timeout through the normal safe tool result`() {
+        val worker = Executors.newSingleThreadExecutor()
+        try {
+            DriverManager.getConnection(source.jdbcUrl, source.username, source.password).use { blocker ->
+                blocker.autoCommit = false
+                blocker.createStatement().use { it.execute("LOCK TABLE people IN ACCESS EXCLUSIVE MODE") }
+                val running = worker.submit<Unit> { assertMcpSearchRefusal(LOOKUP_BOARD, "Person", "timeout") }
+                awaitBlockedSearch()
+                running.get(STREAM_SECONDS, TimeUnit.SECONDS)
+                blocker.rollback()
+            }
+        } finally {
+            worker.shutdownNow()
+        }
+    }
+
+    private fun assertMcpSearchRefusal(
+        id: String,
+        term: String,
+        suffix: String,
+        details: Map<String, String> = emptyMap(),
+    ) {
+        val correlation = UUID.randomUUID().toString()
+        val call = mapOf("name" to "dashboards_end_users_search", "arguments" to mapOf("id" to id, "search" to term))
+        val reply = mcpPost("tools/call", UUID.randomUUID().toString(), call, correlation)
+        reply.statusCode shouldBe 200
+        val result = mapper.readTree(reply.asString()).path("result")
+        result.path("isError").asBoolean() shouldBe true
+        result.path("_meta").path("correlation_id").asText() shouldBe correlation
+        val body =
+            mapper.readTree(
+                result
+                    .path("content")
+                    .single()
+                    .path("text")
+                    .asText(),
+            )
+        val error = body.path("error")
+        error.fieldNames().asSequence().toSet() shouldBe setOf("code", "message", "details", "doc_url")
+        error.path("code").asText() shouldBe "dashboard.end_user_lookup.$suffix"
+        error.path("details") shouldBe mapper.valueToTree<JsonNode>(details)
     }
 
     @Test
@@ -683,6 +757,14 @@ class DashboardEndUserE2eTest {
         val id = created.path("id").asText()
         val hash = created.path("body_hash").asText()
         created.path("status").asText() shouldBe "DRAFT"
+        val draftSearch = mcpTool("dashboards_end_users_search", mapOf("id" to id, "search" to "person-21"))
+        draftSearch
+            .path("end_users")
+            .single()
+            .path("value")
+            .asText() shouldBe "person-21"
+        println("1134 lookup example: $draftSearch")
+        search(session("author")(), id, """{"search":"Person"}""").statusCode shouldBe 404
         val edited = document + ("description" to "Updated lookup draft")
         val updated = mcpTool("dashboards_update", edited + mapOf("id" to id, "expected_hash" to hash))
         updated.path("version").asInt() shouldBe 1
@@ -768,28 +850,1182 @@ class DashboardEndUserE2eTest {
 
     @Test
     @Order(23)
+    fun `MCP search returns authorized choices and a test run returns counts without values`() {
+        val choices = mcpTool("dashboards_end_users_search", mapOf("id" to LOOKUP_BOARD, "search" to "Person"))
+        choices.path("end_users").size() shouldBe 20
+        choices.path("truncated").asBoolean() shouldBe true
+        val summary = mcpTool("dashboards_test_run", mapOf("id" to LOOKUP_BOARD, "end_user_id" to "alice"))
+        summary.fieldNames().asSequence().toSet() shouldBe
+            setOf("id", "version", "body_hash", "valid", "refresh_id", "state", "cleanup", "parameters", "cards")
+        summary.path("state").asText() shouldBe "completed"
+        summary
+            .path("cards")
+            .single()
+            .path("row_count")
+            .asInt() shouldBe 2
+        summary.path("cleanup").asText() shouldBe "complete"
+        summary.toString() shouldNotContain "alice"
+        summary.toString() shouldNotContain "north"
+        println("1134 test example: ${testExample(summary)}")
+        val refresh = UUID.fromString(summary.path("refresh_id").asText())
+        val owners = rows("SELECT principal_key_id, principal_user_id FROM dashboard_refreshes WHERE id = '$refresh'")
+        owners.single()["principal_key_id"] shouldBe MCP_KEY.id
+        owners.single()["principal_user_id"] shouldBe "NULL"
+        parametersOf(refresh.toString())["end_user_id"] shouldBe "alice"
+        listOf(MCP_KEY, MCP_SIBLING).forEach { key ->
+            mcpTool("dashboards_get", mapOf("id" to LOOKUP_BOARD), key).path("last_refresh").isNull shouldBe true
+        }
+    }
+
+    private fun testExample(summary: JsonNode): ObjectNode =
+        summary.deepCopy<ObjectNode>().apply {
+            put("id", "<dashboard-id>")
+            put("body_hash", "<body-hash>")
+            put("refresh_id", "<refresh-id>")
+            (path("cards").single() as ObjectNode).put("execution_id", "<execution-id>")
+        }
+
+    @Test
+    @Order(24)
+    fun `an authenticated cancellation stops a test in its validation lookup trial`() {
+        val id = UUID.randomUUID().toString()
+        val correlation = UUID.randomUUID().toString()
+        val before = auditDetails("dashboard.view_as", LOOKUP_BOARD).size
+        val worker = Executors.newSingleThreadExecutor()
+        try {
+            DriverManager.getConnection(source.jdbcUrl, source.username, source.password).use { blocker ->
+                blocker.autoCommit = false
+                blocker.createStatement().use { it.execute("LOCK TABLE people IN ACCESS EXCLUSIVE MODE") }
+                val call = worker.submit<Response> { mcpTestPost(id, correlation) }
+                awaitBlockedSearch()
+                assertCancellationRateLimits(id)
+                call.isDone shouldBe false
+                val other = mcpPost("notifications/cancelled", null, mapOf("requestId" to id), key = MCP_SIBLING)
+                other.statusCode shouldBe 202
+                other.asString() shouldBe ""
+                val foreign = mcpPost("notifications/cancelled", null, mapOf("requestId" to id), key = MCP_FOREIGN)
+                foreign.statusCode shouldBe 202
+                foreign.asString() shouldBe ""
+                val duplicate = mcpTestPost(id, correlation)
+                mapper
+                    .readTree(duplicate.asString())
+                    .path("error")
+                    .path("code")
+                    .asInt() shouldBe -32600
+                call.isDone shouldBe false
+                val acknowledgement = mcpPost("notifications/cancelled", null, mapOf("requestId" to id, "reason" to "fixture-marker"))
+                acknowledgement.statusCode shouldBe 202
+                acknowledgement.asString() shouldBe ""
+                assertEarlyToolError(call.get(STREAM_SECONDS, TimeUnit.SECONDS), id, correlation, "pipeline.execution.aborted")
+                blocker.rollback()
+            }
+        } finally {
+            worker.shutdownNow()
+        }
+        auditDetails("dashboard.view_as", LOOKUP_BOARD).size shouldBe before
+    }
+
+    @Test
+    @Order(23)
+    fun `an invalid definition wins before queries and a valid plain board audits only a named start`() {
+        val prior = auditDetails("dashboard.view_as", PLAIN_BOARD).size
+        Mockito.clearInvocations(datasourceRegistry)
+        val invalid = mcpTool("dashboards_test_run", mapOf("id" to PLAIN_BOARD, "end_user_id" to "alice"))
+        invalid.fieldNames().asSequence().toSet() shouldBe setOf("id", "version", "body_hash", "valid", "failures")
+        invalid.path("valid").asBoolean() shouldBe false
+        invalid
+            .path("failures")
+            .single()
+            .path("path")
+            .asText() shouldBe "visualizations[0]"
+        Mockito.mockingDetails(datasourceRegistry).invocations.none { it.method.name == "poolFor" } shouldBe true
+
+        val layout = """{"grid":[{"name":"v1","x":0,"y":0,"w":6,"h":4}]}"""
+        sql("UPDATE dashboard_versions SET body_json = jsonb_set(body_json, '{layout}', '$layout') WHERE dashboard_id = '$PLAIN_BOARD'")
+        val named = mcpTool("dashboards_test_run", mapOf("id" to PLAIN_BOARD, "end_user_id" to "alice"))
+        named.path("state").asText() shouldBe "completed"
+        parametersOf(named.path("refresh_id").asText()).containsKey("end_user_id") shouldBe false
+        val idless = mcpTool("dashboards_test_run", mapOf("id" to PLAIN_BOARD))
+        idless.path("state").asText() shouldBe "completed"
+        val audit = auditDetails("dashboard.view_as", PLAIN_BOARD).drop(prior).single()
+        audit.path("end_user_id").asText() shouldBe "alice"
+    }
+
+    @Test
+    @Order(23)
+    fun `an MCP promoter cannot search or test a dashboard and reaches no datasource pool`() {
+        Mockito.clearInvocations(datasourceRegistry)
+        val search = mapOf("id" to LOOKUP_BOARD, "search" to "Person")
+        val test = mapOf("id" to LOOKUP_BOARD, "end_user_id" to "alice")
+        listOf("dashboards_end_users_search" to search, "dashboards_test_run" to test).forEach { (name, args) ->
+            val reply = mcpPost("tools/call", UUID.randomUUID().toString(), mapOf("name" to name, "arguments" to args), key = MCP_PROMOTER)
+            val result = mapper.readTree(reply.asString()).path("result")
+            result.path("isError").asBoolean() shouldBe true
+            val body =
+                mapper.readTree(
+                    result
+                        .path("content")
+                        .single()
+                        .path("text")
+                        .asText(),
+                )
+            body.path("error").path("code").asText() shouldBe "auth.role_required"
+        }
+        Mockito.mockingDetails(datasourceRegistry).invocations.none { it.method.name == "poolFor" } shouldBe true
+    }
+
+    @Test
+    @Order(24)
+    fun `a foreign workspace sees the same tool error as a missing dashboard`() {
+        Mockito.clearInvocations(datasourceRegistry)
+        val methods =
+            mapOf(
+                "dashboards_end_users_search" to mapOf("search" to "Person"),
+                "dashboards_test_run" to mapOf("end_user_id" to "alice"),
+            )
+        methods.forEach { (tool, arguments) ->
+            val missing = UUID.randomUUID().toString()
+            val errors =
+                listOf(LOOKUP_BOARD, missing).map { dashboard ->
+                    val params = mapOf("name" to tool, "arguments" to arguments + ("id" to dashboard))
+                    val response = mcpPost("tools/call", UUID.randomUUID().toString(), params, key = MCP_FOREIGN)
+                    response.statusCode shouldBe 200
+                    val result = mapper.readTree(response.asString()).path("result")
+                    result.path("isError").asBoolean() shouldBe true
+                    val error =
+                        mapper
+                            .readTree(
+                                result
+                                    .path("content")
+                                    .single()
+                                    .path("text")
+                                    .asText(),
+                            ).path("error")
+                    error.path("code").asText() shouldBe "dashboard.not_found"
+                    error.toString().replace(dashboard, "<requested-dashboard>")
+                }
+            errors[0] shouldBe errors[1]
+        }
+        Mockito.mockingDetails(datasourceRegistry).invocations.none { it.method.name == "poolFor" } shouldBe true
+    }
+
+    private fun assertCancellationRateLimits(liveId: String) {
+        val owner = UUID.fromString(MCP_KEY.ownerId)
+        val before = cancellationDispatches()
+        try {
+            listOf(
+                null to "rate_limit.exceeded",
+                "fixture" to "rate_limit.unavailable",
+            ).forEach { (reason, code) ->
+                stubRateLimit(owner, reason)
+                listOf(liveId, UUID.randomUUID().toString()).forEach { target ->
+                    val refused = mcpPost("notifications/cancelled", null, mapOf("requestId" to target))
+                    refused.statusCode shouldBe 429
+                    refused.jsonPath().getString("error.code") shouldBe code
+                    refused.header("RateLimit-Limit") shouldBe "100"
+                    refused.header("RateLimit-Remaining") shouldBe "0"
+                    refused.header("RateLimit-Reset") shouldBe "12345"
+                    refused.header("Retry-After") shouldBe "2"
+                }
+            }
+            cancellationDispatches() shouldBe before
+        } finally {
+            Mockito.reset(limiter)
+        }
+    }
+
+    private fun stubRateLimit(
+        owner: UUID,
+        reason: String?,
+    ) {
+        val decision =
+            Class
+                .forName("co.datapipelines.web.ratelimit.RateLimitDecision")
+                .constructors
+                .single { it.parameterCount == 7 }
+                .newInstance(false, 100L, 0L, 12345L, 2L, "minute", reason)
+        limiter.javaClass.getMethod("consume", UUID::class.java).invoke(Mockito.doReturn(decision).`when`(limiter), owner)
+    }
+
+    private fun cancellationDispatches(): Int =
+        Mockito.mockingDetails(cancellationRegistry).invocations.count { it.method.name.startsWith("cancel") }
+
+    @Test
+    @Order(25)
+    fun `two concurrent tests preserve ownership even when their card counts match`(output: CapturedOutput) {
+        val witness = DashboardJdbcWitness { sql -> if (sql.contains("FROM grants")) "region" else null }
+        witnessDatasource(witness)
+        val worker = Executors.newFixedThreadPool(2)
+        val marker = "fixture-cell-dpend-west"
+        try {
+            sourceSql("INSERT INTO grants VALUES ('bob', '$marker')")
+            val inputs = listOf("alice", "bob")
+            val replies =
+                inputs
+                    .map { person ->
+                        worker.submit<JsonNode> { mcpTool("dashboards_test_run", mapOf("id" to LOOKUP_BOARD, "end_user_id" to person)) }
+                    }.map { it.get(STREAM_SECONDS, TimeUnit.SECONDS) }
+            replies.forEach {
+                it
+                    .path("cards")
+                    .single()
+                    .path("row_count")
+                    .asInt() shouldBe 2
+            }
+            replies.forEach { it.toString() shouldNotContain marker }
+            val actual = witness.observations()
+            val expected = mapOf("alice" to setOf("east", "north"), "bob" to setOf("south", marker))
+            assertOwnership(actual, expected)
+            assertThrows<AssertionError> {
+                assertOwnership(actual.map { it.copy(markers = it.markers + "extra") }, expected)
+            }
+            assertThrows<AssertionError> {
+                assertOwnership(
+                    actual.map {
+                        it.copy(
+                            markers =
+                                expected
+                                    .getValue(
+                                        if (it.binds[1] ==
+                                            "alice"
+                                        ) {
+                                            "bob"
+                                        } else {
+                                            "alice"
+                                        },
+                                    ).toList(),
+                        )
+                    },
+                    expected,
+                )
+            }
+            output.all shouldNotContain marker
+        } finally {
+            sourceSql("DELETE FROM grants WHERE region = '$marker'")
+            worker.shutdownNow()
+            Mockito.reset(datasourceRegistry)
+        }
+    }
+
+    private fun witnessDatasource(witness: DashboardJdbcWitness) {
+        val datasourceType = Class.forName("co.datapipelines.datasources.Datasource")
+        val name = datasourceType.getMethod("getName")
+        val stub =
+            Mockito
+                .doAnswer { invocation ->
+                    val pool = invocation.callRealMethod()
+                    if (name.invoke(invocation.getArgument<Any>(0)) == "dpend-src") witness.pool(pool) else pool
+                }.`when`(datasourceRegistry)
+        datasourceRegistry.javaClass.getMethod("poolFor", datasourceType).invoke(stub, Mockito.any(datasourceType))
+    }
+
+    private fun assertOwnership(
+        actual: List<DashboardJdbcWitness.Observation>,
+        expected: Map<String, Set<String>>,
+    ) {
+        actual.size shouldBe expected.size
+        actual.associate { requireNotNull(it.binds[1]) to it.markers.toSet() } shouldBe expected
+    }
+
+    private fun mcpPost(
+        method: String,
+        id: String?,
+        params: Map<String, Any?>,
+        correlation: String = UUID.randomUUID().toString(),
+        key: E2eAuth.SeededKey = MCP_KEY,
+    ): Response {
+        val body =
+            buildMap<String, Any?> {
+                put("jsonrpc", "2.0")
+                put("method", method)
+                put("params", params)
+                id?.let { put("id", it) }
+            }
+        return request()
+            .header("DP-API-Key", key.plaintext)
+            .header("DP-Correlation-Id", correlation)
+            .contentType(ContentType.JSON)
+            .accept("application/json, text/event-stream")
+            .body(mapper.writeValueAsString(body))
+            .post("/mcp")
+    }
+
+    private fun mcpTestPost(
+        id: String,
+        correlation: String,
+        key: E2eAuth.SeededKey = MCP_KEY,
+    ): Response =
+        mcpPost(
+            "tools/call",
+            id,
+            mapOf("name" to "dashboards_test_run", "arguments" to mapOf("id" to LOOKUP_BOARD, "end_user_id" to "alice")),
+            correlation,
+            key,
+        )
+
+    @Test
+    @Order(26)
+    fun `cancellation and deadline each win before a blocked working version read`() {
+        assertBlockedVersion(explicit = true)
+        assertBlockedVersion(explicit = false)
+    }
+
+    private fun assertBlockedVersion(explicit: Boolean) {
+        val before = count("SELECT COUNT(*) FROM dashboard_refreshes WHERE dashboard_id = '$LOOKUP_BOARD'")
+        val id = UUID.randomUUID().toString()
+        val correlation = UUID.randomUUID().toString()
+        val worker = Executors.newSingleThreadExecutor()
+        try {
+            DriverManager.getConnection(postgres.jdbcUrl, postgres.username, postgres.password).use { blocker ->
+                blocker.autoCommit = false
+                blocker.createStatement().use { it.execute("LOCK TABLE dashboard_versions IN ACCESS EXCLUSIVE MODE") }
+                val call = worker.submit<Response> { mcpTestPost(id, correlation) }
+                awaitBlockedMetadata("dashboard_versions")
+                if (explicit) mcpPost("notifications/cancelled", null, mapOf("requestId" to id)).statusCode shouldBe 202
+                val code = if (explicit) "pipeline.execution.aborted" else "pipeline.execution.timeout"
+                assertEarlyToolError(call.get(STREAM_SECONDS, TimeUnit.SECONDS), id, correlation, code)
+                blocker.rollback()
+            }
+        } finally {
+            worker.shutdownNow()
+        }
+        count("SELECT COUNT(*) FROM dashboard_refreshes WHERE dashboard_id = '$LOOKUP_BOARD'") shouldBe before
+    }
+
+    private fun awaitBlockedMetadata(fragment: String) {
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+        while (System.nanoTime() < deadline) {
+            if (count(
+                    "SELECT COUNT(*) FROM pg_stat_activity WHERE datname = current_database() " +
+                        "AND wait_event_type = 'Lock' AND query LIKE '%$fragment%'",
+                ) > 0
+            ) {
+                return
+            }
+            Thread.sleep(20)
+        }
+        error("The metadata statement containing $fragment never waited on the fixture lock")
+    }
+
+    private fun assertEarlyToolError(
+        reply: Response,
+        id: String,
+        correlation: String,
+        code: String,
+    ) {
+        reply.statusCode shouldBe 200
+        val json = mapper.readTree(reply.asString())
+        json.path("id").asText() shouldBe id
+        val result = json.path("result")
+        result.path("isError").asBoolean() shouldBe true
+        result.path("_meta").path("correlation_id").asText() shouldBe correlation
+        val body =
+            mapper.readTree(
+                result
+                    .path("content")
+                    .single()
+                    .path("text")
+                    .asText(),
+            )
+        body.fieldNames().asSequence().toSet() shouldBe setOf("error")
+        val error = body.path("error")
+        error.fieldNames().asSequence().toSet() shouldBe setOf("code", "message", "details", "doc_url")
+        error.path("code").asText() shouldBe code
+        val message = if (code.endsWith(".timeout")) "The dashboard test timed out." else "The dashboard test was cancelled."
+        error.path("message").asText() shouldBe message
+        error.path("doc_url").asText() shouldBe "https://datapipelines.co/docs/pipeline-contract#133-pipeline-execution-run-time"
+        error.path("details").size() shouldBe 0
+        body.toString() shouldNotContain "alice"
+        body.toString() shouldNotContain "fixture-marker"
+    }
+
+    @Test
+    @Order(27)
+    fun `the working refresh bound expires during its lookup trial before any row exists`() {
+        val before = count("SELECT COUNT(*) FROM dashboard_refreshes WHERE dashboard_id = '$LOOKUP_BOARD'")
+        val id = UUID.randomUUID().toString()
+        val correlation = UUID.randomUUID().toString()
+        val worker = Executors.newSingleThreadExecutor()
+        sql(
+            "UPDATE dashboard_versions SET body_json = jsonb_set(body_json, '{timeouts}', " +
+                """'{"refresh_seconds":2}'::jsonb) WHERE dashboard_id = '$LOOKUP_BOARD'""",
+        )
+        try {
+            DriverManager.getConnection(source.jdbcUrl, source.username, source.password).use { blocker ->
+                blocker.autoCommit = false
+                blocker.createStatement().use { it.execute("LOCK TABLE people IN ACCESS EXCLUSIVE MODE") }
+                val call = worker.submit<Response> { mcpTestPost(id, correlation) }
+                awaitBlockedSearch()
+                assertEarlyToolError(call.get(STREAM_SECONDS, TimeUnit.SECONDS), id, correlation, "pipeline.execution.timeout")
+                blocker.rollback()
+            }
+        } finally {
+            worker.shutdownNow()
+            sql("UPDATE dashboard_versions SET body_json = body_json - 'timeouts' WHERE dashboard_id = '$LOOKUP_BOARD'")
+        }
+        count("SELECT COUNT(*) FROM dashboard_refreshes WHERE dashboard_id = '$LOOKUP_BOARD'") shouldBe before
+    }
+
+    @Test
+    @Order(28)
+    fun `cancellation of an admitted test ends its row and retains the refresh id`() {
+        val id = UUID.randomUUID().toString()
+        val correlation = UUID.randomUUID().toString()
+        val worker = Executors.newSingleThreadExecutor()
+        try {
+            DriverManager.getConnection(source.jdbcUrl, source.username, source.password).use { blocker ->
+                blocker.autoCommit = false
+                blocker.createStatement().use { it.execute("LOCK TABLE grants IN ACCESS EXCLUSIVE MODE") }
+                val call = worker.submit<Response> { mcpTestPost(id, correlation) }
+                awaitBlockedSource("grants")
+                val ack = mcpPost("notifications/cancelled", null, mapOf("requestId" to id))
+                ack.statusCode shouldBe 202
+                ack.asString() shouldBe ""
+                val reply = call.get(STREAM_SECONDS, TimeUnit.SECONDS)
+                val result = mapper.readTree(reply.asString()).path("result")
+                result.path("isError").asBoolean() shouldBe false
+                val body =
+                    mapper.readTree(
+                        result
+                            .path("content")
+                            .single()
+                            .path("text")
+                            .asText(),
+                    )
+                body.path("state").asText() shouldBe "cancelled"
+                body.path("cleanup").asText() shouldBe "complete"
+                body
+                    .path("cards")
+                    .single()
+                    .path("state")
+                    .asText() shouldBe "cancelled"
+                val refresh = UUID.fromString(body.path("refresh_id").asText())
+                rows("SELECT status FROM dashboard_refreshes WHERE id = '$refresh'").single()["status"] shouldBe "ABORTED"
+                blocker.rollback()
+            }
+        } finally {
+            worker.shutdownNow()
+        }
+    }
+
+    @Test
+    @Order(28)
+    fun `an admitted test aborts its source at the entry deadline while the source remains held`() {
+        val worker = Executors.newSingleThreadExecutor()
+        sql(
+            "UPDATE dashboard_versions SET body_json = jsonb_set(body_json, '{timeouts}', " +
+                """'{"refresh_seconds":3}'::jsonb) WHERE dashboard_id = '$LOOKUP_BOARD'""",
+        )
+        try {
+            DriverManager.getConnection(source.jdbcUrl, source.username, source.password).use { blocker ->
+                blocker.autoCommit = false
+                blocker.createStatement().use { it.execute("LOCK TABLE grants IN ACCESS EXCLUSIVE MODE") }
+                val call =
+                    worker.submit<JsonNode> {
+                        mcpTool("dashboards_test_run", mapOf("id" to LOOKUP_BOARD, "end_user_id" to "alice"))
+                    }
+                awaitBlockedSource("grants")
+                val result = call.get(STREAM_SECONDS, TimeUnit.SECONDS)
+                result.path("state").asText() shouldBe "timed_out"
+                result.path("cleanup").asText() shouldBe "complete"
+                result
+                    .path("cards")
+                    .single()
+                    .path("state")
+                    .asText() shouldBe "timed_out"
+                val refresh = UUID.fromString(result.path("refresh_id").asText())
+                rows("SELECT status FROM dashboard_refreshes WHERE id = '$refresh'").single()["status"] shouldBe "TIMED_OUT"
+                sourceCount(
+                    "SELECT COUNT(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%FROM grants%'",
+                ) shouldBe 0
+                blocker.rollback()
+            }
+        } finally {
+            worker.shutdownNow()
+            sql("UPDATE dashboard_versions SET body_json = body_json - 'timeouts' WHERE dashboard_id = '$LOOKUP_BOARD'")
+        }
+    }
+
+    @Test
+    @Order(29)
+    fun `a working version read that ignores interruption is still counted after the tool error`() {
+        val entered = CountDownLatch(1)
+        val leave = CountDownLatch(1)
+        val id = UUID.randomUUID().toString()
+        val correlation = UUID.randomUUID().toString()
+        val baseline = residualWorkers()
+        val routesBefore = count("SELECT COUNT(*) FROM dashboard_refreshes WHERE dashboard_id = '$LOOKUP_BOARD'")
+        holdWorkingRead(entered, leave)
+        val worker = Executors.newSingleThreadExecutor()
+        try {
+            val call = worker.submit<Response> { mcpTestPost(id, correlation) }
+            entered.await(5, TimeUnit.SECONDS) shouldBe true
+            val stopped = System.nanoTime()
+            mcpPost("notifications/cancelled", null, mapOf("requestId" to id)).statusCode shouldBe 202
+            assertEarlyToolError(call.get(7, TimeUnit.SECONDS), id, correlation, "pipeline.execution.aborted")
+            (System.nanoTime() - stopped < TimeUnit.SECONDS.toNanos(7)) shouldBe true
+            residualWorkers() shouldBe baseline + 1
+        } finally {
+            leave.countDown()
+            worker.shutdownNow()
+        }
+        awaitResidual(baseline)
+        count("SELECT COUNT(*) FROM dashboard_refreshes WHERE dashboard_id = '$LOOKUP_BOARD'") shouldBe routesBefore
+    }
+
+    @Test
+    @Order(29)
+    fun `cancelling after validation prevents the blocked insert from ever admitting a refresh`() {
+        val id = UUID.randomUUID().toString()
+        val correlation = UUID.randomUUID().toString()
+        val before = count("SELECT COUNT(*) FROM dashboard_refreshes WHERE dashboard_id = '$LOOKUP_BOARD'")
+        val audits = auditDetails("dashboard.view_as", LOOKUP_BOARD).size
+        val baseline = residualWorkers()
+        val worker = Executors.newSingleThreadExecutor()
+        try {
+            DriverManager.getConnection(postgres.jdbcUrl, postgres.username, postgres.password).use { blocker ->
+                blocker.autoCommit = false
+                blocker.createStatement().use { it.execute("LOCK TABLE dashboard_refreshes IN SHARE MODE") }
+                val call = worker.submit<Response> { mcpTestPost(id, correlation) }
+                awaitBlockedMetadata("INSERT INTO dashboard_refreshes")
+                val ack = mcpPost("notifications/cancelled", null, mapOf("requestId" to id))
+                ack.statusCode shouldBe 202
+                ack.asString() shouldBe ""
+                val body = testSummary(call.get(STREAM_SECONDS, TimeUnit.SECONDS))
+                body.path("valid").asBoolean() shouldBe true
+                body.path("refresh_id").isNull shouldBe true
+                body.path("state").asText() shouldBe "cancelled"
+                body.path("cleanup").asText() shouldBe "pending"
+                body
+                    .path("cards")
+                    .single()
+                    .path("state")
+                    .asText() shouldBe "cancelled"
+                residualWorkers() shouldBe baseline + 1
+                blocker.rollback()
+            }
+        } finally {
+            worker.shutdownNow()
+        }
+        awaitResidual(baseline)
+        count("SELECT COUNT(*) FROM dashboard_refreshes WHERE dashboard_id = '$LOOKUP_BOARD'") shouldBe before
+        auditDetails("dashboard.view_as", LOOKUP_BOARD).size shouldBe audits
+    }
+
+    private fun testSummary(reply: Response): JsonNode {
+        reply.statusCode shouldBe 200
+        val result = mapper.readTree(reply.asString()).path("result")
+        result.path("isError").asBoolean() shouldBe false
+        return mapper.readTree(
+            result
+                .path("content")
+                .single()
+                .path("text")
+                .asText(),
+        )
+    }
+
+    @Test
+    @Order(29)
+    fun `a normal outcome stays final when terminal bookkeeping outlasts the entry deadline`() {
+        val entered = CountDownLatch(1)
+        val leave = CountDownLatch(1)
+        val baseline = residualWorkers()
+        val worker = Executors.newSingleThreadExecutor()
+        val id = UUID.randomUUID().toString()
+        sql(
+            "UPDATE dashboard_versions SET body_json = jsonb_set(body_json, '{timeouts}', " +
+                """'{"refresh_seconds":3}'::jsonb) WHERE dashboard_id = '$LOOKUP_BOARD'""",
+        )
+        holdCompletionAudit(entered, leave)
+        try {
+            val call = worker.submit<Response> { mcpTestPost(id, UUID.randomUUID().toString()) }
+            entered.await(5, TimeUnit.SECONDS) shouldBe true
+            mcpPost("notifications/cancelled", null, mapOf("requestId" to id)).statusCode shouldBe 202
+            val body = testSummary(call.get(8, TimeUnit.SECONDS))
+            body.path("state").asText() shouldBe "completed"
+            body.path("cleanup").asText() shouldBe "pending"
+            body
+                .path("cards")
+                .single()
+                .path("row_count")
+                .asInt() shouldBe 2
+            residualWorkers() shouldBe baseline + 1
+        } finally {
+            leave.countDown()
+            worker.shutdownNow()
+            Mockito.reset(auditLogger)
+            sql("UPDATE dashboard_versions SET body_json = body_json - 'timeouts' WHERE dashboard_id = '$LOOKUP_BOARD'")
+        }
+        awaitResidual(baseline)
+    }
+
+    private fun holdCompletionAudit(
+        entered: CountDownLatch,
+        leave: CountDownLatch,
+    ) {
+        val log =
+            auditLogger.javaClass.getMethod(
+                "log",
+                String::class.java,
+                UUID::class.java,
+                String::class.java,
+                String::class.java,
+                String::class.java,
+                Map::class.java,
+            )
+        val target =
+            Mockito
+                .doAnswer { invocation ->
+                    entered.countDown()
+                    awaitRelease(leave)
+                    invocation.callRealMethod()
+                }.`when`(auditLogger)
+        log.invoke(
+            target,
+            Mockito.eq("dashboard.refresh"),
+            Mockito.any(UUID::class.java),
+            Mockito.nullable(String::class.java),
+            Mockito.nullable(String::class.java),
+            Mockito.nullable(String::class.java),
+            Mockito.anyMap<String, Any>(),
+        )
+    }
+
+    @Test
+    @Order(29)
+    fun `credential siblings share a wire id but cancellation reaches only the key that posted it`() {
+        val id = UUID.randomUUID().toString()
+        val firstCorrelation = UUID.randomUUID().toString()
+        val secondCorrelation = UUID.randomUUID().toString()
+        val worker = Executors.newFixedThreadPool(2)
+        val baseline = activeMcpTests()
+        try {
+            DriverManager.getConnection(source.jdbcUrl, source.username, source.password).use { blocker ->
+                blocker.autoCommit = false
+                blocker.createStatement().use { it.execute("LOCK TABLE people IN ACCESS EXCLUSIVE MODE") }
+                val first = worker.submit<Response> { mcpTestPost(id, firstCorrelation) }
+                awaitBlockedSearch()
+                val second = worker.submit<Response> { mcpTestPost(id, secondCorrelation, MCP_SIBLING) }
+                awaitSelectorAdmissions(2)
+                activeMcpTests() shouldBe baseline + 2
+                mcpPost("notifications/cancelled", null, mapOf("requestId" to id)).statusCode shouldBe 202
+                assertEarlyToolError(first.get(STREAM_SECONDS, TimeUnit.SECONDS), id, firstCorrelation, "pipeline.execution.aborted")
+                second.isDone shouldBe false
+                activeMcpTests() shouldBe baseline + 1
+                mcpPost("notifications/cancelled", null, mapOf("requestId" to id)).statusCode shouldBe 202
+                blocker.rollback()
+                testSummary(second.get(STREAM_SECONDS, TimeUnit.SECONDS)).path("state").asText() shouldBe "completed"
+                activeMcpTests() shouldBe baseline
+            }
+        } finally {
+            worker.shutdownNow()
+        }
+    }
+
+    private fun activeMcpTests(): Int =
+        cancellationRegistry.javaClass.methods
+            .single { it.name.startsWith("getActiveHandles") }
+            .invoke(cancellationRegistry) as Int
+
+    @Test
+    @Order(29)
+    fun `loss of the original MCP socket ends the call through its lifecycle or independent deadline`() {
+        val before = count("SELECT COUNT(*) FROM dashboard_refreshes WHERE dashboard_id = '$LOOKUP_BOARD'")
+        val handles = activeMcpTests()
+        val correlation = UUID.randomUUID().toString()
+        DriverManager.getConnection(postgres.jdbcUrl, postgres.username, postgres.password).use { blocker ->
+            blocker.autoCommit = false
+            blocker.createStatement().use { it.execute("LOCK TABLE dashboard_versions IN ACCESS EXCLUSIVE MODE") }
+            Socket("127.0.0.1", port).use { socket ->
+                socket.setSoLinger(true, 0)
+                sendSocketTest(socket, correlation)
+                awaitBlockedMetadata("dashboard_versions")
+                activeMcpTests() shouldBe handles + 1
+            }
+            val outcome = awaitSocketAudit(correlation)
+            (outcome in setOf("pipeline.execution.aborted", "pipeline.execution.timeout")) shouldBe true
+            println("1134 socket-loss terminal code: $outcome")
+            activeMcpTests() shouldBe handles
+            blocker.rollback()
+        }
+        count("SELECT COUNT(*) FROM dashboard_refreshes WHERE dashboard_id = '$LOOKUP_BOARD'") shouldBe before
+        awaitSelectorAdmissions(0)
+    }
+
+    private fun sendSocketTest(
+        socket: Socket,
+        correlation: String,
+    ) {
+        val body = """{"jsonrpc":"2.0","id":"${UUID.randomUUID()}","method":"tools/call","params":{
+                      "name":"dashboards_test_run","arguments":{"id":"$LOOKUP_BOARD","end_user_id":"alice"}}}"""
+        val headers =
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:$port\r\nAccept: application/json, text/event-stream\r\n" +
+                "Content-Type: application/json\r\nDP-API-Key: ${MCP_KEY.plaintext}\r\nDP-Correlation-Id: $correlation\r\n" +
+                "Content-Length: ${body.length}\r\n\r\n"
+        socket.getOutputStream().apply {
+            write((headers + body).toByteArray(Charsets.US_ASCII))
+            flush()
+        }
+    }
+
+    private fun awaitSocketAudit(correlation: String): String {
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(18)
+        val query =
+            "SELECT details_json->>'code' AS code FROM audit_log WHERE event = 'mcp.tool.called' " +
+                "AND details_json->>'correlation_id' = '$correlation'"
+        while (System.nanoTime() < deadline) {
+            rows(query).singleOrNull()?.get("code")?.let { return it }
+            Thread.sleep(20)
+        }
+        error("The MCP socket loss did not produce a terminal audit")
+    }
+
+    @Test
+    @Order(29)
+    fun `a lookup worker ignoring interruption keeps the selector permit after logical cancellation`() {
+        val entered = CountDownLatch(1)
+        val leave = CountDownLatch(1)
+        val blocked =
+            java.util.concurrent.atomic
+                .AtomicBoolean()
+        val witness =
+            DashboardJdbcWitness(beforeExecute = {
+                if (blocked.compareAndSet(false, true)) {
+                    entered.countDown()
+                    awaitRelease(leave)
+                }
+            }) { sql -> if (sql.contains("FROM people")) "value" else null }
+        val baseline = residualWorkers()
+        val handles = activeMcpTests()
+        val id = UUID.randomUUID().toString()
+        val correlation = UUID.randomUUID().toString()
+        val worker = Executors.newFixedThreadPool(2)
+        witnessDatasource(witness)
+        try {
+            val call = worker.submit<Response> { mcpTestPost(id, correlation) }
+            entered.await(5, TimeUnit.SECONDS) shouldBe true
+            val stoppedAt = System.nanoTime()
+            mcpPost("notifications/cancelled", null, mapOf("requestId" to id)).statusCode shouldBe 202
+            assertEarlyToolError(call.get(7, TimeUnit.SECONDS), id, correlation, "pipeline.execution.aborted")
+            (System.nanoTime() - stoppedAt < TimeUnit.SECONDS.toNanos(7)) shouldBe true
+            residualWorkers() shouldBe baseline + 1
+            activeMcpTests() shouldBe handles
+            cancelQueuedTest(worker)
+            val queued = worker.submit<Response> { search(session("author")(), LOOKUP_BOARD, """{"search":"Person"}""") }
+            awaitSelectorAdmissions(2)
+            val busy = search(session("author")(), LOOKUP_BOARD, """{"search":"Person"}""")
+            assertSearchRefusal(busy, 429, "saturated", retryAfter = "1")
+            leave.countDown()
+            queued.get(STREAM_SECONDS, TimeUnit.SECONDS).statusCode shouldBe 200
+            awaitSelectorAdmissions(0)
+            awaitResidual(baseline)
+        } finally {
+            leave.countDown()
+            worker.shutdownNow()
+            Mockito.reset(datasourceRegistry)
+        }
+    }
+
+    private fun cancelQueuedTest(worker: java.util.concurrent.ExecutorService) {
+        val id = UUID.randomUUID().toString()
+        val correlation = UUID.randomUUID().toString()
+        val call = worker.submit<Response> { mcpTestPost(id, correlation) }
+        awaitSelectorAdmissions(2)
+        mcpPost("notifications/cancelled", null, mapOf("requestId" to id)).statusCode shouldBe 202
+        assertEarlyToolError(call.get(7, TimeUnit.SECONDS), id, correlation, "pipeline.execution.aborted")
+        awaitSelectorAdmissions(1)
+    }
+
+    private fun holdWorkingRead(
+        entered: CountDownLatch,
+        leave: CountDownLatch,
+    ) {
+        val stub =
+            Mockito
+                .doAnswer { invocation ->
+                    entered.countDown()
+                    awaitRelease(leave)
+                    invocation.callRealMethod()
+                }.`when`(dashboards)
+        val lens = Class.forName("co.datapipelines.pipeline.ReadLens")
+        val everything = Class.forName("co.datapipelines.pipeline.ReadLens\$Everything").getField("INSTANCE").get(null)
+        val find = dashboards.javaClass.getMethod("findWorking", UUID::class.java, lens, UUID::class.java)
+        find.invoke(stub, UUID.fromString(WORKSPACE_ID), everything, UUID.fromString(LOOKUP_BOARD))
+    }
+
+    private fun awaitRelease(leave: CountDownLatch) {
+        while (leave.count > 0) {
+            try {
+                leave.await()
+            } catch (_: InterruptedException) {
+                // This fixture releases only when the test opens the latch.
+            }
+        }
+    }
+
+    private fun residualWorkers(): Int {
+        val type = Class.forName("io.micrometer.core.instrument.MeterRegistry")
+        val search =
+            type
+                .getMethod("get", String::class.java)
+                .invoke(application.getBean(type), "datapipelines.dashboard.test.workers.residual")
+        val gauge = search.javaClass.getMethod("gauge").invoke(search)
+        return (Class.forName("io.micrometer.core.instrument.Gauge").getMethod("value").invoke(gauge) as Number).toInt()
+    }
+
+    private fun awaitResidual(expected: Int) {
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+        while (System.nanoTime() < deadline) {
+            if (residualWorkers() == expected) return
+            Thread.sleep(20)
+        }
+        residualWorkers() shouldBe expected
+    }
+
+    @Test
+    @Order(30)
+    fun `a working dashboard edit during its lookup trial is visible only to the next test`() {
+        val draft = rows("SELECT id::text AS id FROM dashboards WHERE name = '$BOUND_FOLDER/mcp_lookup' AND workspace_id = '$WORKSPACE_ID'")
+        val dashboard = draft.single().getValue("id")
+        val old = mcpTool("dashboards_get", mapOf("id" to dashboard))
+        val worker = Executors.newSingleThreadExecutor()
+        try {
+            DriverManager.getConnection(source.jdbcUrl, source.username, source.password).use { blocker ->
+                blocker.autoCommit = false
+                blocker.createStatement().use { it.execute("LOCK TABLE people IN ACCESS EXCLUSIVE MODE") }
+                val call =
+                    worker.submit<JsonNode> {
+                        mcpTool("dashboards_test_run", mapOf("id" to dashboard, "end_user_id" to "alice"))
+                    }
+                awaitBlockedSearch()
+                sql(
+                    "UPDATE dashboard_versions SET body_json = " +
+                        "jsonb_set(body_json, '{sources,0,pipeline,name}', to_jsonb('$ECHO'::text)), " +
+                        "body_hash = repeat('a', 64) WHERE dashboard_id = '$dashboard' AND status = 'DRAFT'",
+                )
+                blocker.rollback()
+                val captured = call.get(STREAM_SECONDS, TimeUnit.SECONDS)
+                captured.path("body_hash").asText() shouldBe old.path("body_hash").asText()
+                captured.path("version").asInt() shouldBe old.path("version").asInt()
+                captured
+                    .path("cards")
+                    .single()
+                    .path("row_count")
+                    .asInt() shouldBe 2
+            }
+            val fresh = mcpTool("dashboards_test_run", mapOf("id" to dashboard, "end_user_id" to "alice"))
+            fresh.path("body_hash").asText() shouldBe "a".repeat(64)
+            fresh
+                .path("cards")
+                .single()
+                .path("row_count")
+                .asInt() shouldBe 1
+            val keyedDraft =
+                keyed()
+                    .contentType(ContentType.JSON)
+                    .body(refreshBody("check-version-before-config"))
+                    .post("/api/v1/dashboards/$dashboard/runtime/visualizations?version=1")
+            keyedDraft.statusCode shouldBe 403
+            keyedDraft.jsonPath().getString("error.code") shouldBe "dashboard.key.kind_refused"
+        } finally {
+            worker.shutdownNow()
+        }
+    }
+
+    @Test
+    @Order(31)
     fun `an unavailable lookup refuses search while the released dashboard still runs`() {
         sql(
             "UPDATE template_versions SET status = 'DISCARDED', discarded_at = NOW(), discarded_by = '$SETUP_ID' " +
                 "WHERE template_id = (SELECT id FROM templates WHERE workspace_id = '$WORKSPACE_ID' AND name = '$LOOKUP_TEMPLATE')",
         )
         assertSearchRefusal(search(session("author")(), LOOKUP_BOARD, """{"search":"Person"}"""), 409, "dependency_unavailable")
+        assertMcpSearchRefusal(LOOKUP_BOARD, "Person", "dependency_unavailable")
         refresh(LOOKUP_BOARD, session("author")(), listOf("bob")).regionCells() shouldBe listOf("south")
     }
 
-    private fun awaitBlockedSearch() {
+    @Test
+    @Order(32)
+    fun `the served authoring procedure runs a draft picker and card with independent ownership observations`() {
+        val procedure = DashboardAuthoringProcedure { tool, args -> mcpTool(tool, args) }
+        seedParentProgress()
+        val id = procedure.author()
+        val witness =
+            DashboardJdbcWitness { sql ->
+                when {
+                    sql.contains("FROM children") -> "value"
+                    sql.contains("FROM progress") -> "lesson"
+                    else -> null
+                }
+            }
+        witnessDatasource(witness)
+        try {
+            procedure.testAsParents(id)
+            assertParentOwnership(witness.observations())
+            assertPickerEdit(id, procedure, witness)
+            assertLookupImportEdit(id, procedure, witness)
+            val nested = procedure.nested()
+            assertSourceEdit(nested, procedure, witness, listOf("addition"), procedure::editChild)
+            assertSourceEdit(nested, procedure, witness, listOf("fractions"), procedure::editChildImport)
+            assertSourceEdit(nested, procedure, witness, listOf("addition", "fractions"), procedure::editChildSql)
+            assertScriptEdit(procedure.scriptPipeline(), procedure, "node_shape.jsonata")
+            assertScriptEdit(procedure.scriptedVisualization(), procedure, "visualization_shape.jsonata")
+        } finally {
+            Mockito.reset(datasourceRegistry)
+        }
+        val missing =
+            mcpPost(
+                "tools/call",
+                UUID.randomUUID().toString(),
+                mapOf("name" to "dashboards_test_run", "arguments" to mapOf("id" to id)),
+            )
+        val result = mapper.readTree(missing.asString()).path("result")
+        result.path("isError").asBoolean() shouldBe true
+        mapper
+            .readTree(
+                result
+                    .path("content")
+                    .single()
+                    .path("text")
+                    .asText(),
+            ).path("error")
+            .path("code")
+            .asText() shouldBe
+            "dashboard.end_user.missing"
+        mcpTool("dashboards_get", mapOf("id" to id)).path("status").asText() shouldBe "DRAFT"
+    }
+
+    private fun assertParentOwnership(actual: List<DashboardJdbcWitness.Observation>) {
+        val unknown = "p-unassigned-example"
+        assertOwnership(
+            actual.filter { it.column == "value" },
+            mapOf("p-alba" to setOf("c-ada", "c-ami"), "p-basil" to setOf("c-ben"), unknown to emptySet()),
+        )
+        val cards = actual.filter { it.column == "lesson" }
+        cards.size shouldBe 3
+        cards.associate { it.binds[2] to (it.binds[1] to it.markers.toSet()) } shouldBe
+            mapOf(
+                "p-alba" to ("c-ada" to setOf("addition", "fractions")),
+                "p-basil" to ("c-ben" to setOf("geometry")),
+                unknown to (null to emptySet()),
+            )
+    }
+
+    private fun seedParentProgress() {
+        sourceSql("CREATE TABLE parents (id TEXT PRIMARY KEY, display_name TEXT NOT NULL)")
+        sourceSql("CREATE TABLE children (id TEXT PRIMARY KEY, display_name TEXT NOT NULL)")
+        sourceSql("CREATE TABLE parent_children (parent_id TEXT REFERENCES parents, child_id TEXT REFERENCES children)")
+        sourceSql("CREATE TABLE progress (child_id TEXT REFERENCES children, lesson TEXT NOT NULL, score INTEGER NOT NULL)")
+        sourceSql("INSERT INTO parents VALUES ('p-alba', 'Alba Parent'), ('p-basil', 'Basil Parent')")
+        sourceSql("INSERT INTO children VALUES ('c-ada', 'Ada'), ('c-ami', 'Ami'), ('c-ben', 'Ben')")
+        sourceSql("INSERT INTO parent_children VALUES ('p-alba', 'c-ada'), ('p-alba', 'c-ami'), ('p-basil', 'c-ben')")
+        sourceSql(
+            "INSERT INTO progress VALUES ('c-ada', 'addition', 80), ('c-ada', 'fractions', 85), " +
+                "('c-ami', 'divisions', 90), ('c-ben', 'geometry', 95)",
+        )
+    }
+
+    private fun assertPickerEdit(
+        id: String,
+        procedure: DashboardAuthoringProcedure,
+        witness: DashboardJdbcWitness,
+    ) {
+        val before = witness.observations().size
+        val worker = Executors.newSingleThreadExecutor()
+        try {
+            DriverManager.getConnection(source.jdbcUrl, source.username, source.password).use { blocker ->
+                blocker.autoCommit = false
+                blocker.createStatement().use { it.execute("LOCK TABLE parents IN ACCESS EXCLUSIVE MODE") }
+                val call = worker.submit<JsonNode> { procedure.testAlba(id) }
+                awaitBlockedSource("parents")
+                procedure.editPicker()
+                blocker.rollback()
+                val captured = call.get(STREAM_SECONDS, TimeUnit.SECONDS)
+                captured
+                    .path("parameters")
+                    .single()
+                    .path("error")
+                    .path("code")
+                    .asText() shouldBe
+                    "dashboard.runtime.configuration_stale"
+                witness.observations().size shouldBe before
+            }
+            val fresh = procedure.testAlba(id)
+            fresh
+                .path("parameters")
+                .single()
+                .path("option_count")
+                .asInt() shouldBe 1
+            witness
+                .observations()
+                .drop(before)
+                .single { it.column == "value" }
+                .markers shouldBe listOf("c-ada")
+        } finally {
+            worker.shutdownNow()
+        }
+    }
+
+    private fun assertLookupImportEdit(
+        id: String,
+        procedure: DashboardAuthoringProcedure,
+        witness: DashboardJdbcWitness,
+    ) {
+        val before = witness.observations().size
+        val worker = Executors.newFixedThreadPool(2)
+        val find = mapOf("id" to id, "search" to "Alba")
+        try {
+            DriverManager.getConnection(source.jdbcUrl, source.username, source.password).use { blocker ->
+                blocker.autoCommit = false
+                blocker.createStatement().use { it.execute("LOCK TABLE parents IN ACCESS EXCLUSIVE MODE") }
+                val occupied = worker.submit<JsonNode> { mcpTool("dashboards_end_users_search", find) }
+                awaitBlockedSource("parents")
+                val callId = UUID.randomUUID().toString()
+                val correlation = UUID.randomUUID().toString()
+                val queued =
+                    worker.submit<Response> {
+                        val args = mapOf("id" to id, "end_user_id" to "p-alba")
+                        mcpPost("tools/call", callId, mapOf("name" to "dashboards_test_run", "arguments" to args), correlation)
+                    }
+                awaitSelectorAdmissions(2)
+                procedure.editLookupImport()
+                blocker.rollback()
+                occupied
+                    .get(STREAM_SECONDS, TimeUnit.SECONDS)
+                    .path("end_users")
+                    .single()
+                    .path("value")
+                    .asText() shouldBe "p-alba"
+                val result = mapper.readTree(queued.get(STREAM_SECONDS, TimeUnit.SECONDS).asString()).path("result")
+                result.path("isError").asBoolean() shouldBe true
+                val body =
+                    mapper.readTree(
+                        result
+                            .path("content")
+                            .single()
+                            .path("text")
+                            .asText(),
+                    )
+                body.path("error").path("code").asText() shouldBe "dashboard.runtime.configuration_stale"
+                witness.observations().size shouldBe before
+            }
+            mcpTool("dashboards_end_users_search", find).path("end_users").size() shouldBe 0
+        } finally {
+            worker.shutdownNow()
+        }
+    }
+
+    private fun assertSourceEdit(
+        id: String,
+        procedure: DashboardAuthoringProcedure,
+        witness: DashboardJdbcWitness,
+        freshMarkers: List<String>,
+        edit: () -> Unit,
+    ) {
+        val before = witness.observations().size
+        val worker = Executors.newSingleThreadExecutor()
+        try {
+            DriverManager.getConnection(source.jdbcUrl, source.username, source.password).use { blocker ->
+                blocker.autoCommit = false
+                blocker.createStatement().use { it.execute("LOCK TABLE parents IN ACCESS EXCLUSIVE MODE") }
+                val call = worker.submit<JsonNode> { procedure.testAlba(id) }
+                awaitBlockedSource("parents")
+                edit()
+                blocker.rollback()
+                val captured = call.get(STREAM_SECONDS, TimeUnit.SECONDS)
+                val changedEffects =
+                    witness
+                        .observations()
+                        .drop(before)
+                        .filter { it.column == "lesson" }
+                        .map { it.markers }
+                changedEffects shouldBe emptyList<List<String>>()
+                captured
+                    .path("cards")
+                    .single()
+                    .path("error")
+                    .path("code")
+                    .asText() shouldBe "dashboard.runtime.configuration_stale"
+            }
+            val fresh = procedure.testAlba(id)
+            fresh
+                .path("cards")
+                .single()
+                .path("row_count")
+                .asInt() shouldBe freshMarkers.size
+            witness
+                .observations()
+                .drop(before)
+                .single { it.column == "lesson" }
+                .markers shouldBe freshMarkers
+        } finally {
+            worker.shutdownNow()
+        }
+    }
+
+    private fun assertScriptEdit(
+        id: String,
+        procedure: DashboardAuthoringProcedure,
+        script: String,
+    ) {
+        val initial = procedure.testAlba(id)
+        initial
+            .path("cards")
+            .single()
+            .path("row_count")
+            .asInt() shouldBe 2
+        val worker = Executors.newSingleThreadExecutor()
+        try {
+            DriverManager.getConnection(source.jdbcUrl, source.username, source.password).use { blocker ->
+                blocker.autoCommit = false
+                blocker.createStatement().use { it.execute("LOCK TABLE parents IN ACCESS EXCLUSIVE MODE") }
+                val call = worker.submit<JsonNode> { procedure.testAlba(id) }
+                awaitBlockedSource("parents")
+                procedure.editScript(script)
+                val before = scriptRuns(script)
+                blocker.rollback()
+                val captured = call.get(STREAM_SECONDS, TimeUnit.SECONDS)
+                captured
+                    .path("cards")
+                    .single()
+                    .path("error")
+                    .path("code")
+                    .asText() shouldBe "dashboard.runtime.configuration_stale"
+                scriptRuns(script) shouldBe before
+                val fresh = procedure.testAlba(id)
+                fresh
+                    .path("cards")
+                    .single()
+                    .path("row_count")
+                    .asInt() shouldBe 1
+                scriptRuns(script) shouldBe before + 1
+            }
+        } finally {
+            worker.shutdownNow()
+        }
+    }
+
+    private fun scriptRuns(template: String): Int =
+        Mockito.mockingDetails(scriptPool).invocations.count { call ->
+            call.method.name == "run" && (call.arguments.getOrNull(1) as? String)?.endsWith("/$template@1") == true
+        }
+
+    private fun awaitBlockedSearch() = awaitBlockedSource("people")
+
+    private fun awaitBlockedSource(table: String) {
         val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
         while (System.nanoTime() < deadline) {
             if (sourceCount(
                     "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() " +
-                        "AND wait_event_type = 'Lock' AND query LIKE '%FROM people%'",
+                        "AND wait_event_type = 'Lock' AND query LIKE '%FROM $table%'",
                 ) == 1
             ) {
                 return
             }
             Thread.sleep(20)
         }
-        error("the lookup never waited on the fixture's lock")
+        error("The query never waited on the fixture's $table lock")
     }
 
     private fun assertSearchRefusal(
@@ -958,17 +2194,18 @@ class DashboardEndUserE2eTest {
     private fun mcpTool(
         name: String,
         arguments: Map<String, Any?>,
+        key: E2eAuth.SeededKey = MCP_KEY,
     ): JsonNode {
         val response =
             request()
-                .header("DP-API-Key", MCP_KEY.plaintext)
+                .header("DP-API-Key", key.plaintext)
                 .contentType(ContentType.JSON)
                 .accept("application/json, text/event-stream")
                 .body(
                     mapper.writeValueAsString(
                         mapOf(
                             "jsonrpc" to "2.0",
-                            "id" to 1,
+                            "id" to UUID.randomUUID().toString(),
                             "method" to "tools/call",
                             "params" to mapOf("name" to name, "arguments" to arguments),
                         ),
@@ -1050,17 +2287,25 @@ class DashboardEndUserE2eTest {
 
     /** The four key kinds, each with its own service identity — the role walk's seeding shape (keys v2 A13). */
     private fun seedKeys() {
-        KEYS.forEach { (key, kind, role) ->
-            sql(
-                "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin, kind) VALUES " +
-                    "('${key.ownerId}', '${key.id.lowercase()}@keys.invalid', '${key.name}', 'key', '${key.id}', TRUE, FALSE, 'service')",
-            )
-            sql(
-                "INSERT INTO api_keys (id, user_id, created_by, name, key_hash, workspace_id, kind, role) VALUES " +
-                    "('${key.id}', '${key.ownerId}', '${SETUP_ID}', '${key.name}', '${key.hash}', " +
-                    "'$WORKSPACE_ID', '$kind', '$role')",
-            )
-        }
+        KEYS.forEach { (key, kind, role) -> seedKey(key, kind, role, WORKSPACE_ID) }
+        sql("INSERT INTO workspaces (id, name, display_name) VALUES ('$FOREIGN_WORKSPACE_ID', 'dpend-foreign', 'Foreign workspace')")
+        seedKey(MCP_FOREIGN, "mcp", "author", FOREIGN_WORKSPACE_ID)
+    }
+
+    private fun seedKey(
+        key: E2eAuth.SeededKey,
+        kind: String,
+        role: String,
+        workspaceId: String,
+    ) {
+        sql(
+            "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin, kind) VALUES " +
+                "('${key.ownerId}', '${key.id.lowercase()}@keys.invalid', '${key.name}', 'key', '${key.id}', TRUE, FALSE, 'service')",
+        )
+        sql(
+            "INSERT INTO api_keys (id, user_id, created_by, name, key_hash, workspace_id, kind, role) VALUES " +
+                "('${key.id}', '${key.ownerId}', '${SETUP_ID}', '${key.name}', '${key.hash}', '$workspaceId', '$kind', '$role')",
+        )
     }
 
     private fun registerDatasource() {
@@ -1151,15 +2396,20 @@ class DashboardEndUserE2eTest {
             "SELECT id AS value, label AS display_value FROM people " +
                 "WHERE strpos(label, :search) > 0 OR strpos(id, :search) > 0 ORDER BY ordinal",
         )
-        sql(
-            "UPDATE template_versions SET status = 'RELEASED', released_at = NOW(), released_by = '$SETUP_ID' " +
-                "WHERE template_id = (SELECT id FROM templates WHERE workspace_id = '$WORKSPACE_ID' AND name = '$LOOKUP_TEMPLATE')",
-        )
+        releaseTemplateBySql(LOOKUP_TEMPLATE)
         seedBoard(
             LOOKUP_BOARD,
             MINE,
             suffix = "people_board",
             extra = ""","end_user_lookup":{"template":{"id":"$LOOKUP_TEMPLATE","version":1},"datasource":"dpend-src"}""",
+            layout = """{"grid":[{"name":"v1","x":0,"y":0,"w":6,"h":4}]}""",
+        )
+    }
+
+    private fun releaseTemplateBySql(name: String) {
+        sql(
+            "UPDATE template_versions SET status = 'RELEASED', released_at = NOW(), released_by = '$SETUP_ID' " +
+                "WHERE template_id = (SELECT id FROM templates WHERE workspace_id = '$WORKSPACE_ID' AND name = '$name')",
         )
     }
 
@@ -1168,13 +2418,14 @@ class DashboardEndUserE2eTest {
         pipeline: String,
         suffix: String = "${pipeline.substringAfterLast('/')}_board",
         extra: String = "",
+        layout: String = "{}",
     ) {
         val name = "$BOUND_FOLDER/$suffix"
         val admin = SETUP_ID
         val body =
             """{"display_name":"$name","sources":[{"name":"s1","pipeline":{"name":"$pipeline","version":1},"parameters":{}}],""" +
                 """"visualizations":[{"name":"v1","type":"visualization","visualization":{"name":"$VIZ","version":1},""" +
-                """"inputs":{"main":{"source":"s1"}}}],"layout":{}$extra}"""
+                """"inputs":{"main":{"source":"s1"}}}],"layout":$layout$extra}"""
         sql(
             "INSERT INTO dashboards (id, workspace_id, name, display_name, description, current_version, created_by) " +
                 "VALUES ('$id', '$WORKSPACE_ID', '$name', '$name', '', 1, '$admin')",
@@ -1201,6 +2452,12 @@ class DashboardEndUserE2eTest {
     }
 
     private fun count(query: String): Int = rows(query.replace("COUNT(*)", "COUNT(*) AS n")).single().getValue("n").toInt()
+
+    private fun sourceSql(statement: String) {
+        DriverManager.getConnection(source.jdbcUrl, source.username, source.password).use { connection ->
+            connection.createStatement().use { it.execute(statement) }
+        }
+    }
 
     private fun sourceCount(query: String): Int =
         DriverManager.getConnection(source.jdbcUrl, source.username, source.password).use { connection ->
@@ -1252,6 +2509,7 @@ class DashboardEndUserE2eTest {
 
         private const val WORKSPACE = "dpend"
         private const val WORKSPACE_ID = "e0d00000-0000-0000-0000-000000000001"
+        private const val FOREIGN_WORKSPACE_ID = "e0d00000-0000-0000-0000-000000000002"
         private const val VIZ = "dpend/charts/grants"
         private const val BOUND_FOLDER = "dpend/boards"
         private const val SUPER_ADMIN = "super_admin"
@@ -1297,6 +2555,9 @@ class DashboardEndUserE2eTest {
 
         private val DASHBOARD_KEY = E2eAuth.generateKey("dpend-dashboard", ownerId = "e0d30000-0000-0000-0000-000000000001")
         private val MCP_KEY = E2eAuth.generateKey("dpend-mcp", ownerId = "e0d30000-0000-0000-0000-000000000002")
+        private val MCP_SIBLING = E2eAuth.generateKey("dpend-mcp-sibling", ownerId = "e0d30000-0000-0000-0000-000000000005")
+        private val MCP_PROMOTER = E2eAuth.generateKey("dpend-mcp-promoter", ownerId = "e0d30000-0000-0000-0000-000000000006")
+        private val MCP_FOREIGN = E2eAuth.generateKey("dpend-mcp-foreign", ownerId = "e0d30000-0000-0000-0000-000000000007")
         private val ENDPOINT_KEY = E2eAuth.generateKey("dpend-endpoint", ownerId = "e0d30000-0000-0000-0000-000000000003")
         private val SERVER_KEY = E2eAuth.generateKey("dpend-server", ownerId = "e0d30000-0000-0000-0000-000000000004")
 
@@ -1304,6 +2565,8 @@ class DashboardEndUserE2eTest {
             listOf(
                 Triple(DASHBOARD_KEY, "dashboard", "dashboard_viewer"),
                 Triple(MCP_KEY, "mcp", "author"),
+                Triple(MCP_SIBLING, "mcp", "author"),
+                Triple(MCP_PROMOTER, "mcp", "promoter"),
                 Triple(ENDPOINT_KEY, "endpoint", "api_caller"),
                 Triple(SERVER_KEY, "server", "promotion_receiver"),
             )

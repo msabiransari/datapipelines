@@ -124,8 +124,9 @@ internal object RuntimeRequests {
     ): UUID = runCatching { UUID.fromString(text) }.getOrElse { throw bad(field, MALFORMED) }
 
     /** `selections`: an object (absent or null is `{}`), at most [MAX_SELECTIONS_BYTES] as stored. */
-    private fun selections(tree: ObjectNode): Pair<Map<String, JsonNode?>, String> {
-        val node = tree.get("selections")
+    private fun selections(tree: ObjectNode): Pair<Map<String, JsonNode?>, String> = selectionObject(tree.get("selections"))
+
+    internal fun selectionObject(node: JsonNode?): Pair<Map<String, JsonNode?>, String> {
         if (node == null || node.isNull) return emptyMap<String, JsonNode?>() to "{}"
         if (!node.isObject) throw bad("selections", WRONG_TYPE)
         val json = node.toString()

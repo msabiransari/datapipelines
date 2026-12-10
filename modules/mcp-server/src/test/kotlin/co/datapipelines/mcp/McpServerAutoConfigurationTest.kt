@@ -22,7 +22,6 @@ import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldNotContain
 import io.mockk.mockk
 import io.modelcontextprotocol.server.McpStatelessSyncServer
-import io.modelcontextprotocol.server.transport.HttpServletStatelessServerTransport
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertAll
 import org.springframework.boot.autoconfigure.AutoConfigurations
@@ -68,7 +67,7 @@ class McpServerAutoConfigurationTest {
         runner.run { context ->
             @Suppress("UNCHECKED_CAST")
             val servlet =
-                context.getBean(ServletRegistrationBean::class.java) as ServletRegistrationBean<HttpServletStatelessServerTransport>
+                context.getBean(ServletRegistrationBean::class.java) as ServletRegistrationBean<DashboardMcpServlet>
 
             assertAll(
                 { servlet.urlMappings shouldContainExactly listOf(McpServerFactory.ENDPOINT) },

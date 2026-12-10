@@ -213,7 +213,7 @@ class McpToolDispatcher(
                 put("outcome", outcome)
                 put("correlation_id", ctx.correlationId.toString())
                 targetOf(request)?.let { put("target", it) }
-                identifierExtras(toolName, request)
+                if (toolName !in DashboardMcpRequestHandler.DASHBOARD_CALLS) identifierExtras(toolName, request)
                 code?.let { put("code", it) }
                 put("elapsed_ms", (System.nanoTime() - startedAt) / NANOS_PER_MILLI)
                 // D-R8 (112 merge review): a super admin's key acting in a workspace where they
@@ -248,6 +248,15 @@ class McpToolDispatcher(
      */
     private fun targetOf(request: McpSchema.CallToolRequest): String? {
         val args = request.arguments() ?: return null
+        if (request.name() in DashboardMcpRequestHandler.DASHBOARD_CALLS) {
+            return (args["id"] as? String)?.let {
+                runCatching {
+                    java.util.UUID
+                        .fromString(it)
+                        .toString()
+                }.getOrNull()
+            }
+        }
         return TARGET_KEYS.firstNotNullOfOrNull { key -> (args[key] as? String)?.takeIf { it.isNotBlank() } }
     }
 

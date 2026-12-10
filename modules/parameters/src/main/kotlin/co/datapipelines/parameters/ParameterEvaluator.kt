@@ -5,7 +5,6 @@ import co.datapipelines.datasources.IdentityBind
 import co.datapipelines.pipeline.ContextKeys
 import co.datapipelines.pipeline.OrgContext
 import co.datapipelines.pipeline.PipelineErrorCodes
-import co.datapipelines.pipeline.TemplateReadSession
 import co.datapipelines.pipeline.TemplateRef
 import co.datapipelines.typesystem.DatapipelinesException
 import co.datapipelines.typesystem.LogicalType
@@ -206,7 +205,7 @@ class ParameterEvaluator(
         val submissions = body.parameters.associate { it.name to judge(it, selections[it.name]) }
         val graph = ParameterSetGraph.of(body)
         val evaluation =
-            Evaluation(workspaceId, set.record.name, body, graph, submissions, events, record, endUser, scope.preflight?.session)
+            Evaluation(workspaceId, set.record.name, body, graph, submissions, events, record, endUser, scope)
         val states = underDeadline { evaluation.cascade() }
         val order = body.parameters.withIndex().associate { it.value.name to it.index }
         val response =
@@ -317,7 +316,7 @@ class ParameterEvaluator(
         /** #1135 D3 — this evaluation's end user, or null; read only by [run]'s per-statement binds and [failure]. */
         private val endUser: EndUserBind?,
         /** #1135 r3 F1 — the preflight's template session every statement renders from, or null (the live registry). */
-        private val session: TemplateReadSession?,
+        private val scope: EvaluationScope,
     ) {
         private val types: Map<String, LogicalType> = body.parameters.associate { it.name to it.type }
 
@@ -344,6 +343,7 @@ class ParameterEvaluator(
                             // The parents FIRST: a child never starts before every parent completed.
                             val effective = parents.mapValues { (_, state) -> state.await().value }
                             evaluate(parameter, effective).also { state ->
+                                scope.onParameter?.invoke(name, state)
                                 record.parameterEnded(parameter, state)
                                 events?.let { report(it, parameter, state) }
                             }
@@ -463,17 +463,16 @@ class ParameterEvaluator(
             val label = SelectorLabel(setName, parameter.name, datasource)
             // The statement attempt's row (#376) — null for an unrecorded evaluation, which then hands the pool the bare task.
             val query = record.queued(parameter.name, datasource, template)
-            val produced = selectors.task(SelectorRequest(workspaceId, template, datasource, context, binds, maxRows, session), resolver)
-            val task = query?.stamping(produced) ?: produced
+            val produced =
+                selectors.task(
+                    SelectorRequest(workspaceId, template, datasource, context, binds, maxRows, scope.preflight?.session),
+                    resolverForQuery(),
+                )
+            val checked = scope.checkTemplate?.let { check -> checkAtAdmission(produced) { check(template) } } ?: produced
+            val task = query?.stamping(checked) ?: checked
             val admission =
                 try {
-                    if (events == null) {
-                        pool.run(label, task)
-                    } else {
-                        pool.run(label, observed(task, parameter.name, datasource, template, events)) {
-                            events.emit(ParameterEvaluationEvent.ParameterAdmitted(parameter.name))
-                        }
-                    }
+                    submitSelector(label, task, parameter.name, datasource, template)
                 } catch (e: CancellationException) {
                     // Abandoned (the deadline, an abort): the terminal write closes this attempt with the evaluation's ending.
                     throw e
@@ -491,11 +490,46 @@ class ParameterEvaluator(
             }
         }
 
-        /**
-         * The observed task: `parameter_running` at the START of [SelectorTask.run] on the worker thread — render
-         * and run began there (the statement reaches the driver inside it). The frames before it are a few hundred
-         * bytes per parameter, so a reader that stopped reading cannot fill the socket and stall the worker here.
-         */
+        /** Captured definitions keep their content, while each query still checks its current datasource grant. */
+        private fun resolverForQuery(): DatasourceResolver = if (scope.checkTemplate == null) resolver else selectors.resolver(workspaceId)
+
+        private suspend fun submitSelector(
+            label: SelectorLabel,
+            task: SelectorTask,
+            parameter: String,
+            datasource: String,
+            template: TemplateRef,
+        ): SelectorAdmission =
+            when {
+                scope.physicalWorker != null -> {
+                    pool.runTracked(label, task, scope.physicalWorker)
+                }
+
+                events == null -> {
+                    pool.run(label, task)
+                }
+
+                else -> {
+                    pool.run(label, observed(task, parameter, datasource, template, events)) {
+                        events.emit(ParameterEvaluationEvent.ParameterAdmitted(parameter))
+                    }
+                }
+            }
+
+        private fun checkAtAdmission(
+            task: SelectorTask,
+            check: () -> Unit,
+        ): SelectorTask =
+            object : SelectorTask by task {
+                override fun run(): SelectorRun =
+                    try {
+                        check()
+                        task.run()
+                    } catch (e: DatapipelinesException) {
+                        SelectorRun.Failed(e.code, "A selector dependency is unavailable or changed.")
+                    }
+            }
+
         private fun observed(
             task: SelectorTask,
             parameter: String,

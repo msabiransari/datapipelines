@@ -5,6 +5,7 @@ import co.datapipelines.application.dashboards.SourceOutcome
 import co.datapipelines.application.dashboards.SourceStarter
 import co.datapipelines.application.endpoints.ReadOnlyPipelineRule
 import co.datapipelines.datasources.IdentityBind
+import co.datapipelines.executor.DirectResultSink
 import co.datapipelines.executor.ExecuteRequest
 import co.datapipelines.executor.ExecutionAbortedException
 import co.datapipelines.executor.ExecutionTrigger
@@ -18,6 +19,7 @@ import co.datapipelines.typesystem.DatapipelinesException
 import co.datapipelines.web.pipelines.RecordingExecutionRunner
 import co.datapipelines.web.sse.ExecutionRecordUnwritableException
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import org.slf4j.LoggerFactory
 import java.util.UUID
@@ -77,9 +79,9 @@ class RecordingSourceStarter(
                 userId = launch.userId,
                 workspaceId = launch.workspaceId,
                 parameters = launch.parameters,
-                correlationId = launch.refreshId,
+                correlationId = launch.correlationId,
                 triggeredVia = ExecutionTrigger.DASHBOARD,
-                directSink = launch.sink,
+                directSink = sink(launch),
                 slotLease = launch.slot,
                 executedByKeyKind = launch.executedByKeyKind,
                 // Admission above refuses datasource writebacks transitively. A dashboard's
@@ -88,12 +90,16 @@ class RecordingSourceStarter(
                 // #463: refresh and draft preview alike — the database refuses a write where the dialect can.
                 readOnly = true,
                 pipelineAdmission = admission,
+                templatePins = launch.templatePins,
+                requirePinnedBodyHash = launch.requirePinnedBodyHash,
+                physicalWorker = launch.physicalWorker,
                 // #1124 (record U9): a run that received the end user's id reports a failure in the bounded form, and
                 // so does every child it starts (`inheritedBoundedDiagnostics`). The database's text can quote a bound
                 // value; the id then stays only in the execution's stored input parameters (D9).
-                boundedDiagnosticsRequired = receivesEndUser(launch),
+                boundedDiagnosticsRequired = receivesEndUser(launch) || launch.templatePins != null,
                 endUserIdentity = launch.parameters[EndUserParameter.NAME]?.textValue()?.let(::IdentityBind),
             )
+        currentCoroutineContext().ensureActive()
         return try {
             SourceOutcome.Succeeded(
                 runner.run(request, launch.workspaceId, ExecutionTrigger.DASHBOARD, failClosed = true, onRecorded).executionId,
@@ -114,6 +120,17 @@ class RecordingSourceStarter(
         }
     }
 
+    private fun sink(launch: SourceLaunch): DirectResultSink =
+        if (launch.physicalWorker == null) {
+            launch.sink
+        } else {
+            DirectResultSink { columns, rows ->
+                val context = currentCoroutineContext()
+                context.ensureActive()
+                launch.sink.accept(columns, rows.onEach { context.ensureActive() })
+            }
+        }
+
     /** The planner gives the end user's id only to a source whose pinned release declares it (D6). */
     private fun receivesEndUser(launch: SourceLaunch): Boolean = EndUserParameter.NAME in launch.parameters
 
@@ -132,5 +149,6 @@ class RecordingSourceStarter(
                     message = "Dashboard source pipelines must remain read-only, including every child pipeline.",
                 )
             }
+            launch.requirePinnedPipeline?.invoke(body, id, version)
         }
 }

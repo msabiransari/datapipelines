@@ -14,6 +14,12 @@ takes the **id** the list returns, never the name.
 In `action_controls`, a control with `parameter` runs its action on that parameter's commit; without
 `parameter` it is an explicit button (for example, labelled "Apply") in the filters pane, while
 `parameter_scopes` maps parameter changes to the groups they invalidate.
+Put each action control in the grid or in one group. Set `initial: true` on an action to run it at
+startup. To also run it when a leaf picker commits, bind that picker's name to a control for the action.
+The grid has a zero-based origin, positive widths and heights, and `x + w` must fit `layout.columns`
+(default 12). The layout can put the parameter set at `top`, `left`, `right` or `bottom`, for example
+`{"parameter_set":{"position":"top"},"grid":[{"name":"scores","x":0,"y":0,"w":6,"h":4}]}`.
+`breakpoint_px`, `parameter_placements` and an occurrence's `timeout_seconds` can be omitted.
 
 ## The authoring loop
 
@@ -41,6 +47,14 @@ Build in this order — each step's refusal names the path to fix.
    `percent` or `currency(XXX)` (three capital letters, an ISO 4217 code — e.g. `currency(EUR)`); the bare
    `currency` is kept for older documents and means `currency(USD)`. It lands as a
    DRAFT.
+
+   For a v1 table, `config` takes 1–64 `columns` and optional `page_size` (1–1,000). Each column needs
+   a `label` (up to 120 characters) and `values` to bind. Optional `format` is `text`, `number`, `integer`,
+   `percent`, `date` or `datetime`. Optional `align` is `left`, `center` or `right`.
+   For a two-column table, use `"config":{"columns":[{"label":"Lesson","values":[]},{"label":"Score","values":[]}]}`
+   and `"bindings":{"columns[0].values":"lesson","columns[1].values":"score"}`. A test's `fixtures` maps each
+   input to an array of row objects keyed by the input's column names, for example
+   `{"rows":[{"lesson":"Fractions","score":91}]}` for the input named `rows`.
 4. **Create the dashboard** with `dashboards_create`: `sources`, one `visualizations` occurrence per chart
    with every input mapped to a source, and a `layout.grid` that places each occurrence exactly once. A
    DRAFT visualization may be pinned at save.
@@ -52,9 +66,10 @@ Build in this order — each step's refusal names the path to fix.
    with every failure. A SQL source is judged against the columns its release recorded from its last
    run; a release whose pipeline never ran records nothing (`not_observed`) and the input check is
    left to the runtime — execute the draft before relying on the verdict. `dashboards_get` shows each
-   pin's status and each source's read-only verdict, and
-   `last_refresh` — the latest refresh made under YOUR identity, which for a key is null today: no tool refreshes a
-   dashboard (people do, in the UI, as themselves).
+   pin's status and each source's read-only verdict. `last_refresh` reads member-owned history.
+   `dashboards_test_run` runs the working version and answers what happened, without data. Check each picker and card
+   and keep the `refresh_id` the test answers. For boards that read the end user, follow “A dashboard per person”
+   in `dashboards-end-user`.
 7. **Test every visualization you wrote** — the loop in "Proving a visualization" below. A
    visualization is released only on a GREEN test run of its exact current content: the release
    refuses `visualization.release.tests_missing` with no run (or an open one, `run_open`),
