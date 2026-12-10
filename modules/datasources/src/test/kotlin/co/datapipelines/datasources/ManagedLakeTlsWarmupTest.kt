@@ -836,10 +836,16 @@ private object TlsFixtureCleanup {
  * - Shipped Envoy (`deploy/compose.yml` `services.egress-proxy.image`) running the rendered store-allowlist JSON config
  *   plus a test-only countable HTTP access logger (`DP_EGRESS_EVENT`) with zero request fields, headers, or credentials
  * - Pre-verified local DuckDB extension bundle (`httpfs` + `aws` checked against `deploy/duckdb-extensions.sha256`)
+ *
+ * Plain constructor parameter on purpose: the guard inventory's declaration scan (#995) reads a
+ * line-initial `private val` constructor parameter as a top-level declaration, because parentheses
+ * carry no brace depth there, and that truncates this class's extent to its header — severing the
+ * reference chain the `ManagedLakeTlsWarmupTest` inventory row depends on (#1228 lane check).
  */
 private class TlsFixtureCluster(
-    private val afterRelayStartedHook: ((LiveFixtureHandles) -> Unit)? = null,
+    afterRelayStartedHook: ((LiveFixtureHandles) -> Unit)? = null,
 ) : AutoCloseable {
+    private val afterRelayStartedHook = afterRelayStartedHook
     private val json = ObjectMapper()
     private val yaml = ObjectMapper(YAMLFactory())
     private val repoRoot = findRepoRoot()
