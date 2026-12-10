@@ -486,7 +486,49 @@ class DashboardLookupTransferE2eTest {
         releasedAt(SEARCH) shouldBe "2026-01-01"
         landed(copies.also { payload(it, SEARCH, live = true).put("released_at", "2026-03-03T00:00:00Z") })
         releasedAt(SEARCH) shouldBe "2026-01-01"
+        withClue("the facts a script cites, its two copies in two visualizations") {
+            freshTarget()
+            val facts = listOf(fact(), fact(), fact())
+            val scripts = board.deepCopy()
+            cite(scripts, 0, facts[0])
+            cite(scripts, 1, facts[1])
+            landed(scripts)
+            cited(SCRIPT) shouldBe listOf(facts[0])
+            cite(scripts, 0, facts[2])
+            landed(scripts)
+            cited(SCRIPT) shouldBe listOf(facts[0])
+        }
     }
+
+    /** [envelope]'s script, as its visualization [index] carries it, citing [fact]. */
+    private fun cite(
+        envelope: ObjectNode,
+        index: Int,
+        fact: String,
+    ) {
+        val script = nested(envelope, index).single { it.path("id").asText() == SCRIPT } as ObjectNode
+        script.putArray("implements").add(fact)
+    }
+
+    /** A fact a template of [target] may cite; its id. */
+    private fun fact(): String {
+        val id = UUID.randomUUID().toString()
+        sql(
+            "INSERT INTO learned_facts (id, scope, workspace_id, datasource_name, kind, fact, refs_json, trust, " +
+                "schema_fingerprint, recorded_by, recorded_via, recorded_in) VALUES ('$id', 'WORKSPACE', '${target.id}', " +
+                "'$DATASOURCE', 'definition', 'an account is a person', " +
+                "'[{\"schema\": null, \"table\": \"accounts\", \"column\": null}]', " +
+                "'asserted', 'accounts=seed', '$ADMIN_ID', 'session', '${target.id}')",
+        )
+        return id
+    }
+
+    /** The facts [target]'s [template] cites. */
+    private fun cited(template: String): List<String> =
+        rows(
+            "SELECT i.fact_id::text AS fact FROM template_implements i JOIN templates t ON t.id = i.template_id " +
+                "WHERE t.name = '$template' AND t.workspace_id = '${target.id}'",
+        ).map { it.getValue("fact") }
 
     // ------------------------------------------------------------------ C: the trial, the guard and the rollback
 
