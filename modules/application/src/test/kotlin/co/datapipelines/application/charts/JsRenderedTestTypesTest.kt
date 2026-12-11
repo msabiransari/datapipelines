@@ -425,7 +425,12 @@ class JsRenderedTestTypesTest {
 
     private companion object {
         const val TYPES = "co/datapipelines/jsrendered/test/types"
-        const val DEFAULT_WORKERS = 6
+
+        /**
+         * Evaluations share one isolate and slow each other: alone, the sweep's slowest evaluation was 1.5 s at 1
+         * worker, 1.6 s at 3 and 3.0 s at 6 (2026-12-11), and at 6 one ran past the 10 s budget under full-gate load.
+         */
+        const val DEFAULT_WORKERS = 3
         const val MAX_WORKERS = 6
         const val IDENTITY_BATCH_FIXTURES = 6
         const val MAP_TIMEOUT_SECONDS = 300L
