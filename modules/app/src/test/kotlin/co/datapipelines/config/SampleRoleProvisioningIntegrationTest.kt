@@ -407,12 +407,14 @@ class SampleRoleProvisioningIntegrationTest {
         val memberships =
             adminMeta.queryForList(
                 """
-                SELECT r.rolname || '->' || u.rolname || ' by ' || g.rolname ||
-                       ' admin=' || m.admin_option || ' inherit=' || m.inherit_option || ' set=' || m.set_option AS entry
-                  FROM pg_catalog.pg_auth_members m
-                  JOIN pg_catalog.pg_roles r ON r.oid = m.roleid
-                  JOIN pg_catalog.pg_roles u ON u.oid = m.member
-                  JOIN pg_catalog.pg_roles g ON g.oid = m.grantor
+                SELECT entry FROM (
+                    SELECT r.rolname || '->' || u.rolname || ' by ' || g.rolname ||
+                           ' admin=' || m.admin_option || ' inherit=' || m.inherit_option || ' set=' || m.set_option AS entry
+                      FROM pg_catalog.pg_auth_members m
+                      JOIN pg_catalog.pg_roles r ON r.oid = m.roleid
+                      JOIN pg_catalog.pg_roles u ON u.oid = m.member
+                      JOIN pg_catalog.pg_roles g ON g.oid = m.grantor
+                ) AS memberships
                  ORDER BY entry COLLATE "C"
                 """.trimIndent(),
                 String::class.java,
