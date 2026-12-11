@@ -22,9 +22,8 @@ import java.util.Properties
  * executing it.
  *
  * Scope, stated: a `LAKE` instance also LOADs `httpfs`, `aws` and (Iceberg kinds) `avro` +
- * `iceberg`, whose functions are not in this catalog — they need the extension files, which a CI
- * runner does not have offline. The lane measured them once (handback, evidence
- * `lake-extension-catalog.out`); a driver or extension bump re-measures by hand.
+ * `iceberg`. [DuckDbVersionTest] separately reviews the table functions with all
+ * four verified extensions loaded and requires each new capability to be classified.
  */
 class DuckDbCarrierCatalogTest {
     @Test
@@ -63,8 +62,8 @@ class DuckDbCarrierCatalogTest {
                 "OR alias_of ILIKE '%logging%' OR description ILIKE '%SQL string%' OR description ILIKE '%query string%' " +
                 "OR description ILIKE '%execute%' ORDER BY 1, 2"
 
-        /** Distinct function names on DuckDB 1.5.6 (driver 1.5.6.0), re-measured 2026-11-13 (lane #936; five ICU collations left). */
-        const val REVIEWED_TOTAL = 938L
+        /** Distinct core function names on DuckDB 2.0.1 (driver 2.0.1.0), measured in #1229. */
+        const val REVIEWED_TOTAL = 1163L
 
         val REVIEWED =
             listOf(
@@ -76,7 +75,7 @@ class DuckDbCarrierCatalogTest {
                 "current_query | scalar",
                 "current_query_id | scalar",
                 "disable_logging | table",
-                "disable_verify_serializer | pragma",
+                "duckdb_live_query_metrics | table",
                 "duckdb_log_contexts | table",
                 "duckdb_logs | table",
                 "duckdb_logs_parsed | table_macro",
@@ -95,7 +94,6 @@ class DuckDbCarrierCatalogTest {
                 "query | table",
                 "query_table | table",
                 "truncate_duckdb_logs | table",
-                "verify_serializer | pragma",
                 "write_log | scalar",
             )
     }

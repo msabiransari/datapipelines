@@ -1,9 +1,9 @@
 # MCP Server Specification
 
-**Status:** v1.108 (frozen contract — additive-only changes after this point)
+**Status:** v1.109 (frozen contract — additive-only changes after this point)
 **Owner:** datapipelines.co core
 **Depends on:** [Type System spec](type-system.md), [Pipeline Contract spec](pipeline-contract.md), [REST API spec](rest-api.md), [Auth spec](auth.md), [Templates spec](templates.md)
-**Last updated:** 2026-12-10
+**Last updated:** 2026-12-11
 
 ---
 
@@ -1195,7 +1195,7 @@ Register one table in a LAKE datasource's catalog — the dp-lake registry ([met
 ```json
 {
   "name": "lake_tables_register",
-  "description": "Register one table in a LAKE datasource's catalog (the dp-lake registry). Mirrors POST /api/v1/datasources/{name}/tables: namespace (array of segments or the dotted 'acme.analytics' shorthand), table, format (parquet | iceberg) and location are required; partition_column is optional. The location is s3://bucket/prefix/ (parquet: a directory or glob; iceberg: the table's CURRENT metadata file, e.g. s3://bucket/table/metadata/00042-<uuid>.metadata.json — DuckDB 1.5.6 cannot scan a pyiceberg table by its root, so register the file, and re-register it when the table commits) or a file:// path — no other scheme, and no quotes, backslashes, whitespace or control characters (it is interpolated into the engine's CREATE VIEW, so the refusal is total). Segments follow the pipeline/template segment grammar without dots. Registering an already-registered (namespace, table) is the 409 datasource.lake_table_duplicate; a non-LAKE datasource is refused. Mutating.",
+  "description": "Register one table in a LAKE datasource's catalog (the dp-lake registry). Mirrors POST /api/v1/datasources/{name}/tables: namespace (array of segments or the dotted 'acme.analytics' shorthand), table, format (parquet | iceberg) and location are required; partition_column is optional. The location is s3://bucket/prefix/ (parquet: a directory or glob; iceberg: the table's CURRENT metadata file, e.g. s3://bucket/table/metadata/00042-<uuid>.metadata.json — DuckDB 2.0.1 cannot scan a pyiceberg table by its root, so register the file, and re-register it when the table commits) or a file:// path — no other scheme, and no quotes, backslashes, whitespace or control characters (it is interpolated into the engine's CREATE VIEW, so the refusal is total). Segments follow the pipeline/template segment grammar without dots. Registering an already-registered (namespace, table) is the 409 datasource.lake_table_duplicate; a non-LAKE datasource is refused. Mutating.",
   "inputSchema": {
     "type": "object",
     "required": [
@@ -3315,7 +3315,8 @@ the audit green over the exported set.
 
 | Date | Version | Author | Change |
 |---|---|---|---|
-| 2026-12-10 | v1.108 | #1245 | §6.2.23: `calculators_list` answers `context_keys.org` with the org keys of the answering deployment, where it listed every name the build recognizes. §6.2.20: `pipelines_execute_node` renders and binds with the deployment's org and platform values. No argument, reply field or permission changed. |
+| 2026-12-10 | v1.109 | #1245 | §6.2.23: `calculators_list` answers `context_keys.org` with the org keys of the answering deployment, where it listed every name the build recognizes. §6.2.20: `pipelines_execute_node` renders and binds with the deployment's org and platform values. No argument, reply field or permission changed. |
+| 2026-12-10 | v1.108 | 1229 (#1229) | `lake_tables_register`: the Iceberg note names DuckDB 2.0.1, on which a pyiceberg table root is still refused (re-probed 2026-12-09). |
 | 2026-12-09 | v1.107 | #1134 | §6.2.63 and §6.2.64 add dashboard end-user search and test runs. The catalog has 63 tools. |
 | 2026-12-09 | v1.106 | #1133 | The dashboard create and update tool schemas describe the closed `end_user_lookup` object. The served dashboard references describe the ordered lookup and member sender rules. |
 | 2026-12-06 | v1.105 | 1135 r5 (#1135, H2 pickers never read the end user) | `parameter_sets_create` and `parameter_sets_update` refuse a picker that reads the end user's id, or cannot be read, on an H2 datasource (`parameter.validation.end_user_unsupported`, pipeline-contract §13.20); `dashboards_validate` reports a pinned version holding one (`dashboard.validation.body_invalid`, `end_user_unsupported`). The served manual: `parameters`, `dashboards-end-user` and `dashboards-errors` say so. No tool, permission or field. |

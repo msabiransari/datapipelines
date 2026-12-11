@@ -222,6 +222,101 @@ class LakeNodeWritebackTest {
             listOf("SELECT * FROM \"dp_append_t\" ORDER BY #1 COLLATE \"binary\" ASC NULLS FIRST, 3 ASC NULLS FIRST, 2 ASC NULLS FIRST")
     }
 
+    @Test
+    fun `early exit mid-scan on multi-chunk streamed relation destroys open result before second scan and next lease`() {
+        withNative { context ->
+            context.staging.execute("CREATE SEQUENCE counter START 1")
+            val output = NodeOutput.Datasource("managed", "ns.orders", WriteMode.APPEND)
+            var prefix = emptyList<Long>()
+            var drainedCount = 0L
+            var lastValue = 0L
+            val session =
+                RecordingSession { input ->
+                    input.scan { rows ->
+                        rows.next() shouldBe true
+                        val first = rows.getLong(1)
+                        rows.next() shouldBe true
+                        prefix = listOf(first, rows.getLong(1))
+                    }
+                    input.scan { rows ->
+                        while (rows.next()) {
+                            drainedCount++
+                            lastValue = rows.getLong(1)
+                        }
+                    }
+                    MULTI_CHUNK_ROWS
+                }
+            LakeNodeWriteback.run(
+                ExecutableNode.from(Fixtures.node("append", output = output)),
+                output,
+                SqlBindTranslator.translate("SELECT nextval('counter') AS id FROM range($MULTI_CHUNK_ROWS)", emptyMap()),
+                context,
+                ResolvedQueryTimeout(10, QueryTimeoutSource.APPLICATION),
+                Instant.now(),
+                session,
+            ) { }
+            prefix shouldBe listOf(1L, 2L)
+            drainedCount shouldBe MULTI_CHUNK_ROWS
+            lastValue shouldBe MULTI_CHUNK_ROWS
+            context.staging.withQuery("SELECT nextval('counter')") { rows ->
+                rows.next() shouldBe true
+                rows.getLong(1)
+            } shouldBe MULTI_CHUNK_ROWS + 1L
+        }
+    }
+
+    @Test
+    fun `exception mid-scan and failure after getMetaData leave staging clean for subsequent leases`() {
+        withNative { context ->
+            context.staging.execute("CREATE SEQUENCE counter START 1")
+            val output = NodeOutput.Datasource("managed", "ns.orders", WriteMode.APPEND)
+            val failingScan =
+                RecordingSession { input ->
+                    input.scan { rows ->
+                        rows.next() shouldBe true
+                        rows.getLong(1) shouldBe 1L
+                        error("abort mid-scan")
+                    }
+                    0L
+                }
+            shouldThrow<IllegalStateException> {
+                LakeNodeWriteback.run(
+                    ExecutableNode.from(Fixtures.node("append", output = output)),
+                    output,
+                    SqlBindTranslator.translate("SELECT nextval('counter') AS id FROM range($MULTI_CHUNK_ROWS)", emptyMap()),
+                    context,
+                    ResolvedQueryTimeout(10, QueryTimeoutSource.APPLICATION),
+                    Instant.now(),
+                    failingScan,
+                ) { }
+            }.message shouldBe "abort mid-scan"
+            context.staging.withQuery("SELECT nextval('counter')") { rows ->
+                rows.next() shouldBe true
+                rows.getLong(1)
+            } shouldBe MULTI_CHUNK_ROWS + 1L
+            shouldThrow<SQLException> {
+                LakeNodeWriteback.run(
+                    ExecutableNode.from(Fixtures.node("append", output = output)),
+                    output,
+                    SqlBindTranslator.translate("SELECT CASE WHEN i = 2 THEN 1 // 0 ELSE i END AS id FROM range(4) t(i)", emptyMap()),
+                    context,
+                    ResolvedQueryTimeout(10, QueryTimeoutSource.APPLICATION),
+                    Instant.now(),
+                    RecordingSession { 0L },
+                ) { }
+            }
+            context.staging.withConnection { conn ->
+                conn.autoCommit shouldBe true
+                conn.createStatement().use { st ->
+                    st.executeQuery("SELECT 42").use { rs ->
+                        rs.next() shouldBe true
+                        rs.getInt(1) shouldBe 42
+                    }
+                }
+            }
+        }
+    }
+
     private fun stableInput(
         statement: Statement,
         classify: (SQLException) -> Exception = { it },
@@ -306,6 +401,7 @@ class LakeNodeWritebackTest {
 
     private companion object {
         const val SIX = 6
+        const val MULTI_CHUNK_ROWS = 10_000L
 
         /** Iceberg's string order (code points): upper case before lower case, `é` (U+00E9) after `e`; nulls first. */
         val COLLATED_ORDER = listOf(null, "A", "B", "E", "a", "b", "e", "é")

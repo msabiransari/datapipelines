@@ -6,6 +6,7 @@ import java.sql.Connection
 import java.sql.DriverManager
 import java.sql.SQLException
 import java.text.Normalizer
+import java.util.Properties
 import java.util.concurrent.Callable
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -17,18 +18,31 @@ import java.util.concurrent.TimeUnit
  * not in front. The gate is then asked about the texts the engine ran.
  */
 
-/** A staging database opened by the real factory, with its locked root captured through the open seam. */
+/** A locked staging root, or an isolated unlocked root for controls that the lock itself refuses. */
 internal class EngineUnderTest(
     scratch: Path,
+    locked: Boolean = true,
 ) : AutoCloseable {
     private var captured: Connection? = null
-    private val factory =
-        DuckDbStagingFactory(duckProps(scratch), ScratchBudget(duckProps(scratch).scratchCapacityBytes)) { url, props ->
-            DriverManager.getConnection(url, props).also { captured = it }
+    private val staging =
+        if (locked) {
+            DuckDbStagingFactory(duckProps(scratch), ScratchBudget(duckProps(scratch).scratchCapacityBytes)) { url, props ->
+                DriverManager.getConnection(url, props).also { captured = it }
+            }.open()
+        } else {
+            null
         }
-    val staging: DuckDbStaging = factory.open()
     private val root: DuckDBConnection =
-        requireNotNull(captured) { "the factory opened no root connection" }.unwrap(DuckDBConnection::class.java)
+        (captured ?: openUnlocked()).unwrap(DuckDBConnection::class.java)
+
+    private fun openUnlocked(): Connection =
+        DriverManager.getConnection(
+            "jdbc:duckdb:",
+            Properties().apply {
+                setProperty("autoload_known_extensions", "false")
+                setProperty("autoinstall_known_extensions", "false")
+            },
+        )
 
     init {
         // query_table needs a table to read: one row, so a resolved call succeeds.
@@ -64,7 +78,19 @@ internal class EngineUnderTest(
     /** True when the engine runs [sql] on a fresh duplicate — a positive control's question. */
     fun runs(sql: String): Boolean = root.duplicate().use { runs(it, sql) }
 
-    override fun close() = staging.close()
+    fun refusalMessage(sql: String): String? =
+        root.duplicate().use { connection ->
+            try {
+                connection.createStatement().use { it.execute(sql) }
+                null
+            } catch (e: SQLException) {
+                e.message
+            }
+        }
+
+    override fun close() {
+        if (staging == null) root.close() else staging.close()
+    }
 
     private fun runs(
         connection: Connection,
@@ -102,7 +128,7 @@ internal data class CarrierForm(
 internal fun codePointsUpTo(last: Int): List<Int> = (1..last).filterNot { it in Character.MIN_SURROGATE.code..Character.MAX_SURROGATE.code }
 
 /**
- * The six names the gate exists for, each with an argument list that SUCCEEDS when the name
+ * The reviewed call controls, each with an argument list that SUCCEEDS when the name
  * resolves — so a spelling the engine resolved shows up as "ran", never as a refusal for a reason
  * unrelated to the name. Logging is enabled in memory only (lane rule: never a file storage).
  */
@@ -114,15 +140,22 @@ internal val GUARDED_CALLS: Map<String, String> =
         "disable_logging" to "()",
         "enable_logging" to "(level = 'info', storage = 'memory')",
         "json_execute_serialized_sql" to "(json_serialize_sql('SELECT 1'))",
+        "duckdb_live_query_metrics" to "()",
     )
+
+internal data class SpellingVariant(
+    val function: String,
+    val label: String,
+    val sql: String,
+)
 
 /**
  * Class B: every non-ASCII code point whose NFKC form, NFKD base, upper case or lower case is a
  * single ASCII letter, substituted at each position of each guarded name holding that letter
  * (case-insensitively).
  */
-internal fun letterVariants(): List<Pair<String, String>> {
-    val variants = mutableListOf<Pair<String, String>>()
+internal fun letterVariants(): List<SpellingVariant> {
+    val variants = mutableListOf<SpellingVariant>()
     codePointsUpTo(Character.MAX_CODE_POINT).filter { it >= ASCII_END }.forEach { cp ->
         val letters = asciiLettersOf(cp)
         if (letters.isEmpty()) return@forEach
@@ -131,7 +164,7 @@ internal fun letterVariants(): List<Pair<String, String>> {
             name.forEachIndexed { i, ch ->
                 if (ch in letters) {
                     val label = "%s[%d]=U+%04X".format(name, i, cp)
-                    variants += label to "SELECT * FROM ${name.substring(0, i)}$glyph${name.substring(i + 1)}$args"
+                    variants += SpellingVariant(name, label, "SELECT * FROM ${name.substring(0, i)}$glyph${name.substring(i + 1)}$args")
                 }
             }
         }
@@ -144,13 +177,14 @@ internal fun letterVariants(): List<Pair<String, String>> {
  * U+2FFFF (a superset of the 18 non-ASCII separators the engine accepts), inserted at every inner
  * position of each guarded name.
  */
-internal fun separatorsInsideNames(): List<Pair<String, String>> {
+internal fun separatorsInsideNames(): List<SpellingVariant> {
     val separators = codePointsUpTo(SWEEP_LAST_CODE_POINT).filter { it >= ASCII_END && isSeparatorClass(it) }
     return separators.flatMap { cp ->
         val glyph = String(Character.toChars(cp))
         GUARDED_CALLS.flatMap { (name, args) ->
             (1 until name.length).map { i ->
-                "%s+%d U+%04X".format(name, i, cp) to "SELECT * FROM ${name.substring(0, i)}$glyph${name.substring(i)}$args"
+                val label = "%s+%d U+%04X".format(name, i, cp)
+                SpellingVariant(name, label, "SELECT * FROM ${name.substring(0, i)}$glyph${name.substring(i)}$args")
             }
         }
     }

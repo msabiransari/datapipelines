@@ -1,6 +1,7 @@
 package co.datapipelines.datasources
 
 import co.datapipelines.typesystem.Dialect
+import java.util.Locale
 
 /**
  * Turns one EXPLAIN result set into an [ExplainPlanSummary] — per-dialect best effort over a
@@ -18,7 +19,9 @@ import co.datapipelines.typesystem.Dialect
  *
  * Every marker string here is pinned against the pinned drivers (h2 2.3.232, sqlite-jdbc
  * 3.49.1.0, duckdb_jdbc 1.5.5.1 live-probed 2026-09-09; Postgres's `rows=N` plan vocabulary is
- * stable across the supported versions).
+ * stable across the supported versions). The two DuckDB box layouts (the node name on its own
+ * line, and the 2.0 title in the box's top border) were re-probed on duckdb_jdbc 2.0.1.0 on
+ * 2026-12-11, pinned live by `ExplainPlanParserDuckDbLiveTest`.
  */
 internal object ExplainPlanParser {
     /**
@@ -131,13 +134,17 @@ internal object ExplainPlanParser {
     /**
      * DuckDB (and LAKE): the box-drawing plan text, normalized by stripping the drawing
      * characters. The pruning marker is `Scanning Files: x/y` — files selected by static
-     * partition/file filters over total files in the scan; the row estimate is the first
-     * `~N rows` node annotation (the root's). With no file filter the marker is ABSENT (and a
-     * filter selecting every file is optimized away entirely) — both partitions fields stay
-     * null, which is the honest "no pruning information", not "all files".
+     * partition/file filters over total files in the scan. The node name lives in two places
+     * across the two driver layouts — on its own line inside the box (1.5), or as a title in
+     * the box's top border (2.0) — which [duckdbScanNode] reads. The row estimate is the first
+     * `~N row` or `~N rows` annotation, the root's when the root carries one. With no file
+     * filter the marker is ABSENT (and a filter selecting every file is optimized away
+     * entirely) — both partitions fields stay null, which is the honest "no pruning
+     * information", not "all files".
      */
     private fun duckdb(raw: String): ExplainPlanSummary {
-        val lines = raw.lines().map { it.replace(BOX_CHARS, "").trim() }
+        val rawLines = raw.lines()
+        val lines = rawLines.map { it.replace(BOX_CHARS, "").trim() }
         val files = lines.firstNotNullOfOrNull { DUCKDB_FILES.find(it) }
         val scanned = files?.groupValues?.get(1)?.toIntOrNull()
         val total = files?.groupValues?.get(2)?.toIntOrNull()
@@ -145,7 +152,7 @@ internal object ExplainPlanParser {
             if (scanned != null && total != null) {
                 "partition_prune $scanned/$total"
             } else {
-                lines.firstOrNull { it in DUCKDB_SCAN_NODES }
+                duckdbScanNode(rawLines)
             }
         val estimate =
             lines
@@ -155,6 +162,32 @@ internal object ExplainPlanParser {
                 ?.replace(",", "")
         return ExplainPlanSummary(scan, estimate, raw = "", scanned, total)
     }
+
+    /**
+     * The plan's first scan node in reading order, in the spelling [DUCKDB_SCAN_NODES] holds.
+     * The two driver layouts name a node differently: 1.5 prints the name on its own line
+     * inside the box, already in the set's spelling; 2.0 prints a title in the box's top
+     * border, possibly mid-line when two boxes share a row, and a root box's first line also
+     * carries the result column prefix — so each line is read raw: its stripped form first,
+     * then every title in it. A 2.0 title is turned into the set's spelling: upper case,
+     * spaces to underscores.
+     */
+    private fun duckdbScanNode(rawLines: List<String>): String? =
+        rawLines.firstNotNullOfOrNull { line ->
+            val alone = line.replace(BOX_CHARS, "").trim()
+            if (alone in DUCKDB_SCAN_NODES) {
+                alone
+            } else {
+                DUCKDB_TITLE
+                    .findAll(line)
+                    .map {
+                        it.groupValues[1]
+                            .trim()
+                            .uppercase(Locale.ROOT)
+                            .replace(' ', '_')
+                    }.firstOrNull { it in DUCKDB_SCAN_NODES }
+            }
+        }
 
     /**
      * SQLite: `EXPLAIN QUERY PLAN` rows carry a `detail` column — `SCAN trips` is the full
@@ -184,7 +217,8 @@ internal object ExplainPlanParser {
     private val H2_ACCESS_COMMENT = Regex("""/\*\s*([^*]+?)\s*\*/""")
     private val BOX_CHARS = Regex("""[│┌┐└┘┬┴─]""")
     private val DUCKDB_FILES = Regex("""Scanning Files: (\d+)/(\d+)""")
-    private val DUCKDB_ROWS = Regex("""~([\d,]+) rows""")
+    private val DUCKDB_ROWS = Regex("""~([\d,]+) rows?\b""")
+    private val DUCKDB_TITLE = Regex("""╭─ ([^─┴╮]+?) ?[─┴╮]""")
     private val SQLITE_INDEX = Regex("""^SEARCH \S+ USING (?:COVERING )?INDEX (\S+)""")
     private val DUCKDB_SCAN_NODES = setOf("READ_PARQUET", "TABLE_SCAN", "SEQ_SCAN", "INDEX_SCAN")
 }

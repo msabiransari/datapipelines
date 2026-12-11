@@ -63,19 +63,22 @@ internal object DuckDbStagingSql {
         }
     }
 
-    /**
-     * Base tables in the staging database — every one, whoever created it (§10); views and temp tables excluded. A
-     * one-row read: no row fails ([StreamedReadGuard.oneRow], #994), never reads as 0.
-     */
+    /** Base tables in the staging database — every one, whoever created it (§10); views and temp tables excluded. */
     fun countTables(connection: Connection): Int =
         connection.createStatement().use { st ->
-            st.executeQuery(COUNT_TABLES).use { rows -> StreamedReadGuard.oneRow(rows, "count_tables") { it.getInt(1) } }
+            st.executeQuery(COUNT_TABLES).use { rows ->
+                check(rows.next()) { "the staging table count returned no row" }
+                rows.getInt(1)
+            }
         }
 
-    /** The engine's buffer-manager reading: the sum of `duckdb_memory()` (staging.md §8.5); no row fails (#994), never 0. */
+    /** The engine's buffer-manager reading: the sum of `duckdb_memory()` (staging.md §8.5). */
     fun memoryUsedBytes(connection: Connection): Long =
         connection.createStatement().use { st ->
-            st.executeQuery(MEMORY_USED).use { rows -> StreamedReadGuard.oneRow(rows, "memory_used") { it.getLong(1) } }
+            st.executeQuery(MEMORY_USED).use { rows ->
+                check(rows.next()) { "the engine's memory reading returned no row" }
+                rows.getLong(1)
+            }
         }
 
     /** Drops a partially staged table; best effort — false (and logged) when the drop refused. */
@@ -124,7 +127,7 @@ internal object DuckDbStagingSql {
 /**
  * Turns the engine's own failures into the catalogued staging codes (staging.md §8.5, §7.2). The
  * pinned driver reports every engine error with SQLState `null`, so the classification reads the
- * error class at the START of the engine's message — text measured on 1.5.6.0, 2026-11-13 (lane #795 probes
+ * error class at the START of the engine's message — text measured on 2.0.1.0, 2026-12-10 (lane #795 probes
  * 13, 15, 16) and pinned by `DuckDbEngineFailuresTest`:
  *
  *  - an `Out of Memory Error` whose text says the limit "was set by the 'max_temp_directory_size'
@@ -184,10 +187,10 @@ internal class DuckDbEngineFailures(
                     """Out of Memory Error: """,
             )
 
-        /** The appender's commit failing for want of a buffer block (probe 15). */
+        /** The appender's flush or commit failing for want of a buffer block: 2.0.1.0's bare text, or the earlier prefixed one. */
         val APPENDER_OUT_OF_MEMORY =
             Regex(
-                """^Appender error, [^\n]*message: Failed to append: Failed to commit: """ +
+                """^(?:Appender error, [^\n]*message: )?Failed to append: (?:Failed to commit: )?""" +
                     """(?:failed to pin block|could not allocate block|failed to allocate data)""",
             )
         const val SPILL_LIMIT_SENTENCE = "This limit was set by the 'max_temp_directory_size' setting"
