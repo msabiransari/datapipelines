@@ -23,6 +23,13 @@ import org.junit.jupiter.api.Order
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestMethodOrder
 import org.springframework.context.ApplicationContext
+import software.amazon.awssdk.auth.credentials.AwsBasicCredentials
+import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider
+import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient
+import software.amazon.awssdk.regions.Region
+import software.amazon.awssdk.services.s3.S3Client
+import software.amazon.awssdk.services.s3.S3Configuration
+import java.net.URI
 import java.sql.Connection
 import java.time.Duration
 import java.time.Instant
@@ -252,6 +259,32 @@ class ManagedLakeReadsTrickleE2eTest {
         @JvmStatic
         fun startFixture() {
             fixture.start()
+            val metadataLocation =
+                S3Client
+                    .builder()
+                    .endpointOverride(URI.create("http://localhost:${fixture.minio.getMappedPort(MINIO_PORT)}"))
+                    .region(Region.US_EAST_1)
+                    .credentialsProvider(
+                        StaticCredentialsProvider.create(
+                            AwsBasicCredentials.create(ManagedLakeReadsFixture.WRITER_ACCESS, fixture.writerSecret),
+                        ),
+                    ).serviceConfiguration(S3Configuration.builder().pathStyleAccessEnabled(true).build())
+                    .httpClient(UrlConnectionHttpClient.builder().build())
+                    .build()
+                    .use { s3 -> TrickleTripsSnapshot.seed(s3, ManagedLakeReadsFixture.BUCKET) }
+            fixture.metadata { connection ->
+                ManagedLakeReadsFixture.underLease(connection) {
+                    connection
+                        .prepareStatement(
+                            "UPDATE iceberg_tables SET metadata_location = ? " +
+                                "WHERE catalog_name = ? AND table_namespace = 'sales' AND table_name = 'trips'",
+                        ).use { ps ->
+                            ps.setString(1, metadataLocation)
+                            ps.setString(2, LAKE)
+                            ps.executeUpdate() shouldBe 1
+                        }
+                }
+            }
         }
 
         @AfterAll

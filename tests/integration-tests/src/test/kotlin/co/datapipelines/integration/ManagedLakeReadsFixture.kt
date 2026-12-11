@@ -430,9 +430,14 @@ class ManagedLakeReadsFixture(
         /** #818d — the reaper's own thread, and the jobs' shared one, by the spec's names. */
         internal const val REAPER_THREAD = "dp-reaper"
 
-        /** 2 000⁴ rows: minutes of work, so nothing but the close can end it inside the bound. */
+        /**
+         * Calling-thread CPU witness across DuckDB 1.5 and 2.0: reads the managed `$H_TRIPS` view via a scalar count
+         * and scans `range(1000000000000)` on the calling Java thread, so nothing but the close can end it inside
+         * the bound.
+         */
         internal const val H_TRIPS = "$LAKE.sales.trips"
-        internal const val H_LONG_QUERY = "SELECT count(*) FROM $H_TRIPS a, $H_TRIPS b, $H_TRIPS c, $H_TRIPS d"
+        internal const val H_LONG_QUERY =
+            "SELECT count(*) FROM range(1000000000000) r(i) WHERE i + (SELECT count(*) FROM $H_TRIPS) < 0"
 
         /** The parent logger of the pool manager's and registry's lines (datasources) and the reaper's count (web). */
         internal const val PRODUCT_LOGGERS = "co.datapipelines"

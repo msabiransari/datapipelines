@@ -95,9 +95,52 @@ class LakeInstanceInitializer(
         // they are shared infrastructure, and a failure there is never one table's fault.
         (adapterInit + plan.prelude).forEach { statement -> connection.createStatement().use { it.execute(statement) } }
         plan.views.forEach { view -> applyView(connection, view) }
+        if (lockdown.isNotEmpty()) {
+            warmCaBundleBeforeLockdown(connection)
+        }
         // #818 §15a: last, and strict. A lock that failed to apply is a generation that must not
         // serve, so the failure fails the build like the adapter init does.
         lockdown.forEach { statement -> connection.createStatement().use { it.execute(statement) } }
+    }
+
+    /**
+     * Pre-warms `httpfs`'s per-engine CA bundle cache before [lockdown] disables `LocalFileSystem`
+     * ([upstream: duckdb/duckdb-httpfs#558]). When [adapterInit] configured `http_proxy`, clears it
+     * strictly for the loopback warm-up and strictly restores the exact statement in `finally`, so
+     * warm-up never traverses the egress proxy and `http_proxy` is always locked at its configured
+     * value before any lease is issued.
+     */
+    private fun warmCaBundleBeforeLockdown(connection: Connection) {
+        val proxyStatement = adapterInit.lastOrNull { it.startsWith(HTTP_PROXY_SET_PREFIX) }
+        if (proxyStatement != null) {
+            connection.createStatement().use { it.execute(CLEAR_HTTP_PROXY_SQL) }
+        }
+        try {
+            executeWarmupStatement(connection)
+        } finally {
+            if (proxyStatement != null) {
+                connection.createStatement().use { it.execute(proxyStatement) }
+            }
+        }
+    }
+
+    @Suppress("TooGenericExceptionCaught")
+    private fun executeWarmupStatement(connection: Connection) {
+        try {
+            connection.createStatement().use { it.execute(ManagedLakeGeneration.CA_BUNDLE_WARMUP_SQL) }
+        } catch (e: SQLException) {
+            log.debug(
+                "Managed-lake pre-lock CA warm-up completed with expected failure for datasource={} error={}",
+                datasourceName,
+                FailureShape.cause(e),
+            )
+        } catch (e: RuntimeException) {
+            log.debug(
+                "Managed-lake pre-lock CA warm-up completed with expected failure for datasource={} error={}",
+                datasourceName,
+                FailureShape.cause(e),
+            )
+        }
     }
 
     /**
@@ -177,5 +220,11 @@ class LakeInstanceInitializer(
     private companion object {
         /** Upper bound on recorded engine text (the ErrorCodeMapper.MAX_MESSAGE_CHARS value). */
         const val MAX_ERROR_CHARS = 2000
+
+        /** Prefix emitted by [co.datapipelines.datasources.LakeHttpBounds.proxyStatement]. */
+        const val HTTP_PROXY_SET_PREFIX = "SET http_proxy = "
+
+        /** Clears DuckDB's `http_proxy` strictly for the pre-lock loopback warm-up. */
+        const val CLEAR_HTTP_PROXY_SQL = "SET http_proxy = ''"
     }
 }

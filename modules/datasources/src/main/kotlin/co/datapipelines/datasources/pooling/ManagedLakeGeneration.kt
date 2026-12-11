@@ -60,6 +60,17 @@ data class ManagedLakeGeneration(
 
     companion object {
         /**
+         * Pre-lock HTTPS warm-up for managed-lake generations ([upstream: duckdb/duckdb-httpfs#558]).
+         *
+         * On DuckDB 2.0, `httpfs` loads the system CA certificate bundle lazily on the first HTTPS
+         * operation and caches it per engine instance. Running a failure-tolerant loopback HTTPS
+         * read before [LOCKDOWN_STATEMENTS] disables `LocalFileSystem` ensures cold tableless
+         * managed pools can read verified HTTPS object stores without weakening filesystem or
+         * configuration lockdown. Remove once `httpfs` loads the CA bundle eagerly at `LOAD httpfs`.
+         */
+        const val CA_BUNDLE_WARMUP_SQL: String = "SELECT count(*) FROM read_text('https://127.0.0.1:1/dp-warm-up')"
+
+        /**
          * The §15a filesystem lock (owner ruling 2026-11-04): run on the generation's owner connection
          * strictly, AFTER the adapter init (extensions, secret, limits), the prelude and the views.
          *
