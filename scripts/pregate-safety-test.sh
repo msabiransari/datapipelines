@@ -366,6 +366,63 @@ ok 'case 6b: a gate refuses an older pregate copy'
 pgres::_run_fixture "$F" || fail 'case 7: pregate could not run after holders exited'
 ok 'case 7: every slot and the old lock are released on exit'
 
+# (8) the lint lock is per checkout: a lint conflicts only with work in its own checkout.
+slots_free() { # a contender's children may hold its slot for a moment after it exits
+  local i
+  for i in $(seq 1 200); do
+    verification::_held "$CACHE/verification.slot.0" || verification::_held "$CACHE/verification.slot.1" || return 0
+    sleep 0.05
+  done
+  return 1
+}
+lint_in() { # checkout → rc, combined output in $T/refused
+  rc=0
+  bash "$1/scripts/pregate.sh" --lint-only HEAD 9>&- 10>&- 11>&- > "$T/refused" 2>&1 || rc=$?
+}
+(
+  verification::lock gate "$T" || fail 'case 8a: gate holder'
+  before="$(argv_count)"; lint_in "$F"
+  [ "$rc" -eq 0 ] || fail "case 8a: lint refused beside a gate elsewhere ($rc): $(grep -m2 '^verification' "$T/refused")"
+  [ "$(argv_count)" -gt "$before" ] || fail 'case 8a: lint launched no Gradle'
+)
+(
+  verification::lock lint "$T/other" || fail 'case 8b: lint holder elsewhere'
+  lint_in "$F"
+  [ "$rc" -eq 0 ] || fail "case 8b: a lint elsewhere refused this checkout's lint ($rc)"
+  contend "$F/scripts/pregate.sh"
+  [ "$rc" -eq 0 ] || fail "case 8b: a lint elsewhere refused this checkout's pregate ($rc)"
+)
+(
+  verification::lock lint "$F" || fail 'case 8c: lint holder here'
+  ! verification::_held "$CACHE/verification.slot.0" && ! verification::_held "$CACHE/verification.lock" ||
+    fail 'case 8c: a lint took a slot or the old lock'
+  lint_in "$F"
+  [ "$rc" -eq 75 ] && grep -q 'a lint is already running in this checkout' "$T/refused" || fail "case 8c: second lint here not refused ($rc)"
+  refused_pregate 'case 8c'
+  grep -q 'a lint in this checkout' "$T/refused" || fail 'case 8c: pregate refusal did not name the lint'
+  slots_free || fail 'case 8c: the slots stayed held after the contenders exited'
+  (
+    exec 9>&- 10>&- 11>&-
+    # A subshell: the gate's exec would make a 2> on this call this shell's stderr from then on.
+    rc=0; (verification::lock gate "$F") 2> "$T/refused" || rc=$?
+    [ "$rc" -eq 75 ] && grep -q 'a lint is running in this checkout' "$T/refused" ||
+      fail "case 8c: gate here not refused ($rc): $(head -c 300 "$T/refused")"
+    ! verification::_held "$CACHE/verification.slot.0" && ! verification::_held "$CACHE/verification.lock" ||
+      fail 'case 8c: refused gate kept a slot or the old lock'
+  )
+)
+(
+  verification::lock fixture "$F" || fail 'case 8d: pregate-class holder here'
+  lint_in "$F"
+  [ "$rc" -eq 75 ] && grep -q "slot=0 kind=fixture .*cwd=$F " "$T/refused" || fail "case 8d: lint beside this checkout's holder not refused ($rc)"
+)
+eval "$(sed -n '/^PREGATE_LINT_WORKERS=/,/^}/p' "$ROOT/scripts/pregate.sh")"
+wide=(--parallel --max-workers=12 -Pdp.test.forks=6); narrow=(--no-parallel --max-workers=1)
+pregate_lint_width wide; pregate_lint_width narrow
+[ "${wide[*]}" = "--parallel --max-workers=$PREGATE_LINT_WORKERS -Pdp.test.forks=6" ] || fail "case 8e: lint width not capped: ${wide[*]}"
+[ "${narrow[*]}" = '--no-parallel --max-workers=1' ] || fail "case 8e: lint width raised a serial run: ${narrow[*]}"
+ok 'case 8: lint takes its own checkout only, beside gates, pregates and lints elsewhere, capped in width'
+
 # (9)/(10) the memory floor refuses before any record or evidence; 0 admits.
 FC="$T/floor-cache"
 memtotal="$(awk '/^MemTotal:/ { print int($2 / 1024) + 1; exit }' /proc/meminfo)"

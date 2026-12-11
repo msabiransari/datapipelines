@@ -1299,8 +1299,11 @@ test JVM at a time, so its 2g ceiling is not multiplied by forks (#1058, §9.5).
 nonblocking `flock` under `${XDG_CACHE_HOME:-~/.cache}/datapipelines/` before touching logs or
 starting Gradle, and every refusal exits 75 naming each live holder's slot, kind, PID, checkout
 and start time. Two slot files, `verification.slot.0` and `verification.slot.1`, admit two
-ordinary holders (including lint, a focused lane run and `docsExport` under the lock) at once,
-in different checkouts. An exclusive holder (a gate or fixed-port relay pre-gate) takes both slots and the
+ordinary holders (a focused lane run, `docsExport` under the lock) at once, in different
+checkouts. Lint (`--lint-only`, `--lint-fix`) takes no slot: it conflicts only with work in its
+own checkout, so it takes that checkout's `verification.lint.<key>.lock` and runs beside any gate,
+pre-gate or lint in another checkout, at most 4 Gradle workers so a gate it runs beside feels
+little of it; inside its checkout it is refused by, and refuses, every other holder. An exclusive holder (a gate or fixed-port relay pre-gate) takes both slots and the
 pre-#485 `verification.lock`, so it is refused while any holder lives and refuses every contender
 while it runs, older script copies included. A second holder for the SAME checkout is refused even
 with a slot free: one `build/` and one `.pregate-logs/` per checkout. Before taking anything a

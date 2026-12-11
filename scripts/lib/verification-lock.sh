@@ -11,6 +11,11 @@
 #  - One holder per checkout: a root equal to a live holder's cwd is refused even
 #    with a slot free (one build/, one .pregate-logs/).
 #  - MemAvailable below DATAPIPELINES_VERIFICATION_MEM_FLOOR_MB refuses first.
+#  - A `lint` holder (pregate --lint-only / --lint-fix) takes no slot and never touches
+#    verification.lock: lint conflicts only with work in its OWN checkout (one build/, one
+#    .pregate-logs/), so it takes that checkout's lint lock, verification.lint.<key>.lock, on
+#    fd 9. Lints in different checkouts run side by side, and beside any gate or pregate
+#    elsewhere. Within a checkout it is refused by, and refuses, every other holder.
 # Never unlink a slot or lock file: replacing a locked inode would let a second
 # wrapper acquire a different lock.
 
@@ -87,6 +92,14 @@ verification::_same_checkout() {
   done < <(verification::_live_holders "$dir" "$own")
 }
 
+# The checkout's lint lock: one file per checkout root, named by a hash of the path.
+verification::_lint_lock() { # dir root
+  printf '%s/verification.lint.%s.lock' "$1" "$(printf '%s' "$2" | sha256sum | cut -c1-16)"
+}
+
+# True when a lint holds this checkout.
+verification::_lint_held() { verification::_held "$(verification::_lint_lock "$1" "$2")"; }
+
 verification::_busy() { # reason dir → prints the refusal with every live holder
   echo "verification busy: $1" >&2
   verification::_live_holders "$2" >&2
@@ -110,6 +123,10 @@ verification::_acquire() {
   root="$(realpath -m -- "$root" 2>/dev/null || printf '%s' "$root")"
   verification::_check_memory || return $?
   mkdir -p "$dir" || return 2
+  if [[ $kind == lint ]]; then
+    verification::_acquire_lint "$dir" "$root"
+    return $?
+  fi
   if [[ $kind == gate || $kind == pregate-relay ]]; then
     exec 11>>"$dir/verification.lock" || return 2
     if ! flock -n 11; then
@@ -133,8 +150,14 @@ verification::_acquire() {
     done
     # Older copies print this record when they are refused.
     verification::_record "$dir/verification-holder.txt" "$kind" "$root" || rc=2
-    [ "$rc" -eq 0 ] || verification::_release
-    return "$rc"
+    [ "$rc" -eq 0 ] || { verification::_release; return "$rc"; }
+    # Every slot is ours; only a lint can still hold this checkout.
+    if verification::_lint_held "$dir" "$root"; then
+      verification::_release
+      echo "verification busy: a lint is running in this checkout (one build/ and .pregate-logs/ per checkout): $root" >&2
+      return 75
+    fi
+    return 0
   fi
   if verification::_held "$dir/verification.lock"; then
     echo "verification busy: a gate, or an older gate/pregate copy, holds $dir/verification.lock" >&2
@@ -155,10 +178,36 @@ verification::_acquire() {
   # Same checkout: checked AFTER our record is written, so of two contenders for one
   # checkout racing for the two slots, at least the later checker sees the other.
   same="$(verification::_same_checkout "$dir" "$root" "$taken")"
+  if [ -z "$same" ] && verification::_lint_held "$dir" "$root"; then
+    exec 9>&-
+    echo "verification busy: a lint in this checkout is running (one build/ and .pregate-logs/ per checkout): $root" >&2
+    return 75
+  fi
   if [ -n "$same" ]; then
     exec 9>&-
     echo "verification busy: this checkout already has a live holder (one build/ and .pregate-logs/ per checkout): $root" >&2
     verification::_live_holders "$dir" >&2
+    return 75
+  fi
+}
+
+# This checkout's lint lock (fd 9). Taken first, then the slots are checked, while a slot
+# holder writes its record first, then checks the lint lock: of two contenders for one
+# checkout, at least the later checker sees the other.
+verification::_acquire_lint() { # dir root
+  local dir="$1" root="$2" lock same
+  lock="$(verification::_lint_lock "$dir" "$root")"
+  exec 9>>"$lock" || { exec 9>&-; return 2; }
+  if ! flock -n 9; then
+    exec 9>&-
+    echo "verification busy: a lint is already running in this checkout: $root" >&2
+    return 75
+  fi
+  same="$(verification::_same_checkout "$dir" "$root")"
+  if [ -n "$same" ]; then
+    exec 9>&-
+    echo "verification busy: this checkout already has a live holder (one build/ and .pregate-logs/ per checkout): $root" >&2
+    printf '%s\n' "$same" >&2
     return 75
   fi
 }
