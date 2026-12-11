@@ -365,8 +365,7 @@ class MetadataTargetUpgradeE2eTest {
                 .body(
                     """{"schema_version": 1, "name": "$name", "display_name": "p", "description": "p", "parameters": {},
                        "nodes": [$node]}""",
-                )
-                .post("/api/v1/pipelines")
+                ).post("/api/v1/pipelines")
         withClue(pipeline.asString()) { pipeline.statusCode() shouldBe 201 }
         return admin()
             .accept("text/event-stream")

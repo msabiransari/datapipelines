@@ -368,7 +368,9 @@ class LakeApplyFaultIntegrationTest {
                 "CREATE OR REPLACE FUNCTION $TRIGGER() RETURNS trigger LANGUAGE plpgsql AS " +
                     "\$\$ BEGIN RAISE EXCEPTION '$FAULT'; END \$\$",
             )
-            LakeTestDb.ownerJdbc.execute("CREATE TRIGGER $TRIGGER $timing ON $table FOR EACH ROW WHEN ($condition) EXECUTE FUNCTION $TRIGGER()")
+            LakeTestDb.ownerJdbc.execute(
+                "CREATE TRIGGER $TRIGGER $timing ON $table FOR EACH ROW WHEN ($condition) EXECUTE FUNCTION $TRIGGER()",
+            )
         }
     }
 

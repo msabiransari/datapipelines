@@ -1,9 +1,9 @@
 package co.datapipelines.lake.delivery
 
 import co.datapipelines.lake.LakeTestDb
-import co.datapipelines.lake.MetadataLogins
 import co.datapipelines.lake.LeaseKind
 import co.datapipelines.lake.LeaseOutcome
+import co.datapipelines.lake.MetadataLogins
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.types.shouldBeInstanceOf
 import org.junit.jupiter.api.Test

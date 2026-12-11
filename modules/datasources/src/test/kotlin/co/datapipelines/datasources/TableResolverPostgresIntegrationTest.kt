@@ -16,6 +16,7 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertAll
 import java.sql.Connection
 import java.sql.DriverManager
+import java.sql.Statement
 import java.sql.SQLException
 
 /**
@@ -83,12 +84,7 @@ class TableResolverPostgresIntegrationTest {
                 st.execute("DROP VIEW IF EXISTS task123_companies_v")
                 st.execute("DROP TABLE IF EXISTS task123_companies")
                 // A role that still holds a grant cannot be dropped, so a previous run's grants go first.
-                listOf("task123_colonly", "task123_noselect").forEach { role ->
-                    val exists = "SELECT 1 FROM pg_roles WHERE rolname = '$role'"
-                    if (st.executeQuery(exists).use { it.next() }) st.execute("DROP OWNED BY $role")
-                }
-                st.execute("DROP ROLE IF EXISTS task123_colonly")
-                st.execute("DROP ROLE IF EXISTS task123_noselect")
+                dropRoles(st)
                 st.execute("CREATE ROLE task123_colonly LOGIN PASSWORD 'task123'")
                 st.execute("CREATE ROLE task123_noselect LOGIN PASSWORD 'task123'")
                 // The metadata schema is closed to PUBLIC (#1236); these two are let in to look.
@@ -104,18 +100,19 @@ class TableResolverPostgresIntegrationTest {
         wire(noSelect)
     }
 
+    private fun dropRoles(statement: Statement) =
+        listOf("task123_colonly", "task123_noselect").forEach { role ->
+            val exists = statement.executeQuery("SELECT 1 FROM pg_roles WHERE rolname = '$role'").use { it.next() }
+            if (exists) statement.execute("DROP OWNED BY $role; DROP ROLE $role")
+        }
+
     @AfterEach
     fun cleanup() {
         DriverManager.getConnection(postgres.jdbcUrl, postgres.username, postgres.password).use { connection ->
             connection.createStatement().use { st ->
                 st.execute("DROP VIEW IF EXISTS task123_companies_v")
                 st.execute("DROP TABLE IF EXISTS task123_companies")
-                listOf("task123_colonly", "task123_noselect").forEach { role ->
-                    val exists = "SELECT 1 FROM pg_roles WHERE rolname = '$role'"
-                    if (st.executeQuery(exists).use { it.next() }) st.execute("DROP OWNED BY $role")
-                }
-                st.execute("DROP ROLE IF EXISTS task123_colonly")
-                st.execute("DROP ROLE IF EXISTS task123_noselect")
+                dropRoles(st)
             }
         }
     }

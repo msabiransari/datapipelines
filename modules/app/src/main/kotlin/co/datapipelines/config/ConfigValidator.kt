@@ -133,9 +133,7 @@ class ConfigValidator(
             val notices = mutableListOf<String>()
             checkRequiredKeys(snapshot, violations)
             // §2 / §7 (#1236) — the metadata database's two logins and its other host names; their own file.
-            MetadataDatabaseRules.checkMigrationLogin(snapshot, violations)
-            MetadataDatabaseRules.checkRuntimeLogin(snapshot, violations)
-            MetadataDatabaseRules.checkMetadataHostAliases(snapshot, violations)
+            MetadataDatabaseRules.judge(snapshot, violations)
             checkSecretStrength(snapshot, violations)
             checkKeyProvider(snapshot, violations)
             checkUiTheme(snapshot, violations, warnings)
@@ -833,15 +831,6 @@ class ConfigValidator(
                 datasourceUrl = environment.getProperty("spring.datasource.url"),
                 datasourceUsername = environment.getProperty("spring.datasource.username"),
                 datasourcePassword = environment.getProperty("spring.datasource.password"),
-                flywayUser = environment.getProperty("spring.flyway.user"),
-                flywayPassword = environment.getProperty("spring.flyway.password"),
-                flywayUrl = environment.getProperty("spring.flyway.url"),
-                flywayPlaceholders =
-                    Binder
-                        .get(environment)
-                        .bind("spring.flyway.placeholders", Bindable.mapOf(String::class.java, String::class.java))
-                        .orElse(emptyMap()),
-                metadataHostAliases = environment.getProperty("datapipelines.datasources.metadata-host-aliases"),
                 redisHost = environment.getProperty("datapipelines.redis.host"),
                 redisPassword = environment.getProperty("datapipelines.redis.password"),
                 redisCommandTimeout = environment.getProperty("datapipelines.redis.command-timeout"),
@@ -995,7 +984,7 @@ class ConfigValidator(
                     environment.getProperty("datapipelines.auth.allow-local-only", Boolean::class.java) ?: false,
                 authoringEnabled = PostureRules.authoringEnabledOf(environment), // §3.19 (#786 §E.4)
                 mail = MailRules.snapshot(environment),
-            )
+            ).withMetadataDatabase(environment)
 
         /**
          * §3.2 (156, #2) — the per-dialect map, read through the same Binder the map-typed

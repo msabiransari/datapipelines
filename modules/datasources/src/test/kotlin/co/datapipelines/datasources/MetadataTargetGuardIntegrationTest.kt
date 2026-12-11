@@ -88,7 +88,11 @@ class MetadataTargetGuardIntegrationTest {
                 val refused = shouldThrow<MetadataTargetForbiddenException> { connect(guarded(), stored(row.name)) }
                 withClue("${row.name} by $path") { refused.code shouldBe DatasourceErrorCodes.METADATA_TARGET_FORBIDDEN }
             }
-            repository.findByName(row.name).shouldNotBeNull().lastTest.shouldBeNull()
+            repository
+                .findByName(row.name)
+                .shouldNotBeNull()
+                .lastTest
+                .shouldBeNull()
         }
         knocks.get() shouldBe 0
     }

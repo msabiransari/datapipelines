@@ -1,6 +1,7 @@
 package co.datapipelines
 
 import java.io.File
+import java.sql.Connection
 import java.sql.DriverManager
 
 /**
@@ -25,26 +26,24 @@ internal object MetadataLogins {
         runtime: String = RUNTIME,
         migrator: String = MIGRATOR,
     ) = DriverManager.getConnection(jdbcUrl, administrator, password).use { connection ->
-        connection.prepareStatement("SELECT set_config(?, ?, false)").use { setting ->
-            fun set(
-                name: String,
-                value: String,
-            ) {
-                setting.setString(1, "dp.$name")
-                setting.setString(2, value)
-                setting.execute()
-            }
-            connection.createStatement().use { statement ->
-                set("kind", "application")
-                set("password", password)
-                listOf(runtime, migrator).forEach { login ->
-                    set("login", login)
-                    statement.execute(shipped("login.sql"))
-                }
-                set("owner", migrator)
-                statement.execute(shipped("ownership.sql"))
-            }
+        connection.setting("kind", "application")
+        connection.setting("password", password)
+        listOf(runtime, migrator).forEach { login ->
+            connection.setting("login", login)
+            connection.createStatement().use { it.execute(shipped("login.sql")) }
         }
+        connection.setting("owner", migrator)
+        connection.createStatement().use { it.execute(shipped("ownership.sql")) }
+    }
+
+    /** One session setting the shipped scripts read: bound, so a password is never spliced into SQL. */
+    private fun Connection.setting(
+        name: String,
+        value: String,
+    ) = prepareStatement("SELECT set_config(?, ?, false)").use { statement ->
+        statement.setString(1, "dp.$name")
+        statement.setString(2, value)
+        statement.execute()
     }
 
     /** A shipped migration as Flyway runs it: the one placeholder it fills in, filled in. */

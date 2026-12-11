@@ -1,6 +1,9 @@
 package co.datapipelines.config
 
 import co.datapipelines.web.config.MetadataHostAliasSetting
+import org.springframework.boot.context.properties.bind.Bindable
+import org.springframework.boot.context.properties.bind.Binder
+import org.springframework.core.env.Environment
 
 /**
  * §2 / §7 (#1236) — the two logins the metadata database is used through, judged as TEXT before any SQL runs: the
@@ -15,6 +18,16 @@ internal object MetadataDatabaseRules {
     private const val RUNTIME_ROLE_PLACEHOLDER = "runtimeRole"
 
     private val IDENTIFIER = Regex("[A-Za-z_][A-Za-z0-9_]{0,62}")
+
+    /** Every rule of this file. */
+    fun judge(
+        snapshot: ConfigSnapshot,
+        violations: MutableList<String>,
+    ) {
+        checkMigrationLogin(snapshot, violations)
+        checkRuntimeLogin(snapshot, violations)
+        checkMetadataHostAliases(snapshot, violations)
+    }
 
     /** §2 — the migration login is present, usable and not the runtime one. */
     fun checkMigrationLogin(
@@ -82,3 +95,17 @@ internal object MetadataDatabaseRules {
         }
     }
 }
+
+/** This snapshot with the settings [MetadataDatabaseRules] judges, read from [environment]. */
+internal fun ConfigSnapshot.withMetadataDatabase(environment: Environment): ConfigSnapshot =
+    copy(
+        flywayUser = environment.getProperty("spring.flyway.user"),
+        flywayPassword = environment.getProperty("spring.flyway.password"),
+        flywayUrl = environment.getProperty("spring.flyway.url"),
+        flywayPlaceholders =
+            Binder
+                .get(environment)
+                .bind("spring.flyway.placeholders", Bindable.mapOf(String::class.java, String::class.java))
+                .orElse(emptyMap()),
+        metadataHostAliases = environment.getProperty("datapipelines.datasources.metadata-host-aliases"),
+    )
