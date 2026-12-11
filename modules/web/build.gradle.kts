@@ -1605,15 +1605,23 @@ if (isolateRelay) {
  * BUILD SUCCESSFUL), and a dashboard file that legitimately runs to the 600 s fence plus the
  * other files' ~180 s must still leave every file its turn — 900 s covers that worst
  * legitimate case (780 s) with ~15% margin.
+ *
+ * Raised to 810 s (#1230): the 415 s above was stale. Seven kept workstation gate results,
+ * 2026-12-08 to 2026-12-10, measured the file at 557.4, 557.9, 557.9, 558.1, 558.1, 558.6 and
+ * 558.6 s, so 600 s left it 1.07x; 558.6 s with the same 1.45x headroom is 810 s. On CI the file
+ * runs beside the js-rendered suite: it passed under the 600 s fence in the gate build of run
+ * 48279815646 and was killed at it in runs 48386784276 and 48645850391. The whole-task bound below
+ * rose to 20 min by its own rule: 810 s plus the 211 s the other files took in run 48386784276's
+ * gate build is 1021 s, and ~15% margin makes it 1174 s. Both stay last-resort hang fences.
  */
-val EDITOR_JS_FILE_BOUND_SECONDS = 600L
+val EDITOR_JS_FILE_BOUND_SECONDS = 810L
 
 /**
  * How long ONE editor JS task runs, from its own start, before every remaining file is reported
  * NOT RUN. Under dp.test.js.forks > 1 fixedPortRelayJsTest and editorJsTest each get the whole
  * bound (#1178); a hung or unrun file in either still fails the build.
  */
-val EDITOR_JS_TEST_BOUND_MINUTES = 15L
+val EDITOR_JS_TEST_BOUND_MINUTES = 20L
 
 tasks.named("check") {
     dependsOn("editorJsTest")
