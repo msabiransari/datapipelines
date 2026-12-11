@@ -1,7 +1,9 @@
 package co.datapipelines.datasources
 
 import co.datapipelines.datasources.pooling.ConnectionPoolManager
+import co.datapipelines.datasources.pooling.HikariConnectionPool
 import co.datapipelines.typesystem.Dialect
+import co.datapipelines.typesystem.jdbc.DuckDbAuthorSqlRefusal
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.assertions.withClue
 import io.kotest.matchers.collections.shouldContain
@@ -253,23 +255,24 @@ class EmbeddedDialectBehaviorTest {
         // ("unsuccessful or closed pending query result"), which would otherwise read as a later
         // probe also being blocked when it never actually ran.
         //
-        // These three assert the CAUSE, not merely that something threw. Without it the test would
+        // These assert the CAUSE, not merely that something threw. Without it the test would
         // pass on a network-less CI box for entirely the wrong reason — `INSTALL httpfs` fails there
         // whether or not the hardening exists. DuckDB names the real reason: "file system operations
         // are disabled by configuration" / "Loading external extensions is disabled through
         // configuration".
-        listOf(
-            "INSTALL httpfs",
-            "LOAD httpfs",
-            "ATTACH '/tmp/dp-should-not-open.db' AS other",
-        ).forEach { sql ->
-            onUnlockedDuckdb { connection ->
-                connection.createStatement().use { it.execute("SET autoload_known_extensions = true") }
-                connection.createStatement().use { it.execute("SET autoinstall_known_extensions = true") }
-                withClue("must be blocked BY CONFIGURATION, not incidentally: $sql") {
-                    val thrown = shouldThrow<SQLException> { connection.createStatement().use { it.execute(sql) } }
-                    thrown.message.orEmpty().lowercase() shouldContain "disabled"
-                }
+        listOf("INSTALL httpfs", "LOAD httpfs").forEach { sql ->
+            onUnlockedDuckdb { lease -> assertBlockedByConfiguration(lease, sql) }
+        }
+        // An ATTACH no longer reaches the engine through a lease: the author-SQL guard refuses the
+        // statement (#1229). The external-access lock is the second wall, so it is asked on the pool's
+        // own connection, where the guard does not stand in front.
+        val attach = "ATTACH '/tmp/dp-should-not-open.db' AS other"
+        onUnlockedDuckdb { lease ->
+            shouldThrow<DuckDbAuthorSqlRefusal> { lease.createStatement().use { it.execute(attach) } }
+        }
+        ConnectionPoolManager.buildHikariPool(unlockedDuckdb()).use { pool ->
+            pool.leaseConnection().use { lease ->
+                assertBlockedByConfiguration((pool as HikariConnectionPool).poolConnectionOf(lease), attach)
             }
         }
         // These two are blocked as well, but DuckDB's JDBC layer masks the root cause behind
@@ -433,12 +436,23 @@ class EmbeddedDialectBehaviorTest {
      * The hardened adapter minus #816's configuration lock — the engine as it was before the lock,
      * for the test that proves the external-access lock holds on its own.
      */
-    private fun onUnlockedDuckdb(block: (Connection) -> Unit) =
-        onDuckdb(
-            embedded(Dialect.DUCKDB, "duckdb_unlocked", "jdbc:duckdb::memory:")
-                .copy(properties = DatasourceProperties(jdbc = mapOf(CONFIGURATION_LOCK to "false"))),
-            block,
-        )
+    private fun onUnlockedDuckdb(block: (Connection) -> Unit) = onDuckdb(unlockedDuckdb(), block)
+
+    private fun unlockedDuckdb() =
+        embedded(Dialect.DUCKDB, "duckdb_unlocked", "jdbc:duckdb::memory:")
+            .copy(properties = DatasourceProperties(jdbc = mapOf(CONFIGURATION_LOCK to "false")))
+
+    private fun assertBlockedByConfiguration(
+        connection: Connection,
+        sql: String,
+    ) {
+        connection.createStatement().use { it.execute("SET autoload_known_extensions = true") }
+        connection.createStatement().use { it.execute("SET autoinstall_known_extensions = true") }
+        withClue("must be blocked BY CONFIGURATION, not incidentally: $sql") {
+            val thrown = shouldThrow<SQLException> { connection.createStatement().use { it.execute(sql) } }
+            thrown.message.orEmpty().lowercase() shouldContain "disabled"
+        }
+    }
 
     /** Runs [block] against a fresh pooled connection for [datasource]. */
     private fun onDuckdb(

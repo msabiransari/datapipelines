@@ -514,6 +514,7 @@ class LakeDialectAdapterTest {
         val config = lakeFixed.buildHikariConfig(attachLake())
 
         requireNotNull(config.connectionInitSql).replace(Regex("SET temp_directory = '[^']*'; "), "") shouldBe
+            "SET GLOBAL allow_extension_repositories = 'forbidden'; " +
             "ATTACH '${tempDir.resolve("one.db")}' AS \"a1\" (READ_ONLY); " +
             "ATTACH '${tempDir.resolve("two.db")}' AS \"a2\" (READ_ONLY); " +
             "SET memory_limit = '2048MB'; " +

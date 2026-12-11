@@ -9,6 +9,7 @@ import com.zaxxer.hikari.HikariDataSource
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.collections.shouldContainExactlyInAnyOrder
+import io.kotest.matchers.ints.shouldBeGreaterThan
 import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
@@ -143,27 +144,30 @@ class DatasourceRegistryIntegrationTest {
                 it.executeFixture("CREATE TABLE external_marker AS SELECT 7 AS id")
             }
         }
-        val datasource = Datasource(
-            name = "streaming_test",
-            displayName = "Streaming test",
-            dialect = dialect,
-            jdbcUrl = url,
-            credentialKind = CredentialKind.NONE,
-            properties = DatasourceProperties(
-                hikari = if (autoCommit) mapOf("maximumPoolSize" to 1) else mapOf("maximumPoolSize" to 1, "autoCommit" to false),
-                jdbc = mapOf("jdbc_stream_results" to "true"),
-                dialect = if (dialect == Dialect.LAKE) mapOf("attach" to "attached=$external") else emptyMap(),
-            ),
-        )
+        val datasource =
+            Datasource(
+                name = "streaming_test",
+                displayName = "Streaming test",
+                dialect = dialect,
+                jdbcUrl = url,
+                credentialKind = CredentialKind.NONE,
+                properties =
+                    DatasourceProperties(
+                        hikari = mapOf("maximumPoolSize" to 1, "minimumIdle" to 1, "autoCommit" to autoCommit),
+                        jdbc = mapOf("jdbc_stream_results" to "true"),
+                        dialect = if (dialect == Dialect.LAKE) mapOf("attach" to "attached=$external") else emptyMap(),
+                    ),
+            )
         val roots = DatasourceFileRoots(listOf(scratch))
-        val service = DefaultDatasourceRegistry(
-            DatasourceRepository(jdbc),
-            encryptor,
-            validator = DatasourceValidator(fileRoots = roots),
-            fileRoots = roots,
-        )
+        val service =
+            DefaultDatasourceRegistry(
+                DatasourceRepository(jdbc),
+                encryptor,
+                validator = DatasourceValidator(fileRoots = roots),
+                fileRoots = roots,
+            )
         try {
-            service.validate(datasource).valid shouldBe true
+            service.validate(datasource).errors shouldBe emptyList()
             val registered = service.save(datasource, owner)
             val pool = service.poolFor(registered)
             exerciseSuccessfulBorrow(pool, autoCommit)
@@ -174,29 +178,26 @@ class DatasourceRegistryIntegrationTest {
         }
     }
 
-    private fun exerciseSuccessfulBorrow(pool: ConnectionPool, autoCommit: Boolean) {
+    private fun exerciseSuccessfulBorrow(
+        pool: ConnectionPool,
+        autoCommit: Boolean,
+    ) {
         pool.leaseConnection().use { connection ->
             connection.autoCommit shouldBe autoCommit
-            connection.createStatement().use { statement ->
-                statement.executeQuery("SELECT range FROM range(4_000_000)").use { rows ->
-                    rows.next() shouldBe true
-                    rows.getLong(1) shouldBe 0L
-                }
-            }
+            connection.firstOf("SELECT range FROM range(4_000_000)") shouldBe 0L
             if (autoCommit) {
                 connection.executeFixture("INSERT INTO marker VALUES (1)")
             } else {
-                connection.createStatement().use { statement ->
-                    statement.executeQuery("INSERT INTO marker SELECT range + 1 FROM range(10_000) RETURNING id").use { rows ->
-                        rows.next() shouldBe true
-                    }
-                }
+                connection.firstOf("INSERT INTO marker SELECT range + 1 FROM range(10_000) RETURNING id")
                 connection.commit()
             }
         }
     }
 
-    private fun exerciseFailedBorrow(pool: ConnectionPool, autoCommit: Boolean) {
+    private fun exerciseFailedBorrow(
+        pool: ConnectionPool,
+        autoCommit: Boolean,
+    ) {
         pool.leaseConnection().use { connection ->
             connection.autoCommit shouldBe autoCommit
             connection.markerSummary() shouldBe expectedSummary(autoCommit)
@@ -206,26 +207,27 @@ class DatasourceRegistryIntegrationTest {
                     "SELECT CASE WHEN range < 3_000_000 THEN range ELSE error('fixture fetch failed') END FROM range(4_000_000)"
                 statement.executeQuery(sql).use { rows ->
                     rows.next() shouldBe true
-                    val e = shouldThrow<SQLException> { while (rows.next()) Unit }
+                    var further = 0
+                    val e = shouldThrow<SQLException> { while (rows.next()) further++ }
+                    further shouldBeGreaterThan 0
                     e.message shouldContain "fixture fetch failed"
                 }
             }
         }
     }
 
-    private fun assertNextBorrow(pool: ConnectionPool, dialect: Dialect, autoCommit: Boolean) {
+    private fun assertNextBorrow(
+        pool: ConnectionPool,
+        dialect: Dialect,
+        autoCommit: Boolean,
+    ) {
         pool.leaseConnection().use { connection ->
             connection.autoCommit shouldBe autoCommit
             connection.markerSummary() shouldBe expectedSummary(autoCommit)
             connection.executeFixture("INSERT INTO marker VALUES (20_000)")
             if (!autoCommit) connection.commit()
             if (dialect == Dialect.LAKE) {
-                connection.createStatement().use { statement ->
-                    statement.executeQuery("SELECT id FROM attached.external_marker").use { rows ->
-                        rows.next() shouldBe true
-                        rows.getInt(1) shouldBe 7
-                    }
-                }
+                connection.firstOf("SELECT id FROM attached.external_marker") shouldBe 7L
                 shouldThrow<SQLException> { connection.executeFixture("INSERT INTO attached.external_marker VALUES (8)") }
                     .message shouldContain "read-only"
             }
@@ -239,6 +241,15 @@ class DatasourceRegistryIntegrationTest {
             statement.executeQuery("SELECT count(*), sum(id) FROM marker").use { rows ->
                 rows.next() shouldBe true
                 rows.getLong(1) to rows.getLong(2)
+            }
+        }
+
+    /** The first row's first column; the rest of the stream is closed unread. */
+    private fun Connection.firstOf(sql: String): Long =
+        createStatement().use { statement ->
+            statement.executeQuery(sql).use { rows ->
+                rows.next() shouldBe true
+                rows.getLong(1)
             }
         }
 

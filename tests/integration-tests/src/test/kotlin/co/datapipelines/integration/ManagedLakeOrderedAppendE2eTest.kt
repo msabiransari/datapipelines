@@ -130,9 +130,8 @@ class ManagedLakeOrderedAppendE2eTest {
                 .extract()
                 .response()
         withClue("datasource creation code=${created.jsonPath().getString("error.code")}") { created.statusCode() shouldBe 201 }
-        Reflect.createSortedTable(context, ADMIN, O11_TABLE, O11_FIELDS)
-        Reflect.createSortedTable(context, ADMIN, O9_TABLE, O9_FIELDS)
-        Reflect.createSortedTable(context, ADMIN, FETCH_TABLE, O11_FIELDS)
+        val tables = mapOf(O11_TABLE to O11_FIELDS, O9_TABLE to O9_FIELDS, FETCH_TABLE to O11_FIELDS)
+        tables.forEach { (table, fields) -> Reflect.createSortedTable(context, ADMIN, table, fields) }
         withClue("O9's reservation keys override the shared fixture's") {
             listOf("max-delivery-bytes", "staging-expansion-factor", "staging-memory-limit").map {
                 context.environment.getProperty("datapipelines.lake.admission.$it")
@@ -220,7 +219,10 @@ class ManagedLakeOrderedAppendE2eTest {
 
     /** Swaps only the ordered publication cursor for a real DuckDB stream that fails during fetch. */
     class PublicationFetchFixture : BeanPostProcessor {
-        override fun postProcessAfterInitialization(bean: Any, beanName: String): Any =
+        override fun postProcessAfterInitialization(
+            bean: Any,
+            beanName: String,
+        ): Any =
             if (beanName == "lakeAppendPort") {
                 proxyOf(type("co.datapipelines.pipeline.LakeAppendPort")) { method, args ->
                     val result = invoke(method, bean, args)
@@ -238,10 +240,11 @@ class ManagedLakeOrderedAppendE2eTest {
             val reservation = prepared.javaClass.getMethod("getReservation").invoke(prepared)
             val session = prepared.javaClass.getMethod("getSession").invoke(prepared)
             val contract = type("co.datapipelines.pipeline.LakeAppendSession")
-            val replacement = proxyOf(contract) { method, args ->
-                if (method.name == "append") args[1] = wrapInput(requireNotNull(args[1]))
-                invoke(method, session, args)
-            }
+            val replacement =
+                proxyOf(contract) { method, args ->
+                    if (method.name == "append") args[1] = wrapInput(requireNotNull(args[1]))
+                    invoke(method, session, args)
+                }
             return prepared.javaClass.getMethod("copy", AutoCloseable::class.java, contract).invoke(prepared, reservation, replacement)
         }
 
@@ -261,9 +264,10 @@ class ManagedLakeOrderedAppendE2eTest {
                 connection.createStatement().use { it.execute("SET max_streaming_buffer_size = '32KB'") }
                 connection.createStatement().use { statement ->
                     statement.executeQuery(FETCH_SQL).use { rows ->
-                        val counted = proxyOf(ResultSet::class.java) { method, args ->
-                            if (method.name == "next") next(rows) else invoke(method, rows, args)
-                        }
+                        val counted =
+                            proxyOf(ResultSet::class.java) { method, args ->
+                                if (method.name == "next") next(rows) else invoke(method, rows, args)
+                            }
                         consume(counted as ResultSet)
                     }
                 }
@@ -278,12 +282,19 @@ class ManagedLakeOrderedAppendE2eTest {
                 throw e
             }
 
-        private fun proxyOf(contract: Class<*>, handler: (Method, Array<Any?>) -> Any?): Any =
+        private fun proxyOf(
+            contract: Class<*>,
+            handler: (Method, Array<Any?>) -> Any?,
+        ): Any =
             Proxy.newProxyInstance(contract.classLoader, arrayOf(contract)) { _, method, args ->
                 handler(method, Array(args?.size ?: 0) { args?.get(it) })
             }
 
-        private fun invoke(method: Method, target: Any, arguments: Array<Any?>): Any? =
+        private fun invoke(
+            method: Method,
+            target: Any,
+            arguments: Array<Any?>,
+        ): Any? =
             try {
                 method.invoke(target, *arguments)
             } catch (e: InvocationTargetException) {
@@ -523,36 +534,42 @@ class ManagedLakeOrderedAppendE2eTest {
             return Committed(orderId, files)
         }
 
-        private fun loadTable(metadataLocation: String, tableName: String): Any {
+        private fun loadTable(
+            metadataLocation: String,
+            tableName: String,
+        ): Any {
             val ops =
                 Class
                     .forName("org.apache.iceberg.StaticTableOperations")
                     .getConstructor(String::class.java, type("org.apache.iceberg.io.FileIO"))
                     .newInstance(metadataLocation, io)
-            return
-                Class
-                    .forName("org.apache.iceberg.BaseTable")
-                    .getConstructor(type("org.apache.iceberg.TableOperations"), String::class.java)
-                    .newInstance(ops, "$NAMESPACE.$tableName")
+            return Class
+                .forName("org.apache.iceberg.BaseTable")
+                .getConstructor(type("org.apache.iceberg.TableOperations"), String::class.java)
+                .newInstance(ops, "$NAMESPACE.$tableName")
         }
 
         @Suppress("UNCHECKED_CAST")
-        fun visible(metadataLocation: String, tableName: String): Pair<Long, List<List<Any?>>> {
+        fun visible(
+            metadataLocation: String,
+            tableName: String,
+        ): Pair<Long, List<List<Any?>>> {
             val table = loadTable(metadataLocation, tableName)
             val snapshot = call(TABLE, table, "currentSnapshot")
             val id = call("org.apache.iceberg.Snapshot", snapshot, "snapshotId") as Long
             val schema = call(TABLE, table, "schema")
             val tasks = call("org.apache.iceberg.Scan", call(TABLE, table, "newScan"), "planFiles") as Iterable<Any?>
             val get = type(RECORD).getMethod("getField", String::class.java)
-            val rows = try {
-                tasks.flatMap { task ->
-                    val file = call("org.apache.iceberg.ContentScanTask", task, "file")
-                    val location = call(CONTENT_FILE, file, "location") as String
-                    read(schema, location).map { row -> listOf("id", "k", "label", "payload").map { get.invoke(row, it) } }
+            val rows =
+                try {
+                    tasks.flatMap { task ->
+                        val file = call("org.apache.iceberg.ContentScanTask", task, "file")
+                        val location = call(CONTENT_FILE, file, "location") as String
+                        read(schema, location).map { row -> listOf("id", "k", "label", "payload").map { get.invoke(row, it) } }
+                    }
+                } finally {
+                    (tasks as AutoCloseable).close()
                 }
-            } finally {
-                (tasks as AutoCloseable).close()
-            }
             return id to rows.sortedBy { it.first() as Long }
         }
 

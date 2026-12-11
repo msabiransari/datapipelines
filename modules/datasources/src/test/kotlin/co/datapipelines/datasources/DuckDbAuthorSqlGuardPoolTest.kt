@@ -108,27 +108,37 @@ class DuckDbAuthorSqlGuardPoolTest {
 
     @Test
     fun `both real pool dialects refuse standing names on every covered JDBC route`() {
-        val cases = listOf(
-            "duckdb_live_query_metrics" to "SELECT * FROM duckdb_live_query_metrics()",
-            "aws_default_credentials" to "SET aws_default_credentials = false",
-        )
+        val cases =
+            listOf(
+                "duckdb_live_query_metrics" to "SELECT * FROM duckdb_live_query_metrics()",
+                "aws_default_credentials" to "SET aws_default_credentials = false",
+            )
         listOf(Dialect.DUCKDB, Dialect.LAKE).forEach { dialect ->
-            val datasource = embedded(dialect, "standing_guard", "jdbc:duckdb::memory:")
-            ConnectionPoolManager.buildHikariPool(datasource).use { pool ->
-                pool.leaseConnection().use { connection ->
-                    cases.forEach { (name, sql) -> verifyStandingRefusal(connection, name, sql) }
-                    connection.scalar("SELECT 1") shouldBe "1"
-                }
+            ConnectionPoolManager.buildHikariPool(embedded(dialect, "standing_guard", "jdbc:duckdb::memory:")).use { pool ->
+                pool.leaseConnection().use { verifyStandingRefusals(it, cases) }
             }
         }
     }
 
-    private fun verifyStandingRefusal(connection: Connection, name: String, sql: String) {
-        val routes = listOf<() -> Unit>(
-            { connection.createStatement().use { it.execute(sql) } },
-            { connection.prepareStatement(sql).close() },
-            { connection.createStatement().use { it.connection.prepareStatement(sql).close() } },
-        )
+    private fun verifyStandingRefusals(
+        connection: Connection,
+        cases: List<Pair<String, String>>,
+    ) {
+        cases.forEach { (name, sql) -> verifyStandingRefusal(connection, name, sql) }
+        connection.scalar("SELECT 1") shouldBe "1"
+    }
+
+    private fun verifyStandingRefusal(
+        connection: Connection,
+        name: String,
+        sql: String,
+    ) {
+        val routes =
+            listOf<() -> Unit>(
+                { connection.createStatement().use { it.execute(sql) } },
+                { connection.prepareStatement(sql).close() },
+                { connection.createStatement().use { it.connection.prepareStatement(sql).close() } },
+            )
         routes.forEach { route ->
             val refusal = shouldThrow<DuckDbAuthorSqlRefusal> { route() }
             refusal.sqlState shouldBe "42501"
@@ -247,9 +257,10 @@ class DuckDbAuthorSqlGuardPoolTest {
             (thrown.cause as SQLException).isPermissionDenied() shouldBe false
             thrown.driverMessage shouldContain "DuckDB refuses a call to `query` or `query_table` in author SQL"
             thrown.driverMessage shouldNotContain "SELECT 1"
-            val standing = shouldThrow<SqlProbeExecutionException> {
-                SqlProbe(registry, PROBE_TIMEOUT_SECONDS).probe(ds, "SELECT * FROM duckdb_live_query_metrics()")
-            }
+            val standing =
+                shouldThrow<SqlProbeExecutionException> {
+                    SqlProbe(registry, PROBE_TIMEOUT_SECONDS).probe(ds, "SELECT * FROM duckdb_live_query_metrics()")
+                }
             (standing.cause as SQLException).isPermissionDenied() shouldBe false
             standing.driverMessage shouldContain "is not offered to author SQL"
         }
@@ -307,7 +318,7 @@ class DuckDbAuthorSqlGuardPoolTest {
     }
 
     @Test
-    fun `A2 - the lake reads and the pre-flight prelude are text the guard admits`() {
+    fun `A2 - the lake reads and the pre-flight prelude are text the guard admits, but for three of the setup's own`() {
         val adapter = DialectAdapters.forDialect(Dialect.LAKE)
         val tables =
             listOf(
@@ -329,7 +340,15 @@ class DuckDbAuthorSqlGuardPoolTest {
                     ),
                 )
         (texts.size > tables.size * 2) shouldBe true
-        texts.forEach { sql -> withClue(sql) { shouldNotThrowAny { DuckDbAuthorSqlGate.check(sql) } } }
+        // #1229: three of the pool setup's own statements are ones a lease may not run. The setup (LakeInstanceInitializer)
+        // and the pre-flight's scratch pool send them on a connection the guard does not stand in front of; that they still
+        // run is A1's registered-table read above.
+        val setupOnly =
+            listOf("nyc", "a").map { "ATTACH IF NOT EXISTS ':memory:' AS \"$it\"" } + "SET GLOBAL aws_default_credentials = false"
+        val (refused, admitted) = texts.partition { it in setupOnly }
+        refused shouldBe setupOnly
+        refused.forEach { sql -> withClue(sql) { shouldThrow<DuckDbAuthorSqlRefusal> { DuckDbAuthorSqlGate.check(sql) } } }
+        admitted.forEach { sql -> withClue(sql) { shouldNotThrowAny { DuckDbAuthorSqlGate.check(sql) } } }
     }
 
     private companion object {

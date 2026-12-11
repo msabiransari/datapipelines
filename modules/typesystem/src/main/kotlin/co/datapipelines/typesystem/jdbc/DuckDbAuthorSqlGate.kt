@@ -35,11 +35,11 @@ import java.sql.SQLException
  *
  * ## The separator class
  *
- * The pinned engine's tokenizer accepts 23 code points between a function name and its argument
- * list: the five ASCII ones (TAB, LF, FF, CR, SPACE) and eighteen non-ASCII ones (no-break space,
+ * The pinned engine's tokenizer accepts 24 code points between a function name and its argument
+ * list: the six ASCII ones (TAB, LF, VT, FF, CR, SPACE) and eighteen non-ASCII ones (no-break space,
  * the general-punctuation spaces and zero-width characters, the ideographic space and the byte-order
  * mark). Java's `\s` is ASCII-only, so [SEPARATOR] is the union `\s`, every Unicode separator
- * (`Z`), every format character (`Cf`) and every control character (`Cc`) — a superset of the 23;
+ * (`Z`), every format character (`Cf`) and every control character (`Cc`) — a superset of the 24;
  * a character the engine does not accept there can only make the gate refuse more, never less.
  * `DuckDbAuthorSqlGuardSweepTest` (module `datasources`) asks the pinned engine itself, for every
  * code point up to U+2FFFF, whether it runs the call form, and requires the gate to refuse every
@@ -51,12 +51,28 @@ import java.sql.SQLException
  *
  * ## Standing refusals
  *
- * The owner ruling of 2026-12-11 denies author access to engine-wide activity, resource and
- * grammar controls, cloud administration, sequence resets and new catalog maintenance operations. The catalog
- * review test in datasources requires re-review whenever the driver or extensions add capabilities.
+ * The standing part is permanent (owner ruling 2026-12-11): what a DuckDB upgrade newly lets author
+ * SQL do is refused here, and a driver or extension upgrade re-reviews the list. It refuses two kinds
+ * of thing.
+ *
+ * **Names** ([STANDING_REFUSED_FUNCTIONS], [STANDING_REFUSED_NAMES]): engine-wide activity, resource
+ * and grammar controls, cloud administration, sequence resets, new catalog maintenance operations and
+ * the function that runs SQL read from a file. The catalog review test in `datasources`
+ * (`DuckDbTableFunctionReview`) goes red on a function nobody sorted.
+ *
+ * **Statements** ([STANDING_REFUSED_STATEMENTS]): the ones that open storage the datasource did not
+ * register, the ones that manage external resources, and the one that runs SQL read from a file. A
+ * name rule cannot stand in for these. A storage type or a location may be an expression, a bound
+ * parameter or a variable, so the statement's text need not hold the name at all; and no catalog
+ * lists statements, so an upgrade re-reads the engine's grammar. Each rule is therefore on the
+ * keyword: it matches ASCII letters in any case (the engine folds keywords over ASCII only), and it
+ * asks what stands directly beside the keyword only where the engine itself could not read a
+ * statement there. `DuckDbAuthorSqlStatementSweepTest` (module `datasources`) asks the pinned engine,
+ * for every code point up to U+2FFFF, which forms it runs. What a datasource attaches is its own
+ * `attach` setting, which runs in the pool's setup and never passes this gate.
  *
  * Both parts inspect the whole text. A string, comment or identifier that merely contains a
- * refused name is refused too.
+ * refused name, or the bare word of a refused statement, is refused too.
  *
  * The refusal is a [DuckDbAuthorSqlRefusal]: an [SQLException] with SQLState `42501`, so it travels
  * every boundary a driver refusal travels and maps to `pipeline.node.query_execution_failed`
@@ -66,7 +82,7 @@ import java.sql.SQLException
  * author must rewrite (lane #816).
  */
 object DuckDbAuthorSqlGate {
-    /** Refused anywhere in the text, case-insensitively. */
+    /** Temporary refusals, matched anywhere in the text, case-insensitively. */
     val REFUSED_NAMES: List<String> =
         listOf("enable_logging", "disable_logging", "truncate_duckdb_logs", "json_execute_serialized_sql")
 
@@ -118,6 +134,7 @@ object DuckDbAuthorSqlGate {
             "iceberg_scan_plan",
             "iceberg_scan_tasks",
             "iceberg_view_metadata",
+            "import_database",
             "register_external_resource",
             "register_external_resource_type",
             "remove_grammar_extension",
@@ -141,7 +158,10 @@ object DuckDbAuthorSqlGate {
             "setval",
         )
 
-    /** Standing setting refusals, also matched anywhere in the text, case-insensitively. */
+    /**
+     * Every standing name, functions and settings. All but [WHOLE_WORD_NAMES] are matched anywhere in
+     * the text, case-insensitively: they are long and specific enough that ordinary SQL spells none.
+     */
     val STANDING_REFUSED_NAMES: List<String> =
         STANDING_REFUSED_FUNCTIONS +
             listOf(
@@ -160,6 +180,45 @@ object DuckDbAuthorSqlGate {
     /** The two SQL-text carriers, when called: the name, optionally quoted, then `(` or a comment. */
     val CARRIER_CALL: Regex = Regex("""\bquery(?:_table)?"?$SEPARATOR*(?:\(|/\*|--)""", RegexOption.IGNORE_CASE)
 
+    /** A statement author SQL may not run: [name] for the refusal, [pattern] over the raw text, [hint] for the author. */
+    class RefusedStatement internal constructor(
+        val name: String,
+        /** Lower-case text every match holds; keeps [pattern] off the common statement. */
+        internal val word: String,
+        internal val pattern: Regex,
+        internal val hint: String = "",
+    )
+
+    /** The statement refusals, in the order they are tried. `(?i)` alone folds ASCII only, as the engine does. */
+    val STANDING_REFUSED_STATEMENTS: List<RefusedStatement> =
+        listOf(
+            // Nothing is asked of what stands before: a word that merely ends in the keyword is refused too.
+            RefusedStatement(
+                name = "ATTACH",
+                word = "attach",
+                pattern = Regex("""(?i)attach(?![a-z0-9_])"""),
+                hint = " A lake's attachments are declared in its datasource's `attach` setting.",
+            ),
+            RefusedStatement(
+                name = "IMPORT DATABASE",
+                word = "import",
+                pattern = Regex("""(?i)(?<![a-z0-9_])import$SEPARATOR*(?:database|/\*|--)"""),
+            ),
+            // A word an ordinary statement may hold as a value, so a directly preceding quote passes too: a
+            // statement can only start after a separator, a semicolon or a comment.
+            RefusedStatement(
+                name = "CONNECT",
+                word = "connect",
+                pattern = Regex("""(?i)(?<![a-z0-9_'"])connect(?![a-z0-9_])"""),
+            ),
+            // Every statement form of the external-resource functions above holds these two keywords.
+            RefusedStatement(
+                name = "EXTERNAL RESOURCE",
+                word = "external",
+                pattern = Regex("""(?i)(?<![a-z0-9_])external$SEPARATOR*(?:resource|/\*|--)"""),
+            ),
+        )
+
     /** SQLState for the refusal: class 42, insufficient privilege. */
     const val SQL_STATE = "42501"
 
@@ -174,13 +233,36 @@ object DuckDbAuthorSqlGate {
         // form never spells the carrier word cannot match it. Lower-casing first is safe in this
         // direction: it can only turn more text into the word, never less.
         if (CARRIER_WORD in lowered && CARRIER_CALL.containsMatchIn(lowered)) throw refusal("a call to `query` or `query_table`")
-        STANDING_REFUSED_NAMES.firstOrNull { it in lowered }?.let(::refuseStandingName)
+        checkStandingStatements(sql, lowered)
+        checkStandingNames(sql, lowered)
+    }
+
+    /** The patterns read the raw text; [lowered] only answers the literal pre-filter, where it can but match more. */
+    private fun checkStandingStatements(
+        sql: String,
+        lowered: String,
+    ) {
+        STANDING_REFUSED_STATEMENTS
+            .firstOrNull { it.word in lowered && it.pattern.containsMatchIn(sql) }
+            ?.let { throw DuckDbAuthorSqlRefusal("DuckDB statement `${it.name}` is not offered to author SQL.${it.hint}") }
+    }
+
+    private fun checkStandingNames(
+        sql: String,
+        lowered: String,
+    ) {
+        // Some names hold another (a family and its plural): the author is told the longest one found.
+        STANDING_REFUSED_NAMES
+            .filter { name -> name in lowered && WHOLE_WORD_NAMES[name]?.containsMatchIn(sql) != false }
+            .maxByOrNull { it.length }
+            ?.let { throw DuckDbAuthorSqlRefusal("DuckDB capability `$it` is not offered to author SQL.") }
     }
 
     private const val CARRIER_WORD = "query"
 
-    private fun refuseStandingName(name: String): Nothing =
-        throw DuckDbAuthorSqlRefusal("DuckDB capability `$name` is not offered to author SQL.")
+    /** The standing names short enough to sit inside an ordinary identifier (`assetvalue`): matched as a whole word. */
+    private val WHOLE_WORD_NAMES: Map<String, Regex> =
+        listOf("setval").associateWith { Regex("(?i)(?<![a-z0-9_])$it(?![a-z0-9_])") }
 
     private fun refusal(what: String): DuckDbAuthorSqlRefusal =
         DuckDbAuthorSqlRefusal(

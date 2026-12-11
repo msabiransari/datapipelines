@@ -64,24 +64,33 @@ class DuckDbVersionTest {
     }
 
     @Test
-    fun `every core and bundled table function has exactly one reviewed disposition`(@TempDir scratch: Path) {
+    fun `every core and bundled table function has exactly one reviewed disposition`(
+        @TempDir scratch: Path,
+    ) {
         DuckDbTableFunctionReview(scratch, verifiedExtensions(scratch)).verify()
     }
 
     @ParameterizedTest
     @ValueSource(booleans = [true, false])
-    fun `external lake settings and the Iceberg prelude survive a joining pool`(bundled: Boolean, @TempDir scratch: Path) {
+    fun `external lake settings and the Iceberg prelude survive a joining pool`(
+        bundled: Boolean,
+        @TempDir scratch: Path,
+    ) {
         val directory = if (bundled) verifiedExtensions(scratch).toString() else null
         LakeEnginePolicyChecks(scratch).checkExternal(directory)
     }
 
     @Test
-    fun `managed lake retains the engine policy after lockdown`(@TempDir scratch: Path) {
+    fun `managed lake retains the engine policy after lockdown`(
+        @TempDir scratch: Path,
+    ) {
         LakeEnginePolicyChecks(scratch).checkManaged(verifiedExtensions(scratch).toString())
     }
 
     @Test
-    fun `a locked DUCKDB lease refuses extension repository creation before filesystem access`(@TempDir scratch: Path) {
+    fun `a locked DUCKDB lease refuses extension repository creation before filesystem access`(
+        @TempDir scratch: Path,
+    ) {
         LakeEnginePolicyChecks(scratch).checkLockedDuckDb()
     }
 

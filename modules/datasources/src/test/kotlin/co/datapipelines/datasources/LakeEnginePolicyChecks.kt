@@ -26,19 +26,31 @@ internal class LakeEnginePolicyChecks(
         val init = LakeViewInit(datasource.name, prelude, LakeViewOutcomeRecorder.NONE)
         ConnectionPoolManager.buildHikariPool(datasource, duckdbExtensionDirectory = directory, lakeViews = init).use { first ->
             first.leaseConnection().use { connection ->
-                connection.assertSettings()
-                connection.scalar("SELECT loaded FROM duckdb_extensions() WHERE extension_name = 'iceberg'") shouldBe "true"
-                val credentials = shouldThrow<DuckDbAuthorSqlRefusal> { connection.execute("SET aws_default_credentials = true") }
-                credentials.sqlState shouldBe "42501"
-                for (sql in listOf("SET allow_extension_repositories = 'hosts'", "RESET allow_extension_repositories")) {
-                    shouldThrow<SQLException> { connection.execute(sql) }.message shouldContain "can only be tightened"
-                }
-                val joining = datasource.copy(name = "joining")
-                ConnectionPoolManager.buildHikariPool(joining, duckdbExtensionDirectory = directory).use { second ->
-                    second.leaseConnection().use { it.assertSettings() }
-                }
+                connection.assertExternalPolicy()
+                // The first pool is still open: the second joins its engine.
+                checkJoining(datasource.copy(name = "joining"), directory)
             }
         }
+    }
+
+    private fun checkJoining(
+        datasource: Datasource,
+        directory: String?,
+    ) {
+        ConnectionPoolManager.buildHikariPool(datasource, duckdbExtensionDirectory = directory).use { pool ->
+            pool.leaseConnection().use { it.assertSettings() }
+        }
+    }
+
+    private fun Connection.assertExternalPolicy() {
+        assertSettings()
+        scalar("SELECT loaded FROM duckdb_extensions() WHERE extension_name = 'iceberg'") shouldBe "true"
+        val credentials = shouldThrow<DuckDbAuthorSqlRefusal> { execute("SET aws_default_credentials = true") }
+        credentials.sqlState shouldBe "42501"
+        for (sql in listOf("SET allow_extension_repositories = 'hosts'", "RESET allow_extension_repositories")) {
+            shouldThrow<SQLException> { execute(sql) }.message shouldContain "can only be tightened"
+        }
+        assertNoOtherRepository("does not allow adding any repository", "is not a known repository name")
     }
 
     fun checkManaged(directory: String) {
@@ -55,6 +67,7 @@ internal class LakeEnginePolicyChecks(
                     shouldThrow<SQLException> {
                         connection.execute("SET allow_extension_repositories = 'hosts'")
                     }.message shouldContain "the configuration has been locked"
+                    connection.assertNoOtherRepository(LOCAL_FILES_OFF, LOCAL_FILES_OFF)
                 }
             }
     }
@@ -80,6 +93,17 @@ internal class LakeEnginePolicyChecks(
             properties = DatasourceProperties(dialect = mapOf("catalog.kind" to "s3", "unsigned" to "true")),
         )
 
+    /** A lake installs from the default repository or not at all: adding one is refused, and so is naming one nobody added. */
+    private fun Connection.assertNoOtherRepository(
+        adding: String,
+        naming: String,
+    ) {
+        shouldThrow<SQLException> {
+            execute("CREATE EXTENSION REPOSITORY dp_policy WITH PREFIX 'https://127.0.0.1:1'")
+        }.message shouldContain adding
+        shouldThrow<SQLException> { execute("INSTALL json FROM dp_policy") }.message shouldContain naming
+    }
+
     private fun Connection.assertSettings() {
         val settings =
             createStatement().use { statement ->
@@ -100,4 +124,8 @@ internal class LakeEnginePolicyChecks(
                 rows.getString(1)
             }
         }
+
+    private companion object {
+        const val LOCAL_FILES_OFF = "File system LocalFileSystem has been disabled by configuration"
+    }
 }

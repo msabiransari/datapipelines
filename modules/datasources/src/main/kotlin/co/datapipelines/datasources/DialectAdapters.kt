@@ -1,6 +1,7 @@
 package co.datapipelines.datasources
 
 import co.datapipelines.datasources.pooling.PoolSettings
+import co.datapipelines.typesystem.DatapipelinesException
 import co.datapipelines.typesystem.Dialect
 import co.datapipelines.typesystem.IngressTypeMapper
 import co.datapipelines.typesystem.TypeMappers
@@ -546,7 +547,7 @@ class SqliteDialectAdapter : AbstractDialectAdapter(Dialect.SQLITE, "sqlite") {
  * | `region` | The AWS region for the S3 secret. |
  * | `endpoint` | An S3-compatible endpoint (MinIO, on-prem) — host[:port], no scheme. |
  * | `url_style` | `path` or `vhost`, for S3-compatible endpoints. |
- * | `attach` | `alias=path` pairs, comma-separated: catalogs to ATTACH read-only. |
+ * | `attach` | `alias=path` pairs, comma-separated: catalogs to ATTACH read-only; a path or a URL ([attachStatements]). |
  * | `memory_limit` | The engine's memory budget, e.g. `2GB` / `512MB` (§5 of the design record). |
  * | `threads` | The engine's worker threads — a positive integer. |
  * | `temp_directory` | Spill directory for oversized operators; a path under the app's data volume. |
@@ -668,9 +669,8 @@ class LakeDialectAdapter(
      */
     override fun connectionInit(datasource: Datasource): List<String> =
         buildList {
-            val dialectProperties = datasource.properties.dialect
             addAll(storageInit(datasource))
-            addAll(attachStatements(dialectProperties))
+            addAll(attachStatements(datasource))
             addAll(limitStatements(datasource))
         }
 
@@ -705,6 +705,7 @@ class LakeDialectAdapter(
         enumValue(properties, "managed", BOOLEAN_WORDS)?.let { errors += it }
         limitValueError(properties)?.let { errors += it }
         egressProxyError(properties)?.let { errors += it }
+        attachLocationError(properties)?.let { errors += it }
         return ValidationResult.of(errors)
     }
 
@@ -950,23 +951,56 @@ class LakeDialectAdapter(
         }
     }
 
-    /**
-     * `ATTACH … (READ_ONLY)` for each `alias=location` pair in `dialect.attach`. Read-only is not
-     * configurable: a lake datasource is a READ connector, and the §5.7 readonly flag is a
-     * datapipelines-level rule that a driver-level one should back rather than contradict.
-     */
-    private fun attachStatements(properties: Map<String, Any?>): List<String> =
+    /** One `alias=location` pair of `dialect.attach`. */
+    private class Attachment(
+        val alias: String,
+        val location: String,
+    ) {
+        /**
+         * Whether the engine would read the location's first word as a storage type instead of a path. Its rule, measured
+         * on the pinned driver: two or more identifier characters, then a colon not followed by `//`. One
+         * letter and a colon, a colon after a slash, and `scheme://` are paths. `duckdb:` and `iceberg:` name the storage
+         * a lake reads anyway.
+         */
+        val selectsStorageType: Boolean
+            get() = STORAGE_TYPE_PREFIX.find(location)?.let { it.groupValues[1].lowercase() !in ADMITTED_STORAGE_TYPES } ?: false
+    }
+
+    private fun attachments(properties: Map<String, Any?>): List<Attachment> =
         properties["attach"]
             ?.toString()
             .orEmpty()
             .split(',')
             .map { it.trim() }
             .filter { it.contains('=') }
-            .map { pair ->
-                val alias = pair.substringBefore('=').trim()
-                val location = pair.substringAfter('=').trim()
-                "ATTACH ${quoted(location)} AS ${quoteIdentifier(alias)} (READ_ONLY)"
+            .map { Attachment(alias = it.substringBefore('=').trim(), location = it.substringAfter('=').trim()) }
+
+    /** The save-time half of [attachStatements]' location rule (#1229): one error for the first refused location. */
+    private fun attachLocationError(properties: Map<String, Any?>): ValidationResult.ValidationError? =
+        attachments(properties)
+            .firstOrNull { it.selectsStorageType }
+            ?.let { error("attach", "properties.dialect.attach: $ATTACH_LOCATION_RULE") }
+
+    /**
+     * `ATTACH … (READ_ONLY)` for each `alias=location` pair in `dialect.attach`. Read-only is not
+     * configurable: a lake datasource is a READ connector, and the §5.7 readonly flag is a
+     * datapipelines-level rule that a driver-level one should back rather than contradict.
+     *
+     * A location that selects a storage type by its prefix is refused here as well as at save (#1229): this statement
+     * runs in the pool's own setup, where the author-SQL guard never looks, and a row stored before the rule must not
+     * open either.
+     */
+    private fun attachStatements(datasource: Datasource): List<String> =
+        attachments(datasource.properties.dialect).map { attachment ->
+            if (attachment.selectsStorageType) {
+                throw DatapipelinesException(
+                    DatasourceErrorCodes.PROPERTIES_INVALID,
+                    "datasource '${datasource.name}' cannot build a pool: properties.dialect.attach: $ATTACH_LOCATION_RULE",
+                    mapOf("datasource" to datasource.name),
+                )
             }
+            "ATTACH ${quoted(attachment.location)} AS ${quoteIdentifier(attachment.alias)} (READ_ONLY)"
+        }
 
     private fun enumValue(
         properties: Map<String, Any?>,
@@ -1006,6 +1040,15 @@ class LakeDialectAdapter(
                 LakeHttpBounds.EGRESS_PROXY_KEY,
             )
         val CATALOG_KINDS = setOf("s3", "glue", "s3_tables", "rest")
+
+        /** The engine's storage-type prefix of an attach location ([Attachment.selectsStorageType]). */
+        val STORAGE_TYPE_PREFIX = Regex("^([A-Za-z0-9_]{2,}):(?!//)")
+        val ADMITTED_STORAGE_TYPES = setOf("duckdb", "iceberg")
+
+        /** Says what a location may be; never echoes the refused one, which can carry a signed URL. */
+        const val ATTACH_LOCATION_RULE =
+            "a location must be a file path or an s3://, https:// or file:// URL. " +
+                "The only `<word>:` prefixes accepted are duckdb: and iceberg:."
         val ICEBERG_KINDS = setOf("glue", "s3_tables", "rest")
         val URL_STYLES = setOf("path", "vhost")
         val BOOLEAN_WORDS = setOf("true", "false")

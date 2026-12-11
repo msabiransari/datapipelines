@@ -22,14 +22,14 @@ import java.sql.SQLException
  * 1. One statement asks the engine's own parser (`json_serialize_sql`) about all 389,118 forms at once
  *    and keeps those that parse to a call of the carrier's table function — a form the parser reads as
  *    another name or refuses is not a call to the carrier, so it cannot run it.
- *    ~1 s, where preparing each form over JDBC took ~34 s; both methods found the same 46 forms.
+ *    ~1 s, where preparing each form over JDBC took ~34 s; both methods found the same 48 forms.
  * 2. Each candidate is then EXECUTED over JDBC on a raw connection — the engine runs it — and the
  *    gate must refuse it.
  * 3. Cross-check of step 1 where it matters: every form in U+0001–U+30FF (the range holding every
  *    separator the engine accepts) that the gate PASSES is executed over JDBC and must fail.
  *
- * Non-vacuity floor: at least [FLOOR] accepted forms (23 separators × 2 spellings on the pinned
- * 1.5.6.0, re-measured 2026-11-13); fewer means the sweep stopped seeing separators, and the test is red. Falsified at
+ * Non-vacuity floor: at least [FLOOR] accepted forms (24 separators × 2 spellings on the pinned
+ * 2.0.1.0, re-measured 2026-12-11); fewer means the sweep stopped seeing separators, and the test is red. Falsified at
  * birth (handback, gate G3): with the gate's separator class reverted to `\s`, the U+00A0 form is
  * accepted by the engine and passed by the gate — red.
  */
@@ -113,8 +113,8 @@ class DuckDbAuthorSqlGuardSweepTest {
         }
 
     private companion object {
-        /** 23 separators × the unquoted and quoted spelling, on the pinned 1.5.6.0, re-measured 2026-11-13. */
-        const val FLOOR = 46
+        /** 24 separators × the unquoted and quoted spelling, on the pinned 2.0.1.0, re-measured 2026-12-11 (46 on 1.5.6.0). */
+        const val FLOOR = 48
 
         /** U+0001–U+2FFFF minus the 2,048 surrogates, × 2 spellings. */
         const val TRIED = 389_118L

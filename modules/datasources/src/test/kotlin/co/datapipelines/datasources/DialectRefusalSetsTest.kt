@@ -138,14 +138,15 @@ class DialectRefusalSetsTest {
 
     @Test
     fun `1229 - extension trust credential and logging keys are refused through both carriers`() {
-        val keys = listOf(
-            "extension_repository_directory",
-            "allow_extension_repositories",
-            "aws_default_credentials",
-            "logging_sink",
-            "extra_http_headers",
-            "redact_http_logs",
-        )
+        val keys =
+            listOf(
+                "extension_repository_directory",
+                "allow_extension_repositories",
+                "aws_default_credentials",
+                "logging_sink",
+                "extra_http_headers",
+                "redact_http_logs",
+            )
         listOf(Dialect.DUCKDB, Dialect.LAKE).forEach { dialect ->
             val refusedKeys = DialectRefusalSets.forDialect(dialect)
             keys.forEach { key ->

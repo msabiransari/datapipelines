@@ -30,10 +30,10 @@ import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient
 import software.amazon.awssdk.regions.Region
 import software.amazon.awssdk.services.s3.S3Client
 import software.amazon.awssdk.services.s3.S3Configuration
+import java.io.IOException
 import java.lang.management.ManagementFactory
 import java.net.URI
 import java.nio.file.Files
-import java.nio.file.NoSuchFileException
 import java.nio.file.Path
 import java.time.Duration
 import java.time.Instant
@@ -405,41 +405,51 @@ class ManagedLakeActiveQueryCloseIntegrationTest {
             },
         )
 
+    /**
+     * CPU nanoseconds of each thread of this process that may be running a query: a native engine worker is no Java
+     * thread, so the thread bean cannot see it. The JVM's own compiler, collector and VM threads are left out by name.
+     * Empty where the platform has no such listing.
+     */
+    private fun nativeThreadCpu(): Map<Path, Long> {
+        val tasks = Path.of("/proc/self/task")
+        if (!Files.isDirectory(tasks)) return emptyMap()
+        return Files.list(tasks).use { entries ->
+            entries
+                .toList()
+                .mapNotNull { task ->
+                    try {
+                        val name = Files.readString(task.resolve("comm"))
+                        if (JVM_SERVICE_THREADS.any(name::startsWith)) return@mapNotNull null
+                        task to Files.readString(task.resolve("schedstat")).substringBefore(' ').toLong()
+                    } catch (_: IOException) {
+                        // A thread can exit between listing the task directory and reading its counters.
+                        null
+                    }
+                }.toMap()
+        }
+    }
+
     /** Observes an unfinished query consuming CPU on its JDBC caller or a native engine worker. */
     private fun awaitExecuting(
         run: RunningQuery,
         budget: Duration = EXECUTING_BUDGET,
     ): Long {
-        val tasks = Path.of("/proc/self/task")
-        fun nativeCpu(): Map<Path, Long> {
-            if (!Files.isDirectory(tasks)) return emptyMap()
-            return Files.list(tasks).use { entries ->
-                entries.toList().mapNotNull { task ->
-                    try {
-                        val nanos = Files.readString(task.resolve("schedstat")).substringBefore(' ').toLong()
-                        task to nanos
-                    } catch (_: NoSuchFileException) {
-                        // A thread can exit between listing the task directory and reading its counters.
-                        null
-                    }
-                }.toMap()
-            }
-        }
-
         val threads = ManagementFactory.getThreadMXBean()
         val caller = run.thread.threadId()
         val minimum = EXECUTING_CPU_MIN.toNanos()
         val until = System.nanoTime() + budget.toNanos()
         while (System.nanoTime() < until) {
             val callerBefore = threads.getThreadCpuTime(caller)
-            val nativeBefore = nativeCpu()
+            val nativeBefore = nativeThreadCpu()
             Thread.sleep(EXECUTING_CPU_GAP.toMillis())
             val callerAfter = threads.getThreadCpuTime(caller)
             withClue("the query ended before it was seen executing: ${run.outcome.get()}") { run.ended.count shouldBe 1L }
             if (callerBefore >= 0 && callerAfter - callerBefore >= minimum) return callerAfter
-            nativeCpu().entries.firstOrNull { (task, after) ->
-                nativeBefore[task]?.let { before -> after - before >= minimum } == true
-            }?.let { return it.value }
+            nativeThreadCpu()
+                .entries
+                .firstOrNull { (task, after) ->
+                    nativeBefore[task]?.let { before -> after - before >= minimum } == true
+                }?.let { return it.value }
         }
         error("the unfinished query did not consume the minimum CPU within the witness budget")
     }
@@ -566,6 +576,9 @@ class ManagedLakeActiveQueryCloseIntegrationTest {
         val EXECUTING_BUDGET: Duration = Duration.ofSeconds(60)
         val EXECUTING_CPU_GAP: Duration = Duration.ofMillis(500)
         val EXECUTING_CPU_MIN: Duration = Duration.ofMillis(200)
+
+        /** Thread names (as the kernel lists them) of the JVM's own services, which burn CPU with no query running. */
+        val JVM_SERVICE_THREADS = listOf("C1 Compiler", "C2 Compiler", "GC Thread", "G1 ", "VM ")
         const val DEADLINE_MARGIN_MS = 250L
         const val CLEANUP_JOIN_MS = 30_000L
         const val MESSAGE_CHARS = 200

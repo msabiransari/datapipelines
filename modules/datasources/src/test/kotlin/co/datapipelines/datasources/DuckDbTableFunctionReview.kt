@@ -19,20 +19,22 @@ internal class DuckDbTableFunctionReview(
 ) {
     fun verify() {
         val extensions = listOf("httpfs", "aws", "avro", "iceberg")
-        val properties = Properties().apply {
-            setProperty("autoload_known_extensions", "false")
-            setProperty("autoinstall_known_extensions", "false")
-            setProperty("extension_directory", directory.toString())
-        }
+        val properties =
+            Properties().apply {
+                setProperty("autoload_known_extensions", "false")
+                setProperty("autoinstall_known_extensions", "false")
+                setProperty("extension_directory", directory.toString())
+            }
         DriverManager.getConnection("jdbc:duckdb:", properties).use { connection ->
             val core = connection.catalog()
             connection.createStatement().use { statement -> extensions.forEach { statement.execute("LOAD $it") } }
             val bundled = connection.catalog()
 
             val explicitlyRefused = (DuckDbAuthorSqlGate.REFUSED_NAMES + DuckDbAuthorSqlGate.STANDING_REFUSED_FUNCTIONS).toSet()
-            val guarded = bundled.tableNames.filterTo(mutableSetOf()) { name ->
-                runCatching { DuckDbAuthorSqlGate.check("SELECT * FROM \"$name\"()") }.exceptionOrNull() is DuckDbAuthorSqlRefusal
-            }
+            val guarded =
+                bundled.tableNames.filterTo(mutableSetOf()) { name ->
+                    runCatching { DuckDbAuthorSqlGate.check("SELECT * FROM \"$name\"()") }.exceptionOrNull() is DuckDbAuthorSqlRefusal
+                }
             val unclassified = bundled.tableNames - (REVIEWED_ALLOWED + guarded)
             val stale = (REVIEWED_ALLOWED - bundled.tableNames) + (explicitlyRefused - bundled.allNames)
             val conflicting = REVIEWED_ALLOWED.intersect(guarded)
@@ -45,10 +47,10 @@ internal class DuckDbTableFunctionReview(
             }
             core.allNames.size shouldBe 1_163
             bundled.allNames.size shouldBe 1_240
-            (core.tableNames intersect REVIEWED_ALLOWED).size shouldBe 124
-            (core.tableNames intersect guarded).size shouldBe 20
-            REVIEWED_ALLOWED.size shouldBe 148
-            guarded.size shouldBe 69
+            (core.tableNames intersect REVIEWED_ALLOWED).size shouldBe 123
+            (core.tableNames intersect guarded).size shouldBe 21
+            REVIEWED_ALLOWED.size shouldBe 147
+            guarded.size shouldBe 70
             assertPathReadersFollowEngineAccessPolicy(connection)
         }
     }
@@ -76,14 +78,11 @@ internal class DuckDbTableFunctionReview(
     private fun Connection.catalog(): Catalog =
         createStatement().use { statement ->
             statement.executeQuery("SELECT DISTINCT function_name, function_type FROM duckdb_functions()").use { rows ->
-                val allNames = mutableSetOf<String>()
-                val tableNames = mutableSetOf<String>()
-                while (rows.next()) {
-                    val name = rows.getString(1)
-                    allNames.add(name)
-                    if (rows.getString(2) in TABLE_TYPES) tableNames.add(name)
-                }
-                Catalog(allNames, tableNames)
+                val functions = buildList { while (rows.next()) add(rows.getString(1) to rows.getString(2)) }
+                Catalog(
+                    allNames = functions.map { (name, _) -> name }.toSet(),
+                    tableNames = functions.filter { (_, type) -> type in TABLE_TYPES }.map { (name, _) -> name }.toSet(),
+                )
             }
         }
 
@@ -92,12 +91,23 @@ internal class DuckDbTableFunctionReview(
 
         val PATH_READERS =
             listOf(
-                "read_csv", "read_single_csv_file",
-                "read_json", "read_single_json_file",
-                "read_parquet", "read_single_parquet_file", "parquet_page_index",
-                "read_avro", "read_single_avro_file", "avro_metadata",
-                "iceberg_files", "iceberg_history", "iceberg_manifests", "iceberg_partition_specs",
-                "iceberg_partitions", "iceberg_refs", "iceberg_schemas",
+                "read_csv",
+                "read_single_csv_file",
+                "read_json",
+                "read_single_json_file",
+                "read_parquet",
+                "read_single_parquet_file",
+                "parquet_page_index",
+                "read_avro",
+                "read_single_avro_file",
+                "avro_metadata",
+                "iceberg_files",
+                "iceberg_history",
+                "iceberg_manifests",
+                "iceberg_partition_specs",
+                "iceberg_partitions",
+                "iceberg_refs",
+                "iceberg_schemas",
             )
 
         val REVIEWED_ALLOWED =
@@ -185,7 +195,6 @@ internal class DuckDbTableFunctionReview(
                 "iceberg_table_properties",
                 "iceberg_to_ducklake",
                 "icu_calendar_names",
-                "import_database",
                 "json_each",
                 "json_tree",
                 "load_aws_credentials",

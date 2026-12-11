@@ -65,8 +65,9 @@ class DuckDbAuthorSqlGateTest {
 
     @Test
     fun `pre-existing Iceberg capability names and ordinary cloud words pass`() {
-        val text = "SELECT 'iceberg_to_ducklake set_iceberg_table_properties set_iceberg_schema_properties " +
-            "remove_iceberg_table_properties remove_iceberg_schema_properties s3 bucket'"
+        val text =
+            "SELECT 'iceberg_to_ducklake set_iceberg_table_properties set_iceberg_schema_properties " +
+                "remove_iceberg_table_properties remove_iceberg_schema_properties s3 bucket'"
         shouldNotThrowAny { DuckDbAuthorSqlGate.check(text) }
     }
 
@@ -168,13 +169,13 @@ class DuckDbAuthorSqlGateTest {
 
     private companion object {
         /**
-         * The separators the pinned DuckDB 1.5.6.0 accepts (2026-11-13) between a function name and its `(`
-         * (lane #795 review sweep, U+0001–U+2FFFF; re-measured by `DuckDbAuthorSqlGuardSweepTest`).
+         * The separators the pinned DuckDB 2.0.1.0 accepts (2026-12-11, #1229) between a function name and its `(`
+         * (U+0001–U+2FFFF; re-measured by `DuckDbAuthorSqlGuardSweepTest`). 2.0 added the vertical tab.
          */
         val ENGINE_SEPARATORS: List<Int> =
-            listOf(0x09, 0x0A, 0x0C, 0x0D, 0x20, 0x00A0) + (0x2000..0x200B) + listOf(0x202F, 0x205F, 0x2060, 0x3000, 0xFEFF)
+            listOf(0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x20, 0x00A0) + (0x2000..0x200B) + listOf(0x202F, 0x205F, 0x2060, 0x3000, 0xFEFF)
 
-        const val ENGINE_SEPARATOR_COUNT = 23
+        const val ENGINE_SEPARATOR_COUNT = 24
         const val WARMUP = 2_000
         const val TIMED = 2_000
         const val NANOS_PER_MICRO = 1_000L

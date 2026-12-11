@@ -1177,7 +1177,8 @@ private class TlsFixtureCluster(
             val certsDir = Files.createDirectories(workDir.resolve("certs"))
             TlsCertGenerator.generateAll(certsDir, MINIO_ALIAS, RELAY_ALIAS, caBStorePass)
             caACertPath = certsDir.resolve("ca-a.crt")
-            extensionDir = VerifiedDuckDbExtensions.prepareVerifiedExtensions(repoRoot, workDir.resolve("extensions"), listOf("httpfs", "aws"))
+            extensionDir =
+                VerifiedDuckDbExtensions.prepareVerifiedExtensions(repoRoot, workDir.resolve("extensions"), listOf("httpfs", "aws"))
             cpMount = TlsExtensionStage.stageClasspath(workDir.resolve("cp"))
             startMinio(certsDir)
             seedKnownObject()
